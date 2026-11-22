@@ -7,10 +7,9 @@ import Observation
 /// Keeps what the person sets across launches: Home's "120 Hz", AOT and JIT
 /// rows, the display options chosen on Home, and Settings' "Show on screen",
 /// "Use the pointer as touch", "When hot" and "Use the whole inner screen".
-/// Each is written when it changes. A
-/// value the launch decided for its own run is not written, so a harness
-/// launch never replaces what the person stored (`AppModel.displayOptionsToKeep`,
-/// `showStatsToKeep`).
+/// Each is written when it changes. A value the launch decided for its own run
+/// is not written, so a harness launch never replaces what the person stored
+/// (`AppModel.displayOptionsToKeep`, `showStatsToKeep`).
 final class PreferenceKeeper {
     private weak var model: AppModel?
     private let defaults: UserDefaults
@@ -36,8 +35,10 @@ final class PreferenceKeeper {
         if let on = model.heatLimitToKeep { HeatLimitPreference(defaults: defaults).keep(on) }
         if let on = model.highRefreshToKeep { HighRefreshPreference(defaults: defaults).keep(on) }
         if let on = model.translatedLibrariesToKeep { TranslatedLibrariesPreference(defaults: defaults).keep(on) }
+        // Only a value that differs from what is read is written, so an install that never
+        // chose keeps no value and follows the default (`WholeInnerDisplayPreference.defaultIsOn`).
         let whole = WholeInnerDisplayPreference(defaults: defaults)
-        if whole.isOn != model.wholeInnerDisplay { whole.keep(model.wholeInnerDisplay) }
+        if let on = model.wholeInnerDisplayToKeep, whole.isOn != on { whole.keep(on) }
         if let on = model.jitToKeep { JitPreference(defaults: defaults).keep(on) }
     }
 
@@ -47,7 +48,7 @@ final class PreferenceKeeper {
             _ = (model.displayOptionsToKeep, model.showStatsToKeep, model.pointerAsTouchToKeep, model.heatLimitToKeep)
             _ = model.highRefreshToKeep
             _ = (model.translatedLibrariesToKeep, model.jitToKeep)
-            _ = model.wholeInnerDisplay
+            _ = model.wholeInnerDisplayToKeep
         } onChange: { [weak self] in
             // The model belongs to the main actor, so the change begins there;
             // the write waits until it has been made.

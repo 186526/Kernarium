@@ -257,6 +257,62 @@ struct PreferenceKeeperTests {
         }
     }
 
+    @Test func theWholeInnerScreenChoiceIsWrittenWhenMadeAndASecondSessionReadsIt() async throws {
+        try await withDefaults { defaults in
+            let model = model()
+            #expect(model.wholeInnerDisplay == WholeInnerDisplayPreference.defaultIsOn)
+            #expect(model.wholeInnerDisplayToKeep == WholeInnerDisplayPreference.defaultIsOn)
+            let keeper = PreferenceKeeper(model: model, defaults: defaults)
+            keeper.start()
+
+            let other = !WholeInnerDisplayPreference.defaultIsOn
+            model.wholeInnerDisplay = other
+            try await written(by: keeper)
+            #expect(WholeInnerDisplayPreference(defaults: defaults).isOn == other)
+            // A new session starts as the person left it.
+            let next = WholeInnerDisplayPreference(defaults: defaults).launch(automated: false)
+            #expect(next.isOn == other && next.keepsChanges)
+            model.wholeInnerDisplay = !other
+            try await written(by: keeper)
+            #expect(WholeInnerDisplayPreference(defaults: defaults).isOn == !other)
+        }
+    }
+
+    /// An install that never chose keeps no value of its own, so it follows the default as it is.
+    @Test func anUnrelatedChangeWritesNoValueOfTheWholeInnerScreen() async throws {
+        try await withDefaults { defaults in
+            let model = model()
+            let keeper = PreferenceKeeper(model: model, defaults: defaults)
+            keeper.start()
+
+            model.session.showStats = true
+            try await written(by: keeper)
+            #expect(defaults.object(forKey: WholeInnerDisplayPreference.key) == nil)
+        }
+    }
+
+    @Test func aLaunchThatDecidedTheWholeInnerScreenLeavesTheStoredChoice() async {
+        await withDefaults { defaults in
+            let stored = !WholeInnerDisplayPreference.defaultIsOn
+            WholeInnerDisplayPreference(defaults: defaults).keep(stored)
+            let model = model()
+            model.wholeInnerDisplay = WholeInnerDisplayPreference.defaultIsOn
+            model.wholeInnerDisplayDecidedByLaunch = true
+            #expect(model.wholeInnerDisplayToKeep == nil)
+            let keeper = PreferenceKeeper(model: model, defaults: defaults)
+            keeper.start()
+
+            model.wholeInnerDisplay = stored
+            model.wholeInnerDisplay = WholeInnerDisplayPreference.defaultIsOn
+            model.session.showStats = true
+            await keeper.pending?.value
+            keeper.keep()
+            #expect(
+                WholeInnerDisplayPreference(defaults: defaults).isOn == stored,
+                "a harness launch replaced the person's choice")
+        }
+    }
+
     @Test func theJitChoiceIsWrittenWhenMade() async throws {
         try await withDefaults { defaults in
             let model = model()

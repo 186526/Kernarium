@@ -158,8 +158,11 @@ struct AppEntry {
         // (`StatsPreference.launch`).
         let stats = StatsPreference().launch(for: launch)
         // Whether the guest takes the whole inner screen of a folding iPhone
-        // is the person's last choice.
-        model.wholeInnerDisplay = WholeInnerDisplayPreference().isOn
+        // is the person's last choice, unless the launch is a harness's and
+        // decides for its run alone (`WholeInnerDisplayPreference.launch`).
+        let whole = WholeInnerDisplayPreference().launch(automated: !launch.isEmpty)
+        model.wholeInnerDisplay = whole.isOn
+        model.wholeInnerDisplayDecidedByLaunch = !whole.keepsChanges
         model.session.showStats = stats.showOnScreen
         model.statsDecidedByLaunch = !stats.keepsChanges
         // "Use the pointer as touch" is the person's last choice, unless the

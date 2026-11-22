@@ -192,6 +192,30 @@ struct LaunchEnvironmentTests {
         #expect(!person.translatedLibrariesDecidedByLaunch)
     }
 
+    /// The model the application builds: a harness launch (one that states any setting) starts the whole inner
+    /// screen on the default and keeps nothing, and the person's own launch reads what is stored.
+    @MainActor
+    @Test func theModelOfAHarnessLaunchDoesNotInheritTheWholeInnerScreenChoice() {
+        let defaults = UserDefaults.standard
+        let kept = defaults.object(forKey: WholeInnerDisplayPreference.key)
+        defer {
+            if let kept { defaults.set(kept, forKey: WholeInnerDisplayPreference.key) }
+            else { defaults.removeObject(forKey: WholeInnerDisplayPreference.key) }
+        }
+        let stored = !WholeInnerDisplayPreference.defaultIsOn
+        WholeInnerDisplayPreference(defaults: defaults).keep(stored)
+        var states = LaunchOverrides()
+        states.statistics = false
+        let harness = AppEntry(overrides: states).makeModel()
+        #expect(harness.wholeInnerDisplay == WholeInnerDisplayPreference.defaultIsOn)
+        #expect(harness.wholeInnerDisplayDecidedByLaunch)
+        #expect(harness.wholeInnerDisplayToKeep == nil)
+        let person = AppEntry(overrides: LaunchOverrides()).makeModel()
+        #expect(person.wholeInnerDisplay == stored)
+        #expect(!person.wholeInnerDisplayDecidedByLaunch)
+        #expect(person.wholeInnerDisplayToKeep == stored)
+    }
+
     @Test func kernariumsBootModeAsksForARecoveryStartOnly() {
         #expect(LaunchOverrides(environment: ["KERNARIUM_ANDROID_BOOT_MODE": "recovery"], processorCount: 4).start == .recovery)
         #expect(LaunchOverrides(environment: ["KERNARIUM_ANDROID_BOOT_MODE": "normal"], processorCount: 4).start == nil)

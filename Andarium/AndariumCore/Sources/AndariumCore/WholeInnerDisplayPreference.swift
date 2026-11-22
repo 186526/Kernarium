@@ -28,4 +28,21 @@ public struct WholeInnerDisplayPreference {
     public func keep(_ on: Bool) {
         defaults.set(on, forKey: Self.key)
     }
+
+    /// How a launch begins.
+    public struct Launch: Equatable, Sendable {
+        /// Whether the guest takes the whole inner screen from the start.
+        public var isOn: Bool
+        /// Whether what the person sets from here on is kept. A harness's
+        /// launch decides for its run alone, so what the person chose stays.
+        public var keepsChanges: Bool
+    }
+
+    /// The start of a launch. A launch that carries any launch setting is a
+    /// harness's and starts with the default, so that a run does not inherit
+    /// the person's choice; only a launch with none restores the kept value.
+    public func launch(automated: Bool) -> Launch {
+        automated
+            ? Launch(isOn: Self.defaultIsOn, keepsChanges: false) : Launch(isOn: isOn, keepsChanges: true)
+    }
 }

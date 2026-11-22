@@ -23,6 +23,26 @@ struct WholeInnerDisplayPreferenceTests {
         #expect(WholeInnerDisplayPreference(defaults: store).isOn == WholeInnerDisplayPreference.defaultIsOn)
     }
 
+    /// A harness launch starts with the default and keeps nothing, whatever the person stored; the person's own
+    /// launch restores the stored value and keeps what is set from there on.
+    @Test(arguments: [true, false])
+    func aHarnessLaunchStartsOnTheDefaultAndKeepsNothing(stored: Bool) {
+        let store = defaults()
+        WholeInnerDisplayPreference(defaults: store).keep(stored)
+        let preference = WholeInnerDisplayPreference(defaults: store)
+        #expect(
+            preference.launch(automated: true)
+                == WholeInnerDisplayPreference.Launch(isOn: WholeInnerDisplayPreference.defaultIsOn, keepsChanges: false))
+        #expect(preference.launch(automated: false) == WholeInnerDisplayPreference.Launch(isOn: stored, keepsChanges: true))
+        // Nothing the harness's launch asked was written.
+        #expect(preference.isOn == stored)
+    }
+
+    @Test func aFreshInstallsOwnLaunchStartsOnTheDefaultAndKeepsWhatItSets() {
+        let launch = WholeInnerDisplayPreference(defaults: defaults()).launch(automated: false)
+        #expect(launch == WholeInnerDisplayPreference.Launch(isOn: WholeInnerDisplayPreference.defaultIsOn, keepsChanges: true))
+    }
+
     @Test func whatThePersonSetsIsKept() {
         let store = defaults()
         WholeInnerDisplayPreference(defaults: store).keep(false)

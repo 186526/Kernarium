@@ -262,6 +262,11 @@ final class AppModel {
     /// the bottom edge (`sessionDefersBottomEdge`). Kept for the install
     /// (`WholeInnerDisplayPreference`).
     var wholeInnerDisplay = WholeInnerDisplayPreference.defaultIsOn
+    /// The launch decided the switch for its own run, so what the person
+    /// stored stays (`WholeInnerDisplayPreference.launch`).
+    var wholeInnerDisplayDecidedByLaunch = false
+    /// The switch to keep, or nil where the launch decided it.
+    var wholeInnerDisplayToKeep: Bool? { wholeInnerDisplayDecidedByLaunch ? nil : wholeInnerDisplay }
     /// Whether a run in this scene defers the bottom edge's system gesture
     /// (`SessionGestureDeferral.defersBottomEdge`), which the scene's root
     /// reads. A swipe from the bottom reaches the guest only then, so only
