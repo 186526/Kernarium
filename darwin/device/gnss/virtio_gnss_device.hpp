@@ -76,6 +76,9 @@ private:
      * when it was made: another count means the position is gone. */
     bool epochCarriesFix_ {};
     std::uint64_t epochWithdrawals_ {};
+    /* When its position stops being current, on the endpoint's monotonic
+     * clock. */
+    std::int64_t epochExpiresNs_ {};
     /* The guest holds the front of an epoch that was not finished, so the
      * next one begins with a sentence that ends it, `prefix_` bytes of
      * which are at the front of the epoch. */

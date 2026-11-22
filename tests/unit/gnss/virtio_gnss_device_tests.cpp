@@ -373,6 +373,26 @@ void aGuestThatStopsMidEpochIsWoken()
     require(guest.wakes == 2);
 }
 
+void aReplacementDoesNotRenewTheEpochInProgress()
+{
+    Guest guest;
+    Fix moving = fixAt(start);
+    moving.speed = 2.0;
+    guest.endpoint->report(moving);
+    guest.now = start + 9'999'000'000;
+    guest.power(true);
+    require(guest.receive(100).response.size() == 100);
+
+    // The moving fix was current for ten seconds: past that a replacement
+    // arrives, and the rest of the old epoch is not sent. The guest is given
+    // the sentence that ends what it holds, and the replacement's epoch.
+    guest.now += 2'000'000;
+    guest.endpoint->report(fixAt(guest.now, 36.0));
+    require(guest.takeAll() ==
+            uml::gnss::nmeaSentence("PKRNF,N,,,,") +
+                uml::gnss::nmeaEpoch(fixAt(guest.now, 36.0), guest.now));
+}
+
 void aSampleOfferedAgainKeepsItsAge()
 {
     Guest guest;
@@ -796,6 +816,7 @@ int main()
         {"a-power-cycle-mid-epoch-ends-it-at-the-next-power-on",
          aPowerCycleMidEpochEndsItAtTheNextPowerOn},
         {"a-guest-that-stops-mid-epoch-is-woken", aGuestThatStopsMidEpochIsWoken},
+        {"a-replacement-does-not-renew-the-epoch-in-progress", aReplacementDoesNotRenewTheEpochInProgress},
         {"a-sample-offered-again-keeps-its-age", aSampleOfferedAgainKeepsItsAge},
         {"a-sleeping-host-still-ages-the-sample", aSleepingHostStillAgesTheSample},
         {"a-reported-fix-is-aged-by-the-clocks-of-the-host", aReportedFixIsAgedByTheClocksOfTheHost},

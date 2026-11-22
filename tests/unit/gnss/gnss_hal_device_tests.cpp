@@ -238,6 +238,31 @@ void aPowerCycleMidEpochGivesAndroidOnlyTheNextSessionsPosition()
     require(near(hal.positions[0], osaka));
 }
 
+void aReplacementDoesNotRenewTheEpochInProgress()
+{
+    Guest guest;
+    Hal hal;
+    // A moving fix is current for ten seconds only, and this one is 9.999 s
+    // old when the receiver is powered.
+    Fix moving = fixAt(start);
+    moving.speed = 2.0;
+    guest.endpoint->report(moving);
+    guest.now = start + 9'999'000'000;
+    guest.power(true);
+    require(hal.read(guest));
+    require(hal.reported.empty());
+
+    // Two milliseconds later, past its own limit, a new fix arrives. What the
+    // guest has not taken of the old epoch must not be sent: it is the old
+    // position, and no longer current, whatever replaced it.
+    guest.now += 2'000'000;
+    guest.endpoint->report(fixAt(guest.now, osaka));
+    hal.drain(guest);
+    require(hal.positions.size() == 1);
+    require(near(hal.positions[0], osaka));
+    require(hal.reported.size() == 1);
+}
+
 void aSampleOfferedAgainAfterTheClockMovedBackIsStillOld()
 {
     Guest guest;
@@ -316,6 +341,7 @@ int main()
         {"an-epoch-untaken-past-the-limit", anEpochUntakenPastTheLimitGivesAndroidNoPosition},
         {"a-guest-that-stops-mid-epoch-is-woken", aGuestThatStopsMidEpochIsWokenEachPeriod},
         {"a-power-cycle-mid-epoch", aPowerCycleMidEpochGivesAndroidOnlyTheNextSessionsPosition},
+        {"a-replacement-does-not-renew-the-epoch-in-progress", aReplacementDoesNotRenewTheEpochInProgress},
         {"a-sample-offered-again-after-the-clock-moved-back", aSampleOfferedAgainAfterTheClockMovedBackIsStillOld},
         {"a-step-back-of-the-wall-clock", aStepBackOfTheWallClockStillReachesAndroid},
         {"two-measurements-a-millisecond-apart", twoMeasurementsAMillisecondApartAreTwoReportsToAndroid},

@@ -6,6 +6,7 @@
 #include "protocol.hpp"
 
 #include <algorithm>
+#include <limits>
 #include <cstring>
 #include <stdexcept>
 
@@ -106,6 +107,15 @@ void VirtioGnssDevice::makeEpoch()
     progress_ = 0;
     epochCarriesFix_ = fix.has_value();
     epochWithdrawals_ = snapshot.withdrawals;
+    // The epoch's own position stops being current at this instant, whatever
+    // the host reports in its place.
+    if (snapshot.held) {
+        const auto left = snapshot.held->expiresInNs;
+        epochExpiresNs_ =
+            snapshot.monotonicNs > std::numeric_limits<std::int64_t>::max() - left ?
+            std::numeric_limits<std::int64_t>::max() :
+            snapshot.monotonicNs + left;
+    }
 }
 
 void VirtioGnssDevice::retireWithdrawnEpoch()
@@ -113,7 +123,10 @@ void VirtioGnssDevice::retireWithdrawnEpoch()
     if (!epochCarriesFix_ || epoch_.empty())
         return;
     const auto snapshot = endpoint_->snapshot(now());
-    if (snapshot.held && snapshot.withdrawals == epochWithdrawals_)
+    // The epoch's own position is judged, not the one that may have replaced
+    // it since: it has expired when its own time is up.
+    if (snapshot.held && snapshot.withdrawals == epochWithdrawals_ &&
+        snapshot.monotonicNs <= epochExpiresNs_)
         return;
     // The position has been withdrawn or has expired since the epoch was made:
     // none of what the guest has not taken may reach it. What it has taken is
