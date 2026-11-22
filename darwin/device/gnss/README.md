@@ -78,7 +78,9 @@ receiver holds the newest fix and reports it every epoch (`heldFix` in
 `fix.hpp`, and the epoch's time above), at the framework's pace, for as long
 as the host's session is live. The host withdraws it with `Endpoint::clear()`
 (the session stopped, the access went or was refused); a guest power-off
-ends it too. A host the system cannot place right now (Core Location's
+ends it too, at the endpoint itself and not when the host has heard of it, so
+a reopened receiver is never given the session before's position. A report
+made after the power-off is the next session's and is kept for its power-on. A host the system cannot place right now (Core Location's
 "location unknown", which it says exactly when it has nothing new) withdraws
 nothing.
 

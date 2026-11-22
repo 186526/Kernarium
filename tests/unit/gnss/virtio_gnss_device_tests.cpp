@@ -488,6 +488,54 @@ void stopsAtPowerOffAndStartsFreshAtTheNextPowerOn()
     require((guest.powerLog == std::vector<bool> {true, false, true}));
 }
 
+void aReopenedReceiverNeverReportsTheSessionBefore()
+{
+    Guest guest;
+    guest.endpoint->report(fixAt(start));
+    guest.power(true);
+    require(guest.takeAll() == uml::gnss::nmeaEpoch(fixAt(start), start));
+    guest.power(false);
+    // The guest opens the node again a minute later, before the host has had
+    // its say: the receiver has no position, not the last session's.
+    guest.now = start + 60 * second;
+    guest.power(true);
+    require(guest.takeAll() == uml::gnss::nmeaEpoch(std::nullopt, guest.now));
+    guest.now = start + 62 * second;
+    require(guest.takeNext() == uml::gnss::nmeaEpoch(std::nullopt, guest.now));
+
+    // What the host reports for the new session is reported.
+    guest.endpoint->report(fixAt(guest.now, 36.0));
+    require(guest.takeNext() == uml::gnss::nmeaEpoch(fixAt(guest.now, 36.0), guest.now));
+}
+
+void aReportMadeWhileTheReceiverIsOffIsTheNextSessions()
+{
+    Guest guest;
+    guest.endpoint->report(fixAt(start));
+    guest.power(true);
+    require(!guest.takeAll().empty());
+    guest.power(false);
+    // The host's answer to the power-off arrives, and it has a position.
+    guest.now = start + 30 * second;
+    guest.endpoint->report(fixAt(start + 25 * second, 36.0));
+    guest.power(true);
+    // Reported as it is: measured five seconds before it was reported, and
+    // five seconds old when the guest asked for it.
+    require(guest.takeAll() ==
+            uml::gnss::nmeaEpoch(fixAt(start + 25 * second, 36.0), guest.now));
+}
+
+void aGuestResetDropsTheHeldFixToo()
+{
+    Guest guest;
+    guest.endpoint->report(fixAt(start));
+    guest.power(true);
+    require(!guest.takeAll().empty());
+    guest.device.reset();
+    guest.power(true);
+    require(guest.takeAll() == uml::gnss::nmeaEpoch(std::nullopt, start));
+}
+
 void ignoresAPowerMessageItDoesNotUnderstand()
 {
     Guest guest;
@@ -702,6 +750,9 @@ int main()
         {"clearing-drops-the-held-fix", clearingDropsTheHeldFix},
         {"a-clear-ends-the-repeats-and-a-new-fix-resumes-them", aClearEndsTheRepeatsAndANewFixResumesThem},
         {"stops-at-power-off-and-starts-fresh", stopsAtPowerOffAndStartsFreshAtTheNextPowerOn},
+        {"a-reopened-receiver-never-reports-the-session-before", aReopenedReceiverNeverReportsTheSessionBefore},
+        {"a-report-made-while-off-is-the-next-sessions", aReportMadeWhileTheReceiverIsOffIsTheNextSessions},
+        {"a-guest-reset-drops-the-held-fix-too", aGuestResetDropsTheHeldFixToo},
         {"ignores-a-power-message-it-does-not-understand", ignoresAPowerMessageItDoesNotUnderstand},
         {"returns-a-buffer-it-cannot-fill", returnsABufferItCannotFill},
         {"a-reset-powers-the-receiver-off", aResetPowersTheReceiverOff},

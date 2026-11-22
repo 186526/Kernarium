@@ -216,6 +216,14 @@ void Endpoint::setPowered(bool powered, std::int64_t nowUtcNs)
         if (powered_ == powered)
             return;
         powered_ = powered;
+        if (!powered && source_ == nullptr) {
+            // The session is over, and what the host reported belongs to it:
+            // a quick reopen must not be given the position again before the
+            // host has said whether it still stands. A report made after this
+            // is the next session's.
+            reported_.reset();
+            ++withdrawals_;
+        }
         if (source_ != nullptr)
             source_->powerChanged(powered, nowUtcNs);
         notify = observer_;
