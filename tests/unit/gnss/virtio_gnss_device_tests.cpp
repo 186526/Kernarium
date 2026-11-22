@@ -33,6 +33,7 @@ using uml::virtio::VhostUserQueueAction;
 
 constexpr std::int64_t second = 1'000'000'000;
 constexpr std::int64_t start = 1'794'318'330 * second;
+constexpr std::int64_t wireTick = 10'000'000;
 
 Fix fixAt(std::int64_t utcNs, double latitude = 35.6895)
 {
@@ -325,10 +326,75 @@ void aWallClockCorrectionNeverMakesASampleYounger()
 
     // The wall clock is corrected back to five seconds after the measurement.
     // The receiver has held the sample 71 seconds, whatever UTC says now.
+    // The guest has been told start + 70 s, so the epoch is a wire tick
+    // beyond it, whatever the clock says.
     guest.stepClock(-(guest.now - (start + 5 * second)));
     guest.now += second;
     require(guest.takeNext() ==
-            uml::gnss::nmeaEpoch(repeated(fixAt(start), guest.now, 99.5), guest.now));
+            uml::gnss::nmeaEpoch(repeated(fixAt(start), start + 70 * second + wireTick, 99.5),
+                                 guest.now));
+}
+
+void aBackwardClockStepKeepsTheTimesRising()
+{
+    Guest guest;
+    guest.endpoint->report(fixAt(start));
+    guest.power(true);
+    require(guest.takeNext() == uml::gnss::nmeaEpoch(fixAt(start), start));
+    guest.now = start + 30 * second;
+    require(guest.takeNext() ==
+            uml::gnss::nmeaEpoch(repeated(fixAt(start), guest.now, 38.0), guest.now));
+
+    // The wall clock is stepped back a minute: the time the guest is told
+    // goes on from the last one, one wire tick at a time.
+    guest.stepClock(-60 * second);
+    for (int i = 1; i <= 3; ++i) {
+        guest.now += second;
+        require(guest.takeNext() ==
+                uml::gnss::nmeaEpoch(
+                    repeated(fixAt(start), start + 30 * second + i * wireTick, 38.0 + 1.5 * i),
+                    guest.now));
+    }
+
+    // Once the clock has passed the last time it is the epoch's time again.
+    // The sample has been held 105 s by then: the step did not make it younger.
+    guest.now = start + 45 * second;
+    require(guest.takeNext() ==
+            uml::gnss::nmeaEpoch(repeated(fixAt(start), guest.now, 8.0 + 1.5 * 95), guest.now));
+}
+
+void aMeasurementInTheSameWireTickIsNotTheSameTime()
+{
+    Guest guest;
+    guest.endpoint->report(fixAt(start));
+    guest.power(true);
+    require(guest.takeNext() == uml::gnss::nmeaEpoch(fixAt(start), start));
+
+    // A fix measured three milliseconds after the first is later by the
+    // clock, and the same hundredth of a second to the guest: it is told the
+    // epoch's time instead.
+    guest.now = start + second;
+    guest.endpoint->report(fixAt(start + 3'000'000, 36.0));
+    require(guest.takeNext() == uml::gnss::nmeaEpoch(fixAt(guest.now, 36.0), guest.now));
+
+    // One wire tick later is a time of its own.
+    guest.now = start + 2 * second;
+    guest.endpoint->report(fixAt(start + second + 3'000'000 + wireTick, 37.0));
+    require(guest.takeNext() ==
+            uml::gnss::nmeaEpoch(fixAt(start + second + 3'000'000 + wireTick, 37.0), guest.now));
+}
+
+void aMeasurementFromTheFutureDoesNotSetTheWatermark()
+{
+    Guest guest;
+    guest.endpoint->report(fixAt(start + 100 * second));
+    // The wall clock goes back before the first epoch is made.
+    guest.stepClock(-60 * second);
+    guest.power(true);
+    require(guest.takeNext() == uml::gnss::nmeaEpoch(fixAt(guest.now), guest.now));
+    guest.now += second;
+    require(guest.takeNext() ==
+            uml::gnss::nmeaEpoch(repeated(fixAt(guest.now - second), guest.now), guest.now));
 }
 
 void anExpiredSampleStaysRetiredUntilAnotherReport()
@@ -742,6 +808,11 @@ int main()
         {"holds-an-approximate-fix-for-twenty-minutes", holdsAnApproximateFixForTwentyMinutes},
         {"a-wall-clock-correction-never-makes-a-sample-younger",
          aWallClockCorrectionNeverMakesASampleYounger},
+        {"a-backward-clock-step-keeps-the-times-rising", aBackwardClockStepKeepsTheTimesRising},
+        {"a-measurement-in-the-same-wire-tick-is-not-the-same-time",
+         aMeasurementInTheSameWireTickIsNotTheSameTime},
+        {"a-measurement-from-the-future-does-not-set-the-watermark",
+         aMeasurementFromTheFutureDoesNotSetTheWatermark},
         {"an-expired-sample-stays-retired", anExpiredSampleStaysRetiredUntilAnotherReport},
         {"a-sleeping-host-still-ages-the-sample", aSleepingHostStillAgesTheSample},
         {"a-reported-fix-is-aged-by-the-clocks-of-the-host", aReportedFixIsAgedByTheClocksOfTheHost},

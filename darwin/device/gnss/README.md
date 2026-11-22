@@ -49,10 +49,13 @@ the period. An epoch is six sentences of talker `GN`, each ended by CR LF, in
 this order: `GGA`, `RMC`, `GSA`, `GST`, `VTG` and the proprietary `$PKRNF`. A
 field the host does not know is empty, never zero. Coordinates are
 `ddmm.mmmmmmm` and `dddmm.mmmmmmm` (1e-7 minute). A fix's sentences carry its
-own UTC time while the fix is fresh (at most 10 seconds old) and that time has
-not been written yet; a repeat of a held fix carries the epoch's time, so the
-time of every epoch with a fix is later than the one before. With no fix the
-sentences carry the current UTC time.
+own UTC time while the fix is fresh (at most 10 seconds old) and that time
+falls in a later hundredth of a second (the time's resolution) than the last
+one written; a repeat of a held fix carries the epoch's time. Whatever the
+clock does, the time of every epoch with a fix is at least one hundredth
+beyond the one before: after a step back of the wall clock the times go on
+from the last one written. With no fix the sentences carry the current UTC
+time.
 
 | | precise | approximate | no fix |
 |---|---|---|---|

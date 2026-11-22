@@ -7,8 +7,8 @@
 #include <chrono>
 #include <cstdint>
 #include <functional>
-#include <limits>
 #include <memory>
+#include <optional>
 #include <string>
 
 namespace uml::gnss {
@@ -69,8 +69,9 @@ private:
     std::string epoch_;
     std::size_t delivered_ {};
     std::uint64_t seenGeneration_ {};
-    /* The time the newest epoch with a fix wrote: the next one's is later. */
-    std::int64_t lastFixNs_ {std::numeric_limits<std::int64_t>::min()};
+    /* The step of the stream's clock of the newest epoch with a fix: the
+     * next one's is later. */
+    std::optional<std::int64_t> lastStep_;
 };
 
 } // namespace uml::gnss

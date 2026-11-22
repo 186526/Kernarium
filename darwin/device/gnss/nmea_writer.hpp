@@ -10,6 +10,19 @@
 
 namespace uml::gnss {
 
+/* The finest step of the time an epoch carries: a hundredth of a second,
+ * truncated. Two times in the same step are the same time to the guest. */
+inline constexpr std::int64_t nmeaTimeStepNs = 10'000'000;
+
+/* The step of the stream's clock that `utcNs` falls in. */
+[[nodiscard]] constexpr std::int64_t nmeaTimeStep(std::int64_t utcNs) noexcept
+{
+    auto step = utcNs / nmeaTimeStepNs;
+    if (utcNs % nmeaTimeStepNs != 0 && utcNs < 0)
+        --step;
+    return step;
+}
+
 /* The XOR of the characters between '$' and '*', which `body` is. */
 [[nodiscard]] std::uint8_t nmeaChecksum(std::string_view body) noexcept;
 

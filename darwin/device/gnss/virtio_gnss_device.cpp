@@ -7,7 +7,6 @@
 
 #include <algorithm>
 #include <cstring>
-#include <limits>
 #include <stdexcept>
 
 namespace uml::gnss {
@@ -78,13 +77,21 @@ void VirtioGnssDevice::makeEpoch()
     std::optional<Fix> fix;
     if (const auto held = endpoint_->snapshot(time).held) {
         fix = held->fix;
-        // The guest reports each time once, so a fix is written with its own
-        // time only while that is fresh and was not written before; every
-        // repeat carries the epoch's time, as a receiver that measured it
-        // again would.
-        if (fix->utcNs <= lastFixNs_ || held->ageNs > freshNs)
-            fix->utcNs = time;
-        lastFixNs_ = fix->utcNs;
+        // The guest reports each time once, and the wall clock may step back,
+        // so the time an epoch carries is chosen by what was written before,
+        // at the resolution of the stream: a fix keeps its own time only while
+        // that is fresh and a step later than the last one written (a
+        // measurement cannot lie in the future, so it is never later than the
+        // epoch); every other epoch carries the epoch's time, as a receiver
+        // that measured it again would, and never less than one step beyond
+        // the last time written.
+        const bool own = held->ageNs <= freshNs &&
+            (!lastStep_ || nmeaTimeStep(fix->utcNs) > *lastStep_);
+        auto stamp = own ? std::min(fix->utcNs, time) : time;
+        if (lastStep_)
+            stamp = std::max(stamp, (*lastStep_ + 1) * nmeaTimeStepNs);
+        fix->utcNs = stamp;
+        lastStep_ = nmeaTimeStep(stamp);
     }
     epoch_ = nmeaEpoch(fix, time);
     delivered_ = 0;
@@ -99,7 +106,7 @@ void VirtioGnssDevice::setPower(bool powered)
         // A report that came while the receiver was off is already in the
         // epoch, so it needs no second one.
         seenGeneration_ = endpoint_->generation();
-        lastFixNs_ = std::numeric_limits<std::int64_t>::min();
+        lastStep_.reset();
         endpoint_->setPowered(true, now());
         makeEpoch();
         endpoint_->startTimer(period_);
@@ -110,7 +117,7 @@ void VirtioGnssDevice::setPower(bool powered)
         endpoint_->stopTimer();
         epoch_.clear();
         delivered_ = 0;
-        lastFixNs_ = std::numeric_limits<std::int64_t>::min();
+        lastStep_.reset();
         endpoint_->setPowered(false, now());
     }
 }
