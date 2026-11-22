@@ -257,7 +257,7 @@ final class AppModel {
     /// Settings' "Use the whole inner screen" on a folding iPhone: the guest
     /// takes the strip the home indicator keeps too. Kept for the install
     /// (`WholeInnerDisplayPreference`).
-    var wholeInnerDisplay = true
+    var wholeInnerDisplay = WholeInnerDisplayPreference.defaultIsOn
 
     var sessionPreset = SessionPreset()
     var session = SessionState() {

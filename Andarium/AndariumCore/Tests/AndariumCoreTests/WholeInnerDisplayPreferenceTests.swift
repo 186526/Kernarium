@@ -12,8 +12,15 @@ struct WholeInnerDisplayPreferenceTests {
         return defaults
     }
 
-    @Test func aFreshInstallUsesTheWholeInnerScreen() {
-        #expect(WholeInnerDisplayPreference(defaults: defaults()).isOn)
+    @Test func aFreshInstallStartsOnTheDefault() {
+        #expect(WholeInnerDisplayPreference(defaults: defaults()).isOn == WholeInnerDisplayPreference.defaultIsOn)
+    }
+
+    /// A value that is not a Boolean is no value: the default stands.
+    @Test func aStoredValueThatIsNoBooleanLeavesTheDefault() {
+        let store = defaults()
+        store.set("yes", forKey: WholeInnerDisplayPreference.key)
+        #expect(WholeInnerDisplayPreference(defaults: store).isOn == WholeInnerDisplayPreference.defaultIsOn)
     }
 
     @Test func whatThePersonSetsIsKept() {

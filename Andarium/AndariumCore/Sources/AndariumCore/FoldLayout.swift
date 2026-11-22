@@ -191,7 +191,7 @@ public struct SessionPlan: Equatable, Sendable {
     /// it always was. `wholeInnerDisplay` is Settings' "Use the whole inner
     /// screen": off, the guest stays above the home indicator's strip, in the
     /// session's safe area, as it does on an iPhone.
-    public init?(_ reading: FoldReading, wholeInnerDisplay: Bool = true) {
+    public init?(_ reading: FoldReading, wholeInnerDisplay: Bool = WholeInnerDisplayPreference.defaultIsOn) {
         let pose = reading.pose
         guard pose.folds else { return nil }
         let safe = reading.sessionSafeArea

@@ -89,7 +89,7 @@ struct FoldPoseTests {
             let read = reading(pose, statusBarHidden: false)
             #expect(HomePages(read, frame: read.safeArea) == nil, "\(pose)")
             #expect(FoldSheet.detentHeight(read) == nil, "\(pose)")
-            let plan = try #require(SessionPlan(reading(pose)))
+            let plan = try #require(SessionPlan(reading(pose), wholeInnerDisplay: true))
             #expect(plan.keys == .edge && plan.hud == plan.guest, "\(pose)")
             #expect(FoldHalves(read) == nil, "\(pose)")
         }
@@ -162,8 +162,18 @@ struct FoldPoseTests {
 }
 
 struct SessionPlanTests {
+    /// The plan with "Use the whole inner screen" on: the tests of this suite state the switch they run with,
+    /// so that the default (`WholeInnerDisplayPreference.defaultIsOn`) is one line to change.
     private func plan(_ pose: Pose, statusBarHidden: Bool = true) throws -> SessionPlan {
-        try #require(SessionPlan(reading(pose, statusBarHidden: statusBarHidden)))
+        try #require(SessionPlan(reading(pose, statusBarHidden: statusBarHidden), wholeInnerDisplay: true))
+    }
+
+    @Test func theDefaultSwitchIsTheOneNamedConstant() throws {
+        for pose in [Pose.cover, .upright(bent: true), .upright(bent: false), .turned(bent: true), .turned(bent: false)] {
+            #expect(
+                SessionPlan(reading(pose)) == SessionPlan(reading(pose), wholeInnerDisplay: WholeInnerDisplayPreference.defaultIsOn),
+                "\(pose)")
+        }
     }
 
     // MARK: Cover
@@ -260,7 +270,7 @@ struct SessionPlanTests {
 
     @Test func flatNothingOfTheSessionIsPlacedByTheFoldAsOnAnIPad() throws {
         for pose in [Pose.upright(bent: false), .turned(bent: false)] {
-            let plan = try #require(SessionPlan(reading(pose)))
+            let plan = try #require(SessionPlan(reading(pose), wholeInnerDisplay: true))
             #expect(plan.keys == .edge, "\(pose)")
             #expect(plan.hud == plan.guest, "\(pose)")
         }
