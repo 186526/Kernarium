@@ -25,6 +25,7 @@ namespace {
 
 using namespace gnssdevicetest;
 using andarium::gnss::ReportPacer;
+using andarium::gnss::listener_sentences;
 using andarium::gnss::make_location;
 using uml::gnss::Fix;
 namespace nmea = andarium::gnss::nmea;
@@ -81,6 +82,8 @@ struct Hal final {
     {
         for (const nmea::Epoch& epoch : parser.feed(bytes)) {
             ++epochs;
+            for (auto& sentence : listener_sentences(epoch))
+                listener.push_back(std::move(sentence));
             if (epoch.position.fix_class == nmea::FixClass::none)
                 continue;
             positions.push_back(epoch.position.latitude);
@@ -103,6 +106,8 @@ struct Hal final {
     /* The latitude of every epoch the parser completed with a position,
      * whether or not it became a report. */
     std::vector<double> positions;
+    /* Every sentence an NMEA listener of the framework would be given. */
+    std::vector<std::string> listener;
     std::vector<Report> reported;
 };
 
@@ -287,6 +292,34 @@ void aSampleOfferedAgainAfterTheClockMovedBackIsStillOld()
     require(hal.positions.size() == 1);
 }
 
+void aClearedApproximateEpochGivesAListenerNothingOfItsPosition()
+{
+    Guest guest;
+    Hal hal;
+    Fix area = fixAt(start);
+    area.approximate = true;
+    area.horizontalAccuracy = 5000.0;
+    area.speed = 2.0;
+    area.course = 90.0;
+    guest.endpoint->report(area);
+    guest.power(true);
+    require(hal.read(guest));
+
+    guest.endpoint->clear();
+    hal.drain(guest);
+    guest.serve();
+    hal.drain(guest);
+    require(hal.positions.empty());
+    // The listener heard the epochs that carry no position, and nothing of
+    // the one that did: no altitude, no speed (3.89 knots), no course.
+    require(!hal.listener.empty());
+    for (const auto& sentence : hal.listener) {
+        require(sentence.find(",40.0,M") == std::string::npos);
+        require(sentence.find("3.89") == std::string::npos);
+        require(sentence.find("3541.3700000") == std::string::npos);
+    }
+}
+
 void aStepBackOfTheWallClockStillReachesAndroid()
 {
     Guest guest;
@@ -343,6 +376,8 @@ int main()
         {"a-power-cycle-mid-epoch", aPowerCycleMidEpochGivesAndroidOnlyTheNextSessionsPosition},
         {"a-replacement-does-not-renew-the-epoch-in-progress", aReplacementDoesNotRenewTheEpochInProgress},
         {"a-sample-offered-again-after-the-clock-moved-back", aSampleOfferedAgainAfterTheClockMovedBackIsStillOld},
+        {"a-cleared-approximate-epoch-gives-a-listener-nothing",
+         aClearedApproximateEpochGivesAListenerNothingOfItsPosition},
         {"a-step-back-of-the-wall-clock", aStepBackOfTheWallClockStillReachesAndroid},
         {"two-measurements-a-millisecond-apart", twoMeasurementsAMillisecondApartAreTwoReportsToAndroid},
     };
