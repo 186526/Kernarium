@@ -414,6 +414,64 @@ struct LocationAccessMappingTests {
         #expect(HostLocation().lastKnown() == nil)
     }
 
+    /// A host over defaults of its own, which the test removes.
+    private func host() throws -> (HostLocation, UserDefaults, String) {
+        let name = "andarium-host-location-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        return (HostLocation(defaults: defaults), defaults, name)
+    }
+
+    /// A reading measured at `date`, `accuracy` meters uncertain.
+    private func reading(at date: Date, accuracy: Double) -> CLLocation {
+        CLLocation(
+            coordinate: CLLocationCoordinate2D(latitude: 37.3349, longitude: -122.009), altitude: 0,
+            horizontalAccuracy: accuracy, verticalAccuracy: -1, timestamp: date)
+    }
+
+    @Test func aReadingFromBeforeTheAccuracyWasReducedIsNeverTheApproximateOne() throws {
+        let (host, defaults, name) = try host()
+        defer { defaults.removePersistentDomain(forName: name) }
+        let seen = Date(timeIntervalSince1970: 1_800_000_000)
+        // A 6 m reading was queued, and a 1,200 m one is the manager's last,
+        // both measured under the full grant.
+        let queued = reading(at: seen.addingTimeInterval(-5), accuracy: 6)
+        let cached = reading(at: seen.addingTimeInterval(-3600), accuracy: 1200)
+        #expect(host.fix(delivering: [queued], reduced: false, at: seen.addingTimeInterval(-1)) != nil)
+
+        // The person reduces Precise Location; iOS then hands them over
+        // tagged approximate. Neither is the guest's.
+        #expect(host.fix(delivering: [queued], reduced: true, at: seen) == nil)
+        #expect(host.fix(lastKnown: cached, reduced: true, at: seen) == nil)
+
+        // One measured since is, as the approximate position, and it stands
+        // for the batch over an older one.
+        let fresh = reading(at: seen.addingTimeInterval(1), accuracy: 5000)
+        let fix = try #require(host.fix(delivering: [queued, fresh], reduced: true, at: seen.addingTimeInterval(2)))
+        #expect(fix.approximate && fix.horizontalAccuracy == 5000)
+        #expect(fix.utcNanoseconds == 1_800_000_001_000_000_000)
+        #expect(host.fix(lastKnown: fresh, reduced: true, at: seen.addingTimeInterval(3)) != nil)
+    }
+
+    @Test func underTheFullGrantTheLastKnownPositionIsTheGuestsWhateverItsAge() throws {
+        let (host, defaults, name) = try host()
+        defer { defaults.removePersistentDomain(forName: name) }
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let old = reading(at: now.addingTimeInterval(-6 * 3600), accuracy: 8)
+        let fix = try #require(host.fix(lastKnown: old, reduced: false, at: now))
+        #expect(!fix.approximate && fix.horizontalAccuracy == 8)
+        #expect(host.fix(lastKnown: nil, reduced: false, at: now) == nil)
+    }
+
+    @Test func theGrantSeenIsKeptForTheNextRun() throws {
+        let (host, defaults, name) = try host()
+        defer { defaults.removePersistentDomain(forName: name) }
+        let seen = Date(timeIntervalSince1970: 1_800_000_000)
+        _ = host.fix(delivering: [], reduced: true, at: seen)
+        let kept = try JSONDecoder().decode(
+            LocationGrantHistory.self, from: try #require(defaults.data(forKey: HostLocation.grantKey)))
+        #expect(kept.approximate == true && kept.since == seen)
+    }
+
     @Test func theRuntimesFixCarriesAFlagForEachValidField() {
         let full = LocationFix(
             utcNanoseconds: 42, latitude: -33.8568, longitude: 151.2153, approximate: false, altitude: 3,

@@ -639,7 +639,11 @@ address space holds, so this is a fallback.
   passed on; leaving the front or the guest stopping its receiver withdraws
   nothing of the person's. An approximate position is
   passed as approximate, and a last known one finer than a reduced position
-  can be is not passed at all; the guest owns what apps see of it. The row is dimmed and off when iOS refuses, the device restricts
+  can be is not passed at all. A position carries no mark of the accuracy
+  granted when it was measured, so under reduced accuracy only one measured
+  since Andarium first saw that grant is passed (the last known position and a
+  batch still on its way may predate it); the record is kept across runs, and
+  the full grant needs none. The guest owns what apps see of it. The row is dimmed and off when iOS refuses, the device restricts
   location or Location Services are off, and says Approximate location, with an
   explanation and Settings, when Precise Location is off. No test reads a real
   location.

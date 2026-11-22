@@ -1811,6 +1811,9 @@ final class LiveRuntime: RuntimeDriver {
     private func didBecomeActive() {
         print(ConsoleReport.application(active: true))
         active = true
+        // What iOS allows now is read before anything starts from the old
+        // grant: updating the guest's rotation also sets the location session.
+        model?.location?.refresh()
         updateGuestRotation()
         if normalRun {
             thermalMonitor.refresh()
@@ -1824,7 +1827,6 @@ final class LiveRuntime: RuntimeDriver {
         // room while Andarium was away: the screen says what is free now.
         if model.spacePause != nil { model.spacePause?.freeBytes = free }
         model.microphone?.refresh()
-        model.location?.refresh()
         model.camera?.refresh()
     }
 

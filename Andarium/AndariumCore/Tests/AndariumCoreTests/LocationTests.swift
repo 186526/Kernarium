@@ -623,6 +623,70 @@ struct LocationFixTests {
     }
 }
 
+/// Which accuracy iOS had granted when a position was measured, judged from
+/// when the grant was first seen.
+struct LocationGrantHistoryTests {
+    private func date(_ seconds: Double) -> Date { Date(timeIntervalSince1970: seconds) }
+
+    @Test func nothingIsAdmittedBeforeAGrantHasBeenSeen() {
+        let history = LocationGrantHistory()
+        #expect(!history.admits(measuredAt: date(1_800_000_000)))
+    }
+
+    @Test func underTheFullGrantAnyPositionIsAdmitted() {
+        var history = LocationGrantHistory()
+        history.observe(approximate: false, at: date(1_800_000_100))
+        #expect(history.admits(measuredAt: date(1_700_000_000)))
+        #expect(history.admits(measuredAt: date(1_800_000_200)))
+    }
+
+    @Test func underTheReducedGrantOnlyWhatWasMeasuredSinceItWasSeenIsAdmitted() {
+        var history = LocationGrantHistory()
+        history.observe(approximate: false, at: date(1_800_000_000))
+        // The person reduces Precise Location, and the application sees it.
+        let reduced = history.observe(approximate: true, at: date(1_800_000_100))
+        #expect(reduced)
+        // A cached position and a queued reading from before are of the
+        // precise grant, whatever the manager now tags them.
+        #expect(!history.admits(measuredAt: date(1_800_000_000)))
+        #expect(!history.admits(measuredAt: date(1_800_000_099.9)))
+        #expect(history.admits(measuredAt: date(1_800_000_100)))
+        #expect(history.admits(measuredAt: date(1_800_000_500)))
+    }
+
+    @Test func theSameGrantSeenAgainChangesNothing() {
+        var history = LocationGrantHistory()
+        history.observe(approximate: true, at: date(1_800_000_100))
+        let again = history.observe(approximate: true, at: date(1_800_000_900))
+        #expect(!again)
+        #expect(history.since == date(1_800_000_100))
+    }
+
+    @Test func eachChangeStartsANewPeriod() {
+        var history = LocationGrantHistory()
+        history.observe(approximate: true, at: date(1_800_000_100))
+        history.observe(approximate: false, at: date(1_800_000_200))
+        history.observe(approximate: true, at: date(1_800_000_300))
+        #expect(!history.admits(measuredAt: date(1_800_000_250)))
+        #expect(history.admits(measuredAt: date(1_800_000_300)))
+    }
+
+    @Test func theRecordIsKeptAcrossRuns() throws {
+        var history = LocationGrantHistory()
+        history.observe(approximate: true, at: date(1_800_000_100))
+        let kept = try JSONDecoder().decode(LocationGrantHistory.self, from: JSONEncoder().encode(history))
+        #expect(kept == history)
+        // The same grant at the next launch is not a change.
+        var next = kept
+        let same = next.observe(approximate: true, at: date(1_800_090_000))
+        #expect(!same)
+        #expect(next.admits(measuredAt: date(1_800_000_200)))
+        // A grant that changed while the application was away is.
+        let changed = next.observe(approximate: false, at: date(1_800_090_000))
+        #expect(changed)
+    }
+}
+
 struct LocationAuthorizationTests {
     @Test func onlyAllowedAccessReadsAndOnlyReducedAccessIsApproximate() {
         let all: [LocationAuthorization] = [.notDetermined, .servicesOff, .restricted, .denied, .precise, .approximate]
