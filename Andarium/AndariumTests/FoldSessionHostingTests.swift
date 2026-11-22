@@ -142,6 +142,10 @@ struct FoldSessionHostingTests {
         var pose: Pose
         /// The scene reports no hinge, as an iPad does, in the pose's own window.
         let plain: Bool
+        /// Whether the scene fills its screen, which decides whether a run defers the bottom edge's gesture
+        /// (`SessionGestureDeferral`). Every pose is tested as a scene that does, whatever window the test
+        /// runs in (a Mac's is no screen's size); a test turns it off to see a window.
+        var fillsScreen = true
         private(set) var guest: GuestMetalView!
 
         /// `phase` is what the root shows; Home and the boot have no guest's
@@ -165,6 +169,7 @@ struct FoldSessionHostingTests {
             controller = AndariumHostingController(rootView: AnyView(RootView(entry: entry).environment(model)), model: model)
             model.driver = driver
             controller.foldReader.stub = { [unowned self] in self.plain ? nil : self.pose.reading }
+            controller.inputsSource = { [weak self] in self?.sceneInputs() }
             container.view.backgroundColor = .black
             lease.window.rootViewController = container
             container.view.addSubview(holder)
@@ -205,6 +210,25 @@ struct FoldSessionHostingTests {
         }
 
         enum Failure: Error { case noDisplay }
+
+        /// What the scene root reads of the scene: the pose's window, which fills its screen or does not.
+        private func sceneInputs() -> SceneUpdateInputs? {
+            guard let scene = controller.view.window?.windowScene else { return nil }
+            let size = pose.reading.window.size
+            return SceneUpdateInputs(
+                scene: ObjectIdentifier(scene), driver: model.driver.map { ObjectIdentifier($0) },
+                sceneSize: size,
+                screenSize: fillsScreen ? size : CGSize(width: size.width + 120, height: size.height + 120),
+                interfaceOrientation: scene.effectiveGeometry.interfaceOrientation.rawValue, phase: model.phase,
+                interfaceRotates: controller.interfaceRotates)
+        }
+
+        /// Asks the root to read the scene again, as a geometry change of the scene does.
+        func sceneDidChange() {
+            controller.view.setNeedsLayout()
+            controller.view.layoutIfNeeded()
+            controller.sceneGeometryDidChange()
+        }
 
         func end() {
             // The session ends first, so that the root hands the window back.
@@ -531,6 +555,38 @@ struct FoldSessionHostingTests {
         }
         // The guest still has the whole display, or the safe area when the switch is off.
         #expect(near(rig.guestFrame, pose.guest(whole: whole)), "\(pose), whole \(whole): the guest is at \(rig.guestFrame)")
+    }
+
+    /// The guest takes the strip the home indicator keeps only where a swipe from the bottom reaches it: a run in
+    /// a scene that does not fill its screen defers no edge, and nor does Recovery. The switch stays on, and the
+    /// guest is above the strip until the run defers the edge again.
+    @Test(arguments: [Pose.uprightFlat, .turnedFlat])
+    func aSceneThatDoesNotFillItsScreenKeepsTheGuestAboveTheStrip(_ pose: Pose) async throws {
+        let rig = try await Rig(pose, whole: true, test: self)
+        defer { rig.end() }
+        #expect(await eventually { near(rig.guestFrame, pose.guest(whole: true)) }, "\(pose): the guest is at \(rig.guestFrame)")
+        rig.fillsScreen = false
+        rig.sceneDidChange()
+        #expect(
+            await eventually { rig.controller.view.layoutIfNeeded(); return near(rig.guestFrame, pose.guest(whole: false)) },
+            "\(pose): in a window the guest is at \(rig.guestFrame)")
+        #expect(rig.model.wholeInnerDisplay, "\(pose): the person's switch is untouched")
+        #expect(rig.model.sessionPlan?.guest == pose.guest(whole: false), "\(pose)")
+        rig.fillsScreen = true
+        rig.sceneDidChange()
+        #expect(
+            await eventually { rig.controller.view.layoutIfNeeded(); return near(rig.guestFrame, pose.guest(whole: true)) },
+            "\(pose): full screen again the guest is at \(rig.guestFrame)")
+    }
+
+    @Test(arguments: [Pose.uprightFlat, .turnedFlat])
+    func recoveryKeepsTheGuestAboveTheStrip(_ pose: Pose) async throws {
+        let rig = try await Rig(pose, phase: .running(.recovery), whole: true, test: self)
+        defer { rig.end() }
+        #expect(
+            await eventually { rig.controller.view.layoutIfNeeded(); return near(rig.guestFrame, pose.guest(whole: false)) },
+            "\(pose): in Recovery the guest is at \(rig.guestFrame)")
+        #expect(rig.model.wholeInnerDisplay && !rig.model.sessionDefersBottomEdge, "\(pose)")
     }
 
     /// Flat, the session is the iPad's and nothing is placed by the fold: the

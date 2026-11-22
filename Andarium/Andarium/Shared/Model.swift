@@ -253,11 +253,20 @@ final class AppModel {
     /// Where the scene is: `.plain` unless the display folds.
     var foldPose: FoldPose { fold?.pose ?? .plain }
     /// The session's layout on a folding display; nil elsewhere.
-    var sessionPlan: SessionPlan? { fold.flatMap { SessionPlan($0, wholeInnerDisplay: wholeInnerDisplay) } }
+    var sessionPlan: SessionPlan? {
+        fold.flatMap { SessionPlan($0, wholeInnerDisplay: wholeInnerDisplay && sessionDefersBottomEdge) }
+    }
     /// Settings' "Use the whole inner screen" on a folding iPhone: the guest
-    /// takes the strip the home indicator keeps too. Kept for the install
+    /// takes the strip the home indicator keeps too, where the session defers
+    /// the bottom edge (`sessionDefersBottomEdge`). Kept for the install
     /// (`WholeInnerDisplayPreference`).
     var wholeInnerDisplay = WholeInnerDisplayPreference.defaultIsOn
+    /// Whether a run in this scene defers the bottom edge's system gesture
+    /// (`SessionGestureDeferral.defersBottomEdge`), which the scene's root
+    /// reads. A swipe from the bottom reaches the guest only then, so only
+    /// then does the guest take the strip the home indicator keeps. True until
+    /// the root says otherwise.
+    var sessionDefersBottomEdge = true
 
     var sessionPreset = SessionPreset()
     var session = SessionState() {
