@@ -634,10 +634,16 @@ frame with Settings' "Use the whole inner screen" on and off, nothing of
 Andarium's on the fold, the keys (dragged as low as they go), the statistics
 and a notice inside the safe area whatever the guest takes, the guest above the
 strip in Recovery and in a window, the guest kept and resized once where its
-shape changes, and the rotation rule. `TheRealDisplay` reads the iPhone Duo
-Simulator's own display in the pose a harness put it in
+shape changes and once when Settings' switch is turned during a run, Home's
+Resolution following the switch, and the rotation rule. `TheRealDisplay` reads
+the iPhone Duo Simulator's own display in the pose a harness put it in
 (`TEST_RUNNER_ANDARIUM_FOLD_POSE`; a harness outside the repository poses the
 Simulator, which no Xcode control does) and checks nothing without it.
+`WholeInnerScreenSwitchTests` check that Settings' row is there only where the
+display folds and that VoiceOver reaches its switch and the button of its note
+as two labelled elements; `WholeInnerScreenUITests` (`AndariumPreviewUITests`)
+read the same in the preview's accessibility tree on the iPhone Duo Simulator
+and skip on any other device.
 
 The opt-in suites each need a `TEST_RUNNER_ANDARIUM_*` switch that the suite's
 header names: rotation, motion compatibility, power-off and over-vsock,

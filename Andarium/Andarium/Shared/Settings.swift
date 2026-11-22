@@ -420,31 +420,38 @@ struct SessionSettingsSheet: View {
     /// On a folding iPhone, whether the guest takes the whole inner screen,
     /// the strip the home indicator keeps included, where the session defers
     /// the bottom edge's system gesture (`SessionPlan`).
+    ///
+    /// The switch and the note's button are two elements side by side, as
+    /// VoiceOver reads them: a button inside a toggle's label is part of the
+    /// toggle's one element and cannot be reached. The switch carries the
+    /// title, so the words beside it are for the eye, and it is read first.
     private var innerScreen: some View {
         Section {
-            Toggle(isOn: Binding(get: { model.wholeInnerDisplay }, set: { on in
-                withAnimation(.snappy) { model.wholeInnerDisplay = on }
-            })) {
-                HStack(spacing: 6) {
-                    rowLabel("Use the whole inner screen", symbol: "rectangle.inset.filled")
-                    Button {
-                        wholeInnerDisplayInfo = true
-                    } label: {
-                        Image(systemName: "info.circle")
-                            .foregroundStyle(.secondary)
-                    }
-                    .buttonStyle(.borderless)
-                    .accessibilityLabel("About Use the whole inner screen")
-                    .accessibilityIdentifier("wholeInnerDisplayInfo")
-                    .popover(isPresented: $wholeInnerDisplayInfo) {
-                        Text("Available for iPhone Duo")
-                            .font(.subheadline)
-                            .padding()
-                            .presentationCompactAdaptation(.popover)
-                    }
+            HStack(spacing: 6) {
+                rowLabel("Use the whole inner screen", symbol: "rectangle.inset.filled")
+                    .accessibilityHidden(true)
+                Button {
+                    wholeInnerDisplayInfo = true
+                } label: {
+                    Image(systemName: "info.circle")
+                        .foregroundStyle(.secondary)
                 }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("About Use the whole inner screen")
+                .accessibilityIdentifier("wholeInnerDisplayInfo")
+                .popover(isPresented: $wholeInnerDisplayInfo) {
+                    Text("Available for iPhone Duo")
+                        .font(.subheadline)
+                        .padding()
+                        .presentationCompactAdaptation(.popover)
+                }
+                Spacer(minLength: 8)
+                Toggle("Use the whole inner screen", isOn: Binding(
+                    get: { model.wholeInnerDisplay }, set: { model.setWholeInnerDisplay($0) }))
+                .labelsHidden()
+                .accessibilitySortPriority(1)
+                .accessibilityIdentifier("wholeInnerDisplay")
             }
-            .accessibilityIdentifier("wholeInnerDisplay")
         }
     }
 

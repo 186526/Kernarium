@@ -589,6 +589,61 @@ struct FoldSessionHostingTests {
         #expect(rig.model.wholeInnerDisplay && !rig.model.sessionDefersBottomEdge, "\(pose)")
     }
 
+    /// Settings' "Use the whole inner screen" changed during a run resizes the guest once, to the size the
+    /// switch's state gives, through the same view-driven resize as a turn of the display: the guest's display is
+    /// the one view throughout and takes no size in between, whatever the animation of the change does.
+    @Test(arguments: [Pose.uprightBook, .uprightFlat, .turnedFlat])
+    func theSwitchChangedDuringARunResizesTheGuestOnce(_ pose: Pose) async throws {
+        let rig = try await Rig(pose, whole: true, test: self)
+        defer { rig.end() }
+        let display = rig.guest!
+        #expect(await eventually { near(rig.guestFrame, pose.guest(whole: true)) })
+        var sizes: [CGSize] = [display.bounds.size]
+        let observation = display.layer.observe(\.bounds, options: [.new]) { layer, _ in
+            MainActor.assumeIsolated {
+                if layer.bounds.size != sizes.last { sizes.append(layer.bounds.size) }
+            }
+        }
+        defer { observation.invalidate() }
+        for whole in [false, true, false] {
+            let before = sizes.count
+            rig.model.setWholeInnerDisplay(whole)
+            #expect(await eventually { near(rig.guestFrame, pose.guest(whole: whole)) }, "\(pose), whole \(whole): at \(rig.guestFrame)")
+            // Long enough for the animation of the change to have ended.
+            try await Task.sleep(for: .milliseconds(700))
+            rig.controller.view.layoutIfNeeded()
+            let took = sizes.suffix(sizes.count - before)
+            #expect(took.count == 1, "\(pose), whole \(whole): the display took the sizes \(Array(took))")
+            if let size = took.last {
+                let want = pose.guest(whole: whole).size
+                #expect(abs(size.width - want.width) < 0.34 && abs(size.height - want.height) < 0.34, "\(size) is not \(want)")
+            }
+            #expect(rig.guest === display, "\(pose), whole \(whole): the guest's display was replaced")
+            #expect(rig.model.phase == .running(.normal))
+        }
+    }
+
+    /// Home states the guest's resolution from the display the next start gives, and that follows the switch: the
+    /// row's words and the pixels the model reads.
+    @Test(arguments: [Pose.uprightFlat, .turnedFlat])
+    func homesResolutionFollowsTheSwitch(_ pose: Pose) async throws {
+        let rig = try await Rig(pose, phase: .home, withMachine: true, whole: true, test: self)
+        defer { rig.end() }
+        // A choice that is a point of the display to a pixel states the display's own size.
+        rig.model.chooseResolution(.points)
+        func stated() -> String? {
+            rig.controller.view.layoutIfNeeded()
+            return rig.labelled().first { $0.label.hasPrefix("Resolution, ") }?.label
+        }
+        for whole in [true, false, true] {
+            rig.model.setWholeInnerDisplay(whole)
+            let size = pose.guest(whole: whole).size
+            let words = "Resolution, \(Int(size.width)) by \(Int(size.height))"
+            #expect(await eventually { rig.model.displayPoints == size }, "\(pose), whole \(whole): points \(String(describing: rig.model.displayPoints))")
+            #expect(await eventually { stated()?.hasPrefix(words) ?? false }, "\(pose), whole \(whole): Home says \(String(describing: stated())), not \(words)")
+        }
+    }
+
     /// Flat, the session is the iPad's and nothing is placed by the fold: the
     /// statistics hang centred from the top of the display, across the fold.
     @Test(arguments: [Pose.uprightFlat, .turnedFlat])

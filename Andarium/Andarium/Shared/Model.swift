@@ -273,6 +273,14 @@ final class AppModel {
     /// then does the guest take the strip the home indicator keeps. True until
     /// the root says otherwise.
     var sessionDefersBottomEdge = true
+    /// Settings' "Use the whole inner screen". The change is not animated: an
+    /// animation would take the guest's display through every size in between,
+    /// and each is a resize of Android. The guest is resized once, as a turn
+    /// of the display does it, and the keys move on their own animation
+    /// (`FoldSessionOverlay`).
+    func setWholeInnerDisplay(_ on: Bool) {
+        wholeInnerDisplay = on
+    }
 
     var sessionPreset = SessionPreset()
     var session = SessionState() {

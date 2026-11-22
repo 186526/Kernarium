@@ -126,10 +126,11 @@ every screen is laid out as on an iPad of the same size and shape.
   not fill its screen, defer nothing, so the guest stays above the strip
   there. The side keys, the statistics, the notices and the deck stay in the
   safe area (`SessionPlan.controls`). Settings' "Use the whole inner screen"
-  (shown only on a folding iPhone, with an info button saying so; its default
-  is `WholeInnerDisplayPreference.defaultIsOn`, a harness launch starts with
-  it and keeps nothing) turns it off, and the guest then stays above the strip
-  as on an iPhone; the change resizes Android at once.
+  (shown only on a folding iPhone, with an info button saying so, which
+  VoiceOver reaches as an element of its own beside the switch; its default is
+  `WholeInnerDisplayPreference.defaultIsOn`, a harness launch starts with it
+  and keeps nothing) turns it off, and the guest then stays above the strip as
+  on an iPhone; the change resizes Android once, not animated.
 - **Other screens.** Bent, Home is one page each side of the fold; flat it is
   Home as on an iPad, one scrolling list with Start at the foot of the screen.
   Flat, Welcome, the boot, the busy, low-space and end cards, and the cards
