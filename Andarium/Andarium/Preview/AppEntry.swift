@@ -70,7 +70,9 @@ struct AppEntry {
     /// the card's Turn On, so a capture shows a change under way or failed.
     var talkBackAct: String?
     /// What the closed side keys fade to once left alone, in percent
-    /// ("-sideKeysIdleOpacity 20"), instead of the default.
+    /// ("-sideKeysIdleOpacity 20"). The preview's keys are fully opaque unless
+    /// a launch says so, whatever the person's default, so that a picture of
+    /// them is never taken part way through a fade.
     var sideKeysIdleOpacity: Int?
     /// How many seconds the closed side keys stay whole once left alone
     /// ("-sideKeysIdleDelay 6"), instead of three.
@@ -187,9 +189,7 @@ struct AppEntry {
             createRequirementBytes: PreviewData.createRequirementBytes
         )
         applyDisplay(to: model)
-        if let sideKeysIdleOpacity {
-            model.sideKeysIdleOpacity = SideKeysPreference.clampedIdleOpacity(Double(sideKeysIdleOpacity) / 100)
-        }
+        model.sideKeysIdleOpacity = SideKeysPreference.clampedIdleOpacity(Double(sideKeysIdleOpacity ?? 100) / 100)
         if let sideKeysIdleDelay { model.sideKeysIdleDelay = .seconds(max(sideKeysIdleDelay, 1)) }
         let files = MockGuestFiles()
         let browser = FileBrowserModel(backend: files)

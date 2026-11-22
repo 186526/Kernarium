@@ -767,7 +767,10 @@ address space holds, so this is a fallback.
   under a finger, or while VoiceOver, Switch Control, Reduce Transparency or
   Increase Contrast is on, or their tip shows, and a change of one of those
   starts the wait again (`SideKeysFade`). Only what they draw fades, so out of
-  sight at 0 percent they still open and move where they are.
+  sight at 0 percent they still open and move where they are. A harness
+  launch starts them fully opaque and keeps nothing, and the preview's are
+  opaque unless `-sideKeysIdleOpacity` says otherwise, so a capture never
+  catches a fade.
   Beside the closed keys their tip, while it shows, takes touches on its card
   alone (on a Mac, where an iPad app's popover keeps its dimming view, every
   touch), and it goes with the closed keys when they open or the session ends.

@@ -36,6 +36,23 @@ public struct SideKeysPreference {
         defaults.set(Self.clampedIdleOpacity(opacity), forKey: Self.key)
     }
 
+    /// How a launch begins.
+    public struct Launch: Equatable, Sendable {
+        /// What the closed keys fade to from the start.
+        public var idleOpacity: Double
+        /// Whether what the person sets from here on is kept. A harness's
+        /// launch decides for its run alone, so what the person chose stays.
+        public var keepsChanges: Bool
+    }
+
+    /// The start of a launch. A harness launch (`automated`) starts with the
+    /// keys fully opaque, so that a picture or a measurement of its run never
+    /// catches a fade, and keeps nothing; only a launch of the person's own
+    /// restores the kept value.
+    public func launch(automated: Bool) -> Launch {
+        automated ? Launch(idleOpacity: 1, keepsChanges: false) : Launch(idleOpacity: idleOpacity, keepsChanges: true)
+    }
+
     /// Between out of sight and fully opaque; a value that is no number is
     /// fully opaque.
     public static func clampedIdleOpacity(_ opacity: Double) -> Double {

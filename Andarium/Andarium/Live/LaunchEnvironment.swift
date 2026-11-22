@@ -206,6 +206,17 @@ extension AppEntry {
         preference.launch(automated: !isPersonsLaunch(overrides: overrides, environment: environment))
     }
 
+    /// How the closed side keys begin for a launch: what the person kept for
+    /// their own launch, and fully opaque, keeping nothing, for every launch
+    /// `isPersonsLaunch` refuses, so that a captured or measured run never
+    /// catches a fade or stores a change.
+    static func sideKeysLaunch(
+        overrides: LaunchOverrides, environment: [String: String],
+        preference: SideKeysPreference = SideKeysPreference()
+    ) -> SideKeysPreference.Launch {
+        preference.launch(automated: !isPersonsLaunch(overrides: overrides, environment: environment))
+    }
+
     /// The file in an isolated guest instance's directory whose number, in
     /// mebibytes, stands for the device's free space while it exists, so that
     /// a harness launch drives the run's low-space pause without filling the

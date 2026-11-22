@@ -293,6 +293,24 @@ struct PreferenceKeeperTests {
         }
     }
 
+    @Test func aLaunchThatDecidedTheSideKeysOpacityLeavesTheStoredChoice() async {
+        await withDefaults { defaults in
+            SideKeysPreference(defaults: defaults).keep(0.3)
+            let model = model()
+            model.sideKeysIdleOpacity = 1
+            model.sideKeysIdleOpacityDecidedByLaunch = true
+            #expect(model.sideKeysIdleOpacityToKeep == nil)
+            let keeper = PreferenceKeeper(model: model, defaults: defaults)
+            keeper.start()
+
+            model.sideKeysIdleOpacity = 0.6
+            model.session.showStats = true
+            await keeper.pending?.value
+            keeper.keep()
+            #expect(SideKeysPreference(defaults: defaults).idleOpacity == 0.3, "a harness launch replaced the person's choice")
+        }
+    }
+
     @Test func theJitChoiceIsWrittenWhenMade() async throws {
         try await withDefaults { defaults in
             let model = model()

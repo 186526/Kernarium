@@ -32,8 +32,10 @@ final class PreferenceKeeper {
         if let options = model.displayOptionsToKeep { DisplayOptionsStore.save(options, to: defaults) }
         if let on = model.showStatsToKeep { StatsPreference(defaults: defaults).keep(on) }
         if let on = model.pointerAsTouchToKeep { PointerPreference(defaults: defaults).keep(on) }
+        // Only a choice is written: what nobody chose stays unstored, so that the
+        // default reaches it.
         let keys = SideKeysPreference(defaults: defaults)
-        if keys.idleOpacity != model.sideKeysIdleOpacity { keys.keep(model.sideKeysIdleOpacity) }
+        if let opacity = model.sideKeysIdleOpacityToKeep, keys.idleOpacity != opacity { keys.keep(opacity) }
         if let on = model.heatLimitToKeep { HeatLimitPreference(defaults: defaults).keep(on) }
         if let on = model.highRefreshToKeep { HighRefreshPreference(defaults: defaults).keep(on) }
         if let on = model.translatedLibrariesToKeep { TranslatedLibrariesPreference(defaults: defaults).keep(on) }
@@ -43,7 +45,7 @@ final class PreferenceKeeper {
     private func observe() {
         guard let model else { return }
         withObservationTracking {
-            _ = model.sideKeysIdleOpacity
+            _ = model.sideKeysIdleOpacityToKeep
             _ = (model.displayOptionsToKeep, model.showStatsToKeep, model.pointerAsTouchToKeep, model.heatLimitToKeep)
             _ = model.highRefreshToKeep
             _ = (model.translatedLibrariesToKeep, model.jitToKeep)

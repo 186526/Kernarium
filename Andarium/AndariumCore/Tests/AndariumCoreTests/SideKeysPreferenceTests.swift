@@ -26,6 +26,18 @@ struct SideKeysPreferenceTests {
         #expect(SideKeysPreference(defaults: store).idleOpacity == 0.4)
     }
 
+    /// A person's launch restores what was kept and keeps what they set next;
+    /// a harness's starts opaque, whatever was kept, and keeps nothing.
+    @Test func aHarnessLaunchStartsOpaqueAndKeepsNothing() {
+        let store = defaults()
+        let preference = SideKeysPreference(defaults: store)
+        preference.keep(0.3)
+        #expect(preference.launch(automated: false) == .init(idleOpacity: 0.3, keepsChanges: true))
+        #expect(preference.launch(automated: true) == .init(idleOpacity: 1, keepsChanges: false))
+        #expect(SideKeysPreference(defaults: defaults()).launch(automated: false).idleOpacity
+            == SideKeysPreference.defaultIdleOpacity)
+    }
+
     /// The floor is one constant: the faintest a value goes, kept or stored.
     @Test func theFloorIsOutOfSightAndNothingGoesAboveOpaque() {
         #expect(SideKeysPreference.minimumIdleOpacity == 0)
