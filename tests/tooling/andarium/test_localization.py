@@ -514,6 +514,14 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(len(problems), 1, problems)
         self.assertIn("AppShortcuts: is out of step with the code: 1 to add ['Close ${target} in ${applicationName}']", problems[0])
 
+    def test_an_empty_key_is_refused_with_its_place_and_reaches_no_catalog(self) -> None:
+        self.extract("Virtual machine", "%@ of %@", "%lld snapshots", "Retina", "storage.of", "")
+        for extra in (("--check",), ()):
+            problems = self.sync(*extra)
+            self.assertEqual(len(problems), 1, problems)
+            self.assertIn(f"empty string key at {self.source}:1", problems[0])
+        self.assertNotIn("", self.catalog(), "a sync wrote the empty key into the catalog")
+
     def test_a_build_without_extracted_strings(self) -> None:
         empty = self.scratch / "empty"
         empty.mkdir()

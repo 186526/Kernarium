@@ -91,9 +91,12 @@ private struct TextMessageBarHeader: View {
                     .foregroundStyle(Color.barSecondary)
                     .accessibilityHidden(true)
                 // No content type: iOS would offer the person's own number.
-                TextField("", text: Binding(
+                // The title is no text: the accessibility label below names the field, and
+                // a literal "" would put an empty key into the String Catalog.
+                TextField(text: Binding(
                     get: { state.shownSender }, set: { model.setTextMessageSender($0) }),
-                    prompt: Text(SmsMessages.senderPlaceholder).foregroundStyle(Color.barSecondary))
+                    prompt: Text(SmsMessages.senderPlaceholder).foregroundStyle(Color.barSecondary)
+                ) { Text(verbatim: "") }
                     .autocorrectionDisabled()
                     .textInputAutocapitalization(.never)
                     .submitLabel(.next)
@@ -134,10 +137,11 @@ struct TextMessageBar: View {
             HStack(alignment: .bottom, spacing: 8) {
                 // The one-time code type lets iOS offer a code that has just
                 // come to the person's phone.
-                TextField("", text: Binding(
+                TextField(text: Binding(
                     get: { state.shownText }, set: { model.setTextMessageText($0) }),
                     prompt: Text(SmsMessages.name).foregroundStyle(Color.barSecondary),
-                    axis: .vertical)
+                    axis: .vertical
+                ) { Text(verbatim: "") }
                     .lineLimit(1...4)
                     .textContentType(.oneTimeCode)
                     .focused($focus, equals: .text)
