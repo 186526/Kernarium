@@ -48,6 +48,13 @@ uml_add_unit_test(NAME gnss-hal-engine
     COMMAND uml_gnss_hal_engine_tests
     LABELS "android;gnss")
 
+add_executable(uml_gnss_hal_device_tests gnss_hal_device_tests.cpp)
+target_link_libraries(uml_gnss_hal_device_tests PRIVATE UML::GnssDevice)
+target_include_directories(uml_gnss_hal_device_tests PRIVATE ${UML_GNSS_HAL_DIR})
+uml_add_unit_test(NAME gnss-hal-device
+    COMMAND uml_gnss_hal_device_tests
+    LABELS "android;gnss")
+
 add_executable(uml_gnss_hal_entry_tests gnss_hal_entry_tests.cpp)
 target_link_libraries(uml_gnss_hal_entry_tests PRIVATE UML::GnssDevice)
 target_include_directories(uml_gnss_hal_entry_tests PRIVATE ${UML_GNSS_HAL_DIR})

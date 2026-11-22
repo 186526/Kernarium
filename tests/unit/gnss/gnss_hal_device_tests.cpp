@@ -1,0 +1,165 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//
+// What the guest GNSS HAL (the overlay's nmea.hpp parser and location_policy.hpp
+// pacer) makes of the bytes the host device sends, read in the driver's own
+// 256-byte buffers: the position a stationary host holds reaches Android every
+// epoch, whatever the host's clock does.
+// This test is GPL-2.0-or-later and includes the overlay's Apache-2.0 headers;
+// the binary is built and run by the test suite only and is never distributed.
+
+#include "gnss_device_guest.hpp"
+#include "location_policy.hpp"
+#include "named_tests.hpp"
+#include "nmea.hpp"
+#include "nmea_writer.hpp"
+#include "require.hpp"
+#include "watchdog.hpp"
+
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace {
+
+using namespace gnssdevicetest;
+using andarium::gnss::ReportPacer;
+using andarium::gnss::make_location;
+using uml::gnss::Fix;
+namespace nmea = andarium::gnss::nmea;
+
+// What the driver hands the guest at a time.
+constexpr std::size_t driverBuffer = 256;
+constexpr double tokyo = 35.6895;
+constexpr double osaka = 34.6937;
+
+Fix fixAt(std::int64_t utcNs, double latitude = tokyo)
+{
+    Fix fix;
+    fix.utcNs = utcNs;
+    fix.latitude = latitude;
+    fix.longitude = 139.6917;
+    fix.altitude = 40.0;
+    fix.ellipsoidalAltitude = 80.5;
+    fix.horizontalAccuracy = 8.0;
+    return fix;
+}
+
+/* The guest's HAL as the engine runs it: the parser over the stream, the
+ * pacer over the epochs, and what the framework is finally given. */
+struct Hal final {
+    /* Reads one buffer; false when the device had nothing to give. */
+    bool read(Guest& guest)
+    {
+        const auto result = guest.receive(driverBuffer);
+        if (result.action == VhostUserQueueAction::retry)
+            return false;
+        require(!result.response.empty() && result.response.size() <= driverBuffer);
+        feed(std::string_view(
+                 reinterpret_cast<const char*>(result.response.data()), result.response.size()),
+             guest.now);
+        return true;
+    }
+
+    /* Reads until the device has nothing more. */
+    void drain(Guest& guest)
+    {
+        while (read(guest)) {
+        }
+    }
+
+    /* Waits for the device to have another epoch, and reads it. */
+    void next(Guest& guest)
+    {
+        while (!read(guest))
+            guest.serve();
+        drain(guest);
+    }
+
+    void feed(std::string_view bytes, std::int64_t realtimeNs)
+    {
+        for (const nmea::Epoch& epoch : parser.feed(bytes)) {
+            ++epochs;
+            if (epoch.position.fix_class == nmea::FixClass::none)
+                continue;
+            positions.push_back(epoch.position.latitude);
+            boottime += 2 * second;
+            if (!pacer.admit(epoch.position.utc_ms, boottime, 1000))
+                continue;
+            if (const auto location = make_location(epoch.position, realtimeNs, boottime))
+                reported.push_back(Report {epoch.position.utc_ms, location->latitude});
+        }
+    }
+
+    struct Report final {
+        std::int64_t utcMs {};
+        double latitude {};
+    };
+    nmea::Parser parser;
+    ReportPacer pacer;
+    std::int64_t boottime {};
+    int epochs {};
+    /* The latitude of every epoch the parser completed with a position,
+     * whether or not it became a report. */
+    std::vector<double> positions;
+    std::vector<Report> reported;
+};
+
+bool near(double a, double b)
+{
+    return a - b < 1e-6 && b - a < 1e-6;
+}
+
+void aStepBackOfTheWallClockStillReachesAndroid()
+{
+    Guest guest;
+    Hal hal;
+    guest.endpoint->report(fixAt(start));
+    guest.power(true);
+    hal.drain(guest);
+    require(hal.reported.size() == 1);
+
+    // The host's clock is corrected back by a minute. The held position goes
+    // on arriving, one report a second as before.
+    guest.now = start + 30 * second;
+    hal.next(guest);
+    guest.stepClock(-60 * second);
+    for (int i = 0; i < 5; ++i) {
+        guest.now += second;
+        hal.next(guest);
+    }
+    // The first, the one at 30 s, and one for each epoch after the step.
+    require(hal.reported.size() == 7);
+    for (std::size_t i = 1; i < hal.reported.size(); ++i)
+        require(hal.reported[i].utcMs > hal.reported[i - 1].utcMs);
+}
+
+void twoMeasurementsAMillisecondApartAreTwoReportsToAndroid()
+{
+    Guest guest;
+    Hal hal;
+    guest.endpoint->report(fixAt(start));
+    guest.power(true);
+    hal.drain(guest);
+    require(hal.reported.size() == 1);
+
+    guest.now = start + second;
+    guest.endpoint->report(fixAt(start + 1'000'000, osaka));
+    hal.next(guest);
+    require(hal.reported.size() == 2);
+    require(near(hal.reported[1].latitude, osaka));
+    require(hal.reported[1].utcMs > hal.reported[0].utcMs);
+}
+
+} // namespace
+
+int main()
+{
+    uml::testing::Watchdog watchdog("the GNSS HAL over the device tests", 120s);
+    static constexpr uml::testing::NamedTest tests[] = {
+        {"a-step-back-of-the-wall-clock", aStepBackOfTheWallClockStillReachesAndroid},
+        {"two-measurements-a-millisecond-apart", twoMeasurementsAMillisecondApartAreTwoReportsToAndroid},
+    };
+    return uml::testing::runNamedTests(tests);
+}
