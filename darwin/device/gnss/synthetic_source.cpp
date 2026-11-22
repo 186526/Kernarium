@@ -91,30 +91,6 @@ private:
     Fix fix_;
 };
 
-class SilentSource final : public FixSource {
-public:
-    explicit SilentSource(Fix fix)
-        : fix_(fix)
-    {
-    }
-
-    std::optional<Fix> latest(std::int64_t nowUtcNs) override
-    {
-        return reported_ ? heldFix(fix_, ageOf(fix_.utcNs, nowUtcNs)) :
-                           std::nullopt;
-    }
-
-    void powerChanged(bool powered, std::int64_t nowUtcNs) override
-    {
-        reported_ = powered;
-        fix_.utcNs = nowUtcNs;
-    }
-
-private:
-    Fix fix_;
-    bool reported_ {};
-};
-
 class RouteSource final : public FixSource {
 public:
     explicit RouteSource(std::vector<RoutePoint> points)
@@ -239,11 +215,6 @@ std::vector<RoutePoint> parseRoute(std::string_view text, std::string& error)
     return points;
 }
 
-std::unique_ptr<FixSource> makeSilentSource(Fix fix)
-{
-    return std::make_unique<SilentSource>(fix);
-}
-
 std::unique_ptr<FixSource> makeSyntheticSource(
     std::string_view specification,
     std::string& error)
@@ -265,10 +236,9 @@ std::unique_ptr<FixSource> makeSyntheticSource(
         return makeRouteSource(parseRoute(text.str(), error));
     }
 
-    const bool silent = kind == "silent";
-    const bool fixed = kind == "fixed" || silent;
+    const bool fixed = kind == "fixed";
     if (!fixed && kind != "approximate") {
-        error = "expected fixed:, silent:, approximate: or route:";
+        error = "expected fixed:, approximate: or route:";
         return nullptr;
     }
     const auto fields = split(rest, ',');
@@ -284,9 +254,8 @@ std::unique_ptr<FixSource> makeSyntheticSource(
         (fields.size() == 2 && parseNumber(fields[0], fix.latitude) &&
          parseNumber(fields[1], fix.longitude));
     if (!valid || !validPosition(fix.latitude, fix.longitude)) {
-        error = silent ? "expected silent:LAT,LON[,ALT[,ACC]]" :
-            fixed      ? "expected fixed:LAT,LON[,ALT[,ACC]]" :
-                         "expected approximate:LAT,LON";
+        error = fixed ? "expected fixed:LAT,LON[,ALT[,ACC]]" :
+                        "expected approximate:LAT,LON";
         return nullptr;
     }
     if (!fixed) {
@@ -300,7 +269,7 @@ std::unique_ptr<FixSource> makeSyntheticSource(
         fix.ellipsoidalAltitude = altitude;
         fix.verticalAccuracy = verticalAccuracyOfAltitude;
     }
-    return silent ? makeSilentSource(fix) : makeFixedSource(fix);
+    return makeFixedSource(fix);
 }
 
 } // namespace uml::gnss

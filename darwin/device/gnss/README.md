@@ -127,12 +127,14 @@ The power observer is called on the device's thread with true when the guest
 powers its receiver and false when it stops or the guest resets, and it must
 return quickly. `makeInProcessService` takes a `FixSource` that replaces the
 host's reports; the launcher's `--location` builds one
-(`fixed:LAT,LON[,ALT[,ACC]]`, `silent:LAT,LON[,ALT[,ACC]]`,
-`approximate:LAT,LON` or `route:PATH`, where a route file holds
-`SECONDS,LAT,LON[,ALT[,ACC]]` lines and is played from the guest's power-on).
-`fixed` dates its fix with every query, as a live receiver does; `silent`
-reports the same fix once, at the guest's power-on, and is then held as above,
-as a host that stands still is. Nothing here reads a real location.
+(`fixed:LAT,LON[,ALT[,ACC]]`, `approximate:LAT,LON` or `route:PATH`, where a
+route file holds `SECONDS,LAT,LON[,ALT[,ACC]]` lines and is played from the
+guest's power-on). `fixed` dates its fix with every query, as a live receiver
+does. Nothing here reads a real location. The test launcher
+`uml-darwin-gnss-test`, which no product links or installs, adds
+`silent:LAT,LON[,ALT[,ACC]]` (`test_source.hpp`): the `fixed:` fix reported
+once, at the guest's power-on, and then held as above, as a host that stands
+still is. The product launchers refuse that form.
 
 ## Suspend
 
@@ -152,5 +154,6 @@ suspended until the host resumes it.
 with synthetic fixes (`ctest -R '^(gnss|virtio-gnss)'`). `guest-gnss-receiver`
 (`tests/integration/gnss`) checks the whole path on a Linux guest, including a
 suspend the guest enters by itself with the receiver closed and open, and
-`guest-gnss-holds-fix` that a host's one report (`silent:`) is still reported,
-with the epoch's time and the widened accuracy, more than a minute later.
+`guest-gnss-holds-fix` (on the test launcher) that a host's one report
+(`silent:`) is still reported, with the epoch's time and the widened accuracy,
+more than a minute later.

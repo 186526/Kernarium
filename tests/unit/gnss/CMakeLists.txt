@@ -15,6 +15,12 @@ uml_add_unit_test(NAME gnss-synthetic-source
     COMMAND uml_gnss_synthetic_source_tests
     LABELS "device;gnss")
 
+add_executable(uml_gnss_test_source_tests test_source_tests.cpp)
+target_link_libraries(uml_gnss_test_source_tests PRIVATE UML::GnssTestSource)
+uml_add_unit_test(NAME gnss-test-source
+    COMMAND uml_gnss_test_source_tests
+    LABELS "device;gnss")
+
 add_executable(uml_gnss_device_tests virtio_gnss_device_tests.cpp)
 target_link_libraries(uml_gnss_device_tests PRIVATE UML::GnssDevice)
 uml_add_unit_test(NAME virtio-gnss-device

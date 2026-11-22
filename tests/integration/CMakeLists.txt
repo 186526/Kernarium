@@ -526,16 +526,23 @@ uml_add_guest_integration_test(
     TIMEOUT 600
     CPUS 2)
 
-# A host that reported one position and has nothing new since (the launcher's
-# `silent:` source) keeps its position reported: more than a minute of whole
-# precise epochs, the time advancing with the clock and the accuracy widening
-# as the device's README says.
-uml_add_guest_integration_test(
-    NAME guest-gnss-holds-fix
-    SCRIPT gnss/run_guest_gnss_holds_fix.py
-    LABELS guest;gnss;kernel
-    TIMEOUT 600
-    CPUS 2)
+# A host that reported one position and has nothing new since (`silent:`, which
+# only the GNSS test launcher takes) keeps its position reported: more than a
+# minute of whole precise epochs, the time advancing with the clock and the
+# accuracy widening as the device's README says.
+if(TARGET uml-darwin-gnss-test)
+    uml_add_guest_integration_test(
+        NAME guest-gnss-holds-fix
+        SCRIPT gnss/run_guest_gnss_holds_fix.py
+        EMULATOR uml-darwin-gnss-test
+        LABELS guest;gnss;kernel
+        TIMEOUT 600
+        CPUS 2)
+else()
+    message(FATAL_ERROR
+        "guest-gnss-holds-fix needs the GNSS test launcher "
+        "(uml-darwin-gnss-test, UML_BUILD_CLI)")
+endif()
 
 add_subdirectory(aarch32)
 add_subdirectory(android)
@@ -642,6 +649,19 @@ uml_add_integration_test(
         --emulator "$<TARGET_FILE:uml-darwin>"
     LABELS launcher;boot
     TIMEOUT 180)
+
+# The `silent:` form of `--location` is the GNSS test launcher's alone: it takes
+# it and names a bad one, and the launcher above refuses it.
+if(TARGET uml-darwin-gnss-test)
+    uml_add_integration_test(
+        NAME launcher-gnss-test-location
+        COMMAND ${Python3_EXECUTABLE}
+            "${CMAKE_CURRENT_SOURCE_DIR}/boot/run_launcher_refusals.py"
+            --emulator "$<TARGET_FILE:uml-darwin-gnss-test>"
+            --gnss-test-launcher
+        LABELS launcher;boot;gnss
+        TIMEOUT 120)
+endif()
 
 # A faulting nofault kernel read resumes at its recovery point.
 uml_add_guest_integration_test(
