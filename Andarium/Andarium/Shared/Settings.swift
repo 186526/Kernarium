@@ -445,11 +445,15 @@ struct SessionSettingsSheet: View {
         Section {
             VStack(alignment: .leading, spacing: 6) {
                 // The slider is the row's one stop: it carries the title and the
-                // value, so the line above it is for the eye alone.
+                // value, so the line above it is for the eye alone. Each text is
+                // hidden as well as the line: hiding the line alone left its title
+                // a stop of its own once Settings was hosted a second time.
                 LabeledContent {
                     value(Self.percent(model.sideKeysIdleOpacity))
+                        .accessibilityHidden(true)
                 } label: {
                     rowLabel("Side keys opacity when idle", symbol: "capsule.portrait")
+                        .accessibilityHidden(true)
                 }
                 .accessibilityHidden(true)
                 Slider(

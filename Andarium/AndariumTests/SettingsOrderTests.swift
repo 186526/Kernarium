@@ -48,7 +48,7 @@ struct SettingsOrderTests {
     }
 
     /// An accessibility element as Settings draws it.
-    private typealias Element = (label: String, value: String?, frame: CGRect, button: Bool)
+    private typealias Element = (label: String, value: String?, frame: CGRect, button: Bool, element: Bool)
 
     private static func elements(in root: UIView) -> [Element] {
         var found: [Element] = []
@@ -56,7 +56,9 @@ struct SettingsOrderTests {
         func walk(_ node: NSObject, depth: Int) {
             guard depth < 64, seen.insert(ObjectIdentifier(node)).inserted else { return }
             if let label = node.accessibilityLabel, !label.isEmpty {
-                found.append((label, node.accessibilityValue, node.accessibilityFrame, node.accessibilityTraits.contains(.button)))
+                found.append((
+                    label, node.accessibilityValue, node.accessibilityFrame, node.accessibilityTraits.contains(.button),
+                    node.isAccessibilityElement))
             }
             var children = (node.accessibilityElements ?? []).compactMap { $0 as? NSObject }
             if let view = node as? UIView { children += view.subviews }
@@ -195,15 +197,22 @@ struct SettingsOrderTests {
 
     /// The side keys' row is one stop for VoiceOver: the slider, which carries
     /// the row's title and its value; the line above it adds no second stop.
+    /// Settings is hosted twice, because a hide that holds the first time must
+    /// hold when the sheet is hosted again, as it is every time Settings opens.
     @Test func theSideKeysRowIsOneStopThatCarriesItsTitleAndValue() async throws {
         let title = "Side keys opacity when idle"
         let model = model()
         model.sideKeysIdleOpacity = 0.4
-        let elements = try await settled(of: model)
-        let stops = elements.filter { $0.label == title }
-        #expect(stops.count == 1, "the row has \(stops.count) stops: \(stops)")
-        #expect(stops.first?.value == "40%")
-        #expect(!elements.contains { $0.label == "40%" }, "the value is a stop of its own: \(elements.map(\.label))")
+        for hosting in 1...2 {
+            let elements = try await settled(of: model)
+            let named = elements.filter { $0.label == title }
+            let stops = named.filter(\.element)
+            #expect(stops.count == 1, "hosting \(hosting): the row has \(stops.count) stops: \(named)")
+            #expect(stops.first?.value == "40%", "hosting \(hosting)")
+            #expect(
+                !elements.contains { $0.element && $0.label == "40%" },
+                "hosting \(hosting): the value is a stop of its own: \(elements)")
+        }
     }
 
     @Test func theRowReadsItsNameAndItsValueAndFollowsTheChoice() async throws {
