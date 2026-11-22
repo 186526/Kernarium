@@ -276,8 +276,8 @@ final class AppModel {
     /// Settings' "Use the whole inner screen". The change is not animated: an
     /// animation would take the guest's display through every size in between,
     /// and each is a resize of Android. The guest is resized once, as a turn
-    /// of the display does it, and the keys move on their own animation
-    /// (`FoldSessionOverlay`).
+    /// of the display does it; Andarium's own pieces stay where they are
+    /// (`SessionPlan.controls`).
     func setWholeInnerDisplay(_ on: Bool) {
         wholeInnerDisplay = on
     }
