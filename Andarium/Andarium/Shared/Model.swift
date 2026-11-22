@@ -180,8 +180,9 @@ final class AppModel {
     /// The native scale of the screen the window is on, as last read.
     var screenNativeScale = 1.0
     /// The size of the display the next start gives the guest, in points: the
-    /// window less the session's safe area (`SessionDisplayArea`). Nil until
-    /// Home has laid out and read it.
+    /// window less the session's safe area (`SessionDisplayArea`); on a folding
+    /// display the session plan's guest (`SessionPlan`). Nil until Home has
+    /// laid out and read it.
     var displayPoints: CGSize?
     /// What this screen offers.
     var resolutionChoices: ResolutionChoices { ResolutionChoices(nativeScale: screenNativeScale) }

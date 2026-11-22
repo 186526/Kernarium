@@ -4,9 +4,12 @@ import Foundation
 
 // Where Andarium puts its pieces on a display that folds (the iPhone Duo).
 // Every decision here is a pure function of what the system reports: the
-// window, its safe area, the hinge and the regions the system reserves. The
-// application only reads those and draws the answers; a display that does not
-// fold reports no hinge, has no pose here, and keeps the layouts it always had.
+// window, its safe area, the hinge and the regions the system reserves; the
+// session's plan also takes the person's "Use the whole inner screen" and
+// whether the session defers the bottom edge's system gesture
+// (`SessionPlan`). The application only reads those and draws the answers; a
+// display that does not fold reports no hinge, has no pose here, and keeps the
+// layouts it always had.
 
 /// What the system says about the display a scene is on. All rectangles are in
 /// the window's own coordinates, in points.
@@ -86,9 +89,10 @@ public struct FoldReading: Equatable, Sendable {
     /// The area the guest's display may take in a session. On the inner
     /// display it is the whole display: the status bar is hidden, and the
     /// strip the home indicator keeps at the foot of the safe area goes to the
-    /// guest too, as the display's edges do on an iPad, since a run defers
-    /// every edge's system gestures (`SessionGestureDeferral`) and a touch
-    /// there reaches the guest. Andarium's own pieces stay in
+    /// guest too. The plan gives the guest the strip only where the session
+    /// defers the bottom edge's system gesture
+    /// (`SessionGestureDeferral.defersBottomEdge`), so that a swipe from the
+    /// bottom reaches the guest. Andarium's own pieces stay in
     /// `sessionSafeArea`. The cover keeps its safe area, beside its camera's
     /// strip and above the home indicator, as an iPhone does.
     public var sessionGuestArea: CGRect {
@@ -195,9 +199,11 @@ public struct SessionPlan: Equatable, Sendable {
     public static let sheetClearance: CGFloat = 12
 
     /// Nil where the display does not fold: the session is then laid out as
-    /// it always was. `wholeInnerDisplay` is Settings' "Use the whole inner
-    /// screen": off, the guest stays above the home indicator's strip, in the
-    /// session's safe area, as it does on an iPhone.
+    /// it always was. `wholeInnerDisplay` is whether the guest takes the whole
+    /// inner display, the home indicator's strip included: Settings' "Use the
+    /// whole inner screen", given only where the session defers the bottom
+    /// edge's system gesture. Without it the guest stays above the strip, in
+    /// the session's safe area, as it does on an iPhone.
     public init?(_ reading: FoldReading, wholeInnerDisplay: Bool = WholeInnerDisplayPreference.defaultIsOn) {
         let pose = reading.pose
         guard pose.folds else { return nil }
@@ -272,10 +278,12 @@ public struct SessionPlan: Equatable, Sendable {
     }
 
     /// Whether going from one plan to the other changes the guest's size, and
-    /// so asks Android to draw again: between the cover and the inner display
-    /// and between standing and the other turned poses, and in no other
-    /// change, a bend of the hinge held upright included. A plan that is nil
-    /// is a display that does not fold.
+    /// so asks Android to draw again: between the cover and the inner display,
+    /// between standing and the other turned poses, and where the guest takes
+    /// or leaves the home indicator's strip (the switch, or a session that
+    /// stops deferring the bottom edge); in no other change, a bend of the
+    /// hinge held upright included. A plan that is nil is a display that does
+    /// not fold.
     public static func resizesGuest(from old: SessionPlan?, to new: SessionPlan?) -> Bool {
         guard let old, let new else { return old?.guest.size != new?.guest.size }
         return old.guest.size != new.guest.size

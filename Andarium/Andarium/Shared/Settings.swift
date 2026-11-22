@@ -418,7 +418,8 @@ struct SessionSettingsSheet: View {
     // MARK: Inner screen
 
     /// On a folding iPhone, whether the guest takes the whole inner screen,
-    /// the strip the home indicator keeps included (`SessionPlan`).
+    /// the strip the home indicator keeps included, where the session defers
+    /// the bottom edge's system gesture (`SessionPlan`).
     private var innerScreen: some View {
         Section {
             Toggle(isOn: Binding(get: { model.wholeInnerDisplay }, set: { on in
