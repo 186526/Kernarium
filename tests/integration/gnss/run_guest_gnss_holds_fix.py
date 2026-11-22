@@ -4,12 +4,14 @@
 
 The launcher gives the guest the Virtio GNSS device with a host that reports one
 position when the guest powers its receiver and has nothing new since
-(``--location=silent:...``; nothing here reads a real location), as a device
+(``--location=silent:...``, which only the GNSS test launcher takes; nothing
+here reads a real location), as a device
 that stands still does. A reader holds ``/dev/gnss0`` open for longer than a
 minute, and the runner checks, against the device's README (the hold):
 
-* every epoch of the whole read carries the fix (GGA quality 1, RMC status A,
-  class P), including those long after the host's one report;
+* every epoch of the whole read carries the configured position (GGA quality 1,
+  RMC status A, class P), including those long after the host's one report,
+  and its GGA, RMC and GST sentences agree on the time;
 * the time of the epochs advances with the clock: each is later than the one
   before and within a few seconds of when the reader got it, so a guest that
   reports each time once hears the position every epoch;
@@ -48,6 +50,9 @@ from run_guest_gnss_receiver import (  # noqa: E402
 from run_guest_suspend_holds import require_clean  # noqa: E402
 
 LOCATION = "silent:35.6895,139.6917,40,8"
+# The position as the stream writes it (ddmm.mmmmmmm, dddmm.mmmmmmm).
+POSITION = ["3541.3700000", "N", "13941.5020000", "E"]
+ALTITUDE = "40.0"
 READ_SECONDS = 75
 # One epoch a second; the open's own epoch and the last second may be missing.
 MINIMUM_EPOCHS = READ_SECONDS - 5
@@ -75,7 +80,18 @@ def run_hold(guest: Guest) -> None:
             raise RuntimeError(f"an epoch holds {tuple(epoch.sentences)}")
         gga, rmc, gsa = (epoch.sentences[name]
                          for name in ("GNGGA", "GNRMC", "GNGSA"))
+        gst = epoch.sentences["GNGST"]
         kernarium = epoch.sentences["PKRNF"]
+        # Every epoch is the host's position, however long ago it was
+        # reported, and its sentences agree on when it is.
+        if gga[2:6] != POSITION or rmc[3:7] != POSITION or gga[9] != ALTITUDE:
+            raise RuntimeError(
+                f"an epoch is not the position the host was configured with: "
+                f"{gga} {rmc}")
+        if rmc[1] != gga[1] or gst[1] != gga[1]:
+            raise RuntimeError(
+                f"the sentences of an epoch carry different times: GGA "
+                f"{gga[1]}, RMC {rmc[1]}, GST {gst[1]}")
         if gga[6] != "1" or rmc[2] != "A" or rmc[12] != "A" \
                 or gsa[2] != "3" or kernarium[1] != "P":
             raise RuntimeError(
