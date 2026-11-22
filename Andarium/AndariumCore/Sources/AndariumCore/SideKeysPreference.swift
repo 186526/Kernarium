@@ -15,9 +15,9 @@ public struct SideKeysPreference {
     /// touches where they are (`ClosedKeys` fades what it draws, not the place
     /// it takes touches in).
     public static let minimumIdleOpacity = 0.0
-    /// A fresh install's: faded enough to leave the guest in front, still in
-    /// sight.
-    public static let defaultIdleOpacity = 0.6
+    /// What the closed keys fade to until the person sets one, on a fresh
+    /// install and an update alike: fully opaque, so they do not fade.
+    public static let defaultIdleOpacity = 1.0
     /// The slider's steps.
     public static let idleOpacityStep = 0.1
 
@@ -27,7 +27,7 @@ public struct SideKeysPreference {
         self.defaults = defaults
     }
 
-    /// The last value kept; 60 percent until one is.
+    /// The last value kept; the default until one is.
     public var idleOpacity: Double {
         Self.clampedIdleOpacity(defaults.object(forKey: Self.key) as? Double ?? Self.defaultIdleOpacity)
     }

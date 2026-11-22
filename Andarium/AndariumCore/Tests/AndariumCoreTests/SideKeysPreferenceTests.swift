@@ -12,8 +12,12 @@ struct SideKeysPreferenceTests {
         return defaults
     }
 
-    @Test func aFreshInstallFadesTheKeysToSixtyPercent() {
-        #expect(SideKeysPreference(defaults: defaults()).idleOpacity == 0.6)
+    /// The default is one constant: a fresh install and an update read it until
+    /// the person sets a value, and it is fully opaque, so the keys do not fade.
+    @Test func theDefaultLeavesTheClosedKeysOpaque() {
+        #expect(SideKeysPreference.defaultIdleOpacity == 1)
+        #expect(SideKeysPreference.minimumIdleOpacity ... 1 ~= SideKeysPreference.defaultIdleOpacity)
+        #expect(SideKeysPreference(defaults: defaults()).idleOpacity == SideKeysPreference.defaultIdleOpacity)
     }
 
     @Test func whatThePersonSetsIsKept() {
@@ -22,17 +26,20 @@ struct SideKeysPreferenceTests {
         #expect(SideKeysPreference(defaults: store).idleOpacity == 0.4)
     }
 
-    @Test func theKeysFadeAsFarAsOutOfSightAndNeverAboveOpaque() {
+    /// The floor is one constant: the faintest a value goes, kept or stored.
+    @Test func theFloorIsOutOfSightAndNothingGoesAboveOpaque() {
+        #expect(SideKeysPreference.minimumIdleOpacity == 0)
+        let floor = SideKeysPreference.minimumIdleOpacity
         let store = defaults()
         let preference = SideKeysPreference(defaults: store)
-        preference.keep(0)
-        #expect(preference.idleOpacity == 0)
-        preference.keep(-1)
-        #expect(preference.idleOpacity == 0)
+        preference.keep(floor)
+        #expect(preference.idleOpacity == floor)
+        preference.keep(floor - 1)
+        #expect(preference.idleOpacity == floor)
         preference.keep(3)
         #expect(preference.idleOpacity == 1)
         #expect(SideKeysPreference.clampedIdleOpacity(.nan) == 1)
-        store.set(-0.5, forKey: SideKeysPreference.key)
-        #expect(preference.idleOpacity == 0)
+        store.set(floor - 0.5, forKey: SideKeysPreference.key)
+        #expect(preference.idleOpacity == floor)
     }
 }
