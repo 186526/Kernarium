@@ -629,9 +629,10 @@ address space holds, so this is a fallback.
   holds the newest position while the reading is live: a device that stands
   still gets none from iOS for long stretches, and silence means unchanged.
   Reading starts with iOS's last known position. A change of access or of
-  Precise Location drops the held position first, and so does an error iOS
-  reports (it cannot place the device, or the access is refused, which also
-  ends the reading until the access changes). An approximate position is
+  Precise Location drops the held position first, and so does a refusal iOS
+  reports, which also ends the reading until the access changes; an error
+  that it cannot place the device now drops nothing (it says so when it has
+  nothing new) and shows in the session's state. An approximate position is
   passed as approximate, and a last known one finer than a reduced position
   can be is not passed at all; the guest owns what apps see of it. The row is dimmed and off when iOS refuses, the device restricts
   location or Location Services are off, and says Approximate location, with an

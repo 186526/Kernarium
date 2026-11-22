@@ -64,10 +64,11 @@ public protocol LocationSink: AnyObject {
 /// A device that stands still gets no new position for long stretches, so
 /// the session hands the system's last known position to the receiver when
 /// reading starts, and the receiver holds the newest one while the session
-/// stays live (see the GNSS device's README). A failure the system reports
-/// ends that: the receiver reports no fix until the next position, and a
-/// refusal also ends the reading until the access changes. The failure is
-/// `failure` until a position is accepted or a reading starts or ends.
+/// stays live (see the GNSS device's README). A refusal the system reports
+/// ends that: the receiver reports no fix until the next position, and the
+/// reading ends until the access changes. A device the system cannot place
+/// right now keeps the position the receiver holds. Either is `failure`
+/// until a position is accepted or a reading starts or ends.
 ///
 /// The session runs on the main actor, where Core Location delivers.
 @MainActor
@@ -141,18 +142,20 @@ public final class LocationSession {
     }
 
     /// iOS could not read a position. Outside a reading it means nothing.
-    /// The receiver reports no fix until the next position; a refusal also
-    /// ends the reading, which starts again when the access changes.
+    /// A refusal drops the receiver's position and ends the reading, which
+    /// starts again when the access changes. "Cannot place the device now"
+    /// is what iOS says when it has nothing new, as a device that stands
+    /// still does: the receiver keeps the position it holds (its own bound
+    /// and the widening of its accuracy apply), the reading goes on, and
+    /// the failure shows in `failure` until the next position.
     public func failed(_ failure: LocationFailure) {
-        // The receiver already has no fix after the same failure.
         guard locating, self.failure != failure else { return }
         self.failure = failure
+        guard failure == .denied else { return }
         sink.clear()
-        if failure == .denied {
-            deniedUnder = authorization
-            locating = false
-            updates.stop()
-        }
+        deniedUnder = authorization
+        locating = false
+        updates.stop()
     }
 
     private var wanted: Bool {

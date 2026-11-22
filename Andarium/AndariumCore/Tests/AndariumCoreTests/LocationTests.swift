@@ -285,25 +285,38 @@ struct LocationSessionTests {
 
     // MARK: When iOS cannot read a position
 
-    @Test func aPositionThatCannotBeReadDropsTheHeldOneAndReadingGoesOn() {
+    @Test func aDeviceThatCannotBePlacedKeepsTheHeldPositionAndShowsTheFailure() {
         let (session, recorder) = ready()
         session.receiverPower(true)
         session.deliver(fix())
         recorder.forget()
+        // iOS says this when it has nothing new, as a device that stands still
+        // does: the receiver keeps what it holds, and the reading goes on.
         session.failed(.unavailable)
-        #expect(recorder.events == [.clear])
+        #expect(recorder.events.isEmpty)
         #expect(session.failure == .unavailable)
         #expect(session.isLocating)
-        // The same failure again says nothing new to the receiver.
+        // The same failure again changes nothing.
         session.failed(.unavailable)
-        #expect(recorder.clears == 1)
-        // The next position is the receiver's again and ends the failure.
+        #expect(recorder.events.isEmpty)
+        // The next position is the receiver's and ends the failure.
         session.deliver(fix(at: 1_800_000_005))
-        #expect(recorder.events == [.clear, .report(fix(at: 1_800_000_005))])
+        #expect(recorder.events == [.report(fix(at: 1_800_000_005))])
         #expect(session.failure == nil)
-        // A failure after that is a new one.
+        // A failure after that is a new one, and drops nothing either.
         session.failed(.unavailable)
-        #expect(recorder.clears == 2)
+        #expect(session.failure == .unavailable && recorder.clears == 0)
+    }
+
+    @Test func aRefusalAfterAnUnplacedDeviceStillDropsThePosition() {
+        let (session, recorder) = ready()
+        session.receiverPower(true)
+        session.deliver(fix())
+        session.failed(.unavailable)
+        recorder.forget()
+        session.failed(.denied)
+        #expect(recorder.events == [.clear, .stop])
+        #expect(session.failure == .denied && !session.isLocating)
     }
 
     @Test func aRefusalEndsTheReadingAndDropsThePositionOnce() {
