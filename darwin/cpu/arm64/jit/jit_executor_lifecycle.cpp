@@ -52,6 +52,7 @@ JitExecutor::Implementation::Implementation(
 #endif
       tracked_store_arena_{geometry_.tracked_store_arena_bytes},
       single_instruction_arena_{single_instruction_arena_size},
+      compile_arena_{compile_arena_bytes},
 #if UML_JIT_RUNTIME_DIAGNOSTICS
       shared_publication_context_{diagnostics.shared_publication_context},
       before_shared_publication_{diagnostics.before_shared_publication},

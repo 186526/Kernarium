@@ -51,11 +51,14 @@ public:
   using JitCompilerFamilies::IndirectLinkResolver;
   using JitCompilerFamilies::LinkResolver;
 
+  /* `arena`, when set, holds the compilation's containers
+   * (jit_compile_arena.hpp): the Result's spans are then valid until its next
+   * reset() and not only while the compiler lives. */
   explicit A32Compiler(void *link_context = nullptr,
                        LinkResolver link_resolver = nullptr,
                        bool track_direct_stores = false,
-                       IndirectLinkResolver indirect_link_resolver =
-                           nullptr) noexcept;
+                       IndirectLinkResolver indirect_link_resolver = nullptr,
+                       CompileArena *arena = nullptr) noexcept;
 
   [[nodiscard]] Result compile(const Request &request);
 
@@ -523,12 +526,13 @@ private:
   [[nodiscard]] bool barrier_option_is_store() const noexcept;
 
   // Per-block state.
+  CompileArena *arena_{};
   Arm64Emitter emitter_;
-  std::vector<Decoded> block_;
-  std::vector<ColdPath> cold_;
-  std::vector<TranslationColdPath> translation_cold_;
-  std::vector<CrossingColdPath> crossing_cold_;
-  std::vector<FloatColdPath> float_cold_;
+  ArenaVector<Decoded> block_;
+  ArenaVector<ColdPath> cold_;
+  ArenaVector<TranslationColdPath> translation_cold_;
+  ArenaVector<CrossingColdPath> crossing_cold_;
+  ArenaVector<FloatColdPath> float_cold_;
   /* The index of the VMRS APSR_nzcv, FPSCR whose flags the host NZCV already
    * holds, because the VCMP before it left them there and nothing came
    * between. */

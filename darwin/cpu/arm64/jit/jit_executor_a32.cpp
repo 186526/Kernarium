@@ -85,7 +85,9 @@ fetch_a32_code(StaticGuestMemory &memory, std::uint64_t key,
   if (fetch_a32_bytes(memory, block.key, std::span{bytes}.first(length)) !=
       length)
     return nullptr;
-  jit::a32::A32Compiler compiler{nullptr, nullptr, true};
+  compile_arena_.reset();
+  jit::a32::A32Compiler compiler{nullptr, nullptr, true, nullptr,
+                                 &compile_arena_};
   const auto compiled =
       compiler.compile({.key = block.key, .bytes = std::span{bytes}.first(length)});
   return store_tracked_variant(block, compiled.translation,
@@ -228,9 +230,10 @@ JitExecutor::Implementation::translate_a32_single(
       /* A compilation's words live in its compiler, which therefore outlives
        * the store. */
       const auto make_compiler = [&] {
+        compile_arena_.reset();
         return jit::a32::A32Compiler{
             this, &Implementation::resolve_block_link, false,
-            &Implementation::resolve_indirect_link};
+            &Implementation::resolve_indirect_link, &compile_arena_};
       };
       const jit::a32::Request request{
           .key = key, .bytes = std::span<const std::byte>{bytes}.first(length)};

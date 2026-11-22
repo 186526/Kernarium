@@ -185,6 +185,9 @@ std::size_t JitCacheGeometry::total_bytes() const noexcept
 	checked_add_product(total, maximum_relocated_link_pointers,
 		sizeof(std::uintptr_t));
 	checked_add(total, allocation_allowance);
+	/* The compile arena's storage is one allocation. */
+	checked_add(total, compile_arena_bytes);
+	checked_add(total, allocation_allowance);
 	checked_add(total, rounded_mapping_bytes(arena_bytes));
 	checked_add(total, rounded_mapping_bytes(tracked_store_arena_bytes));
 	checked_add(total,

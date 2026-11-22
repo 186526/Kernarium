@@ -165,9 +165,10 @@ inline constexpr std::uint64_t key_state_bits =
     if (shared != nullptr) {
       block = shared;
     } else {
+      compile_arena_.reset();
       JitCompiler compiler{
           this, &Implementation::resolve_block_link, false,
-          &Implementation::resolve_indirect_link
+          &Implementation::resolve_indirect_link, &compile_arena_
       };
       compiler.set_translation_mode(mode);
       // Compile once on a miss. Speculatively lowering the whole block a
@@ -243,9 +244,12 @@ inline constexpr std::uint64_t key_state_bits =
            * be freshly lowered rather than copying its stale site pointer.
            * Direct descriptors are regenerated in the private link table.
            */
+          /* Nothing of the first compilation is used again: its containers
+           * only wait to be destroyed, which touches no arena storage. */
+          compile_arena_.reset();
           JitCompiler retry_compiler{
               this, &Implementation::resolve_block_link, false,
-              &Implementation::resolve_indirect_link
+              &Implementation::resolve_indirect_link, &compile_arena_
           };
           retry_compiler.set_translation_mode(mode);
           const auto retry_compiled = retry_compiler.compile(
@@ -369,7 +373,8 @@ JitExecutor::Implementation::tracked_store_function(CompiledBlock &block, Static
             std::as_writable_bytes(std::span{&instructions[index], 1})))
       return nullptr;
   }
-  JitCompiler compiler{nullptr, nullptr, true};
+  compile_arena_.reset();
+  JitCompiler compiler{nullptr, nullptr, true, nullptr, &compile_arena_};
   compiler.set_translation_mode(translation_key_mode(block.key));
   const auto compiled = compiler.compile(
       translation_key_pc(block.key),

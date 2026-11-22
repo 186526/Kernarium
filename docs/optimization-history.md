@@ -733,6 +733,17 @@ pays about 2.7 times. The LTP runner scales its bounds by engine instead
 | Fund the device JIT's cache with three times the arena (480 MiB budget instead of the gadget cache's 160 MiB) | Not adopted. Arena resets fell by four fifths and compiles by two fifths, boot (without the blessing) by a fifth and a launch by two fifths, and the guest stayed several times slower than on gadgets; the wired region grew to 293 MiB and left 270 MiB of headroom under the iPad's limit, and the debugger needed over two minutes to bless it. The Mac, with a 136 MiB arena and a 256 MiB shared tier, fares no better. Only sharing translations across address spaces or running cold code on gadgets changes the shape; both need the user's decision. |
 | Fund the shared translation tier on a device by lowering the private caches (256 MiB budget, 32 MiB private caches and a 128 MiB tier) | Not adopted. The tier served tens of millions of copies, but the smaller arenas were emptied three times as often, and publication and reclaim sweeps cost more than the compilations the copies saved. In that experiment a tier repaid its upkeep only when the private caches kept their cap and it held several hundred MiB more, so below 768 MiB it is not created ([README](../darwin/cpu/arm64/jit/README.md#cache-budget)). |
 
+## JIT translation overhead
+
+Compiling a block is most of what a booting Android guest asks of the JIT, so
+the cost of one compilation, of dispatching into the result and of linking it
+is counted in host instructions per guest instruction (a boot's and a
+compute-bound guest's) before and after each change.
+
+| Attempt | Disposition and lesson |
+| --- | --- |
+| Take a compilation's working containers (the emitter's word, label and patch lists, the compilers' cold-path lists) from a per-executor bump arena | Accepted. A block took 26 to 36 heap allocations; the containers now live in a 64 KiB arena that each compilation empties first, charged to the executor's cache geometry (the code arena shrinks by the same bytes, so the budget does not change), and a compilation that outgrows it takes heap storage for the rest of that block. The emitted words are identical (digests of replayed block logs match, plain and tracked), a fitting compilation allocates nothing, and compile time per block fell by about a third. An Android guest's boot at a 256 MiB budget on four vCPUs retired 28% fewer host instructions per guest instruction (compiles are 1,800 per million guest instructions there); a compute-bound Linux workload on one vCPU, where compiles are 12 per million, moved by 2%. Allocator work, not emission, was the larger share of a compilation. |
+
 ## AArch32 JIT: floating-point environment
 
 The JIT lowers AArch32 in `cpu/arm64/jit/a32`. The work was ordered by the

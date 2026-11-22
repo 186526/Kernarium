@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 
+#include "jit_compile_arena.hpp"
 #include "jit_runtime_contract.hpp"
 
 #include <cstddef>
@@ -68,8 +69,10 @@ public:
     std::uint64_t key{};
   };
 
-  explicit Arm64Emitter(
-      std::size_t literal_range_words = std::size_t{1} << 18U) noexcept;
+  /* `arena`, when set, holds the emitter's containers (jit_compile_arena.hpp):
+   * the finished words and relocations are valid until its next reset(). */
+  explicit Arm64Emitter(std::size_t literal_range_words = std::size_t{1} << 18U,
+                        jit::CompileArena *arena = nullptr) noexcept;
 
   [[nodiscard]] Label make_label();
   void bind(Label label);
@@ -170,11 +173,12 @@ private:
   /* Calls a jit_sme_transition.S routine, which preserves NZCV. */
   void call_transition(const void *routine);
 
-  std::vector<std::uint32_t> words_;
-  std::vector<std::size_t> labels_;
-  std::vector<Patch> patches_;
-  std::vector<StablePointerPatch> literal_patches_;
-  std::vector<JitRelocation> relocations_;
+  jit::CompileArena *arena_{};
+  jit::ArenaVector<std::uint32_t> words_;
+  jit::ArenaVector<std::size_t> labels_;
+  jit::ArenaVector<Patch> patches_;
+  jit::ArenaVector<StablePointerPatch> literal_patches_;
+  jit::ArenaVector<JitRelocation> relocations_;
   bool relocatable_{true};
   std::size_t executable_words_{};
   std::size_t literal_range_words_{};

@@ -4,6 +4,7 @@
 #include "jit_arena.hpp"
 #include "jit_cache.hpp"
 #include "jit_cache_geometry.hpp"
+#include "jit_compile_arena.hpp"
 #include "jit_executor.hpp"
 #include "jit_publication.hpp"
 #include "jit_runtime_contract.hpp"
@@ -322,6 +323,9 @@ private:
   jit::detail::ExecutableArena arena_;
   jit::detail::ExecutableArena tracked_store_arena_;
   jit::detail::ExecutableArena single_instruction_arena_;
+  /* The containers of the block compilations and of the tracked variants
+   * (the single-instruction translations take the heap). */
+  jit::CompileArena compile_arena_;
   Tlb tlb_;
   void *execution_context_{};
   unsigned long execution_generation_{};

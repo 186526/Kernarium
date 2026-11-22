@@ -19,9 +19,12 @@ namespace uml::cpu::arm64 {
 JitCompiler::JitCompiler(void *link_context,
                        LinkResolver link_resolver,
                        bool track_direct_stores,
-                       IndirectLinkResolver indirect_link_resolver) noexcept
-      : emitter_{std::size_t{1} << 18U},
-        cold_{this},
+                       IndirectLinkResolver indirect_link_resolver,
+                       jit::CompileArena *arena) noexcept
+      : emitter_{std::size_t{1} << 18U, arena},
+        cold_{this, arena},
+        translation_cold_{jit::ArenaAllocator<TranslationColdPath>{arena}},
+        run_straddles_{jit::ArenaAllocator<RunStraddle>{arena}},
         configured_link_context_{link_context},
         configured_link_resolver_{link_resolver},
         configured_indirect_link_resolver_{indirect_link_resolver},

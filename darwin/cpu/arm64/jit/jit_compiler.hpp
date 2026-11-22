@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 
+#include "jit_compile_arena.hpp"
 #include "jit_compiler_families.hpp"
 #include "jit_emitter.hpp"
 #include "jit_runtime_contract.hpp"
@@ -26,11 +27,14 @@ using ::uml::memory::Access;
 
 class JitCompiler final : private jit::JitCompilerFamilies {
 public:
+  /* `arena`, when set, holds the compilation's containers
+   * (jit_compile_arena.hpp): the Result's spans are then valid until its next
+   * reset() and not only while the compiler lives. */
   explicit JitCompiler(void *link_context = nullptr,
                        LinkResolver link_resolver = nullptr,
                        bool track_direct_stores = false,
-                       IndirectLinkResolver indirect_link_resolver =
-                           nullptr) noexcept;
+                       IndirectLinkResolver indirect_link_resolver = nullptr,
+                       jit::CompileArena *arena = nullptr) noexcept;
 
   explicit JitCompiler(const ArmFeatureSet &translation_features) noexcept;
 
@@ -161,8 +165,8 @@ private:
 
   class ColdPaths final {
   public:
-    explicit ColdPaths(JitCompiler *compiler) noexcept
-        : compiler_{compiler} {}
+    ColdPaths(JitCompiler *compiler, jit::CompileArena *arena) noexcept
+        : compiler_{compiler}, paths_{jit::ArenaAllocator<ColdPath>{arena}} {}
 
     void push_back(ColdPath path) {
       /*
@@ -177,18 +181,18 @@ private:
       paths_.push_back(path);
     }
 
-    [[nodiscard]] std::vector<ColdPath>::const_iterator
+    [[nodiscard]] jit::ArenaVector<ColdPath>::const_iterator
     begin() const noexcept {
       return paths_.begin();
     }
-    [[nodiscard]] std::vector<ColdPath>::const_iterator
+    [[nodiscard]] jit::ArenaVector<ColdPath>::const_iterator
     end() const noexcept {
       return paths_.end();
     }
 
   private:
     JitCompiler *compiler_;
-    std::vector<ColdPath> paths_;
+    jit::ArenaVector<ColdPath> paths_;
   };
 
   [[nodiscard]] static bool
@@ -465,8 +469,8 @@ private:
 
   Arm64Emitter emitter_;
   ColdPaths cold_;
-  std::vector<TranslationColdPath> translation_cold_;
-  std::vector<RunStraddle> run_straddles_;
+  jit::ArenaVector<TranslationColdPath> translation_cold_;
+  jit::ArenaVector<RunStraddle> run_straddles_;
   std::size_t count_{};
   std::uint64_t memory_write_mask_{};
   std::uint64_t direct_memory_write_mask_{};
