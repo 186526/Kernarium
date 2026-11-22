@@ -261,6 +261,22 @@ struct FoldSessionHostingTests {
             guard let view = hit(point) else { return false }
             return view === guest || view.isDescendant(of: guest)
         }
+
+        /// Moves the closed side keys as low as they go, as VoiceOver's "Move down" does, until it is offered no
+        /// more. Returns how many moves it took.
+        func dragTheKeysToTheLowestPlace() async -> Int {
+            var moves = 0
+            while moves < 8 {
+                controller.view.layoutIfNeeded()
+                let keys = FoldSessionHostingTests.labelledNodes(in: controller.view).first { $0.accessibilityLabel == "Side keys" }
+                guard let down = keys?.accessibilityCustomActions?.first(where: { $0.name == "Move down" }) else { break }
+                _ = down.actionHandler?(down)
+                moves += 1
+                try? await Task.sleep(for: .milliseconds(500))
+            }
+            controller.view.layoutIfNeeded()
+            return moves
+        }
     }
 
     /// The accessibility elements under `root`, in reading order, with their
@@ -285,6 +301,28 @@ struct FoldSessionHostingTests {
                 }
             }
             add(node)
+        }
+        func walkViews(_ view: UIView) {
+            walk(view, depth: 0)
+            for subview in view.subviews { walkViews(subview) }
+        }
+        walkViews(root)
+        return found
+    }
+
+    /// The accessibility nodes under `root` that carry a label, found as `labelled(in:relativeTo:)` finds them, for
+    /// a test that acts on one.
+    static func labelledNodes(in root: UIView) -> [NSObject] {
+        var found: [NSObject] = []
+        func walk(_ node: NSObject, depth: Int) {
+            guard depth < 10 else { return }
+            let count = node.accessibilityElementCount()
+            if count != NSNotFound, count > 0 {
+                for index in 0..<count {
+                    if let child = node.accessibilityElement(at: index) as? NSObject { walk(child, depth: depth + 1) }
+                }
+            }
+            if let label = node.accessibilityLabel, !label.isEmpty, node !== root { found.append(node) }
         }
         func walkViews(_ view: UIView) {
             walk(view, depth: 0)
@@ -439,6 +477,60 @@ struct FoldSessionHostingTests {
                 }
             }
         }
+    }
+
+    // MARK: The strip the home indicator keeps
+
+    /// The guest takes the whole inner display, the strip the home indicator keeps included, and Andarium's own
+    /// pieces keep to the session's safe area: the side keys closed and open, dragged as low as they go (the
+    /// lowest place a person can leave them in), the statistics and a notice. The inner display's corners are
+    /// rounded and the indicator is drawn in that strip; on every other device the keys stay clear of both.
+    @Test(arguments: Pose.allCases.filter(\.inner), [true, false])
+    func theKeysTheStatisticsAndTheNoticesKeepToTheSafeAreaWhateverTheGuestTakes(_ pose: Pose, whole: Bool) async throws {
+        let rig = try await Rig(pose, whole: whole, test: self)
+        defer { rig.end() }
+        let safe = pose.reading.sessionSafeArea
+        let allowed = safe.insetBy(dx: -0.6, dy: -0.6)
+        rig.model.session.showStats = true
+        rig.model.session.sideKeysOpen = false
+        rig.model.cameraAccess = .notDetermined
+        rig.model.cameraCaptureChanged(.blockedInUse)
+        #expect(
+            await eventually { near(rig.guestFrame, pose.guest(whole: whole)) },
+            "\(pose), whole \(whole): the guest is at \(rig.guestFrame)")
+        let standing = pose.foldPose == .turned(bent: true)
+        if !standing {
+            // The keys sit on the edge, closed, and go to the lowest place.
+            let moves = await rig.dragTheKeysToTheLowestPlace()
+            #expect(moves > 0, "\(pose): the closed keys offered no move down")
+        }
+        try await Task.sleep(for: .milliseconds(500))
+        rig.controller.view.layoutIfNeeded()
+        func pieces() -> [(label: String, frame: CGRect)] { rig.labelledApartFromDisplay().controls }
+        var seen = pieces()
+        if !standing {
+            let closed = try #require(seen.first { $0.label == "Side keys" }, "\(pose): no closed keys in \(seen.map(\.label))")
+            #expect(closed.frame.maxY > safe.maxY - 140, "\(pose): the keys are at \(closed.frame), not at the lowest place")
+        }
+        #expect(seen.contains { $0.label.hasPrefix("CPU") }, "\(pose): no statistics in \(seen.map(\.label))")
+        #expect(seen.contains { $0.label == CameraWords.offTitle }, "\(pose): no notice in \(seen.map(\.label))")
+        for open in standing ? [true] : [false, true] {
+            rig.model.session.sideKeysOpen = open
+            try await Task.sleep(for: .milliseconds(800))
+            rig.controller.view.layoutIfNeeded()
+            seen = pieces()
+            if open {
+                let names = ["Power", "Settings", "Back", "Home", "Volume up", "Volume down"]
+                #expect(Set(names).isSubset(of: Set(seen.map(\.label))), "\(pose): the open keys are \(seen.map(\.label))")
+            }
+            for piece in seen {
+                #expect(
+                    allowed.contains(piece.frame),
+                    "\(pose), whole \(whole), keys open \(open): \(piece.label) at \(piece.frame) leaves the safe area \(safe)")
+            }
+        }
+        // The guest still has the whole display, or the safe area when the switch is off.
+        #expect(near(rig.guestFrame, pose.guest(whole: whole)), "\(pose), whole \(whole): the guest is at \(rig.guestFrame)")
     }
 
     /// Flat, the session is the iPad's and nothing is placed by the fold: the

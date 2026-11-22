@@ -90,7 +90,7 @@ struct FoldPoseTests {
             #expect(HomePages(read, frame: read.safeArea) == nil, "\(pose)")
             #expect(FoldSheet.detentHeight(read) == nil, "\(pose)")
             let plan = try #require(SessionPlan(reading(pose), wholeInnerDisplay: true))
-            #expect(plan.keys == .edge && plan.hud == plan.guest, "\(pose)")
+            #expect(plan.keys == .edge && plan.hud == read.sessionSafeArea, "\(pose)")
             #expect(FoldHalves(read) == nil, "\(pose)")
         }
         // Bent, the same asks answer with the fold.
@@ -223,7 +223,7 @@ struct SessionPlanTests {
         // Bent, beside the keys and clear of the fold's band and its margins;
         // flat, from the top of the display as on an iPad.
         #expect(try plan(.upright(bent: true)).hud == rect(495.5, 0, 455.5, 635))
-        #expect(try plan(.upright(bent: false)).hud == rect(0, 0, 951, 669))
+        #expect(try plan(.upright(bent: false)).hud == rect(0, 0, 951, 635))
     }
 
     @Test func bendingTheHingeHeldUprightNeverResizesTheGuest() throws {
@@ -241,7 +241,10 @@ struct SessionPlanTests {
         let plan = try plan(.turned(bent: false))
         #expect(plan.guest == rect(0, 0, 669, 951))
         #expect(plan.keys == .edge)
-        #expect(plan.hud == plan.guest)
+        // The keys and the statistics keep to the safe area, whatever the
+        // guest takes.
+        #expect(plan.controls == rect(0, 0, 669, 917))
+        #expect(plan.hud == plan.controls)
     }
 
     @Test func standingTheGuestIsTheUpperHalfAndTheLowerHalfIsTheDeck() throws {
@@ -272,7 +275,49 @@ struct SessionPlanTests {
         for pose in [Pose.upright(bent: false), .turned(bent: false)] {
             let plan = try #require(SessionPlan(reading(pose), wholeInnerDisplay: true))
             #expect(plan.keys == .edge, "\(pose)")
-            #expect(plan.hud == plan.guest, "\(pose)")
+            #expect(plan.hud == plan.controls, "\(pose)")
+        }
+    }
+
+    // MARK: What stays in the safe area
+
+    private let allPoses: [Pose] = [
+        .cover, .coverLeadingStrip, .upright(bent: true), .upright(bent: false), .turned(bent: true), .turned(bent: false),
+    ]
+
+    /// Whatever the guest takes, Andarium's own pieces keep to the session's safe area: the strip the home
+    /// indicator keeps and the rounded corners are the guest's alone, on the inner display. Only the cover's
+    /// rail, beside the guest in the strip its camera keeps, is outside it by design.
+    @Test(arguments: [true, false])
+    func theControlsKeepToTheSessionsSafeAreaWhateverTheGuestTakes(whole: Bool) throws {
+        for pose in allPoses {
+            for statusBarHidden in [true, false] {
+                let read = reading(pose, statusBarHidden: statusBarHidden)
+                let plan = try #require(SessionPlan(read, wholeInnerDisplay: whole))
+                let safe = read.sessionSafeArea
+                let why = "\(pose), whole \(whole), status bar hidden \(statusBarHidden)"
+                #expect(safe.contains(plan.controls), "\(why): the controls \(plan.controls) are not in \(safe)")
+                #expect(plan.controls.contains(plan.hud), "\(why): the hud \(plan.hud) is not in the controls")
+                if case .deck(let deck) = plan.keys {
+                    #expect(plan.controls.contains(deck), "\(why): the deck \(deck) is not in the controls")
+                }
+                // The guest takes at least what the controls do on an edge, never less.
+                if plan.keys == .edge { #expect(plan.guest.contains(plan.controls), "\(why)") }
+            }
+        }
+    }
+
+    /// The switch moves the guest and nothing of Andarium's.
+    @Test func theSwitchMovesTheGuestAndNothingOfAndariums() throws {
+        for pose in allPoses {
+            let read = reading(pose)
+            let on = try #require(SessionPlan(read, wholeInnerDisplay: true))
+            let off = try #require(SessionPlan(read, wholeInnerDisplay: false))
+            #expect(on.controls == off.controls, "\(pose)")
+            #expect(on.hud == off.hud, "\(pose)")
+            #expect(on.keys == off.keys, "\(pose)")
+            // Off, the guest is no more than the safe area.
+            #expect(read.sessionSafeArea.contains(off.guest), "\(pose)")
         }
     }
 

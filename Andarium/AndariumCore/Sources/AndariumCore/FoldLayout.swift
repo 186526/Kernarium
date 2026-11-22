@@ -154,11 +154,11 @@ public enum FoldPose: Equatable, Sendable {
 ///   statistics above them. Notices hang from the guest's top.
 /// - Inner, upright, bent or flat: the guest fills the whole display across
 ///   both halves (`FoldReading.sessionGuestArea`), so the hinge never resizes
-///   Android. The keys stay on its edge, closed until tapped. Bent, the
-///   statistics and the notices hang from the top of the trailing half; flat,
-///   from the top of the display, as on an iPad.
+///   Android. The keys stay on the edge of the session's safe area, closed
+///   until tapped. Bent, the statistics and the notices hang from the top of
+///   the trailing half; flat, from the top of the safe area.
 /// - Inner, turned, flat: the guest fills the whole display, with the keys on
-///   its edge and the statistics and notices at its top, as on an iPad.
+///   the edge of the safe area and the statistics and notices at its top.
 /// - Inner, turned, bent (standing like a laptop): the guest takes the upper
 ///   half; the lower half, on the table, is a deck with the keys in one row
 ///   and the statistics and notices above them, clear of the home indicator.
@@ -175,7 +175,14 @@ public struct SessionPlan: Equatable, Sendable {
     /// The guest's display.
     public var guest: CGRect
     public var keys: Keys
-    /// What the statistics and the notices hang from the top of.
+    /// Where Andarium's own pieces are laid out: the edge the side keys keep
+    /// to, and the deck's half while the device stands. It stays inside the
+    /// session's safe area (`FoldReading.sessionSafeArea`) whatever the guest
+    /// takes, so the keys, the statistics and the notices never reach the
+    /// rounded corners or the strip the home indicator keeps.
+    public var controls: CGRect
+    /// What the statistics and the notices hang from the top of, inside
+    /// `controls`.
     public var hud: CGRect
 
     /// A strip narrower than this is the sensor housing's alone and holds
@@ -201,24 +208,28 @@ public struct SessionPlan: Equatable, Sendable {
             return nil
         case .cover:
             guest = whole
+            controls = safe
             hud = safe
             keys = .edge
             if let rail = Self.rail(reading, safe: safe) { keys = .rail(rail) }
         case .upright:
             guest = whole
+            controls = safe
             keys = .edge
-            hud = pose.spreads ? Self.halves(of: safe, reading: reading)?.second ?? safe : whole
+            hud = pose.spreads ? Self.halves(of: safe, reading: reading)?.second ?? safe : safe
         case .turned:
             if pose.spreads, let halves = Self.halves(of: safe, reading: reading) {
                 // The upper half ends at the fold's band, so the guest is the
                 // same whichever area it is cut from.
                 guest = halves.first
+                controls = halves.second
                 keys = .deck(halves.second)
                 hud = halves.second
             } else {
                 guest = whole
+                controls = safe
                 keys = .edge
-                hud = whole
+                hud = safe
             }
         }
     }
