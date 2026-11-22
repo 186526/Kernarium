@@ -75,13 +75,14 @@ std::int64_t VirtioGnssDevice::now() const
 void VirtioGnssDevice::makeEpoch()
 {
     const auto time = now();
-    auto fix = endpoint_->latest(time);
-    if (fix) {
+    std::optional<Fix> fix;
+    if (const auto held = endpoint_->snapshot(time).held) {
+        fix = held->fix;
         // The guest reports each time once, so a fix is written with its own
         // time only while that is fresh and was not written before; every
         // repeat carries the epoch's time, as a receiver that measured it
         // again would.
-        if (fix->utcNs <= lastFixNs_ || time - fix->utcNs > freshNs)
+        if (fix->utcNs <= lastFixNs_ || held->ageNs > freshNs)
             fix->utcNs = time;
         lastFixNs_ = fix->utcNs;
     }

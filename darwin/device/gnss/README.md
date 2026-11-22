@@ -82,8 +82,12 @@ ends it too. A host the system cannot place right now (Core Location's
 "location unknown", which it says exactly when it has nothing new) withdraws
 nothing.
 
-- A fix is current for 20 minutes after its own time, a precise one and an
-  approximate one alike.
+- A fix is current for 20 minutes after it was measured, a precise one and an
+  approximate one alike. Its age is how old it was when the host reported it
+  (the host's clock; a measurement in the future was made then) plus the time
+  the endpoint has held it by a monotonic clock that counts a sleep, so a
+  correction of the wall clock never makes a sample younger. A sample past its
+  limit is retired until the host reports another.
 - A precise fix with a known speed of 1.5 m/s or more is a device that moves
   and may have lost its signal: it is current for 10 seconds only.
 - Within 10 seconds of its time a fix is reported as measured. After that a

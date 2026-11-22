@@ -100,7 +100,8 @@ public:
 
     std::optional<Fix> latest(std::int64_t nowUtcNs) override
     {
-        return reported_ ? heldFix(fix_, nowUtcNs) : std::nullopt;
+        return reported_ ? heldFix(fix_, ageOf(fix_.utcNs, nowUtcNs)) :
+                           std::nullopt;
     }
 
     void powerChanged(bool powered, std::int64_t nowUtcNs) override

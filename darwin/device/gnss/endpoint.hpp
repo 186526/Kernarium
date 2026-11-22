@@ -22,8 +22,33 @@ public:
     using PowerObserver = std::function<void(bool powered)>;
     using WakeHook = std::function<void()>;
 
+    /* The two clocks a held fix is aged by. A test supplies its own. */
+    struct Clocks final {
+        /* UTC in nanoseconds since 1970-01-01; the system clock when empty. */
+        std::function<std::int64_t()> utcNs;
+        /* A monotonic clock that goes on while the host sleeps; the system's
+         * CLOCK_MONOTONIC_RAW when empty. */
+        std::function<std::int64_t()> monotonicNs;
+    };
+
+    /* The fix the receiver reports now and how long ago it was measured. */
+    struct Held final {
+        Fix fix;
+        std::int64_t ageNs {};
+    };
+    /* What the device needs to make an epoch, read together: the held fix, if
+     * the host has one that is still current, and how many times the host
+     * has withdrawn one (clear() and the guest's power-off), which tells the
+     * device that an epoch it made before is no longer true. */
+    struct Snapshot final {
+        std::optional<Held> held;
+        std::uint64_t withdrawals {};
+    };
+
     /* With a `source`, the fixes come from it and report() is ignored. */
-    explicit Endpoint(std::unique_ptr<FixSource> source = {});
+    explicit Endpoint(
+        std::unique_ptr<FixSource> source = {},
+        Clocks clocks = {});
     ~Endpoint();
 
     Endpoint(const Endpoint&) = delete;
@@ -31,10 +56,15 @@ public:
 
     /* The host's newest fix. The receiver holds and repeats it as fix.hpp
      * says, so the host reports only a position that changed, and a new fix
-     * is reported to the guest at once. */
+     * is reported to the guest at once. A fix measured after the host's clock
+     * says it is now was measured now. A report made while the receiver is
+     * off is kept for its next power-on. */
     void report(const Fix& fix);
-    /* Drops the held fix: the receiver reports no fix until the next one. The
-     * host calls it when it can no longer vouch for its position. */
+    /* Drops the held fix: the receiver reports no fix until the next one, and
+     * not a byte of what the guest has not read of it is sent. The host calls
+     * it when it can no longer vouch for its position. The guest's power-off
+     * drops the held fix as well, so a reopened receiver never reports the
+     * position of the session before. */
     void clear();
 
     /* Called with true when the guest powers its receiver on and with false
@@ -67,17 +97,30 @@ public:
 
     /* Counts every report() and clear(). */
     [[nodiscard]] std::uint64_t generation() const;
-    [[nodiscard]] std::optional<Fix> latest(std::int64_t nowUtcNs);
+    /* The held fix as of `nowUtcNs` (a source dates its own). A fix that has
+     * gone past its limit is retired and stays so until the host reports
+     * another. */
+    [[nodiscard]] Snapshot snapshot(std::int64_t nowUtcNs);
     /* Records the guest's power state and tells the observer. */
     void setPowered(bool powered, std::int64_t nowUtcNs);
     void requestWake();
 
 private:
+    /* A reported fix with how old it was when it came and when that was by the
+     * monotonic clock. */
+    struct Reported final {
+        Fix fix;
+        std::int64_t ageAtReceiptNs {};
+        std::int64_t receivedNs {};
+    };
+
     uml::gpu::UniqueDescriptor queue_;
     mutable std::mutex mutex_;
+    Clocks clocks_;
     std::unique_ptr<FixSource> source_;
-    std::optional<Fix> reported_;
+    std::optional<Reported> reported_;
     std::uint64_t generation_ {};
+    std::uint64_t withdrawals_ {};
     bool powered_ {};
     PowerObserver observer_;
     WakeHook wakeHook_;

@@ -2,12 +2,16 @@
 
 #include "endpoint.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cerrno>
+#include <chrono>
+#include <limits>
 #include <stdexcept>
 
 #include <sys/event.h>
 #include <sys/time.h>
+#include <time.h>
 
 namespace uml::gnss {
 namespace {
@@ -15,12 +19,31 @@ namespace {
 constexpr std::uintptr_t reportIdentifier = 1;
 constexpr std::uintptr_t timerIdentifier = 2;
 
+[[nodiscard]] std::int64_t systemUtcNs()
+{
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(
+               std::chrono::system_clock::now().time_since_epoch())
+        .count();
+}
+
+/* CLOCK_MONOTONIC_RAW counts the time the host sleeps; the standard library's
+ * steady clock on this platform does not. */
+[[nodiscard]] std::int64_t systemMonotonicNs()
+{
+    return static_cast<std::int64_t>(::clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW));
+}
+
 } // namespace
 
-Endpoint::Endpoint(std::unique_ptr<FixSource> source)
+Endpoint::Endpoint(std::unique_ptr<FixSource> source, Clocks clocks)
     : queue_(::kqueue())
+    , clocks_(std::move(clocks))
     , source_(std::move(source))
 {
+    if (!clocks_.utcNs)
+        clocks_.utcNs = systemUtcNs;
+    if (!clocks_.monotonicNs)
+        clocks_.monotonicNs = systemMonotonicNs;
     if (queue_.get() < 0)
         throw std::runtime_error("creating the Virtio GNSS event queue failed");
     struct kevent report {};
@@ -42,11 +65,17 @@ void Endpoint::poke() noexcept
 
 void Endpoint::report(const Fix& fix)
 {
+    const auto utc = clocks_.utcNs();
+    const auto monotonic = clocks_.monotonicNs();
     {
         std::lock_guard lock(mutex_);
         if (source_ != nullptr)
             return;
-        reported_ = fix;
+        Reported reported {.fix = fix, .receivedNs = monotonic};
+        // A measurement cannot lie in the future.
+        reported.fix.utcNs = std::min(reported.fix.utcNs, utc);
+        reported.ageAtReceiptNs = ageOf(reported.fix.utcNs, utc);
+        reported_ = reported;
         ++generation_;
     }
     poke();
@@ -59,6 +88,7 @@ void Endpoint::clear()
         if (source_ != nullptr)
             return;
         reported_.reset();
+        ++withdrawals_;
         ++generation_;
     }
     poke();
@@ -150,12 +180,32 @@ std::uint64_t Endpoint::generation() const
     return generation_;
 }
 
-std::optional<Fix> Endpoint::latest(std::int64_t nowUtcNs)
+Endpoint::Snapshot Endpoint::snapshot(std::int64_t nowUtcNs)
 {
+    const auto monotonic = clocks_.monotonicNs();
     std::lock_guard lock(mutex_);
-    if (source_ != nullptr)
-        return source_->latest(nowUtcNs);
-    return heldFix(reported_, nowUtcNs);
+    Snapshot snapshot {.withdrawals = withdrawals_};
+    if (source_ != nullptr) {
+        if (auto fix = source_->latest(nowUtcNs))
+            snapshot.held = Held {*fix, ageOf(fix->utcNs, nowUtcNs)};
+        return snapshot;
+    }
+    if (!reported_)
+        return snapshot;
+    // How long the receiver has held it, by a clock the wall clock's
+    // corrections do not reach.
+    const auto held = std::max<std::int64_t>(0, monotonic - reported_->receivedNs);
+    const auto age = reported_->ageAtReceiptNs >
+            std::numeric_limits<std::int64_t>::max() - held ?
+        std::numeric_limits<std::int64_t>::max() :
+        reported_->ageAtReceiptNs + held;
+    if (auto fix = heldFix(reported_->fix, age)) {
+        snapshot.held = Held {*fix, age};
+        return snapshot;
+    }
+    // Past its limit: retired until the host reports another.
+    reported_.reset();
+    return snapshot;
 }
 
 void Endpoint::setPowered(bool powered, std::int64_t nowUtcNs)
