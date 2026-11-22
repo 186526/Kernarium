@@ -1796,6 +1796,9 @@ final class LiveRuntime: RuntimeDriver {
             }),
             (UIApplication.willTerminateNotification, { $0.pause.willTerminate() }),
             (UIApplication.didBecomeActiveNotification, { $0.didBecomeActive() }),
+            // The wall clock was set: what the location session judged by it
+            // is in doubt (`LocationSession.clockChanged`).
+            (.NSSystemClockDidChange, { $0.location.clockChanged() }),
         ]
         observers = edges.map { name, edge in
             NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in

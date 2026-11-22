@@ -632,18 +632,21 @@ address space holds, so this is a fallback.
   Precise Location drops the held position first, and so does a refusal iOS
   reports, which also ends the reading until the access changes; an error
   that it cannot place the device now drops nothing (it says so when it has
-  nothing new) and shows in the session's state. Whatever withdraws the
-  position (the switch going off, the access changing, a refusal, the run
-  ending) also ends the claim on every position measured until then: the
-  system may still hold one, and only a position measured afterwards is
-  passed on; leaving the front or the guest stopping its receiver withdraws
+  nothing new) and shows in the session's state. Whether a position reaches
+  the guest is judged on the monotonic clock, never by comparing wall-clock
+  times: a position's measurement instant is the monotonic now less how far its
+  time lies behind the wall clock when the session first sees it, and it
+  keeps that instant. Whatever withdraws the position (the switch going off,
+  the access changing, a refusal, the run ending) and every set of the wall
+  clock (the system's notification, or the two clocks disagreeing between two
+  events) moves one trusted-after instant forward; a position measured at or
+  before it is not passed on, whether the system's last known, one still
+  queued, or one whose time cannot be told from another epoch of the wall
+  clock, and one measured later is, so reduced access works at once after the
+  clock moved. Leaving the front or the guest stopping its receiver withdraws
   nothing of the person's. An approximate position is
   passed as approximate, and a last known one finer than a reduced position
-  can be is not passed at all. A position carries no mark of the accuracy
-  granted when it was measured, so under reduced accuracy only one measured
-  since Andarium first saw that grant is passed (the last known position and a
-  batch still on its way may predate it); the record is kept across runs, and
-  the full grant needs none. The guest owns what apps see of it. The row is dimmed and off when iOS refuses, the device restricts
+  can be is not passed at all. The guest owns what apps see of it. The row is dimmed and off when iOS refuses, the device restricts
   location or Location Services are off, and says Approximate location, with an
   explanation and Settings, when Precise Location is off. No test reads a real
   location.

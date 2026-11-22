@@ -64,16 +64,22 @@ public protocol LocationSink: AnyObject {
 /// A device that stands still gets no new position for long stretches, so
 /// the session hands the system's last known position to the receiver when
 /// reading starts, and the receiver holds the newest one while the session
-/// stays live (see the GNSS device's README). Whatever withdraws the
-/// position (the person's switch going off, the access changing or going, a
-/// refusal, the run ending) also ends the claim of every position measured
-/// until then: the system may still hold one, and it is neither seeded nor
-/// delivered again; only a position measured afterwards is. A pause that
-/// withdraws nothing of the person's (Andarium leaving the front, the guest
-/// stopping its receiver) keeps the claim. A refusal the system reports
-/// ends the reading until the access changes. A device the system cannot
-/// place right now keeps the position the receiver holds. A failure shows in
-/// `failure` until a position is accepted or a reading starts or ends.
+/// stays live (see the GNSS device's README). Whether a position may reach
+/// the guest is judged on the monotonic clock, never by comparing the wall
+/// clock's times: the instant a position was measured is the monotonic now
+/// less how far its time lies behind the wall clock when the session first
+/// sees it, and it keeps that instant. Whatever withdraws the position (the
+/// person's switch going off, the access changing or going, a refusal, the
+/// run ending) and every step of the wall clock sets one trusted-after instant,
+/// which only moves forward; a position measured at or before it (the
+/// system's last known, one still queued, one whose time cannot be told from
+/// another epoch of the wall clock) is neither seeded nor delivered, and only
+/// one measured later is. A pause that withdraws nothing of the person's
+/// (Andarium leaving the front, the guest stopping its receiver) keeps the
+/// claim. A refusal the system reports ends the reading until the access
+/// changes. A device the system cannot place right now keeps the position the
+/// receiver holds. A failure shows in `failure` until a position is accepted or
+/// a reading starts or ends.
 ///
 /// The session runs on the main actor, where Core Location delivers.
 @MainActor
@@ -88,10 +94,25 @@ public final class LocationSession {
     private var receiverPowered = false
     private var locating = false
     private var deniedUnder: LocationAuthorization?
-    private let now: @MainActor () -> Date
-    /// Until when the positions measured are no longer the guest's to have
-    /// (UTC nanoseconds): the last time the person's claim on them ended.
-    private var revokedAt: Int64?
+    private let clocks: LocationClocks
+    /// Positions measured at or before this instant (monotonic nanoseconds)
+    /// are no longer the guest's to have. It only moves forward.
+    private var trustedAfter: Int64?
+    /// Both clocks as last read, to tell a step of the wall clock.
+    private var observed: (wall: Int64, monotonic: Int64)?
+    /// A cached position measured at or before this wall time (UTC
+    /// nanoseconds) may belong to either side of a backward step of the wall
+    /// clock, which has covered it twice.
+    private var ambiguousUpTo: Int64?
+    /// The instant each position was first seen to have been measured at.
+    private var instants: [LocationFix.Measurement: Int64] = [:]
+    private var instantOrder: [LocationFix.Measurement] = []
+    private static let remembered = 16
+    /// A step of the wall clock smaller than this is a slew, not a step.
+    private static let clockStepNanoseconds: Int64 = 2_000_000_000
+    /// How far ahead of the wall clock a position's time may lie (the system's
+    /// own clocks differ a little) before it is of an epoch that has passed.
+    private static let futureNanoseconds: Int64 = 1_000_000_000
 
     /// A reduced position is never finer than this many meters. A last known
     /// position that claims to be finer, tagged approximate, is an older
@@ -99,12 +120,12 @@ public final class LocationSession {
     /// approximate location.
     public static let reducedAccuracyFloor = 1_000.0
 
-    /// `now` is the clock the withdrawals are dated by; the positions' own
-    /// times come from the same system clock.
-    public init(updates: any LocationUpdates, sink: any LocationSink, now: @escaping @MainActor () -> Date = { Date() }) {
+    /// `clocks` are the two clocks a position is judged by; a test gives its
+    /// own.
+    public init(updates: any LocationUpdates, sink: any LocationSink, clocks: LocationClocks = .system) {
         self.updates = updates
         self.sink = sink
-        self.now = now
+        self.clocks = clocks
     }
 
     /// Whether positions are being read for the guest now.
@@ -120,13 +141,14 @@ public final class LocationSession {
     /// run of the guest has begun and not ended. The end of a run forgets the
     /// receiver's power.
     public func update(enabled: Bool, authorization: LocationAuthorization, foreground: Bool, running: Bool) {
+        observeClocks()
         let changed = authorization != self.authorization
         if changed { deniedUnder = nil }
         // The person's claim on what was read ends with the switch, with the
         // access (the first answer is not a change of it: nothing could have
         // been read before), and with the run.
         let changedAccess = changed && self.authorization != .notDetermined
-        if changedAccess || (switchOn && !enabled) || (self.running && !running) { revoke() }
+        if changedAccess || (switchOn && !enabled) || (self.running && !running) { distrust() }
         self.switchOn = enabled
         self.authorization = authorization
         self.foreground = foreground
@@ -150,10 +172,26 @@ public final class LocationSession {
         reconcile(authorizationChanged: false)
     }
 
+    /// The wall clock was set (the system says so). What was judged by it is
+    /// in doubt: only a position measured from now on is trusted.
+    public func clockChanged() {
+        observeClocks()
+        distrust()
+    }
+
     /// A position iOS read, which is the receiver's only while all the
-    /// conditions hold and its class is the one iOS grants now.
+    /// conditions hold, its class is the one iOS grants now and it was
+    /// measured after the claim last ended.
     public func deliver(_ fix: LocationFix) {
-        guard locating, fix.approximate == authorization.isApproximate, !predatesRevocation(fix) else { return }
+        deliver(fix, cached: false)
+    }
+
+    private func deliver(_ fix: LocationFix, cached: Bool) {
+        observeClocks()
+        let instant = measurementInstant(of: fix)
+        guard locating, fix.approximate == authorization.isApproximate,
+            isTrusted(fix, instant: instant, cached: cached)
+        else { return }
         failure = nil
         sink.report(fix)
     }
@@ -166,10 +204,11 @@ public final class LocationSession {
     /// and the widening of its accuracy apply), the reading goes on, and
     /// the failure shows in `failure` until the next position.
     public func failed(_ failure: LocationFailure) {
+        observeClocks()
         guard locating, self.failure != failure else { return }
         self.failure = failure
         guard failure == .denied else { return }
-        revoke()
+        distrust()
         sink.clear()
         deniedUnder = authorization
         locating = false
@@ -181,24 +220,59 @@ public final class LocationSession {
             && deniedUnder == nil
     }
 
-    private func revoke() {
-        let seconds = now().timeIntervalSince1970
-        guard seconds.isFinite, abs(seconds) < 9e9 else { return }
-        revokedAt = Int64((seconds * 1e9).rounded())
+    private func distrust() {
+        let now = clocks.monotonic()
+        trustedAfter = max(trustedAfter ?? now, now)
     }
 
-    /// Whether `fix` was measured before the person's claim last ended.
-    private func predatesRevocation(_ fix: LocationFix) -> Bool {
-        guard let revokedAt else { return false }
-        return fix.utcNanoseconds <= revokedAt
+    /// Reads both clocks, and when the wall clock has moved by more than the
+    /// monotonic clock since the last time, it has been set: nothing measured
+    /// until now can be told from another epoch of it.
+    private func observeClocks() {
+        let wall = clocks.wall()
+        let monotonic = clocks.monotonic()
+        defer { observed = (wall, monotonic) }
+        guard let last = observed else { return }
+        let expected = last.wall + (monotonic - last.monotonic)
+        let step = wall - expected
+        guard step > Self.clockStepNanoseconds || step < -Self.clockStepNanoseconds else { return }
+        distrust()
+        // Backwards, the times between where it now is and where it was have
+        // been the wall clock's twice.
+        if step < 0 { ambiguousUpTo = max(ambiguousUpTo ?? expected, expected) }
+    }
+
+    /// The instant on the monotonic clock `fix` was measured at, as it first
+    /// appeared: the monotonic now less how far its time lies behind the wall
+    /// clock. A time further ahead of the wall clock than the clocks can
+    /// differ belongs to an epoch that has passed, and is no instant.
+    private func measurementInstant(of fix: LocationFix) -> Int64? {
+        let key = fix.measurement
+        if let known = instants[key] { return known == .min ? nil : known }
+        let age = clocks.wall() - fix.utcNanoseconds
+        let instant: Int64 = age < -Self.futureNanoseconds ? .min : clocks.monotonic() - max(age, 0)
+        instants[key] = instant
+        instantOrder.append(key)
+        if instantOrder.count > Self.remembered { instants[instantOrder.removeFirst()] = nil }
+        return instant == .min ? nil : instant
+    }
+
+    /// Whether `fix`, measured at `instant`, is trusted: after the last time
+    /// the claim ended, and for a cached one not in a stretch of the wall clock
+    /// that has been its own twice.
+    private func isTrusted(_ fix: LocationFix, instant: Int64?, cached: Bool) -> Bool {
+        guard let instant else { return false }
+        if let trustedAfter, instant <= trustedAfter { return false }
+        if cached, let ambiguousUpTo, fix.utcNanoseconds <= ambiguousUpTo { return false }
+        return true
     }
 
     /// The last known position, when the guest may have it as the position
     /// of the class iOS grants now.
     private func seed() -> LocationFix? {
-        guard let fix = updates.lastKnown(), fix.approximate == authorization.isApproximate,
-            !predatesRevocation(fix)
-        else { return nil }
+        guard let fix = updates.lastKnown(), fix.approximate == authorization.isApproximate else { return nil }
+        observeClocks()
+        guard isTrusted(fix, instant: measurementInstant(of: fix), cached: true) else { return nil }
         if fix.approximate, (fix.horizontalAccuracy ?? 0) < Self.reducedAccuracyFloor { return nil }
         return fix
     }
@@ -210,7 +284,7 @@ public final class LocationSession {
             locating = true
             failure = nil
             updates.start()
-            if let fix = seed() { deliver(fix) }
+            if let fix = seed() { deliver(fix, cached: true) }
         } else if !want, locating {
             locating = false
             failure = nil
@@ -218,4 +292,22 @@ public final class LocationSession {
             if !authorizationChanged { sink.clear() }
         }
     }
+}
+
+/// The two clocks a position is judged by. The wall clock (UTC, nanoseconds
+/// since 1970) is the one positions are timed by and may be set; the
+/// monotonic one (nanoseconds, counting the time the device sleeps) is never
+/// set.
+public struct LocationClocks: Sendable {
+    public var wall: @MainActor () -> Int64
+    public var monotonic: @MainActor () -> Int64
+
+    public init(wall: @escaping @MainActor () -> Int64, monotonic: @escaping @MainActor () -> Int64) {
+        self.wall = wall
+        self.monotonic = monotonic
+    }
+
+    public static let system = LocationClocks(
+        wall: { Int64(clock_gettime_nsec_np(CLOCK_REALTIME)) },
+        monotonic: { Int64(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)) })
 }

@@ -25,10 +25,6 @@ final class SystemLocationAccess: NSObject, CLLocationManagerDelegate, LocationA
     /// What the manager says when it cannot read a position, once something
     /// has started it.
     var failed: (@MainActor (Error) -> Void)?
-    /// Runs first when iOS changes the access, before anything is read of it
-    /// through `changed`: whoever judges positions by the accuracy granted
-    /// learns the grant at the moment it changed.
-    var authorizationObserved: (@MainActor () -> Void)?
 
     override init() {
         super.init()
@@ -65,7 +61,6 @@ final class SystemLocationAccess: NSObject, CLLocationManagerDelegate, LocationA
     /// person allows changes.
     nonisolated func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
         MainActor.assumeIsolated {
-            authorizationObserved?()
             readServices()
             changed?()
         }
