@@ -77,13 +77,16 @@ struct FoldSessionHostingTests {
             }
         }
 
-        /// The guest's rectangle in the window, from the design's table.
-        var guest: CGRect {
+        /// The guest's rectangle in the window, from the design's table. `whole` is Settings' "Use the whole
+        /// inner screen": on, the inner display's guest takes the whole display, the strip the home indicator
+        /// keeps included; off, it stays in the session's safe area. The cover and the standing pose are the
+        /// same either way.
+        func guest(whole: Bool) -> CGRect {
             switch self {
             case .cover: rect(0, 0, 382, 644)
-            case .uprightBook, .uprightFlat: rect(0, 0, 951, 635)
+            case .uprightBook, .uprightFlat: whole ? rect(0, 0, 951, 669) : rect(0, 0, 951, 635)
             case .turnedBook: rect(0, 0, 669, 455.5)
-            case .turnedFlat: rect(0, 0, 669, 917)
+            case .turnedFlat: whole ? rect(0, 0, 669, 951) : rect(0, 0, 669, 917)
             }
         }
 
@@ -143,16 +146,18 @@ struct FoldSessionHostingTests {
 
         /// `phase` is what the root shows; Home and the boot have no guest's
         /// display to wait for, `withoutGuest` is the screen before a virtual
-        /// machine exists, and `withMachine` is Home with one to start.
+        /// machine exists, and `withMachine` is Home with one to start. `whole` is Settings' "Use the whole
+        /// inner screen", which the model is given whatever the install stored.
         init(
             _ pose: Pose, phase: Phase = .running(.normal), withoutGuest: Bool = false, withMachine: Bool = false,
-            plain: Bool = false, test: FoldSessionHostingTests
+            plain: Bool = false, whole: Bool = true, test: FoldSessionHostingTests
         ) async throws {
             self.pose = pose
             self.plain = plain
             let entry = AppEntry.fromArguments()
             let model = steadyModel(entry)
             model.launchApplied = true
+            model.wholeInnerDisplay = whole
             self.model = model
             lease = try await HostWindow.take()
             windowBacking = lease.window.backgroundColor
@@ -229,6 +234,10 @@ struct FoldSessionHostingTests {
         }
 
         var guestFrame: CGRect { guest.convert(guest.bounds, to: holder) }
+
+        /// The guest's rectangle in the pose's window, from the design's table, for the model's
+        /// "Use the whole inner screen".
+        var guestRect: CGRect { pose.guest(whole: model.wholeInnerDisplay) }
 
         func hit(_ point: CGPoint) -> UIView? { holder.hitTest(point, with: nil) }
 
@@ -343,12 +352,14 @@ struct FoldSessionHostingTests {
 
     // MARK: Where the guest is
 
-    @Test(arguments: Pose.allCases)
-    func theGuestIsWhereThePlanPutsItInEveryPose(_ pose: Pose) async throws {
-        let rig = try await Rig(pose, test: self)
+    @Test(arguments: Pose.allCases, [true, false])
+    func theGuestIsWhereThePlanPutsItInEveryPose(_ pose: Pose, whole: Bool) async throws {
+        let rig = try await Rig(pose, whole: whole, test: self)
         defer { rig.end() }
-        #expect(await eventually { near(rig.guestFrame, pose.guest) }, "\(pose): the guest is at \(rig.guestFrame)")
-        #expect(rig.model.sessionPlan?.guest == pose.guest, "\(pose)")
+        let want = pose.guest(whole: whole)
+        #expect(
+            await eventually { near(rig.guestFrame, want) }, "\(pose), whole \(whole): the guest is at \(rig.guestFrame)")
+        #expect(rig.model.sessionPlan?.guest == want, "\(pose), whole \(whole)")
         let frame = rig.guestFrame
         // Inside the guest's corners a touch reaches it; beside it, it does not.
         for point in [
@@ -389,11 +400,11 @@ struct FoldSessionHostingTests {
             // notice is there.
             var points: [CGPoint] = []
             if band.height > band.width {
-                for y in stride(from: CGFloat(10), to: pose.guest.height - 10, by: 25) {
+                for y in stride(from: CGFloat(10), to: rig.guestRect.height - 10, by: 25) {
                     points += [CGPoint(x: band.midX, y: y), CGPoint(x: band.minX + 2, y: y), CGPoint(x: band.maxX - 2, y: y)]
                 }
             } else {
-                for x in stride(from: CGFloat(10), to: pose.guest.width - 10, by: 25) {
+                for x in stride(from: CGFloat(10), to: rig.guestRect.width - 10, by: 25) {
                     points += [CGPoint(x: x, y: band.midY), CGPoint(x: x, y: band.minY + 2), CGPoint(x: x, y: band.maxY - 2)]
                 }
             }
@@ -441,8 +452,9 @@ struct FoldSessionHostingTests {
         try await Task.sleep(for: .milliseconds(700))
         rig.controller.view.layoutIfNeeded()
         let stats = try #require(rig.labelled().first { $0.label.hasPrefix("CPU") }, "no statistics in \(rig.labelled())").frame
-        #expect(abs(stats.midX - pose.guest.midX) < 1.5, "\(pose): the statistics \(stats) are not centred on \(pose.guest)")
-        #expect(stats.minY < pose.guest.minY + 80, "\(pose): the statistics \(stats) are not at the top")
+        let guest = rig.guestRect
+        #expect(abs(stats.midX - guest.midX) < 1.5, "\(pose): the statistics \(stats) are not centred on \(guest)")
+        #expect(stats.minY < guest.minY + 80, "\(pose): the statistics \(stats) are not at the top")
         if pose == .uprightFlat {
             // Upright, the top centre is where the fold runs: nothing avoids it.
             let band = try #require(pose.reading.division).frame
@@ -509,12 +521,14 @@ struct FoldSessionHostingTests {
     // MARK: Folding, turning and bending
 
     /// Every change the walk makes, with the size the guest's display takes
-    /// by it: only a change of the guest's shape gives a new one.
-    @Test func theGuestIsNeverReplacedAndIsResizedOnlyWhereItsShapeChanges() async throws {
-        let rig = try await Rig(.cover, test: self)
+    /// by it: only a change of the guest's shape gives a new one, with "Use
+    /// the whole inner screen" on or off.
+    @Test(arguments: [true, false])
+    func theGuestIsNeverReplacedAndIsResizedOnlyWhereItsShapeChanges(whole: Bool) async throws {
+        let rig = try await Rig(.cover, whole: whole, test: self)
         defer { rig.end() }
         let display = rig.guest!
-        #expect(await eventually { near(rig.guestFrame, Pose.cover.guest) })
+        #expect(await eventually { near(rig.guestFrame, Pose.cover.guest(whole: whole)) })
         var sizes: [CGSize] = [display.bounds.size]
         let observation = display.layer.observe(\.bounds, options: [.new]) { layer, _ in
             MainActor.assumeIsolated {
@@ -537,18 +551,24 @@ struct FoldSessionHostingTests {
         for (next, resizes) in walk {
             let before = sizes.count
             await rig.move(to: next, test: self)
-            #expect(await eventually { near(rig.guestFrame, next.guest) }, "\(previous) to \(next): at \(rig.guestFrame)")
+            #expect(
+                await eventually { near(rig.guestFrame, next.guest(whole: whole)) },
+                "\(previous) to \(next), whole \(whole): at \(rig.guestFrame)")
             #expect(sizes.count - before == (resizes ? 1 : 0), "\(previous) to \(next): sizes \(sizes.suffix(sizes.count - before))")
             #expect(rig.guest === display, "\(previous) to \(next): the guest's display was replaced")
             #expect(rig.model.phase == .running(.normal), "\(previous) to \(next)")
-            #expect(SessionPlan.resizesGuest(from: SessionPlan(previous.reading), to: SessionPlan(next.reading)) == resizes)
+            #expect(
+                SessionPlan.resizesGuest(
+                    from: SessionPlan(previous.reading, wholeInnerDisplay: whole),
+                    to: SessionPlan(next.reading, wholeInnerDisplay: whole)) == resizes)
             previous = next
         }
         // The sizes the guest took, one for each change of its shape, to the
         // pixel grid (the display lays out on the screen's pixels).
+        let upright = whole ? CGSize(width: 951, height: 669) : CGSize(width: 951, height: 635)
+        let turned = whole ? CGSize(width: 669, height: 951) : CGSize(width: 669, height: 917)
         let expected = [
-            CGSize(width: 382, height: 644), CGSize(width: 951, height: 635), CGSize(width: 669, height: 917),
-            CGSize(width: 669, height: 455.5), CGSize(width: 669, height: 917), CGSize(width: 951, height: 635),
+            CGSize(width: 382, height: 644), upright, turned, CGSize(width: 669, height: 455.5), turned, upright,
             CGSize(width: 382, height: 644),
         ]
         #expect(sizes.count == expected.count)
@@ -1158,6 +1178,7 @@ struct TheRealDisplay {
         let entry = AppEntry.fromArguments()
         let model = steadyModel(entry)
         model.launchApplied = true
+        model.wholeInnerDisplay = true
         model.driver = StubDriver(plan: nil)
         let lease = try await HostWindow.take()
         defer { lease.give() }
@@ -1172,7 +1193,7 @@ struct TheRealDisplay {
         // The pose the system reports, and the plan the design gives it.
         #expect(model.foldPose == pose.foldPose, "the scene reads as \(model.foldPose)")
         let plan = try #require(model.sessionPlan)
-        #expect(plan.guest == pose.guest, "the plan's guest is \(plan.guest)")
+        #expect(plan.guest == pose.guest(whole: true), "the plan's guest is \(plan.guest)")
         // The guest's display is there.
         var display: GuestMetalView?
         let end = ContinuousClock.now + .seconds(10)
@@ -1183,10 +1204,23 @@ struct TheRealDisplay {
             try await Task.sleep(for: .milliseconds(50))
         }
         let shown = try #require(display)
-        let frame = shown.convert(shown.bounds, to: lease.window)
-        #expect(abs(frame.minX - pose.guest.minX) < 0.6 && abs(frame.minY - pose.guest.minY) < 0.6
-                && abs(frame.width - pose.guest.width) < 0.6 && abs(frame.height - pose.guest.height) < 0.6,
-                "the display is at \(frame)")
+        // The guest's display is where the plan puts it, with the switch on and then off.
+        for whole in [true, false] {
+            model.wholeInnerDisplay = whole
+            let want = pose.guest(whole: whole)
+            var frame = CGRect.zero
+            let arrived = ContinuousClock.now + .seconds(10)
+            while ContinuousClock.now < arrived {
+                controller.view.layoutIfNeeded()
+                frame = shown.convert(shown.bounds, to: lease.window)
+                if abs(frame.width - want.width) < 0.6 && abs(frame.height - want.height) < 0.6 { break }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            #expect(model.sessionPlan?.guest == want, "whole \(whole): the plan's guest is \(String(describing: model.sessionPlan?.guest))")
+            #expect(abs(frame.minX - want.minX) < 0.6 && abs(frame.minY - want.minY) < 0.6
+                    && abs(frame.width - want.width) < 0.6 && abs(frame.height - want.height) < 0.6,
+                    "whole \(whole): the display is at \(frame)")
+        }
         // The rotation rule.
         let phone = UIDevice.current.userInterfaceIdiom == .phone
         let rotates = !phone || pose.inner
