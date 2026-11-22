@@ -531,18 +531,32 @@ struct FoldSessionHostingTests {
         try await Task.sleep(for: .milliseconds(500))
         rig.controller.view.layoutIfNeeded()
         func pieces() -> [(label: String, frame: CGRect)] { rig.labelledApartFromDisplay().controls }
-        var seen = pieces()
+        // The loader's camera state handler is the newest model's, so a state an earlier suite's runtime
+        // was still delivering reaches this model as `idle` and takes the notice away. Every read raises the
+        // notice again until it is on the screen, as the notice test of this suite polls for it.
+        func readWithTheNotice() async -> (pieces: [(label: String, frame: CGRect)], noticeShown: Bool) {
+            let shown = await eventually {
+                rig.model.cameraCaptureChanged(.blockedInUse)
+                rig.controller.view.layoutIfNeeded()
+                return pieces().contains { $0.label == CameraWords.offTitle }
+            }
+            return (pieces(), shown)
+        }
+        let first = await readWithTheNotice()
+        var seen = first.pieces
         if !standing {
             let closed = try #require(seen.first { $0.label == "Side keys" }, "\(pose): no closed keys in \(seen.map(\.label))")
             #expect(closed.frame.maxY > safe.maxY - 140, "\(pose): the keys are at \(closed.frame), not at the lowest place")
         }
         #expect(seen.contains { $0.label.hasPrefix("CPU") }, "\(pose): no statistics in \(seen.map(\.label))")
-        #expect(seen.contains { $0.label == CameraWords.offTitle }, "\(pose): no notice in \(seen.map(\.label))")
+        #expect(first.noticeShown, "\(pose): no notice in \(seen.map(\.label))")
         for open in standing ? [true] : [false, true] {
             rig.model.session.sideKeysOpen = open
             try await Task.sleep(for: .milliseconds(800))
             rig.controller.view.layoutIfNeeded()
-            seen = pieces()
+            let read = await readWithTheNotice()
+            seen = read.pieces
+            #expect(read.noticeShown, "\(pose), keys open \(open): no notice in \(seen.map(\.label))")
             if open {
                 let names = ["Power", "Settings", "Back", "Home", "Volume up", "Volume down"]
                 #expect(Set(names).isSubset(of: Set(seen.map(\.label))), "\(pose): the open keys are \(seen.map(\.label))")
