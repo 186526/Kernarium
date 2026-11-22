@@ -13,10 +13,12 @@ struct SideKeysFadeTests {
     }
 
     /// Each of the person's settings alone keeps the keys opaque, idle or not,
-    /// and one of them going off lets the keys fade again.
-    @Test func eachAccessibilitySettingAloneKeepsTheKeysOpaque() {
+    /// and one of them going off lets the keys fade again. The tip and a finger
+    /// on the keys hold them the same way, so that a drag that outlasts the
+    /// wait never fades them under the finger.
+    @Test func eachHoldAloneKeepsTheKeysOpaque() {
         let settings: [WritableKeyPath<SideKeysFade, Bool>] = [
-            \.voiceOver, \.switchControl, \.reduceTransparency, \.increasedContrast,
+            \.voiceOver, \.switchControl, \.reduceTransparency, \.increasedContrast, \.tipShown, \.touching,
         ]
         for setting in settings {
             var fade = SideKeysFade()

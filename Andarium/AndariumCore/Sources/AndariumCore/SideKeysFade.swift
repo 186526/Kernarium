@@ -4,8 +4,9 @@ import Foundation
 
 /// What decides how much of the closed side keys shows: whether they have been
 /// left alone (`idle`), Settings' "Side keys opacity when idle"
-/// (`SideKeysPreference`) and the settings of the person's that keep the keys
-/// whole. The view reads each from its environment and asks here.
+/// (`SideKeysPreference`), and what keeps the keys whole: the person's
+/// accessibility settings, their tip and a finger on them. The view reads each
+/// and asks here.
 public struct SideKeysFade: Equatable, Sendable {
     /// VoiceOver is on: it finds the keys by their place, whatever they draw.
     public var voiceOver: Bool
@@ -16,20 +17,28 @@ public struct SideKeysFade: Equatable, Sendable {
     public var reduceTransparency: Bool
     /// Increase Contrast (darker system colours) is on.
     public var increasedContrast: Bool
+    /// Their tip points at them.
+    public var tipShown: Bool
+    /// A finger is dragging them: they never fade under it, however long the
+    /// drag lasts.
+    public var touching: Bool
 
     public init(
         voiceOver: Bool = false, switchControl: Bool = false, reduceTransparency: Bool = false,
-        increasedContrast: Bool = false
+        increasedContrast: Bool = false, tipShown: Bool = false, touching: Bool = false
     ) {
         self.voiceOver = voiceOver
         self.switchControl = switchControl
         self.reduceTransparency = reduceTransparency
         self.increasedContrast = increasedContrast
+        self.tipShown = tipShown
+        self.touching = touching
     }
 
-    /// One of the settings keeps the keys fully opaque, idle or not.
+    /// One of the person's settings, the tip or a finger keeps the keys fully
+    /// opaque, idle or not.
     public var keepsKeysOpaque: Bool {
-        voiceOver || switchControl || reduceTransparency || increasedContrast
+        voiceOver || switchControl || reduceTransparency || increasedContrast || tipShown || touching
     }
 
     /// How much of the closed keys shows: all of it unless they are idle and

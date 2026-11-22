@@ -761,11 +761,12 @@ address space holds, so this is a fallback.
   (`SessionState.closeSideKeys`, called by the display's `touchDidBegin`).
   The closed keys are fully opaque until the person sets Settings' "Side keys
   opacity when idle" (0 to 100 percent, kept as `SideKeysPreference`); below
-  100 percent they fade to it three seconds after they appear or are last
-  dragged, and are opaque again from the first touch of a drag; they never
-  fade while VoiceOver, Switch Control, Reduce Transparency or Increase
-  Contrast is on, or their tip shows, and a change of one of those starts
-  the wait again (`SideKeysFade`). Only what they draw fades, so out of
+  100 percent they fade to it three seconds after they appear, after a drag,
+  after they close, after a rotation or a window resize and after their tip
+  closes, and are opaque again from the first touch of a drag. They never fade
+  under a finger, or while VoiceOver, Switch Control, Reduce Transparency or
+  Increase Contrast is on, or their tip shows, and a change of one of those
+  starts the wait again (`SideKeysFade`). Only what they draw fades, so out of
   sight at 0 percent they still open and move where they are.
   Beside the closed keys their tip, while it shows, takes touches on its card
   alone (on a Mac, where an iPad app's popover keeps its dimming view, every

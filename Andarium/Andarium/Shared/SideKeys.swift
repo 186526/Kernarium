@@ -68,31 +68,35 @@ struct SideKeysOverlay: View {
     /// The closed keys have been left alone long enough to fade to Settings'
     /// "Side keys opacity when idle".
     @State private var idle = false
-    /// Counts the touches on the closed keys; each one starts the wait again.
+    /// Counts the changes of the screen's size (a rotation, a window resized);
+    /// each one starts the wait again.
     @State private var wake = 0
+    /// A finger is dragging the keys: it resets when the drag ends or is
+    /// cancelled.
+    @GestureState private var touching = false
 
     /// How long the closed keys stay fully opaque after they appear or are
     /// touched.
     static let idleDelay: Duration = .seconds(3)
 
-    /// The person's settings that keep the closed keys opaque, as they stand.
+    /// What keeps the closed keys opaque, as it stands: the person's
+    /// accessibility settings, their tip and a finger dragging them.
     private var fade: SideKeysFade {
         SideKeysFade(
             voiceOver: voiceOver, switchControl: switchControl, reduceTransparency: reduceTransparency,
-            increasedContrast: contrast == .increased)
+            increasedContrast: contrast == .increased, tipShown: tipShown, touching: touching)
     }
 
-    /// The closed keys' opacity now: faded while idle, never while one of the
-    /// person's accessibility settings is on (`SideKeysFade`) or the tip points
-    /// at them.
+    /// The closed keys' opacity now: faded while idle, never while something
+    /// keeps them opaque (`SideKeysFade`).
     private var closedOpacity: Double {
-        guard !tipShown else { return 1 }
-        return fade.opacity(idle: idle, idleOpacity: model?.sideKeysIdleOpacity ?? 1)
+        fade.opacity(idle: idle, idleOpacity: model?.sideKeysIdleOpacity ?? 1)
     }
 
-    /// What starts the wait for the fade again: a touch, and one of the
-    /// accessibility settings going on or off. The wait reads the settings as
-    /// its task begins, which a task that sleeps on could not do.
+    /// What starts the wait for the fade again: a change of the screen's size,
+    /// and anything that keeps the keys opaque starting or ending (a drag, the
+    /// tip, a setting). The wait reads what holds the keys as its task begins,
+    /// which a task that sleeps on could not do.
     private struct Wait: Equatable {
         var wake: Int
         var held: Bool
@@ -116,6 +120,8 @@ struct SideKeysOverlay: View {
     var body: some View {
         GeometryReader { geo in
             keys(in: geo.size)
+                // The keys move with the size: they come back whole, and wait again.
+                .onChange(of: geo.size) { wake += 1 }
         }
         .ignoresSafeArea(.keyboard)
         .interfaceFeedback(.impact(weight: .light), trigger: keyPresses)
@@ -123,6 +129,9 @@ struct SideKeysOverlay: View {
         .onChange(of: leading) { publishEdge() }
         .onChange(of: open) { _, isOpen in
             guard isOpen else { return }
+            // The closed keys come back whole whenever they were faded: closing
+            // draws no faded frame.
+            idle = false
             // VoiceOver goes to the first key once the keys have swollen.
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
                 if open { focus = .power }
@@ -174,7 +183,7 @@ struct SideKeysOverlay: View {
                     .task(id: Wait(wake: wake, held: fade.keepsKeysOpaque)) {
                         if idle { withAnimation(.easeOut(duration: 0.15)) { idle = false } }
                         guard !fade.keepsKeysOpaque else { return }
-                        try? await Task.sleep(for: Self.idleDelay)
+                        try? await Task.sleep(for: model?.sideKeysIdleDelay ?? Self.idleDelay)
                         guard !Task.isCancelled else { return }
                         withAnimation(.easeOut(duration: 0.6)) { idle = true }
                     }
@@ -264,6 +273,7 @@ struct SideKeysOverlay: View {
 
     private func dragKeys(size: CGSize) -> some Gesture {
         DragGesture(minimumDistance: 6, coordinateSpace: .local)
+            .updating($touching) { _, touching, _ in touching = true }
             .onChanged { value in
                 if idle { withAnimation(.easeOut(duration: 0.15)) { idle = false } }
                 if dragStart == nil {
@@ -282,7 +292,6 @@ struct SideKeysOverlay: View {
                     withAnimation(.snappy) { leading = true }
                 }
                 dragStart = nil
-                wake += 1
             }
     }
 

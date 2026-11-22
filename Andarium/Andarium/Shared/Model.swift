@@ -629,6 +629,10 @@ final class AppModel {
     /// Settings' "Side keys opacity when idle": the closed keys' opacity once
     /// left alone, from 0 to 1. Kept for the install (`SideKeysPreference`).
     var sideKeysIdleOpacity = SideKeysPreference.defaultIdleOpacity
+    /// How long the closed keys stay whole once left alone. The preview states
+    /// a longer one for its UI tests, whose steps can take seconds on a busy
+    /// machine.
+    var sideKeysIdleDelay = SideKeysOverlay.idleDelay
     /// Settings is open over the session. A sheet has the keys, so the guest
     /// does not hold the keyboard focus meanwhile.
     var sessionSettingsOpen = false
