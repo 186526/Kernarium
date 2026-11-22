@@ -476,10 +476,17 @@ struct FoldSessionHostingTests {
             }
         }
         // Nothing of Andarium's is in the band between the halves, and the
-        // guest does not reach into it.
-        for element in elements {
+        // guest does not reach into it. The guest's picture is the display's
+        // own element, set apart by identity: it ends where the upper half
+        // does, to the pixel grid (the display lays out on the screen's
+        // pixels, so the half point of its lower edge may round to the next
+        // pixel, a third of a point on a 3x screen).
+        let apart = rig.labelledApartFromDisplay()
+        for element in apart.controls {
             #expect(!element.frame.intersects(band), "\(element.label) is on the fold at \(element.frame)")
         }
+        let display = try #require(apart.display.first, "the display's own element is not there")
+        #expect(display.frame.maxY <= band.minY + 0.34, "the guest reaches into the fold at \(display.frame)")
         for x in stride(from: CGFloat(10), to: window.width - 10, by: 25) {
             for y in [band.minY + 2, band.midY, band.maxY - 2] {
                 #expect(!rig.reachesGuest(CGPoint(x: x, y: y)), "\(x), \(y)")
