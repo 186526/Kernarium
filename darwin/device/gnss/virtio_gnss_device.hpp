@@ -60,6 +60,7 @@ private:
     [[nodiscard]] std::int64_t now() const;
     void setPower(bool powered);
     void makeEpoch();
+    void retireWithdrawnEpoch();
 
     std::shared_ptr<Endpoint> endpoint_;
     std::chrono::milliseconds period_;
@@ -68,6 +69,18 @@ private:
     /* The epoch being delivered, and how much of it the guest has. */
     std::string epoch_;
     std::size_t delivered_ {};
+    /* How much of it was taken when the last period ended: no change in a
+     * whole period means the guest is not reading. */
+    std::size_t progress_ {};
+    /* Whether it carries a position, and the endpoint's count of withdrawals
+     * when it was made: another count means the position is gone. */
+    bool epochCarriesFix_ {};
+    std::uint64_t epochWithdrawals_ {};
+    /* The guest holds the front of an epoch that was not finished, so the
+     * next one begins with a sentence that ends it, `prefix_` bytes of
+     * which are at the front of the epoch. */
+    bool torn_ {};
+    std::size_t prefix_ {};
     std::uint64_t seenGeneration_ {};
     /* The step of the stream's clock of the newest epoch with a fix: the
      * next one's is later. */

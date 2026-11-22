@@ -2,8 +2,8 @@
 //
 // What the guest GNSS HAL (the overlay's nmea.hpp parser and location_policy.hpp
 // pacer) makes of the bytes the host device sends, read in the driver's own
-// 256-byte buffers: the position a stationary host holds reaches Android every
-// epoch, whatever the host's clock does.
+// 256-byte buffers while the host withdraws a position: no position may reach
+// Android once the host has withdrawn it, whatever the guest had begun to read.
 // This test is GPL-2.0-or-later and includes the overlay's Apache-2.0 headers;
 // the binary is built and run by the test suite only and is never distributed.
 
@@ -111,6 +111,133 @@ bool near(double a, double b)
     return a - b < 1e-6 && b - a < 1e-6;
 }
 
+/* A guest that has read the front of a fix's epoch and not the rest. */
+void readsTheFrontOfAnEpoch(Guest& guest, Hal& hal)
+{
+    guest.endpoint->report(fixAt(start));
+    guest.power(true);
+    require(hal.read(guest));
+    // The epoch is longer than a driver buffer: something is left.
+    require(hal.reported.empty());
+}
+
+void aWithdrawalBetweenTwoReceivesGivesAndroidNoPosition()
+{
+    Guest guest;
+    Hal hal;
+    readsTheFrontOfAnEpoch(guest, hal);
+
+    guest.endpoint->clear();
+    hal.drain(guest);
+    guest.serve();
+    hal.drain(guest);
+    require(hal.reported.empty());
+    require(hal.positions.empty());
+    // The epoch it began was ended with no fix, and what follows is read.
+    require(hal.epochs >= 1);
+
+    // A later report is the next fix, and is the only one the guest hears.
+    guest.now = start + 5 * second;
+    guest.endpoint->report(fixAt(guest.now, osaka));
+    guest.serve();
+    hal.drain(guest);
+    require(hal.reported.size() == 1);
+    require(near(hal.reported[0].latitude, osaka));
+    require(hal.positions.size() == 1);
+}
+
+void aWithdrawalBeforeTheKickIsServedGivesAndroidNoPosition()
+{
+    Guest guest;
+    Hal hal;
+    guest.endpoint->report(fixAt(start));
+    guest.power(true);
+
+    // The transport serves the guest's kick before it drains the event that
+    // tells the device the position is gone.
+    guest.endpoint->clear();
+    hal.drain(guest);
+    guest.serve();
+    hal.drain(guest);
+    require(hal.reported.empty());
+    require(hal.positions.empty());
+    require(hal.epochs >= 1);
+}
+
+void anExpiryBetweenTwoReceivesGivesAndroidNoPosition()
+{
+    Guest guest;
+    Hal hal;
+    readsTheFrontOfAnEpoch(guest, hal);
+
+    // The sample reaches its limit while the guest is not reading, which the
+    // device finds when the guest comes back for the rest.
+    guest.now = start + 21 * 60 * second;
+    hal.drain(guest);
+    require(hal.reported.empty());
+    guest.serve();
+    hal.drain(guest);
+    require(hal.reported.empty());
+    require(hal.positions.empty());
+    require(hal.epochs >= 1);
+}
+
+void anEpochUntakenPastTheLimitGivesAndroidNoPosition()
+{
+    Guest guest;
+    Hal hal;
+    guest.endpoint->report(fixAt(start));
+    guest.power(true);
+    guest.now = start + 21 * 60 * second;
+    hal.drain(guest);
+    guest.serve();
+    hal.drain(guest);
+    require(hal.reported.empty());
+    require(hal.positions.empty());
+    require(hal.epochs >= 1);
+}
+
+void aGuestThatStopsMidEpochIsWokenEachPeriod()
+{
+    Guest guest;
+    Hal hal;
+    readsTheFrontOfAnEpoch(guest, hal);
+
+    // It took part of the epoch and nothing since: it suspended itself, and
+    // the host wakes it as it does a guest that takes nothing.
+    while (guest.wakes < 2)
+        guest.serve();
+    require(guest.wakes == 2);
+
+    // A guest that goes on reading is not woken.
+    hal.drain(guest);
+    require(hal.reported.size() == 1);
+    const auto wakes = guest.wakes;
+    guest.serve();
+    require(guest.wakes == wakes);
+}
+
+void aPowerCycleMidEpochGivesAndroidOnlyTheNextSessionsPosition()
+{
+    Guest guest;
+    Hal hal;
+    readsTheFrontOfAnEpoch(guest, hal);
+
+    guest.power(false);
+    guest.now = start + 3 * second;
+    guest.endpoint->report(fixAt(guest.now, osaka));
+    guest.power(true);
+    hal.drain(guest);
+    guest.serve();
+    hal.drain(guest);
+    require(hal.reported.size() == 1);
+    require(near(hal.reported[0].latitude, osaka));
+    // The epoch it was cut off from completed with no position, not with the
+    // old one's.
+    require(hal.positions.size() == 1);
+    require(near(hal.positions[0], osaka));
+}
+
 void aStepBackOfTheWallClockStillReachesAndroid()
 {
     Guest guest;
@@ -158,6 +285,13 @@ int main()
 {
     uml::testing::Watchdog watchdog("the GNSS HAL over the device tests", 120s);
     static constexpr uml::testing::NamedTest tests[] = {
+        {"a-withdrawal-between-two-receives", aWithdrawalBetweenTwoReceivesGivesAndroidNoPosition},
+        {"a-withdrawal-before-the-kick-is-served",
+         aWithdrawalBeforeTheKickIsServedGivesAndroidNoPosition},
+        {"an-expiry-between-two-receives", anExpiryBetweenTwoReceivesGivesAndroidNoPosition},
+        {"an-epoch-untaken-past-the-limit", anEpochUntakenPastTheLimitGivesAndroidNoPosition},
+        {"a-guest-that-stops-mid-epoch-is-woken", aGuestThatStopsMidEpochIsWokenEachPeriod},
+        {"a-power-cycle-mid-epoch", aPowerCycleMidEpochGivesAndroidOnlyTheNextSessionsPosition},
         {"a-step-back-of-the-wall-clock", aStepBackOfTheWallClockStillReachesAndroid},
         {"two-measurements-a-millisecond-apart", twoMeasurementsAMillisecondApartAreTwoReportsToAndroid},
     };

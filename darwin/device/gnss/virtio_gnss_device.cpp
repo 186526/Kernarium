@@ -75,7 +75,8 @@ void VirtioGnssDevice::makeEpoch()
 {
     const auto time = now();
     std::optional<Fix> fix;
-    if (const auto held = endpoint_->snapshot(time).held) {
+    const auto snapshot = endpoint_->snapshot(time);
+    if (const auto& held = snapshot.held) {
         fix = held->fix;
         // The guest reports each time once, and the wall clock may step back,
         // so the time an epoch carries is chosen by what was written before,
@@ -93,8 +94,33 @@ void VirtioGnssDevice::makeEpoch()
         fix->utcNs = stamp;
         lastStep_ = nmeaTimeStep(stamp);
     }
-    epoch_ = nmeaEpoch(fix, time);
+    // The guest holds the front of an epoch it was cut off from, and its
+    // parser ends an epoch at the next GGA or at a $PKRNF. The first thing it
+    // is given is therefore a $PKRNF that says "no fix": the epoch it began
+    // ends with no position, and what follows is a new one.
+    static const std::string terminator = nmeaSentence("PKRNF,N,,,,");
+    epoch_ = torn_ ? terminator : std::string();
+    prefix_ = epoch_.size();
+    epoch_ += nmeaEpoch(fix, time);
     delivered_ = 0;
+    progress_ = 0;
+    epochCarriesFix_ = fix.has_value();
+    epochWithdrawals_ = snapshot.withdrawals;
+}
+
+void VirtioGnssDevice::retireWithdrawnEpoch()
+{
+    if (!epochCarriesFix_ || epoch_.empty())
+        return;
+    const auto snapshot = endpoint_->snapshot(now());
+    if (snapshot.held && snapshot.withdrawals == epochWithdrawals_)
+        return;
+    // The position has been withdrawn or has expired since the epoch was made:
+    // none of what the guest has not taken may reach it. What it has taken is
+    // a front the next epoch closes.
+    if (delivered_ > 0)
+        torn_ = true;
+    makeEpoch();
 }
 
 void VirtioGnssDevice::setPower(bool powered)
@@ -115,8 +141,14 @@ void VirtioGnssDevice::setPower(bool powered)
         endpoint_->poke();
     } else {
         endpoint_->stopTimer();
+        // The guest's parser may go on with the same stream when it is next
+        // powered, so an epoch it was cut off from is closed then.
+        if (delivered_ > 0)
+            torn_ = true;
         epoch_.clear();
         delivered_ = 0;
+        progress_ = 0;
+        epochCarriesFix_ = false;
         lastStep_.reset();
         endpoint_->setPowered(false, now());
     }
@@ -138,7 +170,13 @@ uml::virtio::VhostUserQueueResult VirtioGnssDevice::processQueue(
         // room can never be filled; both are returned empty rather than kept.
         if (!request.empty() || responseCapacity == 0)
             return complete;
-        if (!powered_ || delivered_ >= epoch_.size())
+        if (!powered_)
+            return {};
+        // The guest's kick can be served before the event that told the device
+        // the position is gone, so what is true is decided here, as the bytes
+        // leave.
+        retireWithdrawnEpoch();
+        if (delivered_ >= epoch_.size())
             return {};
         const auto count = std::min(responseCapacity, epoch_.size() - delivered_);
         uml::virtio::VhostUserQueueResult result;
@@ -148,9 +186,14 @@ uml::virtio::VhostUserQueueResult VirtioGnssDevice::processQueue(
             reinterpret_cast<const std::uint8_t*>(epoch_.data()) + delivered_ +
                 count);
         delivered_ += count;
+        if (delivered_ >= prefix_)
+            torn_ = false;
         if (delivered_ == epoch_.size()) {
             epoch_.clear();
             delivered_ = 0;
+            progress_ = 0;
+            prefix_ = 0;
+            epochCarriesFix_ = false;
         }
         return result;
     }
@@ -182,23 +225,29 @@ void VirtioGnssDevice::drainEventSource()
     const bool timer = endpoint_->drain();
     if (!powered_)
         return;
+    // A withdrawn position is replaced at once, whatever the guest has taken.
+    // What the guest took of the epoch is judged before that.
+    const bool stalled = !epoch_.empty() && delivered_ == progress_;
+    retireWithdrawnEpoch();
     const auto generation = endpoint_->generation();
     const bool reported = generation != seenGeneration_;
     if (!timer && !reported)
         return;
     seenGeneration_ = generation;
 
-    // An epoch the guest has not taken any of for a whole period means the
-    // guest is not reading: it suspended itself.
-    const bool stalled = !epoch_.empty() && delivered_ == 0;
+    // An epoch of which the guest has taken nothing new for a whole period
+    // means the guest is not reading: it suspended itself.
     // An epoch the guest has begun to take is finished before a new one.
     if (delivered_ == 0)
         makeEpoch();
     // A report restarts the period, so the epochs stay a period apart.
     if (reported && !timer)
         endpoint_->startTimer(period_);
-    if (timer && stalled)
-        endpoint_->requestWake();
+    if (timer) {
+        progress_ = delivered_;
+        if (stalled)
+            endpoint_->requestWake();
+    }
 }
 
 } // namespace uml::gnss

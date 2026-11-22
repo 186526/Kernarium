@@ -103,6 +103,17 @@ nothing.
 
 After the bound the epoch reports no fix.
 
+A withdrawal, an expiry and a power-off are decided where the bytes leave, at
+each receive the guest makes, not when the device is told: the transport may
+serve the guest's buffer first, and the guest may have taken only the front of
+an epoch. What the guest has not taken of an epoch that carried a position is
+never sent. If it has taken some, the next thing it is given is a `$PKRNF`
+sentence of class `N`, which ends the epoch it holds with no fix (the guest's
+parser ends an epoch there), and then an epoch of its own; a power-off with an
+epoch half taken does the same at the next power-on. A guest that has taken
+nothing more of an epoch for a whole period is woken, a half-taken epoch
+included.
+
 ## Host side
 
 ```cpp

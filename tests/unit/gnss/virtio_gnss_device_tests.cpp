@@ -293,6 +293,86 @@ void anExpiredSampleStaysRetiredUntilAnotherReport()
     require(guest.takeNext() == uml::gnss::nmeaEpoch(fixAt(guest.now, 36.0), guest.now));
 }
 
+void aClearMidEpochEndsTheEpochWithNoFix()
+{
+    Guest guest;
+    guest.endpoint->report(fixAt(start));
+    guest.power(true);
+    const auto fix = uml::gnss::nmeaEpoch(fixAt(start), start);
+    const auto first = guest.receive(100);
+    require(first.response.size() == 100);
+
+    // The host withdraws the position between two of the guest's buffers: the
+    // rest of the epoch is not sent. The guest is given the sentence that
+    // ends what it holds with no fix, and then an epoch of its own.
+    guest.endpoint->clear();
+    const auto none = uml::gnss::nmeaEpoch(std::nullopt, start);
+    const auto ending = uml::gnss::nmeaSentence("PKRNF,N,,,,");
+    require(guest.takeAll() == ending + none);
+    // Nothing of the old epoch is left behind: the clear's own epoch follows.
+    guest.settle();
+    require(guest.takeAll() == none);
+    require(std::string(first.response.begin(), first.response.end()) ==
+            fix.substr(0, first.response.size()));
+}
+
+void anEpochNotTakenBeforeAClearIsNeverSent()
+{
+    Guest guest;
+    guest.endpoint->report(fixAt(start));
+    guest.power(true);
+    // The kick is served before the event that tells the device.
+    guest.endpoint->clear();
+    require(guest.takeAll() == uml::gnss::nmeaEpoch(std::nullopt, start));
+}
+
+void anEpochHeldPastTheLimitIsNotFinished()
+{
+    Guest guest;
+    guest.endpoint->report(fixAt(start));
+    guest.power(true);
+    const auto first = guest.receive(100);
+    require(first.response.size() == 100);
+
+    guest.now = start + 21 * 60 * second;
+    require(guest.takeAll() ==
+            uml::gnss::nmeaSentence("PKRNF,N,,,,") + uml::gnss::nmeaEpoch(std::nullopt, guest.now));
+}
+
+void aPowerCycleMidEpochEndsItAtTheNextPowerOn()
+{
+    Guest guest;
+    guest.endpoint->report(fixAt(start));
+    guest.power(true);
+    require(guest.receive(100).response.size() == 100);
+
+    guest.power(false);
+    guest.now = start + second;
+    guest.power(true);
+    // No position survives the power-off: the epoch has none, and it is
+    // ended first.
+    require(guest.takeAll() ==
+            uml::gnss::nmeaSentence("PKRNF,N,,,,") + uml::gnss::nmeaEpoch(std::nullopt, guest.now));
+
+    // Once ended it is not repeated.
+    guest.now = start + 2 * second;
+    require(guest.takeNext() == uml::gnss::nmeaEpoch(std::nullopt, guest.now));
+}
+
+void aGuestThatStopsMidEpochIsWoken()
+{
+    Guest guest;
+    guest.power(true);
+    guest.endpoint->report(fixAt(start));
+    guest.settle();
+    require(guest.receive(100).response.size() == 100);
+
+    // It took part of the epoch and nothing more for a period: woken.
+    while (guest.wakes < 2)
+        guest.serve();
+    require(guest.wakes == 2);
+}
+
 void aSleepingHostStillAgesTheSample()
 {
     Guest guest;
@@ -688,6 +768,12 @@ int main()
         {"a-measurement-from-the-future-does-not-set-the-watermark",
          aMeasurementFromTheFutureDoesNotSetTheWatermark},
         {"an-expired-sample-stays-retired", anExpiredSampleStaysRetiredUntilAnotherReport},
+        {"a-clear-mid-epoch-ends-the-epoch-with-no-fix", aClearMidEpochEndsTheEpochWithNoFix},
+        {"an-epoch-not-taken-before-a-clear-is-never-sent", anEpochNotTakenBeforeAClearIsNeverSent},
+        {"an-epoch-held-past-the-limit-is-not-finished", anEpochHeldPastTheLimitIsNotFinished},
+        {"a-power-cycle-mid-epoch-ends-it-at-the-next-power-on",
+         aPowerCycleMidEpochEndsItAtTheNextPowerOn},
+        {"a-guest-that-stops-mid-epoch-is-woken", aGuestThatStopsMidEpochIsWoken},
         {"a-sleeping-host-still-ages-the-sample", aSleepingHostStillAgesTheSample},
         {"a-reported-fix-is-aged-by-the-clocks-of-the-host", aReportedFixIsAgedByTheClocksOfTheHost},
         {"a-time-is-never-written-twice", aTimeIsNeverWrittenTwice},
