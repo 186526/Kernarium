@@ -69,6 +69,12 @@ struct AppEntry {
     /// "change" turns the screen reader on from Settings' switch, "card" from
     /// the card's Turn On, so a capture shows a change under way or failed.
     var talkBackAct: String?
+    /// What the closed side keys fade to once left alone, in percent
+    /// ("-sideKeysIdleOpacity 20"), instead of the default.
+    var sideKeysIdleOpacity: Int?
+    /// How many seconds the closed side keys stay whole once left alone
+    /// ("-sideKeysIdleDelay 6"), instead of three.
+    var sideKeysIdleDelay: Int?
 
     static func fromArguments() -> AppEntry {
         let defaults = UserDefaults.standard
@@ -92,7 +98,9 @@ struct AppEntry {
             memoryLimitMiB: defaults.string(forKey: "memoryLimitMiB").flatMap { Int($0) },
             voiceOver: defaults.bool(forKey: "voiceOver"),
             talkBack: defaults.string(forKey: "talkBack"),
-            talkBackAct: defaults.string(forKey: "talkBackAct")
+            talkBackAct: defaults.string(forKey: "talkBackAct"),
+            sideKeysIdleOpacity: defaults.string(forKey: "sideKeysIdleOpacity").flatMap { Int($0) },
+            sideKeysIdleDelay: defaults.string(forKey: "sideKeysIdleDelay").flatMap { Int($0) }
         )
     }
 
@@ -122,6 +130,7 @@ struct AppEntry {
     /// Where Settings scrolls to for a screen that shows a lower section.
     private static let settingsScrolls: [String: String] = [
         "settings-stats": "stats",
+        "settings-side-keys": "sideKeys",
         "settings-text-message": "developer",
         "settings-accessibility": "accessibility",
         "settings-accessibility-left": "accessibility",
@@ -178,6 +187,10 @@ struct AppEntry {
             createRequirementBytes: PreviewData.createRequirementBytes
         )
         applyDisplay(to: model)
+        if let sideKeysIdleOpacity {
+            model.sideKeysIdleOpacity = SideKeysPreference.clampedIdleOpacity(Double(sideKeysIdleOpacity) / 100)
+        }
+        if let sideKeysIdleDelay { model.sideKeysIdleDelay = .seconds(max(sideKeysIdleDelay, 1)) }
         let files = MockGuestFiles()
         let browser = FileBrowserModel(backend: files)
         MockFolderProbe.browser = browser
@@ -428,6 +441,7 @@ struct AppEntry {
             }
             model.previewTextMessage(screen)
         case "settings", "settings-medium", "settings-adb-off", "settings-adb-no-address", "settings-adb", "settings-stats",
+             "settings-side-keys",
              "settings-text-message", "settings-accessibility", "settings-accessibility-left",
              "settings-performance", "settings-performance-menu", "settings-performance-off",
              "settings-performance-hot", "settings-performance-hot-off", "settings-performance-120",

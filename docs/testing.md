@@ -607,7 +607,14 @@ turning on, didn't turn on and the file transfer that holds it; and under
 VoiceOver a card asks before the screen reader is turned on, at a first start
 too, starts with its title, and names the edge the side keys are on, as the
 Settings footer does after the keys are moved. The Simulator has no VoiceOver,
-so these tests drive the interface and read no speech. The hosted
+so these tests drive the interface and read no speech. `SideKeysIdleUITests`
+read the closed side keys' fade from the share of bright pixels in their
+screenshot (`-sideKeysIdleOpacity` and `-sideKeysIdleDelay` state what they fade
+to and how long they wait): whole until the person chooses, faded after the
+wait, whole again after a drag or a close, out of sight but still opened by a
+touch at 0 percent, held whole by their tip, and the Settings slider's title,
+steps and effect; an iPad's run adds a rotation. `SideKeysFadeTests`
+(`andarium-core`) hold the rule that keeps them whole. The hosted
 `TalkBackSwitchTests` run the model against a driver that can delay and fail
 (and fail after a partial write): overlapping reads and changes, an operation
 that the session's end cancels, or that answers after it, the card, the

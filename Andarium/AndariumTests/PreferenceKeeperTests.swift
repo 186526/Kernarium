@@ -257,6 +257,42 @@ struct PreferenceKeeperTests {
         }
     }
 
+    /// The opacity is written only once the person has chosen: a fresh model
+    /// writes nothing, whatever else changes, so a later change of the default
+    /// reaches whoever never chose. A choice is written clamped, and the write
+    /// re-arms the observation.
+    @Test func theSideKeysOpacityIsWrittenWhenChosenAndAFreshModelWritesNone() async throws {
+        let key = SideKeysPreference.key
+        try await withDefaults { defaults in
+            let model = model()
+            #expect(model.sideKeysIdleOpacity == SideKeysPreference.defaultIdleOpacity)
+            let keeper = PreferenceKeeper(model: model, defaults: defaults)
+            keeper.start()
+
+            keeper.keep()
+            #expect(defaults.object(forKey: key) == nil, "a fresh model wrote the opacity")
+            model.session.showStats = true
+            try await written(by: keeper)
+            #expect(StatsPreference(defaults: defaults).isOn)
+            #expect(defaults.object(forKey: key) == nil, "another setting's change wrote the opacity")
+
+            model.sideKeysIdleOpacity = 0.4
+            try await written(by: keeper)
+            #expect(SideKeysPreference(defaults: defaults).idleOpacity == 0.4)
+            // The write re-armed the observation.
+            model.sideKeysIdleOpacity = 0.2
+            try await written(by: keeper)
+            #expect(SideKeysPreference(defaults: defaults).idleOpacity == 0.2)
+            // What is written stays within what the setting allows.
+            model.sideKeysIdleOpacity = SideKeysPreference.minimumIdleOpacity - 3
+            try await written(by: keeper)
+            #expect(defaults.object(forKey: key) as? Double == SideKeysPreference.minimumIdleOpacity)
+            model.sideKeysIdleOpacity = 9
+            try await written(by: keeper)
+            #expect(defaults.object(forKey: key) as? Double == 1)
+        }
+    }
+
     @Test func theJitChoiceIsWrittenWhenMade() async throws {
         try await withDefaults { defaults in
             let model = model()

@@ -8,7 +8,8 @@ import UniformTypeIdentifiers
 /// Settings while the guest runs, opened from the side keys. It slides up over
 /// the guest, which keeps running behind it: install an app from Files and
 /// browse the guest's files (the first sections, where the side keys' tip
-/// points), watch the stats, connect a computer with adb, make a bug report
+/// points), watch the stats, set how far the closed side keys fade when left
+/// alone, connect a computer with adb, make a bug report
 /// and, last, turn Android's screen reader (TalkBack) on and off. An operation on the guest dismisses
 /// Settings and shows the full-screen progress, and then how it ended.
 struct SessionSettingsSheet: View {
@@ -468,6 +469,7 @@ struct SessionSettingsSheet: View {
                 .accessibilityIdentifier("sideKeysIdleOpacity")
             }
         }
+        .id("sideKeys")
     }
 
     private static func percent(_ opacity: Double) -> String {

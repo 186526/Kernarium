@@ -22,7 +22,7 @@ final class AccessibilityUITests: XCTestCase {
         ("create", ""), ("resize", ""), ("system-edit", ""), ("info", ""), ("info-acknowledgements", ""),
         ("info-license", ""), ("boot", ""), ("boot-first", ""), ("boot-recovery", ""),
         ("session", "side-keys"), ("session-open", "side-keys-power"), ("session-stats", ""),
-        ("session-graphics-notice", ""), ("settings", "Settings"),
+        ("session-graphics-notice", ""), ("settings", "Settings"), ("settings-side-keys", "Settings"),
         ("settings-accessibility", "settings-talkback"), ("settings-adb", "Settings"),
         ("install-done", ""), ("install-failed", ""), ("space-pause", "space-pause"),
         ("space-pause-running", "space-pause"), ("recovery-open", "side-keys-power"), ("failed", ""), ("failed-memory", ""),

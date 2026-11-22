@@ -786,7 +786,8 @@ address space holds, so this is a fallback.
   seconds, where VoiceOver reports no end); the card then takes the focus on its
   own title. Each option row on Home
   reads as one element, its control, which carries the row's title as its label
-  (the title is no second stop), followed by the line under it.
+  (the title is no second stop), followed by the line under it. Settings' side
+  keys row is one stop too: its slider carries the title and the value.
 - **Keyboard and mouse.** The guest has a hardware keyboard and a mouse
   (virtio-input devices, plugged and unplugged at run time) while iOS has the
   hardware. Every key goes to Android as its position (the usage on the HID
