@@ -61,6 +61,9 @@ struct SideKeysOverlay: View {
     @State private var tipShown = false
     @Environment(AppModel.self) private var model: AppModel?
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @Environment(\.accessibilitySwitchControlEnabled) private var switchControl
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
     @AccessibilityFocusState private var focus: SideKeyFocus?
     /// The closed keys have been left alone long enough to fade to Settings'
     /// "Side keys opacity when idle".
@@ -72,11 +75,27 @@ struct SideKeysOverlay: View {
     /// touched.
     static let idleDelay: Duration = .seconds(3)
 
-    /// The closed keys' opacity now: faded while idle, never while VoiceOver
-    /// is on or the tip points at them.
+    /// The person's settings that keep the closed keys opaque, as they stand.
+    private var fade: SideKeysFade {
+        SideKeysFade(
+            voiceOver: voiceOver, switchControl: switchControl, reduceTransparency: reduceTransparency,
+            increasedContrast: contrast == .increased)
+    }
+
+    /// The closed keys' opacity now: faded while idle, never while one of the
+    /// person's accessibility settings is on (`SideKeysFade`) or the tip points
+    /// at them.
     private var closedOpacity: Double {
-        guard idle, !voiceOver, !tipShown else { return 1 }
-        return model?.sideKeysIdleOpacity ?? 1
+        guard !tipShown else { return 1 }
+        return fade.opacity(idle: idle, idleOpacity: model?.sideKeysIdleOpacity ?? 1)
+    }
+
+    /// What starts the wait for the fade again: a touch, and one of the
+    /// accessibility settings going on or off. The wait reads the settings as
+    /// its task begins, which a task that sleeps on could not do.
+    private struct Wait: Equatable {
+        var wake: Int
+        var held: Bool
     }
 
     /// `tip` is the tip beside the closed keys. It says where Install APK is
@@ -152,8 +171,9 @@ struct SideKeysOverlay: View {
                 .position(x: edgeX + inward * (KeyMetrics.edgeGap + groupWidth / 2), y: openY)
             } else {
                 ClosedKeys(space: keysSpace, leading: leading, opacity: closedOpacity)
-                    .task(id: wake) {
-                        idle = false
+                    .task(id: Wait(wake: wake, held: fade.keepsKeysOpaque)) {
+                        if idle { withAnimation(.easeOut(duration: 0.15)) { idle = false } }
+                        guard !fade.keepsKeysOpaque else { return }
                         try? await Task.sleep(for: Self.idleDelay)
                         guard !Task.isCancelled else { return }
                         withAnimation(.easeOut(duration: 0.6)) { idle = true }

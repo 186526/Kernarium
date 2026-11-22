@@ -763,8 +763,10 @@ address space holds, so this is a fallback.
   opacity when idle" (0 to 100 percent, kept as `SideKeysPreference`); below
   100 percent they fade to it three seconds after they appear or are last
   dragged, and are opaque again from the first touch of a drag; they never
-  fade while VoiceOver is on or their tip shows. Only what they draw fades,
-  so out of sight at 0 percent they still open and move where they are.
+  fade while VoiceOver, Switch Control, Reduce Transparency or Increase
+  Contrast is on, or their tip shows, and a change of one of those starts
+  the wait again (`SideKeysFade`). Only what they draw fades, so out of
+  sight at 0 percent they still open and move where they are.
   Beside the closed keys their tip, while it shows, takes touches on its card
   alone (on a Mac, where an iPad app's popover keeps its dimming view, every
   touch), and it goes with the closed keys when they open or the session ends.
