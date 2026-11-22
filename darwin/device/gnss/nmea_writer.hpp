@@ -18,8 +18,9 @@ namespace uml::gnss {
 
 /* One epoch of the receiver: GGA, RMC, GSA, GST and VTG of talker GN, then
  * $PKRNF, each sentence ended by CR LF. Without a fix every sentence says so
- * and carries the time of `nowUtcNs`; with one they carry its own UTC time,
- * so an epoch that repeats a fix repeats its time. The README has the forms. */
+ * and carries the time of `nowUtcNs`; with one they carry the fix's own UTC
+ * time (the device gives a repeat of a held fix the epoch's time, so each
+ * epoch's is later). The README has the forms. */
 [[nodiscard]] std::string nmeaEpoch(
     const std::optional<Fix>& fix,
     std::int64_t nowUtcNs);

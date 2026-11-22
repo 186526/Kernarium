@@ -29,10 +29,12 @@ public:
     Endpoint(const Endpoint&) = delete;
     Endpoint& operator=(const Endpoint&) = delete;
 
-    /* The host's newest fix. The receiver repeats it for the hold limit of its
-     * class (fix.hpp), and a new fix is reported to the guest at once. */
+    /* The host's newest fix. The receiver holds and repeats it as fix.hpp
+     * says, so the host reports only a position that changed, and a new fix
+     * is reported to the guest at once. */
     void report(const Fix& fix);
-    /* Drops the held fix: the receiver reports no fix until the next one. */
+    /* Drops the held fix: the receiver reports no fix until the next one. The
+     * host calls it when it can no longer vouch for its position. */
     void clear();
 
     /* Called with true when the guest powers its receiver on and with false
