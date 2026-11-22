@@ -526,6 +526,17 @@ uml_add_guest_integration_test(
     TIMEOUT 600
     CPUS 2)
 
+# A host that reported one position and has nothing new since (the launcher's
+# `silent:` source) keeps its position reported: more than a minute of whole
+# precise epochs, the time advancing with the clock and the accuracy widening
+# as the device's README says.
+uml_add_guest_integration_test(
+    NAME guest-gnss-holds-fix
+    SCRIPT gnss/run_guest_gnss_holds_fix.py
+    LABELS guest;gnss;kernel
+    TIMEOUT 600
+    CPUS 2)
+
 add_subdirectory(aarch32)
 add_subdirectory(android)
 add_subdirectory(aot)

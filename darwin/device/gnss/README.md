@@ -129,4 +129,6 @@ suspended until the host resumes it.
 `tests/unit/gnss` drives the device through its queues and its event descriptor
 with synthetic fixes (`ctest -R '^(gnss|virtio-gnss)'`). `guest-gnss-receiver`
 (`tests/integration/gnss`) checks the whole path on a Linux guest, including a
-suspend the guest enters by itself with the receiver closed and open.
+suspend the guest enters by itself with the receiver closed and open, and
+`guest-gnss-holds-fix` that a host's one report (`silent:`) is still reported,
+with the epoch's time and the widened accuracy, more than a minute later.
