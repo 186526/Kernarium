@@ -45,9 +45,21 @@ private func fix(approximate: Bool = false, at seconds: Double = 1_800_000_000) 
 /// order in which the held position goes.
 @MainActor
 struct LocationSessionTests {
+    /// The clock the session dates its withdrawals by: the positions' times
+    /// are seconds on the same scale (`fix(at:)`).
+    private final class Clock {
+        var seconds = 1_799_000_000.0
+    }
+
+    private let clock = Clock()
+
     private func rig() -> (LocationSession, Recorder) {
         let recorder = Recorder()
-        return (LocationSession(updates: recorder, sink: recorder), recorder)
+        let clock = clock
+        return (
+            LocationSession(updates: recorder, sink: recorder, now: { Date(timeIntervalSince1970: clock.seconds) }),
+            recorder
+        )
     }
 
     /// A session with everything but the receiver's power true.
@@ -374,6 +386,114 @@ struct LocationSessionTests {
         #expect(session.failure == nil)
         session.receiverPower(true)
         #expect(session.failure == nil)
+    }
+
+    // MARK: What was withdrawn stays withdrawn
+
+    /// The system may still hold a position the person's claim on has ended
+    /// with, and offers it again when reading restarts: it is the guest's only
+    /// if it was measured after the withdrawal.
+    private func withdrawn(_ withdraw: (LocationSession) -> Void, again: (LocationSession) -> Void) {
+        let (session, recorder) = ready()
+        recorder.known = fix(at: 1_799_000_100)
+        session.receiverPower(true)
+        #expect(recorder.reports == [fix(at: 1_799_000_100)])
+        recorder.forget()
+
+        clock.seconds = 1_799_000_200
+        withdraw(session)
+        again(session)
+        // The cache still holds what was measured before: it is not offered.
+        session.receiverPower(true)
+        #expect(session.isLocating)
+        #expect(recorder.reports.isEmpty)
+        // A queued reading from before is not either, nor one at the instant.
+        session.deliver(fix(at: 1_799_000_100))
+        session.deliver(fix(at: 1_799_000_200))
+        #expect(recorder.reports.isEmpty)
+        // A reading measured since is.
+        session.deliver(fix(at: 1_799_000_201))
+        #expect(recorder.reports == [fix(at: 1_799_000_201)])
+        // And so is a cache that now holds one.
+        recorder.known = fix(at: 1_799_000_202)
+        session.receiverPower(false)
+        session.receiverPower(true)
+        #expect(recorder.reports.last == fix(at: 1_799_000_202))
+    }
+
+    @Test func aRefusalEndsTheClaimOnWhatWasMeasuredBefore() {
+        withdrawn(
+            { session in
+                session.failed(.denied)
+                session.update(enabled: true, authorization: .denied, foreground: true, running: true)
+            },
+            again: { $0.update(enabled: true, authorization: .precise, foreground: true, running: true) })
+    }
+
+    @Test func loseTheAccessAndGetItBackAndWhatWasMeasuredBeforeStaysWithdrawn() {
+        withdrawn(
+            { session in session.update(enabled: true, authorization: .servicesOff, foreground: true, running: true) },
+            again: { $0.update(enabled: true, authorization: .precise, foreground: true, running: true) })
+    }
+
+    @Test func turningTheSwitchOffAndOnEndsTheClaimOnWhatWasMeasuredBefore() {
+        withdrawn(
+            { session in session.update(enabled: false, authorization: .precise, foreground: true, running: true) },
+            again: { $0.update(enabled: true, authorization: .precise, foreground: true, running: true) })
+    }
+
+    @Test func aRunEndingEndsTheClaimOnWhatTheNextRunMightSeed() {
+        withdrawn(
+            { session in session.update(enabled: true, authorization: .precise, foreground: true, running: false) },
+            again: { $0.update(enabled: true, authorization: .precise, foreground: true, running: true) })
+    }
+
+    @Test func aChangeOfAccuracyEndsTheClaimOnWhatWasMeasuredBefore() {
+        // The cache may hold a position of the grant that went.
+        let (session, recorder) = ready(.precise)
+        recorder.known = fix(approximate: true, at: 1_799_000_100)
+        clock.seconds = 1_799_000_200
+        session.update(enabled: true, authorization: .approximate, foreground: true, running: true)
+        session.receiverPower(true)
+        #expect(recorder.reports.isEmpty)
+    }
+
+    @Test func leavingTheFrontOrAPowerCycleWithdrawsNothingOfThePersons() {
+        let (session, recorder) = ready()
+        recorder.known = fix(at: 1_799_000_100)
+        session.receiverPower(true)
+        recorder.forget()
+        // The same stationary position is still the guest's when Andarium
+        // comes back, and when the guest's receiver starts again.
+        clock.seconds = 1_799_000_200
+        session.update(enabled: true, authorization: .precise, foreground: false, running: true)
+        session.update(enabled: true, authorization: .precise, foreground: true, running: true)
+        #expect(recorder.reports == [fix(at: 1_799_000_100)])
+        session.receiverPower(false)
+        session.receiverPower(true)
+        #expect(recorder.reports == [fix(at: 1_799_000_100), fix(at: 1_799_000_100)])
+    }
+
+    @Test func aDeviceThatCannotBePlacedWithdrawsNothingOfThePersons() {
+        let (session, recorder) = ready()
+        recorder.known = fix(at: 1_799_000_100)
+        session.receiverPower(true)
+        recorder.forget()
+        clock.seconds = 1_799_000_200
+        session.failed(.unavailable)
+        session.receiverPower(false)
+        session.receiverPower(true)
+        #expect(recorder.reports == [fix(at: 1_799_000_100)])
+    }
+
+    @Test func theFirstAnswerOfTheSystemIsNoWithdrawal() {
+        // Nothing could have been read before there was an answer, so the
+        // system's last position is the guest's when the first one arrives.
+        let (session, recorder) = rig()
+        recorder.known = fix(at: 1_798_000_000)
+        session.update(enabled: true, authorization: .precise, foreground: true, running: true)
+        session.receiverPower(true)
+        #expect(recorder.reports == [fix(at: 1_798_000_000)])
     }
 
     // MARK: The class of a position

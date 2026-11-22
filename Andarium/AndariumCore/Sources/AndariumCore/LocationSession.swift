@@ -64,11 +64,16 @@ public protocol LocationSink: AnyObject {
 /// A device that stands still gets no new position for long stretches, so
 /// the session hands the system's last known position to the receiver when
 /// reading starts, and the receiver holds the newest one while the session
-/// stays live (see the GNSS device's README). A refusal the system reports
-/// ends that: the receiver reports no fix until the next position, and the
-/// reading ends until the access changes. A device the system cannot place
-/// right now keeps the position the receiver holds. Either is `failure`
-/// until a position is accepted or a reading starts or ends.
+/// stays live (see the GNSS device's README). Whatever withdraws the
+/// position (the person's switch going off, the access changing or going, a
+/// refusal, the run ending) also ends the claim of every position measured
+/// until then: the system may still hold one, and it is neither seeded nor
+/// delivered again; only a position measured afterwards is. A pause that
+/// withdraws nothing of the person's (Andarium leaving the front, the guest
+/// stopping its receiver) keeps the claim. A refusal the system reports
+/// ends the reading until the access changes. A device the system cannot
+/// place right now keeps the position the receiver holds. A failure shows in
+/// `failure` until a position is accepted or a reading starts or ends.
 ///
 /// The session runs on the main actor, where Core Location delivers.
 @MainActor
@@ -83,6 +88,10 @@ public final class LocationSession {
     private var receiverPowered = false
     private var locating = false
     private var deniedUnder: LocationAuthorization?
+    private let now: @MainActor () -> Date
+    /// Until when the positions measured are no longer the guest's to have
+    /// (UTC nanoseconds): the last time the person's claim on them ended.
+    private var revokedAt: Int64?
 
     /// A reduced position is never finer than this many meters. A last known
     /// position that claims to be finer, tagged approximate, is an older
@@ -90,9 +99,12 @@ public final class LocationSession {
     /// approximate location.
     public static let reducedAccuracyFloor = 1_000.0
 
-    public init(updates: any LocationUpdates, sink: any LocationSink) {
+    /// `now` is the clock the withdrawals are dated by; the positions' own
+    /// times come from the same system clock.
+    public init(updates: any LocationUpdates, sink: any LocationSink, now: @escaping @MainActor () -> Date = { Date() }) {
         self.updates = updates
         self.sink = sink
+        self.now = now
     }
 
     /// Whether positions are being read for the guest now.
@@ -110,6 +122,11 @@ public final class LocationSession {
     public func update(enabled: Bool, authorization: LocationAuthorization, foreground: Bool, running: Bool) {
         let changed = authorization != self.authorization
         if changed { deniedUnder = nil }
+        // The person's claim on what was read ends with the switch, with the
+        // access (the first answer is not a change of it: nothing could have
+        // been read before), and with the run.
+        let changedAccess = changed && self.authorization != .notDetermined
+        if changedAccess || (switchOn && !enabled) || (self.running && !running) { revoke() }
         self.switchOn = enabled
         self.authorization = authorization
         self.foreground = foreground
@@ -136,7 +153,7 @@ public final class LocationSession {
     /// A position iOS read, which is the receiver's only while all the
     /// conditions hold and its class is the one iOS grants now.
     public func deliver(_ fix: LocationFix) {
-        guard locating, fix.approximate == authorization.isApproximate else { return }
+        guard locating, fix.approximate == authorization.isApproximate, !predatesRevocation(fix) else { return }
         failure = nil
         sink.report(fix)
     }
@@ -152,6 +169,7 @@ public final class LocationSession {
         guard locating, self.failure != failure else { return }
         self.failure = failure
         guard failure == .denied else { return }
+        revoke()
         sink.clear()
         deniedUnder = authorization
         locating = false
@@ -163,10 +181,24 @@ public final class LocationSession {
             && deniedUnder == nil
     }
 
+    private func revoke() {
+        let seconds = now().timeIntervalSince1970
+        guard seconds.isFinite, abs(seconds) < 9e9 else { return }
+        revokedAt = Int64((seconds * 1e9).rounded())
+    }
+
+    /// Whether `fix` was measured before the person's claim last ended.
+    private func predatesRevocation(_ fix: LocationFix) -> Bool {
+        guard let revokedAt else { return false }
+        return fix.utcNanoseconds <= revokedAt
+    }
+
     /// The last known position, when the guest may have it as the position
     /// of the class iOS grants now.
     private func seed() -> LocationFix? {
-        guard let fix = updates.lastKnown(), fix.approximate == authorization.isApproximate else { return nil }
+        guard let fix = updates.lastKnown(), fix.approximate == authorization.isApproximate,
+            !predatesRevocation(fix)
+        else { return nil }
         if fix.approximate, (fix.horizontalAccuracy ?? 0) < Self.reducedAccuracyFloor { return nil }
         return fix
     }
