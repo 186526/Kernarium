@@ -47,7 +47,9 @@ it merges the strings the Swift compiler extracted (`*.stringsdata`, found
 under each DIR after a build with `SWIFT_EMIT_LOC_STRINGS`) into the
 catalogs, adding a new key in the state `new` and marking a key no code uses
 `stale`. Give it the output of every target that shares a catalog. With
-`--check` it changes nothing and fails when a catalog would change.
+`--check` it changes nothing and fails when a catalog would change. A key of
+no text (a title written as a literal "") is refused with its place and syncs
+nothing.
 
 Follow developer on X (Andarium/README.md#follow-developer-on-x) has its own
 FollowX table, built only where the build names a handle: a check needs
@@ -510,12 +512,33 @@ def extracted_tables(files: list[pathlib.Path]) -> set[str]:
     return tables
 
 
+def empty_keys(files: list[pathlib.Path], root: pathlib.Path) -> list[str]:
+    """Where the compiler extracted a key of no text, as `path:line`. A title written as a literal "" (a TextField's
+    or a Text's) is one: it is nothing to translate, and a sync would add it to the catalog."""
+    found: set[str] = set()
+    for file in files:
+        try:
+            data = json.loads(file.read_text(encoding="utf-8"))
+            source = pathlib.Path(data.get("source", "")).resolve().relative_to(root.resolve())
+        except (OSError, ValueError):
+            continue
+        for entries in data.get("tables", {}).values():
+            found.update(f"{source}:{entry.get('location', {}).get('startingLine', 0)}" for entry in entries if entry.get("key") == "")
+    return sorted(found)
+
+
 def sync(root: pathlib.Path, directories: list[pathlib.Path], check_only: bool) -> list[str]:
     files = stringsdata_files(directories)
     parts = partition(files, root)
     problems = Problems()
     if not any(parts.values()):
         problems.add("sync", "no .stringsdata of the application or the package found: build with SWIFT_EMIT_LOC_STRINGS=YES first")
+        return problems.items
+    empties = empty_keys([file for data in parts.values() for file in data], root)
+    if empties:
+        # Nothing is synced, so that no catalog gets the empty key.
+        problems.add("sync", f"the code extracts an empty string key at {', '.join(empties)}: write that title without a "
+                     'literal "" (a label closure with Text(verbatim: "")) so no empty key reaches a catalog')
         return problems.items
     # A feature is compiled in where the build names its receiver, identifiers or page: without its strings the
     # catalog cannot be compared.
