@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <limits>
 #include <stdexcept>
 
 namespace uml::gnss {
@@ -74,7 +75,17 @@ std::int64_t VirtioGnssDevice::now() const
 void VirtioGnssDevice::makeEpoch()
 {
     const auto time = now();
-    epoch_ = nmeaEpoch(endpoint_->latest(time), time);
+    auto fix = endpoint_->latest(time);
+    if (fix) {
+        // The guest reports each time once, so a fix is written with its own
+        // time only while that is fresh and was not written before; every
+        // repeat carries the epoch's time, as a receiver that measured it
+        // again would.
+        if (fix->utcNs <= lastFixNs_ || time - fix->utcNs > freshNs)
+            fix->utcNs = time;
+        lastFixNs_ = fix->utcNs;
+    }
+    epoch_ = nmeaEpoch(fix, time);
     delivered_ = 0;
 }
 
@@ -87,6 +98,7 @@ void VirtioGnssDevice::setPower(bool powered)
         // A report that came while the receiver was off is already in the
         // epoch, so it needs no second one.
         seenGeneration_ = endpoint_->generation();
+        lastFixNs_ = std::numeric_limits<std::int64_t>::min();
         endpoint_->setPowered(true, now());
         makeEpoch();
         endpoint_->startTimer(period_);
@@ -97,6 +109,7 @@ void VirtioGnssDevice::setPower(bool powered)
         endpoint_->stopTimer();
         epoch_.clear();
         delivered_ = 0;
+        lastFixNs_ = std::numeric_limits<std::int64_t>::min();
         endpoint_->setPowered(false, now());
     }
 }

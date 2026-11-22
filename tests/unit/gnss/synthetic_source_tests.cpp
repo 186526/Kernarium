@@ -62,6 +62,29 @@ void fixedTakesAnAltitudeAndAnAccuracy()
     require(fix->verticalAccuracy == 10.0);
 }
 
+void silentReportsOnceAtPowerOnAndIsHeld()
+{
+    auto source = make("silent:35.5,139.5,10,6");
+    // Nothing is reported before the guest powers its receiver.
+    require(!source->latest(start));
+    source->powerChanged(true, start);
+    auto fix = source->latest(start + second);
+    require(fix && !fix->approximate && fix->latitude == 35.5 && fix->longitude == 139.5);
+    require(fix->utcNs == start && fix->altitude == 10.0 && fix->horizontalAccuracy == 6.0);
+    // Held as any host fix is: its time stays, its accuracy grows after ten
+    // seconds, and it goes after twenty minutes.
+    fix = source->latest(start + 20 * second);
+    require(fix && fix->utcNs == start && fix->horizontalAccuracy == 6.0 + 15.0);
+    require(source->latest(start + 20 * 60 * second).has_value());
+    require(!source->latest(start + 20 * 60 * second + 1));
+    // A power-off forgets it, and a power-on reports it again, dated then.
+    source->powerChanged(false, start + 30 * second);
+    require(!source->latest(start + 31 * second));
+    source->powerChanged(true, start + 40 * second);
+    fix = source->latest(start + 41 * second);
+    require(fix && fix->utcNs == start + 40 * second && fix->horizontalAccuracy == 6.0);
+}
+
 void approximateIsMarkedAndCoarse()
 {
     auto source = make("approximate:48.85,2.35");
@@ -77,7 +100,8 @@ void refusesWhatItDoesNotUnderstand()
              "", "fixed", "fixed:", "fixed:1", "fixed:1,2,3,4,5", "fixed:91,0",
              "fixed:-91,0", "fixed:0,181", "fixed:0,-181", "fixed:1,2,3,0",
              "fixed:1,2,3,-4", "fixed:abc,1", "fixed:1,nan", "fixed:1,inf",
-             "fixed:1,2x", "approximate:1", "approximate:1,2,3", "nowhere:1,2",
+             "fixed:1,2x", "silent", "silent:", "silent:1", "silent:91,0", "silent:1,2,3,0",
+             "approximate:1", "approximate:1,2,3", "nowhere:1,2",
              "route:", "route:/nonexistent/route.csv"})
         require(refused(bad));
 }
@@ -175,6 +199,7 @@ int main()
     static constexpr uml::testing::NamedTest tests[] = {
         {"fixed-dates-its-fix-with-the-query-time", fixedDatesItsFixWithTheQueryTime},
         {"fixed-takes-an-altitude-and-an-accuracy", fixedTakesAnAltitudeAndAnAccuracy},
+        {"silent-reports-once-at-power-on-and-is-held", silentReportsOnceAtPowerOnAndIsHeld},
         {"approximate-is-marked-and-coarse", approximateIsMarkedAndCoarse},
         {"refuses-what-it-does-not-understand", refusesWhatItDoesNotUnderstand},
         {"parses-a-route", parsesARoute},

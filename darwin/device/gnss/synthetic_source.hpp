@@ -18,6 +18,12 @@ namespace uml::gnss {
  * receiver does. */
 [[nodiscard]] std::unique_ptr<FixSource> makeFixedSource(Fix fix);
 
+/* A host that reported `fix` when the guest powered its receiver and has
+ * nothing new since, as a device that stands still gives: the fix is dated at
+ * the power-on, and the receiver holds it as it holds any host fix (fix.hpp).
+ * Powering the receiver off forgets it. */
+[[nodiscard]] std::unique_ptr<FixSource> makeSilentSource(Fix fix);
+
 /* One point of a route: the position `seconds` after the guest powered its
  * receiver. */
 struct RoutePoint final {
@@ -43,6 +49,7 @@ struct RoutePoint final {
 
 /* The source a `--location` value names:
  *   fixed:LAT,LON[,ALT[,ACC]]   a precise fix, ACC meters (default 5)
+ *   silent:LAT,LON[,ALT[,ACC]]  the same fix, reported once at power-on
  *   approximate:LAT,LON         an approximate fix, 5000 m
  *   route:PATH                  a route file (parseRoute)
  * Returns null and sets `error` for any other value. */

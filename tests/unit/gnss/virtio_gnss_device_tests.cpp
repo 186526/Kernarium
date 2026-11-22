@@ -9,6 +9,7 @@
 #include "watchdog.hpp"
 #include "wire_bytes.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <memory>
@@ -41,6 +42,14 @@ Fix fixAt(std::int64_t utcNs, double latitude = 35.6895)
     fix.altitude = 40.0;
     fix.ellipsoidalAltitude = 80.5;
     fix.horizontalAccuracy = 8.0;
+    return fix;
+}
+
+/* `fix` as the receiver writes it when the epoch at `utcNs` repeats it. */
+Fix repeated(Fix fix, std::int64_t utcNs, double accuracy = 8.0)
+{
+    fix.utcNs = utcNs;
+    fix.horizontalAccuracy = accuracy;
     return fix;
 }
 
@@ -197,19 +206,74 @@ void splitsAnEpochAcrossTheGuestsBuffers()
     require(guest.receive(100).action == VhostUserQueueAction::retry);
 }
 
-void repeatsTheFixEachPeriodAndThenReportsNoFix()
+void repeatsTheFixEachPeriodWithTheEpochsTime()
+{
+    Guest guest;
+    guest.endpoint->report(fixAt(start));
+    guest.power(true);
+    // The first epoch carries the fix's own time.
+    require(guest.takeAll() == uml::gnss::nmeaEpoch(fixAt(start), start));
+
+    // A repeat carries the epoch's time, so the guest, which reports each
+    // time once, hears the fix again.
+    guest.now = start + 2 * second;
+    require(guest.takeNext() ==
+            uml::gnss::nmeaEpoch(repeated(fixAt(start), start + 2 * second), guest.now));
+
+    // Past ten seconds the stated accuracy grows by a walker's pace, and
+    // the fix is still reported.
+    guest.now = start + 11 * second;
+    require(guest.takeNext() ==
+            uml::gnss::nmeaEpoch(repeated(fixAt(start), guest.now, 9.5), guest.now));
+}
+
+void aStationaryFixIsReportedEachSecondForAMinute()
+{
+    Guest guest;
+    guest.endpoint->report(fixAt(start));
+    guest.power(true);
+    require(guest.takeAll() == uml::gnss::nmeaEpoch(fixAt(start), start));
+    std::string previous = uml::gnss::nmeaEpoch(fixAt(start), start);
+    for (int elapsed = 1; elapsed <= 60; ++elapsed) {
+        guest.now = start + elapsed * second;
+        const double accuracy = 8.0 + 1.5 * std::max(0, elapsed - 10);
+        const auto epoch = guest.takeNext();
+        require(epoch ==
+                uml::gnss::nmeaEpoch(repeated(fixAt(start), guest.now, accuracy), guest.now));
+        // A fix, every time, and a time that is never the one before.
+        require(epoch.find("$GNRMC,") != std::string::npos &&
+                epoch.find(",A,3541.") != std::string::npos);
+        require(epoch != previous);
+        previous = epoch;
+    }
+}
+
+void aMovingFixIsCurrentForTenSeconds()
+{
+    Fix fix = fixAt(start);
+    fix.speed = 3.0;
+    Guest guest;
+    guest.endpoint->report(fix);
+    guest.power(true);
+    require(!guest.takeAll().empty());
+    guest.now = start + 10 * second;
+    require(guest.takeNext() ==
+            uml::gnss::nmeaEpoch(repeated(fix, guest.now), guest.now));
+    // A device that moves and lost its signal reports no fix.
+    guest.now = start + 11 * second;
+    require(guest.takeNext() == uml::gnss::nmeaEpoch(std::nullopt, guest.now));
+}
+
+void holdsAPreciseFixForTwentyMinutes()
 {
     Guest guest;
     guest.endpoint->report(fixAt(start));
     guest.power(true);
     require(!guest.takeAll().empty());
-
-    guest.now = start + 2 * second;
-    // The fix is repeated with its own time.
-    require(guest.takeNext() == uml::gnss::nmeaEpoch(fixAt(start), start));
-
-    // A precise fix is stale after ten seconds.
-    guest.now = start + 11 * second;
+    guest.now = start + 20 * 60 * second;
+    require(guest.takeNext() ==
+            uml::gnss::nmeaEpoch(repeated(fixAt(start), guest.now, 8.0 + 1.5 * 1190), guest.now));
+    guest.now = start + 20 * 60 * second + 1;
     require(guest.takeNext() == uml::gnss::nmeaEpoch(std::nullopt, guest.now));
 }
 
@@ -217,14 +281,47 @@ void holdsAnApproximateFixForTwentyMinutes()
 {
     Fix fix = fixAt(start);
     fix.approximate = true;
+    fix.horizontalAccuracy = 5000.0;
     Guest guest;
     guest.endpoint->report(fix);
     guest.power(true);
     require(!guest.takeAll().empty());
+    // Its accuracy is already an area: it is repeated, not widened.
     guest.now = start + 19 * 60 * second;
-    require(guest.takeNext() == uml::gnss::nmeaEpoch(fix, start));
+    require(guest.takeNext() ==
+            uml::gnss::nmeaEpoch(repeated(fix, guest.now, 5000.0), guest.now));
     guest.now = start + 21 * 60 * second;
     require(guest.takeNext() == uml::gnss::nmeaEpoch(std::nullopt, guest.now));
+}
+
+void aTimeIsNeverWrittenTwice()
+{
+    Guest guest;
+    guest.endpoint->report(fixAt(start));
+    guest.power(true);
+    require(guest.takeAll() == uml::gnss::nmeaEpoch(fixAt(start), start));
+    guest.now = start + 2 * second;
+    require(guest.takeNext() ==
+            uml::gnss::nmeaEpoch(repeated(fixAt(start), guest.now), guest.now));
+
+    // A new fix measured before the time the last epoch wrote is written with
+    // the epoch's time, so the guest does not take it for an old one.
+    guest.now = start + 3 * second;
+    guest.endpoint->report(fixAt(start + second, 36.0));
+    require(guest.takeNext() == uml::gnss::nmeaEpoch(fixAt(guest.now, 36.0), guest.now));
+
+    // One measured after it keeps its own time.
+    guest.now = start + 5 * second;
+    const auto measured = start + 4 * second + second / 2;
+    guest.endpoint->report(fixAt(measured, 37.0));
+    require(guest.takeNext() == uml::gnss::nmeaEpoch(fixAt(measured, 37.0), guest.now));
+
+    // A fix that was old when it came is written with the time it came.
+    guest.now = start + 100 * second;
+    guest.endpoint->report(fixAt(start + 50 * second, 38.0));
+    require(guest.takeNext() ==
+            uml::gnss::nmeaEpoch(
+                repeated(fixAt(start + 50 * second, 38.0), guest.now, 8.0 + 1.5 * 40), guest.now));
 }
 
 void reportsANewFixAtOnce()
@@ -253,6 +350,28 @@ void clearingDropsTheHeldFix()
     guest.endpoint->clear();
     guest.serve(1000ms);
     require(guest.takeAll() == uml::gnss::nmeaEpoch(std::nullopt, start));
+}
+
+void aClearEndsTheRepeatsAndANewFixResumesThem()
+{
+    Guest guest;
+    guest.endpoint->report(fixAt(start));
+    guest.power(true);
+    require(!guest.takeAll().empty());
+    guest.now = start + 30 * second;
+    require(guest.takeNext() ==
+            uml::gnss::nmeaEpoch(repeated(fixAt(start), guest.now, 38.0), guest.now));
+    // The host withdrew it (the session stopped, the access went, a read
+    // failed): no fix, however long the fix had been held, and no repeat.
+    guest.now = start + 31 * second;
+    guest.endpoint->clear();
+    require(guest.takeNext() == uml::gnss::nmeaEpoch(std::nullopt, guest.now));
+    guest.now = start + 32 * second;
+    require(guest.takeNext() == uml::gnss::nmeaEpoch(std::nullopt, guest.now));
+    // The next fix is the receiver's again, with its own time.
+    guest.now = start + 33 * second;
+    guest.endpoint->report(fixAt(start + 33 * second, 36.0));
+    require(guest.takeNext() == uml::gnss::nmeaEpoch(fixAt(guest.now, 36.0), guest.now));
 }
 
 void stopsAtPowerOffAndStartsFreshAtTheNextPowerOn()
@@ -394,18 +513,51 @@ void aSourceReplacesTheHostsReports()
     require((observed->log == std::vector<bool> {true, false}));
 }
 
-void holdsFixesForTheirClassOnly()
+void holdsFixesAsTheirClassAndSpeedSay()
 {
-    Fix precise = fixAt(start);
-    require(uml::gnss::heldFix(precise, start + 10 * second).has_value());
-    require(!uml::gnss::heldFix(precise, start + 10 * second + 1).has_value());
+    using uml::gnss::heldFix;
+    const Fix precise = fixAt(start);
+    // Within ten seconds a fix is reported as it was measured.
+    require(heldFix(precise, start).value().horizontalAccuracy == 8.0);
+    require(heldFix(precise, start + 10 * second).value().horizontalAccuracy == 8.0);
+    // After that the accuracy grows by 1.5 m for each further second.
+    require(heldFix(precise, start + 11 * second).value().horizontalAccuracy == 9.5);
+    require(heldFix(precise, start + 70 * second).value().horizontalAccuracy == 8.0 + 90.0);
+    // Everything else about it is as the host reported it.
+    auto held = heldFix(precise, start + 70 * second).value();
+    held.horizontalAccuracy = precise.horizontalAccuracy;
+    require(held.latitude == precise.latitude && held.longitude == precise.longitude &&
+            held.utcNs == precise.utcNs && held.altitude == precise.altitude);
+    // Twenty minutes, and then none.
+    require(heldFix(precise, start + 20 * 60 * second).has_value());
+    require(!heldFix(precise, start + 20 * 60 * second + 1).has_value());
     // A clock that moved back does not make the fix stale.
-    require(uml::gnss::heldFix(precise, start - 100 * second).has_value());
+    require(heldFix(precise, start - 100 * second).value().horizontalAccuracy == 8.0);
+    // A fix with no accuracy is not given one.
+    Fix unknown = precise;
+    unknown.horizontalAccuracy.reset();
+    require(!heldFix(unknown, start + 70 * second).value().horizontalAccuracy);
+
+    // A device known to move at a walking pace or faster is current for ten
+    // seconds; a slower one is held.
+    Fix walking = precise;
+    walking.speed = uml::gnss::walkingSpeed;
+    require(heldFix(walking, start + 10 * second).has_value());
+    require(!heldFix(walking, start + 10 * second + 1).has_value());
+    walking.speed = 1.49;
+    require(heldFix(walking, start + 60 * second).has_value());
+    walking.speed = 0.0;
+    require(heldFix(walking, start + 60 * second).has_value());
+
+    // An approximate fix is held for twenty minutes whatever it says of speed,
+    // and is not widened.
     Fix approximate = precise;
     approximate.approximate = true;
-    require(uml::gnss::heldFix(approximate, start + 20 * 60 * second).has_value());
-    require(!uml::gnss::heldFix(approximate, start + 20 * 60 * second + 1).has_value());
-    require(!uml::gnss::heldFix(std::nullopt, start).has_value());
+    approximate.horizontalAccuracy = 5000.0;
+    approximate.speed = 30.0;
+    require(heldFix(approximate, start + 20 * 60 * second).value().horizontalAccuracy == 5000.0);
+    require(!heldFix(approximate, start + 20 * 60 * second + 1).has_value());
+    require(!heldFix(std::nullopt, start).has_value());
 }
 
 void theServiceStartsAndStops()
@@ -429,11 +581,17 @@ int main()
         {"sends-nothing-while-the-receiver-is-off", sendsNothingWhileTheReceiverIsOff},
         {"delivers-the-first-epoch-at-power-on", deliversTheFirstEpochAtPowerOn},
         {"splits-an-epoch-across-the-guests-buffers", splitsAnEpochAcrossTheGuestsBuffers},
-        {"repeats-the-fix-each-period-and-then-reports-no-fix",
-         repeatsTheFixEachPeriodAndThenReportsNoFix},
+        {"repeats-the-fix-each-period-with-the-epochs-time",
+         repeatsTheFixEachPeriodWithTheEpochsTime},
+        {"a-stationary-fix-is-reported-each-second-for-a-minute",
+         aStationaryFixIsReportedEachSecondForAMinute},
+        {"a-moving-fix-is-current-for-ten-seconds", aMovingFixIsCurrentForTenSeconds},
+        {"holds-a-precise-fix-for-twenty-minutes", holdsAPreciseFixForTwentyMinutes},
         {"holds-an-approximate-fix-for-twenty-minutes", holdsAnApproximateFixForTwentyMinutes},
+        {"a-time-is-never-written-twice", aTimeIsNeverWrittenTwice},
         {"reports-a-new-fix-at-once", reportsANewFixAtOnce},
         {"clearing-drops-the-held-fix", clearingDropsTheHeldFix},
+        {"a-clear-ends-the-repeats-and-a-new-fix-resumes-them", aClearEndsTheRepeatsAndANewFixResumesThem},
         {"stops-at-power-off-and-starts-fresh", stopsAtPowerOffAndStartsFreshAtTheNextPowerOn},
         {"ignores-a-power-message-it-does-not-understand", ignoresAPowerMessageItDoesNotUnderstand},
         {"returns-a-buffer-it-cannot-fill", returnsABufferItCannotFill},
@@ -442,7 +600,7 @@ int main()
         {"wakes-a-guest-that-takes-nothing", wakesAGuestThatTakesNothingOncePerPeriod},
         {"finishes-an-epoch-the-guest-has-begun", finishesAnEpochTheGuestHasBegun},
         {"a-source-replaces-the-hosts-reports", aSourceReplacesTheHostsReports},
-        {"holds-fixes-for-their-class-only", holdsFixesForTheirClassOnly},
+        {"holds-fixes-as-their-class-and-speed-say", holdsFixesAsTheirClassAndSpeedSay},
         {"the-service-starts-and-stops", theServiceStartsAndStops},
     };
     return uml::testing::runNamedTests(tests);

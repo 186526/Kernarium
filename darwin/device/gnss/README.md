@@ -49,8 +49,10 @@ the period. An epoch is six sentences of talker `GN`, each ended by CR LF, in
 this order: `GGA`, `RMC`, `GSA`, `GST`, `VTG` and the proprietary `$PKRNF`. A
 field the host does not know is empty, never zero. Coordinates are
 `ddmm.mmmmmmm` and `dddmm.mmmmmmm` (1e-7 minute). A fix's sentences carry its
-own UTC time, so an epoch that repeats a fix repeats its time; with no fix they
-carry the current UTC time.
+own UTC time while the fix is fresh (at most 10 seconds old) and that time has
+not been written yet; a repeat of a held fix carries the epoch's time, so the
+time of every epoch with a fix is later than the one before. With no fix the
+sentences carry the current UTC time.
 
 | | precise | approximate | no fix |
 |---|---|---|---|
@@ -66,11 +68,29 @@ horizontal accuracy as a radial error divided by the square root of two on each
 axis, and the vertical accuracy. The satellite count and the dilutions are
 empty. `$PKRNF,<class>,<hacc>,<vacc>,<sacc>,<cacc>` carries what NMEA cannot:
 the class, and the horizontal, vertical, speed and course accuracies (meters,
-meters, meters per second, degrees) as the host reported them.
+meters, meters per second, degrees) as the receiver reports them.
 
-A precise fix is repeated for 10 seconds and an approximate one for 20 minutes
-(the host delivers it up to that old); after that the epoch reports no fix.
-`Endpoint::clear()` drops the held fix at once.
+## Holding a fix
+
+The host reports a fix when its source gives a new one, and a device that
+stands still gives none for long stretches, so silence means "unchanged": the
+receiver holds the newest fix and reports it every epoch (`heldFix` in
+`fix.hpp`, and the epoch's time above), at the framework's pace, for as long
+as the host's session is live. The host withdraws it with `Endpoint::clear()`
+(the session stopped, the access went, the system reported a failure); a
+guest power-off ends it too.
+
+- A fix is current for 20 minutes after its own time, a precise one and an
+  approximate one alike.
+- A precise fix with a known speed of 1.5 m/s or more is a device that moves
+  and may have lost its signal: it is current for 10 seconds only.
+- Within 10 seconds of its time a fix is reported as measured. After that a
+  precise fix's horizontal accuracy grows by 1.5 m for each further second
+  (the most a walker could have drifted), so a stale position says so; an
+  approximate fix is never widened, because the guest holds it to at least
+  2000 m. A fix with no accuracy gains none.
+
+After the bound the epoch reports no fix.
 
 ## Host side
 
@@ -85,9 +105,12 @@ The power observer is called on the device's thread with true when the guest
 powers its receiver and false when it stops or the guest resets, and it must
 return quickly. `makeInProcessService` takes a `FixSource` that replaces the
 host's reports; the launcher's `--location` builds one
-(`fixed:LAT,LON[,ALT[,ACC]]`, `approximate:LAT,LON` or `route:PATH`, where a
-route file holds `SECONDS,LAT,LON[,ALT[,ACC]]` lines and is played from the
-guest's power-on). Nothing here reads a real location.
+(`fixed:LAT,LON[,ALT[,ACC]]`, `silent:LAT,LON[,ALT[,ACC]]`,
+`approximate:LAT,LON` or `route:PATH`, where a route file holds
+`SECONDS,LAT,LON[,ALT[,ACC]]` lines and is played from the guest's power-on).
+`fixed` dates its fix with every query, as a live receiver does; `silent`
+reports the same fix once, at the guest's power-on, and is then held as above,
+as a host that stands still is. Nothing here reads a real location.
 
 ## Suspend
 

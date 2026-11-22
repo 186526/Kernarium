@@ -58,8 +58,8 @@ REFUSALS: list[tuple[list[str], str]] = [
     (["--location=fixed:35.0,139.0", explicit(GNSS)],
      COLLISION.format("--location", "Virtio GNSS")),
     (["--location="],
-     CONFIGURE + "invalid --location '': expected fixed:, approximate: or "
-     "route:"),
+     CONFIGURE + "invalid --location '': expected fixed:, silent:, "
+     "approximate: or route:"),
     (["--location=fixed:91,0"],
      CONFIGURE + "invalid --location 'fixed:91,0': expected "
      "fixed:LAT,LON[,ALT[,ACC]]"),

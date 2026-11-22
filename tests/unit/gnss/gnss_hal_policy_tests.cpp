@@ -297,8 +297,8 @@ void namesTheApproximateKindWhereverASentenceDoes()
 void reportsEachNewFixOnceAtTheInterval()
 {
     ReportPacer pacer;
-    // The first fix is reported; a repeat of it (the host repeats a held fix with
-    // its own time) is not.
+    // The first fix is reported; a repeat that carries its time is not (the host
+    // gives a held fix the time of each epoch, so its repeats are new fixes).
     require(pacer.admit(1000, 10 * second, 1000));
     require(!pacer.admit(1000, 11 * second, 1000));
     require(!pacer.admit(1000, 12 * second, 1000));
