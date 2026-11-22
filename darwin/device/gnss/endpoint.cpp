@@ -33,6 +33,24 @@ constexpr std::uintptr_t timerIdentifier = 2;
     return static_cast<std::int64_t>(::clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW));
 }
 
+/* Whether two reports are one measurement of one position. */
+[[nodiscard]] bool sameMeasurement(const Fix& a, const Fix& b)
+{
+    return a.utcNs == b.utcNs && a.latitude == b.latitude &&
+        a.longitude == b.longitude && a.approximate == b.approximate &&
+        a.horizontalAccuracy == b.horizontalAccuracy;
+}
+
+/* A time plus a duration, saturating. */
+[[nodiscard]] std::int64_t after(std::int64_t at, std::int64_t duration)
+{
+    std::int64_t sum {};
+    if (__builtin_add_overflow(at, duration, &sum))
+        return duration > 0 ? std::numeric_limits<std::int64_t>::max() :
+                              std::numeric_limits<std::int64_t>::min();
+    return sum;
+}
+
 } // namespace
 
 Endpoint::Endpoint(std::unique_ptr<FixSource> source, Clocks clocks)
@@ -71,10 +89,17 @@ void Endpoint::report(const Fix& fix)
         std::lock_guard lock(mutex_);
         if (source_ != nullptr)
             return;
-        Reported reported {.fix = fix, .receivedNs = monotonic};
+        Reported reported {.fix = fix};
         // A measurement cannot lie in the future.
         reported.fix.utcNs = std::min(reported.fix.utcNs, utc);
-        reported.ageAtReceiptNs = ageOf(reported.fix.utcNs, utc);
+        if (seen_ && sameMeasurement(seen_->fix, fix)) {
+            // The same measurement offered again keeps its instant.
+            reported.measuredNs = seen_->measuredNs;
+        } else {
+            reported.measuredNs =
+                after(monotonic, -ageOf(reported.fix.utcNs, utc));
+            seen_ = Seen {fix, reported.measuredNs};
+        }
         reported_ = reported;
         ++generation_;
     }
@@ -180,27 +205,29 @@ std::uint64_t Endpoint::generation() const
     return generation_;
 }
 
+std::int64_t Endpoint::monotonicNow() const
+{
+    return clocks_.monotonicNs();
+}
+
 Endpoint::Snapshot Endpoint::snapshot(std::int64_t nowUtcNs)
 {
     const auto monotonic = clocks_.monotonicNs();
     std::lock_guard lock(mutex_);
-    Snapshot snapshot {.withdrawals = withdrawals_};
+    Snapshot snapshot {.withdrawals = withdrawals_, .monotonicNs = monotonic};
     if (source_ != nullptr) {
-        if (auto fix = source_->latest(nowUtcNs))
-            snapshot.held = Held {*fix, ageOf(fix->utcNs, nowUtcNs)};
+        if (auto fix = source_->latest(nowUtcNs)) {
+            const auto age = ageOf(fix->utcNs, nowUtcNs);
+            snapshot.held = Held {*fix, age, holdLimitNs(*fix) - age};
+        }
         return snapshot;
     }
     if (!reported_)
         return snapshot;
-    // How long the receiver has held it, by a clock the wall clock's
-    // corrections do not reach.
-    const auto held = std::max<std::int64_t>(0, monotonic - reported_->receivedNs);
-    const auto age = reported_->ageAtReceiptNs >
-            std::numeric_limits<std::int64_t>::max() - held ?
-        std::numeric_limits<std::int64_t>::max() :
-        reported_->ageAtReceiptNs + held;
+    // How old it is, by a clock the wall clock's corrections do not reach.
+    const auto age = std::max<std::int64_t>(0, monotonic - reported_->measuredNs);
     if (auto fix = heldFix(reported_->fix, age)) {
-        snapshot.held = Held {*fix, age};
+        snapshot.held = Held {*fix, age, holdLimitNs(reported_->fix) - age};
         return snapshot;
     }
     // Past its limit: retired until the host reports another.

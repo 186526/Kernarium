@@ -31,10 +31,12 @@ public:
         std::function<std::int64_t()> monotonicNs;
     };
 
-    /* The fix the receiver reports now and how long ago it was measured. */
+    /* The fix the receiver reports now, how long ago it was measured, and how
+     * much longer it stays current. */
     struct Held final {
         Fix fix;
         std::int64_t ageNs {};
+        std::int64_t expiresInNs {};
     };
     /* What the device needs to make an epoch, read together: the held fix, if
      * the host has one that is still current, and how many times the host
@@ -43,6 +45,8 @@ public:
     struct Snapshot final {
         std::optional<Held> held;
         std::uint64_t withdrawals {};
+        /* The monotonic clock the ages and expiries are on, as read. */
+        std::int64_t monotonicNs {};
     };
 
     /* With a `source`, the fixes come from it and report() is ignored. */
@@ -58,7 +62,11 @@ public:
      * says, so the host reports only a position that changed, and a new fix
      * is reported to the guest at once. A fix measured after the host's clock
      * says it is now was measured now. A report made while the receiver is
-     * off is kept for its next power-on. */
+     * off is kept for its next power-on. The first time the endpoint is given
+     * a measurement it dates it on its monotonic clock, from the fix's time and
+     * the host's clock then; giving it the same measurement again (a cached
+     * position the host offers once more) keeps that instant, whatever the
+     * host's clock says by then, so a sample never gets younger. */
     void report(const Fix& fix);
     /* Drops the held fix: the receiver reports no fix until the next one, and
      * not a byte of what the guest has not read of it is sent. The host calls
@@ -99,19 +107,26 @@ public:
     [[nodiscard]] std::uint64_t generation() const;
     /* The held fix as of `nowUtcNs` (a source dates its own). A fix that has
      * gone past its limit is retired and stays so until the host reports
-     * another. */
+     * another measurement. */
     [[nodiscard]] Snapshot snapshot(std::int64_t nowUtcNs);
+    /* The monotonic clock the snapshot's expiries are on. */
+    [[nodiscard]] std::int64_t monotonicNow() const;
     /* Records the guest's power state and tells the observer. */
     void setPowered(bool powered, std::int64_t nowUtcNs);
     void requestWake();
 
 private:
-    /* A reported fix with how old it was when it came and when that was by the
-     * monotonic clock. */
+    /* A reported fix and the instant it was measured, on the monotonic clock. */
     struct Reported final {
         Fix fix;
-        std::int64_t ageAtReceiptNs {};
-        std::int64_t receivedNs {};
+        std::int64_t measuredNs {};
+    };
+    /* The newest measurement the host gave, as given, and its instant: it
+     * outlives a clear and a retirement, so the same measurement offered again
+     * keeps its age. */
+    struct Seen final {
+        Fix fix;
+        std::int64_t measuredNs {};
     };
 
     uml::gpu::UniqueDescriptor queue_;
@@ -119,6 +134,7 @@ private:
     Clocks clocks_;
     std::unique_ptr<FixSource> source_;
     std::optional<Reported> reported_;
+    std::optional<Seen> seen_;
     std::uint64_t generation_ {};
     std::uint64_t withdrawals_ {};
     bool powered_ {};

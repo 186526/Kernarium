@@ -238,6 +238,30 @@ void aPowerCycleMidEpochGivesAndroidOnlyTheNextSessionsPosition()
     require(near(hal.positions[0], osaka));
 }
 
+void aSampleOfferedAgainAfterTheClockMovedBackIsStillOld()
+{
+    Guest guest;
+    Hal hal;
+    guest.endpoint->report(fixAt(start));
+    guest.power(true);
+    hal.drain(guest);
+    require(hal.reported.size() == 1);
+    guest.now = start + 1201 * second;
+    hal.next(guest);
+    require(hal.reported.size() == 1);
+
+    // The host clears it when Andarium leaves the front, the clock goes back
+    // to five seconds after the measurement, and the cached sample is offered
+    // again when Andarium returns: it is the same measurement, 1,206 s old.
+    guest.endpoint->clear();
+    guest.stepClock(-(guest.now - (start + 5 * second)));
+    guest.endpoint->report(fixAt(start));
+    hal.drain(guest);
+    hal.next(guest);
+    require(hal.reported.size() == 1);
+    require(hal.positions.size() == 1);
+}
+
 void aStepBackOfTheWallClockStillReachesAndroid()
 {
     Guest guest;
@@ -292,6 +316,7 @@ int main()
         {"an-epoch-untaken-past-the-limit", anEpochUntakenPastTheLimitGivesAndroidNoPosition},
         {"a-guest-that-stops-mid-epoch-is-woken", aGuestThatStopsMidEpochIsWokenEachPeriod},
         {"a-power-cycle-mid-epoch", aPowerCycleMidEpochGivesAndroidOnlyTheNextSessionsPosition},
+        {"a-sample-offered-again-after-the-clock-moved-back", aSampleOfferedAgainAfterTheClockMovedBackIsStillOld},
         {"a-step-back-of-the-wall-clock", aStepBackOfTheWallClockStillReachesAndroid},
         {"two-measurements-a-millisecond-apart", twoMeasurementsAMillisecondApartAreTwoReportsToAndroid},
     };

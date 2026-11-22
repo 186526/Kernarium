@@ -373,6 +373,28 @@ void aGuestThatStopsMidEpochIsWoken()
     require(guest.wakes == 2);
 }
 
+void aSampleOfferedAgainKeepsItsAge()
+{
+    Guest guest;
+    guest.endpoint->report(fixAt(start));
+    guest.power(true);
+    require(!guest.takeAll().empty());
+    guest.now = start + 1201 * second;
+    require(guest.takeNext() == uml::gnss::nmeaEpoch(std::nullopt, guest.now));
+
+    // The host clears it, the clock goes back to five seconds after the
+    // measurement, and the same measurement is offered again: it was
+    // measured 1,206 seconds ago, whatever the clock says.
+    guest.endpoint->clear();
+    guest.stepClock(-(guest.now - (start + 5 * second)));
+    guest.endpoint->report(fixAt(start));
+    require(guest.takeNext() == uml::gnss::nmeaEpoch(std::nullopt, guest.now));
+
+    // A measurement of its own is a new sample, aged from when it was made.
+    guest.endpoint->report(fixAt(guest.now, 36.0));
+    require(guest.takeNext() == uml::gnss::nmeaEpoch(fixAt(guest.now, 36.0), guest.now));
+}
+
 void aSleepingHostStillAgesTheSample()
 {
     Guest guest;
@@ -774,6 +796,7 @@ int main()
         {"a-power-cycle-mid-epoch-ends-it-at-the-next-power-on",
          aPowerCycleMidEpochEndsItAtTheNextPowerOn},
         {"a-guest-that-stops-mid-epoch-is-woken", aGuestThatStopsMidEpochIsWoken},
+        {"a-sample-offered-again-keeps-its-age", aSampleOfferedAgainKeepsItsAge},
         {"a-sleeping-host-still-ages-the-sample", aSleepingHostStillAgesTheSample},
         {"a-reported-fix-is-aged-by-the-clocks-of-the-host", aReportedFixIsAgedByTheClocksOfTheHost},
         {"a-time-is-never-written-twice", aTimeIsNeverWrittenTwice},

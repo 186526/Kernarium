@@ -88,11 +88,13 @@ made after the power-off is the next session's and is kept for its power-on. A h
 nothing.
 
 - A fix is current for 20 minutes after it was measured, a precise one and an
-  approximate one alike. Its age is how old it was when the host reported it
-  (the host's clock; a measurement in the future was made then) plus the time
-  the endpoint has held it by a monotonic clock that counts a sleep, so a
-  correction of the wall clock never makes a sample younger. A sample past its
-  limit is retired until the host reports another.
+  approximate one alike. Its age is by a monotonic clock that counts a sleep:
+  the endpoint dates a measurement on it the first time it is given, from the
+  fix's time and the host's clock then (a measurement in the future was made
+  then), and keeps that instant. The same measurement offered again, such as a
+  cached position after a clear, keeps its age, so neither a correction of the
+  wall clock nor a second report makes a sample younger. A sample past its
+  limit is retired until the host reports another measurement.
 - A precise fix with a known speed of 1.5 m/s or more is a device that moves
   and may have lost its signal: it is current for 10 seconds only.
 - Within 10 seconds of its time a fix is reported as measured. After that a
