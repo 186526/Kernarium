@@ -193,6 +193,19 @@ struct SettingsOrderTests {
         }
     }
 
+    /// The side keys' row is one stop for VoiceOver: the slider, which carries
+    /// the row's title and its value; the line above it adds no second stop.
+    @Test func theSideKeysRowIsOneStopThatCarriesItsTitleAndValue() async throws {
+        let title = "Side keys opacity when idle"
+        let model = model()
+        model.sideKeysIdleOpacity = 0.4
+        let elements = try await settled(of: model)
+        let stops = elements.filter { $0.label == title }
+        #expect(stops.count == 1, "the row has \(stops.count) stops: \(stops)")
+        #expect(stops.first?.value == "40%")
+        #expect(!elements.contains { $0.label == "40%" }, "the value is a stop of its own: \(elements.map(\.label))")
+    }
+
     @Test func theRowReadsItsNameAndItsValueAndFollowsTheChoice() async throws {
         let model = model()
         let on = try await settled(of: model)

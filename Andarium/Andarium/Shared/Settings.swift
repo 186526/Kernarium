@@ -444,11 +444,14 @@ struct SessionSettingsSheet: View {
     private var sideKeys: some View {
         Section {
             VStack(alignment: .leading, spacing: 6) {
+                // The slider is the row's one stop: it carries the title and the
+                // value, so the line above it is for the eye alone.
                 LabeledContent {
                     value(Self.percent(model.sideKeysIdleOpacity))
                 } label: {
                     rowLabel("Side keys opacity when idle", symbol: "capsule.portrait")
                 }
+                .accessibilityHidden(true)
                 Slider(
                     value: Binding(
                         get: { model.sideKeysIdleOpacity },
