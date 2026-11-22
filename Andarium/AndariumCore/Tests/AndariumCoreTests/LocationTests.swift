@@ -16,7 +16,10 @@ private final class Recorder: LocationUpdates, LocationSink {
     }
 
     private(set) var events: [Event] = []
+    /// The position the system last read, as `lastKnown` answers it.
+    var known: LocationFix?
 
+    func lastKnown() -> LocationFix? { known }
     func start() { events.append(.start) }
     func stop() { events.append(.stop) }
     func report(_ fix: LocationFix) { events.append(.report(fix)) }
@@ -208,6 +211,156 @@ struct LocationSessionTests {
         session.update(enabled: true, authorization: .precise, foreground: true, running: true)
         #expect(session.isLocating)
         #expect(recorder.starts == 2 && recorder.stops == 1)
+    }
+
+    // MARK: A device that stands still
+
+    @Test func theLastKnownPositionReachesTheReceiverWhenReadingStarts() {
+        let (session, recorder) = ready()
+        recorder.forget()
+        recorder.known = fix(at: 1_799_999_000)
+        session.receiverPower(true)
+        // Whatever its age: the receiver decides whether it is still worth
+        // reporting.
+        #expect(recorder.events == [.start, .report(fix(at: 1_799_999_000))])
+        #expect(session.failure == nil)
+    }
+
+    @Test func noLastKnownPositionSeedsNothing() {
+        let (session, recorder) = ready()
+        recorder.forget()
+        session.receiverPower(true)
+        #expect(recorder.events == [.start])
+    }
+
+    @Test func aLiveSessionNeverWithdrawsAPositionByItself() {
+        let (session, recorder) = ready()
+        recorder.forget()
+        session.receiverPower(true)
+        session.deliver(fix())
+        // The system has nothing new, however long: that is no failure.
+        #expect(recorder.events == [.start, .report(fix())])
+        #expect(session.isLocating && session.failure == nil)
+    }
+
+    @Test func theLastKnownPositionOfTheOtherClassIsNotSeeded() {
+        let (precise, preciseRecorder) = ready(.precise)
+        preciseRecorder.known = fix(approximate: true)
+        precise.receiverPower(true)
+        #expect(preciseRecorder.reports.isEmpty)
+
+        let (approximate, approximateRecorder) = ready(.approximate)
+        approximateRecorder.known = fix(approximate: false)
+        approximate.receiverPower(true)
+        #expect(approximateRecorder.reports.isEmpty)
+    }
+
+    @Test func anApproximateSeedFinerThanAReducedPositionCanBeIsNotSeeded() {
+        let area = LocationSession.reducedAccuracyFloor
+        for (accuracy, seeded) in [(area - 1, false), (area, true), (5000.0, true)] {
+            let (session, recorder) = ready(.approximate)
+            recorder.known = LocationFix(
+                utcNanoseconds: 1_800_000_000_000_000_000, latitude: 37.3349, longitude: -122.009, approximate: true,
+                horizontalAccuracy: accuracy)
+            session.receiverPower(true)
+            #expect(recorder.reports.count == (seeded ? 1 : 0), Comment(rawValue: "accuracy \(accuracy)"))
+        }
+        // A reduced fix with no accuracy at all cannot show it is reduced.
+        let (session, recorder) = ready(.approximate)
+        recorder.known = LocationFix(
+            utcNanoseconds: 1_800_000_000_000_000_000, latitude: 37.3349, longitude: -122.009, approximate: true)
+        session.receiverPower(true)
+        #expect(recorder.reports.isEmpty)
+    }
+
+    @Test func eachNewReadingSeedsAgain() {
+        let (session, recorder) = ready()
+        recorder.known = fix()
+        session.receiverPower(true)
+        session.receiverPower(false)
+        session.receiverPower(true)
+        #expect(recorder.reports == [fix(), fix()])
+        #expect(recorder.starts == 2)
+    }
+
+    // MARK: When iOS cannot read a position
+
+    @Test func aPositionThatCannotBeReadDropsTheHeldOneAndReadingGoesOn() {
+        let (session, recorder) = ready()
+        session.receiverPower(true)
+        session.deliver(fix())
+        recorder.forget()
+        session.failed(.unavailable)
+        #expect(recorder.events == [.clear])
+        #expect(session.failure == .unavailable)
+        #expect(session.isLocating)
+        // The same failure again says nothing new to the receiver.
+        session.failed(.unavailable)
+        #expect(recorder.clears == 1)
+        // The next position is the receiver's again and ends the failure.
+        session.deliver(fix(at: 1_800_000_005))
+        #expect(recorder.events == [.clear, .report(fix(at: 1_800_000_005))])
+        #expect(session.failure == nil)
+        // A failure after that is a new one.
+        session.failed(.unavailable)
+        #expect(recorder.clears == 2)
+    }
+
+    @Test func aRefusalEndsTheReadingAndDropsThePositionOnce() {
+        let (session, recorder) = ready()
+        session.receiverPower(true)
+        session.deliver(fix())
+        recorder.forget()
+        session.failed(.denied)
+        #expect(recorder.events == [.clear, .stop])
+        #expect(session.failure == .denied)
+        #expect(!session.isLocating)
+        // What arrives after it is not the guest's.
+        session.deliver(fix(at: 1_800_000_006))
+        #expect(recorder.reports.isEmpty)
+        // The access arriving with the same state starts nothing again.
+        session.update(enabled: true, authorization: .precise, foreground: true, running: true)
+        session.receiverPower(true)
+        #expect(!session.isLocating && recorder.starts == 0)
+    }
+
+    @Test func readingStartsAgainWhenTheAccessChangesAfterARefusal() {
+        let (session, recorder) = ready()
+        session.receiverPower(true)
+        session.failed(.denied)
+        // iOS says so through its own callback, and the person allows it again.
+        session.update(enabled: true, authorization: .denied, foreground: true, running: true)
+        recorder.forget()
+        session.update(enabled: true, authorization: .precise, foreground: true, running: true)
+        #expect(session.isLocating && session.failure == nil)
+        // The change of access drops what the receiver holds, as it always does.
+        #expect(recorder.events == [.clear, .start])
+        session.deliver(fix())
+        #expect(recorder.reports == [fix()])
+    }
+
+    @Test func aFailureOutsideAReadingMeansNothing() {
+        let (session, recorder) = ready()
+        recorder.forget()
+        session.failed(.unavailable)
+        session.failed(.denied)
+        #expect(session.failure == nil && recorder.events.isEmpty)
+        // Nor after the reading ended: a late error of the old reading.
+        session.receiverPower(true)
+        session.receiverPower(false)
+        recorder.forget()
+        session.failed(.unavailable)
+        #expect(session.failure == nil && recorder.events.isEmpty)
+    }
+
+    @Test func aFailureEndsWithTheReading() {
+        let (session, _) = ready()
+        session.receiverPower(true)
+        session.failed(.unavailable)
+        session.receiverPower(false)
+        #expect(session.failure == nil)
+        session.receiverPower(true)
+        #expect(session.failure == nil)
     }
 
     // MARK: The class of a position

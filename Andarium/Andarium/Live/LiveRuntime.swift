@@ -296,6 +296,7 @@ final class LiveRuntime: RuntimeDriver {
         // change of the path alone.
         model.networkWatcher = NetworkAccessWatcher(source: SystemNetworkPathSource())
         hostLocation.deliver = { [weak self] fix in self?.location.deliver(fix) }
+        hostLocation.failed = { [weak self] failure in self?.location.failed(failure) }
         model.location = LocationController(model: model, source: hostLocation.access) { [weak self] in
             self?.updateLocation()
         }

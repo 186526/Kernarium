@@ -14,6 +14,8 @@ final class HostLocation: LocationUpdates {
     let access: SystemLocationAccess
     /// Where each position goes (the session's `deliver`).
     var deliver: (@MainActor (LocationFix) -> Void)?
+    /// Where each failure to read a position goes (the session's `failed`).
+    var failed: (@MainActor (LocationFailure) -> Void)?
 
     init(access: SystemLocationAccess? = nil) {
         let access = access ?? SystemLocationAccess()
@@ -21,14 +23,19 @@ final class HostLocation: LocationUpdates {
         let manager = access.manager
         manager.desiredAccuracy = kCLLocationAccuracyBest
         manager.distanceFilter = kCLDistanceFilterNone
-        // A device that stands still must not stop the positions: the guest
-        // repeats a precise one for ten seconds only.
+        // A device that stands still must not stop the positions. A position
+        // that stays unchanged is simply not delivered again: the guest's
+        // receiver holds the newest one (`LocationSession`).
         manager.pausesLocationUpdatesAutomatically = false
         access.delivered = { [weak self] locations in
             // The newest position stands for the batch.
             guard let self, let newest = locations.last else { return }
             let reduced = self.access.manager.accuracyAuthorization == .reducedAccuracy
             if let fix = Self.fix(from: newest, approximate: reduced) { deliver?(fix) }
+        }
+        access.failed = { [weak self] error in
+            guard let self, let failure = Self.failure(from: error) else { return }
+            failed?(failure)
         }
     }
 
@@ -38,6 +45,26 @@ final class HostLocation: LocationUpdates {
 
     func stop() {
         access.manager.stopUpdatingLocation()
+    }
+
+    /// The position the manager last read, tagged by the accuracy iOS grants
+    /// now.
+    func lastKnown() -> LocationFix? {
+        guard let location = access.manager.location else { return nil }
+        let reduced = access.manager.accuracyAuthorization == .reducedAccuracy
+        return Self.fix(from: location, approximate: reduced)
+    }
+
+    /// What the session needs from an error of the manager: iOS refused, or
+    /// cannot place the device now. Any other error is about something the
+    /// session does not ask for.
+    static func failure(from error: Error) -> LocationFailure? {
+        guard let code = (error as? CLError)?.code else { return nil }
+        switch code {
+        case .denied: return .denied
+        case .locationUnknown, .network: return .unavailable
+        default: return nil
+        }
     }
 
     /// The fix a position makes, tagged approximate when iOS had reduced the

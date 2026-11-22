@@ -388,6 +388,32 @@ struct LocationAccessMappingTests {
         #expect(fix.horizontalAccuracy == 5000)
     }
 
+    @Test func anErrorOfTheManagerBecomesTheSessionsFailure() {
+        #expect(HostLocation.failure(from: CLError(.denied)) == .denied)
+        #expect(HostLocation.failure(from: CLError(.locationUnknown)) == .unavailable)
+        #expect(HostLocation.failure(from: CLError(.network)) == .unavailable)
+        // An error about something the session does not ask for is none.
+        #expect(HostLocation.failure(from: CLError(.headingFailure)) == nil)
+        #expect(HostLocation.failure(from: CLError(.regionMonitoringDenied)) == nil)
+        struct Other: Error {}
+        #expect(HostLocation.failure(from: Other()) == nil)
+    }
+
+    @Test func theManagersErrorsReachTheSessionAsFailures() {
+        let host = HostLocation()
+        var failures: [LocationFailure] = []
+        host.failed = { failures.append($0) }
+        let manager = host.access.manager
+        host.access.locationManager(manager, didFailWithError: CLError(.locationUnknown))
+        host.access.locationManager(manager, didFailWithError: CLError(.headingFailure))
+        host.access.locationManager(manager, didFailWithError: CLError(.denied))
+        #expect(failures == [.unavailable, .denied])
+    }
+
+    @Test func aManagerThatHasReadNothingHasNoLastKnownPosition() {
+        #expect(HostLocation().lastKnown() == nil)
+    }
+
     @Test func theRuntimesFixCarriesAFlagForEachValidField() {
         let full = LocationFix(
             utcNanoseconds: 42, latitude: -33.8568, longitude: 151.2153, approximate: false, altitude: 3,

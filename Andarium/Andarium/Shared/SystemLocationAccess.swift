@@ -22,6 +22,9 @@ final class SystemLocationAccess: NSObject, CLLocationManagerDelegate, LocationA
     /// The positions the manager delivers once something has started it, in
     /// the order they were read. Nothing starts it here.
     var delivered: (@MainActor ([CLLocation]) -> Void)?
+    /// What the manager says when it cannot read a position, once something
+    /// has started it.
+    var failed: (@MainActor (Error) -> Void)?
 
     override init() {
         super.init()
@@ -67,8 +70,10 @@ final class SystemLocationAccess: NSObject, CLLocationManagerDelegate, LocationA
         MainActor.assumeIsolated { delivered?(locations) }
     }
 
-    /// A position that could not be read is no change to what the guest is
-    /// told: the receiver reports no fix when it has none to repeat, and the
-    /// access, if that is why, arrives through `changed`.
-    nonisolated func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {}
+    /// A position that could not be read. The reader turns it into the
+    /// session's state; the access, if that is why, also arrives through
+    /// `changed`.
+    nonisolated func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
+        MainActor.assumeIsolated { failed?(error) }
+    }
 }
