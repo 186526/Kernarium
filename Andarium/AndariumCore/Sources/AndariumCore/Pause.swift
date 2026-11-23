@@ -324,6 +324,7 @@ public final class PauseController {
         resumesInFlight = max(resumesInFlight - 1, 0)
         if !guestPaused, resumesInFlight == 0 { runClock?.resume() }
         disarmWhenSettled()
+        playAfterInterruptionOnceAwake()
     }
 
     private func disarmWhenSettled() {
@@ -398,7 +399,7 @@ extension PauseController {
             interruptionEnded(media, shouldResume: shouldResume)
         case .routeLost:
             // Headphones gone: the iOS convention is to pause.
-            if let session = mediaState.session, mediaState.isPlayingNow(at: media.now()) {
+            if let session = mediaState.session, sessionPlaysMedia {
                 send(PendingCommand(command: .pause, package: session.package), media)
             }
         case .outputStopped, .outputReleased, .silence, .sound:
@@ -430,16 +431,25 @@ extension PauseController {
     /// needs fresh evidence within the grace period to be kept. What the policy
     /// applied to the guest belonged to the old kernel too: the page-cache
     /// trimming, the throttle and the closed microphone are applied again.
+    ///
+    /// A guest that a remote Play woke behind the edge and that restarts before
+    /// its output starts is kept as at the edge, with nothing to show: its
+    /// grace period ends in a quiesce unless fresh evidence arrives.
     public func guestDidRestart() {
         guard let media else { return }
+        let woken = mediaPhase.remote != nil && phase == .paused && !inForeground && !guestPaused
+            && guestRunning
         mediaPhase.runGeneration += 1
         dropRemote()
         mediaPhase.recoveryTimer?.cancel()
         mediaPhase.recoveryTimer = nil
         mediaPhase.recovery = nil
         mediaState.reset()
+        if woken { phase = .media }
         guard phase == .media else { return }
-        if mediaPhase.measuresApplied {
+        if woken {
+            applyKeptMeasures(media)
+        } else if mediaPhase.measuresApplied {
             media.effects.setPageCacheTrimming(true)
             media.effects.setBackgroundThrottle(true)
         }
@@ -598,8 +608,15 @@ extension PauseController {
 
     // MARK: Interruptions
 
+    /// Whether the session says it plays local media. An output that has just
+    /// released its stream still has a session that plays, and what an
+    /// interruption or a lost route must stop.
+    private var sessionPlaysMedia: Bool {
+        mediaState.session.map { MediaRule.refusal(of: $0) == nil } ?? false
+    }
+
     /// Another app, a call or Siri took the audio session. If Android's media
-    /// played, it is paused: in front by asking Android, and behind the edge
+    /// plays, it is paused: in front by asking Android, and behind the edge
     /// by pausing the guest at once, under an assertion, because iOS suspends
     /// an interrupted background audio app and a guest must not freeze
     /// mid-write. Each beginning decides afresh whether its end may play the
@@ -607,11 +624,14 @@ extension PauseController {
     /// inherits it.
     private func interruptionBegan(_ media: MediaBackground) {
         guard guestRunning, !terminating else { return }
-        let overtaken = mediaPhase.recoveryTimer != nil
+        let overtaken = mediaPhase.recoveryTimer != nil || mediaPhase.recovery?.ended == true
         mediaPhase.recoveryTimer?.cancel()
         mediaPhase.recoveryTimer = nil
-        var paused = false
-        if let session = mediaState.session, mediaState.isPlayingNow(at: media.now()) {
+        // An end that waited for the guest is overtaken: the interruption is
+        // under way again, and its own end decides.
+        if overtaken { mediaPhase.recovery?.ended = false }
+        if let session = mediaState.session, sessionPlaysMedia {
+            var paused = false
             switch phase {
             case .foreground:
                 paused = send(PendingCommand(command: .pause, package: session.package), media)
@@ -657,18 +677,37 @@ extension PauseController {
     }
 
     /// Plays the session that an interruption paused, if it is still the same
-    /// run and the same session.
+    /// run and the same session. A guest that is still coming back from a
+    /// pause cannot be asked yet: the Play waits for it.
     private func recover(_ media: MediaBackground) {
-        guard let recovery = mediaPhase.recovery else { return }
-        mediaPhase.recovery = nil
-        guard recovery.run == mediaPhase.runGeneration else { return }
+        guard var recovery = mediaPhase.recovery else { return }
+        guard recovery.run == mediaPhase.runGeneration else {
+            mediaPhase.recovery = nil
+            return
+        }
         let pending = PendingCommand(command: .play, package: recovery.package)
         switch phase {
         case .foreground, .media:
+            if resumesInFlight > 0 {
+                recovery.ended = true
+                mediaPhase.recovery = recovery
+                return
+            }
+            mediaPhase.recovery = nil
             send(pending, media)
         case .paused:
+            mediaPhase.recovery = nil
             resumeForRemote(media, pending)
         }
+    }
+
+    /// A resume finished: the Play that an interruption's end waited for goes
+    /// out now, if the guest can be asked.
+    private func playAfterInterruptionOnceAwake() {
+        guard let media, mediaPhase.recovery?.ended == true, resumesInFlight == 0,
+              phase == .foreground || phase == .media
+        else { return }
+        recover(media)
     }
 
     // MARK: A command that wakes the guest
@@ -823,13 +862,14 @@ extension PauseController {
 
     /// The screen and the microphone come back once the guest runs in the
     /// foreground: the screen needs the GPU and a running guest. The power key
-    /// is pressed only for a display seen off: a guest that woke the screen
-    /// itself would be turned off by it.
+    /// is pressed only for a display read off: one that is on, or that cannot
+    /// be read after the wait for it to go off ran out, would be turned off by
+    /// it.
     private func restoreAfterMedia() {
         guard let media, inForeground, resumesInFlight == 0, !guestPaused else { return }
         if mediaPhase.screenTurnedOff {
             mediaPhase.screenTurnedOff = false
-            if media.effects.guestDisplayActive != true { media.effects.pressPowerKey() }
+            if media.effects.guestDisplayActive == false { media.effects.pressPowerKey() }
         }
         if mediaPhase.microphoneClosed {
             mediaPhase.microphoneClosed = false

@@ -179,6 +179,9 @@ struct MediaPhaseState {
     struct Recovery: Equatable {
         var package: String
         var run: Int
+        /// The interruption ended and the system advised resuming, but the
+        /// guest was still coming back: Play goes out when it is.
+        var ended = false
     }
 
     @MainActor
