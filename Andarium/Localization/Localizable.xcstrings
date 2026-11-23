@@ -14475,6 +14475,29 @@
         }
       }
     },
+    "Whole screen" : {
+      "comment" : "Title of the switch on Home, beside Resolution, on a folding iPhone, on either display: the virtual machine's screen takes the whole display, the strip at the bottom where the home indicator is included. Applies at the next start.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "全画面"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "全屏"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "全螢幕"
+          }
+        }
+      }
+    },
     "Working" : {
       "comment" : "VoiceOver label of the spinner.",
       "localizations" : {

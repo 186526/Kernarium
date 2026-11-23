@@ -33,8 +33,10 @@ struct FoldSessionOverlay: View {
                         mode: mode, lit: lit, open: $model.session.sideKeysOpen, leading: keysLeading,
                         tip: SideKeysTip(offersInstall: model.capabilities.offersApkInstall(in: mode)), actions: actions
                     )
-                    .frame(width: plan.guest.width, height: plan.guest.height)
-                    .offset(x: plan.guest.minX - origin.x, y: plan.guest.minY - origin.y)
+                    // The keys keep to the session's safe area, whatever the
+                    // guest takes (`SessionPlan.controls`).
+                    .frame(width: plan.controls.width, height: plan.controls.height)
+                    .offset(x: plan.controls.minX - origin.x, y: plan.controls.minY - origin.y)
                     .transition(.opacity)
                     hud
                         .frame(width: plan.hud.width, height: plan.hud.height, alignment: .top)
