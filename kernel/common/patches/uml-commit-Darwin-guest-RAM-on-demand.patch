@@ -394,7 +394,7 @@ index 182e71b7517618d359bdb9a25526d18c5dc7951c..12e4934ffda251dc11e4aaefde4bd645
 +	return 0;
 +}
 diff --git a/arch/um/os-Darwin/skas/process.c b/arch/um/os-Darwin/skas/process.c
-index 4acb0c1a5ab78fa2965c29f8b523981744cd6f9d..f7e902e4c2d826156278182b2fc7df005be946af 100644
+index 73fb55d14afd40c00ae2ca2a0b8592dbe90afc47..151e30c15d4c8efbf3704d3effa283ab1611ba9f 100644
 --- a/arch/um/os-Darwin/skas/process.c
 +++ b/arch/um/os-Darwin/skas/process.c
 @@ -23,8 +23,8 @@

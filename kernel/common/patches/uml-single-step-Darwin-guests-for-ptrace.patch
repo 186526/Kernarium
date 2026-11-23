@@ -19,7 +19,7 @@ on return so no saved or traced register carries it.
  1 file changed, 34 insertions(+), 1 deletion(-)
 
 diff --git a/arch/um/os-Darwin/skas/process.c b/arch/um/os-Darwin/skas/process.c
-index 7734bb4843add9f185d0d909944e3b91fd6f09c1..d31df98a9c15506c163f3de731285a2dd7ca7491 100644
+index 5f8e8893f9b540b19d4a88c98aea0fcbdfe09937..31a9c8f1d30ec97ee961a6fd485bafa66f8a84d7 100644
 --- a/arch/um/os-Darwin/skas/process.c
 +++ b/arch/um/os-Darwin/skas/process.c
 @@ -67,6 +67,31 @@ _Static_assert(UML_ARM64_FAULT_PAGE == DARWIN_UML_FAULT_PAGE,
@@ -54,7 +54,7 @@ index 7734bb4843add9f185d0d909944e3b91fd6f09c1..d31df98a9c15506c163f3de731285a2d
  
  static pthread_mutex_t shutdown_lock = PTHREAD_MUTEX_INITIALIZER;
  static pthread_cond_t shutdown_condition = PTHREAD_COND_INITIALIZER;
-@@ -341,6 +366,7 @@ void userspace(struct uml_pt_regs *registers)
+@@ -372,6 +397,7 @@ void userspace(struct uml_pt_regs *registers)
  		const unsigned int *guest_ipi_sequence;
  		unsigned int guest_ipi_snapshot;
  		int event;
@@ -62,14 +62,15 @@ index 7734bb4843add9f185d0d909944e3b91fd6f09c1..d31df98a9c15506c163f3de731285a2d
  		int snapshots_mm;
  
  		/*
-@@ -384,12 +410,14 @@ void userspace(struct uml_pt_regs *registers)
+@@ -410,6 +436,7 @@ void userspace(struct uml_pt_regs *registers)
  		if (darwin_uml_static_guest_interrupt_sequence(
  			guest_ipi_sequence, guest_ipi_snapshot) < 0)
  			fatal_userspace(registers, "interrupt registration", -1);
 +		stepping = begin_guest_step(registers);
+ 		activate_generation(registers, mm_id);
  		darwin_ipi_guest_begin();
  		event = darwin_uml_enter_guest(registers, registers->fp,
- 				host_fp_size,
+@@ -417,6 +444,7 @@ void userspace(struct uml_pt_regs *registers)
  				mm_id == NULL ? 0 : mm_id->darwin_generation,
  				&guest_tls);
  		darwin_ipi_guest_end();
@@ -77,7 +78,7 @@ index 7734bb4843add9f185d0d909944e3b91fd6f09c1..d31df98a9c15506c163f3de731285a2d
  		if (event == DARWIN_UML_EVENT_STOP)
  			darwin_host_stop();
  		/*
-@@ -626,12 +654,17 @@ void userspace(struct uml_pt_regs *registers)
+@@ -655,12 +683,17 @@ void userspace(struct uml_pt_regs *registers)
  		{
  			siginfo_t signal_info = { 0 };
  
