@@ -24,8 +24,13 @@ import unittest
 HERE = pathlib.Path(__file__).resolve()
 sys.path.insert(0, str(HERE.parents[3] / "tools" / "aot"))
 
+sys.path.insert(0, str(HERE.parents[1] / "support"))
+
 import asm as A  # noqa: E402
 import release_artifact as R  # noqa: E402
+from aot_blob import (  # noqa: E402
+    ENTER_AT, HASH_AT, HASH_SLOTS, HASHES_AT, RECORDS_AT, TABLE_AT,
+    UNIT_BYTES, b_word, layout_blob, unit_at)
 
 RELEASE_ID = "20261201-los24-r99"
 SYSTEM_SHA = "ab" * 32
@@ -59,82 +64,6 @@ def make_release(root: pathlib.Path, *, system_sha: str = SYSTEM_SHA,
         "partitions": [{"name": "boot", "sha256": "00" * 32},
                        {"name": "system", "sha256": system_sha}]}})
     return root
-
-
-ENTER_AT, UNIT_BYTES, HASH_SLOTS = 1024, 16384, 16
-RECORDS_AT = 256
-
-
-def unit_at(library: int) -> int:
-    return ENTER_AT + UNIT_BYTES * (library + 1)
-
-
-HASH_AT = ENTER_AT + 3 * UNIT_BYTES
-RECORD_FIELDS_AT = 152
-
-
-def b_word(here: int, target: int) -> int:
-    return 0x14000000 | ((target - here) // 4) & 0x3ffffff
-
-
-def native_code(blob: bytearray, library: int) -> None:
-    """The native code of a unit the checks read: the head of a lookup
-    through the entry table (ADRP, ADD and the shift that begins it), and
-    refill stubs for the words the table gives an entry (MOVZ of the word's
-    byte offset into T1, and a branch to a refill routine, which sets T2).
-    Words 8, 9 and 20 are the entries the table names, and stay zero."""
-    unit = unit_at(library)
-    table = unit + 0x100
-    words = {
-        0: A.adrp_word(R.NATIVE_T0, (table >> 12) - (unit >> 12)),
-        1: A.add_imm(R.NATIVE_T0, R.NATIVE_T0, table & 0xfff),
-        2: R.NATIVE_LSR_T2_T1_6,
-        # The refill routine, and the stubs of slots 0, 4 and 328 (words 0,
-        # 1 and 82: the words the table gives an entry).
-        12: A.movz(R.NATIVE_T2, 8 << 8),
-        13: b_word(unit + 52, unit + 52),
-    }
-    for at, slot in ((4, 0), (6, 4), (14, 328)):
-        words[at] = A.movz(R.NATIVE_T1, slot)
-        words[at + 1] = b_word(unit + 4 * (at + 1), unit + 4 * 12)
-    for at, word in words.items():
-        struct.pack_into("<I", blob, unit + 4 * at, word)
-
-
-def layout_blob() -> bytearray:
-    """A blob of two libraries of two text pages each, laid out the way
-    tools/aot/rewrite.py lays one out: the header, the library records,
-    ENTER, a unit for each library (its entry table and stored page hashes
-    after its code) and the page-digest hash. A group of each table names
-    two words of native code at the start of its unit."""
-    blob = bytearray(HASH_AT + 16 * HASH_SLOTS)
-    struct.pack_into("<8sIIIIIIII", blob, 0, R.BLOB_MAGIC, 3, 256, 2,
-                     RECORDS_AT, ENTER_AT, HASH_AT, HASH_SLOTS, 0)
-    for library in range(2):
-        unit = unit_at(library)
-        table = unit + 0x100
-        struct.pack_into("<QQIIIIQIIII", blob,
-                         RECORDS_AT + 256 * library + RECORD_FIELDS_AT,
-                         0x1000, 0x3000, table, 0x800, 0, 2, 0x3000, 0, 0,
-                         unit, unit + 0x40)
-        name = b"/lib%d.so" % library
-        blob[RECORDS_AT + 256 * library:
-             RECORDS_AT + 256 * library + len(name)] = name
-        # Group 0: words 0 and 1 at the unit's words 8 and 9 (the anchor is
-        # one word below the lowest), group 5: word 2 at word 20.
-        for group, words in ((0, {0: 8, 1: 9}), (5, {2: 20})):
-            record = table + 20 * group
-            anchor = unit + 4 * (min(words.values()) - 1)
-            struct.pack_into("<i", blob, record + 16, anchor - record)
-            for word, at in words.items():
-                blob[record + word] = at - (min(words.values()) - 1)
-        native_code(blob, library)
-    # Each digest is at the slot its low bits name.
-    for digest, library, page in ((0x1234, 1, 1), (0x5678, 0, 0)):
-        struct.pack_into("<QII", blob,
-                         HASH_AT + 16 * (digest & (HASH_SLOTS - 1)), digest,
-                         library, page)
-    return blob
 
 
 def make_artifact(directory: pathlib.Path, tree: pathlib.Path,
@@ -355,10 +284,8 @@ class BlobLayoutTests(unittest.TestCase):
             # The generator stores the page hashes after the table; a group
             # whose entries are in them is no more code than the table is.
             unit = unit_at(0)
-            struct.pack_into("<I", b, RECORDS_AT + RECORD_FIELDS_AT + 52,
-                             unit + 0xa00)
-            record = unit + 0x100
-            struct.pack_into("<i", b, record + 16, unit + 0xa00 - record)
+            record = unit + TABLE_AT
+            struct.pack_into("<i", b, record + 16, unit + HASHES_AT - record)
 
         self.refuses(into_the_hashes, "outside the unit's code and rows")
 
