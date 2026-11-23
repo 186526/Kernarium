@@ -378,7 +378,7 @@ struct PauseControllerTests {
         #expect(!clock.isPaused)
     }
 
-    @Test func aQuickReturnKeepsTheClockStoppedUntilTheLastResume() throws {
+    @Test func aQuickReturnKeepsTheClockStoppedUntilTheResumeHasFinished() throws {
         let clock = GuestRunClock()
         let (controller, effects, _) = try makeController(runClock: clock)
         controller.guestDidStart()
@@ -387,11 +387,64 @@ struct PauseControllerTests {
         let first = effects.pendingResume
         controller.didEnterBackground()
         controller.willEnterForeground()
-        let second = effects.pendingResume
-        first?()
+        // The guest is not back until the resume has finished.
         #expect(clock.isPaused)
-        second?()
+        #expect(!controller.guestIsAwake)
+        first?()
         #expect(!clock.isPaused)
+        #expect(controller.guestIsAwake)
+    }
+
+    @Test func repeatedEdgesBeforeTheResumeFinishesAskForNoMoreWork() throws {
+        // D8: the edge that finds a resume outstanding owes its quiesce, and
+        // the return that finds a quiesce owed owes no resume, so the runtime's
+        // queue holds one resume however often the person goes and comes back.
+        let (controller, effects, _) = try makeController()
+        controller.guestDidStart()
+        controller.didEnterBackground()
+        controller.willEnterForeground()
+        for _ in 0..<20 {
+            controller.didEnterBackground()
+            controller.willEnterForeground()
+        }
+        #expect(effects.calls.filter { $0 == "resume" }.count == 1)
+        #expect(effects.calls.filter { $0.hasPrefix("quiesce") }.count == 1)
+        effects.pendingResume?()
+        #expect(controller.guestIsAwake)
+        #expect(effects.calls.filter { $0.hasPrefix("quiesce") }.count == 1)
+    }
+
+    @Test func aQuiesceOwedForAnOutstandingResumeIsAskedWhenItReturns() throws {
+        let clock = GuestRunClock()
+        let (controller, effects, marker) = try makeController(runClock: clock)
+        controller.guestDidStart()
+        controller.didEnterBackground()
+        controller.willEnterForeground()
+        effects.calls.removeAll()
+        // Out again while the guest is still coming back.
+        controller.didEnterBackground()
+        #expect(effects.calls == ["hold"])
+        #expect(controller.phase == .paused)
+        effects.pendingResume?()
+        // It is quiesced behind the resume, still inside the application's
+        // edge, and the clock and the marker say it is paused.
+        #expect(effects.calls == ["hold", "quiesce(background,wait)"])
+        #expect(clock.isPaused)
+        #expect(FileManager.default.fileExists(atPath: marker.url.path))
+        // The return then resumes it as ever.
+        controller.willEnterForeground()
+        #expect(effects.calls.suffix(2) == ["release", "resume"])
+    }
+
+    @Test func aQuiesceOwedWhenTheApplicationTerminatesIsAskedAtOnce() throws {
+        let (controller, effects, _) = try makeController()
+        controller.guestDidStart()
+        controller.didEnterBackground()
+        controller.willEnterForeground()
+        controller.didEnterBackground()
+        effects.calls.removeAll()
+        controller.willTerminate()
+        #expect(effects.calls == ["quiesce(terminating,wait)"])
     }
 
     @Test func terminatingAlsoStopsTheClock() throws {
