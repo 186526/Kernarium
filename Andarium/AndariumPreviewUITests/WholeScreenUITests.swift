@@ -69,9 +69,7 @@ final class WholeScreenUITests: XCTestCase {
         let before = control.value as? String ?? ""
         let after = before == "1" ? "0" : "1"
         func flip(to value: String) {
-            control.tap()
-            let done = expectation(for: NSPredicate(format: "value == %@", value), evaluatedWith: control)
-            wait(for: [done], timeout: 10)
+            turnSwitch(control, to: value, "a tap did not turn the switch to \(value)") { control.tap() }
             Thread.sleep(forTimeInterval: 1)
         }
         flip(to: after)
