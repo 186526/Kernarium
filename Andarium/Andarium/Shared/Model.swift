@@ -336,19 +336,11 @@ final class AppModel {
         let status = jitStatus
         return status.readyForNextStart && !jitOn ? nil : status.footer
     }
-    /// The next start runs on the JIT engine, which does not use the translated
-    /// libraries: the JIT is on and the note under its row says it is ready
-    /// (its memory is, or can be, prepared for the guest, and no earlier start
-    /// fell back), so that this row and that note agree.
-    var jitInUseForNextStart: Bool {
-        jitAvailable && jitOn && jitStatus.readyForNextStart
-    }
     /// What a start does about the translated libraries, for the runtime's boot
-    /// request and the start record. `jitInUse` is whether this start runs on
-    /// the JIT engine.
-    func translatedLibrariesStart(jitInUse: Bool) -> TranslatedLibrariesStart {
-        TranslatedLibrariesStart(
-            buildCarries: translatedLibrariesAvailable, optionOn: translatedLibrariesOn, jitInUse: jitInUse)
+    /// request and the start record. Both engines use them, so the engine the
+    /// start runs on is no part of it.
+    func translatedLibrariesStart() -> TranslatedLibrariesStart {
+        TranslatedLibrariesStart(buildCarries: translatedLibrariesAvailable, optionOn: translatedLibrariesOn)
     }
     // JIT (Home's JIT row): the guest runs on the JIT engine when the person
     // turned it on and a debugger they attached has prepared the executable

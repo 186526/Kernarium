@@ -528,7 +528,7 @@ final class LiveRuntime: RuntimeDriver {
         if launchWasStopped(generation) { return }
         // The row as it stands at this start: the runtime states the release for
         // the translated libraries or leaves it out.
-        let extras = StartExtras(jit: jit, translatedLibraries: Self.translatedLibrariesStart(of: model, jitInUse: jit))
+        let extras = StartExtras(jit: jit, translatedLibraries: Self.translatedLibrariesStart(of: model))
         guard let view, let geometry else {
             end(startFailure: "the display is not ready")
             return
@@ -597,9 +597,8 @@ final class LiveRuntime: RuntimeDriver {
 
     /// What a start does about the translated libraries, from the row as it
     /// stands; a start with no model (none runs) has no framework to use.
-    static func translatedLibrariesStart(of model: AppModel?, jitInUse: Bool) -> TranslatedLibrariesStart {
-        model?.translatedLibrariesStart(jitInUse: jitInUse)
-            ?? TranslatedLibrariesStart(buildCarries: false, optionOn: true, jitInUse: jitInUse)
+    static func translatedLibrariesStart(of model: AppModel?) -> TranslatedLibrariesStart {
+        model?.translatedLibrariesStart() ?? TranslatedLibrariesStart(buildCarries: false, optionOn: true)
     }
 
     /// What the boot request says of the translated libraries
@@ -704,11 +703,13 @@ final class LiveRuntime: RuntimeDriver {
         // it while its own automatic time zone is on.
         let timeZone = GuestTimeZone.current()
         let sessionRecordPath = sessionRecord?.path
-        // What this start chose, beside the runtime's record of the session, for
-        // a bug report to say.
+        // What this start chose, and the engine it runs on (the JIT only when a
+        // debugger prepared its memory, which `extras.jit` says), beside the
+        // runtime's record of the session, for a bug report to say.
         if let sessionRecord {
             StartRecord(
-                translatedLibraries: extras.translatedLibraries.word, processID: Int(getpid()), at: Date())
+                translatedLibraries: extras.translatedLibraries.word, engine: extras.jit ? .jit : .gadgets,
+                processID: Int(getpid()), at: Date())
                 .write(to: sessionRecord.deletingLastPathComponent().appendingPathComponent(BugReportAttachments.startRecord))
         }
         print("Andarium: AOT \(extras.translatedLibraries.word.rawValue)")
