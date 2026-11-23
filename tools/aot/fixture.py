@@ -28,7 +28,7 @@ import sys
 PAGE = 4096
 STT_OBJECT, STT_FUNC = 1, 2
 TEXT = 0x1000
-TEXT_PAGES = 5
+TEXT_PAGES = 7
 EH_FRAME = TEXT + TEXT_PAGES * PAGE
 
 
@@ -806,6 +806,17 @@ def cross_functions() -> tuple[tuple[int, int], ...]:
                  for index in range(len(cross_rows())))
 
 
+# A crossing load on the last word of a text page, whose next instruction is
+# the first word of the next page: the host refuses to perform it, so that
+# page's own state is seen (the differential maps that page with other bytes
+# and without it).
+LASTWORD_AT = TEXT + 6 * PAGE - 8
+LASTWORD_CODE = {LASTWORD_AT: 0x91000400,      # add x0, x0, #1
+                 LASTWORD_AT + 4: 0xf9400022,  # ldr x2, [x1]
+                 LASTWORD_AT + 8: 0x91001000,  # add x0, x0, #4 (next page)
+                 LASTWORD_AT + 12: RET}
+
+
 def eh_frame() -> bytes:
     # CIE: version 1, "zR", code alignment 4, data alignment -8, return
     # address x30, pointers are pc-relative signed 32-bit.
@@ -816,7 +827,8 @@ def eh_frame() -> bytes:
     for start, size in (FUNCTIONS + form_functions() + edge_functions() +
                         hammer_functions() + mops_functions() +
                         simd_functions() + pair_functions() +
-                        reserved_functions() + cross_functions()):
+                        reserved_functions() + cross_functions() +
+                        ((LASTWORD_AT, 16),)):
         position = len(out)
         field = EH_FRAME + position + 8
         body = struct.pack("<Iii", position + 4, start - field, size)
@@ -860,6 +872,8 @@ def build() -> bytes:
     if CROSS_AT + len(cross_rows()) * CROSS_STEP > TEXT + TEXT_PAGES * PAGE:
         raise ValueError("the page-crossing rows run out of their page")
     for address, word in cross_code().items():
+        struct.pack_into("<I", text, address - TEXT, word)
+    for address, word in LASTWORD_CODE.items():
         struct.pack_into("<I", text, address - TEXT, word)
     for index, word in enumerate(PLT_CODE):
         struct.pack_into("<I", text, PLT - TEXT + 4 * index, word)

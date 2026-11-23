@@ -4377,6 +4377,69 @@ void accesses_over_a_boundary_match_the_engine(const LibraryImage &image)
 	require(st.poisoned == 0);
 }
 
+/* A load that crosses a data page, on the last word of a text page (the
+ * fixture's LASTWORD_AT, 0x6ff8: add x0, #1; ldr x2, [x1]) whose next
+ * instruction is the first word of the next text page (add x0, #4). The host
+ * does not perform it: rewritten code would go on into the next page without
+ * that page's own test, so a next page that changed, was never verified or is
+ * not mapped must show as the engine sees it. The next page is mapped as
+ * built (x0 = 5), with other bytes (add x0, #8: x0 = 9) and not at all (the
+ * engine's instruction-fetch fault); the access crosses or does not. */
+[[gnu::noinline]]
+void a_crossing_on_a_pages_last_word_is_the_engines(const LibraryImage &image)
+{
+	constexpr std::uint64_t last_word = 0x6ff8;
+	constexpr std::size_t next_page = (last_word + 8) / page_bytes;
+	const auto bias = Fixture::bias;
+	const auto base = arena_base(bias);
+	LibraryImage other = image;
+	const std::uint32_t eight = 0x91002000U;
+	std::memcpy(&other.bytes[last_word + 8], &eight, 4);
+	enum Next : std::size_t { as_built, changed, unmapped, nexts };
+	static constexpr const char *what[nexts] = {"next page as built",
+		"next page with other bytes", "next page not mapped"};
+	SplitMix rng{97};
+	unsigned long id = 4801;
+	for (std::size_t n = 0; n < nexts; ++n) {
+		for (const bool cross : {false, true}) {
+			auto c = make_case(rng, bias, last_word, false, true, base);
+			enterable(c);
+			c.kinds.assign(arena_pages + stack_pages, 2);
+			c.cpu.registers[0] = 0;
+			c.cpu.registers[1] = base + 6 * page_bytes - (cross ? 4 : 16);
+			c.cpu.registers[30] = bias + stub_offset;
+			const auto &text = n == changed ? other : image;
+			const std::size_t pages = n == unmapped ? next_page : SIZE_MAX;
+			Environment ref_env{id, bias, text, pages};
+			Arena ref_arena{id, base};
+			Environment aot_env{id + 1, bias, text, pages};
+			Arena aot_arena{id + 1, base};
+			id += 2;
+			aot::set_enabled(false);
+			const auto want = drive(ref_env, ref_arena, c, max_blocks);
+			aot::reset_stats();
+			aot::set_enabled(true);
+			const auto have = drive(aot_env, aot_arena, c, aot_max_blocks);
+			aot::set_enabled(false);
+			const auto st = aot::stats();
+			if (!same(want, have, c)) {
+				std::fprintf(stderr, "  %s, crossing %d: engine x0=%llu "
+					"aot x0=%llu\n", what[n], cross ? 1 : 0,
+					static_cast<unsigned long long>(want.cpu.registers[0]),
+					static_cast<unsigned long long>(have.cpu.registers[0]));
+				require(false);
+			}
+			/* The refusal: this access is never performed in the refill. */
+			require(st.cross_done == 0);
+			require(st.poisoned == 0);
+			if (n == unmapped)
+				require(!want.faults.empty());
+			else
+				require(want.cpu.registers[0] == (n == changed ? 9U : 5U));
+		}
+	}
+}
+
 /* A function that retires a handful of instructions costs more to enter than
  * the engine takes to run it: after two such entries in a row the engine runs
  * it, and rewritten code is entered again one time in 64. */
@@ -6299,6 +6362,7 @@ int main(int argc, char **argv)
 			memory_copy_and_set_faults_lie_on_the_stepped_trace(image);
 			structure_accesses_over_a_boundary_match_the_engine(image);
 			accesses_over_a_boundary_match_the_engine(image);
+			a_crossing_on_a_pages_last_word_is_the_engines(image);
 			short_entries_are_left_to_the_engine(image);
 			admission_history_survives_changes_as_a_hint_only(image);
 			a_stepped_fault_hint_survives_changes_as_a_hint_only(image);
