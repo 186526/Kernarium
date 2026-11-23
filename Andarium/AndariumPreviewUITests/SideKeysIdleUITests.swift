@@ -96,10 +96,11 @@ final class SideKeysIdleUITests: XCTestCase {
         XCTAssertLessThanOrEqual(seen, fadedShare, "the keys are not faded \(moment)", file: file, line: line)
     }
 
-    /// A touch on the guest, away from the keys.
+    /// A touch on the guest, away from the keys: the middle of the window, which
+    /// is not the application's frame on a folding phone's flat inner display.
     @MainActor
     private func touchGuest(_ app: XCUIApplication) {
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
     }
 
     // MARK: The preview's start
@@ -144,8 +145,9 @@ final class SideKeysIdleUITests: XCTestCase {
 
         // A drag moves them and shows them whole, and they fade where they are.
         let origin = keys.frame
-        let from = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: origin.midX, dy: origin.midY))
-        let to = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: origin.midX, dy: origin.midY + 160))
+        let corner = app.windows.firstMatch.coordinate(withNormalizedOffset: .zero)
+        let from = corner.withOffset(CGVector(dx: origin.midX, dy: origin.midY))
+        let to = corner.withOffset(CGVector(dx: origin.midX, dy: origin.midY + 160))
         from.press(forDuration: 0.1, thenDragTo: to)
         Thread.sleep(forTimeInterval: 0.8)
         XCTAssertGreaterThan(keys.frame.midY, origin.midY + 100, "the drag did not move the keys")
@@ -162,7 +164,13 @@ final class SideKeysIdleUITests: XCTestCase {
         let slider = app.sliders["sideKeysIdleOpacity"]
         var swipes = 0
         while !(slider.waitForExistence(timeout: swipes == 0 ? 10 : 1) && slider.isHittable), swipes < 12 {
-            app.swipeUp()
+            // The list is swiped by its own frame: the application's is not the
+            // screen's on a folding phone's flat inner display.
+            if let list = app.collectionViews.allElementsBoundByIndex.last ?? app.tables.allElementsBoundByIndex.last {
+                list.swipeUp()
+            } else {
+                app.swipeUp()
+            }
             swipes += 1
         }
         XCTAssertTrue(slider.exists && slider.isHittable, "Settings has no slider for the side keys on screen")
