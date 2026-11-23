@@ -44,6 +44,10 @@ public final class AdbNetworkBridge: @unchecked Sendable {
     private let opener: any GuestStreamOpener
     private let listenerEnded: (@Sendable () -> Void)?
     private let acceptConnection: @Sendable (Int32) -> Int32
+    /// Runs on the loop's thread once its listener is closed and before the
+    /// wake pipe is retired, which is where a stop can still write to it; a
+    /// test holds the thread there.
+    private let beforeRetiring: (@Sendable (_ wakeReader: Int32) -> Void)?
 
     private let lock = NSLock()
     private var running = false
@@ -55,6 +59,8 @@ public final class AdbNetworkBridge: @unchecked Sendable {
     /// cannot mark a newer one as ended.
     private var generation = 0
     private var boundPort: UInt16 = 0
+    /// The write end of the current loop's wake pipe. While it is open the
+    /// loop's read end is too: both are closed in one locked section.
     private var wakeWriter: Int32 = -1
     private var links: [ObjectIdentifier: Link] = [:]
     private var acceptFinished: DispatchSemaphore?
@@ -78,15 +84,18 @@ public final class AdbNetworkBridge: @unchecked Sendable {
     /// `acceptConnection` takes the next connection off the listener, as
     /// `accept(2)` does; a test makes it fail the way a listener does when the
     /// system has ended it, which no call from outside can do on Darwin.
+    /// `beforeRetiring` is for tests as well.
     init(
         port: UInt16, maxPeers: Int, opener: any GuestStreamOpener, onListenerEnded: (@Sendable () -> Void)?,
-        acceptConnection: @escaping @Sendable (Int32) -> Int32
+        acceptConnection: @escaping @Sendable (Int32) -> Int32,
+        beforeRetiring: (@Sendable (_ wakeReader: Int32) -> Void)? = nil
     ) {
         self.port = port
         self.maxPeers = maxPeers
         self.opener = opener
         self.listenerEnded = onListenerEnded
         self.acceptConnection = acceptConnection
+        self.beforeRetiring = beforeRetiring
     }
 
     /// The number of clients connected now.
@@ -115,6 +124,10 @@ public final class AdbNetworkBridge: @unchecked Sendable {
                 throw AdbError.io(code)
             }
             let wakeReader = pipeEnds[0]
+            // A stop writes under the lock, and must neither wait nor raise
+            // SIGPIPE, whatever the process does with that signal.
+            _ = fcntl(pipeEnds[1], F_SETFL, fcntl(pipeEnds[1], F_GETFL) | O_NONBLOCK)
+            _ = fcntl(pipeEnds[1], F_SETNOSIGPIPE, 1)
             let bound: UInt16
             do {
                 bound = try Self.localPort(of: listener)
@@ -135,8 +148,8 @@ public final class AdbNetworkBridge: @unchecked Sendable {
             spawn(name: "andarium-adb-listener") { [self] in
                 acceptLoop(listener: listener, wake: wakeReader)
                 Darwin.close(listener)
-                Darwin.close(wakeReader)
-                acceptLoopEnded(generation: mine)
+                beforeRetiring?(wakeReader)
+                listenerReturned(generation: mine, wakeReader: wakeReader)
                 finished.signal()
             }
             return bound
@@ -146,23 +159,25 @@ public final class AdbNetworkBridge: @unchecked Sendable {
     /// Stops accepting, ends every connection, and returns once the port is
     /// free again. Stopping a stopped bridge changes nothing.
     public func stop() {
-        let taken: (links: [Link], writer: Int32, finished: DispatchSemaphore?)? = lock.withLock {
+        let taken: (links: [Link], finished: DispatchSemaphore?)? = lock.withLock {
             guard running else { return nil }
             running = false
             listening = false
-            let writer = wakeWriter
-            wakeWriter = -1
+            // A loop that ended by itself has retired the pipe already. One
+            // that has not still holds the read end, which it closes only
+            // under this lock after the write end is gone, so this write
+            // always has a reader.
+            if wakeWriter >= 0 {
+                var byte: UInt8 = 1
+                _ = Darwin.write(wakeWriter, &byte, 1)
+                Darwin.close(wakeWriter)
+                wakeWriter = -1
+            }
             let finished = acceptFinished
             acceptFinished = nil
-            return (Array(links.values), writer, finished)
+            return (Array(links.values), finished)
         }
         guard let taken else { return }
-        // A loop that ended by itself has closed its end of the pipe already.
-        if taken.writer >= 0 {
-            var byte: UInt8 = 1
-            _ = Darwin.write(taken.writer, &byte, 1)
-            Darwin.close(taken.writer)
-        }
         for link in taken.links { link.abort() }
         _ = taken.finished?.wait(timeout: .now() + 2)
     }
@@ -221,14 +236,16 @@ public final class AdbNetworkBridge: @unchecked Sendable {
     }
 
     /// The accept loop of `generation` has returned and closed the listener.
-    /// For a stop, or a loop that a restart replaced, nothing is left to say;
-    /// otherwise the listener failed on its own: the bridge is not listening
-    /// any more, and whoever asked for a listener is told.
-    private func acceptLoopEnded(generation ended: Int) {
+    /// The loop's end of the wake pipe goes in the same locked section that
+    /// retires the stop's end of it, so a stop never writes to a pipe nobody
+    /// reads. For a stop, or a loop that a restart replaced, nothing is left
+    /// to say; otherwise the listener failed on its own: the bridge is not
+    /// listening any more, and whoever asked for a listener is told.
+    private func listenerReturned(generation ended: Int, wakeReader: Int32) {
         let tell: (@Sendable () -> Void)? = lock.withLock {
+            Darwin.close(wakeReader)
             guard running, ended == generation else { return nil }
             listening = false
-            // No loop reads the wake pipe now: a write to it would raise SIGPIPE.
             if wakeWriter >= 0 {
                 Darwin.close(wakeWriter)
                 wakeWriter = -1

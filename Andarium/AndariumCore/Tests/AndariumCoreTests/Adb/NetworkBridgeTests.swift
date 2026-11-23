@@ -617,11 +617,20 @@ struct AdbNetworkBridgeTests {
     }
 
     private func bridge(
-        _ guest: LoopbackGuest, _ accepting: FailingAccept, ended: DispatchSemaphore, port: UInt16 = 0
+        _ guest: LoopbackGuest, _ accepting: FailingAccept, ended: DispatchSemaphore, port: UInt16 = 0,
+        beforeRetiring: (@Sendable (Int32) -> Void)? = nil
     ) -> AdbNetworkBridge {
         AdbNetworkBridge(
             port: port, maxPeers: AdbNetworkBridge.defaultMaxPeers, opener: guest,
-            onListenerEnded: { ended.signal() }, acceptConnection: accepting.accept)
+            onListenerEnded: { ended.signal() }, acceptConnection: accepting.accept,
+            beforeRetiring: beforeRetiring)
+    }
+
+    private final class Observed<Value: Sendable>: @unchecked Sendable {
+        private let lock = NSLock()
+        private var stored: Value?
+        func set(_ value: Value) { lock.withLock { stored = value } }
+        var value: Value? { lock.withLock { stored } }
     }
 
     /// The next connection finds a listener that cannot accept: the loop
@@ -684,6 +693,38 @@ struct AdbNetworkBridgeTests {
         accepting.fail(false)
         #expect(try bridge.start() == bridge.start())
         bridge.stop()
+        #expect(ended.wait(timeout: .now() + 0.2) == .timedOut)
+    }
+
+    /// The loop has returned and closed its listener, and a stop comes before
+    /// the bridge has retired the pipe it wakes the loop with: the stop writes
+    /// to that pipe, so the loop's read end must still be open then. A loop
+    /// that closed it first left a window in which the write raised SIGPIPE,
+    /// which only a process that ignores the signal survives.
+    @Test func aStopBeforeTheWakePipeIsRetiredWritesToAPipeThatIsStillRead() throws {
+        let ended = DispatchSemaphore(value: 0)
+        let reached = DispatchSemaphore(value: 0)
+        let release = DispatchSemaphore(value: 0)
+        let readerIsAPipe = Observed<Bool>()
+        let accepting = FailingAccept()
+        let bridge = bridge(
+            LoopbackGuest(handler: LoopbackGuest.echo), accepting, ended: ended,
+            beforeRetiring: { reader in
+                var status = stat()
+                readerIsAPipe.set(fstat(reader, &status) == 0 && (status.st_mode & S_IFMT) == S_IFIFO)
+                reached.signal()
+                _ = release.wait(timeout: .now() + 10)
+            })
+        let port = try bridge.start()
+        failListener(accepting, port: port)
+        #expect(reached.wait(timeout: .now() + 10) == .success)
+        #expect(readerIsAPipe.value == true, "the read end was closed before the write end was retired")
+        // The stop comes while the loop is held there, and the loop goes on
+        // once the stop has written.
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.2) { release.signal() }
+        bridge.stop()
+        #expect(!bridge.isRunning && bridge.waitUntilIdle(timeout: .seconds(10)))
+        // A stop is not a failure of the listener.
         #expect(ended.wait(timeout: .now() + 0.2) == .timedOut)
     }
 
