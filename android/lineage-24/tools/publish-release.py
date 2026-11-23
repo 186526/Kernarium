@@ -115,6 +115,20 @@ def read_properties(archive: zipfile.ZipFile, member: str) -> dict[str, str]:
     return values
 
 
+def display_edges_version(archive: zipfile.ZipFile) -> int | None:
+    """The display edges protocol version of the image's helper, from the system_ext
+    properties the product sets (ro.kernarium.display_edges); None for an image
+    without the helper, whose manifest then records none."""
+    if "SYSTEM_EXT/build.prop" not in archive.namelist():
+        return None
+    text = read_properties(archive, "SYSTEM_EXT/build.prop").get("ro.kernarium.display_edges")
+    if text is None:
+        return None
+    if re.fullmatch(r"[1-9]", text) is None:
+        fail(f"the image's ro.kernarium.display_edges is not a protocol version from 1 to 9: {text}")
+    return int(text)
+
+
 def property_value(values: dict[str, str], keys: tuple[str, ...], label: str) -> str:
     for key in keys:
         value = values.get(key)
@@ -465,6 +479,8 @@ def main() -> None:
             if abi.strip()
         ]
 
+        display_edges = display_edges_version(archive)
+
         temporary_parent = Path(tempfile.mkdtemp(
             prefix=f".{directory_name}.", dir=release_root
         ))
@@ -576,6 +592,7 @@ def main() -> None:
                     "product": aosp_metadata["LINEAGE24_PRODUCT"],
                     "release_config": aosp_metadata["LINEAGE24_RELEASE_CONFIG"],
                     "abi_list": abi_list,
+                    **({"display_edges": display_edges} if display_edges is not None else {}),
                 },
                 "source": {**source, "routes": source_routes},
                 "kernel": {
