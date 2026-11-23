@@ -821,13 +821,20 @@ LASTWORD_CODE = {LASTWORD_AT: 0x91000400,      # add x0, x0, #1
 # system call itself. SVC_PATH is four instructions to the call: `bl` to
 # SVC_CALLEE, whose `add x0, x0, #1` and `ret` come back to the `svc`.
 # SVC_TWICE is two system calls in a row, the second of them at a word that no
-# branch reaches. The retired count a run reports must be the engine's, the
-# system call included.
+# branch reaches. The three after it are the paths on which the count a
+# product build reports is the budget an entry spent and differs from the
+# engine's retired count: SVC_HOP is entered at its second word, a call into
+# SVC_ONE that no charge point pays for; SVC_EDGE is a load on the last word
+# of its page, followed by a system call no function covers; SVC_DOT is a
+# reserved DOT (an illegal instruction for the engine) and a system call.
 SVC_AT = TEXT + 5 * PAGE + 0x100
 SVC_ONE = SVC_AT
 SVC_PATH = SVC_AT + 0x10
 SVC_CALLEE = SVC_AT + 0x20
 SVC_TWICE = SVC_AT + 0x30
+SVC_HOP = SVC_AT + 0x40
+SVC_DOT = SVC_AT + 0x50
+SVC_EDGE = TEXT + 5 * PAGE - 4
 SVC = 0xd4000001                                # svc #0
 SVC_CODE = {SVC_ONE: SVC,
             SVC_PATH: bl(SVC_PATH, SVC_CALLEE),
@@ -835,9 +842,15 @@ SVC_CODE = {SVC_ONE: SVC,
             SVC_CALLEE: 0x91000400,             # add x0, x0, #1
             SVC_CALLEE + 4: RET,
             SVC_TWICE: SVC,
-            SVC_TWICE + 4: SVC}
+            SVC_TWICE + 4: SVC,
+            SVC_HOP: NOP,
+            SVC_HOP + 4: bl(SVC_HOP + 4, SVC_ONE),
+            SVC_DOT: 0x4e009400,                # reserved DOT
+            SVC_DOT + 4: SVC,
+            SVC_EDGE: 0xf9400022,               # ldr x2, [x1]
+            SVC_EDGE + 4: SVC}                  # in no function
 SVC_FUNCTIONS = ((SVC_ONE, 4), (SVC_PATH, 8), (SVC_CALLEE, 8),
-                 (SVC_TWICE, 8))
+                 (SVC_TWICE, 8), (SVC_HOP, 8), (SVC_DOT, 8), (SVC_EDGE, 4))
 
 # Loads off x1 (a tagged pointer) and x4 (an untagged one), then a system
 # call, for the layouts that count runs and tagged accesses: each access is
@@ -920,7 +933,7 @@ def build() -> bytes:
         struct.pack_into("<I", text, address - TEXT, word)
     for address, word in LASTWORD_CODE.items():
         struct.pack_into("<I", text, address - TEXT, word)
-    if CROSS_AT + len(cross_rows()) * CROSS_STEP > SVC_AT:
+    if CROSS_AT + len(cross_rows()) * CROSS_STEP > SVC_EDGE:
         raise ValueError("the page-crossing rows run into the system calls")
     for address, word in {**SVC_CODE, **COUNT_CODE}.items():
         struct.pack_into("<I", text, address - TEXT, word)

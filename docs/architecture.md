@@ -814,6 +814,21 @@ through the executor's TLB and `StaticGuestMemory::fetch`.
   and signal delivery, the quiesce a mapping change or shootdown runs, and the
   stop token. The limit counts instructions, not bytes or time: one memory
   copy or set is one instruction here as it is in the engine.
+- Count: the instructions an entry reports are the budget it spent, exact only
+  in the diagnostic layouts that count each instruction. A charge point pays
+  for the run that follows it before the run executes, so an entry that
+  leaves early (a system call, a fault, an instruction the engine steps)
+  reports the paid rest of the run as retired, up to `RUN_LIMIT` for each
+  charge point on its path (a guest `ret` pays 33), and an instruction the
+  engine then steps is counted again by the step. A landing at a word that
+  is not a charge point pays nothing, which leaves the instructions of its
+  run (at most `RUN_LIMIT`) out of the count; an entry that ran reports at
+  least one. One dispatch never reports more than the entry bound. The count
+  ends the dispatch slice and bounds the work between polls; single step,
+  signal frames, the exclusive monitor and the guest's timers do not read
+  it, so a difference from the engine's count moves only when the vCPU
+  returns to the dispatcher. The differential test pins the number of each
+  path on which they differ.
 - Admission: an address whose entries keep retiring too few instructions to
   repay the cost of entering and leaving is left to the engine, and is
   entered again from time to time to find out whether it has become worth

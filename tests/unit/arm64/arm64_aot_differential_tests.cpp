@@ -4464,33 +4464,61 @@ void a_crossing_on_a_pages_last_word_is_the_engines(const LibraryImage &image)
 	}
 }
 
-/* A system call inside rewritten code retires the instructions the engine
- * retires, the call among them: a paid run's count includes it and the
- * executor adds none. An entry that starts at a word no branch reaches is not
- * paid for and reports nothing, so the call itself is the one instruction
- * that retired. The fixture's SVC_ONE is a function of the one instruction;
- * SVC_PATH runs four to the call (bl, the callee's add and ret, the svc),
- * and its svc is also entered alone; SVC_TWICE is two calls in a row, the
- * second entered where the first left the PC. A layout that counts each
- * instruction (UML_AOT_COUNT_RETIRED) reports the engine's number; the
- * product's reports the budget the entry spent, which pays for a run in
- * advance and is never less. */
+/* The count of retired instructions an entry of rewritten code reports. A
+ * layout that counts each instruction (UML_AOT_COUNT_RETIRED) reports the
+ * engine's number, and so does every row here. The product's is the budget
+ * the entry spent (rewrite.py, _plan_charges): a charge point pays for the
+ * run that follows it before the run executes, and a landing at a word that
+ * is not a charge point pays nothing. An entry that leaves early reports the
+ * prepaid remainder as retired, the instruction the engine then steps is
+ * counted again by the step, and the instructions of an unpaid run are not
+ * in the count at all, though an entry that ran reports at least one. No
+ * guest-visible state reads the count (it ends the dispatch slice and bounds
+ * the work between polls), so each row pins the number the product reports,
+ * for the day it changes, and the whole is bounded by the entry bound.
+ *
+ * The rows are the paths on which the two differ and the ones on which they
+ * do not: SVC_ONE is a function of the one instruction; SVC_PATH runs four to
+ * the call (bl, the callee's add and ret, the svc), of which the return pays
+ * for 33; the svc of SVC_PATH entered alone and the second call of SVC_TWICE
+ * are runs no charge point pays for, so the system call is floored at one;
+ * SVC_HOP is entered at its unpaid call into a function of one call, which
+ * the call itself is not counted in; SVC_EDGE is a covered load that crosses
+ * two data pages on the last word of its page, which the engine steps after
+ * the entry paid for it, ending at a call no function covers; SVC_DOT is a
+ * reserved DOT, the engine's illegal instruction, after which the entry had
+ * paid for its call. */
 [[gnu::noinline]]
 void a_system_call_retires_once(const LibraryImage &image)
 {
 	struct Row final {
 		const char *what;
 		std::uint64_t at;
-		std::size_t retired;
+		/* x1 is the address of a load of eight bytes that crosses a page. */
+		bool crossing;
+		/* The row ends in a system call (the harness's finish), or at
+		 * the engine's illegal instruction. */
+		bool finishes;
+		std::size_t engine;
+		/* What the product layout reports. */
+		std::size_t product;
 		std::uint64_t pc_after;
 		std::uint64_t x0_after;
-		bool exact_in_product;
+		/* System calls the rewritten code leaves by (the engine runs the
+		 * others). */
+		std::uint64_t svc_exits;
 	};
 	const Row rows[] = {
-		{"a function of one svc", 0x6100, 1, 0x6104, 41, true},
-		{"call, add, ret, svc", 0x6110, 4, 0x6118, 42, false},
-		{"an entry at that svc, which no branch reaches", 0x6114, 1, 0x6118,
-			41, true},
+		{"a function of one svc", 0x6100, false, true, 1, 1, 0x6104, 41, 1},
+		{"call, add, ret, svc", 0x6110, false, true, 4, 36, 0x6118, 42, 1},
+		{"an entry at that svc, which no branch reaches", 0x6114, false, true,
+			1, 1, 0x6118, 41, 1},
+		{"an entry at an unpaid call into a function of one svc", 0x6144,
+			false, true, 2, 1, 0x6104, 41, 1},
+		{"a crossing load the engine steps, then an uncovered svc", 0x5ffc,
+			true, true, 2, 3, 0x6004, 41, 0},
+		{"a reserved DOT, then a svc", 0x6150, false, false, 0, 2, 0x6150, 41,
+			0},
 	};
 	const auto bias = Fixture::bias;
 	const auto base = arena_base(bias);
@@ -4500,6 +4528,10 @@ void a_system_call_retires_once(const LibraryImage &image)
 		auto c = make_case(rng, bias, row.at, false, true, base);
 		enterable(c);
 		c.cpu.registers[0] = 41;
+		if (row.crossing) {
+			c.kinds.assign(arena_pages + stack_pages, 2);
+			c.cpu.registers[1] = base + 3 * page_bytes - 4;
+		}
 		Environment ref_env{id, bias, image, SIZE_MAX};
 		Arena ref_arena{id, base};
 		Environment aot_env{id + 1, bias, image, SIZE_MAX};
@@ -4514,19 +4546,20 @@ void a_system_call_retires_once(const LibraryImage &image)
 		const auto st = aot::stats();
 		std::fprintf(stderr, "  %s: engine %zu, aot %zu retired\n", row.what,
 			want.retired, have.retired);
-		require(want.finished && have.finished);
+		require(want.finished == row.finishes &&
+			have.finished == row.finishes);
 		require(same(want, have, c));
 		require(want.cpu.pc == bias + row.pc_after);
 		require(want.cpu.registers[0] == row.x0_after);
-		require(want.retired == row.retired);
+		require(want.retired == row.engine);
 		/* It ran in rewritten code and left by the system call's exit. */
-		require(st.svc_exits == 1);
+		require(st.svc_exits == row.svc_exits);
 		require(st.poisoned == 0);
-		if (AOT_TEST_COUNT_RETIRED != 0 || row.exact_in_product)
+		if (AOT_TEST_COUNT_RETIRED != 0)
 			require(have.retired == want.retired);
 		else
-			require(have.retired >= want.retired &&
-				have.retired <= entry_bound);
+			require(have.retired == row.product);
+		require(have.retired <= entry_bound);
 	}
 	/* Two calls in a row. The first entry is a function's and pays for both
 	 * words; the second starts where the first left the PC, at a word that
@@ -4548,10 +4581,9 @@ void a_system_call_retires_once(const LibraryImage &image)
 	require(same(want_first, have_first, c));
 	require(want_first.cpu.pc == bias + 0x6134);
 	require(want_first.retired == 1);
-	if (AOT_TEST_COUNT_RETIRED != 0)
-		require(have_first.retired == 1);
-	else
-		require(have_first.retired >= 1 && have_first.retired <= entry_bound);
+	/* The first call is the paid run's: the entry reports the budget of both
+	 * words. */
+	require(have_first.retired == (AOT_TEST_COUNT_RETIRED != 0 ? 1U : 2U));
 	const auto want = run_from(ref_env.executor, ref_env.memory,
 		ref_env.generation, ref_arena, want_first.cpu, max_blocks);
 	aot::set_enabled(true);

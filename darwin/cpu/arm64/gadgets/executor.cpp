@@ -3447,7 +3447,22 @@ GadgetExecutor::run_block_body(
  * waits for that return waits this long: interrupt and signal delivery, the
  * quiesce of a mapping change or shootdown, and the stop token. 16418
  * instructions are tens of microseconds, against the milliseconds of a timer
- * tick or an audio period. */
+ * tick or an audio period.
+ *
+ * The count an entry reports, and so `total` and what the dispatcher sums, is
+ * the budget the entry spent, exact only in the layouts that count each
+ * instruction (UML_AOT_COUNT_RETIRED). A charge point pays for the run that
+ * follows it before the run executes, so an entry that leaves early (a system
+ * call, a fault, an instruction the engine steps) reports the paid rest of
+ * the run as retired, up to RUN_LIMIT for each charge point on its path (a
+ * guest RET pays 33), and an instruction the engine then steps is counted
+ * again by the step. A landing at a word that is not a charge point pays
+ * nothing, which leaves the instructions of its run (at most RUN_LIMIT) out
+ * of the count; an entry that ran reports at least one. The count ends the
+ * dispatch slice and bounds the work between polls, and nothing the guest
+ * can observe reads it, so a difference from the engine's count moves only
+ * the point at which the vCPU returns to the dispatcher. The differential
+ * test pins the number of each such path. */
 constexpr std::uint64_t aot_entry_budget = 16384;
 /* Entering and leaving rewritten code costs about what the engine takes for
  * half this many instructions, and an instruction in rewritten code still
@@ -3621,13 +3636,11 @@ std::optional<::uml::cpu::EngineEvent> GadgetExecutor::run_aot(
 		if (result.reason == arm64::aot::Reason::svc) {
 			/* The system call the rewritten code left at: the PC is
 			 * the instruction after it, the way the engine's own
-			 * gadget leaves it, and the SVC has retired. A paid run's
-			 * count includes it (a run is paid for up to and including
-			 * its last instruction), and so does a counting layout's.
-			 * An entry that starts at a word that is not a charge point
-			 * pays for nothing and reports 0, the second of two calls in
-			 * a row among them: the call is then the one instruction
-			 * that retired, as for any other exit. */
+			 * gadget leaves it, and the SVC has retired. The count is
+			 * the entry's (see aot_entry_budget): a paid run includes
+			 * the call, and a run that nothing paid for reports 0, the
+			 * second of two calls in a row among them, so the call is
+			 * floored at the one instruction it is. */
 			cpu.gadget_indirect_miss = nullptr;
 			executed = total != 0 ? total : 1;
 #if UML_AOT_DIAGNOSTICS
