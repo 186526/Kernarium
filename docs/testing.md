@@ -435,9 +435,13 @@ the scrolling of a column taller than its room and that the application shows
 nothing for memory pressure (no notice on screen, none of its words in any
 language), `NoticeBackingTests` that the notices' words reach 4.5:1 on their
 opaque card in both appearances and with Increase Contrast, that so do the
-words on their buttons, and that none of the six, nor the card that says
-Android is paused for lack of space, is drawn over glass (read from the
-layers a window draws), and
+words on their buttons (the white words on the prominent buttons of the screen
+reader card and the busy card, and the words on the busy card's Cancel, read
+from the pixels the window draws), that the column keeps the
+shadow of the cards it scrolls in view, and that none of the six notices, nor
+any of the three cards over Android's screen (the space card, the screen reader
+card and the busy card), is drawn over glass (read from the layers a window
+draws), and
 `FoldSessionHostingTests` checks a notice in every pose's HUD. The
 runtime's own answer to memory pressure and the reports of it are checked by
 `runtime-memory-pressure-response`, `runtime-memory-pressure-exit` (a report
@@ -461,7 +465,8 @@ tests run on an iOS 26 and an iOS 27 Simulator; a row that asserts what only
 iOS 27 does (an alert's preferred action, a toolbar button's inner label, a
 popover card's width, a sheet's custom detent on the iPad, the rows an iPad
 shows at once) expects the earlier system's value or leaves that case out below
-iOS 27; from iOS 27 it asserts the full value. The scheme's Test action pins English, so the tests that read the
+iOS 27; from iOS 27 it asserts the full value. The gate for an Andarium change also runs
+`AndariumTests` on an iPhone Duo Simulator, and `AndariumPreviewUITests` there for a change that concerns the fold's layout. The scheme's Test action pins English, so the tests that read the
 application's words do not depend on the language of the device;
 `LocalizationTests` names a lost pin and looks each language up by name, and
 the language a `-testLanguage` run asks for fails only the tests that read the
@@ -652,7 +657,10 @@ Resolution following the switch turned through its row, and the rotation
 rule. `TheRealDisplay` reads the iPhone Duo Simulator's own display in the pose
 a harness put it in (`TEST_RUNNER_ANDARIUM_FOLD_POSE`; a harness outside the
 repository poses the Simulator, which no Xcode control does) and checks nothing
-without it. `WholeScreenSwitchTests` check that Home's row is there only
+without it. The preview UI tests of the side keys read the same variable: the
+cover and the standing deck (`turned-book`) hold the keys in an always open rail,
+every other pose and device on an edge, and a Duo run without it skips what
+depends on the layout. `WholeScreenSwitchTests` check that Home's row is there only
 where the display folds, after Resolution and with a machine to start, and that
 VoiceOver reaches it as its one switch; `WholeScreenUITests`
 (`AndariumPreviewUITests`) read the same in the preview's accessibility tree:
