@@ -59,25 +59,14 @@ struct SessionNoticesOverlay: View {
     @Environment(\.heatQuestionPatience) private var patience
     @Environment(\.alertIsUp) private var alertIsUp
 
-    /// The side padding every banner draws itself with.
-    private static let bannerInset: CGFloat = 24
-
     var body: some View {
         let denial = model.networkDenialShowing
         let opening = model.androidApps.open.pending.flatMap { $0.stage == .opening || $0.stage == .launching ? $0.request : nil }
         let failure = model.androidApps.open.banner
         let showing = denial != nil || model.graphicsNotice.isShowing || model.thermalNotice.isShowing
             || model.cameraNoticeShowing || opening != nil || failure != nil
-        ViewThatFits(in: .vertical) {
+        NoticeColumn {
             column(denial: denial, opening: opening, failure: failure)
-            ScrollView(.vertical) {
-                // The scroll view is as wide as the glass, and not the
-                // padding around it, which would take touches too.
-                column(denial: denial, opening: opening, failure: failure)
-                    .padding(.horizontal, -Self.bannerInset)
-            }
-            .scrollBounceBehavior(.basedOnSize)
-            .padding(.horizontal, Self.bannerInset)
         }
         .padding(.top, showing ? StatsPlacement.noticeTop(statsShowing: model.session.showStats) : 0)
         .animation(.easeInOut(duration: 0.2), value: denial)
