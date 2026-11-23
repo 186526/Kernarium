@@ -180,8 +180,9 @@ final class AppModel {
     /// The native scale of the screen the window is on, as last read.
     var screenNativeScale = 1.0
     /// The size of the display the next start gives the guest, in points: the
-    /// window less the session's safe area (`SessionDisplayArea`). Nil until
-    /// Home has laid out and read it.
+    /// window less the session's safe area (`SessionDisplayArea`); on a folding
+    /// display the session plan's guest (`SessionPlan`). Nil until Home has
+    /// laid out and read it.
     var displayPoints: CGSize?
     /// What this screen offers.
     var resolutionChoices: ResolutionChoices { ResolutionChoices(nativeScale: screenNativeScale) }
@@ -253,7 +254,35 @@ final class AppModel {
     /// Where the scene is: `.plain` unless the display folds.
     var foldPose: FoldPose { fold?.pose ?? .plain }
     /// The session's layout on a folding display; nil elsewhere.
-    var sessionPlan: SessionPlan? { fold.flatMap(SessionPlan.init) }
+    var sessionPlan: SessionPlan? {
+        fold.flatMap { SessionPlan($0, wholeScreen: wholeScreen && sessionDefersBottomEdge) }
+    }
+    /// Home's "Whole screen" on a folding iPhone, on the cover and on the
+    /// inner display: the guest takes the strip the home indicator keeps too,
+    /// where the session defers the bottom edge (`sessionDefersBottomEdge`).
+    /// Kept for the install (`WholeScreenPreference`).
+    var wholeScreen = WholeScreenPreference.defaultIsOn
+    /// The launch decided the switch for its own run, so what the person
+    /// stored stays (`WholeScreenPreference.launch`).
+    var wholeScreenDecidedByLaunch = false
+    /// The switch to keep, or nil where the launch decided it.
+    var wholeScreenToKeep: Bool? { wholeScreenDecidedByLaunch ? nil : wholeScreen }
+    /// Whether a run in this scene defers the bottom edge's system gesture
+    /// (`SessionGestureDeferral.defersBottomEdge`), which the scene's root
+    /// reads. A swipe from the bottom reaches the guest only then, so only
+    /// then does the guest take the strip the home indicator keeps. True until
+    /// the root says otherwise.
+    var sessionDefersBottomEdge = true
+    /// Home's "Whole screen", which can only change between
+    /// runs (Home shows only while no guest runs). The plan reads the value
+    /// live, so a change during a run would resize the guest: the change is
+    /// not animated, since an animation would take the guest's display through
+    /// every size in between, and each is a resize of Android. The guest is
+    /// resized once, as a turn of the display does it; Andarium's own pieces
+    /// stay where they are (`SessionPlan.controls`).
+    func setWholeScreen(_ on: Bool) {
+        wholeScreen = on
+    }
 
     var sessionPreset = SessionPreset()
     var session = SessionState() {
