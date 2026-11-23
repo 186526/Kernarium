@@ -299,17 +299,29 @@ final class SendFeedbackModel {
     /// load at all.
     typealias MediaLoader = @MainActor () async -> SendFeedbackPickedFile?
 
+    /// The load of the picked item that is under way, so that closing the sheet can cancel it.
+    @ObservationIgnored private var mediaLoading: Task<SendFeedbackPickedFile?, Never>?
+
     /// Takes in what the picker returned: each item loads, then moves into the
     /// sheet's folder and becomes a row with its picture, size and, for a
     /// video, its length. The importing state lasts from before the first
     /// load to after the last, so Send waits for the files it will carry; an
     /// item that does not load counts as one that was not added.
+    ///
+    /// A sheet that closes asks the picker for nothing more: the load under
+    /// way is cancelled, and a file it delivers all the same is taken out
+    /// again (`take`).
     func importMedia(loading loaders: [MediaLoader]) async {
-        guard !loaders.isEmpty else { return }
+        guard !loaders.isEmpty, !closed else { return }
         form.importingMedia = true
         var failed = 0
         for load in loaders {
-            if let file = await load() {
+            if closed { break }
+            let loading = Task { await load() }
+            mediaLoading = loading
+            let loaded = await loading.value
+            mediaLoading = nil
+            if let file = loaded {
                 if await take(file) == false { failed += 1 }
             } else {
                 failed += 1
@@ -776,6 +788,7 @@ final class SendFeedbackModel {
         viewing = nil
         reports = [:]
         fileCancellation?.cancel()
+        mediaLoading?.cancel()
         app.busyOverSheet = false
         app.feedbackSheetOpen = false
         app.feedbackFromBoot = false

@@ -444,6 +444,43 @@ struct SendFeedbackScreenTests {
         sheet.close()
     }
 
+    @Test func aDraftDiscardedWhileAnItemLoadsAsksForNoMoreItemsAndCancelsTheLoad() async throws {
+        let fixture = fixture()
+        let sheet = fixture.sheet()
+        let started = Gate()
+        let gate = Gate()
+        var secondAsked = false
+        var firstSawCancel = false
+        var delivered: SendFeedbackPickedFile?
+        let loaders: [SendFeedbackModel.MediaLoader] = [
+            {
+                started.release()
+                // The load (an iCloud video coming down) lasts, and the person discards the draft meanwhile.
+                while !gate.isOpen { try? await Task.sleep(for: .milliseconds(5)) }
+                firstSawCancel = Task.isCancelled
+                // What arrives late is a file in the sheet's incoming folder, as the live loader leaves one.
+                delivered = try? self.pickedPhoto(in: fixture, named: "late.png")
+                return delivered
+            },
+            {
+                secondAsked = true
+                return try? self.pickedPhoto(in: fixture, named: "second.png")
+            },
+        ]
+        let importing = Task { await sheet.importMedia(loading: loaders) }
+        #expect(await eventually { started.isOpen })
+        sheet.close()
+        gate.release()
+        await importing.value
+        #expect(!secondAsked, "a discarded draft requests nothing more from the picker")
+        #expect(firstSawCancel, "the load under way is cancelled as the sheet closes")
+        let late = try #require(delivered)
+        #expect(!FileManager.default.fileExists(atPath: late.url.path), "what arrived after the close is removed")
+        let left = (try? FileManager.default.contentsOfDirectory(atPath: fixture.staging.incoming.path)) ?? []
+        #expect(left.isEmpty, "nothing stays in the incoming folder")
+        #expect(sheet.form.attachments.isEmpty && !sheet.folder.exists && sheet.failure == nil && !sheet.state.importingMedia)
+    }
+
     @Test func anItemThatDoesNotLoadCountsAsNotAddedAndIsReported() async throws {
         let fixture = fixture()
         let sheet = fixture.sheet()
