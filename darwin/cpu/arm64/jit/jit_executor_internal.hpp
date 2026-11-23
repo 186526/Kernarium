@@ -217,13 +217,14 @@ private:
   [[nodiscard]] CompiledBlock *find(unsigned long generation,
                                     std::uint64_t changes, std::uint64_t key,
                                     StaticGuestMemory &memory);
-  [[nodiscard]] CacheSlot replacement(unsigned long generation,
-                                      std::uint64_t changes,
-                                      std::uint64_t key);
+  [[nodiscard]] CompiledBlock *replacement(unsigned long generation,
+                                           std::uint64_t changes,
+                                           std::uint64_t key);
   /* Stores a translation as the cache slot's block. `guest_words` is copied
-   * to the executor's fallback slab as the block's validation words. The
-   * block counts `instruction_count` instructions and validates `units` guest
-   * units: words for A64 and A32, halfwords for T32. */
+   * to the executor's saved-word arena as the block's validation words, or
+   * left out when the arena is full. The block counts `instruction_count`
+   * instructions and covers `units` guest units: words for A64 and A32,
+   * halfwords for T32. */
   CompiledBlock &store_native(unsigned long generation, std::uint64_t changes,
                               std::uint64_t key, JitFunction function,
                               std::uintptr_t internal_entry,
@@ -267,9 +268,11 @@ private:
   JitCacheExecutorLease cache_lease_;
   JitCacheGeometry geometry_;
   std::unique_ptr<BlockCache> block_cache_;
-  /* Allocated without value-initializing the word payload: a translation
-   * touches only its cache slot's words. */
-  std::shared_ptr<SavedGuestWordSet[]> fallback_saved_guest_words_;
+  /* The saved guest words of the blocks stored since the cache was cleared,
+   * one after another and allocated without value-initializing them. */
+  std::size_t saved_words_capacity_{};
+  std::unique_ptr<std::uint32_t[]> saved_words_;
+  std::size_t saved_words_used_{};
   JitBlockLink empty_link_;
   JitBlockLinkTable links_;
   JitIndirectLinkTable indirect_links_;

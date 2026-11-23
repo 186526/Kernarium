@@ -44,7 +44,7 @@ JitExecutor::Implementation::validate_stale_block(
   GuestWordBuffer fetched{};
   switch (aarch32::validate_guest_units(
       block.key, block.saved_units,
-      reinterpret_cast<const std::byte *>(block.saved_guest_words.get()),
+      reinterpret_cast<const std::byte *>(block.saved_guest_words),
       std::as_writable_bytes(std::span{fetched}), guest_page_size,
       [&memory](std::uint64_t address, std::span<std::byte> bytes) {
         return memory.fetch(address, bytes);
@@ -134,7 +134,7 @@ JitExecutor::Implementation::validate_stale_block(
   return nullptr;
 }
 
-[[nodiscard]] CacheSlot JitExecutor::Implementation::replacement(
+[[nodiscard]] CompiledBlock *JitExecutor::Implementation::replacement(
     unsigned long generation, std::uint64_t changes, std::uint64_t key) {
   const auto set_index = cache_index(generation, key, geometry_.cache_sets);
   auto &set = (*block_cache_)[set_index];
@@ -153,11 +153,7 @@ JitExecutor::Implementation::validate_stale_block(
   selected->code_changes = changes;
   selected->key = key;
   selected->stamp = ++stamp_;
-  return {
-      .block = selected,
-      .fallback_guest_words =
-          &fallback_saved_guest_words_[set_index].ways[selected_way],
-  };
+  return selected;
 }
 
 CompiledBlock &JitExecutor::Implementation::store_native(unsigned long generation, std::uint64_t changes,
@@ -177,10 +173,17 @@ CompiledBlock &JitExecutor::Implementation::store_native(unsigned long generatio
 #if !UML_JIT_RUNTIME_DIAGNOSTICS
   (void)direct_link_refusals;
 #endif
-  const auto selected = replacement(generation, changes, key);
-  auto &block = *selected.block;
-  std::copy(guest_words.begin(), guest_words.end(),
-            selected.fallback_guest_words->begin());
+  auto &block = *replacement(generation, changes, key);
+  if (guest_words.size() <= saved_words_capacity_ - saved_words_used_) {
+    auto *saved = saved_words_.get() + saved_words_used_;
+    saved_words_used_ += guest_words.size();
+    std::copy(guest_words.begin(), guest_words.end(), saved);
+    block.saved_guest_words = saved;
+  }
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+  else
+    ++cache_validation_diagnostics_.saved_word_shortfalls;
+#endif
   block.function = function;
   block.internal_entry = internal_entry;
   block.link = target_link;
@@ -196,8 +199,6 @@ CompiledBlock &JitExecutor::Implementation::store_native(unsigned long generatio
 #endif
   block.instruction_count = instruction_count;
   block.saved_units = static_cast<std::uint8_t>(units);
-  block.saved_guest_words = std::shared_ptr<const std::uint32_t[]>{
-      fallback_saved_guest_words_, selected.fallback_guest_words->data()};
   block.memory_write_mask = memory_write_mask;
   block.direct_memory_write_mask = direct_memory_write_mask;
   block.accesses_fp_state = accesses_fp_state;
@@ -235,6 +236,7 @@ void JitExecutor::Implementation::clear_cache() noexcept {
                 JitIndirectTarget{});
   pending_indirect_ = {};
   tracked_store_arena_.reset();
+  saved_words_used_ = 0;
   link_generation_ = 0;
   link_code_changes_ = 0;
   compiled_in_link_sequence_ = 0;

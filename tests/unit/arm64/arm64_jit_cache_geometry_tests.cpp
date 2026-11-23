@@ -130,6 +130,34 @@ void representative_geometry_remains_stable_and_bounded()
  * takes min(cap, budget / executors), and a budget beyond the caps is not
  * allocated. Nothing in it names a platform.
  */
+void saved_words_are_charged_by_set_and_the_arena_takes_the_rest()
+{
+	/* The device budget: 256 MiB over four vCPUs. */
+	const auto geometry = arm64::derive_jit_cache_geometry(256U * mib, 4);
+	require(geometry.valid() && geometry.total_bytes() <= 64U * mib,
+		"device geometry was rejected");
+	require(geometry.saved_guest_word_bytes() ==
+			geometry.cache_sets * arm64::saved_guest_word_bytes_per_set,
+		"saved words were not charged for every set");
+	/* The sets stay what a fixed record of 1 KiB a way gave (8192 at 64 MiB)
+	 * and the arena has the bytes those records no longer take. */
+	require(geometry.cache_sets == 8192,
+		"device geometry changed its set count");
+	require(geometry.arena_bytes > 42U * mib,
+		"the arena did not take what the saved words left");
+	/* Every set count the budgets reach keeps its saved words charged. */
+	for (const auto executors : std::array{1U, 2U, 3U, 4U, 8U}) {
+		const auto spread =
+			arm64::derive_jit_cache_geometry(256U * mib, executors);
+		require(spread.valid() &&
+				spread.saved_guest_word_bytes() ==
+					spread.cache_sets *
+						arm64::saved_guest_word_bytes_per_set &&
+				spread.total_bytes() <= 256U * mib / executors,
+			"saved words were not charged at an executor count");
+	}
+}
+
 void the_budget_splits_by_executor_count_alone()
 {
 	constexpr auto cap = arm64::default_jit_cache_budget_per_executor;
@@ -415,6 +443,7 @@ int main()
 	try {
 		geometry_respects_every_supported_executor_count();
 		representative_geometry_remains_stable_and_bounded();
+		saved_words_are_charged_by_set_and_the_arena_takes_the_rest();
 		the_budget_splits_by_executor_count_alone();
 		publication_is_an_atomic_first_valid_pair();
 		one_jit_run_session_is_admitted_at_a_time();
