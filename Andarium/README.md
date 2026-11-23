@@ -149,7 +149,8 @@ every screen is laid out as on an iPad of the same size and shape.
   and the boot of a standing device to the upper half. While bent, Welcome
   and the end screen scroll when taller than their half. System alerts stay
   where iOS puts them, inside the device's own safe area. A sheet turned and
-  bent rises to a little below the fold; a sheet keeps the placement it opened
+  bent rises to a little below the fold (Send feedback's stays full height); a
+  sheet keeps the placement it opened
   with, and what has been typed in it, until it closes, whatever the hinge or
   the turn does meanwhile.
   On the cover the file browser's Import is a round button in the toolbar's
