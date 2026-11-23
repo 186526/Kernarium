@@ -442,6 +442,9 @@ private:
   /* The index half of emit_tlb_set: x0 is the entry of the address's page,
    * and x1 is left alone. */
   void emit_tlb_entry(unsigned address);
+  /* address += displacement: an immediate add or subtract where the value
+   * encodes in one, else the constant in x9 and a register add. */
+  void emit_address_offset(unsigned address, std::int64_t displacement);
 
   /* Records the native access emitted next as one of the straddle's. */
   void note_run_straddle_access(RunStraddle &straddle, std::uint64_t offset,

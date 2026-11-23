@@ -72,6 +72,33 @@ void JitCompiler::emit_tlb_entry(unsigned address) {
     emitter_.add_shifted(0, 14, 0, 5);
   }
 
+void JitCompiler::emit_address_offset(unsigned address,
+                                      std::int64_t displacement) {
+    if (displacement == 0)
+      return;
+    const bool negative = displacement < 0;
+    const std::uint64_t magnitude = negative
+        ? std::uint64_t{0} - static_cast<std::uint64_t>(displacement)
+        : static_cast<std::uint64_t>(displacement);
+    /* An immediate add or subtract of 12 bits, or of 12 bits shifted left
+     * twelve, makes the same sum as the register form below and saves its
+     * constant. */
+    const bool plain = magnitude < 4096U;
+    const bool shifted = !plain && (magnitude & 0xfffU) == 0U &&
+                         magnitude < (std::uint64_t{1} << 24U);
+    if (plain || shifted) {
+      const auto immediate =
+          static_cast<unsigned>(plain ? magnitude : magnitude >> 12U);
+      if (negative)
+        emitter_.subtract_immediate(address, address, immediate, shifted);
+      else
+        emitter_.add_immediate(address, address, immediate, shifted);
+      return;
+    }
+    emitter_.load_constant(9, static_cast<std::uint64_t>(displacement));
+    emitter_.add_shifted(address, address, 9, 0);
+  }
+
 void JitCompiler::emit_untag_data_address(unsigned address) {
     if (!top_byte_ignore())
       return;
@@ -543,11 +570,12 @@ void JitCompiler::emit_native_scalar_compare_swap(std::uint32_t instruction,
     }
     if (post_index) {
       load_gpr(8, base, true);
-      if (offset_register == 31U)
-        emitter_.load_constant(9, transfer_size);
-      else
+      if (offset_register == 31U) {
+        emit_address_offset(8, static_cast<std::int64_t>(transfer_size));
+      } else {
         load_gpr(9, offset_register, false);
-      emitter_.add_shifted(8, 8, 9, 0);
+        emitter_.add_shifted(8, 8, 9, 0);
+      }
       store_gpr(8, base, true);
     }
     return true;
@@ -601,9 +629,8 @@ void JitCompiler::emit_native_scalar_compare_swap(std::uint32_t instruction,
       load_gpr(9, offset_register, false);
       emitter_.emit(0x8b20'0000U | (option << 13) | (shift << 10) | (9U << 16) |
                     (8U << 5) | 8U);
-    } else if (mode != 1U && displacement != 0) {
-      emitter_.load_constant(9, static_cast<std::uint64_t>(displacement));
-      emitter_.add_shifted(8, 8, 9, 0);
+    } else if (mode != 1U) {
+      emit_address_offset(8, displacement);
     }
 
     const auto fallback =
@@ -642,10 +669,7 @@ void JitCompiler::emit_native_scalar_compare_swap(std::uint32_t instruction,
         !(load && !vector && base == transfer && base != 31U);
     if (writeback) {
       load_gpr(8, base, true);
-      if (displacement != 0) {
-        emitter_.load_constant(9, static_cast<std::uint64_t>(displacement));
-        emitter_.add_shifted(8, 8, 9, 0);
-      }
+      emit_address_offset(8, displacement);
       store_gpr(8, base, true);
     }
     return true;
@@ -1298,10 +1322,7 @@ void JitCompiler::emit_run_straddle(const RunStraddle &straddle) {
           cold_exit(instruction, pc, ColdPath::Action::alignment_fault);
       emit_misalignment_check(8, 16, alignment);
     }
-    if (offset != 0) {
-      emitter_.load_constant(9, offset);
-      emitter_.add_shifted(8, 8, 9, 0);
-    }
+    emit_address_offset(8, static_cast<std::int64_t>(offset));
     const auto fallback =
         cold_exit(instruction, pc, ColdPath::Action::memory_slow);
     const auto fault =
