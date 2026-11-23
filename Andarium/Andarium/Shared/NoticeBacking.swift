@@ -11,9 +11,11 @@ import UIKit
 /// glass under it) and the line under its title is a darker grey than the
 /// system's secondary one. The network, graphics memory, heat, camera,
 /// location and app opening notices, the failed-open banner and the card that
-/// says Android is paused for want of space share this, and so may any notice
-/// that follows them (`View.noticeBacking`). Glass stays on the side keys and the
-/// statistics capsule, which carry no sentence to read.
+/// says Android is paused for want of space share this, and so do the two
+/// cards over a running session, the one that asks about Android's screen
+/// reader and the one that covers the screens while a task runs, and so may
+/// any notice that follows them (`View.noticeBacking`). Glass stays on the
+/// side keys and the statistics capsule, which carry no sentence to read.
 enum NoticeBacking {
     /// The corner radius of a notice that is a card; the capsule is a capsule.
     static let cornerRadius: CGFloat = 22
@@ -32,6 +34,10 @@ enum NoticeBacking {
     static let shadowRadius: CGFloat = 6
     static let shadowOffset: CGFloat = 2
 
+    /// How far the shadow reaches past the card on any side: the room a view
+    /// that clips (a scroll view) leaves around the cards it holds.
+    static var shadowRoom: CGFloat { shadowRadius + shadowOffset }
+
     /// The line under a title is the text colour at this share, which is the
     /// text message bar's second rank: the system's secondary colour measured
     /// 2.9-3.5:1 on a light card. Increase Contrast raises the share.
@@ -45,12 +51,9 @@ enum NoticeBacking {
     /// The words on a bordered button: a deeper shade of the accent than the
     /// system's, which is 3.3:1 (dark) and 3.9:1 (light) on the button's own
     /// tinted fill. Lighter teal in dark mode, deeper in light mode; the
-    /// system's fill stays.
-    static let buttonWords = UIColor { traits in
-        traits.userInterfaceStyle == .dark
-            ? UIColor(red: 0.50, green: 0.86, blue: 0.83, alpha: 1)
-            : UIColor(red: 0.04, green: 0.33, blue: 0.31, alpha: 1)
-    }
+    /// system's fill stays. The colour is the asset catalog's, beside the
+    /// accent it is a shade of.
+    static let buttonWords = UIColor(named: "NoticeButtonWords") ?? .tintColor
 
     /// The fill of a prominent button in dark mode, whose words are white:
     /// the accent's light-mode shade. The accent of dark mode is 3.7:1 under
@@ -142,5 +145,37 @@ private struct NoticeLineColorModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         content.foregroundStyle(Color(.label).opacity(NoticeBacking.bodyShare(contrast: contrast)))
+    }
+}
+
+/// The notices of a session in one column: plain while it fits the room it is
+/// given, so a tap beside the notices reaches the guest, and a scroll view
+/// when it does not. The scroll view clips, so it holds the notices with
+/// `NoticeBacking.shadowRoom` around them and is that much wider than the
+/// notices and taller than the room on each side, which keeps the shadow of
+/// the widest notice and of the first and last in view.
+struct NoticeColumn<Content: View>: View {
+    /// The side padding every notice draws itself with.
+    static var inset: CGFloat { 24 }
+
+    private let content: Content
+
+    init(@ViewBuilder content: () -> Content) {
+        self.content = content()
+    }
+
+    var body: some View {
+        let room = NoticeBacking.shadowRoom
+        ViewThatFits(in: .vertical) {
+            content
+            ScrollView(.vertical) {
+                content
+                    .padding(.horizontal, -Self.inset)
+                    .padding(room)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .padding(.horizontal, Self.inset - room)
+            .padding(.vertical, -room)
+        }
     }
 }
