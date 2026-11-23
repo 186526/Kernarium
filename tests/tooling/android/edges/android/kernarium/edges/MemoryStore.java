@@ -13,6 +13,8 @@ final class MemoryStore implements EdgesState.Store {
     int crashAfterCommit;
     /** Make writes fail (return false) from this one on; 0 for never. */
     int failFromCommit;
+    /** Make the writes that set this key fail (return false), whichever the number of the write; null for none. */
+    String failWhenKey;
 
     @Override
     public String get(String key) {
@@ -23,6 +25,9 @@ final class MemoryStore implements EdgesState.Store {
     public boolean commit(Map<String, String> updates) {
         commits++;
         if (failFromCommit != 0 && commits >= failFromCommit) {
+            return false;
+        }
+        if (failWhenKey != null && updates.containsKey(failWhenKey)) {
             return false;
         }
         for (Map.Entry<String, String> entry : updates.entrySet()) {

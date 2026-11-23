@@ -874,6 +874,127 @@ public final class EdgesEngineTest {
         same("refused:range", tall.apply("top=- bottom=- rt=402 rb=402 pad=402"), "a phone");
     }
 
+    // ---- review N2: an unverified shape is never left enabled because the window says busy
+    private static void offUsesTheReservation() {
+        String[] bodies = {ISLAND, ISLAND_RIGHT};
+        Rig rig = new Rig();
+        for (int i = 0; i < 10; i++) {
+            same("applied", rig.apply(bodies[i % 2]), "change " + (i + 1));
+            rig.ports.clock += 6000;
+        }
+        // The eleventh shape fails verification and the overlay manager refuses its rollback once.
+        rig.ports.forcedMismatch = "no";
+        rig.ports.failCommitNumber = 12;
+        same("error:verify", rig.apply(CORNERS), "the trial fails verification");
+        rig.ports.forcedMismatch = null;
+        check(rig.state2().trial() != null, "its rollback was refused, so the trial is recorded");
+        check(rig.ports.enabledSlot() != null, "and the unverified shape is enabled");
+        same(12, rig.state2().activations(rig.ports.clock, rig.ports.boot), "the window holds the enable and the reserved rollback");
+        rig.ports.clock += 6000;
+        same("off", rig.apply("off"), "an off disables it with the commit the rollback reserved");
+        check(rig.ports.enabledSlot() == null, "nothing is enabled");
+        same(null, rig.state2().trial(), "and the trial is gone");
+        same(12, rig.state2().activations(rig.ports.clock, rig.ports.boot), "no commit beyond the twelve was counted");
+        // The same when the commit of the off is refused once: the reservation stays, and a second off goes through.
+        Rig again = new Rig();
+        for (int i = 0; i < 10; i++) {
+            again.apply(bodies[i % 2]);
+            again.ports.clock += 6000;
+        }
+        again.ports.forcedMismatch = "no";
+        again.ports.failCommitNumber = 12;
+        again.apply(CORNERS);
+        again.ports.forcedMismatch = null;
+        again.ports.failCommitNumber = 13;
+        again.ports.clock += 6000;
+        same("error:commit", again.apply("off"), "the off's commit is refused");
+        same(12, again.state2().activations(again.ports.clock, again.ports.boot), "and it counted nothing more");
+        again.ports.clock += 6000;
+        same("off", again.apply("off"), "the next off goes through");
+        check(again.ports.enabledSlot() == null, "and nothing is enabled");
+        // Without a trial an off at the limit still needs a commit of its own.
+        Rig plain = new Rig();
+        for (int i = 0; i < 11; i++) {
+            plain.apply(bodies[i % 2]);
+            plain.ports.clock += 6000;
+        }
+        same("off", plain.apply("off"), "the twelfth commit is an off");
+        plain.ports.clock += 6000;
+        same("refused:busy", plain.apply(ISLAND), "the thirteenth is refused");
+    }
+
+    // ---- review N1: a quarantine that the recovery made is seen before the same body is tried again
+    private static void quarantineAfterRecovery() {
+        Rig rig = new Rig();
+        same("applied", rig.apply(ISLAND), "A is in force");
+        rig.ports.clock += 6000;
+        rig.ports.forcedMismatch = "no";
+        rig.ports.failCommitNumber = 3;
+        same("error:verify", rig.apply(ISLAND_RIGHT), "B fails verification and its rollback is refused");
+        rig.ports.forcedMismatch = null;
+        check(rig.state2().trial() != null, "the trial is recorded");
+        rig.ports.clock += 6000;
+        // The same body again, in the same process: the recovery quarantines it before it could be tried.
+        same("refused:quarantined", rig.apply(ISLAND_RIGHT), "the body whose trial the recovery ended is refused");
+        same("edges_a", rig.ports.enabledSlot(), "the shape that was verified is back");
+        same(canonical(ISLAND), rig.state2().goodBody(), "and in force");
+        same(null, rig.state2().trial(), "no trial is left");
+        // A check of that body reports the same.
+        rig.ports.clock += 6000;
+        rig.send("c", ISLAND_RIGHT);
+        same("refused:quarantined", rig.state(), "a check of it too");
+    }
+
+    // ---- review R3/R6 (second round): a failed durable write is a failure, never `applied` or `off`
+    private static void failedWrites() {
+        // The final record of an apply cannot be written: the host is told so, and the request stays open.
+        Rig rig = new Rig();
+        rig.apply(ISLAND);
+        rig.ports.clock += 6000;
+        rig.store.failWhenKey = "answered.id";
+        same("error:commit", rig.apply(ISLAND_RIGHT), "the answer of an apply whose record failed");
+        same("edges_b", rig.ports.enabledSlot(), "the shape is in force all the same");
+        int commits = rig.ports.count("commit");
+        rig.store.failWhenKey = null;
+        rig.restart();
+        rig.engine.run();
+        same("applied", rig.state(), "the next notification of the same request is answered from what holds");
+        same(commits, rig.ports.count("commit"), "and commits nothing");
+        // An off whose record cannot be written is not answered off.
+        Rig off = new Rig();
+        off.apply(ISLAND);
+        off.ports.clock += 6000;
+        off.ports.forcedMismatch = "no";
+        off.ports.failCommitNumber = 3;
+        off.apply(ISLAND_RIGHT);
+        off.ports.forcedMismatch = null;
+        check(off.state2().trial() != null, "a trial is outstanding");
+        off.ports.clock += 6000;
+        off.store.failWhenKey = "good.slot";
+        same("error:commit", off.apply("off"), "an off whose record failed answers an error");
+        off.store.failWhenKey = null;
+        off.restart();
+        off.ports.clock += 6000;
+        off.engine.reconcile();
+        same("edges_a", off.ports.enabledSlot(), "the restart restores what the host was last told stood: the verified shape");
+        // Off with no slot enabled settles the trial the same way, and fails the same way.
+        Rig idle = new Rig();
+        idle.apply(ISLAND);
+        idle.ports.clock += 6000;
+        idle.ports.forcedMismatch = "no";
+        idle.ports.failCommitNumber = 3;
+        idle.apply(ISLAND_RIGHT);
+        idle.ports.forcedMismatch = null;
+        idle.ports.slots.get(EdgesEngine.SLOT_B).enabled = false;
+        idle.ports.clock += 6000;
+        idle.store.failWhenKey = "good.slot";
+        same("error:commit", idle.apply("off"), "off with both slots disabled and no record");
+        idle.store.failWhenKey = null;
+        idle.ports.clock += 6000;
+        same("off", idle.apply("off"), "and with the record it is off");
+        same(null, idle.state2().trial(), "the trial is gone");
+    }
+
     // ---- checklist 7: user scope
     private static void userScope() {
         Rig rig = new Rig();
@@ -984,6 +1105,9 @@ public final class EdgesEngineTest {
         modeChanges();
         room();
         roomTurned();
+        offUsesTheReservation();
+        quarantineAfterRecovery();
+        failedWrites();
         budgetAndChurn();
         reservation();
         slots();

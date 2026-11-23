@@ -202,8 +202,12 @@ final class EdgesEngine {
         }
         String line = EdgesRequest.answer(parsed.id, parsed.generation, digest, result);
         // The record comes before the property: a process that ends between the two leaves a record whose answer the
-        // next notification puts back, and never a final answer that the next notification asks again.
-        state.setAnswered(parsed.id, line, boot);
+        // next notification puts back, and never a final answer that the next notification asks again. A record that
+        // cannot be written is a failure to say so: an answer the host takes as not applied, and the request stays
+        // open, so that nothing a restart does contradicts what the host was told.
+        if (!state.setAnswered(parsed.id, line, boot)) {
+            line = EdgesRequest.answer(parsed.id, parsed.generation, digest, "error:commit");
+        }
         ports.writeAnswer(line);
         return true;
     }
@@ -235,6 +239,11 @@ final class EdgesEngine {
         // off request needs no restoring, because it supersedes the trial.
         if ((parsed.mode == 'c' || target != null) && !recoverTrial()) {
             return "error:commit";
+        }
+        // The recovery can have quarantined this very body (the trial it ended was this body's): it is refused now, not
+        // tried again and promoted.
+        if (body != null && state.quarantined(digest, ports.fingerprint(), ports.bootToken())) {
+            return "refused:quarantined";
         }
         if (parsed.mode == 'c') {
             return check(digest, target);
@@ -313,21 +322,25 @@ final class EdgesEngine {
         return now.error == null && id.equals(now.id);
     }
 
-    /** Off disables every enabled slot and ends whatever trial is outstanding: nothing may enable a shape after it. */
+    /**
+     * Off disables every enabled slot and ends whatever trial is outstanding: nothing may enable a shape after it. A trial
+     * that is still recorded holds the commit its rollback owes, and the disable of its candidate is that commit, so an
+     * unverified shape is never left enabled because the window says busy.
+     */
     private String off(EdgesRequest.Parsed parsed, EdgesPorts.Slots first) {
         if (!first.enabled(SLOT_A) && !first.enabled(SLOT_B)) {
-            settleOff(first.exists(SLOT_A) ? SLOT_A : first.exists(SLOT_B) ? SLOT_B : null);
-            return "off";
+            return settleOff(first.exists(SLOT_A) ? SLOT_A : first.exists(SLOT_B) ? SLOT_B : null) ? "off" : "error:commit";
         }
-        int needed = (first.enabled(SLOT_A) ? 1 : 0) + (first.enabled(SLOT_B) ? 1 : 0);
-        String gated = gate(parsed, needed);
+        String gated = gate(parsed, reservationFor(first));
         if (gated != null) {
             return gated;
         }
         EdgesPorts.Slots slots = ports.slots();
-        needed = (slots.enabled(SLOT_A) ? 1 : 0) + (slots.enabled(SLOT_B) ? 1 : 0);
+        final int owed = ownedCommit(slots);
+        final int needed = (slots.enabled(SLOT_A) ? 1 : 0) + (slots.enabled(SLOT_B) ? 1 : 0);
+        final int reserved = Math.max(0, needed - owed);
         final String boot = ports.bootToken();
-        if (needed > 0 && !state.reserve(ports.elapsedRealtime(), boot, needed)) {
+        if (reserved > 0 && !state.reserve(ports.elapsedRealtime(), boot, reserved)) {
             return "error:commit";
         }
         String previous = null;
@@ -342,22 +355,35 @@ final class EdgesEngine {
                 }
             }
         } catch (EdgesPorts.EdgesException e) {
-            state.giveBack(needed - made);
+            state.giveBack(reserved - Math.max(0, made - owed));
             return "error:commit";
         }
         EdgesPorts.Slots after = ports.slots();
         if (after.enabled(SLOT_A) || after.enabled(SLOT_B)) {
             return "error:commit";
         }
-        settleOff(previous);
-        return "off";
+        return settleOff(previous) ? "off" : "error:commit";
     }
 
-    /** Nothing is in force any more: a trial that is still recorded is superseded, and its body quarantined. */
-    private void settleOff(String previous) {
+    /** The commits an off has to reserve: the enabled slots, less the one the outstanding trial already holds. */
+    private int reservationFor(EdgesPorts.Slots slots) {
+        return (slots.enabled(SLOT_A) ? 1 : 0) + (slots.enabled(SLOT_B) ? 1 : 0) - ownedCommit(slots);
+    }
+
+    /** 1 when a recorded trial's candidate is enabled: its rollback commit is reserved, and an off may use it. */
+    private int ownedCommit(EdgesPorts.Slots slots) {
+        EdgesState.Trial trial = state.trial();
+        return trial != null && slots.enabled(trial.candidate) ? 1 : 0;
+    }
+
+    /**
+     * Nothing is in force any more: a trial that is still recorded is superseded, and its body quarantined. False when
+     * the record of it could not be written, so that the host is not told off while a restart would bring a shape back.
+     */
+    private boolean settleOff(String previous) {
         EdgesState.Trial trial = state.trial();
         String quarantined = trial == null || trial.body == null ? null : EdgesRequest.digest(trial.body);
-        state.finishOff(previous, quarantined, ports.fingerprint(), ports.bootToken());
+        return state.finishOff(previous, quarantined, ports.fingerprint(), ports.bootToken());
     }
 
     /** Puts a new shape in force: slots, trial, commit, verification, then promotion or rollback. */
