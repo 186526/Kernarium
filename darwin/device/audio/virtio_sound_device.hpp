@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 
+#include "audio_background.hpp"
 #include "capture_source.hpp"
 #include "period_clock.hpp"
 #include "playback_sink.hpp"
@@ -18,11 +19,14 @@ namespace uml::audio {
 
 class VirtioSoundDevice final : public uml::virtio::VhostUserDevice {
 public:
-    /* `clock` is the one the sink signals its completions on. */
+    /* `clock` is the one the sink signals its completions on. `background`,
+     * when given, is told how the guest's playback stream goes (see
+     * ActivityEvent) and wakes the clock when the host sets its mode. */
     VirtioSoundDevice(
         std::unique_ptr<PlaybackSink> sink,
         std::unique_ptr<CaptureSource> capture,
-        std::shared_ptr<PeriodClock> clock);
+        std::shared_ptr<PeriodClock> clock,
+        std::shared_ptr<AudioBackground> background = {});
     ~VirtioSoundDevice() override;
 
     [[nodiscard]] const char* name() const noexcept override;
@@ -90,11 +94,18 @@ private:
     [[nodiscard]] std::chrono::nanoseconds capturePeriod() const noexcept;
     void advanceCapture(ClockTime now);
     void rearmClock();
+    void announce(ActivityEvent event, int detail = 0) noexcept;
+    void watchSilence(std::span<const std::uint8_t> pcm);
 
     std::unique_ptr<PlaybackSink> sink_;
     std::unique_ptr<CaptureSource> capture_;
     std::shared_ptr<PeriodClock> clock_;
+    std::shared_ptr<AudioBackground> background_;
     StreamState state_ {StreamState::unconfigured};
+    // Frames of digital silence the running stream has played in a row, and
+    // whether the silence was reported (the sound is reported when it ends).
+    std::uint64_t silentFrames_ {};
+    bool silentReported_ {};
     PlaybackParameters parameters_ {};
     // Transfers handed to the sink, or held for pacing, whose completions
     // have not been taken. Their buffers belong to the stream's current

@@ -80,6 +80,53 @@ unavailable, naming which of the two it waited for; an interruption ends that
 wait, and the wait begins again if the route is missing when the interruption
 ends.
 
+## Background
+
+The application that hosts the guest sets how the output behaves while it is
+not in front, through the `AudioBackground` it gives the service
+(`audio_background.hpp`; the runtime API exposes it as `set_audio_background`).
+The mode is applied on the device thread, and setting it wakes that thread.
+
+- `front` is the output as described above: a stream's release gives the audio
+  session back.
+- `paused` plays nothing, holds no session and refuses to take one. The output
+  hands its queued periods back unplayed and the device paces the guest on its
+  clock, so the guest sees no error and the system can suspend the application
+  even if the guest went on sounding. A stream that starts while paused runs the
+  same way. When the mode ends under a running stream, the output starts as the
+  guest's own start would, with every check that has.
+- `media` keeps the audio session when the guest releases its stream or sets it
+  up again, until the guest is quiesced (the device is reset), the output fails
+  or the mode leaves with no stream. A guest that restarts its stream after
+  Android's output standby needs no new activation, which the system may
+  refuse an application in the background. Setting the mode again claims a
+  session the quiesce took, which is how the application prepares the output
+  for a remote command before it wakes the guest.
+
+`SessionLease` (`session_lease.hpp`) is the output's claim on the session and
+holds these rules, over a port the Apple output backs with
+`audio_session.hpp`.
+
+## Activity
+
+The device and the output report what the guest's sound does, in the order it
+happens, to the observer the application sets on the `AudioBackground`
+(`set_audio_activity_callback`). The observer runs on the device thread and
+returns promptly.
+
+- `started`, `stopped` and `released` follow the guest's `PCM_START`,
+  `PCM_STOP` and `PCM_RELEASE` of the playback stream when they succeed. A
+  device reset ends the stream the way the guest would: `stopped` if it ran,
+  then `released` if it had been prepared.
+- `silent` is said once when a running stream has played 60 s of digital
+  silence in frames, and `sound` when a period with sound follows it. The
+  count starts at each `PCM_START`.
+- `interruptionBegan` and `interruptionEnded` (the detail is 1 when the system
+  recommends resuming) report the system's word, in the order it came and
+  whatever the output does with it, and `routeLost` the loss of the device the
+  output played on. They exist where the system has an audio session (iOS);
+  macOS reports the stream's events only.
+
 ## Capture
 
 While the guest records, the device completes one receive buffer per period of
@@ -149,15 +196,18 @@ tests make no sound. `host` is the default.
 
 ## Tests
 
-`virtio-sound-protocol`, `virtio-sound-microphone` (over fakes, never opening
-the microphone or showing a prompt), `audio-mute-clock`, `audio-output-cycle`,
+`virtio-sound-protocol` (with the activity events), `virtio-sound-microphone`
+(over fakes, never opening the microphone or showing a prompt),
+`audio-background-hold` (the mode, the observer and the session lease over a
+fake session), `audio-mute-clock`, `audio-output-cycle`,
 `audio-session-category` (the session's category and options),
 `guest-virtio-sound-suspend` (a guest suspended under a playing and a paused
 stream, see [`../../../kernel/common/README.md`](../../../kernel/common/README.md))
 and `guest-virtio-sound-delay` (a guest's `snd_pcm_delay()` against when its
 last period completes) cover the device. `UML_TEST_APPLE_AUDIO=ON` adds
 `apple-audio-playback`, `apple-audio-interruption` (on iOS 27, and
-`apple-audio-interruption-ios26` on iOS 26, the floor) and
+`apple-audio-interruption-ios26` on iOS 26, the floor; they check the
+interruptions, the modes and the events the host hears) and
 `guest-virtio-sound-delay-host` (see
 [`../../../docs/testing.md`](../../../docs/testing.md)); a real interruption on
 a device comes from Kernarium's `AudioInterrupter` test application (see

@@ -20,6 +20,7 @@
 // the route returned works. The Simulator does not take the route from an
 // app, so the hooks do.
 
+#include "audio_background.hpp"
 #include "capture_source.hpp"
 #include "ios_session_notifications.hpp"
 #include "period_clock.hpp"
@@ -83,6 +84,7 @@ void check(bool passed, const char* name, const std::string& detail = {})
 // hooks stand in for the apps and the system that iOS interrupts a device with.
 std::atomic<bool> otherAudioPlaying {};
 std::atomic<std::uint64_t> activations {};
+std::atomic<std::uint64_t> deactivations {};
 std::atomic<int> activationsToFail {};
 // How long the system takes to give the session back, in milliseconds.
 std::atomic<int> activationDelay {};
@@ -321,6 +323,8 @@ void installHooks()
     method_setImplementation(activate,
         imp_implementationWithBlock(^BOOL(
             id session, BOOL active, NSError* __autoreleasing* error) {
+          if (!active)
+              ++deactivations;
           if (active) {
               ++activations;
               if (const auto delay = activationDelay.load(); delay > 0)
@@ -480,11 +484,17 @@ struct Observed final {
 // signals, and collects completions.
 class Stream final {
 public:
-    Stream()
+    explicit Stream(
+        std::shared_ptr<uml::audio::AudioBackground> background = {})
         : clock_(uml::audio::makePeriodClock())
-        , sinkOwner_(uml::audio::makeApplePlaybackSink(clock_))
+        , background_(std::move(background))
+        , sinkOwner_(uml::audio::makeApplePlaybackSink(clock_, background_))
         , sink_(*sinkOwner_)
     {
+        // The device does this in production: a mode the host sets wakes the
+        // thread that owns the sink.
+        if (background_)
+            background_->setWaker(clock_);
         for (std::uint32_t frame = 0; frame < frames; ++frame) {
             // Eight cycles per period, so periods join without a click.
             const auto sample = static_cast<std::int16_t>(
@@ -496,6 +506,15 @@ public:
             }
         }
     }
+
+    ~Stream()
+    {
+        if (background_)
+            background_->clearWaker(clock_.get());
+    }
+
+    Stream(const Stream&) = delete;
+    Stream& operator=(const Stream&) = delete;
 
     [[nodiscard]] bool open()
     {
@@ -688,6 +707,7 @@ private:
     }
 
     std::shared_ptr<uml::audio::PeriodClock> clock_;
+    std::shared_ptr<uml::audio::AudioBackground> background_;
     std::unique_ptr<uml::audio::PlaybackSink> sinkOwner_;
     uml::audio::PlaybackSink& sink_;
     std::array<std::uint8_t, periodBytes> period_ {};
@@ -713,10 +733,11 @@ class DeviceGuest final {
 public:
     // `periodFrames` is the period the guest's ALSA picks: 3600 frames for a
     // buffer of 300 ms in four periods.
-    explicit DeviceGuest(std::uint32_t periodFrames = 3600)
+    explicit DeviceGuest(std::uint32_t periodFrames = 3600,
+        std::shared_ptr<uml::audio::AudioBackground> background = {})
         : clock_(uml::audio::makePeriodClock())
-        , device_(uml::audio::makeApplePlaybackSink(clock_),
-              uml::audio::makeSilentCaptureSource(), clock_)
+        , device_(uml::audio::makeApplePlaybackSink(clock_, background),
+              uml::audio::makeSilentCaptureSource(), clock_, background)
         , periodFrames_(periodFrames)
         , periodBytes_(periodFrames * channels * sizeof(std::int16_t))
         , period_(sizeof(protocol::PcmTransfer) + periodBytes_)
@@ -1892,6 +1913,278 @@ void aSessionThatNeverActivatesIsReported()
 
 } // namespace
 
+using uml::audio::ActivityEvent;
+using uml::audio::AudioBackground;
+using uml::audio::BackgroundMode;
+
+// What the host hears of the output, in the order it happened.
+struct Heard final {
+    using Event = std::pair<ActivityEvent, int>;
+
+    explicit Heard(std::shared_ptr<AudioBackground> background)
+        : background_(std::move(background))
+    {
+        background_->setObserver([this](ActivityEvent event, int detail) {
+            events.emplace_back(event, detail);
+        });
+    }
+
+    ~Heard() { background_->setObserver({}); }
+    Heard(const Heard&) = delete;
+    Heard& operator=(const Heard&) = delete;
+
+    [[nodiscard]] bool is(std::initializer_list<Event> expected) const
+    {
+        return std::equal(events.begin(), events.end(), expected.begin(),
+            expected.end());
+    }
+
+    [[nodiscard]] std::string text() const
+    {
+        std::string text;
+        for (const auto& [event, detail] : events) {
+            text += std::to_string(static_cast<int>(event)) + "/" +
+                std::to_string(detail) + " ";
+        }
+        return text.empty() ? "no events" : text;
+    }
+
+    std::vector<Event> events;
+
+private:
+    std::shared_ptr<AudioBackground> background_;
+};
+
+/* The host hears what the system says to the output, in order: each
+ * interruption's beginning and end (the end carrying the system's advice,
+ * whatever the sink does with it) and the loss of the output device. */
+void theHostHearsInterruptionsAndRouteLoss()
+{
+    routeComesBack();
+    otherAudioPlaying = false;
+    const auto background = std::make_shared<AudioBackground>();
+    Heard heard(background);
+    Stream stream(background);
+    check(stream.open(), "the stream opens for the host's reports");
+    auto seen = stream.window(300ms, 600ms);
+    check(seen.playing() && heard.events.empty(),
+        "nothing is reported while the system says nothing",
+        seen.text() + "; " + heard.text());
+
+    otherAudioPlaying = true;
+    postInterruptionBegan();
+    seen = stream.window(300ms, 600ms);
+    check(heard.is({{ActivityEvent::interruptionBegan, 0}}),
+        "an interruption is reported when it begins", heard.text());
+
+    postInterruptionEnded(true);
+    seen = stream.window(400ms, 1000ms);
+    check(heard.is({{ActivityEvent::interruptionBegan, 0},
+              {ActivityEvent::interruptionEnded, 1}}),
+        "its end is reported with the advice to resume", heard.text());
+
+    // The end that advises nothing is reported as it is, though the sink
+    // stays muted while the other app plays.
+    heard.events.clear();
+    postInterruptionBegan();
+    postInterruptionEnded(false);
+    seen = stream.window(400ms, 800ms, true);
+    check(heard.is({{ActivityEvent::interruptionBegan, 0},
+              {ActivityEvent::interruptionEnded, 0}}),
+        "an end that advises no resuming is reported as that", heard.text());
+    otherAudioPlaying = false;
+    (void)stream.untilPlayed(recoveryLimit);
+
+    // An end that a later beginning overtook is not reported: the session is
+    // another app's again.
+    heard.events.clear();
+    postInterruptionBegan();
+    seen = stream.window(300ms, 400ms);
+    heard.events.clear();
+    postInterruptionEnded(true);
+    postInterruptionBegan();
+    seen = stream.window(400ms, 800ms, true);
+    check(heard.is({{ActivityEvent::interruptionBegan, 0}}),
+        "an end that a new interruption overtook is not reported",
+        heard.text());
+    postInterruptionEnded(true);
+    (void)stream.untilPlayed(recoveryLimit);
+
+    // The output device going away is reported, in order with the rest; a
+    // device arriving is not a loss.
+    heard.events.clear();
+    postRouteChange(false);
+    seen = stream.window(300ms, 400ms, true);
+    check(heard.events.empty(), "a new output device is not reported",
+        heard.text());
+    postRouteChange(true);
+    seen = stream.window(300ms, 400ms, true);
+    check(heard.is({{ActivityEvent::routeLost, 0}}),
+        "the loss of the output device is reported once", heard.text());
+    stream.close();
+}
+
+/* The media mode keeps the audio session when the guest releases its stream,
+ * as Android's output does after a few seconds without sound, so that the
+ * guest's next stream needs no new activation from the background. The
+ * session goes back when the guest is quiesced, and when the mode leaves with
+ * no stream. */
+void theMediaModeKeepsTheSessionAcrossAStreamRelease()
+{
+    routeComesBack();
+    otherAudioPlaying = false;
+    const auto background = std::make_shared<AudioBackground>();
+    Stream stream(background);
+
+    check(stream.open(), "the stream opens in front");
+    auto seen = stream.window(300ms, 600ms);
+    check(seen.playing(), "the stream plays in front", seen.text());
+    auto gone = deactivations.load();
+    stream.close();
+    check(deactivations.load() > gone,
+        "in front, releasing the stream gives the audio session back");
+
+    gone = deactivations.load();
+    auto taken = activations.load();
+    background->setMode(BackgroundMode::media);
+    stream.idle(200ms);
+    check(activations.load() == taken + 1,
+        "the media mode claims the audio session at once",
+        std::to_string(activations.load() - taken) + " activations");
+    check(deactivations.load() == gone, "and gives nothing back");
+
+    check(stream.open(), "the stream opens in the media mode");
+    seen = stream.window(300ms, 600ms);
+    check(seen.playing(), "the stream plays in the media mode", seen.text());
+    stream.close();
+    check(deactivations.load() == gone,
+        "in the media mode, releasing the stream keeps the audio session");
+    check(stream.open(), "the guest's next stream opens after the gap");
+    seen = stream.window(300ms, 600ms);
+    check(seen.playing(), "and plays", seen.text());
+    stream.close();
+    check(deactivations.load() == gone,
+        "the session is kept across the second release too");
+
+    // The guest is quiesced: nothing is kept for it.
+    stream.reset();
+    check(deactivations.load() > gone,
+        "quiescing the guest gives the audio session back");
+
+    // A remote Play asks for the mode again before the guest wakes: the
+    // session lost with the quiesce is claimed first.
+    taken = activations.load();
+    background->setMode(BackgroundMode::media);
+    stream.idle(200ms);
+    check(activations.load() == taken + 1,
+        "asking for the media mode again claims a session the quiesce took",
+        std::to_string(activations.load() - taken) + " activations");
+    taken = activations.load();
+    background->setMode(BackgroundMode::media);
+    stream.idle(200ms);
+    check(activations.load() == taken,
+        "and asking again while it is held claims nothing more");
+
+    // The mode leaves with no stream: nothing is kept.
+    gone = deactivations.load();
+    background->setMode(BackgroundMode::front);
+    stream.idle(200ms);
+    check(deactivations.load() > gone,
+        "leaving the media mode with no stream gives the session back");
+}
+
+/* A paused output plays nothing and holds no session, and the device paces
+ * the guest, which never sees an error, so that the system can suspend the
+ * application even if the guest went on sounding. */
+void thePausedModePlaysNothingAndHoldsNoSession()
+{
+    routeComesBack();
+    otherAudioPlaying = false;
+    const auto background = std::make_shared<AudioBackground>();
+    DeviceGuest guest(3600, background);
+    check(guest.open(), "the guest's stream opens before the pause");
+    auto seen = guest.window(500ms, 1500ms);
+    check(seen.playing() && seen.nominal(), "the guest plays before the pause",
+        seen.text());
+
+    auto gone = deactivations.load();
+    background->setMode(BackgroundMode::paused);
+    seen = guest.window(400ms, 1500ms);
+    check(seen.scheduled == 0, "a paused output plays nothing", seen.text());
+    check(seen.nominal(),
+        "the guest's frame position keeps its rate while it is paused",
+        seen.text());
+    check(guest.errors() == 0, "the paused output fails no period");
+    check(deactivations.load() > gone,
+        "a paused output gives the audio session back");
+
+    // A stream the guest starts while paused takes no session either.
+    guest.close();
+    auto taken = activations.load();
+    check(guest.open(), "the guest's stream opens while paused");
+    seen = guest.window(300ms, 1500ms);
+    check(seen.scheduled == 0 && seen.nominal(),
+        "a stream that starts while paused plays nothing at the guest's rate",
+        seen.text());
+    check(activations.load() == taken, "and takes no audio session");
+    check(guest.errors() == 0, "and fails no period");
+
+    // The pause ends under a running stream: it plays again, from the session
+    // the output takes for it.
+    background->setMode(BackgroundMode::front);
+    seen = guest.window(500ms, 1500ms);
+    check(seen.playing() && seen.nominal(),
+        "the stream plays again once the pause ends", seen.text());
+    check(activations.load() > taken, "with a session taken for it");
+    check(guest.errors() == 0, "and no period failed");
+    guest.close();
+}
+
+/* An interruption that begins while the output is paused mutes nothing and
+ * takes nothing; the pause ends into the interruption as a start would, muted
+ * while the other app plays. */
+void aPauseThatEndsDuringAnInterruptionStaysMuted()
+{
+    routeComesBack();
+    otherAudioPlaying = false;
+    const auto background = std::make_shared<AudioBackground>();
+    Heard heard(background);
+    DeviceGuest guest(3600, background);
+    check(guest.open(), "the guest's stream opens before the pause");
+    auto seen = guest.window(500ms, 1000ms);
+    check(seen.playing(), "the guest plays before the pause", seen.text());
+    background->setMode(BackgroundMode::paused);
+    seen = guest.window(400ms, 1000ms);
+    check(seen.scheduled == 0 && seen.nominal(), "the output is paused",
+        seen.text());
+
+    otherAudioPlaying = true;
+    auto taken = activations.load();
+    postInterruptionBegan();
+    seen = guest.window(300ms, 1000ms);
+    check(activations.load() == taken && seen.scheduled == 0 &&
+            seen.nominal(),
+        "an interruption during the pause takes no session and plays nothing",
+        seen.text());
+    check(heard.is({{ActivityEvent::started, 0},
+              {ActivityEvent::interruptionBegan, 0}}),
+        "and is reported", heard.text());
+
+    background->setMode(BackgroundMode::front);
+    seen = guest.window(400ms, 1500ms);
+    check(seen.muted() && activations.load() == taken,
+        "the pause ends into the interruption muted, taking no session from "
+        "the app that plays",
+        seen.text());
+    check(guest.errors() == 0, "and failing no period");
+
+    otherAudioPlaying = false;
+    seen = guest.window(recoveryLimit + 500ms, 1500ms);
+    check(seen.playing() && activations.load() > taken,
+        "it plays once that app has stopped", seen.text());
+    guest.close();
+}
+
 int main()
 {
     @autoreleasepool {
@@ -1920,6 +2213,10 @@ int main()
         aConnectionThatRaisesLeavesNoObserverBehind();
         refusedActivationAtStartIsTriedAgain();
         aSessionThatNeverActivatesIsReported();
+        theHostHearsInterruptionsAndRouteLoss();
+        theMediaModeKeepsTheSessionAcrossAStreamRelease();
+        thePausedModePlaysNothingAndHoldsNoSession();
+        aPauseThatEndsDuringAnInterruptionStaysMuted();
     }
     std::printf("%s: %d failure(s)\n", failures == 0 ? "PASS" : "FAIL",
         failures);

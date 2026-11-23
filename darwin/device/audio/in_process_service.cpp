@@ -19,13 +19,14 @@ std::unique_ptr<uml::gpu::InProcessVhostUserService> makeInProcessService(
             auto clock = makePeriodClock();
             auto sink = options.output == OutputMode::null
                 ? makeNullPlaybackSink()
-                : makeApplePlaybackSink(clock);
+                : makeApplePlaybackSink(clock, options.background);
             auto capture = options.microphone
                 ? makeMicrophoneCaptureSource(
                       options.microphone, makeAppleMicrophoneInput(), clock)
                 : makeSilentCaptureSource();
             return std::make_unique<VirtioSoundDevice>(
-                std::move(sink), std::move(capture), std::move(clock));
+                std::move(sink), std::move(capture), std::move(clock),
+                options.background);
         });
 }
 

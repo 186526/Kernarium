@@ -23,3 +23,8 @@ void postInterruptionBegan();
 // What the system posts when the interrupter lets go, with its advice on
 // resuming.
 void postInterruptionEnded(bool shouldResume);
+
+// What the system posts when the audio route changes for a reason: the output
+// device the session played on is gone (headphones removed), or another one is
+// there.
+void postRouteChange(bool oldDeviceUnavailable);

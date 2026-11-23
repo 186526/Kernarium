@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 
+#include "audio_background.hpp"
 #include "period_clock.hpp"
 
 #include <cstdint>
@@ -76,9 +77,12 @@ public:
         PlaybackCompletion& completion) = 0;
 };
 
-/* The Apple output; `waker` is the device's. */
+/* The Apple output; `waker` is the device's. `background`, when given, sets
+ * the output's mode in the background and hears what the output learns from
+ * the system (the interruptions and route losses of iOS's audio session). */
 [[nodiscard]] std::unique_ptr<PlaybackSink> makeApplePlaybackSink(
-    std::shared_ptr<const Waker> waker);
+    std::shared_ptr<const Waker> waker,
+    std::shared_ptr<AudioBackground> background = {});
 
 /* An output that plays nothing: every period is discarded, and the device
  * completes it at the rate real playback would. For runs that must be silent,
