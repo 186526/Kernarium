@@ -15,6 +15,15 @@ archive, and no other build is checked. The application must:
     Config/Developer.local.xcconfig.example names, in any letter case, are
     refused: a copy of the example that nobody edited would otherwise ship a
     link to it;
+  - offer Send feedback (the email sheet) only to a receiver of the maker's own:
+    the build writes the address to Info.plist under AndariumFeedbackAddress
+    where the ignored local configuration names one. No key, or an empty one, is
+    no Send feedback. An address the mail cannot go to (the shape of
+    SendFeedbackMail.isWellFormed), the reserved example domains that
+    Config/Feedback.local.xcconfig.example names and the reserved top-level
+    domains .example, .invalid, .localhost and .test, in any letter case, are
+    refused: a copy of the example that nobody edited would otherwise send the
+    mail to it;
   - read the version file of its updates (the update notice) only at the
     maker's own address: the build writes the host, the path and the link
     hosts to Info.plist under UpdateSourceHost, UpdateSourcePath and
@@ -70,6 +79,18 @@ FOLLOW_X_HANDLE = re.compile(r"[A-Za-z0-9_]{1,15}")
 FOLLOW_X_EXAMPLE = "example_handle"
 
 
+# The Info.plist key the build writes the Send feedback receiver to
+# (Andarium/Config/Andarium.xcconfig), and the shape SendFeedbackMail.isWellFormed
+# accepts: a local part of 1 to 64 letters, digits and `. _ % + -` that starts and
+# ends with a letter or digit and has no two dots in a row, then dot-separated
+# labels of 1 to 63 letters, digits and hyphens (none starts or ends with a
+# hyphen), the last of 2 or more letters; 254 bytes at most.
+FEEDBACK_KEY = "AndariumFeedbackAddress"
+FEEDBACK_ADDRESS = re.compile(
+    r"[A-Za-z0-9](?:[A-Za-z0-9._%+-]{0,62}[A-Za-z0-9])?@"
+    r"(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}")
+
+
 # The Info.plist keys the build writes the update notice's address to
 # (GuestHost/Config/Update.xcconfig, GuestHost/Core's UpdateConfiguration).
 UPDATE_HOST_KEY = "UpdateSourceHost"
@@ -81,6 +102,9 @@ UPDATE_SCHEMES_KEY = "LSApplicationQueriesSchemes"
 UPDATE_SCHEMES = ("altstore", "sidestore")
 # What Update.local.xcconfig.example names: the domains RFC 2606 reserves.
 UPDATE_EXAMPLE_DOMAINS = ("example.com", "example.org", "example.net")
+# The top-level domains RFC 2606 and RFC 6761 reserve: no mailbox is at one, so
+# a receiver there is a placeholder whatever its name.
+PLACEHOLDER_TLDS = ("example", "invalid", "localhost", "test")
 
 
 # What a path names about the machine that built the code: the account whose
@@ -181,6 +205,33 @@ def follow_x_problems(info: dict) -> list[str]:
         return [
             f"Info.plist: {FOLLOW_X_KEY} is the example handle of "
             "Developer.local.xcconfig.example; name the developer's own, or none"
+        ]
+    return []
+
+
+def is_feedback_address(address: object) -> bool:
+    return (isinstance(address, str) and len(address.encode("utf-8")) <= 254
+            and FEEDBACK_ADDRESS.fullmatch(address) is not None and ".." not in address.split("@")[0])
+
+
+def feedback_problems(info: dict) -> list[str]:
+    """What is wrong with the receiver of Send feedback; nothing for no Send feedback."""
+    if FEEDBACK_KEY not in info:
+        return []
+    address = info[FEEDBACK_KEY]
+    if address == "":
+        return []
+    if not is_feedback_address(address):
+        return [
+            f"Info.plist: {FEEDBACK_KEY} is not an address the mail can go to "
+            "(a local part, @, then dot-separated labels)"
+        ]
+    domain = address.rpartition("@")[2].lower()
+    if is_example_domain(domain) or domain.rpartition(".")[2] in PLACEHOLDER_TLDS:
+        return [
+            f"Info.plist: {FEEDBACK_KEY} is a placeholder address, the example one of "
+            "Feedback.local.xcconfig.example or one at a domain reserved for examples; "
+            "name the maker's own receiver, or none"
         ]
     return []
 
@@ -456,7 +507,7 @@ def main() -> int:
         emit(f"{app}: has no readable Info.plist", error=True)
         return 1
 
-    problems = [f"{app.name}: {problem}" for problem in follow_x_problems(info) + update_problems(info)]
+    problems = [f"{app.name}: {problem}" for problem in follow_x_problems(info) + feedback_problems(info) + update_problems(info)]
     for binary in executables(app):
         name = binary.relative_to(app)
         # The application's own executable is stripped when Xcode archives it.
