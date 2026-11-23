@@ -40,6 +40,17 @@ protected:
 
   JitCompilerFamilies() = default;
 
+  /* The capabilities of the host that this compilation lowers for, read
+   * where the compiler is made and not at every use: a lookup of the active
+   * capabilities is a thread-local lookup, a call on Apple hosts, and a
+   * compilation is made and run under one set (the executor's scope). This
+   * hides the free function of the same name for the code of a family and
+   * of the compilers. */
+  [[nodiscard]] const ::uml::cpu::HostCapabilities &
+  host_capabilities() const noexcept {
+    return host_;
+  }
+
   void attach_family_emitter(void *emitter, bool *native_fp,
                              bool enable_gpr_cache) noexcept;
   void attach_link_resolver(void *context, LinkResolver resolver) noexcept;
@@ -387,6 +398,7 @@ private:
   void flush_gprs(std::uint16_t mask);
   void flush_vectors(std::uint32_t mask);
 
+  const ::uml::cpu::HostCapabilities &host_{::uml::cpu::host_capabilities()};
   std::array<GprSlot, resident_gpr_hosts.size()> gpr_slots_{};
   std::array<VectorSlot, resident_vector_hosts.size()> vector_slots_{};
   std::size_t gpr_host_limit_{a64_gpr_hosts};

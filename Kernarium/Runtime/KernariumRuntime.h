@@ -805,13 +805,18 @@ typedef void (*kernarium_runtime_set_location_receiver_callback_function)(
     kernarium_runtime_location_receiver_callback callback,
     void* context);
 
-/* Gives the guest's receiver the host's newest fix, which the receiver
- * repeats for ten seconds (an approximate fix for twenty minutes) and then
- * reports as no fix, and reports to the guest at once. A null `fix` drops the
- * held fix: the guest sees no fix until the next one. Returns 0, -ENODEV when
- * no guest with a receiver runs, or -EINVAL for a `struct_size` that does not
- * cover the struct, a time or a position outside its range. It may be called
- * from any thread with the receiver on or off. */
+/* Gives the guest's receiver the host's newest fix, and reports it to the
+ * guest at once. The receiver holds the fix and repeats it every epoch, with
+ * the epoch's time and an accuracy that widens as the fix ages, for twenty
+ * minutes (ten seconds for a precise fix moving at a walking pace or faster),
+ * and then reports no fix. A host with nothing new reports nothing: silence
+ * means unchanged. The receiver ages a measurement from the first time it is
+ * given it, so offering the same measurement again (a cached position) never
+ * makes it younger. A null `fix` drops the held fix: the guest sees no fix
+ * until the next one. Returns 0, -ENODEV when no guest with a receiver runs,
+ * or -EINVAL for a `struct_size` that does not cover the struct, a time or a
+ * position outside its range. It may be called from any thread with the
+ * receiver on or off. */
 typedef int (*kernarium_runtime_report_location_function)(
     const kernarium_runtime_location_fix* fix);
 

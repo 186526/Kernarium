@@ -439,7 +439,12 @@ The session's notices stack in one column: the hosted `SessionNoticesTests`
 check their order, their place clear of the statistics capsule and the side keys,
 the scrolling of a column taller than its room and that the application shows
 nothing for memory pressure (no notice on screen, none of its words in any
-language), and `FoldSessionHostingTests` checks a notice in every pose's HUD. The
+language), `NoticeBackingTests` that the notices' words reach 4.5:1 on their
+opaque card in both appearances and with Increase Contrast, that so do the
+words on their buttons, and that none of the six, nor the card that says
+Android is paused for lack of space, is drawn over glass (read from the
+layers a window draws), and
+`FoldSessionHostingTests` checks a notice in every pose's HUD. The
 runtime's own answer to memory pressure and the reports of it are checked by
 `runtime-memory-pressure-response`, `runtime-memory-pressure-exit` (a report
 after `exit()` destroyed ordinary statics), `kernarium-memory-pressure` and
@@ -1174,13 +1179,20 @@ its patch series and the target-files verifier's constants name the same
 settings and values; what the application then does is the image's to show.
 `guest-android-disks` (integration) boots the Linux test guest on a release
 and a data disk the library created. `gnss-hal-nmea`, `gnss-hal-policy`,
-`gnss-hal-engine`, `gnss-hal-entry` and `gnss-hal-callbacks` (unit) compile the
+`gnss-hal-engine`, `gnss-hal-entry`, `gnss-hal-callbacks` and `gnss-hal-device`
+(unit) compile the
 guest GNSS HAL's headers
 ([Location](../android/lineage-24/README.md#location)) against the host
 writer's own epochs: the reading of the stream, the reporting rules, the
 session and the AIDL entry points, with a pipe for the receiver and a counting
 wakelock, and with a framework callback that does not answer, so that no entry
 point waits for one and what the framework hears is the delivery contract's.
+`gnss-hal-device` reads the host device's own bytes in the driver's 256-byte
+buffers through the parser and the report pacer, while the host withdraws a
+position or steps its clock. `guest-gnss-holds-fix` runs the test-only launcher
+`uml-darwin-gnss-test`, the only one that takes `--location=silent:`
+(`launcher-gnss-test-location`; `launcher-host-device-refusals` shows the
+product launcher refuses it).
 
 A release candidate is qualified on its image, opt-in, on every engine that
 runs Android (the Mac gadgets and JIT engines, the iPad gadgets). A `SIGILL`
