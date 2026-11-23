@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 #
-# What the "Bug report" part says about the archive and its personal data
-# follows Andarium/README.md, "Reporting a problem".
+# The "Bug report" part follows Andarium/README.md, "Reporting a problem".
 
 name: Bug report
 description: Something in Andarium does not work.
@@ -150,45 +149,29 @@ body:
       value: |
         ## Bug report
 
-        A bug report shows what Andarium and Android did. Please make one right after the problem, while Android still runs.
+        **Do not attach a bug report to this issue.** Everything attached to an issue is public, and a file can stay reachable after you delete it. A bug report can hold your accounts, the apps you installed, notifications and logs.
 
-        1. In Android, open the side keys (the buttons on the screen's edge), then Settings, then Diagnostics, then Create bug report. It takes several minutes. Keep Andarium open until it ends.
-        2. In the share sheet, choose Save to Files.
-        3. In Files, tap the saved zip once to unpack it. Open the folder it makes.
-        4. Touch and hold the folder named `andarium` and choose Compress. Files makes `andarium.zip`.
-        5. Attach `andarium.zip` in the box below.
+        Send it from Andarium instead. It goes to the maintainer by e-mail and is not public. This needs **Andarium 1.2 or later** and a Mail account on your device. If you have an older version, update first, or say below that you could not send one.
 
-        On a computer: `unzip bugreport-*.zip "andarium/*"`, then `zip -r andarium.zip andarium`.
+        1. Post this issue and note its number.
+        2. While Android runs and the problem is there, open Send feedback. On Home, tap Info and choose Send feedback. In a running session, open the side keys (the buttons on the screen's edge), then Settings, then Diagnostics, then Send feedback.
+        3. Write this issue's number in the first line, for example "Issue 123", and describe the problem in a few words.
+        4. Attach the bug report with the Bug report button. It takes several minutes. Keep Andarium open until it ends.
+        5. Send the mail.
 
-        **Your privacy.** Everything you attach to an issue is public, and a file can stay reachable after you delete it.
-
-        - The `andarium` folder holds Andarium's own records: how the session ended, memory use, the choices made at start (such as AOT), and network and stall counts. After a crash or a failed boot it also holds the last lines the virtual machine's kernel printed, which can name programs that were running. It holds none of your accounts, messages or files.
-        - Everything else in the zip is Android's own report. It can hold account names, the apps you installed, notifications, logs, and your position if Location is on. **Do not attach it here.** If we need a part of it, we will ask for that part, and you can read it first.
-        - A screenshot or video can show your accounts and messages. Crop or blur what is private.
+        A screenshot or video you attach to this issue can show your accounts and messages. Crop or blur what is private.
   - type: dropdown
     id: report_status
     attributes:
       label: Bug report
       options:
-        - Attached below, the andarium folder only
-        - I cannot make one, because Android does not start or Andarium does not open
-        - I chose not to attach one
+        - I will send a bug report with Send feedback, and put this issue's number in it
+        - I could not send one, because Android does not start, I have no Mail account or I have an older version
+        - I chose not to send one
     validations:
       required: true
-  - type: textarea
-    id: records
-    attributes:
-      label: Bug report records
-      description: Drag andarium.zip here, or tap to add it. Attach only this file.
   - type: textarea
     id: more
     attributes:
       label: Anything else
       description: Screenshots, a screen recording, or anything else that helps.
-  - type: checkboxes
-    id: privacy
-    attributes:
-      label: Privacy
-      options:
-        - label: I have not attached Android's own bug report, or any part of it, to this issue, and I know that what I attach here is public.
-          required: true
