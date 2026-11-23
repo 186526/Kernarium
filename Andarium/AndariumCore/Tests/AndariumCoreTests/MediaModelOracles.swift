@@ -7,8 +7,17 @@ import Foundation
 // hold after every step of every sequence. An oracle reads the ghost (the
 // history of inputs, `MediaModelGhost.swift`) and what the machine emitted; an
 // invariant reads the shape of the state and of the world the effects built.
-// None of them asks the machine what it thinks: whether the guest can be asked
-// something, whether media plays and whether a card is kept are restated here.
+//
+// What the expectations are built from: the lifecycle events (`Sim.front`),
+// the guest's physical level (`World.guestSuspended`, set by the quiesce,
+// space-pauser and resume effects and by the inputs that start a kernel) and
+// the resumes outstanding. Whether the guest can be asked something, whether
+// media plays and whether a card is kept come from those and the ghost; the
+// machine's run is never consulted for them. What still reads the machine
+// compares the output under test with itself (the shape checks of I12, the
+// resume count, the position and the unchanged-state checks) or with the
+// world (I1, I3, the suspension), or selects which events apply (the
+// space-pause refusals, which the shell asks the machine first).
 
 enum Oracles {
     enum Cause { case event(Ev), timerFired }
@@ -17,16 +26,6 @@ enum Oracles {
     /// offers neither Pause nor Stop, in front) the next background edge still
     /// refuses to keep the guest running.
     static let carriedLossBound = 10.0
-
-    /// Whether Android's session can be asked something in this run.
-    static func canBeAsked(_ run: BackgroundMediaMachine.RunState) -> Bool {
-        switch run {
-        case .foreground(.awake, .none): true
-        case .backgroundMedia(_, let resuming): resuming == 0
-        case .backgroundWaking(.waitingForOutput, _, _, let resuming): resuming == 0
-        default: false
-        }
-    }
 
     static func check(_ cause: Cause, before: Sim, after: inout Sim, effects: [Sim.M.Effect]) {
         let machine = after.machine
@@ -73,7 +72,7 @@ enum Oracles {
         // the guest can be asked: debts carry what it cannot do now.
         if ev == .routeLost {
             let ghost = before.ghost
-            if canBeAsked(before.machine.run), before.env.mode == .media, ghost.evidence(at: before.now), let frame = ghost.frame,
+            if before.askable, before.env.mode == .media, ghost.evidence(at: before.now), let frame = ghost.frame,
                frame.deliverable {
                 let ended = dispatches.contains { $0.0 == .pause || $0.0 == .stop }
                 if !ended { after.fail("I7: route lost while the media plays, and nothing ended it") }
@@ -85,7 +84,7 @@ enum Oracles {
         // A BUFFERING frame that is new, and a route loss at once: a Pause,
         // whatever the machine's evidence says. A frame that repeats a wait
         // already reported renews nothing, and a masked output has none.
-        if ev == .routeLost, before.previous == .aBuffer, case .foreground(.awake, .none) = before.machine.run,
+        if ev == .routeLost, before.previous == .aBuffer, before.front, before.askable,
            before.env.mode == .media, before.ghost.live, before.now - before.ghost.renewedAt < 1,
            !(before.ghost.silent && before.ghost.outputRunning) {
             if !dispatches.contains(where: { $0.0 == .pause && $0.1 == Frames.a }) {
@@ -97,13 +96,14 @@ enum Oracles {
         }
 
         // I8: an interruption behind the edge always quiesces the guest, or
-        // owes the quiesce until the resume that is outstanding returns.
-        if ev == .intBegan {
-            switch before.machine.run {
-            case .backgroundMedia, .backgroundWaking:
-                if case .backgroundPaused = machine.run {} else { after.fail("I8: a background interruption did not quiesce") }
-            default: break
-            }
+        // owes the quiesce until the resume that is outstanding returns. The
+        // guest is behind the edge and not suspended (the world's level, from
+        // the lifecycle events and the effects); afterwards it is suspended,
+        // or a resume is outstanding and an assertion keeps the process
+        // scheduled until the quiesce is issued.
+        if ev == .intBegan, !before.front, before.ghost.live, !before.world.guestSuspended {
+            let owed = !after.outstanding.isEmpty && after.world.assertions.contains(.mediaQuiesce)
+            if !after.world.guestSuspended, !owed { after.fail("I8: a background interruption did not quiesce") }
         }
 
         // R1: a frame of an earlier run is not current.
@@ -121,8 +121,8 @@ enum Oracles {
             if case .none = machine.interruption {} else { after.fail("N8: a Pause or Stop left a recovery") }
         }
         // D6: a guest that starts behind the edge is paused at once.
-        if ev == .start, !before.machine.inForeground, case .noGuest = before.machine.run {
-            if case .backgroundPaused = machine.run {} else { after.fail("D6: a guest started behind the edge is not paused") }
+        if ev == .start, !before.front, !before.ghost.live {
+            if !after.world.guestSuspended { after.fail("D6: a guest started behind the edge is not paused") }
         }
     }
 
@@ -156,8 +156,10 @@ enum Oracles {
     /// A guest paused behind the edge wakes only for a session whose card is
     /// kept (I14).
     private static func checkWake(_ sim: inout Sim, before: Sim, effects: [Sim.M.Effect]) {
+        // A resume asked of a suspended guest while the application stays
+        // behind the edge is a wake (the return to the front is not).
         guard effects.contains(where: { if case .resumeGuest = $0 { return true }; return false }),
-              case .backgroundPaused = before.machine.run, case .backgroundWaking = sim.machine.run
+              !before.front, !sim.front, before.world.guestSuspended
         else { return }
         guard let package = sim.ghost.frame?.package, sim.ghost.cardKept(for: package, at: sim.now) else {
             sim.fail("I14: the guest was woken for a session whose card is not kept")
@@ -182,6 +184,25 @@ enum Oracles {
         if w.gpuHeld != m.gpuHeld { fail("I1: the hold is \(w.gpuHeld), the state says \(m.gpuHeld)") }
         if m.audio != w.audio { fail("I3: the machine's audio level is not the one set") }
         if m.audio != m.desiredAudio { fail("I3: the audio level \(m.audio) is not \(m.desiredAudio)") }
+        // And the level is the one the world's own facts call for: front in
+        // front or with no guest; behind the edge for media while the guest
+        // runs, paused once it is suspended or its quiesce is owed.
+        let expectedAudio: AudioBackground = !sim.ghost.live || sim.front ? .front
+            : (w.guestSuspended || w.assertions.contains(.mediaQuiesce) ? .paused : .media)
+        if w.audio != expectedAudio { fail("I3: the audio level is \(w.audio), the world's facts say \(expectedAudio)") }
+        // The state and the effects agree on whether the guest is suspended:
+        // a state that says paused with no quiesce asked of the runtime, or
+        // that keeps or runs the guest while it is suspended, is wrong.
+        switch m.run {
+        case .backgroundPaused(.none, let resuming, let owed):
+            if resuming == 0, owed == nil, !w.guestSuspended { fail("the state says the guest is paused, and nothing suspended it") }
+        case .backgroundMedia(_, let resuming):
+            if resuming == 0, w.guestSuspended { fail("the state keeps the guest running, and it is suspended") }
+        case .foreground(.awake, .none):
+            if w.guestSuspended { fail("the state runs the guest in front, and it is suspended") }
+        default:
+            break
+        }
         // The microphone.
         if w.micClosed != m.microphoneClosed { fail("mic: the effects and the state disagree") }
         if m.microphoneClosed {
@@ -294,9 +315,11 @@ enum Oracles {
             break
         }
         // The card and the verdict read one state (I14).
-        if let session = m.media.session, sim.ghost.live {
-            let playing = m.media.isPlayingNow(at: sim.now)
-            let rate = playing ? session.playbackRate : 0
+        if m.media.session != nil, sim.ghost.live, let frame = sim.ghost.frame {
+            // What plays is a session that says so with sound at the output
+            // (the history's own windows); the rate is 1 unless it waits.
+            let playing = sim.ghost.sounds(at: sim.now)
+            let rate: Double = playing && frame.rate != 0 ? 1 : 0
             if let plan = NowPlayingPlan.make(state: m.media, mode: .media, now: sim.now) {
                 if (plan.playback == .playing) != playing { fail("I14: the card and the state disagree on playing") }
                 if plan.rate != rate { fail("I14: the card's rate is \(plan.rate), not \(rate)") }
@@ -327,10 +350,14 @@ enum Oracles {
         let m = sim.machine
         guard sim.env.mode == .media, let frame = sim.ghost.frame, frame.playing else { return }
         for debt in sim.ghost.debts where debt.package == frame.package {
-            if debt.deliverable(by: frame), canBeAsked(m.run) {
+            if debt.deliverable(by: frame), sim.askable {
                 sim.fail("D3/D4/I7: a Pause owed to \(debt.package) (\(debt.kind)) was not delivered though the guest can be asked")
             }
-            if case .backgroundMedia = m.run {
+            // The guest runs behind the edge for the media: awake, with no
+            // resume outstanding, no wake under way and no quiesce owed.
+            let kept = !sim.front && sim.askable && !sim.world.assertions.contains(.mediaRemote)
+                && !sim.world.assertions.contains(.mediaQuiesce)
+            if kept {
                 let carried = !debt.deliverable(by: frame) && debt.kind == .routeLoss && sim.now - debt.since <= carriedLossBound
                 if debt.deliverable(by: frame) || carried {
                     sim.fail("D7/D3: the guest is kept running behind the edge with the end of \(debt.package) owed (\(debt.kind))")

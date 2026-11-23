@@ -369,7 +369,8 @@ controller's shell on a double that holds resumes and delivers a withdrawn timer
 late, and `MediaModelTests`, which runs every sequence of up to six lifecycle,
 media, audio and time events through the pure state machine behind that
 controller and checks its invariants and oracles after each (the oracles read a
-history of the inputs, never what the machine decided), with random walks of
+history of the inputs and the world the effects built, never what the
+machine decided), with random walks of
 eight to sixteen events over the same alphabet (`MEDIA_MODEL_SOAK` runs many
 more), a pair of audio levels merged away, and the sequences the reviews and the
 search once found replayed by name);

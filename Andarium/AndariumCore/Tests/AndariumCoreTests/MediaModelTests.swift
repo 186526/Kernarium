@@ -71,6 +71,11 @@ struct World {
     var marker = false
     var clockPaused = false
     var spacePauser = false
+    /// Whether the guest's processes are physically suspended: set by the
+    /// effects that suspend it (a quiesce, the space pauser's begin), cleared
+    /// when a resume is asked of it, a new kernel starts, or the pauser reports
+    /// that it left the guest running. The machine is never asked.
+    var guestSuspended = false
 }
 
 // MARK: The frames
@@ -131,6 +136,21 @@ struct Sim {
     var violations: [String] = []
     var trace: [Ev] = []
     var dispatched: [(AndroidMediaOp, String)] = []
+    /// Whether the application is in front, from the lifecycle events alone.
+    var front = true
+    /// The application was told it will terminate: no lifecycle callback
+    /// follows until a guest starts (the runtime does not know yet, and a
+    /// guest that starts means the process lives on).
+    var terminating = false
+    /// Every effect, in order, for the tests that judge their order. Off in
+    /// the search, which copies a `Sim` per state.
+    var logEffects = false
+    var effectLog: [M.Effect] = []
+
+    /// Whether a guest is running that can be asked something: the history
+    /// says it lives, the world's effects have not suspended it and no resume
+    /// of it is outstanding.
+    var askable: Bool { ghost.live && !world.guestSuspended && outstanding.isEmpty }
 
     /// A guest started and in front: the root of the exploration.
     static func started() -> Sim {
@@ -148,13 +168,19 @@ struct Sim {
     mutating func feed(_ input: M.Input) -> [M.Effect] {
         env.displayActive = world.display
         let before = machine
+        let askableBefore = askable
+        // A new kernel runs; the inputs say so, not the machine.
+        switch input {
+        case .guestDidStart, .guestDidRestart, .guestDidEnd: world.guestSuspended = false
+        default: break
+        }
         let effects = machine.handle(input, env: env, at: now)
-        absorb(effects, before: before, input: input)
+        if logEffects { effectLog += effects }
+        absorb(effects, before: before, input: input, askableBefore: askableBefore)
         return effects
     }
 
-    private mutating func absorb(_ effects: [M.Effect], before: M, input: M.Input) {
-        var quiesced = false
+    private mutating func absorb(_ effects: [M.Effect], before: M, input: M.Input, askableBefore: Bool) {
         for (index, effect) in effects.enumerated() {
             switch effect {
             case .holdGPU:
@@ -165,7 +191,7 @@ struct Sim {
                 world.gpuHeld = false
             case .quiesce, .beginSpacePauser:
                 if world.trim || world.throttle { fail("I2: \(effect) while the guest is throttled or trimmed") }
-                quiesced = true
+                world.guestSuspended = true
                 if case .beginSpacePauser = effect { world.spacePauser = true }
                 for kind in [M.AssertionKind.mediaGrace, .mediaRemote, .mediaQuiesce] where world.assertions.contains(kind) {
                     // A quiesce that is only now issued ends the assertion
@@ -187,9 +213,17 @@ struct Sim {
             case .waitDisplayOff: break
             case .flush: break
             case .armGPUHold: break
-            case .resumeGuest(let generation), .wakeForSpaceRetry(let generation): outstanding.append(generation)
+            case .resumeGuest(let generation):
+                outstanding.append(generation)
+                world.guestSuspended = false
+            case .wakeForSpaceRetry(let generation):
+                // The pauser wakes the guest to suspend it again at once: it
+                // stays the pauser's, and what it says in the meantime is
+                // not the host's concern.
+                outstanding.append(generation)
             case .resumeSpacePauser(let generation):
                 outstanding.append(generation)
+                world.guestSuspended = false
                 world.spacePauser = false
             case .endSpacePauser: world.spacePauser = false
             case .armMarker: world.marker = true
@@ -219,20 +253,17 @@ struct Sim {
                 if !env.mode.passesMediaThrough { fail("I4: dispatch in a mode that passes nothing") }
                 if !env.run.allowsMedia { fail("I4: dispatch while the run forbids media") }
                 if before.isSpacePaused { fail("I4: dispatch to a guest paused for space") }
-                if !before.guestRunning { fail("I4: dispatch with no guest") }
-                // The guest can be asked when it is awake before or after the
-                // input, or when the input is the resume that brings a woken
-                // guest back and nothing else is outstanding: what it asks
-                // goes out in that moment, whatever follows.
-                var back = false
-                if case .resumeCompleted = input, outstanding.isEmpty, case .backgroundWaking(.resuming, _, _, _) = before.run { back = true }
-                if !(Oracles.canBeAsked(before.run) || Oracles.canBeAsked(machine.run) || back) {
-                    fail("I4: dispatch while the guest cannot be asked (\(before.run))")
+                if !ghost.live { fail("I4: dispatch with no guest") }
+                // The guest can be asked when it was awake before the input or
+                // is awake at the effect (the world's own level, in the
+                // order the effects came): the resume that brings a woken
+                // guest back makes it awake, and what it asks goes out then.
+                if !(askableBefore || askable) {
+                    fail("I4: dispatch while the guest cannot be asked (suspended \(world.guestSuspended), \(outstanding.count) resumes outstanding)")
                 }
                 if machine.media.session?.package != package { fail("I4: dispatch to a package that is not the session's") }
             }
         }
-        _ = quiesced
     }
 
     private func isRestartReapply(_ input: M.Input) -> Bool {
@@ -285,19 +316,32 @@ struct Sim {
         case .cmdToggle: effects = feed(.remote(.togglePlayPause))
         case .cmdNext: effects = feed(.remote(.nextTrack))
         case .cmdSkip: effects = feed(.remote(.skipForward(seconds: 15)))
-        case .resign: effects = feed(.willResignActive)
+        case .resign:
+            guard !terminating else { return false }
+            effects = feed(.willResignActive)
         case .enterBackground:
+            guard !terminating else { return false }
+            front = false
             effects = feed(.didEnterBackground)
             if effects.contains(.waitDisplayOff) { effects += feed(.look) }
-        case .enterForeground: effects = feed(.willEnterForeground)
+        case .enterForeground:
+            guard !terminating else { return false }
+            front = true
+            effects = feed(.willEnterForeground)
         case .resumeReturns:
             guard !outstanding.isEmpty else { return false }
-            effects = feed(.resumeCompleted(generation: outstanding.removeFirst()))
+            let generation = outstanding.removeFirst()
+            // The last resume returns: the guest runs, and the space pauser,
+            // if it still holds the guest, suspends it again after a retry.
+            if outstanding.isEmpty { world.guestSuspended = world.spacePauser }
+            effects = feed(.resumeCompleted(generation: generation))
         case .oldResumeReturns:
             guard !orphans.isEmpty else { return false }
             effects = feed(.resumeCompleted(generation: orphans.removeFirst()))
         case .restart:
-            guard ghost.live else { return false }
+            // A guest reboots itself only while it runs (a resume that fails
+            // to restore it comes back as a new kernel, and then it runs).
+            guard ghost.live, !world.guestSuspended else { return false }
             staleRun = runId
             runId += 1
             effects = feed(.guestDidRestart)
@@ -312,6 +356,7 @@ struct Sim {
             // A guest may start after the application was told it will
             // terminate: the runtime does not know yet.
             guard !ghost.live else { return false }
+            terminating = false
             staleRun = runId
             runId += 1
             effects = feed(.guestDidStart)
@@ -323,14 +368,16 @@ struct Sim {
         case .spaceRunning:
             guard world.spacePauser, machine.isSpacePaused else { return false }
             world.spacePauser = false
+            world.guestSuspended = false
             effects = feed(.spacePauseRunning)
         case .resumeSpace:
-            guard world.spacePauser, machine.inForeground, machine.canResumeFromSpacePause else { return false }
+            guard world.spacePauser, front, machine.canResumeFromSpacePause else { return false }
             effects = feed(.resumeFromSpacePause)
         case .spaceRetry:
             guard world.spacePauser, machine.canWakeForSpaceRetry else { return false }
             effects = feed(.spaceRetryWake)
         case .terminate:
+            terminating = true
             effects = feed(.willTerminate)
             orphans += outstanding
             outstanding = []
@@ -465,7 +512,7 @@ enum Explorer {
         for kind in BackgroundMediaMachine.TimerKind.allCases {
             if let armed = sim.world.timers[kind] { parts.append("t\(kind)\(remaining(armed.due, sim.now))") }
         }
-        parts.append("w\(sim.world.display)\(sim.world.spacePauser)\(sim.outstanding.count)\(min(sim.orphans.count, 2))\(sim.staleRun >= 0)")
+        parts.append("w\(sim.world.display)\(sim.world.spacePauser)\(sim.outstanding.count)\(min(sim.orphans.count, 2))\(sim.staleRun >= 0)\(sim.world.guestSuspended)\(sim.front)")
         parts.append("m\(sim.env.mode)")
         let g = sim.ghost
         parts.append("g\(g.live)\(g.outputRunning)\(g.silent)\(g.personPaused)\(g.beganSinceStart)\(g.cancelSinceBegan)\(g.endedYes)\(sim.observed.paused)\(g.userPlay)\(g.selectedOtherSinceBegan)\(g.beganPackage?.suffix(1) ?? "-")")
@@ -707,7 +754,7 @@ struct MediaMergedDeliveryTests {
     private static func pairs(for sim: Sim) -> [(Ev, Ev)] {
         var pairs: [(Ev, Ev)] = []
         let media = sim.machine.media
-        if sim.machine.guestRunning {
+        if sim.ghost.live {
             // The output-wide silence is the level the runtime reports; a
             // silence that is gone when the receiver looks leaves no trace.
             // The other way round it does: what sounded for a moment is on
