@@ -627,7 +627,8 @@ final class AppModel {
     /// decided it.
     var pointerAsTouchToKeep: Bool? { pointerAsTouchDecidedByLaunch ? nil : pointerAsTouch }
     /// Settings' "Side keys opacity when idle": the closed keys' opacity once
-    /// left alone, from 0 to 1. Kept for the install (`SideKeysPreference`).
+    /// left alone, from the floor (0.2) to 1. Kept for the install
+    /// (`SideKeysPreference`).
     var sideKeysIdleOpacity = SideKeysPreference.defaultIdleOpacity
     /// The launch decided it (automation): the value belongs to that run and
     /// is not kept.

@@ -13,10 +13,14 @@ struct SideKeysPreferenceTests {
     }
 
     /// The default is one constant: a fresh install and an update read it until
-    /// the person sets a value, and it is fully opaque, so the keys do not fade.
-    @Test func theDefaultLeavesTheClosedKeysOpaque() {
-        #expect(SideKeysPreference.defaultIdleOpacity == 1)
+    /// the person sets a value. It lies between the floor and opaque, on one of
+    /// the slider's steps.
+    @Test func theDefaultIsSixtyPercentUntilThePersonSetsOne() {
+        #expect(SideKeysPreference.defaultIdleOpacity == 0.6)
         #expect(SideKeysPreference.minimumIdleOpacity ... 1 ~= SideKeysPreference.defaultIdleOpacity)
+        let steps = (SideKeysPreference.defaultIdleOpacity - SideKeysPreference.minimumIdleOpacity)
+            / SideKeysPreference.idleOpacityStep
+        #expect(abs(steps - steps.rounded()) < 1e-9, "the default is not one of the slider's steps")
         #expect(SideKeysPreference(defaults: defaults()).idleOpacity == SideKeysPreference.defaultIdleOpacity)
     }
 
@@ -38,20 +42,24 @@ struct SideKeysPreferenceTests {
             == SideKeysPreference.defaultIdleOpacity)
     }
 
-    /// The floor is one constant: the faintest a value goes, kept or stored.
-    @Test func theFloorIsOutOfSightAndNothingGoesAboveOpaque() {
-        #expect(SideKeysPreference.minimumIdleOpacity == 0)
+    /// The floor is one constant: the faintest a value goes, kept or stored. A
+    /// stored value below it, which no slider writes, is read as the floor.
+    @Test func theFloorIsTwentyPercentAndNothingGoesAboveOpaque() {
+        #expect(SideKeysPreference.minimumIdleOpacity == 0.2)
         let floor = SideKeysPreference.minimumIdleOpacity
         let store = defaults()
         let preference = SideKeysPreference(defaults: store)
         preference.keep(floor)
         #expect(preference.idleOpacity == floor)
-        preference.keep(floor - 1)
+        preference.keep(floor - 0.1)
         #expect(preference.idleOpacity == floor)
         preference.keep(3)
         #expect(preference.idleOpacity == 1)
         #expect(SideKeysPreference.clampedIdleOpacity(.nan) == 1)
-        store.set(floor - 0.5, forKey: SideKeysPreference.key)
-        #expect(preference.idleOpacity == floor)
+        for below in [0.0, 0.1, -0.5] {
+            store.set(below, forKey: SideKeysPreference.key)
+            #expect(preference.idleOpacity == floor, "a stored \(below) is not read as the floor")
+            #expect(preference.launch(automated: false).idleOpacity == floor)
+        }
     }
 }

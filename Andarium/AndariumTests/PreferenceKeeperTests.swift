@@ -280,9 +280,9 @@ struct PreferenceKeeperTests {
             try await written(by: keeper)
             #expect(SideKeysPreference(defaults: defaults).idleOpacity == 0.4)
             // The write re-armed the observation.
-            model.sideKeysIdleOpacity = 0.2
+            model.sideKeysIdleOpacity = 0.3
             try await written(by: keeper)
-            #expect(SideKeysPreference(defaults: defaults).idleOpacity == 0.2)
+            #expect(SideKeysPreference(defaults: defaults).idleOpacity == 0.3)
             // What is written stays within what the setting allows.
             model.sideKeysIdleOpacity = SideKeysPreference.minimumIdleOpacity - 3
             try await written(by: keeper)
@@ -303,7 +303,7 @@ struct PreferenceKeeperTests {
             let keeper = PreferenceKeeper(model: model, defaults: defaults)
             keeper.start()
 
-            model.sideKeysIdleOpacity = 0.6
+            model.sideKeysIdleOpacity = 0.8
             model.session.showStats = true
             await keeper.pending?.value
             keeper.keep()

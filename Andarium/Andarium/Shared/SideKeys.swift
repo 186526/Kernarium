@@ -328,8 +328,7 @@ struct ClosedKeys: View {
     let space: Namespace.ID
     let leading: Bool
     /// How much of the keys shows ("Side keys opacity when idle"). Only what
-    /// is drawn fades: a view at no opacity takes no touches, and the keys
-    /// must still open and move where they are when out of sight.
+    /// is drawn fades: the keys take their touches where they are.
     var opacity: Double = 1
 
     var body: some View {

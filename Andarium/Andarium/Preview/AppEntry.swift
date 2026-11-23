@@ -419,6 +419,10 @@ struct AppEntry {
                     case "session-setup": .setup
                     case "session-off": .off
                     case "session-keyboard": .search
+                    // `-androidScreen light|dark` puts the closed keys over the
+                    // launcher's search or the setup screen.
+                    case "session" where UserDefaults.standard.string(forKey: "androidScreen") == "light": .search
+                    case "session" where UserDefaults.standard.string(forKey: "androidScreen") == "dark": .setup
                     default: .home
                     }
                 }()

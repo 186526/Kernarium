@@ -11,13 +11,12 @@ public struct SideKeysPreference {
     /// The stored value's key in the defaults database.
     public static let key = "andarium.sideKeysIdleOpacity"
 
-    /// The faintest the closed keys go: out of sight. They still take their
-    /// touches where they are (`ClosedKeys` fades what it draws, not the place
-    /// it takes touches in).
-    public static let minimumIdleOpacity = 0.0
+    /// The faintest the closed keys go, and the faintest the slider reaches.
+    /// A stored or stated value below it reads as it.
+    public static let minimumIdleOpacity = 0.2
     /// What the closed keys fade to until the person sets one, on a fresh
-    /// install and an update alike: fully opaque, so they do not fade.
-    public static let defaultIdleOpacity = 1.0
+    /// install and an update alike. It is one of the slider's steps.
+    public static let defaultIdleOpacity = 0.6
     /// The slider's steps.
     public static let idleOpacityStep = 0.1
 
@@ -53,8 +52,8 @@ public struct SideKeysPreference {
         automated ? Launch(idleOpacity: 1, keepsChanges: false) : Launch(idleOpacity: idleOpacity, keepsChanges: true)
     }
 
-    /// Between out of sight and fully opaque; a value that is no number is
-    /// fully opaque.
+    /// Between the floor and fully opaque; a value that is no number is fully
+    /// opaque.
     public static func clampedIdleOpacity(_ opacity: Double) -> Double {
         guard opacity.isFinite else { return 1 }
         return min(max(opacity, minimumIdleOpacity), 1)

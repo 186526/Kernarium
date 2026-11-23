@@ -440,8 +440,8 @@ struct SessionSettingsSheet: View {
 
     // MARK: Side keys
 
-    /// How far the closed side keys fade once left alone, out of sight at 0
-    /// (`SideKeysOverlay`).
+    /// How far the closed side keys fade once left alone, from 20 to 100
+    /// percent (`SideKeysOverlay`).
     private var sideKeys: some View {
         Section {
             VStack(alignment: .leading, spacing: 6) {

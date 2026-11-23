@@ -24,15 +24,16 @@ struct SideKeysFadeTests {
             var fade = SideKeysFade()
             fade[keyPath: setting] = true
             #expect(fade.keepsKeysOpaque, "\(setting)")
-            #expect(fade.opacity(idle: true, idleOpacity: 0) == 1, "\(setting)")
+            #expect(fade.opacity(idle: true, idleOpacity: 0.3) == 1, "\(setting)")
             fade[keyPath: setting] = false
-            #expect(fade.opacity(idle: true, idleOpacity: 0) == 0, "\(setting)")
+            #expect(fade.opacity(idle: true, idleOpacity: 0.3) == 0.3, "\(setting)")
         }
     }
 
     @Test func theOpacityStaysWithinWhatTheSettingAllows() {
         let fade = SideKeysFade()
         #expect(fade.opacity(idle: true, idleOpacity: -2) == SideKeysPreference.minimumIdleOpacity)
+        #expect(fade.opacity(idle: true, idleOpacity: 0) == SideKeysPreference.minimumIdleOpacity)
         #expect(fade.opacity(idle: true, idleOpacity: 7) == 1)
         #expect(fade.opacity(idle: true, idleOpacity: .nan) == 1)
     }

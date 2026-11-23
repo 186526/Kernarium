@@ -19,7 +19,7 @@ final class SideKeysIdleUITests: XCTestCase {
     /// second, and some to spare.
     private var faded: TimeInterval { TimeInterval(wait) + 1.5 }
     /// The share of bright pixels the keys have at least while whole, and the
-    /// most they have once faded to 20 percent or less.
+    /// most they have once faded to the floor (20 percent).
     private let wholeShare = 0.08
     private let fadedShare = 0.03
 
@@ -96,16 +96,20 @@ final class SideKeysIdleUITests: XCTestCase {
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
     }
 
-    // MARK: The default
+    // MARK: The preview's start
 
+    /// The preview is a harness: unless a launch states an opacity its closed
+    /// keys stay whole, so that no picture of them catches a fade. (What a
+    /// person's launch fades to by default is the model's and the store's:
+    /// `SideKeysPreferenceTests` and `LaunchEnvironmentTests`.)
     @MainActor
-    func testTheClosedKeysStayWholeUntilThePersonChoosesOtherwise() {
+    func testThePreviewKeepsTheKeysWholeUnlessALaunchStatesOtherwise() {
         let app = launch("session")
         let keys = keys(in: app)
         landed(keys)
         assertWhole(keys, "at the start")
         Thread.sleep(forTimeInterval: faded)
-        assertWhole(keys, "after the wait, with nothing chosen")
+        assertWhole(keys, "after the wait, with no opacity stated")
     }
 
     // MARK: The fade
@@ -144,21 +148,6 @@ final class SideKeysIdleUITests: XCTestCase {
         assertFaded(keys, "after a drag and the wait")
     }
 
-    @MainActor
-    func testAtZeroTheKeysAreOutOfSightAndStillOpenFromTheirPlace() {
-        let app = launch("session", opacity: 0)
-        let keys = keys(in: app)
-        landed(keys)
-        Thread.sleep(forTimeInterval: faded)
-        assertFaded(keys, "after the wait at 0 percent")
-        XCTAssertTrue(keys.exists, "the keys left the accessibility tree")
-        // A touch where they are, with nothing drawn there, opens them.
-        keys.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
-        XCTAssertTrue(
-            app.descendants(matching: .any)["side-keys-power"].waitForExistence(timeout: 5),
-            "a touch on the keys at 0 percent did not open them")
-    }
-
     // MARK: Settings
 
     /// The row's slider, scrolled to.
@@ -176,17 +165,24 @@ final class SideKeysIdleUITests: XCTestCase {
 
     @MainActor
     func testTheRowIsOneLabelledSliderInTenPercentSteps() {
-        let app = launch("settings-side-keys")
+        let app = launch("settings-side-keys", opacity: 60)
         let slider = slider(in: app)
         let title = "Side keys opacity when idle"
         XCTAssertEqual(slider.label, title, "the slider carries the row's title")
-        XCTAssertEqual(slider.value as? String, "100%", "nobody chose: the keys do not fade")
+        XCTAssertEqual(slider.value as? String, "60%", "the value the launch stated")
         slider.adjust(toNormalizedSliderPosition: 0.33)
-        XCTAssertEqual(slider.value as? String, "30%", "a position between steps snaps to one")
+        XCTAssertEqual(slider.value as? String, "50%", "a position between steps snaps to one")
         slider.adjust(toNormalizedSliderPosition: 0)
-        XCTAssertEqual(slider.value as? String, "0%")
+        XCTAssertEqual(slider.value as? String, "20%", "the slider's floor")
         slider.adjust(toNormalizedSliderPosition: 1)
         XCTAssertEqual(slider.value as? String, "100%")
+    }
+
+    /// A value below the floor, as a launch can state one, is read as the floor.
+    @MainActor
+    func testAValueBelowTheFloorReadsAsTheFloor() {
+        let app = launch("settings-side-keys", opacity: 0)
+        XCTAssertEqual(slider(in: app).value as? String, "20%")
     }
 
     @MainActor
@@ -198,11 +194,11 @@ final class SideKeysIdleUITests: XCTestCase {
         let settings = app.buttons["Settings"]
         XCTAssertTrue(settings.waitForExistence(timeout: 10), "the side keys have no Settings")
         settings.tap()
-        slider(in: app).adjust(toNormalizedSliderPosition: 0.2)
+        slider(in: app).adjust(toNormalizedSliderPosition: 0)
         app.buttons["Done"].tap()
         XCTAssertTrue(keys.waitForExistence(timeout: 10))
         Thread.sleep(forTimeInterval: faded)
-        assertFaded(keys, "after Settings chose 20 percent")
+        assertFaded(keys, "after Settings chose the floor")
     }
 
     // MARK: The tip
