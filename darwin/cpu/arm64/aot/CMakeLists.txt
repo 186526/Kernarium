@@ -337,7 +337,7 @@ endif()
 # source with them instead (UML_AOT_RUNTIME_TARGET names the one a composition
 # links); tests that exercise the switches use only that one.
 function(_uml_aot_add_runtime TARGET DIAGNOSTICS)
-    add_library(${TARGET} OBJECT aot_runtime.cpp)
+    add_library(${TARGET} OBJECT aot_runtime.cpp aot_cross_access.cpp)
     uml_declare_architecture_target(${TARGET} cpu gadget)
     target_link_libraries(${TARGET}
         PUBLIC uml_arm64_aot_framework

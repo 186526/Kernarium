@@ -816,14 +816,21 @@ through the executor's TLB and `StaticGuestMemory::fetch`.
   through the executor on a miss (a scalar of more than one byte indexes the
   entry by its last byte and compares the tag with its first, so a page
   crossing misses; a stack access with an immediate offset inside one aligned
-  16-byte granule cannot cross a page and is probed by its first byte);
+  16-byte granule cannot cross a page and is probed by its first byte). A
+  miss on a load or store of general or vector registers (one register or a
+  pair, any offset or writeback) that crosses a page is performed by the
+  host routine from the registers the refill thunk saved, once both pages
+  translate for the access, and the code goes on at the next instruction on
+  the same page; any other crossing access, and one whose pages do not
+  translate, is the engine's;
   ordered accesses, the LSE atomic operations
   and compare-and-swap run as the host's own instruction on naturally aligned
   addresses. Advanced SIMD structure loads and stores (LD1 to LD4, ST1 to
   ST4, the lane forms and LDnR) run as the host's own instruction on the
   host address of the guest bytes when both ends are in pages the probe
-  holds. A page-crossing access, an unaligned address, an SP base, a pair
-  and an exclusive are the engine's. The epilogue of CPY, CPYF and SET (the
+  holds. An unaligned address, an SP base, a pair and an exclusive are the
+  engine's, as is a page-crossing access the refill routine does not
+  perform. The epilogue of CPY, CPYF and SET (the
   engine's option B, `darwin/cpu/arm64/detail/memory_copy_set.hpp`) runs in
   rewritten code for a small forward copy or set inside mapped pages; every
   other case calls the engine's own routine on the same registers. A fault,

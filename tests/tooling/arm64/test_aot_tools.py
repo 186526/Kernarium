@@ -330,12 +330,13 @@ class ExitBelowTheLibraryTests(unittest.TestCase):
         """How many unconditional branches of the built unit go to `label`."""
         words = unit_words(library)
         target = library.asm.label_address(label)
-        # The indirect branch routine's own way out when a word has no entry
-        # is not a function's.
-        routine = library.asm.label_address("IND_NOENTRY") + 4
+        # The ways out of the indirect branch routine and of a page-crossing
+        # access when the next word has no entry are not a function's.
+        routines = {library.asm.label_address("IND_NOENTRY") + 4,
+                    library.asm.label_address("REFILL_NEXT_EXIT")}
         found = 0
         for index, word in enumerate(words):
-            if word >> 26 == 0b000101 and 4 * index != routine:
+            if word >> 26 == 0b000101 and 4 * index not in routines:
                 delta = ((word & 0x03ffffff) ^ 0x2000000) - 0x2000000
                 found += 4 * (index + delta) == target
         return found
@@ -1061,6 +1062,38 @@ class RunBoundTests(unittest.TestCase):
         self.assertGreaterEqual(paid, len(words))
 
 
+class RuntimeFrameTests(unittest.TestCase):
+    """The frames the generated thunks leave for the runtime
+    (darwin/cpu/arm64/aot/aot_frame.h) are the ones the rewriter builds."""
+
+    def test_the_runtime_header_names_the_rewriters_offsets(self) -> None:
+        header = rewrite.read_layout(
+            pathlib.Path(rewrite.__file__).resolve().parents[2] / "darwin" /
+            "cpu" / "arm64" / "aot" / "aot_frame.h")
+        self.assertEqual(header["UML_AOT_REFILL_FRAME"],
+                         rewrite.REFILL_FRAME)
+        self.assertEqual(header["UML_AOT_SLOT_SP"], rewrite.SLOT_SP)
+        self.assertEqual(header["UML_AOT_SLOT_X18"], rewrite.VSLOT[18])
+        for register in range(24, 29):
+            self.assertEqual(
+                header["UML_AOT_SLOT_X24"] + 8 * (register - 24),
+                rewrite.VSLOT[register])
+        self.assertEqual(header["UML_AOT_CROSS_EXTRA"], rewrite.CROSS_EXTRA)
+        # emit_save_state: x0-x17 in order, then x30, NZCV and q0-q31.
+        asm = A.Assembler()
+        rewrite.emit_save_state(asm)
+        words = asm.resolve()
+        encoded = struct.unpack("<%dI" % (len(words) // 4), words)
+        self.assertEqual(encoded[0], A.add_imm(31, 31, rewrite.REFILL_FRAME,
+                                               sub=True))
+        self.assertIn(A.stp_x(16, 17, 31, 8 * 16), encoded)
+        self.assertIn(A.str_x(30, 31, header["UML_AOT_REFILL_X30"]), encoded)
+        self.assertIn(A.ldp_q(0, 1, 31, header["UML_AOT_REFILL_Q0"],
+                              load=False), encoded)
+        self.assertIn(A.ldp_q(30, 31, 31, header["UML_AOT_REFILL_Q0"] + 480,
+                              load=False), encoded)
+
+
 class EntryTableTests(unittest.TestCase):
     """The entry table is 16 bits per source word and an anchor per text page:
     the words have entries, they are reachable from their page's anchor, a
@@ -1119,7 +1152,7 @@ class EntryTableTests(unittest.TestCase):
         self.assertEqual(census["table"], unit["table_region"])
         blob, manifest = rewrite.build_blob(
             [unit], self.layout, "entry-table-row", False, **RELEASE)
-        self.assertEqual(blob[:8], b"UMLAOT16")
+        self.assertEqual(blob[:8], b"UMLAOT17")
         self.assertEqual(struct.unpack_from("<I", blob, 8)[0],
                          rewrite.BLOB_VERSION)
         self.assertEqual(struct.unpack_from("<I", blob, 36)[0], 0)
@@ -1292,6 +1325,38 @@ class CountingLayoutTests(unittest.TestCase):
         self.assertEqual(int(match.group(1)), rewrite.RUN_LIMIT)
         # The charge point's own word and the entry's last instruction.
         self.assertGreaterEqual(int(match.group(2)), 2)
+
+
+class CrossRowTests(unittest.TestCase):
+    """The fixture's rows of loads and stores that the differential starts
+    over a page boundary."""
+
+    def test_the_tests_constants_are_the_fixtures(self) -> None:
+        source = (pathlib.Path(__file__).resolve().parents[3] / "tests" /
+                  "unit" / "arm64" /
+                  "arm64_aot_differential_tests.cpp").read_text()
+        at = re.search(r"constexpr std::uint64_t cross_at = (0x[0-9a-f]+), "
+                       r"cross_step = (\d+);", source)
+        count = re.search(r"constexpr std::size_t cross_row_count = (\d+);",
+                          source)
+        self.assertIsNotNone(at)
+        self.assertIsNotNone(count)
+        self.assertEqual(int(at.group(1), 16), fixture.CROSS_AT)
+        self.assertEqual(int(at.group(2)), fixture.CROSS_STEP)
+        self.assertEqual(int(count.group(1)), len(fixture.cross_rows()))
+
+    def test_every_row_is_inlined_and_probed(self) -> None:
+        elf = elf64.Elf(fixture.build())
+        library = rewrite.Library(
+            0, "/aot-test/libaotfixture.so", elf,
+            a64decode.Decoder(a64decode.DEFAULT_TABLE),
+            rewrite.read_layout(rewrite.LAYOUT_HEADER))
+        library.build([1] * ((library.table_end - library.table_base) // 4096))
+        causes = dict(library.step_list)
+        for index, (name, _) in enumerate(fixture.cross_rows()):
+            base = fixture.CROSS_AT + index * fixture.CROSS_STEP
+            self.assertIsNone(causes.get(base), name)
+            self.assertIsNone(causes.get(base + 4), name)
 
 
 class SameFileTwiceTests(unittest.TestCase):

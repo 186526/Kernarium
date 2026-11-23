@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "cpu/arm64/aot/aot_runtime.hpp"
+#include "cpu/arm64/aot/aot_cross_access.hpp"
 
 #include "cpu/arm64/aot/shared_verdicts.hpp"
 #include "cpu/arm64/detail/memory_copy_set.hpp"
@@ -60,7 +61,7 @@ constexpr std::size_t host_page = 16384;
  * A verdict names a physical-page record that is never reused, so an entry
  * can outlive the address space that filed it and never be answered wrongly. */
 VerdictTable g_verdicts;
-constexpr char blob_magic[8] = {'U', 'M', 'L', 'A', 'O', 'T', '1', '6'};
+constexpr char blob_magic[8] = {'U', 'M', 'L', 'A', 'O', 'T', '1', '7'};
 /* The magic names the layout, and the word after it the version of that
  * layout: a change an older runtime would misread changes the magic, and an
  * addition it can ignore raises the version, which a runtime accepts at or
@@ -307,7 +308,7 @@ std::atomic<std::uint64_t> g_learning_epoch{0};
 namespace counters {
 std::atomic<std::uint64_t> binds{0}, verifications{0}, pages_hashed{0},
 	unreadable{0}, poisoned{0}, enters{0}, steps{0}, retired{0}, refills{0},
-	refill_failures{0}, cross_hits{0}, cross_misses{0}, max_retired{0},
+	refill_failures{0}, cross_hits{0}, cross_misses{0}, cross_done{0}, max_retired{0},
 	verify_nanos{0}, step_nanos{0}, steps_run{0}, code_bumps{0},
 	history_queries{0}, mops_slow{0}, mops_fault{0}, mops_illegal{0},
 	shared_hits{0}, mutable_pages{0}, epoch_rehashes{0}, stamp_queries{0},
@@ -757,7 +758,7 @@ void write_report() noexcept
 		"mops_illegal %llu shared_hits %llu mutable_pages %llu "
 		"epoch_rehashes %llu stamp_queries %llu instances_created %llu "
 		"instance_evictions %llu instance_rebinds %llu "
-		"instance_page_bytes_peak %llu binder_bytes %llu\n",
+		"instance_page_bytes_peak %llu binder_bytes %llu cross_done %llu\n",
 		get(counters::max_retired), get(counters::verify_nanos),
 		get(counters::step_nanos), get(counters::steps_run),
 		get(counters::code_bumps), get(counters::history_queries),
@@ -766,7 +767,8 @@ void write_report() noexcept
 		get(counters::mutable_pages), get(counters::epoch_rehashes),
 		get(counters::stamp_queries), get(counters::instances_created),
 		get(counters::instance_evictions), get(counters::instance_rebinds),
-		get(counters::instance_page_bytes_peak), get(counters::binder_bytes));
+		get(counters::instance_page_bytes_peak), get(counters::binder_bytes),
+		get(counters::cross_done));
 	{
 		/* The binders' tables, reserved and in memory, the page states the
 		 * live instances hold now, and how the page slots were used:
@@ -1016,10 +1018,8 @@ std::uint64_t refill(void *tlb_pointer, std::uint64_t address,
 	const auto bytes = code >> 8;
 	if (bytes > 1)
 		address -= bytes - 1;
-	if ((address & (page_size - 1)) + bytes > page_size) {
-		UML_AOT_COUNT(refill_failures, 1);
-		return 0;
-	}
+	if ((address & (page_size - 1)) + bytes > page_size)
+		return 2;
 	if (tlb.translate(address, kind) == nullptr) {
 		UML_AOT_COUNT(refill_failures, 1);
 		return 0;
@@ -1039,6 +1039,24 @@ std::uint64_t refill(void *tlb_pointer, std::uint64_t address,
 	}
 #endif
 	return filled ? 1 : 0;
+}
+
+/* The refill answered 2: the access crosses a page. Perform it, with its
+ * register writes, as the engine does; the thunk then goes on at the next
+ * instruction. When this answers 0 nothing changed and the instruction
+ * steps. */
+std::uint64_t cross_access(void *tlb_pointer, std::uint64_t address,
+	std::uint64_t code, std::uint64_t pc, std::uint64_t *extra) noexcept
+{
+	const auto bytes = code >> 8;
+	const bool done = bytes > 1 &&
+		perform_crossing_access(*static_cast<::uml::memory::Tlb *>(tlb_pointer),
+			address - (bytes - 1), bytes, (code & 0xff) == 1, pc, extra);
+	if (done)
+		UML_AOT_COUNT(cross_done, 1);
+	else
+		UML_AOT_COUNT(refill_failures, 1);
+	return done ? 1 : 0;
 }
 
 /* The epilogue of a memory copy or set that the thunk of its registers did
@@ -1494,6 +1512,7 @@ Stats stats() noexcept
 	result.mops_slow = get(counters::mops_slow);
 	result.mops_fault = get(counters::mops_fault);
 	result.mops_illegal = get(counters::mops_illegal);
+	result.cross_done = get(counters::cross_done);
 	for (std::size_t i = 0; i < result.finds.size(); ++i)
 		result.finds[i] = get(counters::find_results[i]);
 	result.shared_hits = get(counters::shared_hits);
@@ -1524,7 +1543,7 @@ void reset_stats() noexcept
 		     &counters::poisoned, &counters::enters, &counters::steps,
 		     &counters::retired, &counters::refills,
 		     &counters::refill_failures, &counters::cross_hits,
-		     &counters::cross_misses, &counters::max_retired,
+		     &counters::cross_misses, &counters::cross_done, &counters::max_retired,
 		     &counters::verify_nanos, &counters::step_nanos,
 		     &counters::steps_run, &counters::code_bumps,
 		     &counters::history_queries, &counters::mops_slow,
@@ -1588,6 +1607,7 @@ Binder::Binder() noexcept
 #endif
 	cross_.lookup = &lookup;
 	cross_.mops = &mops;
+	cross_.cross = &cross_access;
 	const auto whole = [](std::size_t bytes) {
 		return (bytes + host_page - 1) & ~(host_page - 1);
 	};

@@ -61,8 +61,14 @@ CROSS_BIAS, CROSS_PAGES = 16, 24
 REFILL_FRAME = 0x2a0
 # The members of the host table that ENTER's last argument names (CrossTable
 # in aot_runtime.hpp) the generated thunks call through.
-XTAB_REFILL, XTAB_LOOKUP, XTAB_MOPS = 0, 8, 16
-COND_LO, COND_MI = 3, 4
+XTAB_REFILL, XTAB_LOOKUP, XTAB_MOPS, XTAB_CROSS = 0, 8, 16, 24
+# The block the page-crossing thunk pushes below the refill frame for the
+# host routine that performs the access: the guest's x19-x23 and x29, which
+# live in host registers a callee keeps (darwin/cpu/arm64/aot/aot_frame.h).
+CROSS_EXTRA = 48
+COND_EQ, COND_LO, COND_MI = 0, 3, 4
+# cmp x0, #2
+CMP_X0_2 = 0xf100081f
 # The kinds the host's MOPS epilogue routine takes.
 MOPS_KIND = {"cpyf": 0, "cpy": 1, "set": 2}
 VSLOT = {18: 0xC0, 24: 0xC8, 25: 0xD0, 26: 0xD8, 27: 0xE0, 28: 0xE8}
@@ -79,7 +85,7 @@ ABSOLUTE = 0x100
 PAGE = 4096
 # The magic names the entry table's layout: 16-bit entries and an anchor per
 # text page (Library.fill_entry16).
-ENTRY_MAGIC = b"UMLAOT16"
+ENTRY_MAGIC = b"UMLAOT17"
 # A function this long or longer makes the page that holds its end a row of
 # branches in the entry table (Library.entry16_wide_pages).
 WIDE16_FUNCTION = 32768
@@ -1971,14 +1977,33 @@ def emit_exits(asm: A.Assembler, library: "Library") -> None:
     def restore() -> None:
         emit_restore_state(asm)
 
+    base_pages = library.table_base >> 12
+    if library.table_base & 0xfff or library.table_base >= 1 << 32:
+        raise A.AsmError("a library's code must start page-aligned below "
+                         "4 GiB")
+
+    def table_address(dst: int, src: int) -> None:
+        # dst = the library's first code byte + src (a slot's byte offset).
+        if base_pages < 4096:
+            asm.word(A.add_imm(dst, src, base_pages, shift12=True))
+        else:
+            asm.word(A.movz(dst, library.table_base & 0xffff))
+            asm.word(A.movk(dst, library.table_base >> 16, 1))
+            asm.word(A.add_reg(dst, dst, src))
+
+    # The host answers 1 when it filled the entry (the instruction restarts),
+    # 2 when the access crosses a page (REFILL_CROSS) and 0 when the engine
+    # must run the instruction.
     asm.label("REFILL")
     save()
     asm.word(A.ldr_x(9, 31, rf + SLOT_XTAB))
-    asm.word(A.ldr_x(9, 9, 0))
+    asm.word(A.ldr_x(9, 9, XTAB_REFILL))
     asm.word(A.mov_reg(0, TLB))
     asm.word(A.mov_reg(1, T0))
     asm.word(A.mov_reg(2, T2))
     asm.word(A.blr(9))
+    asm.word(CMP_X0_2)
+    asm.bcond(COND_EQ, "REFILL_CROSS")
     asm.word(A.mov_reg(T2, 0))
     restore()
     asm.cbz(T2, "REFILL_FAIL", sf=1, nz=False)
@@ -1986,17 +2011,57 @@ def emit_exits(asm: A.Assembler, library: "Library") -> None:
     # recomputes what it needs from its entry.
     _entry16_jump(asm, library, T1, T0, T2)
     asm.label("REFILL_FAIL")
-    base_pages = library.table_base >> 12
-    if library.table_base & 0xfff or library.table_base >= 1 << 32:
-        raise A.AsmError("a library's code must start page-aligned below "
-                         "4 GiB")
-    if base_pages < 4096:
-        asm.word(A.add_imm(T0, T1, base_pages, shift12=True))
-    else:
-        asm.word(A.movz(T0, library.table_base & 0xffff))
-        asm.word(A.movk(T0, library.table_base >> 16, 1))
-        asm.word(A.add_reg(T0, T0, T1))
+    table_address(T0, T1)
     asm.b("EXIT_STEP")
+
+    # A page-crossing access (T0 = its last byte, T2 = its code, T1 = the
+    # instruction's slot, the refill frame still pushed). The host performs
+    # the access and its register writes from the saved registers; the guest
+    # registers that live in x19-x23 and x29 go below the refill frame for it
+    # and come back after. When it did the access, the code goes on at the
+    # next instruction through the entry table: its page is the same (the
+    # host refuses an instruction on a page's last word), and a word with no
+    # entry leaves by the branch exit. Otherwise nothing changed and the
+    # instruction steps.
+    asm.label("REFILL_CROSS")
+    asm.word(A.add_imm(31, 31, CROSS_EXTRA, sub=True))
+    asm.word(A.stp_x(19, 20, 31, 0))
+    asm.word(A.stp_x(21, 22, 31, 16))
+    asm.word(A.stp_x(23, 29, 31, 32))
+    asm.word(A.ldr_x(3, 31, CROSS_EXTRA + rf + SLOT_BIAS))
+    asm.word(A.add_reg(3, 3, T1))
+    table_address(4, 3)
+    asm.word(A.mov_reg(3, 4))
+    asm.word(A.mov_reg(0, TLB))
+    asm.word(A.mov_reg(1, T0))
+    asm.word(A.mov_reg(2, T2))
+    asm.word(A.add_imm(4, 31, 0))
+    asm.word(A.ldr_x(9, 31, CROSS_EXTRA + rf + SLOT_XTAB))
+    asm.word(A.ldr_x(9, 9, XTAB_CROSS))
+    asm.word(A.blr(9))
+    asm.word(A.mov_reg(T2, 0))
+    asm.word(A.ldp_x(19, 20, 31, 0))
+    asm.word(A.ldp_x(21, 22, 31, 16))
+    asm.word(A.ldp_x(23, 29, 31, 32))
+    asm.word(A.add_imm(31, 31, CROSS_EXTRA))
+    restore()
+    asm.cbz(T2, "REFILL_FAIL", sf=1, nz=False)
+    asm.word(A.add_imm(T1, T1, 4))
+    asm.word(A.str_x(T1, 31, SLOT_LR))
+    span = library.table_end - library.table_base
+    if (span >> 12) < 4096 and span % 4096 == 0:
+        asm.word(A.add_imm(T2, T1, span >> 12, sub=True, shift12=True))
+    else:
+        asm.word(A.movz(T2, span & 0xffff))
+        asm.word(A.movk(T2, (span >> 16) & 0xffff, 1))
+        asm.word(A.add_reg(T2, T1, T2, sub=True))
+    asm.tbz(T2, 63, "REFILL_NEXT_NONE", nz=False)
+    _entry16_jump(asm, library, T1, T0, T2, none="REFILL_NEXT_NONE")
+    asm.label("REFILL_NEXT_NONE")
+    asm.word(A.ldr_x(T1, 31, SLOT_LR))
+    table_address(T0, T1)
+    asm.label("REFILL_NEXT_EXIT")
+    asm.b("EXIT_BRANCH")
 
     # An indirect branch: T0 = the guest target, the budget already charged.
     # The target is inside this library when it lies in the code span.

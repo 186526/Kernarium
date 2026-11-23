@@ -3977,6 +3977,11 @@ enum MopsRow : std::size_t {
 constexpr std::uint64_t simd_warm_at = 0x2f00, simd_warm_step = 0x10;
 constexpr std::size_t simd_warm_rows = 4;
 
+/* tools/aot/fixture.py (CROSS_AT, cross_rows): a load or store and a RET per
+ * row, one for each addressing mode, width and register kind. */
+constexpr std::uint64_t cross_at = 0x5000, cross_step = 8;
+constexpr std::size_t cross_row_count = 68;
+
 struct MopsRun final {
 	std::size_t compared{}, faulted{};
 };
@@ -4306,6 +4311,67 @@ void structure_accesses_over_a_boundary_match_the_engine(
 		static_cast<unsigned long long>(st.enters),
 		static_cast<unsigned long long>(st.steps));
 	require(st.enters > compared / 2);
+}
+
+/* Loads and stores that span two pages, one row for each form the rewritten
+ * code probes inline (the fixture's cross rows), with the base below a page
+ * boundary by every lead that makes some width cross, the page below it and
+ * the page above it each unmapped, read-only or writable, and with and
+ * without an address tag. Two writable pages are the host routine's to
+ * perform; every other state is the engine's, and the fault it reports, the
+ * registers a pre- or post-index access writes back and the bytes the first
+ * page keeps when the second faults must be the same either way. */
+[[gnu::noinline]]
+void accesses_over_a_boundary_match_the_engine(const LibraryImage &image)
+{
+	const auto bias = Fixture::bias;
+	Fixture ref{4641, image}, got{4642, image};
+	SplitMix rng{59};
+	const auto base = arena_base(bias);
+	const auto page_at = [&](std::size_t page) {
+		return base + page * page_bytes;
+	};
+	std::size_t compared = 0;
+	aot::reset_stats();
+	for (std::size_t row = 0; row < cross_row_count; ++row)
+		for (const std::uint64_t lead : {1ULL, 2ULL, 3ULL, 4ULL, 5ULL, 7ULL,
+		     8ULL, 9ULL, 12ULL, 15ULL, 16ULL, 17ULL, 24ULL, 31ULL, 32ULL})
+			for (const std::uint8_t first : {0, 1, 2})
+				for (const std::uint8_t last : {0, 1, 2})
+					for (const std::uint64_t tag : {0ULL, 0x5aULL << 56}) {
+						if (tag != 0 && lead != 1 && lead != 8 && lead != 16)
+							continue;
+						auto c = make_case_from_seed(rng.next(), bias,
+							cross_at + row * cross_step, true, true, base);
+						enterable(c);
+						c.kinds.assign(arena_pages + stack_pages, 2);
+						c.kinds[5] = first;
+						c.kinds[6] = last;
+						const std::uint64_t address =
+							(page_at(6) - lead) | tag;
+						const std::uint64_t index = lead & 1U;
+						c.cpu.registers[1] = address;
+						c.cpu.registers[18] = address;
+						c.cpu.registers[25] = address;
+						c.cpu.registers[4] = index;
+						c.cpu.registers[24] = index;
+						c.cpu.sp = page_at(6) - 16;
+						compare_case(ref, got, c,
+							"access over a boundary");
+						++compared;
+					}
+	const auto st = aot::stats();
+	std::fprintf(stderr, "accesses over a boundary: %zu compared; enters %llu "
+		"steps %llu crossings performed %llu refusals %llu\n", compared,
+		static_cast<unsigned long long>(st.enters),
+		static_cast<unsigned long long>(st.steps),
+		static_cast<unsigned long long>(st.cross_done),
+		static_cast<unsigned long long>(st.refill_failures));
+	require(st.enters > compared / 2);
+	/* Two writable pages are one case in nine, and most rows cross for most
+	 * leads. */
+	require(st.cross_done > compared / 20);
+	require(st.poisoned == 0);
 }
 
 /* A function that retires a handful of instructions costs more to enter than
@@ -6142,7 +6208,8 @@ int main(int argc, char **argv)
 			"%zu faults; %zu started with FP flags or an unloaded FP state, "
 			"%zu of them unloaded; enters %llu steps %llu "
 			"binds %llu verifications %llu retired %llu refills %llu "
-			"refusals sp %llu fp %llu poisoned %llu unreadable %llu\n",
+			"refusals sp %llu fp %llu poisoned %llu unreadable %llu "
+			"crossings performed %llu\n",
 			t.cases, t.compared, t.skipped, t.nondeterministic, t.slow,
 			t.finished, t.faulted, t.fault_events, t.flagged, t.deferred,
 			static_cast<unsigned long long>(st.enters),
@@ -6154,8 +6221,14 @@ int main(int argc, char **argv)
 			static_cast<unsigned long long>(st.refusals[1]),
 			static_cast<unsigned long long>(st.refusals[3]),
 			static_cast<unsigned long long>(st.poisoned),
-			static_cast<unsigned long long>(st.unreadable));
+			static_cast<unsigned long long>(st.unreadable),
+			static_cast<unsigned long long>(st.cross_done));
 		require(t.compared > t.cases / 2);
+		/* The fixture holds every form of load and store, and a quarter
+		 * of its pointers lie within 16 bytes of a page end: a page
+		 * crossing is performed in the refill routine, not stepped. */
+		if (file.guest.ends_with("/libaotfixture.so"))
+			require(st.cross_done > 0);
 		require(st.enters > t.compared / 2);
 		require(st.poisoned == 0);
 		/* No entry ran longer than the budget allows (counted one
@@ -6222,6 +6295,7 @@ int main(int argc, char **argv)
 			memory_copy_and_set_started_at_the_epilogue(image);
 			memory_copy_and_set_faults_lie_on_the_stepped_trace(image);
 			structure_accesses_over_a_boundary_match_the_engine(image);
+			accesses_over_a_boundary_match_the_engine(image);
 			short_entries_are_left_to_the_engine(image);
 			admission_history_survives_changes_as_a_hint_only(image);
 			a_stepped_fault_hint_survives_changes_as_a_hint_only(image);
