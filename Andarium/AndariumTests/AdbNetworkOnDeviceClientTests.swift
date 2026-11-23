@@ -25,7 +25,11 @@ struct AdbNetworkOnDeviceClientTests {
             let guestEnd = pair[1]
             let thread = Thread {
                 var buffer = [UInt8](repeating: 0, count: 4096)
-                while true {
+                var entry = pollfd(fd: guestEnd, events: Int16(POLLIN), revents: 0)
+                // Waits for the stream to be readable before every read, and
+                // not for ever: on Darwin the bridge's half close can leave a
+                // blocked read unwoken.
+                while poll(&entry, 1, 30_000) > 0 {
                     let got = Darwin.read(guestEnd, &buffer, buffer.count)
                     if got <= 0 { break }
                     if Darwin.write(guestEnd, buffer, got) != got { break }
@@ -77,6 +81,14 @@ struct AdbNetworkOnDeviceClientTests {
         return String(decoding: reply[0..<got], as: UTF8.self)
     }
 
+    /// Whether the other end has ended the stream: a read of nothing, or a
+    /// reset. A read that timed out is not an end.
+    private func sawEnd(_ descriptor: Int32) -> Bool {
+        var byte: UInt8 = 0
+        let got = Darwin.read(descriptor, &byte, 1)
+        return got == 0 || (got < 0 && (errno == ECONNRESET || errno == EPIPE))
+    }
+
     private func waitUntil(_ seconds: Double = 10, _ condition: () -> Bool) -> Bool {
         let deadline = Date().addingTimeInterval(seconds)
         while Date() < deadline {
@@ -119,19 +131,24 @@ struct AdbNetworkOnDeviceClientTests {
         let guest = EchoGuest()
         let bridge = AdbNetworkBridge(port: 0, opener: guest)
         let port = try bridge.start()
-        let clients = try (0..<AdbNetworkBridge.defaultMaxPeers).map { _ in
-            try connect(to: 0x7F00_0001, port: port)
+        // Whatever a later step throws, the descriptors acquired so far are
+        // closed and the bridge is stopped.
+        var held: [Int32] = []
+        defer {
+            for descriptor in held { Darwin.close(descriptor) }
+            bridge.stop()
         }
-        defer { for client in clients { Darwin.close(client) } }
-        for (index, client) in clients.enumerated() {
+        for index in 0..<AdbNetworkBridge.defaultMaxPeers {
+            let client = try connect(to: 0x7F00_0001, port: port)
+            held.append(client)
             #expect(roundTrip(client, "c\(index)") == "c\(index)")
         }
         #expect(bridge.peerCount == AdbNetworkBridge.defaultMaxPeers)
-        // One more is closed at once and gets no stream to the guest.
+        // One more is closed at once and gets no stream to the guest: it sees
+        // the end of the stream or a reset, not a wait that ran out.
         let extra = try connect(to: 0x7F00_0001, port: port)
-        defer { Darwin.close(extra) }
-        var byte: UInt8 = 0
-        #expect(Darwin.read(extra, &byte, 1) <= 0)
+        held.append(extra)
+        #expect(sawEnd(extra), "the extra client was not closed")
         #expect(guest.streamsOpened == AdbNetworkBridge.defaultMaxPeers)
         // Stopping ends every connection and frees the port for the next toggle.
         bridge.stop()
