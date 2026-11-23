@@ -334,13 +334,19 @@ struct SessionSettingsSheet: View {
             .disabled(!session.adb && !model.adbOverNetworkAvailable)
             if session.adb {
                 if let address = session.adbAddress {
-                    connectCommand("adb connect \(address):\(AdbNetworkBridge.defaultPort)")
+                    connectCommand(
+                        "adb connect \(address):\(AdbNetworkBridge.defaultPort)",
+                        heading: "On a computer on the same network, run:")
                 } else {
-                    Text(AdbNetworkMessages.noAddress)
+                    Text("This device has no Wi-Fi address, so only apps on this device can connect. Connect to Wi-Fi to let a computer on the network connect.")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                         .padding(.vertical, 4)
                 }
+                // The listener is open to the device's own apps with or without Wi-Fi.
+                connectCommand(
+                    "adb connect 127.0.0.1:\(AdbNetworkBridge.defaultPort)",
+                    heading: "In an app on this device, run:")
             }
         } header: {
             Text("Developer")
@@ -348,11 +354,11 @@ struct SessionSettingsSheet: View {
             if let problem = session.adbProblem {
                 Text(problem).foregroundStyle(.red)
             } else if session.adb {
-                Text("The virtual machine asks to allow the computer the first time it connects. ADB turns off when the virtual machine stops or USB debugging is turned off.")
+                Text("The virtual machine asks to allow the computer or app the first time it connects. ADB turns off when the virtual machine stops or USB debugging is turned off.")
             } else if !model.adbOverNetworkAvailable {
                 Text("Turn on USB debugging in the virtual machine\u{2019}s Developer options to use ADB over network.")
             } else {
-                Text("Lets a computer on the same network connect to the virtual machine with adb.")
+                Text("Lets a computer on the same network, or an app on this device, connect to the virtual machine with adb.")
             }
         }
         .id("developer")
@@ -377,10 +383,11 @@ struct SessionSettingsSheet: View {
         .accessibilityIdentifier("settings-text-message")
     }
 
-    /// The command to type on the computer, with a button that copies it.
-    private func connectCommand(_ command: String) -> some View {
+    /// The command to type, under the line that says where, with a button that
+    /// copies it.
+    private func connectCommand(_ command: String, heading: LocalizedStringKey) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("On a computer on the same network, run:")
+            Text(heading)
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
             HStack(spacing: 10) {

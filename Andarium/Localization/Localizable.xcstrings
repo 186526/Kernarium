@@ -5818,6 +5818,28 @@
         }
       }
     },
+    "In an app on this device, run:" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このデバイス上のアプリで、次のコマンドを実行してください:"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在此设备上的应用中运行："
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在此裝置上的應用程式中執行："
+          }
+        }
+      }
+    },
     "In progress" : {
       "localizations" : {
         "ja" : {
@@ -6463,24 +6485,24 @@
         }
       }
     },
-    "Lets a computer on the same network connect to the virtual machine with adb." : {
+    "Lets a computer on the same network, or an app on this device, connect to the virtual machine with adb." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "同じネットワーク上のコンピュータからadbで仮想マシンに接続できるようにします。"
+            "value" : "同じネットワーク上のコンピュータや、このデバイス上のアプリからadbで仮想マシンに接続できるようにします。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "允许同一网络上的电脑通过adb连接虚拟机。"
+            "value" : "允许同一网络上的电脑或此设备上的应用通过adb连接虚拟机。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "允許同一網路上的電腦透過adb連線到虛擬機器。"
+            "value" : "允許同一網路上的電腦或此裝置上的應用程式透過adb連線到虛擬機器。"
           }
         }
       }
@@ -11534,24 +11556,24 @@
         }
       }
     },
-    "The virtual machine asks to allow the computer the first time it connects. ADB turns off when the virtual machine stops or USB debugging is turned off." : {
+    "The virtual machine asks to allow the computer or app the first time it connects. ADB turns off when the virtual machine stops or USB debugging is turned off." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "コンピュータが初めて接続するときに、仮想マシンが許可を求めます。仮想マシンが停止するか、USBデバッグがオフになると、ADBはオフになります。"
+            "value" : "コンピュータまたはアプリが初めて接続するときに、仮想マシンが許可を求めます。仮想マシンが停止するか、USBデバッグがオフになると、ADBはオフになります。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "电脑首次连接时，虚拟机会询问是否允许。虚拟机停止或关闭USB调试后，ADB会关闭。"
+            "value" : "电脑或应用首次连接时，虚拟机会询问是否允许。虚拟机停止或关闭USB调试后，ADB会关闭。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "電腦首次連線時，虛擬機器會詢問是否允許。虛擬機器停止或關閉USB偵錯後，ADB會關閉。"
+            "value" : "電腦或應用程式首次連線時，虛擬機器會詢問是否允許。虛擬機器停止或關閉USB偵錯後，ADB會關閉。"
           }
         }
       }
@@ -13060,24 +13082,24 @@
         }
       }
     },
-    "This device has no Wi-Fi address. Connect to Wi-Fi to use ADB over network." : {
+    "This device has no Wi-Fi address, so only apps on this device can connect. Connect to Wi-Fi to let a computer on the network connect." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "このデバイスにはWi-Fiアドレスがありません。ネットワーク経由のADBを使うには、Wi-Fiに接続してください。"
+            "value" : "このデバイスにはWi-Fiアドレスがないため、このデバイス上のアプリだけが接続できます。ネットワーク上のコンピュータから接続するには、Wi-Fiに接続してください。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此设备没有Wi-Fi地址。请连接Wi-Fi以通过网络使用ADB。"
+            "value" : "此设备没有Wi-Fi地址，只有此设备上的应用可以连接。连接Wi-Fi后，网络上的电脑也可以连接。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此裝置沒有Wi-Fi位址。請連接Wi-Fi以透過網路使用ADB。"
+            "value" : "此裝置沒有Wi-Fi位址，只有此裝置上的應用程式可以連線。連接Wi-Fi後，網路上的電腦也可以連線。"
           }
         }
       }

@@ -132,6 +132,32 @@ struct SettingsOrderTests {
         #expect(try await rows(of: model(capabilities: neither)) == [.stats, .performance, .developer, .diagnostics])
     }
 
+    /// ADB over network, on, shows the command for an app on the device itself
+    /// whether or not the device has a Wi-Fi address; the computer's command
+    /// needs the address, and with none the row says so.
+    @Test func theCommandForAnAppOnTheDeviceShowsWheneverTheSwitchIsOn() async throws {
+        func labels(adb: Bool, address: String?) async throws -> [String] {
+            let model = model()
+            let driver = try #require(model.driver as? StubDriver)
+            driver.address = address
+            model.session.adb = adb
+            model.session.adbAddress = adb ? address : nil
+            return try await settled(of: model).map(\.label)
+        }
+        func has(_ labels: [String], _ text: String) -> Bool { labels.contains { $0.contains(text) } }
+        for address in ["192.0.2.23", nil] {
+            let on = try await labels(adb: true, address: address)
+            #expect(has(on, "In an app on this device, run:"), "address \(address ?? "none"): \(on)")
+            #expect(has(on, "adb connect 127.0.0.1:5555"), "address \(address ?? "none"): \(on)")
+            #expect(has(on, "On a computer on the same network, run:") == (address != nil))
+            #expect(has(on, "adb connect \(address ?? "-"):5555") == (address != nil))
+            #expect(has(on, "so only apps on this device can connect") == (address == nil))
+        }
+        let off = try await labels(adb: false, address: "192.0.2.23")
+        #expect(!has(off, "adb connect"), "the commands are shown only while the switch is on: \(off)")
+        #expect(!has(off, "In an app on this device, run:"))
+    }
+
     /// Recovery runs no adb: neither section, nor the developer options and
     /// the diagnostics, are offered, as before.
     @Test func recoveryOffersNoneOfThem() async throws {

@@ -628,7 +628,9 @@ struct AdbOverNetworkModelTests {
         await model.refreshUsbDebugging()
         driver.address = nil
         model.setAdbOverNetwork(true)
-        #expect(model.session.adb && model.session.adbAddress == nil)
+        // With no Wi-Fi address the listener still runs, for the apps on the device itself.
+        #expect(model.session.adb && driver.listening && model.session.adbProblem == nil)
+        #expect(model.session.adbAddress == nil)
         driver.address = "198.51.100.8"
         #expect(await eventually { model.session.adbAddress == "198.51.100.8" })
         driver.address = nil

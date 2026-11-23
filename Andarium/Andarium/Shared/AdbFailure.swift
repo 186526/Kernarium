@@ -104,8 +104,7 @@ nonisolated struct AdbFailure: LocalizedError, Equatable {
     }
 }
 
-/// Why ADB over network did not start, and what its row says without an
-/// address.
+/// Why ADB over network did not start.
 nonisolated enum AdbNetworkMessages {
     static func cannotStart(_ error: Error) -> String {
         if let adb = error as? AdbError, adb == .io(EADDRINUSE) {
@@ -115,6 +114,4 @@ nonisolated enum AdbNetworkMessages {
         }
         return String(localized: "ADB over network could not start.")
     }
-
-    static let noAddress = String(localized: "This device has no Wi-Fi address. Connect to Wi-Fi to use ADB over network.")
 }
