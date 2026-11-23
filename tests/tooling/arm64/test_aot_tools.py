@@ -1544,23 +1544,55 @@ class CountingLayoutTests(unittest.TestCase):
     def words(code: bytes) -> list[int]:
         return list(struct.unpack(f"<{len(code) // 4}I", code))
 
-    def test_every_instruction_pays_three_words_to_count(self) -> None:
+    def test_every_instruction_pays_four_words_to_count(self) -> None:
         product = self.unit(False)
         counting = self.unit(True)
         instructions = counting["stats"]["instructions"]
         self.assertGreater(instructions, 40)
         self.assertEqual(product["stats"]["instructions"], instructions)
         self.assertEqual(product["stats"]["words"].get("count", 0), 0)
-        self.assertEqual(counting["stats"]["words"]["count"], 3 * instructions)
+        self.assertEqual(counting["stats"]["words"]["count"], 4 * instructions)
         # Every counter word has a census kind, so the unit builds at all.
         self.assertEqual(product["stats"]["census"]["count"], 0)
         self.assertEqual(counting["stats"]["census"]["count"],
-                         12 * instructions)
+                         16 * instructions)
         self.assertGreater(len(counting["unit"]), len(product["unit"]))
         load = A.ldr_x(rewrite.T2, 31, rewrite.SLOT_COUNT)
         self.assertNotIn(load, self.words(product["unit"]))
         self.assertGreaterEqual(self.words(counting["unit"]).count(load),
                                 instructions)
+
+    def test_an_instruction_that_starts_again_or_steps_gives_back_its_count(
+            self) -> None:
+        # Each instruction saves the count it found. The refill thunk, which
+        # sends an instruction through its entry again, and the step exit,
+        # which leaves it to the engine to run and count, put that value
+        # back.
+        product = self.words(self.unit(False)["unit"])
+        counting = self.unit(True)
+        words = self.words(counting["unit"])
+        save = A.str_x(rewrite.T2, 31, rewrite.SLOT_SAVED)
+        back = A.ldr_x(rewrite.T2, 31, rewrite.SLOT_SAVED)
+        self.assertNotIn(save, product)
+        self.assertEqual(words.count(save),
+                         counting["stats"]["instructions"])
+        self.assertEqual(words.count(back), 1)
+        self.assertEqual(words.count(
+            A.ldr_x(rewrite.T0, 31, rewrite.SLOT_SAVED)), 1)
+        # The slot is inside the frame the counting layout allocates, which
+        # is the product's and one more pair of words.
+        self.assertEqual(rewrite.frame_bytes(False), rewrite.FRAME)
+        self.assertEqual(rewrite.frame_bytes(True), rewrite.FRAME + 16)
+        self.assertLess(rewrite.SLOT_SAVED + 8, rewrite.frame_bytes(True))
+        self.assertGreater(rewrite.SLOT_SAVED, rewrite.SLOT_LR)
+        sub = A.add_imm(31, 31, rewrite.frame_bytes(True), sub=True)
+        self.assertEqual(self.words(self.unit(True)["unit"]).count(sub), 0)
+        blob, _ = rewrite.build_blob([counting], self.layout, "counting-row",
+                                     True, **RELEASE)
+        self.assertIn(sub, self.words(blob))
+        product_blob, _ = rewrite.build_blob([self.unit(False)], self.layout,
+                                             "counting-row", False, **RELEASE)
+        self.assertNotIn(sub, self.words(product_blob))
 
     def test_the_entry_zeroes_and_reports_the_count(self) -> None:
         for count in (False, True):
@@ -1766,8 +1798,12 @@ class CountTagsTests(unittest.TestCase):
             shift = A.lsr_imm(rewrite.T1, register, 56)
             self.assertNotIn(shift, plain)
             self.assertEqual(tagged.count(shift), 1)
-        # Ten words to count each of the two accesses.
-        self.assertEqual(len(tagged) - len(plain), 20)
+        # Fourteen words to count each of the two accesses.
+        self.assertEqual(len(tagged) - len(plain), 28)
+        # The first access of an entry has no previous one to differ from:
+        # a branch on whether there was one, and the bit that says so.
+        self.assertEqual(tagged.count(A.orr_bit(rewrite.T2, rewrite.T2, 31)),
+                         2)
 
     def test_a_stack_access_has_no_tag_to_count(self) -> None:
         words = [_ldr_x(2, 31, 8), RET]

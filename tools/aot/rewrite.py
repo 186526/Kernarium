@@ -54,6 +54,17 @@ SLOT_PSTATE = 0x100
 # keeps no link register in it at an indirect branch, so the lookup of the
 # branch's target waits there.
 SLOT_LR = 0x108
+# A counting layout (UML_AOT_COUNT_RETIRED) keeps one more slot, the count as
+# it was when the instruction in progress began, so that an instruction that
+# starts again (the refill thunk filled the TLB entry) or leaves for the
+# engine (which counts it) gives back what it counted: each instruction is
+# counted once, where it completes. The frame is 16 bytes larger there.
+SLOT_SAVED = 0x110
+FRAME_COUNTING = 0x120
+
+
+def frame_bytes(count_retired: bool) -> int:
+    return FRAME_COUNTING if count_retired else FRAME
 # CrossTable::Entry (aot_runtime.hpp): the offsets the cross-library thunk
 # reads from the entry the host answers with.
 CROSS_BIAS, CROSS_PAGES = 16, 24
@@ -1029,10 +1040,11 @@ class Library:
             if self.count_retired:
                 before = len(asm._w)
                 asm.word(A.ldr_x(T2, 31, SLOT_COUNT))
+                asm.word(A.str_x(T2, 31, SLOT_SAVED))
                 asm.word(A.add_imm(T2, T2, 1))
                 asm.word(A.str_x(T2, 31, SLOT_COUNT))
                 self.tag("count", before)
-                self.stats.words["count"] += 3
+                self.stats.words["count"] += 4
             if self.count_runs and offset in self.runs:
                 self._count_run(self.runs[offset])
             self.entry_labels.append(offset)
@@ -1049,21 +1061,31 @@ class Library:
 
     def _count_tag(self, ea: int) -> None:
         """Diagnostics: count an access off a register other than SP in the
-        count word's bits 16 to 31, one whose address has a tag in the top
+        count word's bits 16 to 30, one whose address has a tag in the top
         byte in bits 32 to 47, and one whose tag-or-not differs from the
-        entry's previous such access in bits 48 to 62 (bit 63 keeps that
-        state). The flags and `ea` stay untouched."""
+        entry's previous such access in bits 48 to 62. Bit 63 keeps the tag
+        state of the last access and bit 31 whether there was one: the first
+        access of an entry has no previous to differ from. The flags and `ea`
+        stay untouched."""
         asm = self.asm
         before = len(asm._w)
+        first = f"L{self.index}TF{self.cur:x}"
+        done = f"L{self.index}TD{self.cur:x}"
         asm.word(A.lsr_imm(T1, ea, 56))
         asm.word(A.add_imm(T1, T1, 255))
         asm.word(A.lsr_imm(T1, T1, 8))
         asm.word(A.ldr_x(T2, 31, SLOT_COUNT))
         asm.word(A.add_imm(T2, T2, 16, shift12=True))
         asm.word(A.add_reg(T2, T2, T1, shift=0, amount=32))
+        asm.tbz(T2, 31, first)
         asm.word(A.eor_reg(T1, T1, T2, shift=1, amount=63))
         asm.word(A.add_reg(T2, T2, T1, shift=0, amount=48))
         asm.word(A.eor_reg(T2, T2, T1, shift=0, amount=63))
+        asm.b(done)
+        asm.label(first)
+        asm.word(A.eor_reg(T2, T2, T1, shift=0, amount=63))
+        asm.word(A.orr_bit(T2, T2, 31))
+        asm.label(done)
         asm.word(A.str_x(T2, 31, SLOT_COUNT))
         self.tag("count", before)
         self.stats.words["count"] += len(asm._w) - before
@@ -2102,7 +2124,7 @@ def emit_enter(asm: A.Assembler, layout: dict[str, int],
     cpu_regs = L["UML_GADGET_CPU_X0"]
     v0 = L["UML_GADGET_CPU_V0"]
     asm.label("ENTER")
-    asm.word(A.add_imm(31, 31, FRAME, sub=True))
+    asm.word(A.add_imm(31, 31, frame_bytes(count_retired), sub=True))
     asm.word(A.stp_x(29, 30, 31, 0))
     for index, pair in enumerate(((19, 20), (21, 22), (23, 24), (25, 26),
                                   (27, 28))):
@@ -2204,6 +2226,11 @@ def emit_exits(asm: A.Assembler, library: "Library") -> None:
                          ("EXIT_SVC", EXIT_SVC),
                          ("EXIT_BRANCH_ABS", EXIT_BRANCH | ABSOLUTE)):
         asm.label(name)
+        if name == "EXIT_STEP" and library.count_retired:
+            # The engine runs this instruction and counts it: what the
+            # entry counted of it is given back (T2 is free here).
+            asm.word(A.ldr_x(T2, 31, SLOT_SAVED))
+            asm.word(A.str_x(T2, 31, SLOT_COUNT))
         asm.word(A.movz(T1, reason))
         asm.b("EXIT_COMMON")
     asm.label("EXIT_COMMON")
@@ -2251,7 +2278,7 @@ def emit_exits(asm: A.Assembler, library: "Library") -> None:
     for index, pair in enumerate(((19, 20), (21, 22), (23, 24), (25, 26),
                                   (27, 28))):
         asm.word(A.ldp_x(pair[0], pair[1], 31, 16 + 16 * index))
-    asm.word(A.add_imm(31, 31, FRAME))
+    asm.word(A.add_imm(31, 31, frame_bytes(library.count_retired)))
     asm.word(A.ret_())
 
     # The host-call thunks. Both save every register a C++ call may change,
@@ -2304,6 +2331,10 @@ def emit_exits(asm: A.Assembler, library: "Library") -> None:
     asm.cbz(T2, "REFILL_FAIL", sf=1, nz=False)
     # T1 = the slot's byte offset; T0 and T2 are free here, the instruction
     # recomputes what it needs from its entry.
+    if library.count_retired:
+        # It starts again and counts itself again: give back what it counted.
+        asm.word(A.ldr_x(T0, 31, SLOT_SAVED))
+        asm.word(A.str_x(T0, 31, SLOT_COUNT))
     _entry_jump(asm, T1, T0, T2)
     asm.label("REFILL_FAIL")
     table_address(T0, T1)

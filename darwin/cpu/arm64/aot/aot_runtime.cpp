@@ -2387,9 +2387,10 @@ EnterResult enter(CpuState &cpu, ::uml::memory::Tlb &tlb, const Hit &hit,
 	 * --count-runs) keeps them in the count word above the 16 bits of
 	 * instructions: runs, the crossing ones and the members; one that
 	 * counts tags (--count-tags) keeps the accesses, the tagged ones and
-	 * the changes between tagged and untagged there (bit 63 is its state).
-	 * Any other layout leaves those bits zero. */
-	counters::run_leaders.fetch_add((result.retired >> 16) & 0xffff,
+	 * the changes between tagged and untagged there (bit 31 is whether it
+	 * saw an access, bit 63 the last one's state). Any other layout leaves
+	 * those bits zero. */
+	counters::run_leaders.fetch_add((result.retired >> 16) & 0x7fff,
 		std::memory_order_relaxed);
 	counters::run_crossings.fetch_add((result.retired >> 32) & 0xffff,
 		std::memory_order_relaxed);

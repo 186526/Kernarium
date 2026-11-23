@@ -1633,6 +1633,12 @@ struct SharedRun final {
 #ifndef AOT_TEST_COUNT_RETIRED
 #define AOT_TEST_COUNT_RETIRED 0
 #endif
+#ifndef AOT_TEST_COUNT_RUNS
+#define AOT_TEST_COUNT_RUNS 0
+#endif
+#ifndef AOT_TEST_COUNT_TAGS
+#define AOT_TEST_COUNT_TAGS 0
+#endif
 #ifndef AOT_TEST_SHARED_VERDICTS
 #define AOT_TEST_SHARED_VERDICTS 1
 #endif
@@ -4518,6 +4524,82 @@ void a_system_call_retires_once(const LibraryImage &image)
 	}
 }
 
+/* The layouts that count runs of accesses (UML_AOT_COUNT_RUNS) and tagged
+ * accesses (UML_AOT_COUNT_TAGS) count each access once, where it completes,
+ * however the TLB answers it: a miss that the refill thunk fills sends the
+ * instruction through its entry again, and what it counted before is given
+ * back. The first access of an entry has no previous one to differ from, in
+ * its tag. The fixture's COUNT rows are loads off x1 (tagged) and x4
+ * (untagged) and a system call; the first run of each is on a cold TLB, the
+ * second on a warm one, and both count the same. */
+[[gnu::noinline]]
+void a_counted_access_is_counted_once(const LibraryImage &image)
+{
+	if (AOT_TEST_COUNT_RETIRED == 0 ||
+	    (AOT_TEST_COUNT_RUNS == 0 && AOT_TEST_COUNT_TAGS == 0))
+		return;
+	struct Row final {
+		const char *what;
+		std::uint64_t at;
+		std::size_t instructions;
+		/* Accesses, tagged accesses, changes (tags); runs, crossing runs,
+		 * members (runs); -1 where the planner's answer is not the row's
+		 * point. */
+		std::array<long, 3> tags;
+		std::array<long, 3> runs;
+	};
+	const Row rows[] = {
+		{"two loads off one tagged base", 0x6200, 3, {2, 2, 0}, {1, 0, 2}},
+		{"tagged, untagged, tagged", 0x6210, 4, {3, 2, 2}, {-1, -1, -1}},
+		{"untagged, then tagged", 0x6230, 3, {2, 1, 1}, {-1, -1, -1}},
+	};
+	const auto bias = Fixture::bias;
+	const auto base = arena_base(bias);
+	SplitMix rng{71};
+	unsigned long id = 5001;
+	for (const auto &row : rows) {
+		auto c = make_case(rng, bias, row.at, false, true, base);
+		enterable(c);
+		c.kinds.assign(arena_pages + stack_pages, 2);
+		c.cpu.registers[1] = (std::uint64_t{0x2a} << 56) |
+			(base + 2 * page_bytes + 0x100);
+		c.cpu.registers[4] = base + 3 * page_bytes + 0x200;
+		Environment env{id, bias, image, SIZE_MAX};
+		Arena arena{id, base};
+		id += 1;
+		for (const bool warm : {false, true}) {
+			aot::reset_stats();
+			aot::set_enabled(true);
+			const auto have = drive(env, arena, c, aot_max_blocks);
+			aot::set_enabled(false);
+			const auto st = aot::stats();
+			std::fprintf(stderr, "  %s, %s TLB: %llu instructions, %llu "
+				"refills, counters %llu %llu %llu\n", row.what,
+				warm ? "warm" : "cold",
+				static_cast<unsigned long long>(st.retired),
+				static_cast<unsigned long long>(st.refills),
+				static_cast<unsigned long long>(st.run_leaders),
+				static_cast<unsigned long long>(st.run_crossings),
+				static_cast<unsigned long long>(st.run_members));
+			require(have.finished);
+			require(st.svc_exits == 1);
+			if (!warm)
+				require(st.refills > 0);
+			require(st.retired == row.instructions);
+			require(have.retired == row.instructions);
+			const auto &want = AOT_TEST_COUNT_TAGS != 0 ? row.tags : row.runs;
+			if (want[0] >= 0) {
+				require(st.run_leaders ==
+					static_cast<std::uint64_t>(want[0]));
+				require(st.run_crossings ==
+					static_cast<std::uint64_t>(want[1]));
+				require(st.run_members ==
+					static_cast<std::uint64_t>(want[2]));
+			}
+		}
+	}
+}
+
 /* A function that retires a handful of instructions costs more to enter than
  * the engine takes to run it: after two such entries in a row the engine runs
  * it, and rewritten code is entered again one time in 64. */
@@ -6442,6 +6524,7 @@ int main(int argc, char **argv)
 			accesses_over_a_boundary_match_the_engine(image);
 			a_crossing_on_a_pages_last_word_is_the_engines(image);
 			a_system_call_retires_once(image);
+			a_counted_access_is_counted_once(image);
 			short_entries_are_left_to_the_engine(image);
 			admission_history_survives_changes_as_a_hint_only(image);
 			a_stepped_fault_hint_survives_changes_as_a_hint_only(image);

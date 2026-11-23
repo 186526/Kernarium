@@ -833,6 +833,27 @@ SVC_CODE = {SVC_ONE: SVC,
             SVC_CALLEE + 4: RET}
 SVC_FUNCTIONS = ((SVC_ONE, 4), (SVC_PATH, 8), (SVC_CALLEE, 8))
 
+# Loads off x1 (a tagged pointer) and x4 (an untagged one), then a system
+# call, for the layouts that count runs and tagged accesses: each access is
+# counted once, however the TLB answers it.
+COUNT_AT = SVC_AT + 0x100
+LDR_X1_0 = 0xf9400022       # ldr x2, [x1]
+LDR_X1_8 = 0xf9400423       # ldr x3, [x1, #8]
+LDR_X4_0 = 0xf9400083       # ldr x3, [x4]
+LDR_X1_0_X5 = 0xf9400025    # ldr x5, [x1]
+COUNT_PAIR = COUNT_AT
+COUNT_ALTERNATING = COUNT_AT + 0x10
+COUNT_UNTAGGED_FIRST = COUNT_AT + 0x30
+COUNT_CODE = {COUNT_PAIR: LDR_X1_0, COUNT_PAIR + 4: LDR_X1_8,
+              COUNT_PAIR + 8: SVC,
+              COUNT_ALTERNATING: LDR_X1_0, COUNT_ALTERNATING + 4: LDR_X4_0,
+              COUNT_ALTERNATING + 8: LDR_X1_0_X5, COUNT_ALTERNATING + 12: SVC,
+              COUNT_UNTAGGED_FIRST: LDR_X4_0,
+              COUNT_UNTAGGED_FIRST + 4: LDR_X1_0,
+              COUNT_UNTAGGED_FIRST + 8: SVC}
+COUNT_FUNCTIONS = ((COUNT_PAIR, 12), (COUNT_ALTERNATING, 16),
+                   (COUNT_UNTAGGED_FIRST, 12))
+
 
 def eh_frame() -> bytes:
     # CIE: version 1, "zR", code alignment 4, data alignment -8, return
@@ -845,7 +866,8 @@ def eh_frame() -> bytes:
                         hammer_functions() + mops_functions() +
                         simd_functions() + pair_functions() +
                         reserved_functions() + cross_functions() +
-                        ((LASTWORD_AT, 16),) + SVC_FUNCTIONS):
+                        ((LASTWORD_AT, 16),) + SVC_FUNCTIONS +
+                        COUNT_FUNCTIONS):
         position = len(out)
         field = EH_FRAME + position + 8
         body = struct.pack("<Iii", position + 4, start - field, size)
@@ -894,7 +916,7 @@ def build() -> bytes:
         struct.pack_into("<I", text, address - TEXT, word)
     if CROSS_AT + len(cross_rows()) * CROSS_STEP > SVC_AT:
         raise ValueError("the page-crossing rows run into the system calls")
-    for address, word in SVC_CODE.items():
+    for address, word in {**SVC_CODE, **COUNT_CODE}.items():
         struct.pack_into("<I", text, address - TEXT, word)
     for index, word in enumerate(PLT_CODE):
         struct.pack_into("<I", text, PLT - TEXT + 4 * index, word)
