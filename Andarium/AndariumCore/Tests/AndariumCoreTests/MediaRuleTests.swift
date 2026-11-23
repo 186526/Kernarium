@@ -102,14 +102,17 @@ struct MediaRuleTests {
         #expect(MediaRule.verdict(run: .init(), state: state, now: 400).keeps)
     }
 
-    @Test func sixtySecondsOfSilenceIsNoMediaUntilTheStreamStartsAgain() {
+    @Test func sixtySecondsOfSilenceIsNoMediaUntilSoundIsReported() {
         var state = mediaState(musicSession(), at: 100)
         state.apply(.silence, at: 160)
         #expect(MediaRule.verdict(run: .init(), state: state, now: 161) == .refuse(.silent))
         state.apply(.outputStopped, at: 170)
         #expect(MediaRule.verdict(run: .init(), state: state, now: 171) == .refuse(.silent))
+        // A stream that opens again is not sound.
         state.apply(.outputStarted, at: 200)
-        #expect(MediaRule.verdict(run: .init(), state: state, now: 201).keeps)
+        #expect(MediaRule.verdict(run: .init(), state: state, now: 201) == .refuse(.silent))
+        state.apply(.sound, at: 210)
+        #expect(MediaRule.verdict(run: .init(), state: state, now: 211).keeps)
     }
 
     @Test func silenceOfAStoppedStreamSaysNothing() {
@@ -125,69 +128,71 @@ struct MediaRuleTests {
         MediaRule.verdict(run: .init(), state: state, now: now).keeps
     }
 
-    @Test func aNewStreamIsNotYetSilentButSilenceIsNotForgottenAtOnce() {
+    @Test func aStreamThatReopensDuringTheGraceIsStillSilent() {
         var state = mediaState(musicSession(), at: 100)
         state.apply(.silence, at: 160)
         state.apply(.outputStopped, at: 165)
         state.apply(.outputStarted, at: 170)
-        // The runtime counts its minute from each start: the stream plays.
-        #expect(keeps(state, at: 171))
-        #expect(keeps(state, at: 229))
-        // A stream that ran its minute unbroken showed sound.
-        #expect(keeps(state, at: 231))
-        state.apply(.outputStopped, at: 300)
-        #expect(keeps(state, at: 301))
+        #expect(!keeps(state, at: 171))
+        #expect(!keeps(state, at: 400))
+        state.apply(.outputReleased, at: 410)
+        state.apply(.outputStarted, at: 420)
+        #expect(!keeps(state, at: 421))
     }
 
-    @Test func silenceThatTheRestartsOfAGuestNeverLetRunItsMinuteStays() {
-        // A guest that restarts its stream every few seconds never reaches a
-        // minute of silence on one of them; the host does, across them.
+    @Test func aGuestThatRestartsItsStreamInsideEachGraceNeverStays() {
         var state = mediaState(musicSession(), at: 100)
         state.apply(.silence, at: 160)
         var now = 160.0
-        while now < 300 {
+        for _ in 0..<60 {
             now += 4
             state.apply(.outputStopped, at: now)
             now += 1
             state.apply(.outputStarted, at: now)
-            if now > 170 + 60 + 5 { break }
+            #expect(MediaRule.verdict(run: .init(), state: state, now: now) == .refuse(.silent))
         }
-        #expect(MediaRule.verdict(run: .init(), state: state, now: now) == .refuse(.silent))
-        // And it stays silent however the guest goes on restarting.
-        for _ in 0..<20 {
-            now += 4
-            state.apply(.outputStopped, at: now)
-            now += 1
-            state.apply(.outputStarted, at: now)
-        }
-        #expect(MediaRule.verdict(run: .init(), state: state, now: now) == .refuse(.silent))
     }
 
-    @Test func theSoundEventEndsTheSilence() {
+    @Test func soundOnAnyStreamEndsTheSilence() {
+        // A muted game's stream is reported silent, then music plays on a
+        // stream that opens later: the runtime says sound at its first
+        // audible period, and the output is sounding again.
         var state = mediaState(musicSession(), at: 100)
         state.apply(.silence, at: 160)
-        #expect(!keeps(state, at: 161))
-        state.apply(.sound, at: 170)
-        #expect(keeps(state, at: 171))
-        // And a stream that started meanwhile has no probation to fail.
-        state.apply(.outputStopped, at: 180)
-        state.apply(.outputStarted, at: 181)
-        #expect(keeps(state, at: 400))
+        state.apply(.outputReleased, at: 165)
+        state.apply(.outputStarted, at: 300)
+        #expect(!keeps(state, at: 300.5))
+        state.apply(.sound, at: 301)
+        #expect(keeps(state, at: 302))
+        // And it stays sounding when that stream stops and another opens.
+        state.apply(.outputStopped, at: 330)
+        state.apply(.outputReleased, at: 335)
+        state.apply(.outputStarted, at: 900)
+        #expect(keeps(state, at: 901))
+        #expect(keeps(state, at: 1_200))
     }
 
-    @Test func aStreamStartIsNotSoundAfterSilence() {
+    @Test func aStreamAudibleFromItsFirstSampleReplacingASilentOneEndsTheSilence() {
         var state = mediaState(musicSession(), at: 100)
         state.apply(.silence, at: 160)
         state.apply(.outputStopped, at: 161)
-        // Stopped, silent: nothing is kept.
-        #expect(!keeps(state, at: 162))
-        // The silence is still known at the first stream's minute's end when
-        // it was not unbroken.
+        state.apply(.outputStarted, at: 170)
+        state.apply(.outputStopped, at: 190)
+        // The replacing stream is audible at once: the sound event arrives
+        // with it, with no silence report of its own before it.
         state.apply(.outputStarted, at: 200)
-        state.apply(.outputStopped, at: 230)
-        state.apply(.outputStarted, at: 231)
-        #expect(keeps(state, at: 259))
-        #expect(!keeps(state, at: 261))
+        state.apply(.sound, at: 200.1)
+        #expect(keeps(state, at: 201))
+        #expect(keeps(state, at: 400))
+    }
+
+    @Test func aGuestRestartClearsWhatWasKnownOfSilence() {
+        var state = mediaState(musicSession(), at: 100)
+        state.apply(.silence, at: 160)
+        state.reset()
+        state.update(session: musicSession(), at: 200)
+        state.apply(.outputStarted, at: 200)
+        #expect(keeps(state, at: 201))
     }
 
     @Test func theOutputSaysWhenItsVerdictNextChanges() {
@@ -197,12 +202,17 @@ struct MediaRuleTests {
         #expect(output.nextChange(at: 10) == nil)
         output.apply(.outputStopped, at: 20)
         #expect(output.nextChange(at: 20) == 23)
+        // At the boundary itself the stream still counts, and the look
+        // is for the instant after it.
+        #expect(output.isSounding(at: 23))
+        #expect(output.nextChange(at: 23) == 23)
+        #expect(!output.isSounding(at: 23.01))
+        #expect(output.nextChange(at: 23.01) == nil)
+        // A silent or running output waits on no time.
         output.apply(.outputStarted, at: 30)
         output.apply(.silence, at: 90)
         output.apply(.outputStopped, at: 91)
-        output.apply(.outputStarted, at: 92)
-        #expect(output.nextChange(at: 92) == 152)
-        #expect(output.nextChange(at: 153) == nil)
+        #expect(output.nextChange(at: 91) == nil)
     }
 
     @Test func interruptionAndRouteEventsDoNotTouchTheStream() {

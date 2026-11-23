@@ -663,10 +663,86 @@ struct PauseMediaGraceTests {
         rig.controller.audioEvent(.silence)
         #expect(rig.calls == ["task:media-grace"])
         rig.timers.advance(by: 5)
-        rig.controller.audioEvent(.outputStarted)
+        rig.controller.audioEvent(.sound)
         #expect(rig.calls == ["task:media-grace", "task-end:media-grace"])
         rig.timers.advance(by: 60)
         #expect(rig.controller.phase == .media)
+    }
+
+    @Test func aStreamThatReopensDuringTheGraceDoesNotEndIt() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.controller.audioEvent(.silence)
+        rig.clearCalls()
+        // A stream opening is not sound: the guest that reopens it inside
+        // the grace is quiesced when the grace runs out.
+        rig.timers.advance(by: 4)
+        rig.controller.audioEvent(.outputStopped)
+        rig.controller.audioEvent(.outputStarted)
+        rig.timers.advance(by: 4)
+        rig.controller.audioEvent(.outputReleased)
+        rig.controller.audioEvent(.outputStarted)
+        #expect(rig.controller.phase == .media)
+        #expect(!rig.calls.contains("task-end:media-grace"))
+        rig.timers.advance(by: 2.1)
+        #expect(rig.controller.phase == .paused)
+        #expect(rig.calls.contains("quiesce(media ended,wait)"))
+    }
+
+    @Test func aStreamAudibleFromItsFirstSampleReplacingASilentOneEndsTheGrace() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.controller.audioEvent(.silence)
+        rig.timers.advance(by: 3)
+        rig.controller.audioEvent(.outputStopped)
+        rig.controller.audioEvent(.outputStarted)
+        rig.clearCalls()
+        // The replacing stream is audible: the runtime says sound at once.
+        rig.timers.advance(by: 3)
+        rig.controller.audioEvent(.sound)
+        #expect(rig.calls == ["task-end:media-grace"])
+        rig.timers.advance(by: 120)
+        #expect(rig.controller.phase == .media)
+        #expect(!rig.calls.contains { $0.hasPrefix("quiesce") })
+    }
+
+    @Test func musicAfterAMutedGameIsKeptOnceItsSoundIsReported() throws {
+        let rig = try Rig()
+        // A muted game's stream was reported silent in front and released.
+        rig.play(musicSession(package: "com.example.game", usage: 1))
+        rig.controller.audioEvent(.silence)
+        rig.controller.audioEvent(.outputStopped)
+        rig.controller.audioEvent(.outputReleased)
+        rig.timers.advance(by: 300)
+        // Music plays on a stream that opens later; the runtime says sound at
+        // its first audible period, and the person leaves.
+        rig.play(musicSession())
+        rig.controller.audioEvent(.sound)
+        rig.timers.advance(by: 10)
+        rig.controller.didEnterBackground()
+        #expect(rig.controller.phase == .media)
+        rig.timers.advance(by: 120)
+        #expect(rig.controller.phase == .media)
+        // Without the sound event the output is still the muted game's.
+        let silent = try Rig()
+        silent.play(musicSession(package: "com.example.game"))
+        silent.controller.audioEvent(.silence)
+        silent.controller.audioEvent(.outputReleased)
+        silent.play(musicSession())
+        silent.controller.didEnterBackground()
+        #expect(silent.controller.phase == .paused)
+    }
+
+    @Test func anEdgeAtTheBoundaryOfTheSoundWindowStillEndsWithTheGrace() throws {
+        let rig = try Rig()
+        rig.play()
+        rig.controller.audioEvent(.outputStopped)
+        rig.timers.now += 3
+        rig.controller.didEnterBackground()
+        #expect(rig.controller.phase == .media)
+        // The stream qualified at the boundary; nothing else will look again.
+        rig.timers.advance(by: 60)
+        #expect(rig.controller.phase == .paused)
     }
 
     @Test func theSoundWindowMayEndWhileTheEdgeWaitsForTheScreen() throws {

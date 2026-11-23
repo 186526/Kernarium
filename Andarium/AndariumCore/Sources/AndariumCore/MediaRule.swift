@@ -70,8 +70,8 @@ public enum MediaVerdict: Equatable, Sendable {
 /// 3. its playback is local;
 /// 4. its usage is UNKNOWN or MEDIA (`MediaSession.mediaUsages`);
 /// 5. the guest's output stream ran within the last 3 s and has not been
-///    digitally silent for 60 s (`AudioOutput`, which keeps what it has seen
-///    of silence across streams).
+///    digitally silent for 60 s (`AudioOutput`: silence stands across streams
+///    until the runtime says sound).
 ///
 /// The decision reads the cached state and the host's own audio events and
 /// makes no guest call. A call or a game has no session or declares another
@@ -88,7 +88,7 @@ public enum MediaRule {
         if run.shuttingDown { return .refuse(.shuttingDown) }
         guard let session = state.session else { return .refuse(.noSession) }
         if let refusal = refusal(of: session) { return .refuse(refusal) }
-        if state.output.isSilent(at: now) { return .refuse(.silent) }
+        if state.output.silent { return .refuse(.silent) }
         if !state.output.isSounding(at: now) { return .refuse(.noSound) }
         return .keep
     }

@@ -214,131 +214,68 @@ public enum AudioEvent: Equatable, Sendable {
 }
 
 /// Whether the guest's sound reaches the host's output: a stream running, or
-/// one that ran within `window`, and not one that has been digitally silent.
+/// one that ran within `window`, and not an output that is digitally silent.
 ///
-/// The runtime counts digital silence per stream, from each stream's start,
-/// and reports `silence` once and `sound` when sound follows it on the same
-/// stream. A guest can open a new stream every few seconds and so never reach a
-/// minute of silence on any one of them. The host therefore keeps what it has
-/// seen of silence across streams (`Silence`): the first stream that starts
-/// after a report gets the minute the runtime gives every stream, and if it
-/// does not run that whole minute unbroken (which shows sound, since the
-/// runtime would have reported silence), the output stays silent until sound
-/// is shown.
+/// Silence is a fact of the output, not of a stream. The runtime reports
+/// `silence` once, when a running stream has played 60 s of digital silence,
+/// and `sound` at the first audible period after it on any stream, a new one
+/// included. So the output is sounding until `silence` and silent until
+/// `sound`; streams that open, stop, release or replace one another change
+/// nothing, and a guest that reopens its stream inside each grace stays
+/// silent. A guest restart clears it (`MediaState.reset`).
 public struct AudioOutput: Equatable, Sendable {
     /// How recently the stream must have run: Android's output standby
     /// releases the device about this long after the last sound.
     public static let window = 3.0
-    /// The runtime's minute of digital silence, counted from a stream's start.
-    public static let probation = 60.0
-
-    /// What the host knows of silence on the output.
-    public enum Silence: Equatable, Sendable {
-        /// None is known.
-        case none
-        /// The runtime reported it and no stream has started since.
-        case reported
-        /// A stream started after a report, at this time, and the minute the
-        /// runtime counts on every stream has not yet passed.
-        case probation(since: Double)
-        /// The minute passed and no stream ran it unbroken.
-        case measured
-    }
 
     public private(set) var running = false
     public private(set) var stoppedAt: Double?
-    public private(set) var silence = Silence.none
-    /// When the running stream started.
-    private var streamStart: Double?
+    /// The runtime reported silence, and no sound has been reported since.
+    public private(set) var silent = false
 
     public init() {}
-
-    /// Whether silence is known (set by a report, kept across streams).
-    public var silent: Bool {
-        switch silence {
-        case .reported, .measured: return true
-        case .none, .probation: return false
-        }
-    }
 
     /// Applies an output event at `now` (seconds on a monotonic clock).
     /// Interruption and route events say nothing about the stream.
     public mutating func apply(_ event: AudioEvent, at now: Double) {
-        settle(at: now)
         switch event {
         case .outputStarted:
             running = true
             stoppedAt = nil
-            streamStart = now
-            // The runtime counts afresh, so the first stream after a report
-            // is not yet silent; later starts do not renew that.
-            if silence == .reported { silence = .probation(since: now) }
         case .outputStopped:
             guard running else { return }
             running = false
             stoppedAt = now
-            streamStart = nil
         case .outputReleased:
             running = false
             stoppedAt = nil
-            streamStart = nil
         case .silence:
+            // Said of a running stream: a late word about a stream that has
+            // gone says nothing.
             guard running else { return }
-            silence = .reported
+            silent = true
         case .sound:
-            silence = .none
+            silent = false
         case .interruptionBegan, .interruptionEnded, .routeLost:
             break
         }
     }
 
-    /// Carries silence to `now`: a stream that has run a minute unbroken
-    /// showed sound, and a probation that was not proven ends as measured
-    /// silence.
-    private mutating func settle(at now: Double) {
-        switch silence {
-        case .none, .reported:
-            return
-        case .probation, .measured:
-            if running, let streamStart, now - streamStart >= Self.probation {
-                silence = .none
-            } else if case .probation(let since) = silence, now - since >= Self.probation {
-                silence = .measured
-            }
-        }
-    }
-
-    private func settled(at now: Double) -> AudioOutput {
-        var copy = self
-        copy.settle(at: now)
-        return copy
-    }
-
-    /// Whether silence is known at `now`.
-    public func isSilent(at now: Double) -> Bool {
-        settled(at: now).silent
-    }
-
     /// Whether sound reaches the output at `now`.
     public func isSounding(at now: Double) -> Bool {
-        let output = settled(at: now)
-        guard !output.silent else { return false }
-        if output.running { return true }
-        guard let stoppedAt = output.stoppedAt else { return false }
+        guard !silent else { return false }
+        if running { return true }
+        guard let stoppedAt else { return false }
         return max(now - stoppedAt, 0) <= Self.window
     }
 
     /// When the output's verdict next changes by itself, so that a policy can
-    /// look again then; nil when nothing is waiting on time.
+    /// look again then (a time that is `now` itself counts: the verdict
+    /// changes just after it); nil when nothing is waiting on time.
     public func nextChange(at now: Double) -> Double? {
-        var times: [Double] = []
-        if !running, let stoppedAt, !silent { times.append(stoppedAt + Self.window) }
-        switch silence {
-        case .probation(let since): times.append(since + Self.probation)
-        case .measured: if running, let streamStart { times.append(streamStart + Self.probation) }
-        case .none, .reported: break
-        }
-        return times.filter { $0 > now }.min()
+        guard !running, !silent, let stoppedAt else { return nil }
+        let end = stoppedAt + Self.window
+        return end >= now ? end : nil
     }
 }
 
