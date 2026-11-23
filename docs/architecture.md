@@ -804,10 +804,14 @@ through the executor's TLB and `StaticGuestMemory::fetch`.
   instruction, and the executor reports the system call as the engine's
   gadget does. When such an instruction faults,
   the engine also runs it again where the guest resumes, without entering
-  rewritten code for it. An entry runs at most 16384 instructions (four times
-  the engine's chaining limit of 4096), plus one unpaid run of at most
-  `RUN_LIMIT` (32) instructions and two more: 16418, the differential test's
-  `entry_bound`. The executor goes on into the next entry only while nothing
+  rewritten code for it. The entries of one dispatch run at most 16384
+  instructions in all (four times the engine's chaining limit of 4096),
+  counted as the budget they paid plus, for each entry, the unpaid run of at
+  most `RUN_LIMIT` (32) instructions it may have started with, and then the
+  last entry's own unpaid run and two more: 16418, the differential test's
+  `entry_bound`, which runs the worst shape (two unpaid prefixes in separate
+  mappings, then a loop) and holds the instructions that ran to it. The
+  executor goes on into the next entry only while nothing
   the dispatcher checks has changed (the interrupt, mapping and code-change
   sequences, SVCR, the FPCR trap enables). What waits for the vCPU to return
   to its dispatcher therefore waits up to that many instructions: interrupt
@@ -822,13 +826,15 @@ through the executor's TLB and `StaticGuestMemory::fetch`.
   charge point on its path (a guest `ret` pays 33), and an instruction the
   engine then steps is counted again by the step. A landing at a word that
   is not a charge point pays nothing, which leaves the instructions of its
-  run (at most `RUN_LIMIT`) out of the count; an entry that ran reports at
-  least one. One dispatch never reports more than the entry bound. The count
-  ends the dispatch slice and bounds the work between polls; single step,
-  signal frames, the exclusive monitor and the guest's timers do not read
-  it, so a difference from the engine's count moves only when the vCPU
-  returns to the dispatcher. The differential test pins the number of each
-  path on which they differ.
+  run (at most `RUN_LIMIT`) out of the count. An entry that ran reports at
+  least one, except one that ends at a stepped instruction that does not
+  retire (a fault, an illegal instruction), which reports what it paid: 0
+  after an unpaid prefix. One dispatch never reports more than the entry
+  bound. The count ends the dispatch slice (the bound above charges the
+  unpaid runs the count leaves out); single step, signal frames, the
+  exclusive monitor and the guest's timers do not read it, so a difference
+  from the engine's count moves only when the vCPU returns to the dispatcher.
+  The differential test pins the number of each path on which they differ.
 - Admission: an address whose entries keep retiring too few instructions to
   repay the cost of entering and leaving is left to the engine, and is
   entered again from time to time to find out whether it has become worth

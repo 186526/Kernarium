@@ -1643,6 +1643,11 @@ class CountingLayoutTests(unittest.TestCase):
         self.assertIsNotNone(budget)
         self.assertIsNotNone(engine)
         self.assertEqual(int(budget.group(1)), int(engine.group(1)))
+        # The executor charges each entry the unpaid run the rewriter allows.
+        unpaid = re.search(
+            r"constexpr std::uint64_t aot_unpaid_run = (\d+);", executor)
+        self.assertIsNotNone(unpaid)
+        self.assertEqual(int(unpaid.group(1)), rewrite.RUN_LIMIT)
 
 
 class CrossRowTests(unittest.TestCase):

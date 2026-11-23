@@ -3441,13 +3441,17 @@ GadgetExecutor::run_block_body(
 
 #if UML_AOT
 /* The instructions the entry loop runs before it returns to the dispatcher:
- * four times the engine's chaining limit (4096). An entry started below it
- * may end up to one unpaid run (RUN_LIMIT, 32) and two instructions past it,
- * so 16384 + 32 + 2 bounds how long a vCPU goes without polling. Whatever
- * waits for that return waits this long: interrupt and signal delivery, the
- * quiesce of a mapping change or shootdown, and the stop token. 16418
- * instructions are tens of microseconds, against the milliseconds of a timer
- * tick or an audio period.
+ * four times the engine's chaining limit (4096), counted as the budget the
+ * entries paid plus, for each entry, the unpaid run it may have started with
+ * (RUN_LIMIT, 32: an entry that lands at a word that is not a charge point
+ * pays nothing for the instructions up to the next one). The last entry may
+ * run to the end of what it was given, one unpaid run and two instructions
+ * more, so 16384 + 32 + 2 bounds how long a vCPU goes without polling,
+ * however many entries the loop makes. Whatever waits for that return waits
+ * this long: interrupt and signal delivery, the quiesce of a mapping change
+ * or shootdown, and the stop token. 16418 instructions are tens of
+ * microseconds, against the milliseconds of a timer tick or an audio
+ * period.
  *
  * The count an entry reports, and so `total` and what the dispatcher sums, is
  * the budget the entry spent, exact only in the layouts that count each
@@ -3458,12 +3462,16 @@ GadgetExecutor::run_block_body(
  * guest RET pays 33), and an instruction the engine then steps is counted
  * again by the step. A landing at a word that is not a charge point pays
  * nothing, which leaves the instructions of its run (at most RUN_LIMIT) out
- * of the count; an entry that ran reports at least one. The count ends the
- * dispatch slice and bounds the work between polls, and nothing the guest
- * can observe reads it, so a difference from the engine's count moves only
- * the point at which the vCPU returns to the dispatcher. The differential
- * test pins the number of each such path. */
+ * of the count. An entry that ran reports at least one, except one that ends
+ * at a stepped instruction that does not retire (a fault, an illegal
+ * instruction), which reports what it paid: 0 after an unpaid prefix. The
+ * count ends the dispatch slice, and nothing the guest can observe reads it,
+ * so a difference from the engine's count moves only the point at which the
+ * vCPU returns to the dispatcher. The differential test pins the number of
+ * each such path. */
 constexpr std::uint64_t aot_entry_budget = 16384;
+/* The unpaid run an entry may start with, rewrite.py's RUN_LIMIT. */
+constexpr std::uint64_t aot_unpaid_run = 32;
 /* Entering and leaving rewritten code costs about what the engine takes for
  * half this many instructions, and an instruction in rewritten code still
  * costs a fraction of an engine instruction, so an entry pays only above the
@@ -3546,7 +3554,11 @@ std::optional<::uml::cpu::EngineEvent> GadgetExecutor::run_aot(
 	 * (cpu.code_sequence_seen) and the loop leaves when either has moved
 	 * since, so a change published after that read cannot go unseen. */
 	arm64::aot::note_run_start();
+	/* What the entries reported, and what they are charged against the
+	 * bound of aot_entry_budget: that and, for each entry, the unpaid run it
+	 * may have started with, and the instructions the engine stepped. */
 	std::size_t total = 0;
+	std::size_t spent = 0;
 	const auto first = cpu.pc;
 	for (;;) {
 		/* An open exclusive monitor (the JIT records it in
@@ -3617,9 +3629,10 @@ std::optional<::uml::cpu::EngineEvent> GadgetExecutor::run_aot(
 		cpu.access_fp_state();
 		cpu.gadget_indirect_miss = nullptr;
 		const auto result = arm64::aot::enter(cpu, tlb_, hit,
-			aot_entry_budget - total,
+			aot_entry_budget - spent,
 			aot_->binder.cross(generation, code_changes));
 		total += static_cast<std::size_t>(result.retired);
+		spent += static_cast<std::size_t>(result.retired) + aot_unpaid_run;
 		if (shorty.pc != start) {
 			shorty.pc = start;
 			shorty.streak = 0;
@@ -3658,6 +3671,7 @@ std::optional<::uml::cpu::EngineEvent> GadgetExecutor::run_aot(
 			const auto event = step_aot(cpu, memory, stepped);
 			arm64::aot::step_end(began);
 			total += stepped;
+			spent += stepped;
 			if (event != ::uml::cpu::EngineEvent::continued) {
 				if (event == ::uml::cpu::EngineEvent::memory_fault)
 					aot_->retry_pc = cpu.pc;
@@ -3692,7 +3706,7 @@ std::optional<::uml::cpu::EngineEvent> GadgetExecutor::run_aot(
 		 * next entry; any change returns to it. */
 		const auto now = darwin_uml_static_vm_execution_context_sequences(
 			execution_context_);
-		if (total >= aot_entry_budget || single_step_ ||
+		if (spent >= aot_entry_budget || single_step_ ||
 		    now.execution_interrupt != 0U ||
 		    now.code_changes != code_changes ||
 		    now.mapping_changes != mapping_changes ||

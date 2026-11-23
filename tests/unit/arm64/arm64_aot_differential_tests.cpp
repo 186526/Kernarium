@@ -4472,10 +4472,11 @@ void a_crossing_on_a_pages_last_word_is_the_engines(const LibraryImage &image)
  * is not a charge point pays nothing. An entry that leaves early reports the
  * prepaid remainder as retired, the instruction the engine then steps is
  * counted again by the step, and the instructions of an unpaid run are not
- * in the count at all, though an entry that ran reports at least one. No
- * guest-visible state reads the count (it ends the dispatch slice and bounds
- * the work between polls), so each row pins the number the product reports,
- * for the day it changes, and the whole is bounded by the entry bound.
+ * in the count at all, though an entry that ran reports at least one, unless
+ * it ends at a stepped instruction that does not retire (the next test). No
+ * guest-visible state reads the count (it ends the dispatch slice), so each
+ * row pins the number the product reports, for the day it changes, and the
+ * whole is bounded by the entry bound.
  *
  * The rows are the paths on which the two differ and the ones on which they
  * do not: SVC_ONE is a function of the one instruction; SVC_PATH runs four to
@@ -4600,6 +4601,100 @@ void a_system_call_retires_once(const LibraryImage &image)
 	require(have.retired == want.retired);
 	require(st.svc_exits == 2);
 	require(st.poisoned == 0);
+}
+
+/* An entry that lands at a word that is not a charge point (COUNT_ALTERNATING
+ * + 4, a load off x4) pays for nothing, and when the load after it (off x1,
+ * at a page nothing maps) faults in the engine's step, the entry reports
+ * what it paid, which is 0, where the engine retired the one load. The PC
+ * has moved, so the entry made progress and the loop does not hand it to the
+ * engine as one that did not (the no-progress test). */
+[[gnu::noinline]]
+void an_unpaid_run_before_a_stepped_fault_reports_what_was_paid(
+	const LibraryImage &image)
+{
+	const auto bias = Fixture::bias;
+	const auto base = arena_base(bias);
+	SplitMix rng{67};
+	auto c = make_case(rng, bias, 0x6214, false, true, base);
+	enterable(c);
+	c.kinds.assign(arena_pages + stack_pages, 2);
+	c.kinds[3] = 0;
+	c.cpu.registers[1] = base + 3 * page_bytes + 0x100;
+	c.cpu.registers[4] = base + 2 * page_bytes + 0x200;
+	Environment ref_env{4971, bias, image};
+	Arena ref_arena{4971, base};
+	Environment aot_env{4972, bias, image};
+	Arena aot_arena{4972, base};
+	aot::set_enabled(false);
+	const auto want = drive_on(ref_env.executor, ref_env.memory,
+		ref_env.generation, bias, ref_arena, c, max_blocks, {}, true);
+	aot::reset_stats();
+	aot::set_enabled(true);
+	const auto have = drive_on(aot_env.executor, aot_env.memory,
+		aot_env.generation, bias, aot_arena, c, aot_max_blocks, {}, true);
+	aot::set_enabled(false);
+	const auto st = aot::stats();
+	std::fprintf(stderr, "  an unpaid load, then a load that faults: engine "
+		"%zu, aot %zu retired\n", want.retired, have.retired);
+	require(!want.finished && !have.finished);
+	require(want.faults.size() == 1 && have.faults.size() == 1);
+	require(same(want, have, c));
+	require(want.cpu.pc == bias + 0x6218);
+	require(want.retired == 1);
+	require(st.enters == 1 && st.steps == 1);
+	require(have.retired == (AOT_TEST_COUNT_RETIRED != 0 ? 1U : 0U));
+}
+
+/* What a vCPU runs between two polls of the stop token is one call of
+ * run_block: the entries it makes one after another until the budget is
+ * spent. An entry that lands at a word that is not a charge point runs up to
+ * RUN_LIMIT instructions that nothing paid for, and a direct branch out of
+ * its library ends it, so the next entry is such a landing again. The
+ * fixture's BOUND_A is entered at its second word (23 adds to x3 and the
+ * branch), and the branch lands at the second word of BOUND_B in the image
+ * mapped again 1 MiB above (24 adds, then a loop of four instructions that
+ * counts x2 down x0). The loop is paid for and the two prefixes are not, so a
+ * loop that charged an entry only what it reported would run 16384 + 48
+ * instructions here, 14 over the bound. The registers count what ran. */
+[[gnu::noinline]]
+void a_series_of_unpaid_entries_stays_within_the_bound(
+	const LibraryImage &image)
+{
+	constexpr std::uint64_t other_offset = 0x10'0000; /* BOUND_OFFSET */
+	const auto bias = Fixture::bias;
+	const auto base = arena_base(bias);
+	SplitMix rng{83};
+	auto c = make_case(rng, bias, 0x6404, false, true, base);
+	enterable(c);
+	c.cpu.registers[0] = 1'000'000;
+	c.cpu.registers[2] = 0;
+	c.cpu.registers[3] = 0;
+	c.cpu.registers[30] = bias + stub_offset;
+	Environment env{4961, bias, image};
+	env.add_library(bias + other_offset, image);
+	Arena arena{4961, base};
+	aot::reset_stats();
+	aot::set_enabled(true);
+	const auto have = drive_on(env.executor, env.memory, env.generation, bias,
+		arena, c, 1);
+	aot::set_enabled(false);
+	const auto st = aot::stats();
+	const auto &registers = have.cpu.registers;
+	/* The adds of both prefixes, the branch, and each pass of the loop. */
+	const std::uint64_t ran = registers[3] + 1 + 4 * registers[2];
+	std::fprintf(stderr, "  a series of two unpaid entries and a loop: %llu "
+		"instructions ran, %zu reported, %llu entries (bound %llu)\n",
+		static_cast<unsigned long long>(ran), have.retired,
+		static_cast<unsigned long long>(st.enters),
+		static_cast<unsigned long long>(entry_bound));
+	require(!have.finished && have.blocks == 1);
+	require(st.enters == 2 && st.poisoned == 0);
+	require(registers[3] == 47);
+	/* The series used its budget (a loop pass is four) and no more. */
+	require(ran + 256 > entry_budget);
+	require(ran <= entry_bound);
+	require(have.retired <= entry_bound);
 }
 
 /* The layouts that count runs of accesses (UML_AOT_COUNT_RUNS) and tagged
@@ -6614,6 +6709,9 @@ int main(int argc, char **argv)
 			accesses_over_a_boundary_match_the_engine(image);
 			a_crossing_on_a_pages_last_word_is_the_engines(image);
 			a_system_call_retires_once(image);
+			an_unpaid_run_before_a_stepped_fault_reports_what_was_paid(
+				image);
+			a_series_of_unpaid_entries_stays_within_the_bound(image);
 			a_counted_access_is_counted_once(image);
 			short_entries_are_left_to_the_engine(image);
 			admission_history_survives_changes_as_a_hint_only(image);

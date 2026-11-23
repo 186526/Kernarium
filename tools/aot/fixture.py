@@ -852,6 +852,33 @@ SVC_CODE = {SVC_ONE: SVC,
 SVC_FUNCTIONS = ((SVC_ONE, 4), (SVC_PATH, 8), (SVC_CALLEE, 8),
                  (SVC_TWICE, 8), (SVC_HOP, 8), (SVC_DOT, 8), (SVC_EDGE, 4))
 
+# Two unpaid prefixes and a loop, for the bound on what a series of entries
+# runs between polls. BOUND_A (entered at its second word) runs 23 adds to x3
+# and a direct branch into BOUND_B's second word, BOUND_OFFSET away: a
+# differential that maps the image again at that distance reaches it by an
+# exit, so that it is a second entry, and where nothing is mapped there the
+# branch is the exit of an uncovered target. BOUND_B runs 24 adds to x3 and
+# then a loop of four instructions, which counts x2 and takes x0 to zero: the
+# run its charge point pays for is the loop and nothing else.
+BOUND_A = TEXT + 5 * PAGE + 0x400
+BOUND_B = TEXT + 6 * PAGE + 0x200
+BOUND_OFFSET = 0x100000
+BOUND_ADD = 0x91000463                          # add x3, x3, #1
+BOUND_CODE = {BOUND_A: NOP,
+              BOUND_A + 4 * 24: b(BOUND_A + 4 * 24,
+                                  BOUND_B + 4 + BOUND_OFFSET),
+              BOUND_B: NOP,
+              BOUND_B + 4 * 25: 0x91000442,     # add x2, x2, #1
+              BOUND_B + 4 * 26: 0xd1000400,     # sub x0, x0, #1
+              BOUND_B + 4 * 27: cbz(0, BOUND_B + 4 * 27, BOUND_B + 4 * 29),
+              BOUND_B + 4 * 28: b(BOUND_B + 4 * 28, BOUND_B + 4 * 25),
+              BOUND_B + 4 * 29: RET}
+for _at in range(1, 24):
+    BOUND_CODE[BOUND_A + 4 * _at] = BOUND_ADD
+for _at in range(1, 25):
+    BOUND_CODE[BOUND_B + 4 * _at] = BOUND_ADD
+BOUND_FUNCTIONS = ((BOUND_A, 4 * 25), (BOUND_B, 4 * 30))
+
 # Loads off x1 (a tagged pointer) and x4 (an untagged one), then a system
 # call, for the layouts that count runs and tagged accesses: each access is
 # counted once, however the TLB answers it.
@@ -886,7 +913,7 @@ def eh_frame() -> bytes:
                         simd_functions() + pair_functions() +
                         reserved_functions() + cross_functions() +
                         ((LASTWORD_AT, 16),) + SVC_FUNCTIONS +
-                        COUNT_FUNCTIONS):
+                        COUNT_FUNCTIONS + BOUND_FUNCTIONS):
         position = len(out)
         field = EH_FRAME + position + 8
         body = struct.pack("<Iii", position + 4, start - field, size)
@@ -935,7 +962,7 @@ def build() -> bytes:
         struct.pack_into("<I", text, address - TEXT, word)
     if CROSS_AT + len(cross_rows()) * CROSS_STEP > SVC_EDGE:
         raise ValueError("the page-crossing rows run into the system calls")
-    for address, word in {**SVC_CODE, **COUNT_CODE}.items():
+    for address, word in {**SVC_CODE, **COUNT_CODE, **BOUND_CODE}.items():
         struct.pack_into("<I", text, address - TEXT, word)
     for index, word in enumerate(PLT_CODE):
         struct.pack_into("<I", text, PLT - TEXT + 4 * index, word)
