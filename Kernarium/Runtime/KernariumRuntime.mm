@@ -2865,11 +2865,16 @@ int quiesceGuest(bool resident, kernarium_runtime_settle* settle)
      * is away. */
     lifecycle.quiesce();
     std::lock_guard lock(emulatorLifecycleMutex);
-    return kernarium::settle::run(settle, activeEmulator,
+    return kernarium::settle::runObserved(settle, activeEmulator,
         [resident](uml_emulator* emulator, uml_emulator_settle* report) {
             return resident ? uml_emulator_quiesce_resident(emulator, report)
                             : uml_emulator_quiesce(emulator, report);
-        });
+        },
+        /* The guest is confirmed asleep, so no stream of it can continue: the
+         * audio session its media mode kept goes back. The guest releases its
+         * stream before it suspends, and a guest with no stream left sends the
+         * device no reset, so this is the only point that ends the claim. */
+        [] { audioBackground()->quiesced(); });
 }
 
 int runtimeQuiesce(kernarium_runtime_settle* settle)

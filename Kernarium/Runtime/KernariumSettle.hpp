@@ -75,23 +75,36 @@ inline void report(kernarium_runtime_settle* settle, const uml_emulator_settle& 
  * own. With no emulator there is no guest. The runtime's report is written only
  * when the library returns 0 or more; a failure leaves the caller's report as
  * the caller set it. The library's report starts as "not reported", never as
- * a confirmation.
+ * a confirmation. `asleep()` runs once the call has succeeded and nothing of
+ * the guest can still run: the library confirmed its suspension, or no guest
+ * runs. A call that only flushed, or one that failed, does not call it.
  */
-template <class Call>
-[[nodiscard]] int run(kernarium_runtime_settle* settle, uml_emulator* emulator, Call&& call)
+template <class Call, class Asleep>
+[[nodiscard]] int runObserved(
+    kernarium_runtime_settle* settle, uml_emulator* emulator, Call&& call, Asleep&& asleep)
 {
     if (!usable(settle))
         return -EINVAL;
     if (emulator == nullptr) {
         reportNoGuest(settle);
+        asleep();
         return 0;
     }
     uml_emulator_settle library {};
     library.struct_size = sizeof(library);
     const int result = call(emulator, &library);
-    if (result >= 0)
+    if (result >= 0) {
         report(settle, library);
+        if (library.guest_suspension == UML_EMULATOR_GUEST_SUSPENSION_SUSPENDED)
+            asleep();
+    }
     return result;
+}
+
+template <class Call>
+[[nodiscard]] int run(kernarium_runtime_settle* settle, uml_emulator* emulator, Call&& call)
+{
+    return runObserved(settle, emulator, call, [] {});
 }
 
 /*
