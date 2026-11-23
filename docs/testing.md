@@ -440,8 +440,12 @@ after `exit()` destroyed ordinary statics), `kernarium-memory-pressure` and
 `kernarium-loader-memory-pressure` with its `-exit` case, with no memory pressure
 raised on the machine. The audio activity events and the background mode the
 runtime API carries are checked in the loader by `kernarium-loader-audio-activity`
-(delivery on the main queue in order, the mode's forwarding) and, where the
-sound device produces them, by `audio-background-hold` and `virtio-sound-protocol`.
+(delivery on the main queue in order, the bound on what waits for it, the mode's
+forwarding), `kernarium-loader-publish` (a handler set while a runtime is being
+selected) and `kernarium-settle-plumbing` (the quiesce that confirms the guest
+asleep) and, where the sound device produces them, by `audio-background-hold`
+and `virtio-sound-protocol`. The output's own handling of the modes on iOS is in
+`apple-audio-interruption`, whose binary runs only the cases named on its command line.
 
 The application builds with Xcode (`AndariumPreview` is the Simulator build with
 mock data, `Andarium` the device application,

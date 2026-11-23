@@ -85,6 +85,10 @@ void check(bool passed, const char* name, const std::string& detail = {})
 std::atomic<bool> otherAudioPlaying {};
 std::atomic<std::uint64_t> activations {};
 std::atomic<std::uint64_t> deactivations {};
+// Of the deactivations, those made while an engine still ran its I/O (the SDK
+// requires I/O to stop or pause first), and those the system refused.
+std::atomic<std::uint64_t> deactivationsUnderIO {};
+std::atomic<std::uint64_t> deactivationsRefused {};
 std::atomic<int> activationsToFail {};
 // How long the system takes to give the session back, in milliseconds.
 std::atomic<int> activationDelay {};
@@ -351,10 +355,24 @@ void installHooks()
     method_setImplementation(deactivate,
         imp_implementationWithBlock(^BOOL(id session, BOOL active,
             NSUInteger options, NSError* __autoreleasing* error) {
-          if (!active)
+          if (!active) {
               ++deactivations;
-          return deactivateOriginal(session,
+              NSArray<AVAudioEngine*>* all;
+              {
+                  const std::lock_guard guard(enginesLock);
+                  all = engines.allObjects;
+              }
+              bool running = false;
+              for (AVAudioEngine* engine in all)
+                  running = running || engine.isRunning;
+              if (running)
+                  ++deactivationsUnderIO;
+          }
+          const BOOL done = deactivateOriginal(session,
               @selector(setActive:withOptions:error:), active, options, error);
+          if (!active && !done)
+              ++deactivationsRefused;
+          return done;
         }));
 
     Method schedule = class_getInstanceMethod([AVAudioPlayerNode class],
@@ -2069,23 +2087,49 @@ void theMediaModeKeepsTheSessionAcrossAStreamRelease()
         std::to_string(activations.load() - taken) + " activations");
     check(deactivations.load() == gone, "and gives nothing back");
 
+    taken = activations.load();
     check(stream.open(), "the stream opens in the media mode");
     seen = stream.window(300ms, 600ms);
     check(seen.playing(), "the stream plays in the media mode", seen.text());
+    check(activations.load() == taken,
+        "a stream that starts in the media mode reuses the claim it holds",
+        std::to_string(activations.load() - taken) + " activations");
     stream.close();
     check(deactivations.load() == gone,
         "in the media mode, releasing the stream keeps the audio session");
     check(stream.open(), "the guest's next stream opens after the gap");
     seen = stream.window(300ms, 600ms);
     check(seen.playing(), "and plays", seen.text());
+    check(activations.load() == taken,
+        "and asks the system for nothing again",
+        std::to_string(activations.load() - taken) + " activations");
     stream.close();
     check(deactivations.load() == gone,
         "the session is kept across the second release too");
 
-    // The guest is quiesced: nothing is kept for it.
+    // The guest is quiesced: nothing is kept for it. The guest released its
+    // stream before it suspended and its empty rings are disabled, so no
+    // reset of the device follows: the quiesce is what tells the output.
+    background->quiesced();
+    stream.idle(300ms);
+    check(deactivations.load() > gone,
+        "a quiesce with no stream left gives the audio session back");
+    gone = deactivations.load();
+    taken = activations.load();
+    check(stream.open(), "the guest's stream opens after the quiesce");
+    seen = stream.window(300ms, 600ms);
+    check(seen.playing() && activations.load() == taken + 1,
+        "and asks for the session it no longer holds", seen.text());
+    // A quiesce that finds a stream running cuts nothing off: that stream's
+    // own release or the device's reset gives the session back.
+    background->quiesced();
+    seen = stream.window(300ms, 600ms);
+    check(seen.playing() && deactivations.load() == gone,
+        "a quiesce under a running stream leaves it playing", seen.text());
+    stream.close();
     stream.reset();
     check(deactivations.load() > gone,
-        "quiescing the guest gives the audio session back");
+        "and the device's reset gives the session back");
 
     // A remote Play asks for the mode again before the guest wakes: the
     // session lost with the quiesce is claimed first.
@@ -2147,8 +2191,12 @@ void thePausedModePlaysNothingAndHoldsNoSession()
     // The pause ends under a running stream: it plays again, from the session
     // the output takes for it.
     background->setMode(BackgroundMode::front);
-    seen = guest.window(500ms, 1500ms);
-    check(seen.playing(), "the stream plays again once the pause ends",
+    // A second later the output runs steadily: a rate that is not the real
+    // one (a burst of the queue, or a stream that races) fails here.
+    seen = guest.window(1000ms, 1500ms);
+    check(seen.playing() && seen.nominal(),
+        "the stream plays again, at the rate of real audio, once the pause "
+        "ends",
         seen.text());
     check(activations.load() > taken, "with a session taken for it");
     check(guest.errors() == 0, "and no period failed");
@@ -2194,44 +2242,299 @@ void aPauseThatEndsDuringAnInterruptionStaysMuted()
     check(guest.errors() == 0, "and failing no period");
 
     otherAudioPlaying = false;
-    seen = guest.window(recoveryLimit + 500ms, 1500ms);
-    check(seen.playing() && activations.load() > taken,
-        "it plays once that app has stopped", seen.text());
+    seen = guest.window(recoveryLimit + 1000ms, 1500ms);
+    check(seen.playing() && seen.nominal() && activations.load() > taken,
+        "it plays at the rate of real audio once that app has stopped",
+        seen.text());
     guest.close();
 }
 
-int main()
+/* Entering paused stops the output's I/O before the session goes back: the
+ * SDK requires I/O to stop or pause first, and modern iOS deactivates anyway,
+ * so the order is what the hook records, not the outcome. */
+void enteringPausedStopsTheOutputBeforeTheSessionGoesBack()
 {
+    routeComesBack();
+    otherAudioPlaying = false;
+    const auto background = std::make_shared<AudioBackground>();
+    DeviceGuest guest(3600, background);
+    check(guest.open(), "the guest's stream opens before the pause");
+    auto seen = guest.window(500ms, 1000ms);
+    check(seen.playing(), "the guest plays before the pause", seen.text());
+
+    const auto gone = deactivations.load();
+    const auto under = deactivationsUnderIO.load();
+    const auto refused = deactivationsRefused.load();
+    background->setMode(BackgroundMode::paused);
+    seen = guest.window(400ms, 1000ms);
+    check(deactivations.load() > gone, "a paused output gives the session back");
+    check(deactivationsUnderIO.load() == under,
+        "and no engine ran its I/O when it did",
+        std::to_string(deactivationsUnderIO.load() - under) + " deactivations");
+    check(deactivationsRefused.load() == refused,
+        "and the system accepted the deactivation");
+    check(seen.scheduled == 0 && seen.nominal() && guest.errors() == 0,
+        "the periods the player held went back to the device's clock",
+        seen.text());
+    guest.close();
+}
+
+/* A claim does not outlive an output that failed for good, in the media mode
+ * either: the restart after a change that cannot start gives the session
+ * back at once, and the claim that is asked for again is a new one. */
+void aMediaClaimDoesNotOutliveAnOutputThatFailed()
+{
+    StderrCapture lines;
+    routeComesBack();
+    otherAudioPlaying = false;
+    const auto background = std::make_shared<AudioBackground>();
+    Stream stream(background);
+    background->setMode(BackgroundMode::media);
+    check(stream.open(), "the stream opens in the media mode");
+    auto seen = stream.window(300ms, 600ms);
+    check(seen.playing(), "the stream plays in the media mode", seen.text());
+
+    const auto gone = deactivations.load();
+    startsToFail = 2;
+    postEngineChanges();
+    stream.idle(1000ms);
+    startsToFail = 0;
+    stream.forgetFailures();
+    seen = stream.window(100ms, 500ms);
+    check(!stream.healthy(), "the stream failed for good");
+    check(deactivations.load() > gone,
+        "the session went back when the output failed, though the mode keeps "
+        "it across a release");
+    stream.close();
+
+    // The claim that is asked for again is a new one.
+    const auto taken = activations.load();
+    background->setMode(BackgroundMode::media);
+    stream.idle(200ms);
+    check(activations.load() == taken + 1,
+        "asking for the media mode again claims a session the failure took",
+        std::to_string(activations.load() - taken) + " activations");
+    background->setMode(BackgroundMode::front);
+    stream.idle(200ms);
+    (void)lines.finish();
+}
+
+/* The thread that takes the session back after an interruption is not waited
+ * for by the clock: a mode change that comes meanwhile, even the same mode
+ * again, applies when it has handed the engine back, and the guest's periods
+ * keep completing. */
+void aModeChangeDuringASlowResumptionDoesNotStallTheClock()
+{
+    routeComesBack();
+    otherAudioPlaying = false;
+    const auto background = std::make_shared<AudioBackground>();
+    Stream stream(background);
+    check(stream.open(), "the stream opens before the interruption");
+    auto seen = stream.window(300ms, 600ms);
+    check(seen.playing(), "the stream plays before the interruption", seen.text());
+
+    otherAudioPlaying = true;
+    postInterruptionBegan();
+    seen = stream.window(400ms, 800ms);
+    check(seen.muted(), "an interruption mutes the stream", seen.text());
+
+    constexpr int slowMilliseconds = 600;
+    activationDelay = slowMilliseconds;
+    const auto mark = activations.load();
+    (void)stream.longestWait();
+    otherAudioPlaying = false;
+    // The worker is inside the system's activation: ask for modes meanwhile.
+    const auto begun = std::chrono::steady_clock::now();
+    while (activations.load() == mark &&
+        std::chrono::steady_clock::now() - begun < recoveryLimit + 1500ms)
+        stream.pump(20ms);
+    check(activations.load() == mark + 1, "the worker began its activation");
+    background->setMode(BackgroundMode::front);
+    stream.pump(100ms);
+    background->setMode(BackgroundMode::media);
+    background->setMode(BackgroundMode::media);
+    const auto taken = stream.untilPlayed(recoveryLimit + 1500ms);
+    check(taken < recoveryLimit + 1500ms, "playback returns after the slow activation",
+        std::to_string(taken.count()) + " ms");
+    seen = stream.window(300ms, 1000ms);
+    check(seen.playing() && stream.healthy(),
+        "the stream plays on after the changes", seen.text());
+    const auto longest = stream.longestWait();
+    check(longest < 150ms,
+        "the periods kept completing through the changes and the activation",
+        "longest wait " + std::to_string(longest.count()) + " ms, activation " +
+            std::to_string(slowMilliseconds) + " ms");
+    // The last change took effect: the media mode keeps the session.
+    activationDelay = 0;
+    const auto gone = deactivations.load();
+    stream.close();
+    check(deactivations.load() == gone,
+        "the media mode that came during the activation was applied");
+    background->setMode(BackgroundMode::front);
+    stream.idle(200ms);
+}
+
+/* A mode the host set before the output exists is the mode in force from its
+ * first use, for the first guest and for the next guest's output. */
+void aModeSetBeforeTheOutputExistsIsInForceFromItsFirstUse()
+{
+    routeComesBack();
+    otherAudioPlaying = false;
+    const auto background = std::make_shared<AudioBackground>();
+    background->setMode(BackgroundMode::paused);
+    {
+        DeviceGuest guest(3600, background);
+        const auto taken = activations.load();
+        check(guest.open(), "the first guest's stream opens while paused");
+        const auto seen = guest.window(300ms, 1000ms);
+        check(seen.scheduled == 0 && seen.nominal() && guest.errors() == 0,
+            "it plays nothing at the guest's rate", seen.text());
+        check(activations.load() == taken, "and takes no session");
+        guest.close();
+    }
+    // The host asks for the media mode while no guest has an output.
+    background->setMode(BackgroundMode::media);
+    const auto taken = activations.load();
+    {
+        Stream stream(background);
+        check(stream.open(), "the next guest's stream opens in the media mode");
+        auto seen = stream.window(300ms, 600ms);
+        check(seen.playing(), "and plays", seen.text());
+        check(activations.load() == taken + 1,
+            "the session is taken once, at its first use",
+            std::to_string(activations.load() - taken) + " activations");
+        const auto gone = deactivations.load();
+        stream.close();
+        check(deactivations.load() == gone,
+            "and the release keeps it");
+    }
+    background->setMode(BackgroundMode::front);
+}
+
+/* A media request that has not been applied when the guest's device is reset
+ * belongs to the guest that ended: the mode stays, the claim is not made
+ * behind the reset. */
+void aMediaRequestAheadOfAResetClaimsNothingBehindIt()
+{
+    routeComesBack();
+    otherAudioPlaying = false;
+    const auto background = std::make_shared<AudioBackground>();
+    Stream stream(background);
+    check(stream.open(), "the stream opens in front");
+    auto seen = stream.window(300ms, 600ms);
+    check(seen.playing(), "the stream plays in front", seen.text());
+    const auto taken = activations.load();
+    background->setMode(BackgroundMode::media);
+    stream.reset();
+    stream.idle(300ms);
+    check(activations.load() == taken,
+        "a media request ahead of the reset claimed the session behind it",
+        std::to_string(activations.load() - taken) + " activations");
+    // The mode itself is in force for the next stream.
+    check(stream.open(), "the next stream opens");
+    seen = stream.window(300ms, 600ms);
+    const auto gone = deactivations.load();
+    stream.close();
+    check(seen.playing() && deactivations.load() == gone,
+        "and the mode is the media mode: its release keeps the session",
+        seen.text());
+    background->setMode(BackgroundMode::front);
+    stream.idle(200ms);
+}
+
+/* Paused to media during an interruption claims nothing from the app that
+ * has the session: the output goes through the checks of a start, muted while
+ * that app plays, and takes the session when it lets go. */
+void pausedToMediaDuringAnInterruptionClaimsNothingFromTheOtherApp()
+{
+    routeComesBack();
+    otherAudioPlaying = false;
+    const auto background = std::make_shared<AudioBackground>();
+    DeviceGuest guest(3600, background);
+    check(guest.open(), "the guest's stream opens before the pause");
+    auto seen = guest.window(500ms, 1000ms);
+    check(seen.playing(), "the guest plays", seen.text());
+    background->setMode(BackgroundMode::paused);
+    seen = guest.window(400ms, 800ms);
+    check(seen.scheduled == 0 && seen.nominal(), "the output is paused",
+        seen.text());
+
+    otherAudioPlaying = true;
+    postInterruptionBegan();
+    seen = guest.window(300ms, 800ms);
+    const auto taken = activations.load();
+    background->setMode(BackgroundMode::media);
+    seen = guest.window(400ms, 1000ms);
+    check(activations.load() == taken && seen.muted(),
+        "the media mode claims no session from the app that plays",
+        seen.text() + "; " + std::to_string(activations.load() - taken) +
+            " activations");
+    check(guest.errors() == 0, "and no period failed");
+
+    otherAudioPlaying = false;
+    seen = guest.window(recoveryLimit + 1000ms, 1500ms);
+    check(seen.playing() && seen.nominal() && activations.load() > taken,
+        "it plays once that app has stopped", seen.text());
+    guest.close();
+    background->setMode(BackgroundMode::front);
+    guest.pump(200ms);
+}
+
+/* With no argument every test runs; with names, only those (after the first
+ * output's), so that one case can be run alone as often as a flaky one needs. */
+int main(int argc, char** argv)
+{
+    struct Test {
+        const char* name;
+        void (*run)();
+    };
+    static const Test tests[] = {
+        {"firstOutputOfTheProcessComesUp", firstOutputOfTheProcessComesUp},
+        {"interruptionMutesAndResumes", interruptionMutesAndResumes},
+        {"endsAndBeginningsThatWaitTogetherAreActedOnInOrder", endsAndBeginningsThatWaitTogetherAreActedOnInOrder},
+        {"beganWithNoEnd", beganWithNoEnd},
+        {"slowActivationKeepsTheClock", slowActivationKeepsTheClock},
+        {"idleMuteBuildsNoCredit", idleMuteBuildsNoCredit},
+        {"noActivationWhileInterrupted", noActivationWhileInterrupted},
+        {"interruptionBeforeStart", interruptionBeforeStart},
+        {"restartDuringInterruption", restartDuringInterruption},
+        {"destroyWhileInterrupted", destroyWhileInterrupted},
+        {"devicePaceAcrossSuspend", devicePaceAcrossSuspend},
+        {"reportsAGuestThatRunsAhead", reportsAGuestThatRunsAhead},
+        {"backgroundReturnWaitsForTheRoute", backgroundReturnWaitsForTheRoute},
+        {"backgroundReturnAfterTheRoute", backgroundReturnAfterTheRoute},
+        {"streamThroughTheBackground", streamThroughTheBackground},
+        {"aRouteThatDoesNotReturnIsReported", aRouteThatDoesNotReturnIsReported},
+        {"interruptionThatEndsIntoNoRoute", interruptionThatEndsIntoNoRoute},
+        {"interruptionDuringTheWaitForTheRoute", interruptionDuringTheWaitForTheRoute},
+        {"routeLostDuringTheHandback", routeLostDuringTheHandback},
+        {"aStreamThatFailedForGoodStaysFailed", aStreamThatFailedForGoodStaysFailed},
+        {"aPlayerThatDidNotStartIsNotTakenForPlaying", aPlayerThatDidNotStartIsNotTakenForPlaying},
+        {"aConnectionThatRaisesLeavesNoObserverBehind", aConnectionThatRaisesLeavesNoObserverBehind},
+        {"refusedActivationAtStartIsTriedAgain", refusedActivationAtStartIsTriedAgain},
+        {"aSessionThatNeverActivatesIsReported", aSessionThatNeverActivatesIsReported},
+        {"theHostHearsInterruptionsAndRouteLoss", theHostHearsInterruptionsAndRouteLoss},
+        {"theMediaModeKeepsTheSessionAcrossAStreamRelease", theMediaModeKeepsTheSessionAcrossAStreamRelease},
+        {"thePausedModePlaysNothingAndHoldsNoSession", thePausedModePlaysNothingAndHoldsNoSession},
+        {"aPauseThatEndsDuringAnInterruptionStaysMuted", aPauseThatEndsDuringAnInterruptionStaysMuted},
+        {"enteringPausedStopsTheOutputBeforeTheSessionGoesBack", enteringPausedStopsTheOutputBeforeTheSessionGoesBack},
+        {"aMediaClaimDoesNotOutliveAnOutputThatFailed", aMediaClaimDoesNotOutliveAnOutputThatFailed},
+        {"aModeChangeDuringASlowResumptionDoesNotStallTheClock", aModeChangeDuringASlowResumptionDoesNotStallTheClock},
+        {"aModeSetBeforeTheOutputExistsIsInForceFromItsFirstUse", aModeSetBeforeTheOutputExistsIsInForceFromItsFirstUse},
+        {"aMediaRequestAheadOfAResetClaimsNothingBehindIt", aMediaRequestAheadOfAResetClaimsNothingBehindIt},
+        {"pausedToMediaDuringAnInterruptionClaimsNothingFromTheOtherApp", pausedToMediaDuringAnInterruptionClaimsNothingFromTheOtherApp},
+    };
     @autoreleasepool {
         installHooks();
-        firstOutputOfTheProcessComesUp();
-        interruptionMutesAndResumes();
-        endsAndBeginningsThatWaitTogetherAreActedOnInOrder();
-        beganWithNoEnd();
-        slowActivationKeepsTheClock();
-        idleMuteBuildsNoCredit();
-        noActivationWhileInterrupted();
-        interruptionBeforeStart();
-        restartDuringInterruption();
-        destroyWhileInterrupted();
-        devicePaceAcrossSuspend();
-        reportsAGuestThatRunsAhead();
-        backgroundReturnWaitsForTheRoute();
-        backgroundReturnAfterTheRoute();
-        streamThroughTheBackground();
-        aRouteThatDoesNotReturnIsReported();
-        interruptionThatEndsIntoNoRoute();
-        interruptionDuringTheWaitForTheRoute();
-        routeLostDuringTheHandback();
-        aStreamThatFailedForGoodStaysFailed();
-        aPlayerThatDidNotStartIsNotTakenForPlaying();
-        aConnectionThatRaisesLeavesNoObserverBehind();
-        refusedActivationAtStartIsTriedAgain();
-        aSessionThatNeverActivatesIsReported();
-        theHostHearsInterruptionsAndRouteLoss();
-        theMediaModeKeepsTheSessionAcrossAStreamRelease();
-        thePausedModePlaysNothingAndHoldsNoSession();
-        aPauseThatEndsDuringAnInterruptionStaysMuted();
+        for (const auto& test : tests) {
+            // The first output of the process comes up before any other test
+            // measures, whichever are asked for.
+            bool wanted = argc < 2 || test.run == firstOutputOfTheProcessComesUp;
+            for (int index = 1; index < argc; ++index)
+                wanted = wanted || std::strcmp(argv[index], test.name) == 0;
+            if (wanted)
+                test.run();
+        }
     }
     std::printf("%s: %d failure(s)\n", failures == 0 ? "PASS" : "FAIL",
         failures);
