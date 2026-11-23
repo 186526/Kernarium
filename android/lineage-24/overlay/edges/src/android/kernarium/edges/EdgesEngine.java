@@ -298,7 +298,8 @@ final class EdgesEngine {
         final String boot = ports.bootToken();
         // The answered-id test comes before anything is written: a notification that changed nothing costs nothing.
         // The id outlives a reboot, so that nothing takes the previous boot's request as a new one; its answer line
-        // is only put back in the boot it was given in. Only the last answered id is kept: ids move forward.
+        // is only put back in the boot it was given in. Only the last answered id is kept: the host sends a fresh id with
+        // every request and never an older one again.
         if (parsed.id.equals(state.answeredId())) {
             String line = state.answeredLine();
             if (line != null && boot.equals(state.answeredBoot())) {

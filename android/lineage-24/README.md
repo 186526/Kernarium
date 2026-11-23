@@ -382,15 +382,31 @@ three rounded-corner dimensions. The helper records a trial, enables the new
 overlay and disables the old in one transaction, and then reads the display
 (the cutout's bounds and safe insets, the corners, the padding) at its actual
 mode and rotation until it contains the shape asked for. A shape that does not
-verify is rolled back in one transaction and quarantined, so a request that
-fails twice is refused until the image changes. A check request only verifies,
-and nothing but a recorded trial is ever repaired in the overlay manager. A result
-is answered `applied` or `off` only when the helper's record of it was written, and
-an off disables an unverified shape with the commit that its trial reserved. At
+verify is rolled back in one transaction, and a body that fails on the display or
+whose trial a crash interrupted is quarantined, so one that fails twice is refused
+until the image changes; a verification that cannot tell, because the display
+changed its mode while it ran, is answered `refused:range` and quarantines
+nothing. A check request only verifies, and nothing but a recorded trial is ever
+repaired in the overlay manager. The helper's state is one file in device-protected
+storage, replaced atomically, and a result is answered only after the write that
+records it succeeded: when the write fails the host sees no final answer and keeps
+the safe area. Work that the ledger holds back, a rollback or an off, is
+completed when the window allows, and a timer job wakes the helper for it. At
 most one overlay change runs in 5 s and 12 in 10 minutes, rollbacks included
-(a trial counts its rollback before it enables the shape, so 11 changes verify
-in a window), and only the system user's process acts: the host checks that no
-other user runs before it grows its screen.
+(a trial keeps room for its rollback, so 11 changes verify in a window), and only
+the system user's process acts: the host checks that no other user runs before
+it grows its screen.
+
+The bound of 12 in 10 minutes holds per boot, counts the helper's own changes,
+and is best effort across a kill of the helper that follows a failed write and
+when another privileged client changes the overlays between the helper's read
+and its transaction. The helper keeps the last answered request id and answers
+it again with the same line; an older id sent again after a newer one was
+answered is taken as a new request, which the host never does (each request has
+a fresh random id). On any doubt about what is in force (a state that cannot be
+read, a phase it does not know) the helper turns the shape off, and a shape that
+was not verified is rolled back or left off; the host then keeps the safe area,
+and an unverified shape is never left enabled.
 
 The framework reads a cutout string that its path parser rejects as no cutout
 and logs it a few times (a topic of route `p0007`, `CutoutSpecification`; any

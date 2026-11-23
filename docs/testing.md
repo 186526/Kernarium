@@ -1414,10 +1414,12 @@ exported, two permissions, no shared uid; the allowlist and module; the domain, 
 one property type and the line that selects the domain), compiles its platform-free
 logic and runs it on a plain JVM against the golden file the host's tests read too
 (`tests/unit/andarium/fixtures/edges-golden.txt`) and a fake overlay manager,
-display and clock, with the engine killed at each step a run can end at, and compiles
-its Android glue against stand-ins shaped after the platform's declarations; the job
-and boot callbacks also run against stand-ins that record what they are asked (their
-order and their user guard).
+display, clock and state file, with the engine killed after each effect of each
+operation and driven through fixed-seed random traces of requests, faults, kills,
+reboots and time, and compiles its Android glue against stand-ins shaped after the
+platform's declarations; the job and boot callbacks also run against stand-ins that
+record what they are asked (their order, their user guard and the timer for work
+that is owed).
 `android17-edges-runner` (tooling) runs the guest runner's golden-file reading, its
 model of a body (checked against the file's cutout strings), its comparison, its dump
 readers, its protocol over a scripted guest and its parser probe's DEX without a guest.
