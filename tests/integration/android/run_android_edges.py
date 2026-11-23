@@ -27,9 +27,11 @@ the macOS launcher (tools/boot_android.py) at the display the fixture names (--d
   disabled), and the next apply repairs;
 - the commit budget: shapes alternated every 6 s are committed at least 5 s apart, a trial counts its rollback, and
   the 12th change in a boot answers `refused:busy` (11 verify);
-- a kill during a trial (the helper is killed a moment after `pending` shows, until one lands inside the trial, with
-  `su` where the build has it and `cmd activity crash` as the shell where it has not): the previous shape is back and
-  the body is quarantined;
+- a kill during a trial (a request written when the commit spacing has passed, the helper killed a moment after
+  `pending` shows, with `su` where the build has it and `cmd activity crash` as the shell where it has not; the request
+  that was killed is answered `refused:quarantined`, and the previous shape is back; a kill that missed the trial is
+  followed by another at least CRASH_SPACING_SECONDS later, up to three, so that the system does not mark the package
+  bad);
 - the users formats the host's eligibility check relies on (`am get-current-user`, `pm list users`);
 - persistence: after a restart of the guest (the files written back first) the answer is `n=boot s=applied` with the
   same digest and the cutout is in force from boot, and a notification of the key that keeps the previous boot's id (which the persisted setting
@@ -1173,7 +1175,14 @@ def check_churn(run: Run) -> None:
              f"commits at least {min(gaps):.1f} s apart")
 
 
-KILL_HOLDS = (0.25, 0.4, 0.15, 0.6, 0.1, 0.8)
+# Seconds after `pending` that the helper is killed, one for each kill the check may make: a trial runs from about 0.8 s
+# after the request to its answer, 1.7 s and more after it, so a kill 0.25 to 0.6 s after `pending` is inside it.
+KILL_HOLDS = (0.25, 0.4, 0.6)
+# The system marks a package whose process crashes twice within a minute as bad and starts it no more (`crashed quickly`),
+# so crashes are this far apart; a request is written when the commit spacing has passed, with a second to spare, so that
+# the helper starts its trial at once and the kill lands in it, not in the wait for the spacing.
+CRASH_SPACING_SECONDS = 65.0
+TRIAL_WINDOW_MARGIN_SECONDS = 1.0
 
 
 def has_su(guest: "base.Guest") -> bool:
@@ -1192,8 +1201,35 @@ def killer_command(root: bool, hold: float) -> str:
     return f"su 0 {command}" if root else command
 
 
+def wait_for_trial_window(run: Run, crashed_at: float | None) -> None:
+    """Sleeps until a request starts its trial at once (the commit spacing since the last change has passed) and a crash now
+    would not be the second of a minute (CRASH_SPACING_SECONDS after the last)."""
+    ready = time.monotonic()
+    if run.edges.commit_times:
+        ready = max(ready, run.edges.commit_times[-1] + COMMIT_SPACING_SECONDS + TRIAL_WINDOW_MARGIN_SECONDS)
+    if crashed_at is not None:
+        ready = max(ready, crashed_at + CRASH_SPACING_SECONDS)
+    wait = ready - time.monotonic()
+    if wait > 0:
+        time.sleep(wait)
+
+
+def leave_no_request_unanswered(run: Run, base_body: str) -> None:
+    """After a request the helper did not answer: the guest starts again, which clears what keeps the helper from running, and
+    the base shape is requested, so that the request that is left is answered and the next check does not meet its leftover."""
+    try:
+        restart(run)
+        run.edges.apply(base_body)
+    except (Failure, subprocess.TimeoutExpired, OSError):
+        pass
+
+
 def check_kill_in_trial(run: Run) -> None:
-    """The helper is killed a moment after `pending` shows; the next run restores the previous shape and quarantines."""
+    """The helper is killed a moment after `pending` shows, inside the trial of a request that came when the commit spacing had
+    passed; the helper that the system starts again restores the previous shape and quarantines the body, and answers the
+    request that was killed with `refused:quarantined`. One kill proves it; a kill that missed the trial (the request was
+    applied) is followed by another, at least CRASH_SPACING_SECONDS later, up to the number of KILL_HOLDS. Every request
+    this check writes is answered."""
     if run.display.name != "phone":
         return
     restart(run)
@@ -1202,30 +1238,46 @@ def check_kill_in_trial(run: Run) -> None:
     run.note(f"kill in a trial: the helper is killed with {method}")
     base_body = "top=0,28,189,73 bottom=322,68 rt=124 rb=124 pad=37"
     run.edges.apply(base_body)
+    crashed_at: float | None = None
+    last = ""
+    began = time.monotonic()
     for attempt, hold in enumerate(KILL_HOLDS):
+        wait_for_trial_window(run, crashed_at)
         body = f"top={attempt + 5},28,189,73 bottom=322,68 rt=124 rb=124 pad=37"
-        killer = threading.Thread(
-            target=lambda: run.guest.adb_run("shell", killer_command(root, hold), timeout=60), daemon=True)
+        killed: dict[str, float] = {}
+
+        def kill(hold: float = hold, killed: dict[str, float] = killed) -> None:
+            run.guest.adb_run("shell", killer_command(root, hold), timeout=60)
+            killed["at"] = time.monotonic()
+
+        killer = threading.Thread(target=kill, daemon=True)
         killer.start()
         request_id = run.edges.next_id()
         run.edges.generation += 1
+        generation = run.edges.generation
         started = time.monotonic()
-        run.edges.write(request_line(request_id, run.edges.generation, "a", body))
-        time.sleep(4)
+        run.edges.write(request_line(request_id, generation, "a", body))
+        killer.join(timeout=40)
+        crashed_at = killed.get("at", time.monotonic())
         try:
-            # The killed job is rescheduled by the job scheduler after a backoff, so the wait is long.
-            again = run.edges.send("a", body, seconds=120)
-        except Failure:
-            continue
-        finally:
-            killer.join(timeout=40)
-        if again.state == "refused:quarantined":
+            # The helper is started again by the system, finds the request still pending and answers it.
+            answered = run.edges.wait(request_id, generation, started, 120.0)
+        except Failure as problem:
+            leave_no_request_unanswered(run, base_body)
+            raise Failure(f"kill {attempt + 1}: the request that was killed was not answered after the helper was killed "
+                          f"(no answer): {problem}") from problem
+        if answered.state == "refused:quarantined":
             settles_to(run.guest, expected_for(base_body, run.display))
             slots = overlays(run.guest)
-            run.note(f"kill in a trial (attempt {attempt + 1}): quarantined, the previous shape is back "
-                     f"({sum(slots.values())} slot enabled, {time.monotonic() - started:.0f} s)")
+            kills = attempt + 1
+            run.note(f"kill in a trial ({kills} kill{'s' if kills != 1 else ''}): quarantined, the previous shape is back "
+                     f"({sum(slots.values())} slot enabled, {time.monotonic() - began:.0f} s from the base shape)")
             return
-    raise Failure("six kills did not land inside a trial and end in refused:quarantined")
+        last = answered.line
+        if answered.state == "applied":
+            run.edges.commit_times.append(time.monotonic())
+    raise Failure(f"{len(KILL_HOLDS)} kills, at least {CRASH_SPACING_SECONDS:.0f} s apart, did not land inside a trial and end in "
+                  f"refused:quarantined (the last request was answered {last!r})")
 
 
 def check_users(run: Run) -> None:

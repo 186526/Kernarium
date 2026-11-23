@@ -1343,12 +1343,23 @@ class KillInATrialTests(unittest.TestCase):
         self.assertFalse(runner.has_su(guest(127, b"/system/bin/sh: su: inaccessible or not found\n")))
         self.assertFalse(runner.has_su(guest(0, b"2000\n")))
 
-    def test_the_check_says_how_it_kills_and_ends_at_the_quarantine(self) -> None:
+    BASE = "top=0,28,189,73 bottom=322,68 rt=124 rb=124 pad=37"
+
+    def run_the_check(self, answers: list[str], *, root: bool = False):
+        """check_kill_in_trial against a guest on a scripted clock. `answers` are the final states the restarted helper gives
+        to the request that was killed, in turn; "silent" is no answer within the wait. Returns (events, requests, crashes,
+        commits, clock, run): the time of each request, of each crash and of each commit (the base shape's and those of an
+        `applied` answer), as the clock reads them."""
+        clock = FakeClock()
+        events: list[str] = []
+        requests: list[tuple[float, str]] = []
+        crashes: list[float] = []
+        commits: list[float] = []
+        answers = list(answers)
         notes: list[str] = []
-        commands: list[str] = []
-        display = runner.Display("phone", 804, 1748, 320)
 
         class Edges:
+            commit_times: list[float] = []
             generation = 0
             counter = 0
 
@@ -1357,31 +1368,125 @@ class KillInATrialTests(unittest.TestCase):
                 return f"{self.counter:08x}"
 
             def write(self, line):
-                commands.append(line)
+                requests.append((clock.now, line))
+                events.append("write")
 
             def apply(self, body):
-                return runner.Answered("x", 1, None, 0.1, "v=1 n=x g=1 d=0a829a34 s=applied")
+                clock.sleep(1.0)
+                self.commit_times.append(clock.now)
+                commits.append(clock.now)
+                events.append("apply " + body.split()[0])
+                return runner.Answered("x", 1, None, 0.1, "v=1 n=x g=1 d=0a829a34 s=applied", clock.now)
 
-            def send(self, mode, body, seconds=0):
-                return runner.Answered("x", 1, None, 0.1, "v=1 n=x g=2 d=0a829a34 s=refused:quarantined")
+            def send(self, mode, body, seconds=0, count=True):
+                # What the old check did after a kill: a second request. The new check writes one and waits for its answer.
+                requests.append((clock.now, f"send {body}"))
+                events.append("send")
+                state = answers.pop(0)
+                return runner.Answered("x", 1, None, 0.1, f"v=1 n=x g=2 d=0a829a34 s={state}", clock.now)
 
-        guest = types.SimpleNamespace(
-            adb_run=lambda *a, **k: (commands.append(a[-1]), types.SimpleNamespace(returncode=127, stdout=b""))[1])
-        run = types.SimpleNamespace(display=display, guest=guest, edges=Edges(), note=notes.append)
-        original = (runner.restart, runner.settles_to, runner.overlays, runner.time.sleep)
-        runner.restart = lambda r, settle=True: None
-        runner.settles_to = lambda *a, **k: None
+            def wait(self, request_id, generation, started, seconds):
+                clock.sleep(6.0)  # the helper is started again by the system, finds the request and answers it
+                state = answers.pop(0)
+                events.append("wait " + state)
+                if state == "silent":
+                    raise runner.Failure(f"no final answer to request {request_id} in {seconds:.0f} s")
+                return runner.Answered(request_id, generation, 0.8, 6.0, f"v=1 n={request_id} g={generation} d=0a829a34 s={state}",
+                                       clock.now)
+
+        edges = Edges()
+        edges.commit_times = []
+
+        def adb_run(*args, **kwargs):
+            command = args[-1]
+            if "cmd activity crash" in command or "kill -9" in command:
+                crashes.append(clock.now)
+            return types.SimpleNamespace(returncode=0 if root else 127, stdout=b"0\n" if root else b"")
+
+        def restart(r, settle=True, stop_at=None):
+            clock.sleep(100.0)
+            edges.commit_times.clear()
+            events.append("restart")
+
+        guest = types.SimpleNamespace(adb_run=adb_run)
+        run = types.SimpleNamespace(display=PHONE, guest=guest, edges=edges, note=notes.append, shape_in_force=None)
+        saved = (runner.restart, runner.settles_to, runner.overlays, runner.time)
+        runner.restart = restart
+        runner.settles_to = lambda *a, **k: events.append("settled")
         runner.overlays = lambda g: {"edges_a": True}
-        runner.time.sleep = lambda seconds: None
+        runner.time = clock.namespace()
+        failure = None
         try:
-            runner.check_kill_in_trial(run)
+            try:
+                runner.check_kill_in_trial(run)
+            except runner.Failure as problem:
+                failure = problem
         finally:
-            runner.restart, runner.settles_to, runner.overlays, runner.time.sleep = original
-        self.assertIn("no su", notes[0])
-        self.assertIn("cmd activity crash", notes[0])
-        self.assertIn("quarantined, the previous shape is back", notes[-1])
-        self.assertTrue(any("cmd activity crash android.kernarium.edges" in command for command in commands))
-        self.assertFalse(any("su 0 timeout" in command for command in commands))
+            runner.restart, runner.settles_to, runner.overlays, runner.time = saved
+        return types.SimpleNamespace(events=events, requests=requests, crashes=crashes, commits=commits, clock=clock, notes=notes,
+                                     failure=failure, edges=edges)
+
+    def test_the_check_says_how_it_kills_and_ends_at_the_quarantine(self) -> None:
+        result = self.run_the_check(["refused:quarantined"])
+        self.assertIsNone(result.failure)
+        self.assertIn("no su", result.notes[0])
+        self.assertIn("cmd activity crash", result.notes[0])
+        self.assertIn("quarantined, the previous shape is back", result.notes[-1])
+        self.assertIn("1 kill", result.notes[-1])
+        root = self.run_the_check(["refused:quarantined"], root=True)
+        self.assertIn("kill -9", root.notes[0])
+
+    # E: the kill lands inside a trial, not in the wait for the commit spacing.
+    def test_the_request_is_written_after_the_commit_spacing_of_the_base_shape(self) -> None:
+        result = self.run_the_check(["refused:quarantined"])
+        base = result.commits[0]
+        self.assertGreaterEqual(result.requests[0][0], base + runner.COMMIT_SPACING_SECONDS)
+        # The wait is not longer than the spacing needs.
+        self.assertLess(result.requests[0][0], base + runner.COMMIT_SPACING_SECONDS + 3.0)
+
+    def test_one_kill_in_a_trial_is_enough_and_leaves_no_request_unanswered(self) -> None:
+        result = self.run_the_check(["refused:quarantined"])
+        self.assertEqual(len(result.crashes), 1)
+        # One request, the one that was killed; its answer is the quarantine, and nothing is written after it.
+        self.assertEqual(len(result.requests), 1, result.requests)
+        self.assertEqual(result.events, ["restart", "apply top=0,28,189,73", "write", "wait refused:quarantined", "settled"])
+
+    def test_a_kill_that_missed_the_trial_is_followed_by_one_at_least_65_seconds_after_it(self) -> None:
+        self.assertGreaterEqual(runner.CRASH_SPACING_SECONDS, 65.0)
+        result = self.run_the_check(["applied", "refused:quarantined"])
+        self.assertEqual(len(result.crashes), 2)
+        self.assertGreaterEqual(result.crashes[1] - result.crashes[0], runner.CRASH_SPACING_SECONDS)
+        # The first request's shape was applied by the restarted helper: that is a commit, and the next request waits for it.
+        self.assertEqual(len(result.edges.commit_times), 2)
+        self.assertGreaterEqual(result.requests[1][0], result.edges.commit_times[-1] + runner.COMMIT_SPACING_SECONDS)
+        self.assertEqual(len(result.requests), 2)
+        self.assertIn("2 kills", result.notes[-1])
+
+    def test_three_kills_that_miss_the_trial_fail_the_check_within_ten_minutes_with_every_request_answered(self) -> None:
+        self.assertEqual(len(runner.KILL_HOLDS), 3)
+        result = self.run_the_check(["applied", "applied", "applied"])
+        self.assertIsNotNone(result.failure)
+        self.assertIn("3 kills", str(result.failure))
+        self.assertEqual(len(result.crashes), 3)
+        self.assertEqual(len(result.requests), 3)
+        self.assertEqual([event for event in result.events if event.startswith("wait")], ["wait applied"] * 3)
+        started = 1000.0
+        self.assertLess(result.clock.now - started, 600.0)
+        # The crashes are 65 s apart or more, all of them.
+        self.assertTrue(all(b - a >= runner.CRASH_SPACING_SECONDS for a, b in zip(result.crashes, result.crashes[1:])))
+
+    def test_a_request_the_helper_never_answers_fails_the_check_and_is_replaced_by_the_base_shape(self) -> None:
+        result = self.run_the_check(["silent", "applied"])
+        self.assertIsNotNone(result.failure)
+        self.assertIn("no answer", str(result.failure))
+        # What the check leaves behind is answered: the guest starts again and the base shape is requested.
+        tail = [event for event in result.events if event not in ("settled",)][-3:]
+        self.assertEqual(tail, ["wait silent", "restart", "apply top=0,28,189,73"])
+
+    def test_the_time_of_a_check_that_ends_at_the_first_kill(self) -> None:
+        result = self.run_the_check(["refused:quarantined"])
+        # The restart of the guest, the base shape, the commit spacing and the answer: about two minutes (guest start 100 s).
+        self.assertLess(result.clock.now - 1000.0, 130.0)
 
 
 class RotationTests(unittest.TestCase):
