@@ -3584,7 +3584,10 @@ void a_dropped_binder_gives_back_its_page_states(const LibraryImage &image)
 /* A shootdown (a mapping change by another thread) arrives while rewritten
  * code runs a long loop: the vCPU leaves at its next return to the
  * dispatcher, the writer is never kept waiting, and the loop ends in the
- * state the engine reaches. */
+ * state the engine reaches. A lap of the loop lasts a few tens of
+ * milliseconds, which a loaded host may spend without scheduling the writer
+ * at all, so laps go on until the writer has made its mapping changes or a
+ * minute has passed; the count of changes does not depend on the load. */
 [[gnu::noinline]]
 void a_shootdown_reaches_a_native_loop(const LibraryImage &image)
 {
@@ -3614,21 +3617,30 @@ void a_shootdown_reaches_a_native_loop(const LibraryImage &image)
 			std::this_thread::yield();
 		}
 	}};
-	std::size_t interrupts = 0;
+	constexpr std::size_t wanted_changes = 40;
+	constexpr double longest_wait = 60;
+	std::size_t interrupts = 0, blocks = 0, laps = 0;
 	const auto began = std::chrono::steady_clock::now();
-	std::size_t blocks = run_until_stub(got.env.executor, got.env.memory,
-		generation, c.cpu, &interrupts);
+	const auto elapsed = [&] {
+		return std::chrono::duration<double>(
+			std::chrono::steady_clock::now() - began).count();
+	};
+	do {
+		auto cpu = c.cpu;
+		blocks += run_until_stub(got.env.executor, got.env.memory,
+			generation, cpu, &interrupts);
+		require(cpu.registers[0] == iterations);
+		++laps;
+	} while (shootdowns.load() < wanted_changes && elapsed() < longest_wait);
 	done.store(true, std::memory_order_release);
 	writer.join();
 	aot::set_enabled(false);
-	const auto seconds = std::chrono::duration<double>(
-		std::chrono::steady_clock::now() - began).count();
+	const auto seconds = elapsed();
 	const auto st = aot::stats();
 	std::fprintf(stderr, "shootdowns during a native loop: %zu mapping "
-		"changes, %zu interrupts, %zu blocks, %.2f s, enters %llu\n",
-		shootdowns.load(), interrupts, blocks, seconds,
+		"changes, %zu interrupts, %zu laps, %zu blocks, %.2f s, enters "
+		"%llu\n", shootdowns.load(), interrupts, laps, blocks, seconds,
 		static_cast<unsigned long long>(st.enters));
-	require(c.cpu.registers[0] == iterations);
 	require(st.enters > 0);
 	require(shootdowns.load() > 10);
 	require(interrupts > 0);
