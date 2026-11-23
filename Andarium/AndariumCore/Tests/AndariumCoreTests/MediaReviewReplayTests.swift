@@ -11,14 +11,34 @@ import Testing
 // A and B the selected sessions, "end(yes)" an interruption that may resume.
 
 struct MediaReviewReplayTests {
-    private func replay(_ events: [Ev]) -> Sim {
+    private func replay(_ events: [Ev], logging: Bool = false) -> Sim {
         var sim = Sim.started()
+        sim.logEffects = logging
         for event in events {
             let applied = sim.apply(event)
             #expect(applied, "\(event) was not applicable")
         }
         #expect(sim.violations.isEmpty, "\(sim.violations)")
         return sim
+    }
+
+    /// Applies `events` and leaves the judging to the caller (a known issue
+    /// may fail the oracles too).
+    private func run(_ events: [Ev], logging: Bool = false) -> Sim {
+        var sim = Sim.started()
+        sim.logEffects = logging
+        for event in events {
+            let applied = sim.apply(event)
+            #expect(applied, "\(event) was not applicable")
+        }
+        return sim
+    }
+
+    /// The quiesces the machine asked of the runtime, in the effect log.
+    private func quiesces(_ sim: Sim) -> Int { quiesces(sim.effectLog) }
+
+    private func quiesces(_ effects: [Sim.M.Effect]) -> Int {
+        effects.filter { if case .quiesce = $0 { true } else { false } }.count
     }
 
     private func count(_ sim: Sim, _ op: AndroidMediaOp, to package: String? = nil) -> Int {
@@ -84,11 +104,24 @@ struct MediaReviewReplayTests {
     }
 
     @Test func codexI8AnInterruptionBehindTheEdgeKeepsTheProcessScheduledUntilTheQuiesceIsIssued() {
-        var sim = replay([.aPlay, .started, .aPause, .enterBackground, .cmdPlay, .intBegan])
-        #expect(!sim.world.assertions.isEmpty)
+        var sim = replay([.aPlay, .started, .aPause, .enterBackground, .cmdPlay, .intBegan], logging: true)
+        #expect(sim.world.assertions == [.mediaQuiesce])
         #expect(sim.machine.resumesInFlight == 1)
+        // The wake's resume runs the guest, and nothing has suspended it again.
+        #expect(!sim.world.guestSuspended)
+        let mark = sim.effectLog.count
         let applied = sim.apply(.resumeReturns)
         #expect(applied)
+        // The resume's return issues the quiesce, and only then lets the
+        // assertion go: the process stays scheduled until the guest is paused.
+        let tail = Array(sim.effectLog[mark...])
+        let issued = tail.firstIndex { if case .quiesce = $0 { true } else { false } }
+        let released = tail.firstIndex(of: .endAssertion(.mediaQuiesce))
+        #expect(issued != nil, "the resume's return did not quiesce the guest: \(tail)")
+        #expect(released != nil, "the assertion outlived the quiesce: \(tail)")
+        if let issued, let released { #expect(issued < released, "the assertion ended before the quiesce: \(tail)") }
+        #expect(quiesces(tail) == 1)
+        #expect(sim.world.guestSuspended)
         #expect(sim.world.assertions.isEmpty)
         #expect(sim.machine.resumesInFlight == 0)
         if case .backgroundPaused(_, 0, nil) = sim.machine.run {} else { Issue.record("not quiesced: \(sim.machine.run)") }
@@ -180,16 +213,47 @@ struct MediaReviewReplayTests {
         #expect(pausedBehindTheEdge(sim))
     }
 
-    @Test func codexD7ALateNextDoesNotClearTheQuiesceARouteLossOwes() {
-        let sim = replay([.aPlay, .started, .aPause, .enterBackground, .cmdPlay, .aNoActions, .started, .routeLost,
-                          .cmdNext, .resumeReturns])
+    /// The wake returns after a route loss that nothing could end: the guest
+    /// is quiesced by an effect at that return, whatever was asked in between.
+    private func expectQuiesceAtTheReturn(of prefix: [Ev]) {
+        var sim = replay(prefix, logging: true)
+        #expect(!sim.world.guestSuspended, "the guest was suspended again while its wake was outstanding")
+        let mark = sim.effectLog.count
+        let applied = sim.apply(.resumeReturns)
+        #expect(applied)
+        let tail = Array(sim.effectLog[mark...])
+        let asked = quiesces(tail)
+        #expect(asked == 1, "no quiesce at the return: \(tail)")
+        #expect(sim.world.guestSuspended)
         #expect(pausedBehindTheEdge(sim))
+        #expect(sim.violations.isEmpty, "\(sim.violations)")
+    }
+
+    /// The exact trace of the review: four Next fill the queue, A plays, the
+    /// output starts, and the Stop is asked. The Stop goes out at the return,
+    /// as a Stop, and nothing is waited for: the output started.
+    @Test func codexD4AFullQueueDoesNotLoseAStop() {
+        var sim = replay([.aPlay, .started, .aPause, .enterBackground, .cmdNext, .cmdNext, .cmdNext, .cmdNext, .aPlay,
+                          .started, .cmdStop], logging: true)
+        #expect(count(sim, .stop) == 0, "the Stop went out before the wake returned")
+        let mark = sim.effectLog.count
+        let applied = sim.apply(.resumeReturns)
+        #expect(applied)
+        let tail = Array(sim.effectLog[mark...])
+        let stops = tail.filter { $0 == Sim.M.Effect.dispatch(.stop, package: Frames.a) }.count
+        #expect(stops == 1, "the Stop to A did not go out once at the return: \(tail)")
+        #expect(count(sim, .pause) == 0, "a Pause was sent in place of the Stop")
+        #expect(sim.violations.isEmpty, "\(sim.violations)")
+    }
+
+    @Test func codexD7ALateNextDoesNotClearTheQuiesceARouteLossOwes() {
+        expectQuiesceAtTheReturn(of: [.aPlay, .started, .aPause, .enterBackground, .cmdPlay, .aNoActions, .started,
+                                      .routeLost, .cmdNext])
     }
 
     @Test func codexD7ARejectedNextLeavesTheSameObligation() {
-        let sim = replay([.aPlay, .started, .aPause, .enterBackground, .cmdPlay, .aNoActions, .started, .routeLost,
-                          .cmdSkip, .cmdNext, .resumeReturns])
-        #expect(pausedBehindTheEdge(sim))
+        expectQuiesceAtTheReturn(of: [.aPlay, .started, .aPause, .enterBackground, .cmdPlay, .aNoActions, .started,
+                                      .routeLost, .cmdSkip, .cmdNext])
     }
 
     @Test func codexAWaitThatIsNewCarriesItsOwnAge() {
@@ -315,6 +379,66 @@ struct MediaReviewReplayTests {
         #expect(applied)
         #expect(count(sim, .play) == 0)
         #expect(sim.violations.isEmpty, "\(sim.violations)")
+    }
+
+    // MARK: Open items: the required behaviour, marked as known issues
+    //
+    // Each test states what the rulings require. Where the machine does not do
+    // it yet, the expectation sits in `withKnownIssue`, so the suite stays green
+    // and the gap is visible; when the machine is fixed the known issue fails
+    // as "not recorded" and the wrapper goes. Production is not changed here.
+
+    /// Codex I10, the exact seven inputs and no eighth: the restarted guest's
+    /// grace ends, and the guest is quiesced then, not when a resume that is
+    /// still outstanding returns (or never).
+    @Test func openI10TheRestartedGuestIsQuiescedWhenItsGraceEnds() {
+        let sim = run([.enterBackground, .enterForeground, .aPlay, .started, .enterBackground, .restart, .wait15],
+                      logging: true)
+        #expect(sim.violations.isEmpty, "\(sim.violations)")
+        withKnownIssue("open: the quiesce owed to an outstanding resume has no deadline (I10, unbounded wait)") {
+            #expect(quiesces(sim) == 1, "no quiesce for the restarted guest 15 s after the restart")
+            #expect(sim.world.guestSuspended)
+        }
+    }
+
+    /// Codex's foreground interruption: A plays, the interruption pauses it,
+    /// Android reports PAUSED, 700 s pass, and the interruption ends advising
+    /// to resume. The card is long gone: no Play. Waiting for OQ4 (what an
+    /// interruption longer than ten minutes does), not a defect of the
+    /// machine as built; the oracle exempts this path for the same reason.
+    @Test func openOQ4AnInterruptionOf700SecondsInFrontPlaysNothingWhenItEnds() {
+        let sim = run([.aPlay, .started, .intBegan, .aPause, .wait700, .intEndedYes])
+        #expect(sim.violations.isEmpty, "\(sim.violations)")
+        withKnownIssue("waiting for OQ4: an interruption longer than 10 minutes, in front, ends with a Play") {
+            #expect(count(sim, .play) == 0, "a Play went out 700 s after the interruption began")
+        }
+    }
+
+    /// Codex's causation order: the I8 prefix, the person returns before the
+    /// interrupted wake completes, the resume completes, and the interruption
+    /// ends advising to resume. The Pause this interruption owed was withdrawn
+    /// with the quiesce at the return, and the session it inherited from an
+    /// unsent user Play was never paused by it: no Play.
+    @Test func openD2AnInterruptionThatNeverPausedAnythingPlaysNothingAfterTheReturn() {
+        let sim = run([.aPlay, .started, .aPause, .enterBackground, .cmdPlay, .intBegan, .enterForeground, .resumeReturns,
+                       .intEndedYes])
+        withKnownIssue("open: the foreground return withdraws the owed quiesce, and the interruption's end still plays") {
+            #expect(sim.violations.isEmpty, "\(sim.violations)")
+            #expect(count(sim, .play) == 0, "a Play went out for an interruption that paused nothing")
+        }
+    }
+
+    /// F-OWEDQ, found by the independent harness: the sound that starts while
+    /// a quiesce is owed behind the edge reaches a guest the person can take
+    /// back to the front before the resume returns. The machine must know the
+    /// stream runs, so that a route loss in front ends the playback.
+    @Test func openFOWEDQTheSoundThatStartsWhileAQuiesceIsOwedIsNotForgotten() {
+        let sim = run([.aPlay, .enterBackground, .enterForeground, .enterBackground, .started, .enterForeground,
+                       .resumeReturns, .routeLost])
+        #expect(sim.violations.isEmpty, "\(sim.violations)")
+        withKnownIssue("open F-OWEDQ: audio facts are dropped while a quiesce is owed behind the edge") {
+            #expect(count(sim, .pause, to: Frames.a) == 1, "the route loss did not pause the playing session")
+        }
     }
 
     // MARK: Found by the long random walks

@@ -157,6 +157,23 @@ private final class ShellRig {
         let controller = guest
         return Task { @MainActor in await controller.settleSpacePause() }
     }
+
+    /// Waits for `task` for at most `seconds`: a join that waits for a
+    /// callback that never comes ends the test with an issue instead of
+    /// hanging it, and cancels the task.
+    func join<T: Sendable>(_ task: Task<T, Never>, within seconds: Double = 10) async -> T? {
+        await withTaskGroup(of: T?.self) { group in
+            group.addTask { await task.value }
+            group.addTask {
+                try? await Task.sleep(for: .seconds(seconds))
+                return nil
+            }
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            if first == nil { task.cancel() }
+            return first
+        }
+    }
 }
 
 @MainActor
@@ -178,8 +195,13 @@ struct PauseShellTests {
         #expect(beganAgain)
         let suspends = rig.effects.suspends
         rig.effects.completeOldestResume()
-        let result = await old.value
-
+        // The result of a retry that is not its pause's is nil (a nil of the
+        // task's own type); the join's nil is a timeout, told apart by the
+        // task having finished.
+        guard let result = await rig.join(old) else {
+            Issue.record("the old retry never returned")
+            return
+        }
         #expect(result == nil, "the old retry reported on a pause that was not its own")
         #expect(rig.guest.isPausedForSpace, "the old retry cleared the next run's pause")
         #expect(rig.effects.suspends == suspends, "the old retry suspended the next run's guest")
@@ -187,30 +209,34 @@ struct PauseShellTests {
 
     // MARK: D8: the retry and the person's resume count
 
-    @Test func theRetryWakeAndThePersonsResumeStayWithinTheBoundOfOutstandingResumes() async throws {
+    /// Two resumes are physically pending (the lifecycle's and the retry's
+    /// wake), and the person asks for a third: the runtime is never asked for
+    /// it. The limit is the design's, two, written here as a literal.
+    @Test func theRetryWakeAndThePersonsResumeNeverMakeThreeResumesPending() async throws {
         let rig = try ShellRig()
-        let bound = BackgroundMediaMachine.resumeBound
         rig.guest.didEnterBackground()
         rig.guest.willEnterForeground()
-        #expect(rig.effects.pending.count == 1)
+        #expect(rig.effects.pending.count == 1, "the return to the front did not ask for its resume")
         let began = rig.guest.beginSpacePause()
         #expect(began)
         let settling = rig.settle()
-        await rig.until { rig.effects.pending.count >= 2 || rig.effects.suspends > 1 }
-        #expect(rig.effects.pending.count <= bound)
+        // The retry's wake is the second pending resume: established first.
+        await rig.until { rig.effects.pending.count == 2 }
+        #expect(rig.effects.pending.count == 2, "the retry did not ask for its wake: \(rig.effects.pending.count) pending")
 
-        _ = rig.guest.resumeFromSpacePause(finished: {})
-        #expect(rig.effects.pending.count <= bound, "the person's resume made \(rig.effects.pending.count) outstanding")
+        // The person's resume would be the third: refused, not asked.
+        let resumed = rig.guest.resumeFromSpacePause(finished: {})
+        #expect(!resumed, "the person's resume was admitted over two pending resumes")
+        #expect(rig.effects.pending.count == 2, "the person's resume made \(rig.effects.pending.count) pending")
 
-        // Whatever came back, another pause is not admitted over more
-        // resumes than the bound.
-        rig.effects.completeOldestResume()
-        await rig.until { rig.effects.pending.count <= 1 }
-        if rig.guest.beginSpacePause() {
-            #expect(rig.effects.pending.count < bound, "a pause began over \(rig.effects.pending.count) resumes")
-        }
-        while !rig.effects.pending.isEmpty { rig.effects.completeOldestResume() }
-        _ = await settling.value
+        // A new pause is not admitted over two pending resumes either.
+        #expect(!rig.guest.beginSpacePause(), "a pause began over two pending resumes")
+        #expect(rig.effects.pending.count == 2)
+
+        // Whatever comes back, nothing stays pending, and the retry returns.
+        for _ in 0..<4 { rig.effects.completeOldestResume() }
+        #expect(rig.effects.pending.isEmpty)
+        #expect(await rig.join(settling) != nil, "the retry never returned")
     }
 
     // MARK: I12: what is held ends with its controller
