@@ -1190,14 +1190,15 @@ void a_budget_that_cannot_fund_the_component_refuses_it_on_request()
 	auto emulator = make_emulator(kernel);
 	const char *arguments[]{unfunded_jit[0], unfunded_jit[1], unfunded_jit[2],
 		unfunded_jit[3], "--aot=on", matching.c_str()};
-	/* No start chose before this one, so the answer is whatever the process
-	 * holds without a choice. */
-	const bool before = uml::cpu::arm64::aot::enabled();
+	/* No start chose before this one, so the choice is whatever the process
+	 * holds without one. It is read passively: enabled() decides an
+	 * undecided process (off), which the funded start below must not meet. */
+	const int before = uml::cpu::arm64::aot::choice();
 	require(uml_emulator_run(emulator.get(), 6, arguments, nullptr) ==
 		-UML_EMULATOR_UNSUPPORTED,
 		"a start that insists on the component with an unfunded budget ran");
 	require(kernel_entries == 0, "a refused start entered its kernel");
-	require(uml::cpu::arm64::aot::enabled() == before,
+	require(uml::cpu::arm64::aot::choice() == before,
 		"a refused start changed the component's choice");
 	/* The refusal published no budget: a budget that funds both starts, with
 	 * the component. */
