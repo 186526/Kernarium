@@ -43,11 +43,17 @@ final class SideKeysIdleUITests: XCTestCase {
         app.descendants(matching: .any)["side-keys"]
     }
 
-    /// Waits until the keys are on screen and take touches: they slide in
-    /// with the session.
+    /// Waits until the closed keys are on screen and take touches: they slide in
+    /// with the session. A folding phone's cover and standing deck hold the keys
+    /// in an open rail that does not fade, so there a test of the closed keys has
+    /// nothing to read and is skipped.
     @MainActor
-    private func landed(_ keys: XCUIElement) {
-        XCTAssertTrue(keys.waitForExistence(timeout: 90), "the session did not start")
+    private func landed(_ keys: XCUIElement, in app: XCUIApplication) throws {
+        let rail = app.descendants(matching: .any)["side-keys-power"]
+        let deadline = Date().addingTimeInterval(90)
+        while Date() < deadline, !keys.exists, !rail.exists { Thread.sleep(forTimeInterval: 0.25) }
+        try XCTSkipIf(!keys.exists && rail.exists, "the keys are an open rail on this screen, which does not fade")
+        XCTAssertTrue(keys.exists, "the session did not start")
         let hittable = expectation(for: NSPredicate(format: "hittable == true"), evaluatedWith: keys)
         wait(for: [hittable], timeout: 10)
     }
@@ -103,10 +109,10 @@ final class SideKeysIdleUITests: XCTestCase {
     /// person's launch fades to by default is the model's and the store's:
     /// `SideKeysPreferenceTests` and `LaunchEnvironmentTests`.)
     @MainActor
-    func testThePreviewKeepsTheKeysWholeUnlessALaunchStatesOtherwise() {
+    func testThePreviewKeepsTheKeysWholeUnlessALaunchStatesOtherwise() throws {
         let app = launch("session")
         let keys = keys(in: app)
-        landed(keys)
+        try landed(keys, in: app)
         assertWhole(keys, "at the start")
         Thread.sleep(forTimeInterval: faded)
         assertWhole(keys, "after the wait, with no opacity stated")
@@ -115,10 +121,10 @@ final class SideKeysIdleUITests: XCTestCase {
     // MARK: The fade
 
     @MainActor
-    func testTheKeysFadeWhenLeftAloneAndComeBackWithEveryTouch() {
+    func testTheKeysFadeWhenLeftAloneAndComeBackWithEveryTouch() throws {
         let app = launch("session", opacity: 20)
         let keys = keys(in: app)
-        landed(keys)
+        try landed(keys, in: app)
         assertWhole(keys, "at the start")
         Thread.sleep(forTimeInterval: faded)
         assertFaded(keys, "after the wait")
@@ -192,10 +198,10 @@ final class SideKeysIdleUITests: XCTestCase {
     }
 
     @MainActor
-    func testWhatTheSliderSetsIsWhatTheKeysFadeTo() {
+    func testWhatTheSliderSetsIsWhatTheKeysFadeTo() throws {
         let app = launch("session")
         let keys = keys(in: app)
-        landed(keys)
+        try landed(keys, in: app)
         keys.tap()
         let settings = app.buttons["Settings"]
         XCTAssertTrue(settings.waitForExistence(timeout: 10), "the side keys have no Settings")
@@ -213,10 +219,10 @@ final class SideKeysIdleUITests: XCTestCase {
     /// the tip as a test forces it, which a close does not end, so what the
     /// keys do once it closes is `SideKeysFadeTests`'.)
     @MainActor
-    func testTheKeysStayWholeWhileTheirTipShows() {
+    func testTheKeysStayWholeWhileTheirTipShows() throws {
         let app = launch("session-tip", opacity: 20)
         let keys = keys(in: app)
-        landed(keys)
+        try landed(keys, in: app)
         XCTAssertTrue(app.buttons["Close"].firstMatch.waitForExistence(timeout: 20), "the tip did not show")
         Thread.sleep(forTimeInterval: faded)
         assertWhole(keys, "with the tip up past the wait")
@@ -230,7 +236,7 @@ final class SideKeysIdleUITests: XCTestCase {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "the preview does not rotate on an iPhone")
         let app = launch("session", opacity: 20)
         let keys = keys(in: app)
-        landed(keys)
+        try landed(keys, in: app)
         Thread.sleep(forTimeInterval: faded)
         assertFaded(keys, "after the wait")
         XCUIDevice.shared.orientation = .landscapeLeft
