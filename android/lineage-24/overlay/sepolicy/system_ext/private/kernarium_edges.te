@@ -12,6 +12,8 @@ app_domain(kernarium_edges)
 # The overlay manager (the registration is kept from applications by this rule alone: the service lets every caller
 # but the shell uid register), the display service, the job scheduler, the activity and package services.
 allow kernarium_edges { activity_service display_service jobscheduler_service overlay_service package_service }:service_manager find;
+# The framework's app start asks for these four services and the helper uses none of them: the refusals are not audited.
+dontaudit kernarium_edges { app_function_service content_capture_service gpu_service netstats_service }:service_manager find;
 
 # The answer. The type is system-owned and internal: only this domain and init set it (init may, like any property
 # type), and the shell reads it, which is how the host takes the answer over adb.

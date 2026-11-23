@@ -206,6 +206,15 @@ def policy_problems() -> list[str]:
     allows = [line for line in domain.splitlines() if line.strip().startswith("allow ")]
     if len(allows) != 1:
         problems.append(f"kernarium_edges.te has {len(allows)} allow rules, not the one for the services")
+    quiet = re.findall(r"dontaudit kernarium_edges \{([^}]*)\}:service_manager find;", domain)
+    if [sorted(services.split()) for services in quiet] != [
+            ["app_function_service", "content_capture_service", "gpu_service", "netstats_service"]]:
+        problems.append(f"kernarium_edges leaves the finds {quiet} unaudited, not the four the framework's app start asks for")
+    dontaudits = [line for line in domain.splitlines() if line.strip().startswith("dontaudit ")]
+    if len(dontaudits) != 1:
+        problems.append(f"kernarium_edges.te has {len(dontaudits)} dontaudit rules, not the one for the four services")
+    if any(service in " ".join(find) for service in ("app_function_service", "content_capture_service", "gpu_service", "netstats_service")):
+        problems.append("kernarium_edges is allowed to find a service that the framework's app start asks for and it does not use")
     seapp = [line for line in read(POLICY / "seapp_contexts").splitlines() if "kernarium_edges" in line]
     wanted = ("user=_app seinfo=platform isPrivApp=true name=android.kernarium.edges domain=kernarium_edges "
               "type=app_data_file levelFrom=all")
