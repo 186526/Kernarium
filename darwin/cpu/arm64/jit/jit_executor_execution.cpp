@@ -44,8 +44,9 @@ inline constexpr std::uint64_t key_state_bits =
     executed = 0;
     return Event::fatal;
   }
+  const auto cells = thread_cells();
   const ::uml::cpu::HostCapabilitiesScope capabilities_scope{
-      host_capabilities_};
+      host_capabilities_, *cells.host_capabilities};
   executed = 0;
   floating_point_syndrome_ = 0;
   tlb_.fault_alignment = 0;
@@ -165,9 +166,10 @@ inline constexpr std::uint64_t key_state_bits =
     if (shared != nullptr) {
       block = shared;
     } else {
+      compile_arena_.reset();
       JitCompiler compiler{
           this, &Implementation::resolve_block_link, false,
-          &Implementation::resolve_indirect_link
+          &Implementation::resolve_indirect_link, &compile_arena_
       };
       compiler.set_translation_mode(mode);
       // Compile once on a miss. Speculatively lowering the whole block a
@@ -243,9 +245,12 @@ inline constexpr std::uint64_t key_state_bits =
            * be freshly lowered rather than copying its stale site pointer.
            * Direct descriptors are regenerated in the private link table.
            */
+          /* The first compiler is still alive, so the arena is not emptied
+           * under its containers: the retry's compiler takes what is left of
+           * it and the heap beyond that. */
           JitCompiler retry_compiler{
               this, &Implementation::resolve_block_link, false,
-              &Implementation::resolve_indirect_link
+              &Implementation::resolve_indirect_link, &compile_arena_
           };
           retry_compiler.set_translation_mode(mode);
           const auto retry_compiled = retry_compiler.compile(
@@ -323,7 +328,8 @@ inline constexpr std::uint64_t key_state_bits =
   Event event{};
   bool tracked_unavailable = false;
   {
-    JitBlockPublication publication{store_participant_};
+    JitBlockPublication publication{store_participant_,
+                                    *cells.store_participant};
     if (!publication.needs_tracking()) {
       event = execute_native(block->function, false);
     } else {
@@ -369,7 +375,8 @@ JitExecutor::Implementation::tracked_store_function(CompiledBlock &block, Static
             std::as_writable_bytes(std::span{&instructions[index], 1})))
       return nullptr;
   }
-  JitCompiler compiler{nullptr, nullptr, true};
+  compile_arena_.reset();
+  JitCompiler compiler{nullptr, nullptr, true, nullptr, &compile_arena_};
   compiler.set_translation_mode(translation_key_mode(block.key));
   const auto compiled = compiler.compile(
       translation_key_pc(block.key),

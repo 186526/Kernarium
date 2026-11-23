@@ -17,6 +17,7 @@ the lowering contracts that are not obvious from the code; the
 | --- | --- |
 | `jit_arena.cpp` | The executable arena. It reaches executable memory only through `cpu/jit_memory/executable_memory.cpp`. |
 | `jit_compiler*.cpp` | Lower A64. |
+| `jit_compile_arena.hpp` | The storage a compilation's working containers use, one per executor. |
 | `a32/` | Lowers A32 and T32 beside the A64 compiler and without changing it. |
 | `jit_executor*.cpp`, `jit_linking.*`, `jit_shared_translations.*` | The translation cache, the links and the shared translation tier. |
 | `jit_semantic_*.cpp` | The semantic slow path for what the compiler does not lower. |
@@ -37,7 +38,9 @@ budget a device can afford, so the arena is emptied every few seconds and the
 guest's boot, launches and background work run several times slower than on
 gadgets, while a long single-process computation runs faster in CPU time. The
 JIT's products are macOS and iOS device builds that a debugger serves, so the
-cold path is not optimized
+cold path is not optimized beyond one thing: a compilation takes its working
+containers from the executor's arena and a block that fits it allocates
+nothing from the heap
 ([history](../../../../docs/optimization-history.md#jit-cold-code-per-process)).
 
 ## Cache budget
@@ -53,8 +56,16 @@ its own validation words. With one, an executor still finds its entries
 whatever the count, and it admits new translations only while two executors
 live. The 768 MiB floor is where a tier paid for its lookups, publications
 and reclaim sweeps in the experiment behind it, not a bound for every
-workload. An iOS device's budget is all private
-([`jit_cache_geometry.hpp`](jit_cache_geometry.hpp)).
+workload. An iOS device's budget is all private. The compile arena (64 KiB)
+and the link tables are charged to each executor's share, and a link record is
+funded for every 400 bytes of code arena, so the accounted budget does not
+change and the code arena takes what the link tables leave. Device preparation
+wires each executor's executable region (the code arena and its two
+companions) for the process's lifetime, so a larger arena is wired memory: at
+four vCPUs and a 256 MiB budget the region is 168.56 MiB (154.94 MiB with a
+record for every 256 bytes), while link records and the other tables are
+resident only as used. The smallest budget one executor accepts is 761,784
+bytes ([`jit_cache_geometry.hpp`](jit_cache_geometry.hpp)).
 
 ## Top-byte ignore
 
