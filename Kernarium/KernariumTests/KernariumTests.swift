@@ -1456,9 +1456,10 @@ struct KernariumTests {
         #expect(configuration.guestMemoryMiB == 1024)
 
         // The maximum is a size of the stepper's range, whatever the bound
-        // says.
+        // says, but for a bound of zero: no size fits, and zero stays zero
+        // rather than the stepper's least.
         for (said, expected) in [
-            (0, 512), (600, 576), (2150, 2112), (99999, 99968), (9_999_999, 1_048_576),
+            (0, 0), (1, 512), (600, 576), (2150, 2112), (99999, 99968), (9_999_999, 1_048_576),
         ] {
             #expect(
                 configuration.maximumGuestMemoryMiB(
@@ -1535,13 +1536,17 @@ struct KernariumTests {
         defaults.set("x", forKey: "emulator.androidDiskSizeGiB")
         defaults.set(99, forKey: "emulator.androidBootMode")
 
+        // A stored size of the wrong kind is no stored size: the default of
+        // the loaded vCPU count applies, as to an absent key.
         let configuration = EmulatorConfiguration.load(
             defaults: defaults,
-            physicalProcessorCount: 6
+            physicalProcessorCount: 6,
+            guestMemoryBound: Self.unboundedGuestMemory,
+            defaultGuestMemory: { vCPUs in 1024 + vCPUs * 64 }
         )
 
         #expect(configuration.vCPUCount == 1)
-        #expect(configuration.guestMemoryMiB == 512)
+        #expect(configuration.guestMemoryMiB == 1024 + 64)
         #expect(configuration.overlaySizeGiB == 1)
         #expect(configuration.androidDiskSizeGiB == 6)
         #expect(configuration.androidBootMode == .automatic)
