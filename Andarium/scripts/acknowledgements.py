@@ -70,7 +70,6 @@ PLATFORMS = ROOT / "dependencies/platforms"
 DEVICE_CONTRACTS = (
     "ios-device-gpu-vulkan-arm64.tsv",
     "ios-device-network-arm64.tsv",
-    "ios-device-storage-arm64.tsv",
     "ios-device-compression-arm64.tsv",
 )
 SCHEMA = 1
@@ -102,7 +101,6 @@ SOURCES = {
     "libepoxy": "libepoxy",
     "virglrenderer": "virglrenderer",
     "glib-ios": "glib-ios",
-    "gptfdisk": "gptfdisk",
     "libffi": "libffi",
     "libslirp": "libslirp",
     "pcre2": "pcre2",
@@ -529,16 +527,6 @@ def projects(texts: Texts, notices: list[dict[str, str]]) -> list[dict]:
                 own(None, "libslirp", "LICENSE"),
                 own("Other copyright holders", "libslirp", "COPYRIGHT"),
             ],
-        ),
-        entry(
-            id="gptfdisk",
-            group="libraries",
-            name="GPT fdisk",
-            copyright="2009-2024 Roderick W. Smith",
-            license="GNU GPL v2",
-            spdx="GPL-2.0-only",
-            components=["gptfdisk-core"],
-            texts=[own("GNU General Public License, Version 2", "gptfdisk", "COPYING")],
         ),
         entry(
             id="zstd",
