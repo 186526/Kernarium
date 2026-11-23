@@ -639,9 +639,9 @@ Resolution following the switch turned through its row, and the rotation
 rule. `TheRealDisplay` reads the iPhone Duo Simulator's own display in the pose
 a harness put it in (`TEST_RUNNER_ANDARIUM_FOLD_POSE`; a harness outside the
 repository poses the Simulator, which no Xcode control does) and checks nothing
-without it. `WholeInnerScreenSwitchTests` check that Home's row is there only
+without it. `WholeScreenSwitchTests` check that Home's row is there only
 where the display folds, after Resolution and with a machine to start, and that
-VoiceOver reaches it as its one switch; `WholeInnerScreenUITests`
+VoiceOver reaches it as its one switch; `WholeScreenUITests`
 (`AndariumPreviewUITests`) read the same in the preview's accessibility tree:
 the iPhone Duo Simulator runs the tests of the row and any other device runs
 the one that finds none.

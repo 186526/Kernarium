@@ -3,10 +3,10 @@ import XCTest
 
 /// Home's "Whole screen" in the Simulator preview, in the Virtual machine group beside Resolution.
 /// The row is one element as VoiceOver reaches it, its switch, which carries the title (the application's own
-/// target checks the accessibility tree too, in `WholeInnerScreenSwitchTests`). It is there only where the
+/// target checks the accessibility tree too, in `WholeScreenSwitchTests`). It is there only where the
 /// display folds, so the iPhone Duo Simulator runs the tests of the row and every other device runs the one that
 /// finds no row.
-final class WholeInnerScreenUITests: XCTestCase {
+final class WholeScreenUITests: XCTestCase {
     private static let title = "Whole screen"
     private static let theDuo = "iPhone19,4"
 
@@ -32,7 +32,7 @@ final class WholeInnerScreenUITests: XCTestCase {
     /// The row carries the switch's identifier, and so does the switch inside it: the first match is the row.
     @MainActor
     private func rowSwitch(in app: XCUIApplication) -> XCUIElement {
-        app.switches["home-whole-inner-switch"].firstMatch
+        app.switches["home-whole-screen-switch"].firstMatch
     }
 
     @MainActor

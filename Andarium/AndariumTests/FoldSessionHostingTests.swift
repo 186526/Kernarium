@@ -161,7 +161,7 @@ struct FoldSessionHostingTests {
             let entry = AppEntry.fromArguments()
             let model = steadyModel(entry)
             model.launchApplied = true
-            model.wholeInnerDisplay = whole
+            model.wholeScreen = whole
             self.model = model
             lease = try await HostWindow.take()
             windowBacking = lease.window.backgroundColor
@@ -261,7 +261,7 @@ struct FoldSessionHostingTests {
 
         /// The guest's rectangle in the pose's window, from the design's table, for the model's
         /// "Whole screen".
-        var guestRect: CGRect { pose.guest(whole: model.wholeInnerDisplay) }
+        var guestRect: CGRect { pose.guest(whole: model.wholeScreen) }
 
         func hit(_ point: CGPoint) -> UIView? { holder.hitTest(point, with: nil) }
 
@@ -584,7 +584,7 @@ struct FoldSessionHostingTests {
         #expect(
             await eventually { rig.controller.view.layoutIfNeeded(); return near(rig.guestFrame, pose.guest(whole: false)) },
             "\(pose): in a window the guest is at \(rig.guestFrame)")
-        #expect(rig.model.wholeInnerDisplay, "\(pose): the person's switch is untouched")
+        #expect(rig.model.wholeScreen, "\(pose): the person's switch is untouched")
         #expect(rig.model.sessionPlan?.guest == pose.guest(whole: false), "\(pose)")
         rig.fillsScreen = true
         rig.sceneDidChange()
@@ -600,7 +600,7 @@ struct FoldSessionHostingTests {
         #expect(
             await eventually { rig.controller.view.layoutIfNeeded(); return near(rig.guestFrame, pose.guest(whole: false)) },
             "\(pose): in Recovery the guest is at \(rig.guestFrame)")
-        #expect(rig.model.wholeInnerDisplay && !rig.model.sessionDefersBottomEdge, "\(pose)")
+        #expect(rig.model.wholeScreen && !rig.model.sessionDefersBottomEdge, "\(pose)")
     }
 
     /// A change of "Whole screen" during a run resizes the guest once, to the size the switch's
@@ -623,7 +623,7 @@ struct FoldSessionHostingTests {
         defer { observation.invalidate() }
         for whole in [false, true, false] {
             let before = sizes.count
-            rig.model.setWholeInnerDisplay(whole)
+            rig.model.setWholeScreen(whole)
             #expect(await eventually { near(rig.guestFrame, pose.guest(whole: whole)) }, "\(pose), whole \(whole): at \(rig.guestFrame)")
             // Long enough for the animation of the change to have ended.
             try await Task.sleep(for: .milliseconds(700))
@@ -657,11 +657,11 @@ struct FoldSessionHostingTests {
         }
         #expect(await eventually { theSwitch() != nil }, "\(pose): Home has no switch for the whole inner screen")
         for whole in [true, false, true] {
-            if rig.model.wholeInnerDisplay != whole {
+            if rig.model.wholeScreen != whole {
                 let toggle = try #require(theSwitch(), "\(pose): the switch is gone")
                 #expect(toggle.accessibilityActivate(), "\(pose): the switch did not toggle")
             }
-            #expect(rig.model.wholeInnerDisplay == whole, "\(pose): the model says \(rig.model.wholeInnerDisplay), not \(whole)")
+            #expect(rig.model.wholeScreen == whole, "\(pose): the model says \(rig.model.wholeScreen), not \(whole)")
             let size = pose.guest(whole: whole).size
             let words = "Resolution, \(Int(size.width)) by \(Int(size.height))"
             #expect(await eventually { rig.model.displayPoints == size }, "\(pose), whole \(whole): points \(String(describing: rig.model.displayPoints))")
@@ -794,8 +794,8 @@ struct FoldSessionHostingTests {
             #expect(rig.model.phase == .running(.normal), "\(previous) to \(next)")
             #expect(
                 SessionPlan.resizesGuest(
-                    from: SessionPlan(previous.reading, wholeInnerDisplay: whole),
-                    to: SessionPlan(next.reading, wholeInnerDisplay: whole)) == resizes)
+                    from: SessionPlan(previous.reading, wholeScreen: whole),
+                    to: SessionPlan(next.reading, wholeScreen: whole)) == resizes)
             previous = next
         }
         // The sizes the guest took, one for each change of its shape, to the
@@ -1413,7 +1413,7 @@ struct TheRealDisplay {
         let entry = AppEntry.fromArguments()
         let model = steadyModel(entry)
         model.launchApplied = true
-        model.wholeInnerDisplay = true
+        model.wholeScreen = true
         model.driver = StubDriver(plan: nil)
         let lease = try await HostWindow.take()
         defer { lease.give() }
@@ -1441,7 +1441,7 @@ struct TheRealDisplay {
         let shown = try #require(display)
         // The guest's display is where the plan puts it, with the switch on and then off.
         for whole in [true, false] {
-            model.wholeInnerDisplay = whole
+            model.wholeScreen = whole
             let want = pose.guest(whole: whole)
             var frame = CGRect.zero
             let arrived = ContinuousClock.now + .seconds(10)

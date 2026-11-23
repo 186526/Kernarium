@@ -199,16 +199,16 @@ public struct SessionPlan: Equatable, Sendable {
     public static let sheetClearance: CGFloat = 12
 
     /// Nil where the display does not fold: the session is then laid out as
-    /// it always was. `wholeInnerDisplay` is whether the guest takes the whole
+    /// it always was. `wholeScreen` is whether the guest takes the whole
     /// inner display, the home indicator's strip included: Home's "Use the
     /// whole inner screen", given only where the session defers the bottom
     /// edge's system gesture. Without it the guest stays above the strip, in
     /// the session's safe area, as it does on an iPhone.
-    public init?(_ reading: FoldReading, wholeInnerDisplay: Bool = WholeInnerDisplayPreference.defaultIsOn) {
+    public init?(_ reading: FoldReading, wholeScreen: Bool = WholeScreenPreference.defaultIsOn) {
         let pose = reading.pose
         guard pose.folds else { return nil }
         let safe = reading.sessionSafeArea
-        let whole = wholeInnerDisplay ? reading.sessionGuestArea : safe
+        let whole = wholeScreen ? reading.sessionGuestArea : safe
         switch pose {
         case .plain:
             return nil

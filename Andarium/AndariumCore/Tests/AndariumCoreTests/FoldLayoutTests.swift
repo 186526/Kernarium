@@ -89,7 +89,7 @@ struct FoldPoseTests {
             let read = reading(pose, statusBarHidden: false)
             #expect(HomePages(read, frame: read.safeArea) == nil, "\(pose)")
             #expect(FoldSheet.detentHeight(read) == nil, "\(pose)")
-            let plan = try #require(SessionPlan(reading(pose), wholeInnerDisplay: true))
+            let plan = try #require(SessionPlan(reading(pose), wholeScreen: true))
             #expect(plan.keys == .edge && plan.hud == read.sessionSafeArea, "\(pose)")
             #expect(FoldHalves(read) == nil, "\(pose)")
         }
@@ -163,15 +163,15 @@ struct FoldPoseTests {
 
 struct SessionPlanTests {
     /// The plan with "Whole screen" on: the tests of this suite state the switch they run with,
-    /// so that the default (`WholeInnerDisplayPreference.defaultIsOn`) is one line to change.
+    /// so that the default (`WholeScreenPreference.defaultIsOn`) is one line to change.
     private func plan(_ pose: Pose, statusBarHidden: Bool = true) throws -> SessionPlan {
-        try #require(SessionPlan(reading(pose, statusBarHidden: statusBarHidden), wholeInnerDisplay: true))
+        try #require(SessionPlan(reading(pose, statusBarHidden: statusBarHidden), wholeScreen: true))
     }
 
     @Test func theDefaultSwitchIsTheOneNamedConstant() throws {
         for pose in [Pose.cover, .upright(bent: true), .upright(bent: false), .turned(bent: true), .turned(bent: false)] {
             #expect(
-                SessionPlan(reading(pose)) == SessionPlan(reading(pose), wholeInnerDisplay: WholeInnerDisplayPreference.defaultIsOn),
+                SessionPlan(reading(pose)) == SessionPlan(reading(pose), wholeScreen: WholeScreenPreference.defaultIsOn),
                 "\(pose)")
         }
     }
@@ -273,7 +273,7 @@ struct SessionPlanTests {
 
     @Test func flatNothingOfTheSessionIsPlacedByTheFoldAsOnAnIPad() throws {
         for pose in [Pose.upright(bent: false), .turned(bent: false)] {
-            let plan = try #require(SessionPlan(reading(pose), wholeInnerDisplay: true))
+            let plan = try #require(SessionPlan(reading(pose), wholeScreen: true))
             #expect(plan.keys == .edge, "\(pose)")
             #expect(plan.hud == plan.controls, "\(pose)")
         }
@@ -293,7 +293,7 @@ struct SessionPlanTests {
         for pose in allPoses {
             for statusBarHidden in [true, false] {
                 let read = reading(pose, statusBarHidden: statusBarHidden)
-                let plan = try #require(SessionPlan(read, wholeInnerDisplay: whole))
+                let plan = try #require(SessionPlan(read, wholeScreen: whole))
                 let safe = read.sessionSafeArea
                 let why = "\(pose), whole \(whole), status bar hidden \(statusBarHidden)"
                 #expect(safe.contains(plan.controls), "\(why): the controls \(plan.controls) are not in \(safe)")
@@ -311,8 +311,8 @@ struct SessionPlanTests {
     @Test func theSwitchMovesTheGuestAndNothingOfAndariums() throws {
         for pose in allPoses {
             let read = reading(pose)
-            let on = try #require(SessionPlan(read, wholeInnerDisplay: true))
-            let off = try #require(SessionPlan(read, wholeInnerDisplay: false))
+            let on = try #require(SessionPlan(read, wholeScreen: true))
+            let off = try #require(SessionPlan(read, wholeScreen: false))
             #expect(on.controls == off.controls, "\(pose)")
             #expect(on.hud == off.hud, "\(pose)")
             #expect(on.keys == off.keys, "\(pose)")
@@ -351,10 +351,10 @@ struct SessionPlanTests {
         #expect(SessionPlan.resizesGuest(from: nil, to: cover))
     }
 
-    @Test func withoutTheWholeInnerScreenTheGuestStaysAboveTheHomeIndicator() throws {
+    @Test func withoutTheWholeScreenTheGuestStaysAboveTheHomeIndicator() throws {
         // Home's "Whole screen" off: the layout before it.
         func plan(_ pose: Pose) throws -> SessionPlan {
-            try #require(SessionPlan(reading(pose), wholeInnerDisplay: false))
+            try #require(SessionPlan(reading(pose), wholeScreen: false))
         }
         #expect(try plan(.upright(bent: false)).guest == rect(0, 0, 951, 635))
         #expect(try plan(.upright(bent: true)).guest == rect(0, 0, 951, 635))

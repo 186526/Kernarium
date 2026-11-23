@@ -257,29 +257,29 @@ struct PreferenceKeeperTests {
         }
     }
 
-    @Test func theWholeInnerScreenChoiceIsWrittenWhenMadeAndASecondSessionReadsIt() async throws {
+    @Test func theWholeScreenChoiceIsWrittenWhenMadeAndASecondSessionReadsIt() async throws {
         try await withDefaults { defaults in
             let model = model()
-            #expect(model.wholeInnerDisplay == WholeInnerDisplayPreference.defaultIsOn)
-            #expect(model.wholeInnerDisplayToKeep == WholeInnerDisplayPreference.defaultIsOn)
+            #expect(model.wholeScreen == WholeScreenPreference.defaultIsOn)
+            #expect(model.wholeScreenToKeep == WholeScreenPreference.defaultIsOn)
             let keeper = PreferenceKeeper(model: model, defaults: defaults)
             keeper.start()
 
-            let other = !WholeInnerDisplayPreference.defaultIsOn
-            model.wholeInnerDisplay = other
+            let other = !WholeScreenPreference.defaultIsOn
+            model.wholeScreen = other
             try await written(by: keeper)
-            #expect(WholeInnerDisplayPreference(defaults: defaults).isOn == other)
+            #expect(WholeScreenPreference(defaults: defaults).isOn == other)
             // A new session starts as the person left it.
-            let next = WholeInnerDisplayPreference(defaults: defaults).launch(automated: false)
+            let next = WholeScreenPreference(defaults: defaults).launch(automated: false)
             #expect(next.isOn == other && next.keepsChanges)
-            model.wholeInnerDisplay = !other
+            model.wholeScreen = !other
             try await written(by: keeper)
-            #expect(WholeInnerDisplayPreference(defaults: defaults).isOn == !other)
+            #expect(WholeScreenPreference(defaults: defaults).isOn == !other)
         }
     }
 
     /// An install that never chose keeps no value of its own, so it follows the default as it is.
-    @Test func anUnrelatedChangeWritesNoValueOfTheWholeInnerScreen() async throws {
+    @Test func anUnrelatedChangeWritesNoValueOfTheWholeScreen() async throws {
         try await withDefaults { defaults in
             let model = model()
             let keeper = PreferenceKeeper(model: model, defaults: defaults)
@@ -287,28 +287,28 @@ struct PreferenceKeeperTests {
 
             model.session.showStats = true
             try await written(by: keeper)
-            #expect(defaults.object(forKey: WholeInnerDisplayPreference.key) == nil)
+            #expect(defaults.object(forKey: WholeScreenPreference.key) == nil)
         }
     }
 
-    @Test func aLaunchThatDecidedTheWholeInnerScreenLeavesTheStoredChoice() async {
+    @Test func aLaunchThatDecidedTheWholeScreenLeavesTheStoredChoice() async {
         await withDefaults { defaults in
-            let stored = !WholeInnerDisplayPreference.defaultIsOn
-            WholeInnerDisplayPreference(defaults: defaults).keep(stored)
+            let stored = !WholeScreenPreference.defaultIsOn
+            WholeScreenPreference(defaults: defaults).keep(stored)
             let model = model()
-            model.wholeInnerDisplay = WholeInnerDisplayPreference.defaultIsOn
-            model.wholeInnerDisplayDecidedByLaunch = true
-            #expect(model.wholeInnerDisplayToKeep == nil)
+            model.wholeScreen = WholeScreenPreference.defaultIsOn
+            model.wholeScreenDecidedByLaunch = true
+            #expect(model.wholeScreenToKeep == nil)
             let keeper = PreferenceKeeper(model: model, defaults: defaults)
             keeper.start()
 
-            model.wholeInnerDisplay = stored
-            model.wholeInnerDisplay = WholeInnerDisplayPreference.defaultIsOn
+            model.wholeScreen = stored
+            model.wholeScreen = WholeScreenPreference.defaultIsOn
             model.session.showStats = true
             await keeper.pending?.value
             keeper.keep()
             #expect(
-                WholeInnerDisplayPreference(defaults: defaults).isOn == stored,
+                WholeScreenPreference(defaults: defaults).isOn == stored,
                 "a harness launch replaced the person's choice")
         }
     }

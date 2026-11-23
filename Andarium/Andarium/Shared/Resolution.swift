@@ -102,7 +102,7 @@ struct ResolutionRow: View {
 /// while no guest runs, so a change applies at the next start, as a
 /// resolution's does. It is an option row: VoiceOver reads the switch, which
 /// carries the title, and no second stop.
-struct WholeInnerDisplayRow: View {
+struct WholeScreenRow: View {
     static let symbol = "rectangle.inset.filled"
 
     @Environment(AppModel.self) private var model
@@ -110,13 +110,13 @@ struct WholeInnerDisplayRow: View {
     var body: some View {
         OptionRow(title: String(localized: "Whole screen"), symbol: Self.symbol) {
             Toggle("Whole screen", isOn: Binding(
-                get: { model.wholeInnerDisplay },
-                set: { model.setWholeInnerDisplay($0) }
+                get: { model.wholeScreen },
+                set: { model.setWholeScreen($0) }
             ))
             .labelsHidden()
-            .accessibilityIdentifier("home-whole-inner-switch")
+            .accessibilityIdentifier("home-whole-screen-switch")
         }
-        .id("whole-inner-display")
+        .id("whole-screen")
     }
 }
 

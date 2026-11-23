@@ -126,9 +126,9 @@ every screen is laid out as on an iPad of the same size and shape.
   not fill its screen, defer nothing, so the guest stays above the strip
   there. The side keys, the statistics, the notices and the deck stay in the
   safe area (`SessionPlan.controls`). Home's "Whole screen"
-  (`WholeInnerDisplayRow`, in the Virtual machine group after Resolution, on a
+  (`WholeScreenRow`, in the Virtual machine group after Resolution, on a
   folding iPhone only) turns it off, and the guest then stays above the strip
-  as on an iPhone. Its default is `WholeInnerDisplayPreference.defaultIsOn`
+  as on an iPhone. Its default is `WholeScreenPreference.defaultIsOn`
   and a harness launch starts with it and keeps nothing. Home shows only while
   no guest runs, so a change applies at the next start, as Resolution's does,
   and Resolution's row states the pixels the next start gives. VoiceOver reads

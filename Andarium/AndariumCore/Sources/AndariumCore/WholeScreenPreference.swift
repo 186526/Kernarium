@@ -7,7 +7,7 @@ import Foundation
 ///
 /// It is a stored value of its own, so it never rewrites the stored display
 /// options (`DisplayOptions`).
-public struct WholeInnerDisplayPreference {
+public struct WholeScreenPreference {
     /// The stored value's key in the defaults database.
     public static let key = "andarium.wholeInnerDisplay"
 

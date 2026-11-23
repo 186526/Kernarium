@@ -12,7 +12,7 @@ import UIKit
 /// (`FoldSessionHostingTests` has the layout in every pose and Home's resolution following the switch).
 @MainActor
 @Suite(.serialized)
-struct WholeInnerScreenSwitchTests {
+struct WholeScreenSwitchTests {
     private static let title = "Whole screen"
 
     private let host = HostDevice(
@@ -95,7 +95,7 @@ struct WholeInnerScreenSwitchTests {
                 try await Task.sleep(for: .milliseconds(250))
                 controller.view.setNeedsLayout()
                 controller.view.layoutIfNeeded()
-                let elements = WholeInnerScreenSwitchTests.elements(in: controller.view)
+                let elements = WholeScreenSwitchTests.elements(in: controller.view)
                 steady = !elements.isEmpty && elements.map(\.label) == found.map(\.label) ? steady + 1 : 0
                 found = elements
             }
@@ -153,14 +153,14 @@ struct WholeInnerScreenSwitchTests {
         let labels = elements.map(\.label)
         let toggle = try #require(elements.first { $0.label == Self.title }, "no switch in \(labels)")
         #expect(toggle.traits.contains(.toggleButton), "the switch is \(toggle.traits)")
-        #expect(toggle.value == (model.wholeInnerDisplay ? "1" : "0"), "the switch says \(String(describing: toggle.value))")
+        #expect(toggle.value == (model.wholeScreen ? "1" : "0"), "the switch says \(String(describing: toggle.value))")
         #expect(labels.filter { $0 == Self.title }.count == 1, "\(labels)")
         #expect(!labels.contains { $0.contains("About") || $0.contains("Available for iPhone Duo") }, "\(labels)")
         // The switch toggles, in both directions, and the model keeps what it was set to.
-        let before = model.wholeInnerDisplay
+        let before = model.wholeScreen
         #expect(toggle.node.accessibilityActivate())
-        #expect(model.wholeInnerDisplay == !before)
+        #expect(model.wholeScreen == !before)
         #expect(toggle.node.accessibilityActivate())
-        #expect(model.wholeInnerDisplay == before)
+        #expect(model.wholeScreen == before)
     }
 }

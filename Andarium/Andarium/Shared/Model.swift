@@ -255,18 +255,18 @@ final class AppModel {
     var foldPose: FoldPose { fold?.pose ?? .plain }
     /// The session's layout on a folding display; nil elsewhere.
     var sessionPlan: SessionPlan? {
-        fold.flatMap { SessionPlan($0, wholeInnerDisplay: wholeInnerDisplay && sessionDefersBottomEdge) }
+        fold.flatMap { SessionPlan($0, wholeScreen: wholeScreen && sessionDefersBottomEdge) }
     }
     /// Home's "Whole screen" on a folding iPhone: the guest
     /// takes the strip the home indicator keeps too, where the session defers
     /// the bottom edge (`sessionDefersBottomEdge`). Kept for the install
-    /// (`WholeInnerDisplayPreference`).
-    var wholeInnerDisplay = WholeInnerDisplayPreference.defaultIsOn
+    /// (`WholeScreenPreference`).
+    var wholeScreen = WholeScreenPreference.defaultIsOn
     /// The launch decided the switch for its own run, so what the person
-    /// stored stays (`WholeInnerDisplayPreference.launch`).
-    var wholeInnerDisplayDecidedByLaunch = false
+    /// stored stays (`WholeScreenPreference.launch`).
+    var wholeScreenDecidedByLaunch = false
     /// The switch to keep, or nil where the launch decided it.
-    var wholeInnerDisplayToKeep: Bool? { wholeInnerDisplayDecidedByLaunch ? nil : wholeInnerDisplay }
+    var wholeScreenToKeep: Bool? { wholeScreenDecidedByLaunch ? nil : wholeScreen }
     /// Whether a run in this scene defers the bottom edge's system gesture
     /// (`SessionGestureDeferral.defersBottomEdge`), which the scene's root
     /// reads. A swipe from the bottom reaches the guest only then, so only
@@ -280,8 +280,8 @@ final class AppModel {
     /// every size in between, and each is a resize of Android. The guest is
     /// resized once, as a turn of the display does it; Andarium's own pieces
     /// stay where they are (`SessionPlan.controls`).
-    func setWholeInnerDisplay(_ on: Bool) {
-        wholeInnerDisplay = on
+    func setWholeScreen(_ on: Bool) {
+        wholeScreen = on
     }
 
     var sessionPreset = SessionPreset()
