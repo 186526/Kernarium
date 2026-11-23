@@ -382,12 +382,14 @@ public struct MediaSessionDump: Equatable, Sendable {
                 album = Self.field(parts[2])
             } else {
                 // The whole text is the title, less the parts that print as
-                // "null" at its ends: at most the two a missing subtitle and
-                // description print, and one for a missing title.
+                // "null" at its ends. Text remains, so at most two of the
+                // three fields are missing, and no more parts than that are
+                // taken, trailing ones first: four parts that all print
+                // "null" are a title that says so.
                 var whole = parts[...]
                 var missing = 0
                 while whole.count > 1, missing < 2, whole.last == "null" { whole = whole.dropLast(); missing += 1 }
-                if whole.count > 1, whole.first == "null" { whole = whole.dropFirst() }
+                while whole.count > 1, missing < 2, whole.first == "null" { whole = whole.dropFirst(); missing += 1 }
                 title = Self.field(whole.joined(separator: ", "))
             }
         }
