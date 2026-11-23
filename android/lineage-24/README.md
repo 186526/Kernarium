@@ -345,6 +345,48 @@ it to 60 Hz or 30 Hz at the thermal points above. Nothing in the image reads the
 property; the mode carries the rate. A 60 Hz host passes neither and behaves as
 before.
 
+### Display edges
+
+The host tells Android the shape of its screen, so that the system bars, the
+gesture areas and the applications keep clear of a camera island, a notch, the
+rounded corners and a bottom home bar that the host's display shows. The
+host writes a request into the global setting `kernarium_display_edges` and
+reads the answer from the property `sys.kernarium.edges.state`
+(`EdgesRequest` has the line, and `tests/unit/andarium/fixtures/edges-golden.txt`
+the vectors that the helper and the host both pass). An image that carries the
+helper sets `ro.kernarium.display_edges=1`, which the release manifest records
+as `display_edges`; an image without it ignores the setting.
+
+`KernariumEdges` (`overlay/edges/`) is a privileged system_ext application with
+a platform signature and a uid of its own, in the SELinux domain
+`kernarium_edges`. It has no exported component: a job that a change of the
+setting triggers takes the request, and a boot receiver arms the job, restores
+from a request that a crash left half done, and answers once per boot. It holds
+two permissions (`CHANGE_OVERLAY_PACKAGES`, `RECEIVE_BOOT_COMPLETED`), not the
+system uid and not `WRITE_SECURE_SETTINGS`, and no socket. Only its domain and
+init set the answer property. The host's adb shell cannot do this work: the
+overlay manager refuses it a fabricated overlay by uid.
+
+A request is parsed and range-checked for the display it arrives on before
+anything reaches the framework: the cutout string that the framework's path
+parser reads is built from validated integers by one template, and no text of
+the host's goes into it. The shape goes into one of two fabricated overlays of
+the `android` package (`edges_a`, `edges_b`), five resources in all: the
+two cutout strings (centre-relative pixels, empty for corners only) and the
+three rounded-corner dimensions. The helper records a trial, enables the new
+overlay and disables the old in one transaction, and then reads the display
+(the cutout's bounds and safe insets, the corners, the padding) at its actual
+mode and rotation until it contains the shape asked for. A shape that does not
+verify is rolled back in one transaction and quarantined, so a request that
+fails twice is refused until the image changes. A check request only verifies.
+At most one overlay change runs in 5 s and 12 shape changes in 10 minutes, and
+only the system user's process acts: the host checks that no other user runs
+before it grows its screen.
+
+`tests/tooling/android/test_edges_helper.py` holds the package contract and runs
+the helper's logic on a JVM (`android17-edges-helper`); the guest test is
+`tests/integration/android/run_android_edges.py`.
+
 ### Game controllers
 
 The host application's game controllers are HID devices of the guest.

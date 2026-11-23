@@ -37,3 +37,6 @@ ctl.oneshot_on$kernarium_sms_wake       u:object_r:ctl_kernarium_sms_locked_prop
 ctl.oneshot_off$kernarium_sms_wake      u:object_r:ctl_kernarium_sms_locked_prop:s0 exact
 ctl.oneshot_on$kernarium_sms_listener   u:object_r:ctl_kernarium_sms_locked_prop:s0 exact
 ctl.oneshot_off$kernarium_sms_listener  u:object_r:ctl_kernarium_sms_locked_prop:s0 exact
+
+# The display edges helper's answer to the host (overlay/edges, kernarium_edges.te).
+sys.kernarium.edges.state    u:object_r:kernarium_edges_prop:s0 exact string

@@ -1,0 +1,350 @@
+// SPDX-License-Identifier: Apache-2.0
+package android.kernarium.edges;
+
+import android.content.Context;
+import android.content.om.FabricatedOverlay;
+import android.content.om.OverlayIdentifier;
+import android.content.om.OverlayInfo;
+import android.content.om.OverlayManager;
+import android.content.om.OverlayManagerTransaction;
+import android.hardware.display.DisplayManager;
+import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.os.SystemProperties;
+import android.os.UserHandle;
+import android.provider.Settings;
+import android.util.DisplayMetrics;
+import android.util.Log;
+import android.util.TypedValue;
+import android.view.Display;
+import android.view.DisplayCutout;
+import android.view.RoundedCorner;
+
+import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/**
+ * The Android side of {@link EdgesPorts}: the overlay manager, the display, the setting that carries the request and the
+ * property that carries the answer. It holds no decision; {@link EdgesEngine} makes them all.
+ *
+ * <p>The process has one engine, built on first use, whose state lives in device-protected storage so that it is there
+ * before the first unlock.
+ */
+final class EdgesApplier implements EdgesPorts {
+    static final String TAG = "KernariumEdges";
+    /** The setting the host writes the request into. */
+    static final String KEY = "kernarium_display_edges";
+    /** The property the answer goes into; only this application's domain and init may set it. */
+    static final String ANSWER_PROPERTY = "sys.kernarium.edges.state";
+    static final String PACKAGE = "android.kernarium.edges";
+    private static final String TARGET = "android";
+    private static final String STORE = "edges";
+    /** How often a verification reads the display when no display event wakes it: the helper's own resources lag. */
+    private static final long POLL_MILLIS = 100;
+
+    private static EdgesEngine engine;
+    private static final ExecutorService WORKER = Executors.newSingleThreadExecutor(runnable -> {
+        Thread thread = new Thread(runnable, "edges-worker");
+        thread.setDaemon(true);
+        return thread;
+    });
+
+    private final Context context;
+    private final OverlayManager overlays;
+    private final DisplayManager displays;
+    private final Handler handler = new Handler(Looper.getMainLooper());
+
+    private EdgesApplier(Context context) {
+        this.context = context;
+        this.overlays = context.getSystemService(OverlayManager.class);
+        this.displays = context.getSystemService(DisplayManager.class);
+    }
+
+    /** The process's engine. */
+    static synchronized EdgesEngine engine(Context context) {
+        if (engine == null) {
+            Context application = context.getApplicationContext() != null ? context.getApplicationContext() : context;
+            Context storage = application.createDeviceProtectedStorageContext();
+            engine = new EdgesEngine(new EdgesApplier(application),
+                    new EdgesState(new PreferencesStore(storage.getSharedPreferences(STORE, Context.MODE_PRIVATE))));
+        }
+        return engine;
+    }
+
+    /** Runs on the process's one worker thread, off the main thread that a verification's listener needs. */
+    static void execute(Runnable work) {
+        WORKER.execute(work);
+    }
+
+    @Override
+    public String readRequest() {
+        return Settings.Global.getString(context.getContentResolver(), KEY);
+    }
+
+    @Override
+    public String readAnswer() {
+        return SystemProperties.get(ANSWER_PROPERTY, "");
+    }
+
+    @Override
+    public void writeAnswer(String line) {
+        Log.i(TAG, line);
+        SystemProperties.set(ANSWER_PROPERTY, line);
+    }
+
+    @Override
+    public int userId() {
+        return UserHandle.myUserId();
+    }
+
+    @Override
+    public long elapsedRealtime() {
+        return SystemClock.elapsedRealtime();
+    }
+
+    @Override
+    public void sleep(long millis) {
+        try {
+            Thread.sleep(millis);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    @Override
+    public String bootToken() {
+        return Integer.toString(Settings.Global.getInt(context.getContentResolver(), Settings.Global.BOOT_COUNT, -1));
+    }
+
+    @Override
+    public String fingerprint() {
+        return Build.FINGERPRINT;
+    }
+
+    @Override
+    public EdgesShape.Display display() {
+        Display display = displays.getDisplay(Display.DEFAULT_DISPLAY);
+        Display.Mode current = display.getMode();
+        // The framework reads the string in the pixels of the first mode of the greatest width, as it does for the
+        // display adapter (DisplayUtils.getMaximumResolutionDisplayMode).
+        Display.Mode largest = null;
+        int greatest = 0;
+        Display.Mode[] modes = display.getSupportedModes();
+        if (modes != null) {
+            for (Display.Mode mode : modes) {
+                if (mode.getPhysicalWidth() > greatest) {
+                    greatest = mode.getPhysicalWidth();
+                    largest = mode;
+                }
+            }
+        }
+        DisplayMetrics metrics = new DisplayMetrics();
+        display.getRealMetrics(metrics);
+        int maxWidth = largest == null ? current.getPhysicalWidth() : largest.getPhysicalWidth();
+        int maxHeight = largest == null ? current.getPhysicalHeight() : largest.getPhysicalHeight();
+        return new EdgesShape.Display(current.getPhysicalWidth(), current.getPhysicalHeight(), metrics.densityDpi,
+                maxWidth, maxHeight);
+    }
+
+    private static OverlayIdentifier identifier(String slot) {
+        return new OverlayIdentifier(PACKAGE, slot);
+    }
+
+    @Override
+    public Slots slots() {
+        // The system user's own overlays: a query about one's own user needs no cross-user permission.
+        List<OverlayInfo> infos = overlays.getOverlayInfosForTarget(TARGET, UserHandle.SYSTEM);
+        boolean existsA = false;
+        boolean enabledA = false;
+        boolean existsB = false;
+        boolean enabledB = false;
+        for (OverlayInfo info : infos) {
+            if (!info.isFabricated() || !PACKAGE.equals(info.getPackageName())) {
+                continue;
+            }
+            if (EdgesEngine.SLOT_A.equals(info.getOverlayName())) {
+                existsA = true;
+                enabledA = info.isEnabled();
+            } else if (EdgesEngine.SLOT_B.equals(info.getOverlayName())) {
+                existsB = true;
+                enabledB = info.isEnabled();
+            }
+        }
+        return new Slots(existsA, enabledA, existsB, enabledB);
+    }
+
+    @Override
+    public void unregister(String slot) throws EdgesException {
+        OverlayManagerTransaction.Builder builder = new OverlayManagerTransaction.Builder();
+        builder.unregisterFabricatedOverlay(identifier(slot));
+        commitTransaction(builder, "unregister " + slot);
+    }
+
+    @Override
+    public void register(String slot, EdgesShape.Shape shape) throws EdgesException {
+        FabricatedOverlay overlay;
+        try {
+            overlay = new FabricatedOverlay(slot, TARGET);
+            overlay.setOwningPackage(PACKAGE);
+            overlay.setResourceValue("android:string/config_mainBuiltInDisplayCutout", TypedValue.TYPE_STRING,
+                    shape.cutout, null);
+            overlay.setResourceValue("android:string/config_mainBuiltInDisplayCutoutRectApproximation",
+                    TypedValue.TYPE_STRING, shape.cutout, null);
+            overlay.setResourceValue("android:dimen/rounded_corner_radius_top", (float) shape.radiusTop,
+                    TypedValue.COMPLEX_UNIT_PX, null);
+            overlay.setResourceValue("android:dimen/rounded_corner_radius_bottom", (float) shape.radiusBottom,
+                    TypedValue.COMPLEX_UNIT_PX, null);
+            overlay.setResourceValue("android:dimen/rounded_corner_content_padding", (float) shape.padding,
+                    TypedValue.COMPLEX_UNIT_PX, null);
+        } catch (RuntimeException e) {
+            throw new EdgesException("build " + slot, e);
+        }
+        OverlayManagerTransaction.Builder builder = new OverlayManagerTransaction.Builder();
+        builder.registerFabricatedOverlay(overlay);
+        commitTransaction(builder, "register " + slot);
+    }
+
+    @Override
+    public void commit(String enable, String disable) throws EdgesException {
+        OverlayManagerTransaction.Builder builder = new OverlayManagerTransaction.Builder();
+        if (enable != null) {
+            builder.setEnabled(identifier(enable), true, UserHandle.USER_SYSTEM);
+        }
+        if (disable != null) {
+            builder.setEnabled(identifier(disable), false, UserHandle.USER_SYSTEM);
+        }
+        commitTransaction(builder, "enable " + enable + " disable " + disable);
+    }
+
+    private void commitTransaction(OverlayManagerTransaction.Builder builder, String what) throws EdgesException {
+        try {
+            overlays.commit(builder.build());
+        } catch (RuntimeException e) {
+            Log.w(TAG, "commit failed: " + what + ": " + e);
+            throw new EdgesException(what, e);
+        }
+    }
+
+    @Override
+    public Verification beginVerification() {
+        return new DisplayVerification();
+    }
+
+    @Override
+    public String check(EdgesShape.Shape shape, long timeoutMillis) {
+        DisplayVerification verification = new DisplayVerification();
+        try {
+            return verification.await(shape, timeoutMillis);
+        } finally {
+            verification.close();
+        }
+    }
+
+    /** What the display shows now, in its own rotation. */
+    private EdgesVerifier.Observed observe() {
+        Display display = displays.getDisplay(Display.DEFAULT_DISPLAY);
+        DisplayMetrics metrics = new DisplayMetrics();
+        display.getRealMetrics(metrics);
+        EdgesVerifier.Observed out = new EdgesVerifier.Observed();
+        out.width = metrics.widthPixels;
+        out.height = metrics.heightPixels;
+        out.rotation = display.getRotation();
+        DisplayCutout cutout = display.getCutout();
+        if (cutout != null) {
+            out.bounds[EdgesVerifier.LEFT] = bounds(cutout.getBoundingRectLeft());
+            out.bounds[EdgesVerifier.TOP] = bounds(cutout.getBoundingRectTop());
+            out.bounds[EdgesVerifier.RIGHT] = bounds(cutout.getBoundingRectRight());
+            out.bounds[EdgesVerifier.BOTTOM] = bounds(cutout.getBoundingRectBottom());
+            out.insets = new int[] {cutout.getSafeInsetLeft(), cutout.getSafeInsetTop(), cutout.getSafeInsetRight(),
+                    cutout.getSafeInsetBottom()};
+        }
+        for (int corner = 0; corner < 4; corner++) {
+            RoundedCorner rounded = display.getRoundedCorner(corner);
+            if (rounded != null && !rounded.isEmpty()) {
+                out.radius[corner] = rounded.getRadius();
+                out.center[corner] = new int[] {rounded.getCenter().x, rounded.getCenter().y};
+            }
+        }
+        // The helper's own resources follow an overlay of the framework a moment after the display does.
+        out.padding = context.getResources().getDimensionPixelSize(
+                com.android.internal.R.dimen.rounded_corner_content_padding);
+        return out;
+    }
+
+    private static int[] bounds(android.graphics.Rect rect) {
+        return rect == null || rect.isEmpty() ? null : new int[] {rect.left, rect.top, rect.right, rect.bottom};
+    }
+
+    /**
+     * A verification: its listener is registered when it is made, before the commit, so that a change in between is
+     * counted; {@link #await} reads at once and then at each display change or poll, until the display shows the shape or
+     * the time is out.
+     */
+    private final class DisplayVerification implements Verification, DisplayManager.DisplayListener {
+        private final Object lock = new Object();
+        private boolean changed;
+        private boolean closed;
+
+        DisplayVerification() {
+            displays.registerDisplayListener(this, handler);
+        }
+
+        @Override
+        public void onDisplayAdded(int displayId) {
+        }
+
+        @Override
+        public void onDisplayRemoved(int displayId) {
+        }
+
+        @Override
+        public void onDisplayChanged(int displayId) {
+            synchronized (lock) {
+                changed = true;
+                lock.notifyAll();
+            }
+        }
+
+        @Override
+        public String await(EdgesShape.Shape shape, long timeoutMillis) {
+            final long deadline = SystemClock.elapsedRealtime() + timeoutMillis;
+            String mismatch;
+            while (true) {
+                mismatch = EdgesVerifier.mismatch(shape, observe());
+                if (mismatch == null) {
+                    return null;
+                }
+                long left = deadline - SystemClock.elapsedRealtime();
+                if (left <= 0) {
+                    Log.w(TAG, "verification failed: " + mismatch);
+                    return mismatch;
+                }
+                synchronized (lock) {
+                    if (!changed) {
+                        try {
+                            lock.wait(Math.min(left, POLL_MILLIS));
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                            return mismatch;
+                        }
+                    }
+                    changed = false;
+                }
+            }
+        }
+
+        @Override
+        public void close() {
+            synchronized (lock) {
+                if (closed) {
+                    return;
+                }
+                closed = true;
+            }
+            displays.unregisterDisplayListener(this);
+        }
+    }
+}
