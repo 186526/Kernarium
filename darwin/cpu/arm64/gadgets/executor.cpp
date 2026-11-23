@@ -3451,11 +3451,12 @@ GadgetExecutor::run_block_body(
  * guest RET pays 33), and an instruction the engine then steps is counted
  * again by the step. A landing at a word that is not a charge point pays
  * nothing, which leaves the instructions of its run (at most RUN_LIMIT) out
- * of the count. An entry that ran reports at least one, except one that ends
- * at a stepped instruction that does not retire (a fault, an illegal
- * instruction), which reports what it paid: 0 after an unpaid prefix. A call
- * that is retried after its step could not be built (the JIT's compilation of
- * the block failed) may charge the charge point it paid before again. The
+ * of the count. A call that ran an entry reports at least one, except one
+ * that ends at a stepped instruction that does not retire (a fault, an
+ * illegal instruction), which reports what it paid: 0 after an unpaid
+ * prefix. One entry of a call may report 0 after an unpaid run. A call
+ * retried after its step could not be built (the JIT's compilation of the
+ * block failed) may charge the charge point it paid before again. The
  * count ends the dispatch slice, and nothing the guest can observe reads it,
  * so a difference from the engine's count moves only the point at which the
  * vCPU returns to the dispatcher. The differential test pins the number of

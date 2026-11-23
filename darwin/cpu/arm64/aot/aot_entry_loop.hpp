@@ -57,7 +57,10 @@
  * to the engine's chain limit before it polls, and on the JIT host is the
  * block the JIT compiles and runs (also up to its chain limit, with links).
  * The count the series reports is the entries' own, which a build that counts
- * each instruction makes exact (executor.cpp states what the others report). */
+ * each instruction makes exact (executor.cpp states what the others report):
+ * a call that ran an entry reports at least one (one entry of a call may
+ * report 0 after an unpaid run), and a call retried after its step could not
+ * be built may charge the charge point it paid before again. */
 namespace uml::cpu::arm64::aot {
 
 /* How a host's step ended: the event of the instruction it ran, and whether
