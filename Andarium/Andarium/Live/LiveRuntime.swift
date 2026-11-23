@@ -281,6 +281,10 @@ final class LiveRuntime: RuntimeDriver {
         let effects = LivePauseEffects()
         pauseEffects = effects
         pause = PauseController(effects: effects, marker: marker, runClock: clock)
+        // A listener that was lost while the guest slept is opened again once
+        // the guest is awake, which is later than the application's
+        // activation.
+        pause.onGuestAwake = { [weak self] in self?.model?.reopenAdbListenerIfLost() }
         // The boot screen counts a start by the guest's running time, not by
         // the wall clock: neither a span in the background nor a correction of
         // the date moves it.
@@ -1065,6 +1069,11 @@ final class LiveRuntime: RuntimeDriver {
     }
 
     var adbListening: Bool { network.isListening }
+
+    /// The run's own thread marks it ended (`RunStop`) before the main actor
+    /// hears of it, and a resume that is under way has not woken the guest:
+    /// neither gets a listener.
+    var adbMayListen: Bool { runActive && runStop?.isLive == true && pause.guestIsAwake }
 
     func localNetworkAddress() -> String? {
         LanAddress.current()

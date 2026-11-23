@@ -1385,9 +1385,10 @@ is on. `AndariumCore/Adb` speaks the protocol.
   address; `::1` is not served. A client is answered only while Android runs,
   which is while Andarium is in the foreground. A listener that ends on its
   own (iOS can end a listening socket while the application is suspended) is
-  opened again when Andarium is active, keeping the connections already made,
-  and one that ends before accepting anyone is opened again three times at
-  most, a second apart; when it cannot be, the switch goes off and says why.
+  opened again when Andarium is active and the guest awake, never for a run
+  that has ended, keeping the connections already made, and one that ends
+  before accepting anyone is opened again three times at most, a second
+  apart; when it cannot be, the switch goes off and says why.
   iOS asks for Local Network access once, through
   `NSLocalNetworkUsageDescription`. Nothing listens before the toggle.
 - **Privacy.** The adb features add no required-reason API beyond the

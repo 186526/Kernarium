@@ -400,6 +400,10 @@ final class StubDriver: RuntimeDriver {
     }
     func localNetworkAddress() -> String? { address }
     var adbListening: Bool { listening }
+    /// False while the run has ended on its own thread and the model has yet
+    /// to hear, or while the guest is being resumed.
+    var mayListen = true
+    var adbMayListen: Bool { mayListen }
     /// The listener ends on its own, as iOS can end a listening socket while
     /// the application is suspended.
     func endListenerByItself() { listening = false }

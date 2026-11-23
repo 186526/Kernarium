@@ -227,6 +227,12 @@ protocol RuntimeDriver: AnyObject, OldAppsSource, AndroidAppsSource {
     /// a listening socket while the application is suspended); starting it
     /// again opens a new one and keeps the connections already made.
     var adbListening: Bool { get }
+    /// A listener may be opened for the run now: the run has not ended (the
+    /// runtime's thread has returned, even while the model has yet to be
+    /// told) and its guest is awake, not suspended or being resumed. The
+    /// driver tells the model (`reopenAdbListenerIfLost`) when a guest that
+    /// was not awake is.
+    var adbMayListen: Bool { get }
     /// The device's IPv4 address on a local network, which a computer
     /// connects to; nil without one.
     func localNetworkAddress() -> String?
