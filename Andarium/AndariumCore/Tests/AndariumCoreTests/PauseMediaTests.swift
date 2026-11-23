@@ -951,14 +951,12 @@ struct PauseMediaGraceTests {
 
     @Test func aRouteLostAfterTheEndCancelsThePlayToo() throws {
         let rig = try Rig()
-        rig.play()
+        rig.leaveWhilePlaying()
         rig.controller.audioEvent(.interruptionBegan)
         rig.controller.willEnterForeground()
-        rig.controller.didEnterBackground()
-        rig.controller.willEnterForeground()
         rig.controller.audioEvent(.interruptionEnded(shouldResume: true))
-        // Headphones unplugged: nothing plays by itself afterwards.
-        rig.controller.audioEvent(.outputStarted)
+        // Headphones unplugged before the guest is back: nothing plays by
+        // itself afterwards.
         rig.controller.audioEvent(.routeLost)
         rig.clearCalls()
         rig.effects.pendingResume?()

@@ -401,7 +401,9 @@ extension PauseController {
         case .interruptionEnded(let shouldResume):
             interruptionEnded(media, shouldResume: shouldResume)
         case .routeLost:
-            // Headphones gone: the iOS convention is to pause.
+            // Headphones gone: the iOS convention is to pause, and nothing plays
+            // by itself afterwards.
+            cancelPendingPlay()
             if let session = mediaState.session, mediaState.wasPlaying(at: media.now()) {
                 send(PendingCommand(command: .pause, package: session.package), media)
             }
@@ -480,7 +482,6 @@ extension PauseController {
         guard guestReachable, mediaRunConditions(media).allowsMedia,
               let op = resolve(pending, media)
         else { return false }
-        if op == .pause || op == .stop { cancelPendingPlay() }
         media.effects.dispatchMedia(op, package: pending.package)
         return true
     }
