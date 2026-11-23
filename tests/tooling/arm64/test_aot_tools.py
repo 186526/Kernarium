@@ -333,7 +333,6 @@ class ExitBelowTheLibraryTests(unittest.TestCase):
         # The ways out of the indirect branch routine and of a page-crossing
         # access when the next word has no entry are not a function's.
         routines = {library.asm.label_address("IND_NOENTRY") + 4,
-                    library.asm.label_address("INDR_NOENTRY") + 4,
                     library.asm.label_address("REFILL_NEXT_EXIT")}
         found = 0
         for index, word in enumerate(words):
@@ -1445,88 +1444,6 @@ class EntryTableTests(unittest.TestCase):
         self.assertEqual(A.ubfx(0, 1, 2, 4), 0xd3421420)
         with self.assertRaises(A.AsmError):
             A.ldrsw_imm(0, 1, 6)
-
-
-class HostPredictedReturnTests(unittest.TestCase):
-    """A call is a host `bl` to a stub that sets the guest's x30 and goes on
-    to the callee, and a guest `ret` ends in a host `ret`, so the host's
-    return stack predicts it; a `br` still ends in a `br`."""
-
-    BL_PLUS_8 = 0x94000002
-    BLR_X1 = 0xd63f0020
-
-    def library(self, first: int):
-        words = [first, NOP, RET]
-        library = library_of(words, [(0, 12)])
-        built = library.build([1])
-        return library, struct.unpack(f"<{len(built['unit']) // 4}I",
-                                      built["unit"])
-
-    def address(self, library, label: str) -> int:
-        return library.asm.label_address(label)
-
-    def test_a_call_is_a_bl_to_a_stub_that_sets_x30_and_branches(
-            self) -> None:
-        library, words = self.library(self.BL_PLUS_8)
-        offset = library.table_base
-        site = self.address(library, library.lab("E", offset)) // 4
-        self.assertEqual(words[site] >> 26, 0b100101)
-        delta = ((words[site] & 0x3ffffff) ^ 0x2000000) - 0x2000000
-        stub = site + delta
-        self.assertEqual(4 * stub, self.address(library,
-                                                library.lab("BL", offset)))
-        self.assertEqual(words[stub], A.ldr_x(30, 31, rewrite.SLOT_BIAS))
-        # The stub ends by the branch to the callee, the word at offset 8.
-        end = stub
-        while words[end] >> 26 != 0b000101:
-            end += 1
-        delta = ((words[end] & 0x3ffffff) ^ 0x2000000) - 0x2000000
-        callee = self.address(library, library.lab("E", offset + 8))
-        callee_gate = self.address(library, library.lab("G", offset + 8)) \
-            if offset + 8 in library.charge else callee
-        self.assertEqual(4 * (end + delta), callee_gate)
-        census = library.stats.census
-        self.assertGreater(census["stub.call"], 0)
-        self.assertEqual(sum(census.values()), 4 * len(words))
-
-    def test_a_register_call_is_a_bl_to_a_stub_that_goes_to_ind(self) -> None:
-        library, words = self.library(self.BLR_X1)
-        offset = library.table_base
-        stub = self.address(library, library.lab("BL", offset)) // 4
-        self.assertEqual(words[stub], A.ldr_x(30, 31, rewrite.SLOT_BIAS))
-        end = stub
-        while words[end] >> 26 != 0b000101:
-            end += 1
-        delta = ((words[end] & 0x3ffffff) ^ 0x2000000) - 0x2000000
-        self.assertEqual(4 * (end + delta), self.address(library, "IND"))
-        site = self.address(library, library.lab("E", offset)) // 4
-        sites = [i for i in range(site, stub)
-                 if words[i] >> 26 == 0b100101 and
-                 4 * (i + (((words[i] & 0x3ffffff) ^ 0x2000000) - 0x2000000))
-                 == 4 * stub]
-        self.assertEqual(len(sites), 1)
-
-    def test_a_ret_ends_in_a_host_ret_and_a_br_in_a_host_br(self) -> None:
-        library, words = self.library(self.BL_PLUS_8)
-        T2 = rewrite.T2
-        self.assertEqual(words[self.address(library, "INDR_NOENTRY") // 4
-                               - 1], A.ret(T2))
-        self.assertEqual(words[self.address(library, "IND_NOENTRY") // 4
-                               - 1], A.br(T2))
-        # The cross-library tails end the same ways: XLIB, which comes just
-        # before INDR, in a `br`, and XLIBR in a `ret`.
-        self.assertEqual(words[self.address(library, "INDR") // 4 - 1],
-                         A.br(T2))
-        start = self.address(library, "XLIBR") // 4
-        self.assertIn(A.ret(T2), words[start:start + 400])
-        # The guest's RET (the word at offset 8) branches to INDR.
-        offset = library.table_base + 8
-        site = self.address(library, library.lab("E", offset)) // 4
-        end = site
-        while words[end] >> 26 != 0b000101:
-            end += 1
-        delta = ((words[end] & 0x3ffffff) ^ 0x2000000) - 0x2000000
-        self.assertEqual(4 * (end + delta), self.address(library, "INDR"))
 
 
 class CountingLayoutTests(unittest.TestCase):

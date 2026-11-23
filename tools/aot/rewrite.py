@@ -458,7 +458,7 @@ CENSUS = ("other", "insn", "spill", "branch", "pcrel", "step", "hint",
           "atomic", "mops.site", "mem.ea", "mem.probe", "mem.access",
           "mem.wb", "charge", "gate", "stub.mm", "stub.st", "stub.xu",
           "stub.ma", "stub.xb", "exits", "mops.thunk", "table", "src",
-          "stub.refill", "count", "stub.call")
+          "stub.refill", "count")
 CENSUS_CODE = {name: code for code, name in enumerate(CENSUS)}
 CENSUS_OUTER = {"branch_imm": "branch", "condbranch": "branch",
                 "compbranch": "branch", "testbranch": "branch",
@@ -579,9 +579,6 @@ class Library:
         self.fn_pg: set[int] = set()
         self.fn_ma: list[int] = []
         self.fn_st: list[int] = []
-        # The calls (offset, label of the callee's entry) whose guest x30
-        # is set in a stub, so the host's return stack sees the call.
-        self.fn_bl: list[tuple[int, str]] = []
         # The register combinations of the MOPS epilogues in the library:
         # (kind, destination, count, source), one thunk each.
         self.mops_keys: set[tuple[str, int, int, int]] = set()
@@ -1017,7 +1014,6 @@ class Library:
         self.fn_pg = set()
         self.fn_ma = []
         self.fn_st = []
-        self.fn_bl = []
         last_falls_through = True
         for offset in range(function.start, function.end, 4):
             word = self.words[offset]
@@ -1456,13 +1452,8 @@ class Library:
     def _branch_imm(self, offset: int, word: int, link: bool) -> bool:
         target = offset + sext(word & 0x3ffffff, 26) * 4
         if link:
-            # The host `bl` pushes the call on the return stack its
-            # predictor keeps; the stub sets the guest's x30, so the guest's
-            # `ret` (see emit_exits, INDR) is predicted by the host's.
-            self.fn_bl.append((offset, self.goto_label(target)))
-            self.asm.bl(self.lab("BL", offset))
-        else:
-            self.asm.b(self.goto_label(target))
+            self._materialize(30, offset + 4)
+        self.asm.b(self.goto_label(target))
         self.stats.inlined += 1
         self.stats.kinds["bl" if link else "b"] += 1
         return False
@@ -1512,10 +1503,8 @@ class Library:
         else:
             asm.word(A.mov_reg(T0, rn))
         if mnemonic == "BLR":
-            self.fn_bl.append((offset, "IND"))
-            asm.bl(self.lab("BL", offset))
-        else:
-            asm.b("INDR" if mnemonic == "RET" else "IND")
+            self._materialize(30, offset + 4)
+        asm.b("IND")
         self.stats.inlined += 1
         self.stats.kinds[mnemonic.lower()] += 1
         return False
@@ -2096,12 +2085,6 @@ class Library:
             self._exit_to(offset, "EXIT_BUDGET")
         self.tag("stub.xu", before)
         before = len(asm._w)
-        for offset, callee in self.fn_bl:
-            asm.label(self.lab("BL", offset))
-            self._materialize(30, offset + 4)
-            asm.b(callee)
-        self.tag("stub.call", before)
-        before = len(asm._w)
         for offset in self.fn_ma:
             asm.label(self.lab("MA", offset))
             self._exit_to(offset + 4, "EXIT_BRANCH")
@@ -2117,7 +2100,7 @@ class Library:
 # ---- the entry and exit routines -----------------------------------------
 
 def _entry_jump(asm: A.Assembler, off: int, table: int, page: int,
-                none: str | None = None, ret: bool = False) -> None:
+                none: str | None = None) -> None:
     """Branch to the native code of the source word at byte offset `off`
     (register `off`, clobbered) through the entry table; `table` and `page`
     are scratch. With `none`, a word without an entry branches there (with
@@ -2134,7 +2117,7 @@ def _entry_jump(asm: A.Assembler, off: int, table: int, page: int,
         asm.cbz(off, none, sf=0, nz=False)
     asm.word(A.add_reg(page, table, page))
     asm.word(A.add_reg(page, page, off, shift=0, amount=2))
-    asm.word(A.ret(page) if ret else A.br(page))
+    asm.word(A.br(page))
 
 
 def emit_enter(asm: A.Assembler, layout: dict[str, int],
@@ -2408,71 +2391,64 @@ def emit_exits(asm: A.Assembler, library: "Library") -> None:
     asm.label("REFILL_NEXT_EXIT")
     asm.b("EXIT_BRANCH")
 
-    def indirect(suffix: str, ret: bool) -> None:
-        """The indirect-branch routines (IND), or, for a guest `ret`, the
-        same ending in a host `ret` (INDR), which the host predicts from the
-        `bl` of the call that the guest returns from."""
-        # An indirect branch: T0 = the guest target, the budget already charged.
-        # The target is inside this library when it lies in the code span.
-        asm.label(f"IND{suffix}")
-        asm.word(A.ldr_x(T1, 31, SLOT_BIAS))
-        asm.word(A.add_reg(T1, T0, T1, sub=True))  # vaddr
-        base_pages = library.table_base >> 12
-        if 0 < base_pages < 4096:
-            asm.word(A.add_imm(T1, T1, base_pages, sub=True, shift12=True))
-        elif base_pages:
-            asm.word(A.movz(T2, library.table_base & 0xffff))
-            asm.word(A.movk(T2, library.table_base >> 16, 1))
-            asm.word(A.add_reg(T1, T1, T2, sub=True))
-        asm.word(A.ror_imm(T2, T1, 2))
-        asm.word(A.lsr_imm(T2, T2, library.log_span - 2))
-        asm.cbz(T2, f"XLIB{suffix}", nz=True)
-        # The test above passes anything below the next power of two; the
-        # table covers exactly the code span.
-        span = library.table_end - library.table_base
-        if (span >> 12) < 4096 and span % 4096 == 0:
-            asm.word(A.add_imm(T2, T1, span >> 12, sub=True, shift12=True))
-        else:
-            asm.word(A.movz(T2, span & 0xffff))
-            asm.word(A.movk(T2, (span >> 16) & 0xffff, 1))
-            asm.word(A.add_reg(T2, T1, T2, sub=True))
-        asm.tbz(T2, 63, f"XLIB{suffix}", nz=False)
-        # The target's text page must have matched its stored hash.
-        asm.word(A.ldr_x(T2, 31, SLOT_PSTATE))
-        asm.word(A.add_reg(T2, T2, T1, shift=1, amount=12))
-        asm.word(A.ldrb_w(T2, T2, 0))
-        asm.cbz(T2, "EXIT_BRANCH_ABS", sf=0, nz=False)
-        # T0, the guest target, is the register the lookup needs most: it waits
-        # in the frame's link slot (free at an indirect branch).
-        asm.word(A.str_x(T0, 31, SLOT_LR))
-        _entry_jump(asm, T1, T0, T2, none=f"IND{suffix}_NOENTRY", ret=ret)
-        asm.label(f"IND{suffix}_NOENTRY")
-        asm.word(A.ldr_x(T0, 31, SLOT_LR))
-        asm.b("EXIT_BRANCH_ABS")
+    # An indirect branch: T0 = the guest target, the budget already charged.
+    # The target is inside this library when it lies in the code span.
+    asm.label("IND")
+    asm.word(A.ldr_x(T1, 31, SLOT_BIAS))
+    asm.word(A.add_reg(T1, T0, T1, sub=True))  # vaddr
+    base_pages = library.table_base >> 12
+    if 0 < base_pages < 4096:
+        asm.word(A.add_imm(T1, T1, base_pages, sub=True, shift12=True))
+    elif base_pages:
+        asm.word(A.movz(T2, library.table_base & 0xffff))
+        asm.word(A.movk(T2, library.table_base >> 16, 1))
+        asm.word(A.add_reg(T1, T1, T2, sub=True))
+    asm.word(A.ror_imm(T2, T1, 2))
+    asm.word(A.lsr_imm(T2, T2, library.log_span - 2))
+    asm.cbz(T2, "XLIB", nz=True)
+    # The test above passes anything below the next power of two; the
+    # table covers exactly the code span.
+    span = library.table_end - library.table_base
+    if (span >> 12) < 4096 and span % 4096 == 0:
+        asm.word(A.add_imm(T2, T1, span >> 12, sub=True, shift12=True))
+    else:
+        asm.word(A.movz(T2, span & 0xffff))
+        asm.word(A.movk(T2, (span >> 16) & 0xffff, 1))
+        asm.word(A.add_reg(T2, T1, T2, sub=True))
+    asm.tbz(T2, 63, "XLIB", nz=False)
+    # The target's text page must have matched its stored hash.
+    asm.word(A.ldr_x(T2, 31, SLOT_PSTATE))
+    asm.word(A.add_reg(T2, T2, T1, shift=1, amount=12))
+    asm.word(A.ldrb_w(T2, T2, 0))
+    asm.cbz(T2, "EXIT_BRANCH_ABS", sf=0, nz=False)
+    # T0, the guest target, is the register the lookup needs most: it waits
+    # in the frame's link slot (free at an indirect branch).
+    asm.word(A.str_x(T0, 31, SLOT_LR))
+    _entry_jump(asm, T1, T0, T2, none="IND_NOENTRY")
+    asm.label("IND_NOENTRY")
+    asm.word(A.ldr_x(T0, 31, SLOT_LR))
+    asm.b("EXIT_BRANCH_ABS")
 
-        # An indirect branch to an address outside this library: T0 = the target.
-        # When the host knows a verified library instance that holds it, the
-        # branch goes on in that instance's code (and its load bias); otherwise
-        # the entry ends at the branch and the engine takes it.
-        asm.label(f"XLIB{suffix}")
-        save()
-        asm.word(A.ldr_x(0, 31, rf + SLOT_XTAB))
-        asm.word(A.ldr_x(9, 0, 8))
-        asm.word(A.mov_reg(1, T0))
-        asm.word(A.blr(9))
-        asm.word(A.mov_reg(T2, 0))
-        asm.word(A.mov_reg(T1, 1))
-        restore()
-        asm.cbz(T2, "EXIT_BRANCH_ABS", sf=1, nz=False)
-        # T1 = the CrossTable entry of the instance the target is in.
-        asm.word(A.ldr_x(T0, T1, CROSS_BIAS))
-        asm.word(A.str_x(T0, 31, SLOT_BIAS))
-        asm.word(A.ldr_x(T0, T1, CROSS_PAGES))
-        asm.word(A.str_x(T0, 31, SLOT_PSTATE))
-        asm.word(A.ret(T2) if ret else A.br(T2))
-
-    indirect("", False)
-    indirect("R", True)
+    # An indirect branch to an address outside this library: T0 = the target.
+    # When the host knows a verified library instance that holds it, the
+    # branch goes on in that instance's code (and its load bias); otherwise
+    # the entry ends at the branch and the engine takes it.
+    asm.label("XLIB")
+    save()
+    asm.word(A.ldr_x(0, 31, rf + SLOT_XTAB))
+    asm.word(A.ldr_x(9, 0, 8))
+    asm.word(A.mov_reg(1, T0))
+    asm.word(A.blr(9))
+    asm.word(A.mov_reg(T2, 0))
+    asm.word(A.mov_reg(T1, 1))
+    restore()
+    asm.cbz(T2, "EXIT_BRANCH_ABS", sf=1, nz=False)
+    # T1 = the CrossTable entry of the instance the target is in.
+    asm.word(A.ldr_x(T0, T1, CROSS_BIAS))
+    asm.word(A.str_x(T0, 31, SLOT_BIAS))
+    asm.word(A.ldr_x(T0, T1, CROSS_PAGES))
+    asm.word(A.str_x(T0, 31, SLOT_PSTATE))
+    asm.word(A.br(T2))
 
 
 def emit_refill_stubs(asm: A.Assembler, library: "Library") -> None:
