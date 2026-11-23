@@ -1095,7 +1095,8 @@ address space holds, so this is a fallback.
   Android is paused for lack of space (`LowSpaceOverlay`), the card that asks
   about Android's screen reader (`ScreenReaderCard`) and the card that covers
   the screens while a task runs (`BusyOverlay`) are read over a
-  screen Android draws and the person cannot choose, so each is an opaque card,
+  screen the person cannot choose, in a session the one Android draws, so each
+  is an opaque card,
   the colour of the app's other cards with no glass under it, a hairline edge
   (one point with Increase Contrast) and a soft shadow, and its second line is
   the text colour at 62% (75% with Increase Contrast), the text message bar's

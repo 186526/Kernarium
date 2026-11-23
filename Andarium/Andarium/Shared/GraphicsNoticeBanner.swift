@@ -51,9 +51,9 @@ struct GraphicsNoticeBanner: View {
 ///
 /// The column is plain while it fits the room it is given, so a tap beside the
 /// banners reaches the guest. When the notices are together taller than the
-/// room (a short window), it scrolls instead, no wider than the banners and no
-/// taller than the room, so every Dismiss can be reached and the side keys stay
-/// tappable.
+/// room (a short window), it scrolls instead, wider than the banners and
+/// taller than the room only by the room their shadow needs, so every Dismiss
+/// can be reached and the side keys stay tappable.
 struct SessionNoticesOverlay: View {
     @Environment(AppModel.self) private var model
     @Environment(\.heatQuestionPatience) private var patience

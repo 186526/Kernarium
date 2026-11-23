@@ -149,11 +149,11 @@ private struct NoticeLineColorModifier: ViewModifier {
 }
 
 /// The notices of a session in one column: plain while it fits the room it is
-/// given, so a tap beside the notices reaches the guest, and a scroll view no
-/// wider than the notices and no taller than the room when it does not. The
-/// scroll view clips, so it holds the notices with `NoticeBacking.shadowRoom`
-/// around them (and takes that much of the room back, in its padding), which
-/// keeps the shadow of the widest notice and of the first and last in view.
+/// given, so a tap beside the notices reaches the guest, and a scroll view
+/// when it does not. The scroll view clips, so it holds the notices with
+/// `NoticeBacking.shadowRoom` around them and is that much wider than the
+/// notices and taller than the room on each side, which keeps the shadow of
+/// the widest notice and of the first and last in view.
 struct NoticeColumn<Content: View>: View {
     /// The side padding every notice draws itself with.
     static var inset: CGFloat { 24 }
