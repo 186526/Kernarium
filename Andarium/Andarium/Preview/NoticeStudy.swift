@@ -12,7 +12,9 @@ import UIKit
 ///
 /// `-screen session-notices` draws the six notices over the screen
 /// `-androidScreen white|black|photo` names (`light` and `dark` keep their
-/// meaning for the side keys and the text message bar).
+/// meaning for the side keys and the text message bar), in the column the
+/// session draws them in, and `-noticeRoom <points>` gives the column that
+/// height, so that it scrolls as it does in a short window.
 enum NoticeStudy {
     case notices
 
@@ -83,19 +85,27 @@ struct NoticeStudyColumn: View {
         return state.pending?.request
     }
 
+    private static var room: CGFloat? {
+        let points = UserDefaults.standard.double(forKey: "noticeRoom")
+        return points > 0 ? points : nil
+    }
+
     var body: some View {
-        VStack(spacing: StatsPlacement.noticeGap) {
-            if let request = Self.request { AppOpenPill(request: request) }
-            AppOpenFailureBanner(
-                banner: AppOpenBanner(
-                    serial: 1, failure: .tookTooLong, label: Self.app.label, app: Self.app.component,
-                    component: Self.app.component, shownAt: Date()),
-                retry: {}, dismiss: {})
-            NetworkNoticeBanner(denial: .wifi, openSettings: {}, dismiss: {})
-            GraphicsNoticeBanner(dismiss: {})
-            ThermalNoticeBanner(ask: {}, dismiss: {})
-            CameraNoticeBanner(notice: .cameraOff, dismiss: {})
+        NoticeColumn {
+            VStack(spacing: StatsPlacement.noticeGap) {
+                if let request = Self.request { AppOpenPill(request: request) }
+                AppOpenFailureBanner(
+                    banner: AppOpenBanner(
+                        serial: 1, failure: .tookTooLong, label: Self.app.label, app: Self.app.component,
+                        component: Self.app.component, shownAt: Date()),
+                    retry: {}, dismiss: {})
+                NetworkNoticeBanner(denial: .wifi, openSettings: {}, dismiss: {})
+                GraphicsNoticeBanner(dismiss: {})
+                ThermalNoticeBanner(ask: {}, dismiss: {})
+                CameraNoticeBanner(notice: .cameraOff, dismiss: {})
+            }
         }
+        .frame(height: Self.room)
         .padding(.top, StatsPlacement.noticeTopAlone)
         .task { await NoticeReport.write(after: .seconds(1.5)) }
     }

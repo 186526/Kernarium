@@ -429,15 +429,32 @@ the Simulator has no camera and `simctl privacy` cannot grant or revoke one, so
 the denied, restricted and absent states are shown by the preview
 (`-systemCamera` asks the Simulator's own permission).
 
+The notice that Android asked for the location while Location is off is held
+by `LocationNoticeTests` and `LocationReportTests` (`AndariumCoreTests`: when
+it comes and for which cause, once in a run, how long it stays and what the time
+away does to that, the confirmation after Turn On, the count of requests and
+the report's three lines with no position in them), by the hosted
+`LocationNoticeModelTests` (the model on a fake iOS permission and a clock the
+test moves: Turn On asks iOS as Home's switch does, a restart of Android is a
+new run, what VoiceOver is told, the bug report's `andarium/location.txt`, every
+word in every language and none saying GPS, and the notice drawn in a window),
+`SettingsOrderTests` (no Location row in the session's Settings) and by
+`LocationNoticeUITests` of `AndariumPreviewUITests`, which show each state. No
+test reads a real location.
+
 The session's notices stack in one column: the hosted `SessionNoticesTests`
 check their order, their place clear of the statistics capsule and the side keys,
 the scrolling of a column taller than its room and that the application shows
 nothing for memory pressure (no notice on screen, none of its words in any
 language), `NoticeBackingTests` that the notices' words reach 4.5:1 on their
 opaque card in both appearances and with Increase Contrast, that so do the
-words on their buttons, and that none of the six, nor the card that says
-Android is paused for lack of space, is drawn over glass (read from the
-layers a window draws), and
+words on their buttons (the white words on the prominent buttons of the screen
+reader card and the busy card, and the words on the busy card's Cancel, read
+from the pixels the window draws), that the column keeps the
+shadow of the cards it scrolls in view, and that none of the seven notices, nor
+any of the three cards over Android's screen (the space card, the screen reader
+card and the busy card), is drawn over glass (read from the layers a window
+draws), and
 `FoldSessionHostingTests` checks a notice in every pose's HUD. The
 runtime's own answer to memory pressure and the reports of it are checked by
 `runtime-memory-pressure-response`, `runtime-memory-pressure-exit` (a report
@@ -496,7 +513,16 @@ read the golden bytes of the text message channel and its payload, which the gue
 service's tests read too, and run the exchange over socket pairs and a scripted
 system (deadline, cancellation); the hosted `TextMessageTests` play the bar over a
 fake driver: every state, the durable notice at each point where a session can end,
-and what VoiceOver has been told.
+and what VoiceOver has been told, and the keyboard notifications of a floating
+keyboard over Send; the hosted `UndockedKeyboardReaderTests` replay the reader's
+notifications and guide (a keyboard dragged back down to the guide's band, and the
+focused field it is never asked to reload: one that is composing, or not the bar's).
+`TextBarKeyboardTests` (`AndariumCoreTests`) hold where the bar
+goes for each keyboard frame, and `TextBarKeyboardUITests` (`AndariumPreviewUITests`)
+float and dock the iPad Simulator's own keyboard and check that no control of the bar
+is under what shows of it, keys, suggestions and handle, in portrait and landscape at
+its default place, the middle, the top and the bottom edge, and after the screen
+turns with it parked high.
 `RootAppStepTests` and `MagiskAppOpeningTests` (`AndariumCoreTests`) play the
 Magisk app step on a scripted guest: the install rule, and the opening of the app
 after it (the commands, the bounded wait for user 0's unlock, the retries, and an
