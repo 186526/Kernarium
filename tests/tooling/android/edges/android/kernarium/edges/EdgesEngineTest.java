@@ -850,6 +850,94 @@ public final class EdgesEngineTest {
         intact.bootAnswerIsHonest("an intact shape");
     }
 
+    /** The reads of the display that the boot answer made so far. */
+    private static int reads(Rig rig) {
+        return rig.ports.count("check");
+    }
+
+    /**
+     * The display is read once per boot. The helper has one worker: a boot broadcast's task (the engine's boot call, then
+     * its run of the key) and the job's run each wait for the task before them, so a read in the second broadcast is
+     * waited for by the host's first request when that request is written after the first broadcast's run. A process that
+     * has answered the boot from a read does not read again; one that has not, because its first broadcast was missed or
+     * answered nothing, or that could not tell, or whose answer is gone, reads.
+     */
+    private static void bootReadsOncePerBoot() {
+        // A lost shape, both broadcasts as the worker takes them, and the host's request written right after the first
+        // broadcast's run: it waits for no read of the second.
+        Rig rig = stopped(EdgesEngine.SLOT_A);
+        rig.engine.onBoot();
+        rig.engine.run();
+        same(LOST_AT_BOOT, rig.ports.answer, "the first broadcast says lost");
+        same(1, reads(rig), "after one read");
+        int answered = rig.ports.answers.size();
+        long written = rig.ports.clock;
+        rig.ports.request = "v=1 n=0000aaaa g=9 m=a " + ISLAND;
+        rig.engine.onBootCompleted();
+        same(1, reads(rig), "the second broadcast reads nothing");
+        rig.engine.run();
+        String pending = null;
+        long pendingAt = -1;
+        for (int i = answered; i < rig.ports.answers.size(); i++) {
+            if (rig.ports.answers.get(i).startsWith("v=1 n=0000aaaa") && rig.ports.answers.get(i).endsWith("s=pending")) {
+                pending = rig.ports.answers.get(i);
+                pendingAt = rig.ports.answerClocks.get(i);
+                break;
+            }
+        }
+        check(pending != null, "the request is answered pending");
+        check(pendingAt - written <= 3000 - (EdgesEngine.CHECK_MILLIS + FakePorts.POLL_MILLIS), "pending comes with the margin of one read to the 3 s: " + (pendingAt - written));
+        same("applied", rig.state(), "and the request repairs the shape");
+        // The same with a count of the reads from a boot of its own, and the intact shape.
+        Rig both = new Rig();
+        both.apply(ISLAND);
+        both.hardStop();
+        both.engine.onBoot();
+        both.engine.run();
+        both.engine.onBootCompleted();
+        both.engine.run();
+        same(1, reads(both), "an intact shape is read once for both broadcasts");
+        same("v=1 n=boot g=- d=" + EdgesRequest.digest(canonical(ISLAND)) + " s=applied", both.ports.answer, "and applied");
+        // The first broadcast was missed: the second reads and answers.
+        Rig missed = stopped(EdgesEngine.SLOT_A);
+        missed.engine.onBootCompleted();
+        same(1, reads(missed), "a process that missed the first broadcast reads at the second");
+        same(LOST_AT_BOOT, missed.ports.answer, "and answers");
+        // The first broadcast answered nothing, because the helper was not watching the key yet.
+        Rig unarmed = stopped(EdgesEngine.SLOT_A);
+        unarmed.engine.onBoot(false);
+        same("", unarmed.ports.answer, "an unarmed first broadcast advertises nothing");
+        same(0, reads(unarmed), "and reads nothing");
+        unarmed.engine.onBootCompleted(true);
+        same(1, reads(unarmed), "the second broadcast reads");
+        same(LOST_AT_BOOT, unarmed.ports.answer, "and answers");
+        // A new process between the two broadcasts has read nothing.
+        Rig again = stopped(EdgesEngine.SLOT_A);
+        again.engine.onBoot();
+        again.restart();
+        again.engine.onBootCompleted();
+        same(2, reads(again), "a process that was replaced between the broadcasts reads in its own");
+        // The answer the process wrote is gone (the property was cleared): it answers again, from a read.
+        Rig cleared = stopped(EdgesEngine.SLOT_A);
+        cleared.engine.onBoot();
+        cleared.ports.answer = "";
+        cleared.engine.onBootCompleted();
+        same(2, reads(cleared), "a boot answer that is no longer there is made again from a read");
+        same(LOST_AT_BOOT, cleared.ports.answer, "and written");
+        // The first read could not tell: the second reads again, and finds the shape.
+        Rig unknown = new Rig();
+        unknown.apply(ISLAND);
+        unknown.hardStop();
+        unknown.ports.checkFails = new IllegalStateException("the display is not ready");
+        unknown.engine.onBoot();
+        same(LOST_AT_BOOT, unknown.ports.answer, "a read that fails says lost");
+        unknown.ports.checkFails = null;
+        unknown.engine.onBootCompleted();
+        same(2, reads(unknown), "a read that could not tell is made again");
+        same("v=1 n=boot g=- d=" + EdgesRequest.digest(canonical(ISLAND)) + " s=applied", unknown.ports.answer, "and the display shows the shape");
+        unknown.bootAnswerIsHonest("the second read");
+    }
+
     /** The same disagreements by the other ways a display can differ from the record. */
     private static void bootDisagreements() {
         // The shape of the other body: the slot in force carries a body that is not the recorded one.
@@ -994,6 +1082,7 @@ public final class EdgesEngineTest {
         boot();
         bootAfterAHardStop();
         bootDisagreements();
+        bootReadsOncePerBoot();
         repairAfterAHardStop();
         reach();
         System.out.println(checks + " checks");

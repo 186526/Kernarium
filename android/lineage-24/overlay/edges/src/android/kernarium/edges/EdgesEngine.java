@@ -169,6 +169,19 @@ final class EdgesEngine {
         }
     }
 
+    /** What a read of the display for the boot answer came to. */
+    private enum Read {
+        /** The display shows the recorded body. */
+        SHOWN,
+        /** It does not: a read that could tell. */
+        NOT_SHOWN,
+        /** No read could be made or it could not tell (a mode the body cannot be built for, a display that changed its mode, a read that failed). */
+        UNKNOWN
+    }
+
+    /** The boot answer that this process wrote from a read of the display that could tell, or null. */
+    private String bootLineFromARead;
+
     /**
      * The boot answer says {@code applied} only for a shape that the display shows now, read as a check reads it. The
      * overlay manager keeps its list and the helper its record across a stop of the machine, but the files of an
@@ -176,20 +189,30 @@ final class EdgesEngine {
      * overlay enabled: the record and the slots then say a shape is in force that nothing shows. Anything but a display
      * that shows it (another shape, a part of it, a mode it cannot be built for, a read that fails or cannot tell) is
      * {@code lost}, and nothing is repaired here: the next request does that.
+     *
+     * <p>The display is read once per boot: the helper's one worker takes the second boot broadcast and the host's first
+     * request in turn, and a read of up to {@link #CHECK_MILLIS} in the second would be waited for by that request. A process
+     * that has written an answer from a read that could tell does not read again while the property still holds it. One
+     * that has not (its first broadcast was missed or advertised nothing, the read could not tell, or the answer is gone)
+     * reads.
      */
     private void answerBoot() {
         String current = ports.readAnswer();
         if (current != null && !current.isEmpty() && !current.startsWith("v=1 n=boot ")) {
             return;
         }
+        if (bootLineFromARead != null && bootLineFromARead.equals(current)) {
+            return;
+        }
         EdgesPorts.Slots slots = ports.slots();
         String good = state.goodSlot();
         String body = state.goodBody();
         String line;
+        Read read = null;
         if (!any(slots)) {
             line = EdgesRequest.answer("boot", -1, "off", "off");
         } else if (state.phase() == ACTIVE && good != null && body != null && slots.enabled(good)
-                && !slots.enabled(other(good)) && displayShows(body)) {
+                && !slots.enabled(other(good)) && (read = readDisplay(body)) == Read.SHOWN) {
             line = EdgesRequest.answer("boot", -1, EdgesRequest.digest(body), "applied");
         } else {
             line = EdgesRequest.answer("boot", -1, null, "lost");
@@ -197,19 +220,26 @@ final class EdgesEngine {
         if (!line.equals(current)) {
             ports.writeAnswer(line);
         }
+        if (read == Read.SHOWN || read == Read.NOT_SHOWN) {
+            bootLineFromARead = line;
+        }
     }
 
     /**
      * Whether the display shows the recorded body now, for the display's present mode: a check's read, with a check's
      * bound. It costs one read when the shape is shown, and at most {@link #CHECK_MILLIS} when it is not.
      */
-    private boolean displayShows(String body) {
+    private Read readDisplay(String body) {
         try {
             EdgesRequest.Body parsed = EdgesRequest.parseBody(body.split(" ", -1), 0);
             EdgesVerifier.Target target = parsed == null ? null : target(parsed, ports.display());
-            return target != null && ports.check(target, CHECK_MILLIS).shown();
+            if (target == null) {
+                return Read.UNKNOWN;
+            }
+            EdgesVerifier.Result result = ports.check(target, CHECK_MILLIS);
+            return result.shown() ? Read.SHOWN : result.failed() ? Read.NOT_SHOWN : Read.UNKNOWN;
         } catch (RuntimeException e) {
-            return false;
+            return Read.UNKNOWN;
         }
     }
 

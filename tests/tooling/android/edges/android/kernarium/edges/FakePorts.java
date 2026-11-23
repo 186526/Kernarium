@@ -59,6 +59,8 @@ final class FakePorts implements EdgesPorts {
     final List<String> commitBoots = new ArrayList<>();
     /** The writes of the answer property. */
     final List<String> answers = new ArrayList<>();
+    /** The clock at each write in {@link #answers}. */
+    final List<Long> answerClocks = new ArrayList<>();
     /** What the display shows changed at these times: by the helper's calls, or from outside (see {@link #outside}). */
     final List<Long> visible = new ArrayList<>();
     final List<String> visibleBoot = new ArrayList<>();
@@ -216,6 +218,7 @@ final class FakePorts implements EdgesPorts {
     public void writeAnswer(String line) {
         answer = line;
         answers.add(line);
+        answerClocks.add(clock);
         event("answer " + line);
     }
 
