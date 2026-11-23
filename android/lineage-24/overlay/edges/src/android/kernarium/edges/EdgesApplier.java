@@ -15,12 +15,13 @@ import android.os.SystemClock;
 import android.os.SystemProperties;
 import android.os.UserHandle;
 import android.provider.Settings;
-import android.util.DisplayMetrics;
 import android.util.Log;
 import android.util.TypedValue;
 import android.view.Display;
 import android.view.DisplayCutout;
+import android.view.DisplayInfo;
 import android.view.RoundedCorner;
+import android.view.RoundedCorners;
 
 import java.io.File;
 import java.util.List;
@@ -128,17 +129,29 @@ final class EdgesApplier implements EdgesPorts {
 
     @Override
     public EdgesShape.Display display() {
-        return mode(displays.getDisplay(Display.DEFAULT_DISPLAY));
+        return mode(snapshot());
+    }
+
+    /**
+     * One copy of the display's information: its size, rotation, density, modes, cutout and rounded corners are the display
+     * manager's at one moment. Every accessor of {@link Display} refreshes the information it reads from, so a reading made of
+     * several calls can span a change (a half turn between two corner reads shows the same two corners at the top and then at
+     * the bottom, which is four corners that the display never had); the copy cannot.
+     */
+    private DisplayInfo snapshot() {
+        DisplayInfo info = new DisplayInfo();
+        displays.getDisplay(Display.DEFAULT_DISPLAY).getDisplayInfo(info);
+        return info;
     }
 
     /** The display's current mode and largest mode in physical pixels, which do not turn with the rotation. */
-    private static EdgesShape.Display mode(Display display) {
-        Display.Mode current = display.getMode();
+    private static EdgesShape.Display mode(DisplayInfo info) {
+        Display.Mode current = info.getMode();
         // The framework reads the string in the pixels of the first mode of the greatest width, as it does for the
         // display adapter (DisplayUtils.getMaximumResolutionDisplayMode).
         Display.Mode largest = null;
         int greatest = 0;
-        Display.Mode[] modes = display.getSupportedModes();
+        Display.Mode[] modes = info.supportedModes;
         if (modes != null) {
             for (Display.Mode mode : modes) {
                 if (mode.getPhysicalWidth() > greatest) {
@@ -147,11 +160,9 @@ final class EdgesApplier implements EdgesPorts {
                 }
             }
         }
-        DisplayMetrics metrics = new DisplayMetrics();
-        display.getRealMetrics(metrics);
         int maxWidth = largest == null ? current.getPhysicalWidth() : largest.getPhysicalWidth();
         int maxHeight = largest == null ? current.getPhysicalHeight() : largest.getPhysicalHeight();
-        return new EdgesShape.Display(current.getPhysicalWidth(), current.getPhysicalHeight(), metrics.densityDpi,
+        return new EdgesShape.Display(current.getPhysicalWidth(), current.getPhysicalHeight(), info.logicalDensityDpi,
                 maxWidth, maxHeight);
     }
 
@@ -253,20 +264,18 @@ final class EdgesApplier implements EdgesPorts {
         }
     }
 
-    /** What the display shows now, in its own rotation. */
+    /** What the display shows now, in its own rotation, all of it from one copy of the display's information ({@link #snapshot}). */
     private EdgesVerifier.Observed observe() {
-        Display display = displays.getDisplay(Display.DEFAULT_DISPLAY);
-        DisplayMetrics metrics = new DisplayMetrics();
-        display.getRealMetrics(metrics);
+        DisplayInfo info = snapshot();
         EdgesVerifier.Observed out = new EdgesVerifier.Observed();
-        out.width = metrics.widthPixels;
-        out.height = metrics.heightPixels;
-        out.rotation = display.getRotation();
-        EdgesShape.Display mode = mode(display);
+        out.width = info.logicalWidth;
+        out.height = info.logicalHeight;
+        out.rotation = info.rotation;
+        EdgesShape.Display mode = mode(info);
         out.densityDpi = mode.densityDpi;
         out.maxWidth = mode.maxWidth;
         out.maxHeight = mode.maxHeight;
-        DisplayCutout cutout = display.getCutout();
+        DisplayCutout cutout = info.displayCutout;
         if (cutout != null) {
             out.bounds[EdgesVerifier.LEFT] = bounds(cutout.getBoundingRectLeft());
             out.bounds[EdgesVerifier.TOP] = bounds(cutout.getBoundingRectTop());
@@ -275,8 +284,9 @@ final class EdgesApplier implements EdgesPorts {
             out.insets = new int[] {cutout.getSafeInsetLeft(), cutout.getSafeInsetTop(), cutout.getSafeInsetRight(),
                     cutout.getSafeInsetBottom()};
         }
+        RoundedCorners corners = info.roundedCorners;
         for (int corner = 0; corner < 4; corner++) {
-            RoundedCorner rounded = display.getRoundedCorner(corner);
+            RoundedCorner rounded = corners == null ? null : corners.getRoundedCorner(corner);
             if (rounded != null && !rounded.isEmpty()) {
                 out.radius[corner] = rounded.getRadius();
                 out.center[corner] = new int[] {rounded.getCenter().x, rounded.getCenter().y};

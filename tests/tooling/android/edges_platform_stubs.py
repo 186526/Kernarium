@@ -84,7 +84,11 @@ STUBS = {
     'android/util/TypedValue.java':
         'package android.util; public class TypedValue { public static final int TYPE_STRING=3; public static final int COMPLEX_UNIT_PX=0; }',
     'android/view/Display.java':
-        'package android.view; public class Display { public static final int DEFAULT_DISPLAY=0; public static class Mode { public int getPhysicalWidth(){return 0;} public int getPhysicalHeight(){return 0;} }\n public Mode getMode(){return null;} public Mode[] getSupportedModes(){return null;} public void getRealMetrics(android.util.DisplayMetrics m){} public int getRotation(){return 0;} public DisplayCutout getCutout(){return null;} public RoundedCorner getRoundedCorner(int p){return null;} }',
+        'package android.view; public class Display { public static final int DEFAULT_DISPLAY=0; public static class Mode { public int getPhysicalWidth(){return 0;} public int getPhysicalHeight(){return 0;} }\n public Mode getMode(){return null;} public Mode[] getSupportedModes(){return null;} public void getRealMetrics(android.util.DisplayMetrics m){} public int getRotation(){return 0;} public DisplayCutout getCutout(){return null;} public RoundedCorner getRoundedCorner(int p){return null;} public boolean getDisplayInfo(DisplayInfo out){return false;} }',
+    'android/view/DisplayInfo.java':
+        'package android.view; public class DisplayInfo { public int rotation; public int logicalWidth; public int logicalHeight; public int logicalDensityDpi; public DisplayCutout displayCutout; public RoundedCorners roundedCorners; public Display.Mode[] supportedModes = new Display.Mode[0]; public Display.Mode getMode(){return null;} }',
+    'android/view/RoundedCorners.java':
+        'package android.view; public class RoundedCorners { public RoundedCorner getRoundedCorner(int p){return null;} }',
     'android/view/DisplayCutout.java':
         'package android.view; import android.graphics.Rect; public class DisplayCutout { public Rect getBoundingRectLeft(){return null;} public Rect getBoundingRectTop(){return null;} public Rect getBoundingRectRight(){return null;} public Rect getBoundingRectBottom(){return null;} public int getSafeInsetLeft(){return 0;} public int getSafeInsetTop(){return 0;} public int getSafeInsetRight(){return 0;} public int getSafeInsetBottom(){return 0;} }',
     'android/view/RoundedCorner.java':
@@ -103,19 +107,93 @@ BEHAVIOUR = {
     'android/content/BroadcastReceiver.java':
         f'package android.content; public abstract class BroadcastReceiver {{ public static class PendingResult {{ public final void finish() {{ {RECORDER}.add("receiver finished"); }} }} public final PendingResult goAsync(){{return new PendingResult();}} public abstract void onReceive(Context c, Intent i); }}',
     'android/content/Context.java':
-        'package android.content;\npublic class Context {\n  public static final int MODE_PRIVATE = 0;\n  public static Context application;\n  public static java.io.File filesDir;\n  public static final java.util.Map<Class<?>, Object> services = new java.util.HashMap<>();\n  @SuppressWarnings("unchecked") public <T> T getSystemService(Class<T> c) { return (T) services.get(c); }\n  public Context getApplicationContext() { return application; }\n  public Context createDeviceProtectedStorageContext() { return this; }\n  public java.io.File getFilesDir() { return filesDir; }\n  public android.content.ContentResolver getContentResolver() { return null; }\n  public android.content.res.Resources getResources() { return null; }\n}',
+        'package android.content;\npublic class Context {\n  public static final int MODE_PRIVATE = 0;\n  public static Context application;\n  public static java.io.File filesDir;\n  public static final java.util.Map<Class<?>, Object> services = new java.util.HashMap<>();\n  @SuppressWarnings("unchecked") public <T> T getSystemService(Class<T> c) { return (T) services.get(c); }\n  public Context getApplicationContext() { return application; }\n  public Context createDeviceProtectedStorageContext() { return this; }\n  public java.io.File getFilesDir() { return filesDir; }\n  public android.content.ContentResolver getContentResolver() { return null; }\n  public static android.content.res.Resources resources = new android.content.res.Resources();\n  public android.content.res.Resources getResources() { return resources; }\n}',
     'android/content/Intent.java':
         'package android.content; public class Intent { public static final String ACTION_LOCKED_BOOT_COMPLETED="a"; public static final String ACTION_BOOT_COMPLETED="b"; private final String action; public Intent(String action) { this.action = action; } public String getAction(){return action;} }',
     'android/content/om/OverlayManager.java':
         f'package android.content.om; public class OverlayManager {{ public static final java.util.List<OverlayInfo> infos = new java.util.ArrayList<>(); public java.util.List<OverlayInfo> getOverlayInfosForTarget(String t, android.os.UserHandle u){{return new java.util.ArrayList<>(infos);}} public void commit(OverlayManagerTransaction t){{ {RECORDER}.add("overlay commit"); for (OverlayInfo i : infos) {{ i.enabled = false; }} }} }}',
     'android/os/SystemClock.java':
-        'package android.os; public class SystemClock { public static long now; public static long elapsedRealtime(){return now;} }',
+        'package android.os; public class SystemClock { public static long now; private static boolean real; private static long since; public static void runReal() { real = true; since = System.nanoTime(); } public static void stopReal() { real = false; } public static long elapsedRealtime(){ return real ? now + (System.nanoTime() - since) / 1000000 : now; } }',
     'android/content/om/OverlayInfo.java':
         'package android.content.om; public class OverlayInfo { public final String name; public boolean enabled; public OverlayInfo(String name, boolean enabled) { this.name = name; this.enabled = enabled; } public boolean isFabricated(){return true;} public String getPackageName(){return "android.kernarium.edges";} public String getOverlayName(){return name;} public boolean isEnabled(){return enabled;} }',
     'android/os/SystemProperties.java':
         f'package android.os; public class SystemProperties {{ public static final java.util.Map<String, String> values = new java.util.HashMap<>(); public static String get(String k, String d){{ String v = values.get(k); return v == null ? d : v; }} public static void set(String k, String v){{ values.put(k, v); {RECORDER}.add("answer " + v); }} }}',
     'android/os/UserHandle.java':
         'package android.os; public class UserHandle { public static final UserHandle SYSTEM=null; public static final int USER_SYSTEM=0; public static int user = 0; public static int myUserId(){return user;} }',
+    # A display that a test scripts: `live` is what the display manager holds now; each call that reads the display (the per-call
+    # accessors one by one, or getDisplayInfo as one copy) counts a read, may be followed by a change of `live` (`afterRead`), and
+    # advances nothing: a test that needs the clock to move starts SystemClock.runReal().
+    'android/view/Display.java': """package android.view;
+public class Display {
+    public static final int DEFAULT_DISPLAY = 0;
+    public static class Mode {
+        private final int width, height;
+        public Mode(int width, int height) { this.width = width; this.height = height; }
+        public int getPhysicalWidth() { return width; }
+        public int getPhysicalHeight() { return height; }
+    }
+    public static DisplayInfo live;
+    public static int reads;
+    public static int cornerReads;
+    public static java.util.function.IntConsumer afterRead;
+    private static DisplayInfo read() {
+        reads++;
+        DisplayInfo seen = live;
+        if (afterRead != null) { afterRead.accept(reads); }
+        return seen;
+    }
+    public boolean getDisplayInfo(DisplayInfo out) {
+        DisplayInfo seen = read();
+        out.rotation = seen.rotation; out.logicalWidth = seen.logicalWidth; out.logicalHeight = seen.logicalHeight;
+        out.logicalDensityDpi = seen.logicalDensityDpi; out.displayCutout = seen.displayCutout; out.roundedCorners = seen.roundedCorners;
+        out.supportedModes = seen.supportedModes;
+        return true;
+    }
+    public Mode getMode() { DisplayInfo seen = read(); return seen.supportedModes[0]; }
+    public Mode[] getSupportedModes() { return read().supportedModes; }
+    public void getRealMetrics(android.util.DisplayMetrics m) { DisplayInfo seen = read(); m.widthPixels = seen.logicalWidth; m.heightPixels = seen.logicalHeight; m.densityDpi = seen.logicalDensityDpi; }
+    public int getRotation() { return read().rotation; }
+    public DisplayCutout getCutout() { return read().displayCutout; }
+    public RoundedCorner getRoundedCorner(int position) {
+        cornerReads++;
+        DisplayInfo seen = read();
+        return seen.roundedCorners == null ? null : seen.roundedCorners.getRoundedCorner(position);
+    }
+}""",
+    'android/view/DisplayInfo.java': """package android.view;
+public class DisplayInfo {
+    public int rotation; public int logicalWidth; public int logicalHeight; public int logicalDensityDpi;
+    public DisplayCutout displayCutout; public RoundedCorners roundedCorners;
+    public Display.Mode[] supportedModes = new Display.Mode[0];
+    public Display.Mode getMode() { return supportedModes[0]; }
+}""",
+    'android/view/RoundedCorners.java': """package android.view;
+public class RoundedCorners {
+    private final RoundedCorner[] corners = new RoundedCorner[4];
+    public RoundedCorners with(int position, int radius, int x, int y) { corners[position] = new RoundedCorner(radius, x, y); return this; }
+    public RoundedCorner getRoundedCorner(int position) { return corners[position]; }
+}""",
+    'android/view/RoundedCorner.java': """package android.view;
+public class RoundedCorner {
+    private final int radius; private final android.graphics.Point center = new android.graphics.Point();
+    public RoundedCorner(int radius, int x, int y) { this.radius = radius; center.x = x; center.y = y; }
+    public boolean isEmpty() { return radius <= 0; }
+    public int getRadius() { return radius; }
+    public android.graphics.Point getCenter() { return center; }
+}""",
+    'android/hardware/display/DisplayManager.java': """package android.hardware.display;
+public class DisplayManager {
+    public interface DisplayListener { void onDisplayAdded(int i); void onDisplayRemoved(int i); void onDisplayChanged(int i); }
+    public android.view.Display getDisplay(int i) { return new android.view.Display(); }
+    public void registerDisplayListener(DisplayListener l, android.os.Handler h) { }
+    public void unregisterDisplayListener(DisplayListener l) { }
+}""",
+    'android/content/res/Resources.java': """package android.content.res;
+public class Resources {
+    public static int padding;
+    public int getIdentifier(String n, String t, String p) { return 7; }
+    public int getDimensionPixelSize(int id) { return padding; }
+}""",
     'android/provider/Settings.java':
         'package android.provider; public class Settings { public static class Global { public static final String BOOT_COUNT="boot_count"; public static String request; public static int boot = 1; public static Runnable onRead; public static String getString(android.content.ContentResolver r, String k){ if (onRead != null) { Runnable once = onRead; onRead = null; once.run(); } return request;} public static int getInt(android.content.ContentResolver r, String k, int d){return boot;} public static android.net.Uri getUriFor(String k){return null;} } }',
 }

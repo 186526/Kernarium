@@ -364,7 +364,7 @@ a platform signature and a uid of its own, in the SELinux domain
 `kernarium_edges`. It has no exported component: a job that a change of the
 setting triggers takes the request, and a boot receiver arms the job first,
 restores from a request that a crash left half done, answers once per boot
-(`applied` only for a shape that the display shows, read once and in a second at most) and reads the key once. A running job hands the watch to the other of two job ids
+(`applied` only for a shape that the display shows, read once and in a second at most) and reads the key once. The display is read as one copy of the display manager's information, never as several calls that a turn can fall between. A running job hands the watch to the other of two job ids
 before it reads the key. It holds
 two permissions (`CHANGE_OVERLAY_PACKAGES`, `RECEIVE_BOOT_COMPLETED`), not the
 system uid and not `WRITE_SECURE_SETTINGS`, and no socket. Only its domain and

@@ -7,10 +7,15 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.om.OverlayInfo;
 import android.content.om.OverlayManager;
+import android.hardware.display.DisplayManager;
 import android.os.SystemClock;
 import android.os.SystemProperties;
 import android.os.UserHandle;
 import android.provider.Settings;
+import android.view.Display;
+import android.view.DisplayInfo;
+import android.view.RoundedCorners;
+import android.content.res.Resources;
 
 import java.util.Arrays;
 import java.util.List;
@@ -269,13 +274,112 @@ public final class GlueTest {
                 "the boot receiver schedules the timer before it is released: " + events);
     }
 
-    public static void main(String[] args) throws InterruptedException, java.io.IOException {
+
+    private static final String CORNERS = "top=- bottom=- rt=40 rb=40 pad=10";
+
+    /** The panel's four corners of 40 px, or only its top pair (rotated by the quarter turns, which a half turn moves to the bottom). */
+    private static DisplayInfo panel(int rotation, boolean fourCorners) {
+        DisplayInfo info = new DisplayInfo();
+        info.rotation = rotation;
+        info.logicalWidth = 804;
+        info.logicalHeight = 1748;
+        info.logicalDensityDpi = 320;
+        info.supportedModes = new Display.Mode[] {new Display.Mode(804, 1748)};
+        RoundedCorners corners = new RoundedCorners();
+        // Positions: 0 top left, 1 top right, 2 bottom right, 3 bottom left; centres a radius in from each edge.
+        if (fourCorners) {
+            corners.with(0, 40, 40, 40).with(1, 40, 764, 40).with(2, 40, 764, 1708).with(3, 40, 40, 1708);
+        } else if (rotation == 0) {
+            corners.with(0, 40, 40, 40).with(1, 40, 764, 40);
+        } else {
+            corners.with(2, 40, 764, 1708).with(3, 40, 40, 1708);
+        }
+        info.roundedCorners = corners;
+        return info;
+    }
+
+    private static EdgesVerifier.Target cornersTarget() {
+        EdgesRequest.Parsed parsed = EdgesRequest.parse("v=1 n=00000000 g=1 m=a " + CORNERS);
+        EdgesShape.Display built = new EdgesShape.Display(804, 1748, 320);
+        return new EdgesVerifier.Target(parsed.body, EdgesShape.build(parsed.body, built), built);
+    }
+
+    private static EdgesApplier applier() throws ReflectiveOperationException, java.io.IOException {
+        reset(0);
+        Context.services.put(DisplayManager.class, new DisplayManager());
+        Resources.padding = 10;
+        java.lang.reflect.Constructor<EdgesApplier> constructor = EdgesApplier.class.getDeclaredConstructor(Context.class);
+        constructor.setAccessible(true);
+        return constructor.newInstance(Context.application);
+    }
+
+    /**
+     * Review M1: a reading of the display is one display state. The shape that was recorded has four corners of 40 px; the display
+     * shows only its top pair, and turns by a half turn between the second and the third corner read, so that the pair is at the top
+     * for the first two reads and at the bottom for the last two. A reading made of per-call reads would show four corners. The
+     * helper reads the display's information once, as one copy, so no turn can fall inside a reading, for a check, for the poll of a
+     * verification and for the boot read, which are all that reader.
+     */
+    private static void readsOneDisplayState() throws ReflectiveOperationException, java.io.IOException {
+        SystemClock.runReal();
+        try {
+            readsOneDisplayStateTimed();
+        } finally {
+            SystemClock.stopReal();
+        }
+    }
+
+    private static void readsOneDisplayStateTimed() throws ReflectiveOperationException, java.io.IOException {
+        for (String path : new String[] {"check", "verification"}) {
+            for (String scenario : new String[] {"a half turn between the second and the third corner read", "a half turn after the second read of any kind"}) {
+                EdgesApplier applier = applier();
+                Display.reads = 0;
+                Display.cornerReads = 0;
+                Display.live = panel(0, false);
+                final boolean perCorner = scenario.contains("corner");
+                Display.afterRead = read -> {
+                    if (perCorner ? Display.cornerReads == 2 : read == 2) {
+                        Display.live = panel(2, false);
+                    }
+                };
+                EdgesVerifier.Result result;
+                if (path.equals("check")) {
+                    result = applier.check(cornersTarget(), 600);
+                } else {
+                    EdgesPorts.Verification verification = applier.beginVerification();
+                    try {
+                        result = verification.await(cornersTarget(), 600);
+                    } finally {
+                        verification.close();
+                    }
+                }
+                check(!result.shown(), path + ", " + scenario + ": two corners at the top, then two at the bottom, are not four corners: " + result.text);
+            }
+        }
+        // The same reader on a display that does show four corners in one state is still the shape.
+        EdgesApplier shown = applier();
+        Display.reads = 0;
+        Display.live = panel(0, true);
+        Display.afterRead = null;
+        EdgesVerifier.Result four = shown.check(cornersTarget(), 600);
+        check(four.shown(), "four corners in one state are the shape: " + four.text);
+        same(1, Display.reads, "read as one copy: one read of the display");
+        // And the display as the helper's port reports its mode is one copy as well.
+        Display.reads = 0;
+        EdgesShape.Display mode = shown.display();
+        same(804, mode.width, "the mode's width");
+        same(1748, mode.height, "the mode's height");
+        same(1, Display.reads, "and the mode is one read");
+    }
+
+    public static void main(String[] args) throws InterruptedException, java.io.IOException, ReflectiveOperationException {
         guard();
         successor();
         refusal();
         stop();
         boot();
         wake();
+        readsOneDisplayState();
         System.out.println(checks + " checks");
         System.out.println("PASS");
     }
