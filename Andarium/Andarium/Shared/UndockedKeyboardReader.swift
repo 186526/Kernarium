@@ -203,8 +203,8 @@ final class UndockedKeyboardView: UIView {
     /// Where the keyboard is in the window: the notification's frame, or the guide's top once it has been dragged.
     private func placedFrame(in window: UIWindow, space: UICoordinateSpace) -> CGRect? {
         guard let notified = screenFrame.map({ window.convert($0, from: space) }) else { return nil }
-        // The guide is under the bottom safe area when it leaves no room for a keyboard.
-        guard let top = guideTop, top < window.bounds.maxY - 24 else { return notified }
+        // The guide is at the bottom safe area's edge when it leaves no room for a keyboard.
+        guard let top = guideTop, top < window.bounds.maxY - window.safeAreaInsets.bottom - 2 else { return notified }
         let band = window.bounds.maxY - notified.height
         if abs(top - band) <= 24 { return notified }
         return CGRect(x: window.bounds.minX, y: top, width: window.bounds.width, height: notified.height)
