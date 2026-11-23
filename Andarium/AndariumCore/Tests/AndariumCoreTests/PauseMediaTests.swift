@@ -1017,6 +1017,53 @@ struct PauseMediaGraceTests {
         #expect(rig.media.ops.filter { $0 == .play }.count == 1)
     }
 
+    @Test func anInterruptionDoesNotReplayMusicThePersonAlreadyPaused() throws {
+        // The person paused in the Android app: the stream stopped and was
+        // released, and the session was not read again, so it still says
+        // PLAYING. Ten minutes later a call comes and goes.
+        let rig = try Rig()
+        rig.play()
+        rig.controller.audioEvent(.outputStopped)
+        rig.controller.audioEvent(.outputReleased)
+        rig.timers.now += 600
+        rig.clearCalls()
+        rig.controller.audioEvent(.interruptionBegan)
+        rig.controller.audioEvent(.interruptionEnded(shouldResume: true))
+        rig.timers.advance(by: 5)
+        #expect(rig.calls.isEmpty)
+        // Nor does a lost route send a pause to what does not play.
+        rig.controller.audioEvent(.routeLost)
+        #expect(rig.calls.isEmpty)
+        // And behind the edge the guest stays as the edge left it.
+        let behind = try Rig()
+        behind.play()
+        behind.controller.audioEvent(.outputStopped)
+        behind.controller.audioEvent(.outputReleased)
+        behind.controller.didEnterBackground()
+        behind.timers.advance(by: 600)
+        behind.clearCalls()
+        behind.controller.audioEvent(.interruptionBegan)
+        behind.controller.audioEvent(.interruptionEnded(shouldResume: true))
+        behind.timers.advance(by: 5)
+        #expect(behind.calls.isEmpty)
+    }
+
+    @Test func aFreshReadOfAPlayingSessionIsEvidenceItPlays() throws {
+        let rig = try Rig()
+        rig.play()
+        rig.controller.audioEvent(.outputStopped)
+        rig.controller.audioEvent(.outputReleased)
+        rig.timers.now += 600
+        // The session is read again after the stream ended and still plays
+        // (buffering, say): it is playing, and the interruption pauses it.
+        rig.controller.mediaSessionDidChange(musicSession(state: AndroidPlayback.buffering))
+        rig.clearCalls()
+        rig.controller.audioEvent(.interruptionBegan)
+        #expect(rig.calls == ["dispatch(pause)"])
+        rig.controller.audioEvent(.interruptionEnded(shouldResume: true))
+        #expect(rig.calls == ["dispatch(pause)", "dispatch(play)"])
+    }
+
     @Test func anInterruptionRightAfterTheStreamReleasedStillQuiescesTheGuest() throws {
         let rig = try Rig()
         rig.leaveWhilePlaying()

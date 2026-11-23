@@ -444,7 +444,7 @@ public struct MediaState: Equatable, Sendable {
         guard let session, MediaRule.refusal(of: session) == nil else { return false }
         if output.running { return true }
         guard let endedAt = output.endedAt else { return false }
-        if let readAt, readAt >= endedAt { return true }
+        if let readAt, readAt > endedAt { return true }
         return max(now - endedAt, 0) <= Self.evidenceWindow
     }
 }

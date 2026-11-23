@@ -402,7 +402,7 @@ extension PauseController {
             interruptionEnded(media, shouldResume: shouldResume)
         case .routeLost:
             // Headphones gone: the iOS convention is to pause.
-            if let session = mediaState.session, sessionPlaysMedia {
+            if let session = mediaState.session, mediaState.wasPlaying(at: media.now()) {
                 send(PendingCommand(command: .pause, package: session.package), media)
             }
         case .outputStopped, .outputReleased, .silence, .sound:
@@ -623,13 +623,6 @@ extension PauseController {
 
     // MARK: Interruptions
 
-    /// Whether the session says it plays local media. An output that has just
-    /// released its stream still has a session that plays, and what an
-    /// interruption or a lost route must stop.
-    private var sessionPlaysMedia: Bool {
-        mediaState.session.map { MediaRule.refusal(of: $0) == nil } ?? false
-    }
-
     /// Another app, a call or Siri took the audio session. If Android's media
     /// plays, it is paused: in front by asking Android, and behind the edge
     /// by pausing the guest at once, under an assertion, because iOS suspends
@@ -645,7 +638,7 @@ extension PauseController {
         // An end that waited for the guest is overtaken: the interruption is
         // under way again, and its own end decides.
         if overtaken { mediaPhase.recovery?.ended = false }
-        if let session = mediaState.session, sessionPlaysMedia {
+        if let session = mediaState.session, mediaState.wasPlaying(at: media.now()) {
             var paused = false
             switch phase {
             case .foreground:
