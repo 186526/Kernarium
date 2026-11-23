@@ -24,9 +24,8 @@ AudioInterrupter/     test-support application that takes the audio session
 scripts/              launch, packaging, bundle assembly, and automation tools
 ```
 
-The runtime loader, the guest display and its input, the zstd utility
-(`ZstdUtil`), the microphone permission and the shader-cache bound are not in
-this directory: [`GuestHost/`](../GuestHost/README.md) holds them, compiled
+The runtime loader, the guest display and its input, the microphone
+permission and the shader-cache bound are not in this directory: [`GuestHost/`](../GuestHost/README.md) holds them, compiled
 into this application and into Andarium.
 
 ## Runtimes and runs
@@ -119,8 +118,7 @@ boot request; the runtime creates the disk or grows it to that capacity, keeps
 a disk that is already larger, and attaches exactly the system disk and the
 data disk (the
 [static disk contract](../android/lineage-24/README.md#static-disk-and-boot-contract)
-owns the layout). Compressed delivery is an application concern: `ZstdUtil`
-publishes its destination only after a complete decode.
+owns the layout). Compressed delivery is an application concern.
 
 ## Guest boot
 

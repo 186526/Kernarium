@@ -16,13 +16,6 @@ struct HomeSection<Content: View, Footer: View>: View {
         self.footer = footer()
     }
 
-    /// A title that is not translated: a section only the development builds have.
-    init(verbatim title: String, @ViewBuilder content: () -> Content, @ViewBuilder footer: () -> Footer) {
-        self.title = Text(verbatim: title)
-        self.content = content()
-        self.footer = footer()
-    }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             title.homeSectionHeading()
