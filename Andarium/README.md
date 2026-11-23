@@ -1391,7 +1391,8 @@ serial number, adb key, time zone and eth0 address
 ([installation identity](../darwin/device/block/README.md#installation-identity)).
 The reporter sends it by e-mail from the application with Send feedback, which
 attaches the bug report, and names the issue's number in the message so the two
-can be matched.
+can be matched. A build without a feedback address, a fork or a self-built copy,
+has no Send feedback, and its reporter describes the problem in the issue alone.
 
 ## Acknowledgements
 

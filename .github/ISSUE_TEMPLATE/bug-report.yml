@@ -154,10 +154,14 @@ body:
         Send it from Andarium instead. It goes to the maintainer by e-mail and is not public. This needs **Andarium 1.2 or later** and a Mail account on your device. If you have an older version, update first, or say below that you could not send one.
 
         1. Post this issue and note its number.
-        2. While Android runs and the problem is there, open Send feedback. On Home, tap Info and choose Send feedback. In a running session, open the side keys (the buttons on the screen's edge), then Settings, then Diagnostics, then Send feedback.
-        3. Write this issue's number in the first line, for example "Issue 123", and describe the problem in a few words.
-        4. Attach the bug report with the Bug report button. It takes several minutes. Keep Andarium open until it ends.
-        5. Send the mail.
+        2. Start Android and make the problem happen again. Open the side keys (the buttons on the screen's edge), then Settings, then Diagnostics, then Send feedback….
+        3. In Problem, write this issue's number and a few words, for example "Issue 123: the app closes". In Details, say what you did and what happened.
+        4. Tap Bug report in the bar and wait. It takes several minutes. Keep Andarium open until it ends.
+        5. Tap Send feedback. Mail opens with the message ready: tap Send in Mail.
+
+        If Android is slow to start or does not start, tap Send feedback in the notice on the boot screen, next to Stop. The start log goes with the message. Home has Send feedback too, in the menu of the Info button, but a bug report needs Android to run.
+
+        If your copy of Andarium has no Send feedback (a fork or a build you made yourself shows only a plain Info button), describe the problem in this issue and attach nothing private.
 
         A screenshot or video you attach to this issue can show your accounts and messages. Crop or blur what is private.
   - type: dropdown
@@ -165,8 +169,8 @@ body:
     attributes:
       label: Bug report
       options:
-        - I will send a bug report with Send feedback, and put this issue's number in it
-        - I could not send one, because Android does not start, I have no Mail account or I have an older version
+        - I will send a bug report or start log with Send feedback, and put this issue's number in it
+        - I could not, because I have no Mail account, I have an older version or my copy has no Send feedback
         - I chose not to send one
     validations:
       required: true
