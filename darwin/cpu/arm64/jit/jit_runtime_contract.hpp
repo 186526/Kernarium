@@ -37,8 +37,8 @@ static_assert((translation_mode_tbi & svcr_mask) == 0);
 /* A translation's key: its guest PC with its mode (above). The SVCR mode
  * is in the two low bits, which every PC that reaches a translation leaves
  * clear; the top-byte-ignore bit is aarch32::a64_tbi_key_bit, which no
- * user PC reaches. The block cache, the shared cache, every link record and
- * every indirect site use the key, so code compiled for one mode only ever
+ * user PC reaches. The block cache, every link record and every indirect
+ * site use the key, so code compiled for one mode only ever
  * runs, links or chains in that mode. A mode-0 key is its PC.
  */
 [[nodiscard]] constexpr std::uint64_t
