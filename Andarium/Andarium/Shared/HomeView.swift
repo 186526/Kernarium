@@ -51,7 +51,11 @@ struct HomeView: View {
             .navigationTitle("Andarium")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
+                    #if FEEDBACK_MAIL
+                    HomeToolbarMenu()
+                    #else
                     HomeInfoButton()
+                    #endif
                 }
             }
             // Looks for a newer version of Andarium a few seconds after Home
@@ -82,6 +86,9 @@ struct HomeView: View {
             .environment(model)
             .foldSheet(model)
         }
+        #if FEEDBACK_MAIL
+        .sendFeedbackSheet(model)
+        #endif
         .microphoneAccessAlert()
         .locationAccessAlert()
         .cameraAccessAlert()

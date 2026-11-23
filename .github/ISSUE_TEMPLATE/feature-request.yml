@@ -1,0 +1,47 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+
+name: Feature request
+description: An idea for something Andarium could do.
+labels:
+  - enhancement
+body:
+  - type: markdown
+    attributes:
+      value: |
+        One idea for each request. Something that does not work is a bug: use the bug report form.
+
+        Andarium needs iOS or iPadOS 26 or later, because its graphics need Metal 4. Older versions are not supported.
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before you post
+      options:
+        - label: I searched the existing issues, open and closed, and found no request for this.
+          required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What you would like
+      description: Say what Andarium should do, in a few sentences.
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why you need it
+      description: What are you trying to do, and what stops you today? An Android app or game you use as an example helps.
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: Your device and iOS version
+      description: Settings > General > About. Some ideas depend on the device.
+      placeholder: iPhone 15 Pro, iOS 26.1
+    validations:
+      required: true
+  - type: textarea
+    id: more
+    attributes:
+      label: Anything else
+      description: Other apps that do this, links or pictures. Pictures of your Android screen can show your accounts and messages, so crop or blur them.
