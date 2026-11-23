@@ -379,6 +379,9 @@ SIMD_CLASSES = {
 }
 SIMD_FEATURES = {"FEAT_AdvSIMD", "FEAT_AES", "FEAT_PMULL", "FEAT_SHA1",
                  "FEAT_SHA256"}
+# SDOT and UDOT, by element and by vector, run as the host's own instruction;
+# the others of the dot-product family (USDOT, SUDOT) stay with the engine.
+DOT_CLASSES = {"asimdelem", "asimdsame2"}
 # Scalar floating point. The engine runs these as the host's own instruction
 # under the guest FPCR and FPSR for single and double precision; its software
 # paths exist for half precision (FEAT_FP16), BFloat16, FRINT32/64
@@ -974,6 +977,11 @@ class Library:
         if cls == "float2fix" and feature in FP_FEATURES:
             return [(5, False)] if (word >> 16) & 7 in (2, 3) else \
                 [(0, False)]
+        if cls in DOT_CLASSES and feature == "FEAT_DotProd" and \
+                mnemonic in ("SDOT", "UDOT"):
+            # Integer dot products name vector registers only. The runtime
+            # refuses a host without FEAT_DotProd (host_runs_blob).
+            return []
         if cls in SIMD_CLASSES and feature in SIMD_FEATURES:
             if cls == "asimdins" and not (word >> 29) & 1:
                 # INS (general), DUP (general), SMOV and UMOV (op = 0); INS

@@ -4,6 +4,7 @@
 
 #include "cpu/arm64/aot/shared_verdicts.hpp"
 #include "cpu/arm64/detail/memory_copy_set.hpp"
+#include "platform/apple/host_features.hpp"
 
 #include <CommonCrypto/CommonDigest.h>
 #include <arm_acle.h>
@@ -156,6 +157,15 @@ struct Directory final {
 	}
 };
 
+/* The blob runs SDOT and UDOT as the host's own instruction
+ * (tools/aot/rewrite.py: DOT_CLASSES): a host without FEAT_DotProd would
+ * fault on them, so the engine runs everything there. */
+[[nodiscard]] bool host_runs_blob() noexcept
+{
+	return ::uml::platform::apple::probed_host_capabilities().has(
+		::uml::platform::ArmFeature::dotprod);
+}
+
 [[nodiscard]] const Directory &directory() noexcept
 {
 	static const Directory value = []() noexcept {
@@ -171,7 +181,7 @@ struct Directory final {
 		d.slots = read<std::uint32_t>(header_slots);
 		d.refused = read<std::uint32_t>(header_refused);
 		d.valid = d.libraries != 0 && d.slots != 0 &&
-			(d.slots & (d.slots - 1)) == 0;
+			(d.slots & (d.slots - 1)) == 0 && host_runs_blob();
 		return d;
 	}();
 	return value;

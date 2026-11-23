@@ -370,15 +370,17 @@ class SvcExitTests(unittest.TestCase):
 
     def test_an_svc_is_inlined_and_leaves_by_its_own_exit(self) -> None:
         library = library_of([NOP, self.SVC, NOP, RET], [(0, 16)])
+        unit_words(library)
         self.assertEqual(library.step_list, [])
+        self.assertEqual(library.stats.kinds["svc"], 1)
         self.assertEqual(
             ExitBelowTheLibraryTests.jumps_to(library, "EXIT_SVC"), 1)
-        self.assertEqual(library.stats.kinds["svc"], 1)
 
     def test_every_svc_immediate_is_the_same_exit(self) -> None:
         for imm in (0, 1, 0xffff):
             library = library_of(
                 [self.SVC | (imm << 5), RET], [(0, 8)])
+            unit_words(library)
             self.assertEqual(library.step_list, [], imm)
 
     def test_the_exit_reports_reason_three_with_a_relative_pc(self) -> None:
@@ -388,6 +390,32 @@ class SvcExitTests(unittest.TestCase):
         # movz T1, #3 (a relative exit: bit 8 clear), then the common exit.
         self.assertEqual(words[start], A.movz(rewrite.T1, rewrite.EXIT_SVC))
         self.assertEqual(rewrite.EXIT_SVC, 3)
+
+
+class DotProductTests(unittest.TestCase):
+    """SDOT and UDOT run as the host's own instruction; the other members of
+    the dot-product family stay with the engine."""
+
+    NATIVE = {"udot_vector": 0x6e809400, "sdot_vector": 0x4e809400,
+              "udot_element": 0x6f80e000, "sdot_element": 0x4f80e000,
+              "udot_2s_register_operands": 0x2e83946a}
+    ENGINE = {"usdot_vector": 0x4e809c00, "sudot_element": 0x0f00f000}
+
+    def test_sdot_and_udot_are_inlined_unchanged(self) -> None:
+        for name, word in self.NATIVE.items():
+            with self.subTest(name):
+                library = library_of([word, RET], [(0, 8)])
+                built = unit_words(library)
+                self.assertEqual(library.step_list, [])
+                self.assertIn(word, built)
+
+    def test_usdot_and_sudot_are_left_to_the_engine(self) -> None:
+        for name, word in self.ENGINE.items():
+            with self.subTest(name):
+                library = library_of([word, RET], [(0, 8)])
+                unit_words(library)
+                self.assertEqual([offset for offset, _ in library.step_list],
+                                 [0x1000])
 
 
 class ReservedWordTests(unittest.TestCase):
