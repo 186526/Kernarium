@@ -53,7 +53,7 @@ A32Compiler::A32Compiler(void *link_context, LinkResolver link_resolver,
       crossing_cold_{ArenaAllocator<CrossingColdPath>{arena}},
       float_cold_{ArenaAllocator<FloatColdPath>{arena}},
       track_direct_stores_{track_direct_stores},
-      profile_{decode_profile()} {
+      profile_{decode_profile(host_capabilities())} {
   attach_family_emitter(&emitter_, &native_fp_, !track_direct_stores_);
   /* The guest has fifteen core registers, and the host has the registers
    * for all of them. */

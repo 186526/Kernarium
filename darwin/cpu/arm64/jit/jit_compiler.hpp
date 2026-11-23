@@ -195,8 +195,8 @@ private:
     jit::ArenaVector<ColdPath> paths_;
   };
 
-  [[nodiscard]] static bool
-  reservation_sensitive_allocation(std::uint32_t instruction) noexcept;
+  [[nodiscard]] bool
+  reservation_sensitive_allocation(std::uint32_t instruction) const noexcept;
 
   void mark_memory_write() noexcept;
 

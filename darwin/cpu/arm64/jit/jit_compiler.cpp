@@ -329,7 +329,7 @@ void JitCompiler::select_consecutive_vector_lists(
   }
 
 [[nodiscard]] bool
-  JitCompiler::reservation_sensitive_allocation(std::uint32_t instruction) noexcept {
+  JitCompiler::reservation_sensitive_allocation(std::uint32_t instruction) const noexcept {
     const bool native_scalar_lse =
         (instruction & 0x0100'0000U) == 0U &&
         host_capabilities().has(ArmFeature::lse) &&
