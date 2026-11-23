@@ -140,7 +140,10 @@ class ArtifactTests(unittest.TestCase):
         self.rewrite_description(lambda d: d["blob"].update(sha256=digest))
         self.refuses("blob.bin header differs from artifact.json")
         self.rewrite_description(lambda d: d["blob"].update(magic="UMLAOT15"))
-        self.refuses("blob is malformed")
+        # The message names the mark found and the one the tools read, so
+        # that an installed artifact of an earlier layout shows what to do.
+        self.refuses("layout mark UMLAOT15, the tools of this tree read "
+                     f"{R.BLOB_MAGIC.decode()}")
 
     def test_blob_of_another_release_is_refused(self) -> None:
         with open(self.artifact / "blob.bin", "r+b") as handle:

@@ -265,10 +265,14 @@ def verify(artifact: Path, *, repo: Path | None = None,
     blob = description["blob"]
     if not isinstance(blob, dict) or set(blob) != BLOB_KEYS or \
             not SHA256_RE.match(str(blob["sha256"])) or \
-            blob["magic"] != BLOB_MAGIC.decode() or \
+            not isinstance(blob["magic"], str) or \
             not isinstance(blob["version"], int) or \
             not isinstance(blob["bytes"], int):
         fail("artifact.json blob is malformed")
+    if blob["magic"] != BLOB_MAGIC.decode():
+        fail(f"the artifact's blob has layout mark {blob['magic']}, the "
+             f"tools of this tree read {BLOB_MAGIC.decode()}: it was built "
+             "for another layout and needs building again")
     files = description["files"]
     if not isinstance(files, dict) or set(files) != {"licences.json",
                                                     "manifest.json"} or \
@@ -291,7 +295,9 @@ def verify(artifact: Path, *, repo: Path | None = None,
             fail(f"{name} differs from the artifact's digest")
     magic, version, header_release = read_blob_header(blob_path)
     if magic != BLOB_MAGIC or version != blob["version"]:
-        fail("blob.bin header differs from artifact.json")
+        fail("blob.bin header differs from artifact.json (layout mark "
+             f"{magic.decode('ascii', 'replace')} version {version}, "
+             f"artifact.json names {blob['magic']} version {blob['version']})")
     for key in RELEASE_KEYS:
         if header_release[key] != bound[key]:
             fail(f"blob.bin names another release than artifact.json ({key})")
