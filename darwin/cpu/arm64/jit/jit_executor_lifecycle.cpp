@@ -61,7 +61,6 @@ JitExecutor::Implementation::Implementation(
   // Leave at least 16 KiB of the fixed 64 KiB executor allowance for its
   // allocation and publication-registry bookkeeping in every build flavor.
   static_assert(sizeof(Implementation) <= sizeof(Tlb) + 48U * 1024U);
-  relocated_link_pointers_.reserve(maximum_block_instructions);
   tlb_.unaligned_atomics = host_capabilities_.has(ArmFeature::lse2);
 #if UML_JIT_RUNTIME_DIAGNOSTICS
   cache_validation_diagnostics_.direct_link_table_capacity =

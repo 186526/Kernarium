@@ -304,10 +304,6 @@ private:
   std::uint64_t stamp_{};
   std::array<JitStoreRange, maximum_block_instructions>
       tracked_store_ranges_{};
-  /* Link pointers resolved for a reused translation, applied by the arena as
-   * it stores the code.
-   */
-  std::vector<std::uintptr_t> relocated_link_pointers_;
   JitStoreParticipant store_participant_;
   /*
    * The thread-local cells that each run of a block sets and restores (the

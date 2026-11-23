@@ -58,7 +58,7 @@ wires each executor's executable region (the code arena and its two
 companions) for the process's lifetime, so a larger arena is wired memory: at
 four vCPUs and a 256 MiB budget the region is 168.56 MiB (154.94 MiB with a
 record for every 256 bytes), while link records and the other tables are
-resident only as used. The smallest budget one executor accepts is 761,784
+resident only as used. The smallest budget one executor accepts is 761,208
 bytes ([`jit_cache_geometry.hpp`](jit_cache_geometry.hpp)).
 
 ## Top-byte ignore

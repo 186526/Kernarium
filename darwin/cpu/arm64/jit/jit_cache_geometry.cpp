@@ -67,8 +67,6 @@ constexpr std::size_t allocation_allowance = 64U;
  * registry backing that is populated during construction.
  */
 constexpr std::size_t executor_state_allocation_allowance = 64U * 1024U;
-constexpr std::size_t maximum_relocated_link_pointers =
-	maximum_block_instructions;
 
 struct JitCacheBudget final {
 	std::size_t total_bytes{};
@@ -184,10 +182,6 @@ std::size_t JitCacheGeometry::total_bytes() const noexcept
 	checked_add(total, JitBlockLinkTable::allocation_bytes(block_links));
 	checked_add(total,
 		JitIndirectLinkTable::allocation_bytes(indirect_links));
-	/* The link pointer scratch capacity an executor reserves. */
-	checked_add_product(total, maximum_relocated_link_pointers,
-		sizeof(std::uintptr_t));
-	checked_add(total, allocation_allowance);
 	/* The compile arena's storage is one allocation. */
 	checked_add(total, compile_arena_bytes);
 	checked_add(total, allocation_allowance);
