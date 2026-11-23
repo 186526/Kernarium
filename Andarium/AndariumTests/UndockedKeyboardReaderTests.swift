@@ -70,6 +70,47 @@ struct UndockedKeyboardReaderTests {
         try await body(reader, field, lease.window.screen, reports, nudges)
     }
 
+    @Test func aKeyboardDraggedBackDownToTheBottomIsNotTakenForTheFrameItWasParkedAt() async throws {
+        try await withReader { reader, _, screen, reports, _ in
+            let height: CGFloat = 334
+            // Parked at the top, as the system last said. A keyboard that has not been dragged has the guide
+            // at the band the system leaves at the bottom, whatever the notification says.
+            let parked = CGRect(x: 250, y: 79, width: 334, height: height)
+            let band = screen.bounds.maxY - height
+            postKeyboard(parked, on: screen)
+            reader.guideMoved(to: band)
+            #expect(await eventually { reports.last.frame == parked }, "\(String(describing: reports.last.frame))")
+            // The person drags it down: the guide is where the keyboard is, and no notification says so.
+            reader.guideMoved(to: 520)
+            #expect(await eventually { reports.last.frame?.minY == 520 }, "\(String(describing: reports.last.frame))")
+            // On down, until its bottom meets the window's: the guide is within the band again.
+            reader.guideMoved(to: band + 4)
+            #expect(await eventually { reports.last.frame?.minY == band + 4 }, "\(String(describing: reports.last.frame))")
+            // The system posts the frame it last had again: it is as stale as before.
+            postKeyboard(parked, on: screen)
+            try await Task.sleep(for: .milliseconds(800))
+            #expect(reports.last.frame?.minY == band + 4, "\(String(describing: reports.last.frame))")
+            // A keyboard shown anew, at a frame the system has not posted before, is where it says.
+            let shown = CGRect(x: 100, y: 300, width: 334, height: height)
+            postKeyboard(shown, on: screen)
+            reader.guideMoved(to: band)
+            #expect(await eventually { reports.last.frame == shown }, "\(String(describing: reports.last.frame))")
+        }
+    }
+
+    @Test func aGuideInTheBandSaysNothingOfAKeyboardThatWasNotDragged() async throws {
+        try await withReader { reader, _, screen, reports, _ in
+            let floated = CGRect(x: 250, y: 713, width: 334, height: 333.5)
+            postKeyboard(floated, on: screen)
+            reader.guideMoved(to: screen.bounds.maxY - floated.height + 3)
+            #expect(await eventually { reports.last.frame == floated }, "\(String(describing: reports.last.frame))")
+            // A guide that left room for no keyboard says nothing either.
+            reader.guideMoved(to: screen.bounds.maxY)
+            try await Task.sleep(for: .milliseconds(800))
+            #expect(reports.last.frame == floated, "\(String(describing: reports.last.frame))")
+        }
+    }
+
     @Test func anInputMethodComposingIsNotAskedToReloadItsKeyboardAndIsOnceTheCompositionEnds() async throws {
         try await withReader { reader, field, screen, reports, nudges in
             reader.barFieldFocused = true

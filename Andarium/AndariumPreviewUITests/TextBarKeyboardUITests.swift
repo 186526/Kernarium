@@ -151,6 +151,18 @@ final class TextBarKeyboardUITests: XCTestCase {
         dragKeyboard(toHandleY: 10, in: app)
         XCTAssertTrue(isFloating(app.keyboards.firstMatch, in: app), "the keyboard did not stay floating")
         expectClear("at the top", in: app)
+        // And back down to the bottom edge, as far as the system lets it go.
+        dragBackDownToTheBottomEdge(app)
+        expectClear("dragged back down to the bottom edge", in: app)
+    }
+
+    /// Drags the keyboard by its handle to the bottom edge of the screen. The Simulator's keyboard stops short of
+    /// the edge, outside the band where the reader takes the guide for the system's: a drag that ends inside the
+    /// band is replayed by `UndockedKeyboardReaderTests`.
+    @MainActor
+    private func dragBackDownToTheBottomEdge(_ app: XCUIApplication) {
+        dragKeyboard(toHandleY: app.frame.height - 34, in: app)
+        XCTAssertTrue(isFloating(app.keyboards.firstMatch, in: app), "the keyboard did not stay floating")
     }
 
     @MainActor
@@ -176,6 +188,10 @@ final class TextBarKeyboardUITests: XCTestCase {
         // The system posts no frame for where it puts the keyboard when the screen turns.
         XCUIDevice.shared.orientation = .landscapeLeft
         expectClear("parked high, turned to landscape", in: app)
+        // The frame the system answered with is the high one: dragged down to the bottom edge, the keyboard
+        // is somewhere no notification says.
+        dragBackDownToTheBottomEdge(app)
+        expectClear("parked high, turned, dragged down to the bottom edge", in: app)
         XCUIDevice.shared.orientation = .portrait
         expectClear("turned back to portrait", in: app)
     }

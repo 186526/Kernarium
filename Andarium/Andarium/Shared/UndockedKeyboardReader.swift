@@ -22,9 +22,10 @@ struct UndockedKeyboard: Equatable {
 /// guide's top, which follows that drag but is a band of the keyboard's height
 /// at the bottom of the window until the keyboard is next dragged (after it
 /// floats, after the screen turns and after a launch). A guide that is where
-/// that band would be says nothing, and the notification is used; any other
-/// is where the keyboard has been dragged to, which its notification does not
-/// say, and then the keyboard is taken as wide as the window.
+/// that band would be says nothing, and the notification is used, unless the
+/// guide has been away from the band since the notification was last new; any
+/// other is where the keyboard has been dragged to, which its notification
+/// does not say, and then the keyboard is taken as wide as the window.
 struct UndockedKeyboardReader: UIViewRepresentable {
     /// Whether the text bar is open and one of its fields has the focus: the only field the reader
     /// ever asks anything of.
@@ -75,6 +76,9 @@ final class UndockedKeyboardView: UIView {
     private var width: CGFloat = 0
     /// The top of the keyboard layout guide, in the window's coordinates.
     private var guideTop: CGFloat?
+    /// Whether the guide has been seen away from the band since the notification frame was last new: the
+    /// keyboard was dragged, which no notification says, and the guide is believed wherever it is.
+    private var dragged = false
     private let probe = UIView()
     private var doubt: Doubt?
     /// What the frame was in doubt about when the system was asked for it again.
@@ -100,6 +104,7 @@ final class UndockedKeyboardView: UIView {
         screenFrame = nil
         doubt = nil
         asked = nil
+        dragged = false
         guard window != nil else { return }
         installProbe()
         // Only the frame says what a notification means, not its name: a keyboard that floats reports
@@ -134,11 +139,15 @@ final class UndockedKeyboardView: UIView {
         }
         if end.width > 0, end.height > 0 {
             // A keyboard on screen: docked, which the safe area keeps content off, or not.
-            screenFrame = TextBarKeyboard.undockedFrame(end, screen: window.screen.coordinateSpace.bounds)
+            let frame = TextBarKeyboard.undockedFrame(end, screen: window.screen.coordinateSpace.bounds)
+            // The system repeats a frame it has not updated, as it does for a keyboard that was dragged.
+            if answering || frame != screenFrame { dragged = false }
+            screenFrame = frame
             if doubt == .hidden { doubt = nil }
         } else if answering || focusedBarField == nil {
             // The keyboard going: nobody is typing in the bar, or it was asked for its frame and has none.
             screenFrame = nil
+            dragged = false
             doubt = nil
         } else {
             doubt = .hidden
@@ -167,13 +176,23 @@ final class UndockedKeyboardView: UIView {
     override func layoutSubviews() {
         super.layoutSubviews()
         guard let window else { return }
-        let top = convert(probe.frame, to: window).minY
-        let turned = bounds.width != width
-        guard turned || top != guideTop else { return }
         // A turn, and a keyboard that is dragged, lay the view out on every frame, and each is a frame on the way.
-        width = bounds.width
+        if bounds.width != width {
+            width = bounds.width
+            if screenFrame != nil, doubt == nil { doubt = .resized }
+            if screenFrame != nil || doubt != nil { publishWhenSettled() }
+        }
+        guideMoved(to: convert(probe.frame, to: window).minY)
+    }
+
+    /// The keyboard layout guide's top is at `top` in the window's coordinates.
+    func guideMoved(to top: CGFloat) {
+        guard let window, top != guideTop else { return }
         guideTop = top
-        if turned, screenFrame != nil, doubt == nil { doubt = .resized }
+        if let notified = screenFrame.map({ window.convert($0, from: window.screen.coordinateSpace) }),
+           top < noBand(in: window), abs(top - band(under: notified, in: window)) > Self.bandMargin {
+            dragged = true
+        }
         if screenFrame != nil || doubt != nil { publishWhenSettled() }
     }
 
@@ -229,13 +248,23 @@ final class UndockedKeyboardView: UIView {
         asked = nil
     }
 
+    /// How far a guide may be from the band and still be taken for it.
+    private static let bandMargin: CGFloat = 24
+
+    /// The guide's top when it leaves no room for a keyboard: the bottom safe area's edge.
+    private func noBand(in window: UIWindow) -> CGFloat { window.bounds.maxY - window.safeAreaInsets.bottom - 2 }
+
+    /// Where the guide's top is for a keyboard of the height of `notified`, the band the system leaves
+    /// at the bottom whether or not the keyboard is there.
+    private func band(under notified: CGRect, in window: UIWindow) -> CGFloat { window.bounds.maxY - notified.height }
+
     /// Where the keyboard is in the window: the notification's frame, or the guide's top once it has been dragged.
     private func placedFrame(in window: UIWindow, space: UICoordinateSpace) -> CGRect? {
         guard let notified = screenFrame.map({ window.convert($0, from: space) }) else { return nil }
-        // The guide is at the bottom safe area's edge when it leaves no room for a keyboard.
-        guard let top = guideTop, top < window.bounds.maxY - window.safeAreaInsets.bottom - 2 else { return notified }
-        let band = window.bounds.maxY - notified.height
-        if abs(top - band) <= 24 { return notified }
+        guard let top = guideTop, top < noBand(in: window) else { return notified }
+        // In the band, the guide says nothing, unless it has been away from it since the notification: then
+        // it is where the keyboard was dragged back to.
+        if abs(top - band(under: notified, in: window)) <= Self.bandMargin, !dragged { return notified }
         return CGRect(x: window.bounds.minX, y: top, width: window.bounds.width, height: notified.height)
     }
 
