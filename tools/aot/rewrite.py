@@ -496,12 +496,19 @@ class Library:
     def __init__(self, index: int, name: str, elf: elf64.Elf,
                  decoder: a64decode.Decoder, layout: dict[str, int],
                  count_retired: bool = False,
-                 count_runs: bool = False) -> None:
+                 count_runs: bool = False,
+                 count_tags: bool = False) -> None:
         self.count_retired = count_retired
         # A diagnostics layout that also counts, in the count word, the runs
         # of accesses the planner finds and those whose bytes would cross a
         # page (it needs the counting layout's count word).
         self.count_runs = count_runs
+        # A diagnostics layout that counts, at each access off a register
+        # other than SP, the access, whether its address has a tag in the top
+        # byte and whether that differs from the previous such access of the
+        # entry (it needs the counting layout's count word, and shares its
+        # fields with --count-runs, so one at a time).
+        self.count_tags = count_tags
         self.index = index
         self.name = name
         self.elf = elf
@@ -994,6 +1001,27 @@ class Library:
         before = len(asm._w)
         self._emit_stubs(function)
         self.stats.words["stubs"] += len(asm._w) - before
+
+    def _count_tag(self, ea: int) -> None:
+        """Diagnostics: count an access off a register other than SP in the
+        count word's bits 16 to 31, one whose address has a tag in the top
+        byte in bits 32 to 47, and one whose tag-or-not differs from the
+        entry's previous such access in bits 48 to 62 (bit 63 keeps that
+        state). The flags and `ea` stay untouched."""
+        asm = self.asm
+        before = len(asm._w)
+        asm.word(A.lsr_imm(T1, ea, 56))
+        asm.word(A.add_imm(T1, T1, 255))
+        asm.word(A.lsr_imm(T1, T1, 8))
+        asm.word(A.ldr_x(T2, 31, SLOT_COUNT))
+        asm.word(A.add_imm(T2, T2, 16, shift12=True))
+        asm.word(A.add_reg(T2, T2, T1, shift=0, amount=32))
+        asm.word(A.eor_reg(T1, T1, T2, shift=1, amount=63))
+        asm.word(A.add_reg(T2, T2, T1, shift=0, amount=48))
+        asm.word(A.eor_reg(T2, T2, T1, shift=0, amount=63))
+        asm.word(A.str_x(T2, 31, SLOT_COUNT))
+        self.tag("count", before)
+        self.stats.words["count"] += len(asm._w) - before
 
     def _count_run(self, run: Run) -> None:
         """Diagnostics: at a run's first instruction, count the run (bits
@@ -1542,6 +1570,8 @@ class Library:
         # crossing is a miss. A miss restarts the instruction from its entry
         # after the host fills the entry, or steps it when the host cannot.
         self.tag("mem.ea", census_start)
+        if self.count_tags and literal is None and base_g != "sp":
+            self._count_tag(ea)
         census_start = len(asm._w)
         if literal is None and base_g != "sp":
             asm.word(A.ubfx(T0, ea, 0, 56))
@@ -2681,12 +2711,13 @@ def build_unit(job: tuple) -> dict:
     """One library to its self-contained unit (runs in a worker process)."""
     index, name, file_path, count_retired = job[:4]
     count_runs = len(job) > 4 and job[4]
+    count_tags = len(job) > 5 and job[5]
     decoder = a64decode.Decoder(a64decode.DEFAULT_TABLE)
     layout = read_layout(LAYOUT_HEADER)
     data = pathlib.Path(file_path).read_bytes()
     elf = elf64.Elf(data)
     library = Library(index, name, elf, decoder, layout, count_retired,
-                      count_runs)
+                      count_runs, count_tags)
     segment = library.segment
     digests = []
     pages = []
@@ -2910,6 +2941,11 @@ def main(argv: list[str] | None = None) -> int:
                         help="with --count-retired, also count the runs of "
                         "accesses off one base and those whose bytes cross "
                         "a page (a diagnostics build)")
+    parser.add_argument("--count-tags", action="store_true",
+                        help="with --count-retired, count the accesses off "
+                        "a register other than SP, those whose address has "
+                        "a tag and the changes between the two (a "
+                        "diagnostics build; not with --count-runs)")
     parser.add_argument("--jobs", type=int, default=0,
                         help="worker processes (default: about half the CPUs)")
     arguments = parser.parse_args(argv)
@@ -2921,14 +2957,19 @@ def main(argv: list[str] | None = None) -> int:
     if arguments.count_runs and not count:
         parser.error("--count-runs needs --count-retired")
     runs = arguments.count_runs
+    tags = arguments.count_tags
+    if tags and not count:
+        parser.error("--count-tags needs --count-retired")
+    if tags and runs:
+        parser.error("--count-tags and --count-runs share the count word")
     arguments.library, skipped = expand_libraries(
         arguments.root, mounts, arguments.library)
     jobs = [(index, path, str(resolve_library(arguments.root, mounts, path)),
-             count, runs)
+             count, runs, tags)
             for index, path in enumerate(arguments.library)]
     for item in arguments.generated:
         guest, _, host = item.partition("=")
-        jobs.append((len(jobs), guest, host, count, runs))
+        jobs.append((len(jobs), guest, host, count, runs, tags))
     workers = arguments.jobs or max(1, (os.cpu_count() or 2) // 2)
     order = sorted(jobs, key=lambda job: -pathlib.Path(job[2]).stat().st_size)
     if workers == 1 or len(jobs) == 1:

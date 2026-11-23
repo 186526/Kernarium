@@ -67,8 +67,11 @@ struct Stats final {
 	/* Page-crossing accesses performed in the refill thunk's frames. */
 	std::uint64_t cross_done{};
 	std::uint64_t svc_exits{};
-	/* Runs of accesses off one base and those that would cross a page, in a
-	 * layout that counts them (rewrite.py --count-runs). */
+	/* Runs of accesses off one base, those that would cross a page and their
+	 * members, in a layout that counts them (rewrite.py --count-runs); in
+	 * one that counts tags (--count-tags) the same three fields hold the
+	 * accesses, the tagged ones and the changes between tagged and
+	 * untagged. */
 	std::uint64_t run_leaders{};
 	std::uint64_t run_crossings{};
 	std::uint64_t run_members{};

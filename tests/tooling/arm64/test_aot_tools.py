@@ -1545,6 +1545,37 @@ class RunPlanTests(unittest.TestCase):
         self.assertNotIn(A.movz(rewrite.T0, 2, 3), unit_words(plain))
 
 
+class CountTagsTests(unittest.TestCase):
+    """The diagnostics layout that counts tagged addresses."""
+
+    @staticmethod
+    def unit(words: list[int], **tuning) -> list[int]:
+        return unit_words(library_of(words, [(0, 4 * len(words))], **tuning))
+
+    def test_an_access_off_a_register_counts_its_tag(self) -> None:
+        words = [_ldr_x(2, 1, 0), _ldr_x(3, 1, 8), RET]
+        plain = self.unit(words, count_retired=True)
+        tagged = self.unit(words, count_retired=True, count_tags=True)
+        # The first access is off x1 itself, the second off the sum in T0.
+        for register in (1, rewrite.T0):
+            shift = A.lsr_imm(rewrite.T1, register, 56)
+            self.assertNotIn(shift, plain)
+            self.assertEqual(tagged.count(shift), 1)
+        # Ten words to count each of the two accesses.
+        self.assertEqual(len(tagged) - len(plain), 20)
+
+    def test_a_stack_access_has_no_tag_to_count(self) -> None:
+        words = [_ldr_x(2, 31, 8), RET]
+        plain = self.unit(words, count_retired=True)
+        tagged = self.unit(words, count_retired=True, count_tags=True)
+        self.assertEqual(len(tagged), len(plain))
+
+    def test_the_product_layout_is_the_same_without_the_flag(self) -> None:
+        words = [_ldr_x(2, 1, 8), _ldr_x(3, 1, 16), RET]
+        self.assertEqual(self.unit(words),
+                         self.unit(words, count_tags=False))
+
+
 class SameFileTwiceTests(unittest.TestCase):
     """A unit binds by the content of its pages, not by its path. A file
     shipped in several places (an APEX copy) is one unit: listed under two

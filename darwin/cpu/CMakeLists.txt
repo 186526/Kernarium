@@ -65,6 +65,8 @@ option(UML_AOT_COUNT_RETIRED
     "With UML_AOT_DIAGNOSTICS, rewrite the libraries to count each instruction an entry runs (the blob then differs from the product's)" OFF)
 option(UML_AOT_COUNT_RUNS
     "With UML_AOT_COUNT_RETIRED, also count the runs of accesses off one base and those whose bytes cross a page (the blob then differs from the product's)" OFF)
+option(UML_AOT_COUNT_TAGS
+    "With UML_AOT_COUNT_RETIRED (and not UML_AOT_COUNT_RUNS), also count the accesses with a tag in the address's top byte and the changes between tagged and untagged (the blob then differs from the product's)" OFF)
 # Which blob the component carries (UML_AOT_SOURCE): the one a release
 # artifact holds, which is the product, or one generated from a release's
 # image, which qualifies a release or measures a variant. UML_AOT_MODE says

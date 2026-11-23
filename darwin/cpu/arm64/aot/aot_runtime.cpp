@@ -2294,13 +2294,15 @@ EnterResult enter(CpuState &cpu, ::uml::memory::Tlb &tlb, const Hit &hit,
 #if UML_AOT_DIAGNOSTICS
 	/* A layout that counts runs of accesses (tools/aot/rewrite.py
 	 * --count-runs) keeps them in the count word above the 16 bits of
-	 * instructions: runs, the crossing ones and the members; any other
-	 * layout leaves those bits zero. */
+	 * instructions: runs, the crossing ones and the members; one that
+	 * counts tags (--count-tags) keeps the accesses, the tagged ones and
+	 * the changes between tagged and untagged there (bit 63 is its state).
+	 * Any other layout leaves those bits zero. */
 	counters::run_leaders.fetch_add((result.retired >> 16) & 0xffff,
 		std::memory_order_relaxed);
 	counters::run_crossings.fetch_add((result.retired >> 32) & 0xffff,
 		std::memory_order_relaxed);
-	counters::run_members.fetch_add(result.retired >> 48,
+	counters::run_members.fetch_add((result.retired >> 48) & 0x7fff,
 		std::memory_order_relaxed);
 	result.retired &= 0xffff;
 #endif

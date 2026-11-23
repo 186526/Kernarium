@@ -859,7 +859,9 @@ blocker in every one of them.
   product's code layout; `UML_AOT_COUNT_RETIRED=ON` rewrites the libraries to
   count each instruction an entry runs, which checks the budget's bound
   exactly (`UML_AOT_COUNT_RUNS=ON` on top of it also counts the runs of
-  accesses off one base register and those whose bytes cross a page) (`arm64-aot-tools` builds that layout on the generated library in
+  accesses off one base register and those whose bytes cross a page;
+  `UML_AOT_COUNT_TAGS=ON` instead counts the accesses with a tag in the
+  address's top byte and the changes between tagged and untagged) (`arm64-aot-tools` builds that layout on the generated library in
   every run, so it cannot stop assembling unnoticed).
   A generated library holds the forms of the ordered, atomic, memory copy and
   set, and Advanced SIMD structure classes. Each form runs from random
