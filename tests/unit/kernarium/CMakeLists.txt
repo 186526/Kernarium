@@ -219,6 +219,10 @@ uml_add_unit_test(NAME kernarium-loader-audio-activity
     COMMAND uml_kernarium_loader_memory_pressure_tests --audio
     TIMEOUT 60
     LABELS kernarium)
+uml_add_unit_test(NAME kernarium-loader-publish
+    COMMAND uml_kernarium_loader_memory_pressure_tests --publish
+    TIMEOUT 60
+    LABELS kernarium)
 uml_add_unit_test(NAME kernarium-loader-api-table
     COMMAND uml_kernarium_loader_memory_pressure_tests --table
     TIMEOUT 60

@@ -19,6 +19,8 @@
  *                                         activity events and the background
  *                                         mode: delivery on the main queue in
  *                                         order, and the mode's forwarding
+ *   loader_memory_pressure_tests --publish a handler set while a runtime is
+ *                                         being selected is registered with it
  */
 #include "KernariumMemoryPressure.hpp"
 #include "KernariumSettle.hpp"
@@ -606,6 +608,47 @@ void settleTests()
     std::fflush(stdout);
 }
 
+/* ---- A handler set while a runtime is being selected. ---- */
+
+void fakeSetConsole(kernarium_runtime_console_output_callback, void*) { }
+void fakeSetRestart(kernarium_runtime_restart_callback, void*) { }
+void fakeSetLocation(kernarium_runtime_location_receiver_callback, void*) { }
+void fakeSetCameraState(kernarium_runtime_camera_state_callback, void*) { }
+void fakeSetMemoryPressure(kernarium_runtime_memory_pressure_callback, void*) { }
+
+/* The last registration the selection makes. The application sets its audio
+ * activity handler here, from another thread, as the runtime is being given
+ * the handlers it already has. */
+void fakeSetInputStatus(kernarium_runtime_input_status_callback, void*)
+{
+    std::thread application([] {
+        kernarium_runtime_loader_set_audio_activity_handler(^(int, int) { });
+    });
+    application.join();
+}
+
+void publishTests()
+{
+    static kernarium_runtime_api table;
+    table = fullTable(KERNARIUM_RUNTIME_API_VERSION);
+    table.set_console_output_callback = fakeSetConsole;
+    table.set_restart_callback = fakeSetRestart;
+    table.set_location_receiver_callback = fakeSetLocation;
+    table.set_camera_state_callback = fakeSetCameraState;
+    table.set_memory_pressure_callback = fakeSetMemoryPressure;
+    table.set_audio_activity_callback = fakeSetAudioActivity;
+    table.set_input_status_callback = fakeSetInputStatus;
+    selectedApi.store(nullptr);
+
+    /* The handler is set after the selection has read the handlers, and
+     * before it has finished: the runtime must still have the forwarder. */
+    publishRuntime(&table);
+    check(selectedApi.load() == &table, "the runtime was not published");
+    check(fakeAudio.callback != nullptr, "a handler set while the runtime was selected never reached it");
+    std::puts("loader publish: ok");
+    std::fflush(stdout);
+}
+
 } // namespace
 
 /* Registered first by the head: runs after the loader's statics were
@@ -660,6 +703,10 @@ int main(int argc, char** argv)
         }
         if (argc > 1 && std::strcmp(argv[1], "--settle") == 0) {
             settleTests();
+            return 0;
+        }
+        if (argc > 1 && std::strcmp(argv[1], "--publish") == 0) {
+            publishTests();
             return 0;
         }
         if (argc > 1 && std::strcmp(argv[1], "--audio") == 0) {

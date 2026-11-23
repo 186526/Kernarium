@@ -432,6 +432,25 @@ __attribute__((constructor)) void isolateGuestTimerFromApplicationThreads()
     return true;
 }
 
+/* Makes the runtime the selected one and gives it the handlers the application
+ * has set. The runtime is published first: a setter that stores its handler
+ * after the registrations below have read it finds the runtime published and
+ * registers it itself, and one that finds none stored its handler before the
+ * publication, so the registration here reads it. Either way the registration
+ * is not lost; the registrations of one handler are serialized by its own
+ * registration mutex, so a setter and this call cannot interleave them. */
+void publishRuntime(const kernarium_runtime_api* api)
+{
+    selectedApi.store(api, std::memory_order_seq_cst);
+    updateConsoleOutputForwarder(api);
+    updateRestartForwarder(api);
+    updateLocationReceiverForwarder(api);
+    updateCameraStateForwarder(api);
+    updateMemoryPressureForwarder(api);
+    updateAudioActivityForwarder(api);
+    updateInputStatusForwarder(api);
+}
+
 /* `prefix` names the framework for `guestFlavor`; the caller has resolved it.
  * The handle stays loaded for the life of the process. */
 [[nodiscard]] int loadRuntime(NSString* prefix, uint32_t guestFlavor)
@@ -474,13 +493,6 @@ __attribute__((constructor)) void isolateGuestTimerFromApplicationThreads()
         return -1;
     }
 
-    updateConsoleOutputForwarder(api);
-    updateRestartForwarder(api);
-    updateLocationReceiverForwarder(api);
-    updateCameraStateForwarder(api);
-    updateMemoryPressureForwarder(api);
-    updateAudioActivityForwarder(api);
-    updateInputStatusForwarder(api);
     /* Optional: only a runtime built for automation has it. */
     automationJobAtStart = reinterpret_cast<int (*)(void)>(
         dlsym(handle, "kernarium_runtime_automation_job_at_start"));
@@ -489,7 +501,7 @@ __attribute__((constructor)) void isolateGuestTimerFromApplicationThreads()
         dlsym(handle, "kernarium_runtime_automation_hold_delay_ms"));
     (void)dlerror();
     selectedFlavor = guestFlavor;
-    selectedApi.store(api, std::memory_order_release);
+    publishRuntime(api);
     std::printf(
         "Kernarium: loaded runtime %s\n",
         framework.lastPathComponent.UTF8String);
@@ -498,7 +510,7 @@ __attribute__((constructor)) void isolateGuestTimerFromApplicationThreads()
 
 [[nodiscard]] const kernarium_runtime_api* api() noexcept
 {
-    return selectedApi.load(std::memory_order_acquire);
+    return selectedApi.load(std::memory_order_seq_cst);
 }
 
 } // namespace
