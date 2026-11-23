@@ -19,6 +19,11 @@ final class EdgesState {
         String get(String key);
 
         boolean commit(Map<String, String> updates);
+
+        /** Whether the storage holds a record that could not be read, which is not the same as holding none. */
+        default boolean unreadable() {
+            return false;
+        }
     }
 
     /** A shape being put in force: written before the enable, cleared when it is promoted or rolled back. */

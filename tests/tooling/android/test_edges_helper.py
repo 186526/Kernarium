@@ -13,12 +13,12 @@ its contract that a reader of the files can state and the image build cannot:
   selects the domain for the platform-signed privileged package alone, and the product's two lines;
 - the sources: they name the two slots and the five resources and nothing else of either, and no user is
   enumerated, switched or queried beyond the system user's own;
-- the logic: EdgesRequest, EdgesShape, EdgesVerifier, EdgesState and EdgesEngine name no platform class. They
+- the logic: EdgesRequest, EdgesShape, EdgesVerifier, EdgesState, FileStore and EdgesEngine name no platform class. They
   compile and run here against the golden file that the host's tests read too (tests/unit/andarium/fixtures/
   edges-golden.txt) and against a fake overlay manager, display, clock and property: the grammar and the
   refusals, the shapes and their dimensions, the verifier's containment, and the engine's slots, trial, budget,
   quarantine and crash recovery (the engine is killed at each step a run can end at);
-- the glue (EdgesApplier, EdgesJobService, BootReceiver, PreferencesStore) compiles against stand-ins shaped
+- the glue (EdgesApplier, EdgesJobService, BootReceiver) compiles against stand-ins shaped
   after the platform's declarations (edges_platform_stubs.py), which proves its names and types and nothing of
   its behaviour: that is the guest test's. The job and boot callbacks also run (edges_glue/GlueTest) against
   stand-ins that record what they are asked, for what the guest test cannot easily force: their order (the
@@ -53,10 +53,10 @@ GOLDEN = REPOSITORY / "tests" / "unit" / "andarium" / "fixtures" / "edges-golden
 POLICY = OVERLAY / "sepolicy" / "system_ext" / "private"
 MAKEFILE = OVERLAY / "lineage_andarium.mk"
 PLATFORM_FREE = {"EdgesRequest.java", "EdgesShape.java", "EdgesVerifier.java", "EdgesPorts.java", "EdgesState.java",
-                 "EdgesEngine.java"}
-GLUE = {"EdgesApplier.java", "EdgesJobService.java", "BootReceiver.java", "PreferencesStore.java"}
+                 "EdgesEngine.java", "FileStore.java"}
+GLUE = {"EdgesApplier.java", "EdgesJobService.java", "BootReceiver.java"}
 # The test classes that run, each printing PASS.
-MAINS = ("EdgesRequestTest", "EdgesVerifierTest", "EdgesEngineTest")
+MAINS = ("EdgesRequestTest", "EdgesVerifierTest", "FileStoreTest", "EdgesEngineTest")
 GLUE_MAIN = "GlueTest"
 ANDROID = "{http://schemas.android.com/apk/res/android}"
 PACKAGE = "android.kernarium.edges"

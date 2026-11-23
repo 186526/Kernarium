@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Stand-ins for the platform classes the display edges helper's glue names.
 
-The image build compiles the glue (EdgesApplier, EdgesJobService, BootReceiver, PreferencesStore) against the
+The image build compiles the glue (EdgesApplier, EdgesJobService, BootReceiver) against the
 platform; nothing on the host has the platform. The table below shapes each class the glue reaches after the
 platform's own declarations (the signatures it calls, at the source revision of the image), so that javac can
 reject a call to a method that does not exist, a wrong argument or an unhandled exception in the glue. A stand-in
@@ -40,11 +40,9 @@ STUBS = {
     'android/content/ContentResolver.java':
         'package android.content; public abstract class ContentResolver {}',
     'android/content/Context.java':
-        'package android.content;\npublic class Context {\n  public static final int MODE_PRIVATE = 0;\n  public <T> T getSystemService(Class<T> c) { return null; }\n  public Context getApplicationContext() { return null; }\n  public Context createDeviceProtectedStorageContext() { return null; }\n  public android.content.SharedPreferences getSharedPreferences(String n, int m) { return null; }\n  public android.content.ContentResolver getContentResolver() { return null; }\n  public android.content.res.Resources getResources() { return null; }\n}',
+        'package android.content;\npublic class Context {\n  public static final int MODE_PRIVATE = 0;\n  public <T> T getSystemService(Class<T> c) { return null; }\n  public Context getApplicationContext() { return null; }\n  public Context createDeviceProtectedStorageContext() { return null; }\n  public java.io.File getFilesDir() { return null; }\n  public android.content.ContentResolver getContentResolver() { return null; }\n  public android.content.res.Resources getResources() { return null; }\n}',
     'android/content/Intent.java':
         'package android.content; public class Intent { public static final String ACTION_LOCKED_BOOT_COMPLETED="a"; public static final String ACTION_BOOT_COMPLETED="b"; public String getAction(){return null;} }',
-    'android/content/SharedPreferences.java':
-        'package android.content;\npublic interface SharedPreferences { String getString(String k, String d); Editor edit();\n interface Editor { Editor putString(String k, String v); Editor remove(String k); boolean commit(); } }',
     'android/content/om/FabricatedOverlay.java':
         'package android.content.om; public class FabricatedOverlay {\n public FabricatedOverlay(String a, String b) {} public void setOwningPackage(String p) {}\n public void setResourceValue(String n, int t, String v, String c) {}\n public void setResourceValue(String n, float v, int u, String c) {} }',
     'android/content/om/OverlayIdentifier.java':
@@ -105,7 +103,7 @@ BEHAVIOUR = {
     'android/content/BroadcastReceiver.java':
         f'package android.content; public abstract class BroadcastReceiver {{ public static class PendingResult {{ public final void finish() {{ {RECORDER}.add("receiver finished"); }} }} public final PendingResult goAsync(){{return new PendingResult();}} public abstract void onReceive(Context c, Intent i); }}',
     'android/content/Context.java':
-        'package android.content;\npublic class Context {\n  public static final int MODE_PRIVATE = 0;\n  public static Context application;\n  public static android.content.SharedPreferences preferences;\n  public static final java.util.Map<Class<?>, Object> services = new java.util.HashMap<>();\n  @SuppressWarnings("unchecked") public <T> T getSystemService(Class<T> c) { return (T) services.get(c); }\n  public Context getApplicationContext() { return application; }\n  public Context createDeviceProtectedStorageContext() { return this; }\n  public android.content.SharedPreferences getSharedPreferences(String n, int m) { return preferences; }\n  public android.content.ContentResolver getContentResolver() { return null; }\n  public android.content.res.Resources getResources() { return null; }\n}',
+        'package android.content;\npublic class Context {\n  public static final int MODE_PRIVATE = 0;\n  public static Context application;\n  public static java.io.File filesDir;\n  public static final java.util.Map<Class<?>, Object> services = new java.util.HashMap<>();\n  @SuppressWarnings("unchecked") public <T> T getSystemService(Class<T> c) { return (T) services.get(c); }\n  public Context getApplicationContext() { return application; }\n  public Context createDeviceProtectedStorageContext() { return this; }\n  public java.io.File getFilesDir() { return filesDir; }\n  public android.content.ContentResolver getContentResolver() { return null; }\n  public android.content.res.Resources getResources() { return null; }\n}',
     'android/content/Intent.java':
         'package android.content; public class Intent { public static final String ACTION_LOCKED_BOOT_COMPLETED="a"; public static final String ACTION_BOOT_COMPLETED="b"; private final String action; public Intent(String action) { this.action = action; } public String getAction(){return action;} }',
     'android/content/om/OverlayManager.java':

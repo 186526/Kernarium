@@ -22,6 +22,7 @@ import android.view.Display;
 import android.view.DisplayCutout;
 import android.view.RoundedCorner;
 
+import java.io.File;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -41,7 +42,8 @@ final class EdgesApplier implements EdgesPorts {
     static final String ANSWER_PROPERTY = "sys.kernarium.edges.state";
     static final String PACKAGE = "android.kernarium.edges";
     private static final String TARGET = "android";
-    private static final String STORE = "edges";
+    /** The helper's durable state, one file in device-protected storage. */
+    private static final String STATE_FILE = "edges.state";
     /** The framework's corner padding resource, which it keeps out of its generated R. */
     private static final String PADDING_RESOURCE = "rounded_corner_content_padding";
     /** How often a verification reads the display when no display event wakes it: the helper's own resources lag. */
@@ -71,7 +73,7 @@ final class EdgesApplier implements EdgesPorts {
             Context application = context.getApplicationContext() != null ? context.getApplicationContext() : context;
             Context storage = application.createDeviceProtectedStorageContext();
             engine = new EdgesEngine(new EdgesApplier(application),
-                    new EdgesState(new PreferencesStore(storage.getSharedPreferences(STORE, Context.MODE_PRIVATE))));
+                    new EdgesState(new FileStore(new File(storage.getFilesDir(), STATE_FILE))));
         }
         return engine;
     }

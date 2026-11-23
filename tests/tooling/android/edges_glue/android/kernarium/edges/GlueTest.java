@@ -36,10 +36,19 @@ public final class GlueTest {
 
     private static final String BOOT_ANSWER = "answer v=1 n=boot g=- d=off s=off";
     private static StubScheduler scheduler;
-    /** One store for the process's one engine, which keeps the store it was built over. */
-    private static final MapPreferences PREFERENCES = new MapPreferences();
 
-    private static void reset(int user) {
+    /**
+     * Each scenario starts as a new process: the engine the glue keeps is dropped, and the helper's files directory
+     * is a new, empty one.
+     */
+    private static void reset(int user) throws java.io.IOException {
+        try {
+            java.lang.reflect.Field engine = EdgesApplier.class.getDeclaredField("engine");
+            engine.setAccessible(true);
+            engine.set(null, null);
+        } catch (ReflectiveOperationException e) {
+            throw new AssertionError(e);
+        }
         Recorder.EVENTS.clear();
         SystemProperties.values.clear();
         UserHandle.user = user;
@@ -49,8 +58,7 @@ public final class GlueTest {
         scheduler = new StubScheduler();
         Context context = new Context();
         Context.application = context;
-        PREFERENCES.values.clear();
-        Context.preferences = PREFERENCES;
+        Context.filesDir = java.nio.file.Files.createTempDirectory("uml-edges-glue-").toFile();
         Context.services.clear();
         Context.services.put(JobScheduler.class, scheduler);
         Context.services.put(android.content.om.OverlayManager.class, new android.content.om.OverlayManager());
@@ -67,7 +75,7 @@ public final class GlueTest {
         return Arrays.asList(Recorder.EVENTS.toArray(new String[0]));
     }
 
-    private static void guard() throws InterruptedException {
+    private static void guard() throws InterruptedException, java.io.IOException {
         reset(10);
         EdgesJobService service = new EdgesJobService();
         check(!service.onStartJob(new JobParameters(EdgesJobService.JOB_ID_A)), "a job that runs in another user starts nothing");
@@ -83,7 +91,7 @@ public final class GlueTest {
         check(SystemProperties.values.isEmpty(), "and answers nothing");
     }
 
-    private static void successor() throws InterruptedException {
+    private static void successor() throws InterruptedException, java.io.IOException {
         reset(0);
         EdgesJobService service = new EdgesJobService();
         check(service.onStartJob(new JobParameters(EdgesJobService.JOB_ID_A)), "a job in the system user runs");
@@ -105,7 +113,7 @@ public final class GlueTest {
                 "the watch is secured first, then the request is answered, then the job is released");
     }
 
-    private static void refusal() throws InterruptedException {
+    private static void refusal() throws InterruptedException, java.io.IOException {
         reset(0);
         scheduler.refuse = true;
         EdgesJobService service = new EdgesJobService();
@@ -121,7 +129,7 @@ public final class GlueTest {
     }
 
     /** Review R5 (second round): a job the platform stops before its successor is secured asks to run again. */
-    private static void stop() throws InterruptedException {
+    private static void stop() throws InterruptedException, java.io.IOException {
         reset(0);
         scheduler.refuse = true;
         EdgesJobService service = new EdgesJobService();
@@ -146,7 +154,7 @@ public final class GlueTest {
         check(!other.onStopJob(new JobParameters(EdgesJobService.JOB_ID_A)), "a stop of a job that never started asks for nothing");
     }
 
-    private static void boot() throws InterruptedException {
+    private static void boot() throws InterruptedException, java.io.IOException {
         reset(0);
         Settings.Global.request = "v=1 n=0a0b0c0d g=1 m=c off";
         new BootReceiver().onReceive(Context.application, new Intent(Intent.ACTION_LOCKED_BOOT_COMPLETED));
@@ -176,7 +184,7 @@ public final class GlueTest {
                 "a watch that is already scheduled or running is not scheduled over: " + events());
     }
 
-    public static void main(String[] args) throws InterruptedException {
+    public static void main(String[] args) throws InterruptedException, java.io.IOException {
         guard();
         successor();
         refusal();
