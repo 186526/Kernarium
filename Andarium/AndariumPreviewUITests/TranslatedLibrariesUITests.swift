@@ -26,16 +26,48 @@ final class TranslatedLibrariesUITests: XCTestCase {
         return app
     }
 
-    /// Scrolls Home until `element` is on screen: a row below the fold of a
-    /// phone is drawn from the first frame, but a swipe brings it into reach.
+    /// Scrolls Home until `element` is on screen and still: a row below the fold of a phone is drawn from
+    /// the first frame, but a scroll brings it into reach. On a small screen (a folding phone's cover) a swipe
+    /// is a page, more than the whole range Home scrolls, so a row that is hittable can lie under Start's bar,
+    /// where a touch starts Android, or be scrolled past (Home's notes change height with the JIT's). The
+    /// row counts when it ends above Start and has not moved for half a second; it is brought there by a
+    /// drag of the distance it is off.
     @MainActor
     private func reveal(_ element: XCUIElement, in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
-        var swipes = 0
-        while !(element.waitForExistence(timeout: swipes == 0 ? 10 : 1) && element.isHittable), swipes < 10 {
-            app.swipeUp()
-            swipes += 1
+        let start = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Start")).firstMatch
+        let window = app.windows.firstMatch
+        func clear() -> Bool {
+            element.exists && element.isHittable && (!start.exists || element.frame.maxY <= start.frame.minY)
         }
-        XCTAssertTrue(element.exists && element.isHittable, "\(element) is not on screen", file: file, line: line)
+        let deadline = Date().addingTimeInterval(90)
+        var scrolls = 0
+        while Date() < deadline, scrolls < 12 {
+            if element.waitForExistence(timeout: scrolls == 0 ? 10 : 1) {
+                if clear() {
+                    let was = element.frame.minY
+                    Thread.sleep(forTimeInterval: 0.5)
+                    if clear(), abs(element.frame.minY - was) < 1 { break }
+                    continue
+                }
+                // Not clear: drag by how far the row's middle is from the upper middle of the window.
+                let height = window.frame.height
+                let off = max(-height * 0.7, min(height * 0.7, element.frame.midY - (window.frame.minY + height * 0.4)))
+                if abs(off) >= 30 {
+                    let from = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5 + off / 2 / height))
+                    let to = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5 - off / 2 / height))
+                    from.press(forDuration: 0.05, thenDragTo: to)
+                    Thread.sleep(forTimeInterval: 0.5)
+                    scrolls += 1
+                    continue
+                }
+            }
+            app.swipeUp()
+            scrolls += 1
+        }
+        XCTAssertTrue(
+            clear(),
+            "\(element) is not on screen, clear of Start: exists \(element.exists), hittable \(element.isHittable), frame \(element.frame), Start \(start.frame)",
+            file: file, line: line)
     }
 
     /// A text by its whole label: an identifier query is bounded to 128
@@ -50,15 +82,18 @@ final class TranslatedLibrariesUITests: XCTestCase {
 
     /// Taps where the row's control is, at its trailing end: the row reads as
     /// one switch for VoiceOver, and a touch on its words is not the control's.
+    /// The control sits a fixed distance from the row's trailing edge, so on a
+    /// row as wide as an iPad's a share of the width falls short of it: the
+    /// place is the later of that share and the distance from the edge.
     private func tapControl(of row: XCUIElement) {
-        row.coordinate(withNormalizedOffset: CGVector(dx: 0.88, dy: 0.5)).tap()
+        let width = max(row.frame.width, 1)
+        row.coordinate(withNormalizedOffset: CGVector(dx: max(0.88, 1 - 42 / width), dy: 0.5)).tap()
     }
 
-    /// Waits, within `timeout`, until the row's value is `value`.
-    private func expect(_ row: XCUIElement, value: String, _ message: String, timeout: TimeInterval = 10) {
-        let holds = expectation(for: NSPredicate(format: "value == %@", value), evaluatedWith: row)
-        wait(for: [holds], timeout: timeout)
-        XCTAssertEqual(self.value(row), value, message)
+    /// Turns the row's switch to `value` with one tap at the control's place (`turnSwitch`).
+    @MainActor
+    private func turn(_ row: XCUIElement, to value: String, _ message: String) {
+        turnSwitch(row, to: value, message) { tapControl(of: row) }
     }
 
     @MainActor
@@ -72,10 +107,8 @@ final class TranslatedLibrariesUITests: XCTestCase {
         XCTAssertTrue(text(Self.note, in: app).exists, "the note under the title is missing")
         XCTAssertFalse(text(Self.jitNote, in: app).exists, "the JIT line shows while JIT is off")
 
-        tapControl(of: toggle)
-        expect(toggle, value: "0", "the first tap did not turn AOT off")
-        tapControl(of: toggle)
-        expect(toggle, value: "1", "the second tap did not turn it back on")
+        turn(toggle, to: "0", "a tap did not turn AOT off")
+        turn(toggle, to: "1", "a tap did not turn it back on")
     }
 
     @MainActor
@@ -137,14 +170,13 @@ final class TranslatedLibrariesUITests: XCTestCase {
         // Turning JIT off hands the start to the engine that uses them.
         let jit = app.switches["JIT"].firstMatch
         reveal(jit, in: app)
-        tapControl(of: jit)
-        expect(jit, value: "0", "JIT did not turn off")
+        turn(jit, to: "0", "JIT did not turn off")
         let gone = expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: text(Self.jitNote, in: app))
         wait(for: [gone], timeout: 10)
         XCTAssertTrue(text(Self.note, in: app).waitForExistence(timeout: 10), "the note did not come back")
         XCTAssertEqual(toggle.label, "\(Self.title), \(Self.note)", "the label did not follow: \(toggle.label)")
-        // The switch works again.
-        tapControl(of: toggle)
-        expect(toggle, value: "0", "the switch stayed dimmed after JIT went off")
+        // The switch works again. Home's notes changed with the JIT's, so the row is brought clear of Start again.
+        reveal(toggle, in: app)
+        turn(toggle, to: "0", "the switch stayed dimmed after JIT went off")
     }
 }

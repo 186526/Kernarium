@@ -94,12 +94,14 @@ final class LocationNoticeUITests: XCTestCase {
     func testTheSessionsSettingsHasNoLocationRow() {
         let app = launch("session-location-off")
         XCTAssertTrue(element(app, "location-notice").waitForExistence(timeout: 20))
-        let keys = element(app, "side-keys")
-        XCTAssertTrue(keys.waitForExistence(timeout: 20), "no side keys")
-        // The keys slide in with the session; a tap before they land misses.
-        let landed = expectation(for: NSPredicate(format: "hittable == true"), evaluatedWith: keys)
-        wait(for: [landed], timeout: 10)
-        keys.tap()
+        let found = sessionKeys(in: app, timeout: 20)
+        XCTAssertNotNil(found, "no side keys")
+        if case .closed(let keys)? = found {
+            // The keys slide in with the session; a tap before they land misses.
+            let landed = expectation(for: NSPredicate(format: "hittable == true"), evaluatedWith: keys)
+            wait(for: [landed], timeout: 10)
+            keys.tap()
+        }
         let settings = app.buttons["Settings"]
         XCTAssertTrue(settings.waitForExistence(timeout: 10), "the side keys have no Settings")
         settings.tap()

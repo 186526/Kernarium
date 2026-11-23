@@ -474,7 +474,8 @@ tests run on an iOS 26 and an iOS 27 Simulator; a row that asserts what only
 iOS 27 does (an alert's preferred action, a toolbar button's inner label, a
 popover card's width, a sheet's custom detent on the iPad, the rows an iPad
 shows at once) expects the earlier system's value or leaves that case out below
-iOS 27; from iOS 27 it asserts the full value. The scheme's Test action pins English, so the tests that read the
+iOS 27; from iOS 27 it asserts the full value. The gate for an Andarium change also runs
+`AndariumTests` on an iPhone Duo Simulator, and `AndariumPreviewUITests` there for a change that concerns the fold's layout. The scheme's Test action pins English, so the tests that read the
 application's words do not depend on the language of the device;
 `LocalizationTests` names a lost pin and looks each language up by name, and
 the language a `-testLanguage` run asks for fails only the tests that read the
@@ -665,7 +666,10 @@ Resolution following the switch turned through its row, and the rotation
 rule. `TheRealDisplay` reads the iPhone Duo Simulator's own display in the pose
 a harness put it in (`TEST_RUNNER_ANDARIUM_FOLD_POSE`; a harness outside the
 repository poses the Simulator, which no Xcode control does) and checks nothing
-without it. `WholeScreenSwitchTests` check that Home's row is there only
+without it. The preview UI tests of the side keys read the same variable: the
+cover and the standing deck (`turned-book`) hold the keys in an always open rail,
+every other pose and device on an edge, and a Duo run without it skips what
+depends on the layout. `WholeScreenSwitchTests` check that Home's row is there only
 where the display folds, after Resolution and with a machine to start, and that
 VoiceOver reaches it as its one switch; `WholeScreenUITests`
 (`AndariumPreviewUITests`) read the same in the preview's accessibility tree:
