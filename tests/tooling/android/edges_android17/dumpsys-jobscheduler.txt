@@ -1,128 +1,24 @@
 Settings:
-  min_ready_cpu_only_jobs_count=3 
-  min_ready_non_active_jobs_count=5 
-  max_cpu_only_job_batch_delay_ms=1860000 
-  max_non_active_job_batch_delay_ms=1860000 
-  heavy_use_factor=0.9 
-    <0>com.android.settings::timeout-total:
-      expirationTime=86455163, windowSizeMs=86400000, countLimit=10, countInWindow=0, inQuotaTime=0
-    <0>android.kernarium.edges::.schedulePersisted():
-      expirationTime=86440117, windowSizeMs=60000, countLimit=250, countInWindow=0, inQuotaTime=0
-    <0>android.kernarium.edges::anr:
-      expirationTime=86440117, windowSizeMs=21600000, countLimit=3, countInWindow=0, inQuotaTime=0
     <0>android.kernarium.edges::timeout-total:
       expirationTime=86440117, windowSizeMs=86400000, countLimit=10, countInWindow=0, inQuotaTime=0
-  ...
   JOB #u0a49/-100: e0ba9ce com.android.providers.downloads/.DownloadIdleService
     u0a49 tag=*job*r/com.android.providers.downloads/.DownloadIdleService
     Source: uid=u0a49 user=0 pkg=com.android.providers.downloads
-    JobInfo:
-      Service: com.android.providers.downloads/.DownloadIdleService
-      PERIODIC: interval=+12h0m0s0ms flex=+12h0m0s0ms
-      Priority: 300 [DEFAULT]
-      Requires: charging=true batteryNotLow=false deviceIdle=true
-      Has media backup exemption=false 
-      Backoff: policy=1 initial=+30s0ms
-      Has early constraint
-      Has late constraint
-    Required constraints: CHARGING TIMING_DELAY DEADLINE IDLE FLEXIBILITY [0xc0200005]
-    Dynamic constraints:
-    Satisfied constraints: CHARGING BATTERY_NOT_LOW TIMING_DELAY FLEXIBILITY DEVICE_NOT_DOZING BACKGROUND_NOT_RESTRICTED WITHIN_QUOTA [0x83600003]
-    Unsatisfied constraints: DEADLINE IDLE [0x40000004]
-    Num Required Flexible constraints: 0
-    Num Dropped Flexible constraints: 0
-    Constraint history:
-      -1m19s125ms = FLEXIBILITY [0x200000]
-      -1m19s125ms = TIMING_DELAY FLEXIBILITY [0x80200000]
-      -1m19s125ms = CHARGING TIMING_DELAY FLEXIBILITY [0x80200001]
-      -1m19s125ms = CHARGING BATTERY_NOT_LOW TIMING_DELAY FLEXIBILITY [0x80200003]
-      -1m19s125ms = CHARGING BATTERY_NOT_LOW TIMING_DELAY FLEXIBILITY BACKGROUND_NOT_RESTRICTED [0x80600003]
-      -1m19s124ms = CHARGING BATTERY_NOT_LOW TIMING_DELAY FLEXIBILITY DEVICE_NOT_DOZING BACKGROUND_NOT_RESTRICTED [0x82600003]
-      -1m19s124ms = CHARGING BATTERY_NOT_LOW TIMING_DELAY FLEXIBILITY DEVICE_NOT_DOZING BACKGROUND_NOT_RESTRICTED WITHIN_QUOTA [0x83600003]
-    Doze whitelisted: true
-    Uid: active
-    Tracking: BATTERY IDLE TIME QUOTA
-    Implicit constraints:
-      readyNotDozing: true
-      readyNotRestrictedInBg: true
-      readyComponentEnabled: true
-    Started with foreground flag: false
-    Standby bucket: EXEMPTED
-    Enqueue time: -1m19s125ms
-    Run time: earliest=-1m19s125ms, latest=+11h58m40s875ms, original latest=+11h58m40s875ms
-    Restricted due to: none.
-    Ready: false (job=false user=true !restricted=true !pending=true !active=true !backingup=true comp=true)
   JOB #u0a89/7301: 1c5e4db android.kernarium.edges/.EdgesJobService
     u0a89 tag=*job*r/android.kernarium.edges/.EdgesJobService
     Source: uid=u0a89 user=0 pkg=android.kernarium.edges
     JobInfo:
       Service: android.kernarium.edges/.EdgesJobService
-      Priority: 300 [DEFAULT]
-      Internal flags: 1 HAS_FOREGROUND_EXEMPTION
-      Requires: charging=false batteryNotLow=false deviceIdle=false
       Trigger content URIs:
         0 content://settings/global/kernarium_display_edges
       Trigger update delay: +500ms
       Trigger max delay: +1s0ms
-      Has media backup exemption=false 
-      Backoff: policy=1 initial=+30s0ms
     Required constraints: FLEXIBILITY CONTENT_TRIGGER [0x4200000]
-    Dynamic constraints:
-    Satisfied constraints: FLEXIBILITY DEVICE_NOT_DOZING BACKGROUND_NOT_RESTRICTED WITHIN_QUOTA [0x3600000]
-    Unsatisfied constraints: CONTENT_TRIGGER [0x4000000]
-    Num Required Flexible constraints: 0
-    Num Dropped Flexible constraints: 0
-    Constraint history:
-      -1m30s210ms = FLEXIBILITY [0x200000]
-      -1m30s202ms = FLEXIBILITY BACKGROUND_NOT_RESTRICTED [0x600000]
-      -1m30s200ms = FLEXIBILITY DEVICE_NOT_DOZING BACKGROUND_NOT_RESTRICTED [0x2600000]
-      -1m30s199ms = FLEXIBILITY DEVICE_NOT_DOZING BACKGROUND_NOT_RESTRICTED WITHIN_QUOTA [0x3600000]
-    Uid: active
-    Tracking: CONTENT QUOTA
-    Implicit constraints:
-      readyNotDozing: true
-      readyNotRestrictedInBg: true
-      readyComponentEnabled: true
-    Started with foreground flag: false
-    Standby bucket: ACTIVE
-    Enqueue time: -1m30s210ms
-    Run time: earliest=none, latest=none, original latest=none
-    Restricted due to: none.
-    Ready: false (job=false user=true !restricted=true !pending=true !active=true !backingup=true comp=true)
   JOB #u0a89/7303: d901b2c android.kernarium.edges/.EdgesJobService
     u0a89 tag=*job*r/android.kernarium.edges/.EdgesJobService
     Source: uid=u0a89 user=0 pkg=android.kernarium.edges
     JobInfo:
       Service: android.kernarium.edges/.EdgesJobService
-      Priority: 300 [DEFAULT]
-      Requires: charging=false batteryNotLow=false deviceIdle=false
-      Has media backup exemption=false 
       Minimum latency: +8m39s466ms
       Max execution delay: +8m40s466ms
-      Backoff: policy=1 initial=+30s0ms
-      Has early constraint
-      Has late constraint
     Required constraints: TIMING_DELAY DEADLINE FLEXIBILITY [0xc0200000]
-    Dynamic constraints:
-    Satisfied constraints: FLEXIBILITY DEVICE_NOT_DOZING BACKGROUND_NOT_RESTRICTED WITHIN_QUOTA [0x3600000]
-    Unsatisfied constraints: TIMING_DELAY DEADLINE [0xc0000000]
-    Num Required Flexible constraints: 0
-    Num Dropped Flexible constraints: 0
-    Constraint history:
-      -44s964ms = FLEXIBILITY [0x200000]
-      -44s964ms = FLEXIBILITY BACKGROUND_NOT_RESTRICTED [0x600000]
-      -44s964ms = FLEXIBILITY DEVICE_NOT_DOZING BACKGROUND_NOT_RESTRICTED [0x2600000]
-      -44s964ms = FLEXIBILITY DEVICE_NOT_DOZING BACKGROUND_NOT_RESTRICTED WITHIN_QUOTA [0x3600000]
-    Uid: active
-    Tracking: TIME QUOTA
-    Implicit constraints:
-      readyNotDozing: true
-      readyNotRestrictedInBg: true
-      readyDeadlineSatisfied: false
-      readyComponentEnabled: true
-    Started with foreground flag: false
-    Standby bucket: ACTIVE
-    Enqueue time: -44s964ms
-    Run time: earliest=+7m54s498ms, latest=+7m55s498ms, original latest=+7m55s498ms
-    Restricted due to: none.
-    Ready: false (job=false user=true !restricted=true !pending=true !active=true !backingup=true comp=true)

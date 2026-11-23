@@ -223,6 +223,11 @@ class DumpTests(unittest.TestCase):
     def test_the_logical_displays_lines_are_not_where_the_cutout_is_read_from(self) -> None:
         # Android 17's DisplayInfo lines carry no cutout; only the DisplayDeviceInfo line does.
         lines = [line for line in capture("dumpsys-display.txt").splitlines() if "DisplayDeviceInfo{" not in line]
+        self.assertEqual(len(lines), 2)
+        for line in lines:
+            self.assertTrue(line.lstrip().startswith(("mBaseDisplayInfo=", "mOverrideDisplayInfo=")), line[:40])
+            self.assertNotIn("DisplayCutout{", line)
+            self.assertNotIn("RoundedCorner", line)
         with self.assertRaises(runner.Failure):
             runner.parse_display_dump("\n".join(lines))
 
@@ -513,7 +518,12 @@ class ProtocolTests(unittest.TestCase):
 
 
 class CapturedDumpTests(unittest.TestCase):
-    """The readers against what an Android 17 guest printed (`edges_android17/`)."""
+    """The readers against what an Android 17 guest printed (`edges_android17/`). Each file keeps only the lines its reader
+    parses, and the neighbours that show what the reader must skip, verbatim from the command's output: `dumpsys display` (the
+    built-in display device's line, with the logical display's two info lines beside it; the no-cutout file is that line from a
+    guest that showed nothing of the shape after a hard stop; the corners-only file is the shape capture's device line with its
+    cutout field cut out), `cmd overlay list` (the framework's overlays: the header, two other lines and the helper's two) and
+    `dumpsys jobscheduler` (a setting header, the helper's entry of the quota table, one other job and the helper's two jobs)."""
 
     def test_the_overlay_list_of_the_guest_gives_the_helpers_slots(self) -> None:
         slots = runner.helper_slots(runner.parse_overlay_list(capture("cmd-overlay-list.txt")))
