@@ -616,14 +616,16 @@ struct AdbNetworkBridgeTests {
         }
     }
 
+    /// `reopenDelay` is how long a listener that never accepted anyone waits
+    /// before it is reported: short unless the test is about the wait.
     private func bridge(
         _ guest: LoopbackGuest, _ accepting: FailingAccept, ended: DispatchSemaphore, port: UInt16 = 0,
-        beforeRetiring: (@Sendable (Int32) -> Void)? = nil
+        reopenDelay: TimeInterval = 0.01, beforeRetiring: (@Sendable (Int32) -> Void)? = nil
     ) -> AdbNetworkBridge {
         AdbNetworkBridge(
             port: port, maxPeers: AdbNetworkBridge.defaultMaxPeers, opener: guest,
             onListenerEnded: { ended.signal() }, acceptConnection: accepting.accept,
-            beforeRetiring: beforeRetiring)
+            reopenDelay: reopenDelay, beforeRetiring: beforeRetiring)
     }
 
     private final class Observed<Value: Sendable>: @unchecked Sendable {
@@ -725,6 +727,96 @@ struct AdbNetworkBridgeTests {
         bridge.stop()
         #expect(!bridge.isRunning && bridge.waitUntilIdle(timeout: .seconds(10)))
         // A stop is not a failure of the listener.
+        #expect(ended.wait(timeout: .now() + 0.2) == .timedOut)
+    }
+
+    /// A listener that fails before it has taken a single connection would,
+    /// reported at once and opened at once, be replaced as fast as the
+    /// machine can make sockets. It is reported only after a pause.
+    @Test func aListenerThatFailsBeforeAcceptingAnyoneIsReportedAfterAPause() throws {
+        let ended = DispatchSemaphore(value: 0)
+        let accepting = FailingAccept()
+        let bridge = bridge(LoopbackGuest(handler: LoopbackGuest.echo), accepting, ended: ended, reopenDelay: 0.4)
+        let port = try bridge.start()
+        defer { bridge.stop() }
+        let began = DispatchTime.now().uptimeNanoseconds
+        failListener(accepting, port: port)
+        #expect(ended.wait(timeout: .now() + 10) == .success)
+        let waited = Double(DispatchTime.now().uptimeNanoseconds - began) / 1e9
+        #expect(waited >= 0.35, "the listener was reported \(waited) s after it failed")
+        #expect(bridge.isRunning && !bridge.isListening)
+    }
+
+    /// The model opens a listener again each time it is told one ended.
+    /// Listeners that end without accepting anyone, again and again, are not
+    /// opened for ever: after a few the bridge says why it cannot listen.
+    @Test func listenersThatKeepFailingBeforeAcceptingAreGivenUpOn() throws {
+        let ended = DispatchSemaphore(value: 0)
+        let accepting = FailingAccept()
+        let guest = LoopbackGuest(handler: LoopbackGuest.echo)
+        let bridge = bridge(guest, accepting, ended: ended)
+        let port = try bridge.start()
+        defer { bridge.stop() }
+        var reopened = 0
+        var refused: (any Error)?
+        failListener(accepting, port: port)
+        for _ in 0..<(AdbNetworkBridge.pacedReopens + 4) {
+            #expect(ended.wait(timeout: .now() + 10) == .success)
+            do {
+                try bridge.start()
+            } catch {
+                refused = error
+                break
+            }
+            reopened += 1
+            failListener(accepting, port: port)
+        }
+        #expect(reopened == AdbNetworkBridge.pacedReopens)
+        #expect(refused as? AdbError == AdbError.io(EBADF))
+        #expect(bridge.isRunning && !bridge.isListening)
+        // The switch going off, and the next time it goes on, starts afresh.
+        bridge.stop()
+        accepting.fail(false)
+        let again = try bridge.start()
+        let client = try Computer(port: again)
+        #expect(client.send(Data("ok".utf8)) && client.receive(count: 2) == Data("ok".utf8))
+    }
+
+    /// A listener that took connections before it failed is the kind the
+    /// system ends while the application is suspended: it is opened again at
+    /// once, however often that happens, because each of those was a good one.
+    @Test func aListenerThatAcceptedBeforeItFailedIsReportedAtOnce() throws {
+        let ended = DispatchSemaphore(value: 0)
+        let accepting = FailingAccept()
+        let guest = LoopbackGuest(handler: LoopbackGuest.echo)
+        let bridge = bridge(guest, accepting, ended: ended, reopenDelay: 30)
+        let port = try bridge.start()
+        defer { bridge.stop() }
+        var clients: [Computer] = []
+        for round in 0..<(AdbNetworkBridge.pacedReopens + 2) {
+            let client = try Computer(port: port)
+            clients.append(client)
+            #expect(client.send(Data("hi".utf8)) && client.receive(count: 2) == Data("hi".utf8), "round \(round)")
+            failListener(accepting, port: port)
+            #expect(ended.wait(timeout: .now() + 5) == .success, "round \(round)")
+            accepting.fail(false)
+            #expect(try bridge.start() == port, "round \(round)")
+        }
+        #expect(bridge.isListening && bridge.peerCount == clients.count)
+    }
+
+    /// A stop while a listener's report waits its turn ends the wait.
+    @Test func stoppingWhileAFailedListenersReportWaitsEndsTheWaitAndSaysNothing() throws {
+        let ended = DispatchSemaphore(value: 0)
+        let accepting = FailingAccept()
+        let bridge = bridge(LoopbackGuest(handler: LoopbackGuest.echo), accepting, ended: ended, reopenDelay: 30)
+        let port = try bridge.start()
+        failListener(accepting, port: port)
+        let began = DispatchTime.now().uptimeNanoseconds
+        bridge.stop()
+        let took = Double(DispatchTime.now().uptimeNanoseconds - began) / 1e9
+        #expect(took < 1.5, "the stop waited \(took) s")
+        #expect(bridge.waitUntilIdle(timeout: .seconds(10)))
         #expect(ended.wait(timeout: .now() + 0.2) == .timedOut)
     }
 

@@ -44,10 +44,17 @@ public final class AdbNetworkBridge: @unchecked Sendable {
     private let opener: any GuestStreamOpener
     private let listenerEnded: (@Sendable () -> Void)?
     private let acceptConnection: @Sendable (Int32) -> Int32
+    private let reopenDelay: TimeInterval
     /// Runs on the loop's thread once its listener is closed and before the
     /// wake pipe is retired, which is where a stop can still write to it; a
     /// test holds the thread there.
     private let beforeRetiring: (@Sendable (_ wakeReader: Int32) -> Void)?
+
+    /// After a listener that never accepted anyone ended, the next ones are
+    /// opened at most this many times, `reopenDelay` apart. Then the bridge
+    /// says why it cannot listen, instead of opening listeners for ever.
+    static let pacedReopens = 3
+    static let defaultReopenDelay: TimeInterval = 1
 
     private let lock = NSLock()
     private var running = false
@@ -62,6 +69,12 @@ public final class AdbNetworkBridge: @unchecked Sendable {
     /// The write end of the current loop's wake pipe. While it is open the
     /// loop's read end is too: both are closed in one locked section.
     private var wakeWriter: Int32 = -1
+    /// Listeners in a row that ended on their own without accepting anyone,
+    /// and why the last one ended.
+    private var futileListeners = 0
+    private var lastFailure: Int32 = EIO
+    /// Wakes the pause before a reopen when the bridge is stopped.
+    private var pacing: DispatchSemaphore?
     private var links: [ObjectIdentifier: Link] = [:]
     private var acceptFinished: DispatchSemaphore?
     /// Threads alive, for `waitUntilIdle`.
@@ -84,10 +97,11 @@ public final class AdbNetworkBridge: @unchecked Sendable {
     /// `acceptConnection` takes the next connection off the listener, as
     /// `accept(2)` does; a test makes it fail the way a listener does when the
     /// system has ended it, which no call from outside can do on Darwin.
-    /// `beforeRetiring` is for tests as well.
+    /// `reopenDelay` and `beforeRetiring` are for tests as well.
     init(
         port: UInt16, maxPeers: Int, opener: any GuestStreamOpener, onListenerEnded: (@Sendable () -> Void)?,
         acceptConnection: @escaping @Sendable (Int32) -> Int32,
+        reopenDelay: TimeInterval = AdbNetworkBridge.defaultReopenDelay,
         beforeRetiring: (@Sendable (_ wakeReader: Int32) -> Void)? = nil
     ) {
         self.port = port
@@ -95,6 +109,7 @@ public final class AdbNetworkBridge: @unchecked Sendable {
         self.opener = opener
         self.listenerEnded = onListenerEnded
         self.acceptConnection = acceptConnection
+        self.reopenDelay = reopenDelay
         self.beforeRetiring = beforeRetiring
     }
 
@@ -111,11 +126,19 @@ public final class AdbNetworkBridge: @unchecked Sendable {
     /// the port bound. Throws `AdbError.io(EADDRINUSE)` when another
     /// listener holds the port. Starting a listening bridge changes nothing;
     /// starting one whose listener ended on its own opens a new listener on
-    /// the port it had and keeps the connections already made.
+    /// the port it had and keeps the connections already made, unless
+    /// listeners have ended that many times in a row without accepting
+    /// anyone: then it throws the error the last one ended with.
     @discardableResult
     public func start() throws -> UInt16 {
         try lock.withLock { () throws -> UInt16 in
             if running && listening { return boundPort }
+            if !running {
+                futileListeners = 0
+                lastFailure = EIO
+            } else if futileListeners > Self.pacedReopens {
+                throw AdbError.io(lastFailure)
+            }
             let listener = try Self.makeListener(port: running ? boundPort : port)
             var pipeEnds: [Int32] = [-1, -1]
             guard pipe(&pipeEnds) == 0 else {
@@ -145,11 +168,13 @@ public final class AdbNetworkBridge: @unchecked Sendable {
             let mine = generation
             let finished = DispatchSemaphore(value: 0)
             acceptFinished = finished
+            let pause = DispatchSemaphore(value: 0)
+            pacing = pause
             spawn(name: "andarium-adb-listener") { [self] in
-                acceptLoop(listener: listener, wake: wakeReader)
+                let outcome = acceptLoop(listener: listener, wake: wakeReader)
                 Darwin.close(listener)
                 beforeRetiring?(wakeReader)
-                listenerReturned(generation: mine, wakeReader: wakeReader)
+                listenerReturned(generation: mine, wakeReader: wakeReader, outcome: outcome, pause: pause)
                 finished.signal()
             }
             return bound
@@ -173,6 +198,9 @@ public final class AdbNetworkBridge: @unchecked Sendable {
                 Darwin.close(wakeWriter)
                 wakeWriter = -1
             }
+            // A reopen that is waiting its turn is not wanted any more.
+            pacing?.signal()
+            pacing = nil
             let finished = acceptFinished
             acceptFinished = nil
             return (Array(links.values), finished)
@@ -235,14 +263,25 @@ public final class AdbNetworkBridge: @unchecked Sendable {
         return UInt16(bigEndian: address.sin_port)
     }
 
+    /// How an accept loop ended: whether it took any connection, and the
+    /// error that ended it (0 for the wake pipe's byte, which is a stop).
+    private struct LoopOutcome {
+        var accepted = false
+        var failure: Int32 = 0
+    }
+
     /// The accept loop of `generation` has returned and closed the listener.
     /// The loop's end of the wake pipe goes in the same locked section that
     /// retires the stop's end of it, so a stop never writes to a pipe nobody
     /// reads. For a stop, or a loop that a restart replaced, nothing is left
     /// to say; otherwise the listener failed on its own: the bridge is not
-    /// listening any more, and whoever asked for a listener is told.
-    private func listenerReturned(generation ended: Int, wakeReader: Int32) {
-        let tell: (@Sendable () -> Void)? = lock.withLock {
+    /// listening any more, and whoever asked for a listener is told. A
+    /// listener that never accepted anyone is told after `reopenDelay`, so a
+    /// listener that fails at once is not opened again at once, over and over.
+    private func listenerReturned(
+        generation ended: Int, wakeReader: Int32, outcome: LoopOutcome, pause: DispatchSemaphore
+    ) {
+        let futile: Int? = lock.withLock {
             Darwin.close(wakeReader)
             guard running, ended == generation else { return nil }
             listening = false
@@ -250,12 +289,21 @@ public final class AdbNetworkBridge: @unchecked Sendable {
                 Darwin.close(wakeWriter)
                 wakeWriter = -1
             }
-            return listenerEnded
+            futileListeners = outcome.accepted ? 0 : futileListeners + 1
+            lastFailure = outcome.failure
+            return futileListeners
         }
-        tell?()
+        guard let futile else { return }
+        if futile > 0, futile <= Self.pacedReopens {
+            // Woken by a stop; a start from outside may also have come first.
+            if pause.wait(timeout: .now() + reopenDelay) == .success { return }
+            guard lock.withLock({ running && ended == generation && !listening }) else { return }
+        }
+        listenerEnded?()
     }
 
-    private func acceptLoop(listener: Int32, wake: Int32) {
+    private func acceptLoop(listener: Int32, wake: Int32) -> LoopOutcome {
+        var outcome = LoopOutcome()
         var fds = [
             pollfd(fd: listener, events: Int16(POLLIN), revents: 0),
             pollfd(fd: wake, events: Int16(POLLIN), revents: 0),
@@ -264,18 +312,23 @@ public final class AdbNetworkBridge: @unchecked Sendable {
             let ready = poll(&fds, 2, -1)
             if ready < 0 {
                 if errno == EINTR { continue }
-                return
+                outcome.failure = errno
+                return outcome
             }
-            if fds[1].revents != 0 { return }
+            if fds[1].revents != 0 { return outcome }
             guard fds[0].revents & Int16(POLLIN) != 0 else {
                 // An error on the listener itself ends the loop; nothing else
                 // would clear it.
-                if fds[0].revents != 0 { return }
+                if fds[0].revents != 0 {
+                    outcome.failure = EIO
+                    return outcome
+                }
                 continue
             }
             let peer = acceptConnection(listener)
             if peer < 0 {
-                switch errno {
+                let code = errno
+                switch code {
                 case EINTR, EAGAIN, ECONNABORTED, EPROTO:
                     continue
                 case EMFILE, ENFILE, ENOBUFS, ENOMEM:
@@ -283,9 +336,11 @@ public final class AdbNetworkBridge: @unchecked Sendable {
                     usleep(50_000)
                     continue
                 default:
-                    return
+                    outcome.failure = code
+                    return outcome
                 }
             }
+            outcome.accepted = true
             admit(peer)
         }
     }

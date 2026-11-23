@@ -1385,10 +1385,11 @@ is on. `AndariumCore/Adb` speaks the protocol.
   address; `::1` is not served. A client is answered only while Android runs,
   which is while Andarium is in the foreground. A listener that ends on its
   own (iOS can end a listening socket while the application is suspended) is
-  opened again when Andarium is active, keeping the connections already made;
-  when it cannot be, the switch goes off and says why. iOS asks for Local
-  Network access once, through `NSLocalNetworkUsageDescription`. Nothing
-  listens before the toggle.
+  opened again when Andarium is active, keeping the connections already made,
+  and one that ends before accepting anyone is opened again three times at
+  most, a second apart; when it cannot be, the switch goes off and says why.
+  iOS asks for Local Network access once, through
+  `NSLocalNetworkUsageDescription`. Nothing listens before the toggle.
 - **Privacy.** The adb features add no required-reason API beyond the
   disk-space API with reason E174.1 (the start's own space check already uses
   it) and, for the file browser, the file-timestamp API: an import reads the
