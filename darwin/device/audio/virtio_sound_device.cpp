@@ -130,13 +130,30 @@ void VirtioSoundDevice::announce(ActivityEvent event, int detail) noexcept
         background_->report(event, detail);
 }
 
-/* Counts the digital silence of a period the running stream handed in, and
- * says so once a minute of it has passed, and again when sound returns. */
-void VirtioSoundDevice::watchSilence(std::span<const std::uint8_t> pcm)
+std::size_t VirtioSoundDevice::outstandingLimit() const noexcept
 {
-    if (!background_ || state_ != StreamState::running)
+    if (parameters_.periodBytes == 0)
+        return 0;
+    return std::max<std::size_t>(
+        1, parameters_.bufferBytes / parameters_.periodBytes);
+}
+
+/* Counts the digital silence of a period that has been through its time and
+ * says so once a minute of it has passed, and again when sound returns. The
+ * periods of the guest's own buffer are counted as they complete, the ones it
+ * queued before the stream started included, and a period the device gave back
+ * at a release is not. */
+void VirtioSoundDevice::countPeriod(
+    std::uint64_t requestId, bool played) noexcept
+{
+    const auto found = std::find(
+        silentRequests_.begin(), silentRequests_.end(), requestId);
+    const bool silent = found != silentRequests_.end();
+    if (silent)
+        silentRequests_.erase(found);
+    if (!played || !background_ || state_ != StreamState::running)
         return;
-    if (!digitalSilence(pcm)) {
+    if (!silent) {
         silentFrames_ = 0;
         if (silentReported_) {
             silentReported_ = false;
@@ -146,7 +163,7 @@ void VirtioSoundDevice::watchSilence(std::span<const std::uint8_t> pcm)
     }
     if (silentReported_)
         return;
-    silentFrames_ += pcm.size() / protocol::frameBytes;
+    silentFrames_ += parameters_.periodBytes / protocol::frameBytes;
     if (silentFrames_ >= silenceFrames) {
         silentReported_ = true;
         announce(ActivityEvent::silent);
@@ -303,6 +320,10 @@ uml::virtio::VhostUserQueueResult VirtioSoundDevice::processControl(
         if (!validStreamHeader(pcm))
             return status(protocol::Status::badMessage, responseCapacity);
         const auto command = static_cast<protocol::Request>(header.code);
+        // What the system said before this command is reported before the
+        // command's own event.
+        if (command != protocol::Request::pcmPrepare)
+            sink_->announcePending();
         if (command == protocol::Request::pcmPrepare) {
             if ((state_ != StreamState::configured &&
                  state_ != StreamState::prepared &&
@@ -339,7 +360,7 @@ uml::virtio::VhostUserQueueResult VirtioSoundDevice::processControl(
             state_ = StreamState::released;
             // A release returns every queued period at once.
             for (const auto& transfer : paced_)
-                ready_.push_back(transfer.requestId);
+                ready_.push_back({.requestId = transfer.requestId});
             paced_.clear();
             announce(ActivityEvent::released);
         }
@@ -374,6 +395,11 @@ uml::virtio::VhostUserQueueResult VirtioSoundDevice::processTransmit(
             .latencyBytes = 0,
         }));
     }
+    // The guest has its buffer's worth of periods outstanding at most, whoever
+    // holds them: a sink that discards, or a stream that waits to start, takes
+    // no more than one that plays.
+    if (deferredTransfers_ >= outstandingLimit())
+        return {};
     const auto enqueueResult = sink_->enqueue(requestId, pcm);
     if (enqueueResult == PlaybackEnqueueResult::retry)
         return {};
@@ -384,9 +410,10 @@ uml::virtio::VhostUserQueueResult VirtioSoundDevice::processTransmit(
         }));
     }
     ++deferredTransfers_;
+    if (background_ && digitalSilence(pcm))
+        silentRequests_.push_back(requestId);
     if (enqueueResult == PlaybackEnqueueResult::discarded)
         pace(requestId);
-    watchSilence(pcm);
     return {
         .action = uml::virtio::VhostUserQueueAction::defer,
         .response = {},
@@ -415,6 +442,8 @@ uml::virtio::VhostUserQueueResult VirtioSoundDevice::processQueue(
 
 void VirtioSoundDevice::reset() noexcept
 {
+    // What the system said before the connection ended comes first.
+    sink_->announcePending();
     // A stream that ends with the connection ends as the guest would end it.
     if (state_ == StreamState::running)
         announce(ActivityEvent::stopped);
@@ -424,6 +453,7 @@ void VirtioSoundDevice::reset() noexcept
     }
     silentFrames_ = 0;
     silentReported_ = false;
+    silentRequests_.clear();
     sink_->reset();
     capture_->reset();
     captureState_ = StreamState::unconfigured;
@@ -467,8 +497,10 @@ bool VirtioSoundDevice::takeQueueCompletion(
         std::uint32_t latencyBytes {};
         auto outcome = PlaybackOutcome::played;
         std::uint64_t requestId {};
+        bool played = false;
         if (!ready_.empty()) {
-            requestId = ready_.front();
+            requestId = ready_.front().requestId;
+            played = ready_.front().played;
             ready_.pop_front();
         } else {
             PlaybackCompletion playback;
@@ -477,16 +509,21 @@ bool VirtioSoundDevice::takeQueueCompletion(
                 return false;
             }
             if (playback.outcome == PlaybackOutcome::discarded &&
-                state_ == StreamState::running) {
+                (state_ == StreamState::running ||
+                    state_ == StreamState::prepared ||
+                    state_ == StreamState::stopped)) {
                 // The output dropped the period; the guest still waits for
-                // a period of real time to pass.
+                // a period of real time to pass, and a stream that has not
+                // started, or is stopped, holds it until it runs again.
                 pace(playback.requestId);
                 continue;
             }
             requestId = playback.requestId;
             latencyBytes = playback.latencyBytes;
             outcome = playback.outcome;
+            played = outcome == PlaybackOutcome::played;
         }
+        countPeriod(requestId, played);
         if (deferredTransfers_ != 0)
             --deferredTransfers_;
         completion = {
@@ -538,7 +575,8 @@ void VirtioSoundDevice::releasePacedTransfers(ClockTime now)
 {
     while (!paced_.empty() && paced_.front().timed &&
            paced_.front().due <= now) {
-        ready_.push_back(paced_.front().requestId);
+        ready_.push_back({.requestId = paced_.front().requestId,
+            .played = true});
         paced_.pop_front();
     }
 }

@@ -923,6 +923,16 @@ public:
         }
     }
 
+    void announcePending() override
+    {
+#if TARGET_OS_IPHONE
+        @try {
+            applyInterruptionEvents();
+        } @catch (NSException*) {
+        }
+#endif
+    }
+
     [[nodiscard]] bool takeCompletion(
         PlaybackCompletion& completion) override
     {

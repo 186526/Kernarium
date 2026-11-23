@@ -95,7 +95,12 @@ private:
     void advanceCapture(ClockTime now);
     void rearmClock();
     void announce(ActivityEvent event, int detail = 0) noexcept;
-    void watchSilence(std::span<const std::uint8_t> pcm);
+    // How many periods the guest may have outstanding: its buffer's worth.
+    [[nodiscard]] std::size_t outstandingLimit() const noexcept;
+    // A period of the stream's playback completed; `played` says the stream
+    // went through its time (the output consumed it or the clock paced it),
+    // which is what the silence count is of.
+    void countPeriod(std::uint64_t requestId, bool played) noexcept;
 
     std::unique_ptr<PlaybackSink> sink_;
     std::unique_ptr<CaptureSource> capture_;
@@ -106,6 +111,9 @@ private:
     // whether the silence was reported (the sound is reported when it ends).
     std::uint64_t silentFrames_ {};
     bool silentReported_ {};
+    // The requests of outstanding periods that are digital silence, which the
+    // count takes from when each completes.
+    std::vector<std::uint64_t> silentRequests_;
     PlaybackParameters parameters_ {};
     // Transfers handed to the sink, or held for pacing, whose completions
     // have not been taken. Their buffers belong to the stream's current
@@ -119,8 +127,13 @@ private:
     std::deque<PacedTransfer> paced_;
     // The requests of periods the device completes itself, paced or
     // released. Nothing of theirs is heard after they complete, so their
-    // status reports no latency.
-    std::deque<std::uint64_t> ready_;
+    // status reports no latency. A paced period went through its time; a
+    // released one never played.
+    struct ReadyTransfer final {
+        std::uint64_t requestId {};
+        bool played {};
+    };
+    std::deque<ReadyTransfer> ready_;
     // When the paced data queued so far would finish playing.
     ClockTime playHead_ {};
 

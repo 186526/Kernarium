@@ -73,6 +73,11 @@ public:
         std::uint64_t requestId,
         std::span<const std::uint8_t> pcm) = 0;
     virtual void handleEvents() = 0;
+    /* Reports what the system has said since the last look (an interruption,
+     * a lost route) to the host, so that what the device reports next follows
+     * it in order. Called by the device before it reports a command of the
+     * guest; a sink that hears nothing from the system has nothing to do. */
+    virtual void announcePending() {}
     [[nodiscard]] virtual bool takeCompletion(
         PlaybackCompletion& completion) = 0;
 };
