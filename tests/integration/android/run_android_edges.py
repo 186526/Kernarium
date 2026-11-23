@@ -967,6 +967,8 @@ def check_users(run: Run) -> None:
 
 def check_persistence(run: Run) -> None:
     shape = run.shape_in_force
+    # The churn check leaves the boot's budget spent, so this check has its own: a fresh boot, then its request.
+    budget(run, 1)
     applied = run.edges.apply(shape.body)
     digest = applied.digest
     restart(run)
@@ -990,17 +992,26 @@ def check_persistence(run: Run) -> None:
     run.note("persistence: after a restart n=boot s=applied with the same digest, the cutout in force from boot")
 
 
+def boot_request_shape(fixture: Fixture, display: Display, in_force: str | None) -> Shape:
+    """The shape the request written at boot completion carries: one of the display's own rows of the golden file, so
+    that it is legal on any display the runner boots, and preferably not the one in force, so that it commits."""
+    shapes = [shape for shape in fixture.shapes if shape.display == display.name and shape.body != "off"]
+    if not shapes:
+        raise Failure(f"the golden file has no shape to apply for the display {display.name}")
+    return next((shape for shape in shapes if shape.body != in_force), shapes[0])
+
+
 def check_first_request_at_boot(run: Run) -> None:
     """The first request is written the moment `sys.boot_completed` shows, as a host that keys on it writes it: the
     helper is a cold process behind every other boot receiver, and the request must be answered all the same."""
     restart(run, settle=False)
-    body = "top=3,28,189,73 bottom=322,68 rt=124 rb=124 pad=37"
+    shape = boot_request_shape(run.fixture, run.display, run.shape_in_force.body if run.shape_in_force else None)
     started = time.monotonic()
-    answered = run.edges.send("a", body, seconds=60)
-    if answered.state != "applied" or answered.digest != digest_of(body):
-        raise Failure(f"a request written at boot completion answered {answered.line!r}")
-    settles_to(run.guest, expected_for(body, run.display), run.display)
-    run.note(f"first request: written at sys.boot_completed, answered {answered.state} after "
+    answered = run.edges.send("a", shape.body, seconds=60)
+    if answered.state != "applied" or answered.digest != shape.digest:
+        raise Failure(f"a request written at boot completion answered {answered.line!r}, not applied with digest {shape.digest}")
+    settles_to(run.guest, expected_for(shape.body, run.display), run.display)
+    run.note(f"first request ({shape.name}): written at sys.boot_completed, answered {answered.state} after "
              f"{time.monotonic() - started:.1f} s (pending after "
              f"{'-' if answered.pending_seconds is None else f'{answered.pending_seconds:.1f} s'})")
 

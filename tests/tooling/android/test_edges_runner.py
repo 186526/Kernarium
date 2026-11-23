@@ -22,6 +22,7 @@ from pathlib import Path
 import re
 import struct
 import sys
+import types
 import unittest
 import zlib
 
@@ -386,6 +387,59 @@ class ProtocolTests(unittest.TestCase):
         self.assertIn("answered 5 lines", runner.malformed_problems(specs, [dict(nothing) for _ in specs[:-1]]) or "")
         parsed = dict(nothing, T="Rect(0, 0 - 10, 10)")
         self.assertIn("did not read as no cutout", runner.malformed_problems(specs, [parsed] + [dict(nothing)] * (len(specs) - 1)) or "")
+
+    def test_the_request_at_boot_is_a_shape_of_the_display_it_boots(self) -> None:
+        fixture = runner.Fixture.load()
+        for name, display in fixture.displays.items():
+            if not any(shape.display == name and shape.body != "off" for shape in fixture.shapes):
+                continue
+            chosen = runner.boot_request_shape(fixture, display, None)
+            self.assertEqual(chosen.display, name)
+            self.assertNotEqual(chosen.body, "off")
+            self.assertIn(chosen, fixture.shapes)
+            # One that is not the shape in force, when the display has another.
+            others = [shape for shape in fixture.shapes if shape.display == name and shape.body not in ("off", chosen.body)]
+            if others:
+                self.assertNotEqual(runner.boot_request_shape(fixture, display, chosen.body).body, chosen.body)
+        # The island of the phone is not a shape of a display that takes corners only: the iPad's request carries none.
+        ipad = runner.boot_request_shape(fixture, fixture.displays["ipad"], None)
+        self.assertTrue(ipad.body.startswith("top=- bottom=- "), ipad.body)
+        landscape = runner.boot_request_shape(fixture, fixture.displays["landscape"], None)
+        self.assertTrue(landscape.body.startswith("top=- bottom=- "), landscape.body)
+        with self.assertRaises(runner.Failure):
+            runner.boot_request_shape(fixture, runner.Display("none", 1, 1, 1), None)
+
+    def test_the_persistence_check_takes_its_own_budget(self) -> None:
+        class Stop(Exception):
+            pass
+
+        calls: list[str] = []
+
+        def apply(body: str):
+            calls.append("apply")
+            raise Stop()
+
+        edges = types.SimpleNamespace(commit_times=[float(number) for number in range(runner.CHURN_CHANGES)], apply=apply)
+        shape = runner.Shape("island", "phone", "top=0,28,189,73 bottom=322,68 rt=124 rb=124 pad=37", "", "00000000", "", None)
+        run = types.SimpleNamespace(edges=edges, shape_in_force=shape, note=lambda text: None)
+        original = runner.restart
+        runner.restart = lambda r, settle=True: (calls.append("restart"), r.edges.commit_times.clear())
+        try:
+            with self.assertRaises(Stop):
+                runner.check_persistence(run)
+        finally:
+            runner.restart = original
+        self.assertEqual(calls, ["restart", "apply"], "the churn left the boot's budget spent: a fresh boot comes first")
+        # With budget left nothing restarts.
+        calls.clear()
+        edges.commit_times[:] = [1.0]
+        runner.restart = lambda r, settle=True: calls.append("restart")
+        try:
+            with self.assertRaises(Stop):
+                runner.check_persistence(run)
+        finally:
+            runner.restart = original
+        self.assertEqual(calls, ["apply"])
 
     def test_the_catalogue_names_each_check_once_and_has_the_partial_parse_cases(self) -> None:
         names = [name for name, _ in runner.CHECKS]
