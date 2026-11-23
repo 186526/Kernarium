@@ -1776,6 +1776,30 @@ class StepFailFunctionTests(unittest.TestCase):
                                     fixture.boundary_functions()))
 
 
+class UnfusedExclusiveFunctionTests(unittest.TestCase):
+    """The fixture's exclusive pair the JIT does not fuse and the plain store
+    that breaks it (the excl_unfused and excl_store constants)."""
+
+    def test_the_tests_constants_are_the_fixtures(self) -> None:
+        self.assertEqual(_differential_constants(
+            r"constexpr std::uint64_t excl_unfused = (0x[0-9a-f]+), "
+            r"excl_store = (0x[0-9a-f]+);"),
+            (fixture.EXCL_UNFUSED, fixture.EXCL_STORE))
+
+    def test_the_pair_is_unfused(self) -> None:
+        code = fixture.EXCL_CODE
+        # ldxr w3, [x2]; csel w5, w3, w3, eq; stxr w4, w5, [x2]; and the
+        # plain store the writer runs.
+        self.assertEqual(code[fixture.EXCL_UNFUSED], 0x885f7c43)
+        self.assertEqual(code[fixture.EXCL_UNFUSED + 4], 0x1a830065)
+        self.assertEqual(code[fixture.EXCL_UNFUSED + 8], 0x88047c45)
+        self.assertEqual(code[fixture.EXCL_STORE], 0xf9000041)
+
+    def test_the_functions_stay_apart(self) -> None:
+        self.assertTrue(_stay_apart(fixture.EXCL_FUNCTIONS +
+                                    fixture.boundary_functions()))
+
+
 def _stp(rt, rt2, rn, offset):
     return 0xa9000000 | (((offset // 8) & 0x7f) << 15) | (rt2 << 10) | \
         (rn << 5) | rt

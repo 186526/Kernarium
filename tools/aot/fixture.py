@@ -880,6 +880,23 @@ def stepfail_functions() -> tuple[tuple[int, int], ...]:
     return ((STEPFAIL_AT, 4 * (2 + STEPFAIL_LOADS)),)
 
 
+# An exclusive pair the JIT does not fuse (ldxr w3, [x2]; csel; stxr w4, w5,
+# [x2]: the engine opens a software reservation and the pair's store checks
+# it) and a plain 64-bit store through x2 that rewritten code does inline. The
+# differential test holds the first open between its words, stores with the
+# second from another vCPU and reads w4 at the end.
+EXCL_AT = TEXT + 0x2620
+EXCL_UNFUSED = EXCL_AT
+EXCL_STORE = EXCL_AT + 0x20
+EXCL_CODE = {EXCL_UNFUSED: 0x885f7c43,          # ldxr w3, [x2]
+             EXCL_UNFUSED + 4: 0x1a830065,      # csel w5, w3, w3, eq
+             EXCL_UNFUSED + 8: 0x88047c45,      # stxr w4, w5, [x2]
+             EXCL_UNFUSED + 12: RET,
+             EXCL_STORE: 0xf9000041,            # str x1, [x2]
+             EXCL_STORE + 4: RET}
+EXCL_FUNCTIONS = ((EXCL_UNFUSED, 16), (EXCL_STORE, 8))
+
+
 # A crossing load on the last word of a text page, whose next instruction is
 # the first word of the next page: the host refuses to perform it, so that
 # page's own state is seen (the differential maps that page with other bytes
@@ -947,7 +964,7 @@ def eh_frame() -> bytes:
                         simd_functions() + pair_functions() +
                         reserved_functions() + cross_functions() +
                         series_functions() + boundary_functions() +
-                        stepfail_functions() +
+                        stepfail_functions() + EXCL_FUNCTIONS +
                         ((LASTWORD_AT, 16),) + SVC_FUNCTIONS +
                         COUNT_FUNCTIONS):
         position = len(out)
@@ -1000,7 +1017,7 @@ def build() -> bytes:
         struct.pack_into("<I", text, address - TEXT, word)
     for address, word in boundary_code().items():
         struct.pack_into("<I", text, address - TEXT, word)
-    for address, word in {**stepfail_code()}.items():
+    for address, word in {**stepfail_code(), **EXCL_CODE}.items():
         struct.pack_into("<I", text, address - TEXT, word)
     for address, word in LASTWORD_CODE.items():
         struct.pack_into("<I", text, address - TEXT, word)

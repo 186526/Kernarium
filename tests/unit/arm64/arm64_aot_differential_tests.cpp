@@ -4149,6 +4149,9 @@ constexpr std::uint64_t svc_at = 0x3400, fpcr_at = 0x3440;
  * engine: the block the JIT compiles for the step is as long as a block can
  * be. */
 constexpr std::uint64_t stepfail_at = 0x3500;
+/* tools/aot/fixture.py (EXCL_UNFUSED, EXCL_STORE): `ldxr w3, [x2]; csel w5,
+ * w3, w3, eq; stxr w4, w5, [x2]; ret`, and `str x1, [x2]; ret`. */
+constexpr std::uint64_t excl_unfused = 0x3620, excl_store = 0x3640;
 
 struct MopsRun final {
 	std::size_t compared{}, faulted{};
@@ -5112,6 +5115,142 @@ void a_step_that_cannot_be_built_keeps_the_count_of_its_entry(
 	std::fprintf(stderr, "step that fails to build: %zu failures, %zu with "
 		"the guest moved\n", thrown, moved);
 	require(thrown >= 1 && moved >= 1);
+}
+
+/* Stage 1 of the exclusive rule: while any vCPU holds a reservation the JIT's
+ * stores are tracked, rewritten code's are not, so an entry is refused and the
+ * JIT's block makes the store. The pair here is one the JIT does not fuse (an
+ * ldxr, a csel and an stxr), so its reservation is a software one, opened by
+ * the ldxr and checked by the stxr (the fused shape uses the host's own
+ * monitor, which sees every store). Between the two a second vCPU stores
+ * through rewritten code to the reserved bytes with another value and with
+ * the same one, and to other bytes of their 16-byte granule: the stxr fails
+ * each time, and the entry was refused. A store to another granule, and no
+ * writer at all, leave it succeeding. When the pair is over the same store
+ * is entered. */
+[[gnu::noinline]]
+void an_unfused_reservation_is_broken_by_a_store_of_rewritten_code(
+	const LibraryImage &image)
+{
+	if (!g_jit_executor)
+		return;
+	constexpr std::uint64_t bias = 0x7185'0000'0000ULL;
+	constexpr unsigned long generation = 5691;
+	Copy text{generation, bias, image};
+	Arena arena{generation, arena_base(bias)};
+	for (std::size_t i = 0; i < arena.total(); ++i)
+		arena.set_kind(i, 2);
+	const auto base = arena_base(bias);
+	const auto cell = base + 0x100;
+	const auto store_refusals = [] {
+		return aot::stats().refusals[static_cast<unsigned>(
+			aot_runtime::Refusal::store_tracking)];
+	};
+	enum class Writer { none, reserved_other_value, reserved_same_value,
+		granule_other_bytes, other_granule, after_the_pair };
+	struct Row final {
+		const char *what;
+		Writer writer;
+		bool breaks;
+	};
+	const Row rows[] = {
+		{"no writer", Writer::none, false},
+		{"the reserved bytes, another value", Writer::reserved_other_value,
+			true},
+		{"the reserved bytes, the same value", Writer::reserved_same_value,
+			true},
+		{"other bytes of the granule", Writer::granule_other_bytes, true},
+		{"another granule", Writer::other_granule, false},
+		{"the pair already over", Writer::after_the_pair, false},
+	};
+	unsigned long long entered_after = 0;
+	for (const auto &row : rows) {
+		SplitMix fill{23};
+		arena.fill(fill);
+		const auto initial = cell_value(arena, 0x100);
+		const auto next = cell_value(arena, 0x108);
+		aot::set_enabled(true);
+		aot::reset_stats();
+		StaticGuestMemory memory_pair;
+		Executor pair;
+		pair.set_single_step(true);
+		auto holder = loop_case(41, bias, excl_unfused, base);
+		holder.cpu.registers[2] = cell;
+		/* The pair's vCPU stays inside its execution while the other one
+		 * runs: the engine drops a reservation when a request ends. */
+		arm64::unmapped_code_note().clear();
+		require(pair.begin_execution(generation, holder.cpu.pc));
+		const auto step = [&] {
+			std::size_t executed = 0;
+			const auto event = pair.run_aot_block(holder.cpu, memory_pair,
+				generation, executed);
+			require(event == EngineEvent::continued && executed == 1);
+		};
+		/* The other vCPU: a thread of its own, with an executor of its own,
+		 * runs the store function through rewritten code and returns. */
+		const auto write = [&](std::uint64_t address, std::uint64_t value) {
+			std::thread other{[&] {
+				StaticGuestMemory memory_store;
+				Executor store;
+				auto writer = loop_case(42, bias, excl_store, base);
+				writer.cpu.registers[1] = value;
+				writer.cpu.registers[2] = address;
+				run_until_stub(store, memory_store, generation, writer.cpu);
+			}};
+			other.join();
+		};
+		step(); /* ldxr */
+		require(holder.cpu.exclusive_size != 0U);
+		switch (row.writer) {
+		case Writer::none:
+		case Writer::after_the_pair:
+			break;
+		case Writer::reserved_other_value:
+			write(cell, initial ^ 0x5a5a5a5a'a5a5a5a5ULL);
+			break;
+		case Writer::reserved_same_value:
+			write(cell, initial);
+			break;
+		case Writer::granule_other_bytes:
+			write(cell + 8, next ^ 0x1111'1111'1111'1111ULL);
+			break;
+		case Writer::other_granule:
+			write(cell + 16, 0x77);
+			break;
+		}
+		const auto refused = store_refusals();
+		const auto entered = aot::stats().enters;
+		step(); /* csel */
+		step(); /* stxr */
+		require(holder.cpu.exclusive_size == 0U);
+		const auto status = holder.cpu.registers[4];
+		auto finish = [&] { pair.end_execution(); };
+		std::fprintf(stderr, "unfused reservation, %s: stxr status %llu, "
+			"entries refused for a reservation %llu, enters %llu\n",
+			row.what, static_cast<unsigned long long>(status),
+			static_cast<unsigned long long>(refused),
+			static_cast<unsigned long long>(entered));
+		require(status == (row.breaks ? 1U : 0U));
+		switch (row.writer) {
+		case Writer::none:
+			break;
+		case Writer::after_the_pair:
+			/* No reservation is held now: the store is entered. */
+			write(cell + 8, next ^ 0x22);
+			require(aot::stats().enters > entered);
+			entered_after = aot::stats().enters - entered;
+			require(store_refusals() == refused);
+			break;
+		default:
+			/* The JIT's block made the store, so the rewritten code was
+			 * not entered for it. */
+			require(refused >= 1 && entered == 0);
+			break;
+		}
+		finish();
+		aot::set_enabled(false);
+	}
+	require(entered_after >= 1);
 }
 
 /* The trap enables a write of the FPCR set are read before the instruction
@@ -7293,6 +7432,8 @@ int main(int argc, char **argv)
 		if (g_jit_executor) {
 			AOT_ROW(a_step_is_resolved_in_the_call_that_found_it(image));
 			AOT_ROW(a_step_that_cannot_be_built_keeps_the_count_of_its_entry(
+				image));
+			AOT_ROW(an_unfused_reservation_is_broken_by_a_store_of_rewritten_code(
 				image));
 			AOT_ROW(an_fpcr_write_enables_traps_for_the_next_instruction(image));
 			AOT_ROW(an_entry_is_refused_while_a_reservation_is_held(image));
