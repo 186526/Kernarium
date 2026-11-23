@@ -17,12 +17,13 @@ func musicSession(
         durationMs: durationMs, artworkID: artworkID, source: source)
 }
 
-/// A state whose session was read at `at`, with the output running since then.
+/// A state whose session was read at `at` (when Android's clock read
+/// `uptimeMs`), with the output running since then.
 func mediaState(
-    _ session: MediaSession?, sounding: Bool = true, at now: Double = 100
+    _ session: MediaSession?, uptimeMs: Int64? = nil, sounding: Bool = true, at now: Double = 100
 ) -> MediaState {
     var state = MediaState()
-    state.update(session: session, at: now)
+    state.update(session: session, uptimeMs: uptimeMs, at: now)
     if sounding { state.apply(.outputStarted, at: now) }
     return state
 }

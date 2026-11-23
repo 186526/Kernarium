@@ -115,11 +115,29 @@ struct MediaRuleTests {
         #expect(MediaRule.verdict(run: .init(), state: state, now: 211).keeps)
     }
 
-    @Test func silenceOfAStoppedStreamSaysNothing() {
+    @Test func postStopSilenceLatchesAcrossStreamsUntilSound() {
+        // The runtime reports silence once, for the output: a word that
+        // arrives when no stream runs still counts, or the host and the
+        // runtime would disagree about it until the next stream ends.
         var state = mediaState(musicSession(), sounding: false)
         state.apply(.silence, at: 100)
+        #expect(state.output.silent)
         state.apply(.outputStarted, at: 101)
-        #expect(MediaRule.verdict(run: .init(), state: state, now: 102).keeps)
+        #expect(MediaRule.verdict(run: .init(), state: state, now: 102) == .refuse(.silent))
+        state.apply(.sound, at: 103)
+        #expect(MediaRule.verdict(run: .init(), state: state, now: 104).keeps)
+    }
+
+    @Test func aSoundDeviceResetEndsASilenceThroughTheSoundEvent() {
+        // The runtime reports SOUND when the sound device is reset with a
+        // silence in force (runtime audio design, F4). The machine has no
+        // input of its own for the reset: it relies on that report.
+        var state = mediaState(musicSession(), at: 100)
+        state.apply(.silence, at: 160)
+        state.apply(.outputReleased, at: 161)
+        state.apply(.sound, at: 162)
+        state.apply(.outputStarted, at: 163)
+        #expect(keeps(state, at: 164))
     }
 
     // MARK: Silence across streams
@@ -196,23 +214,23 @@ struct MediaRuleTests {
     }
 
     @Test func theOutputSaysWhenItsVerdictNextChanges() {
-        var output = AudioOutput()
-        #expect(output.nextChange(at: 0) == nil)
-        output.apply(.outputStarted, at: 10)
-        #expect(output.nextChange(at: 10) == nil)
-        output.apply(.outputStopped, at: 20)
-        #expect(output.nextChange(at: 20) == 23)
+        var state = MediaState()
+        #expect(state.output.soundWindowExpiresAt(at: 0) == nil)
+        state.apply(.outputStarted, at: 10)
+        #expect(state.output.soundWindowExpiresAt(at: 10) == nil)
+        state.apply(.outputStopped, at: 20)
+        #expect(state.output.soundWindowExpiresAt(at: 20) == 23)
         // At the boundary itself the stream still counts, and the look
         // is for the instant after it.
-        #expect(output.isSounding(at: 23))
-        #expect(output.nextChange(at: 23) == 23)
-        #expect(!output.isSounding(at: 23.01))
-        #expect(output.nextChange(at: 23.01) == nil)
+        #expect(state.output.isSounding(at: 23))
+        #expect(state.output.soundWindowExpiresAt(at: 23) == 23)
+        #expect(!state.output.isSounding(at: 23.01))
+        #expect(state.output.soundWindowExpiresAt(at: 23.01) == nil)
         // A silent or running output waits on no time.
-        output.apply(.outputStarted, at: 30)
-        output.apply(.silence, at: 90)
-        output.apply(.outputStopped, at: 91)
-        #expect(output.nextChange(at: 91) == nil)
+        state.apply(.outputStarted, at: 30)
+        state.apply(.silence, at: 90)
+        state.apply(.outputStopped, at: 91)
+        #expect(state.output.soundWindowExpiresAt(at: 91) == nil)
     }
 
     @Test func interruptionAndRouteEventsDoNotTouchTheStream() {
@@ -378,15 +396,15 @@ struct MediaStateTests {
             actions: [.seekTo], positionMs: 0, updatedMs: 0, durationMs: 3_600_000, source: .bridge)
         var state = MediaState()
         playing(&state, session, at: 100)
-        #expect(state.elapsedSeconds(at: 100) == 0)
-        #expect(state.elapsedSeconds(at: 400) == 300)
+        #expect(state.positionSeconds(at: 100) == 0)
+        #expect(state.positionSeconds(at: 400) == 300)
         // A paused session, or one that is not heard, stands still.
         state.update(session: musicSession(state: 2, positionMs: 300_000, updatedMs: 0, source: .bridge), at: 400)
-        #expect(state.elapsedSeconds(at: 900) == 300)
+        #expect(state.positionSeconds(at: 900) == 300)
         // Another frame states the position afresh.
         state.update(session: musicSession(positionMs: 10_000, updatedMs: 0, source: .bridge), at: 900)
         state.apply(.outputStarted, at: 900)
-        #expect(state.elapsedSeconds(at: 910) == 20)
+        #expect(state.positionSeconds(at: 910) == 20)
     }
 
     @Test func thePositionStandsStillWhenNothingPlays() {
@@ -395,20 +413,20 @@ struct MediaStateTests {
         var state = MediaState()
         // The session says it plays and the output runs nothing: no time counts.
         state.update(session: session, at: 100)
-        #expect(state.elapsedSeconds(at: 340) == 60)
+        #expect(state.positionSeconds(at: 340) == 60)
         // The stream starts: the position moves from where it stood.
         state.apply(.outputStarted, at: 340)
-        #expect(state.elapsedSeconds(at: 355) == 75)
+        #expect(state.positionSeconds(at: 355) == 75)
         // It stops and is released, and the guest is quiesced for a long time.
         state.apply(.outputStopped, at: 355)
         state.apply(.outputReleased, at: 356)
-        #expect(state.elapsedSeconds(at: 900) == 75)
+        #expect(state.positionSeconds(at: 900) == 75)
         // It runs again: from there.
         state.apply(.outputStarted, at: 900)
-        #expect(state.elapsedSeconds(at: 910) == 85)
+        #expect(state.positionSeconds(at: 910) == 85)
         // A session that stops playing stops the count too.
         state.update(session: musicSession(state: 2, positionMs: 85_000, updatedMs: 0, source: .bridge), at: 910)
-        #expect(state.elapsedSeconds(at: 2_000) == 85)
+        #expect(state.positionSeconds(at: 2_000) == 85)
     }
 
     @Test func androidsClockCarriesOnlyWhatPlayedSinceTheRead() {
@@ -416,12 +434,12 @@ struct MediaStateTests {
         let session = musicSession(positionMs: 100_000, updatedMs: 900_000)
         state.update(session: session, uptimeMs: 1_000_000, at: 100)
         // Android says the position was taken 100 s before the read.
-        #expect(state.elapsedSeconds(at: 100) == 200)
+        #expect(state.positionSeconds(at: 100) == 200)
         // The output has not run since: the host's time does not count.
-        #expect(state.elapsedSeconds(at: 700) == 200)
+        #expect(state.positionSeconds(at: 700) == 200)
         state.apply(.outputStarted, at: 700)
         state.apply(.outputStopped, at: 710)
-        #expect(state.elapsedSeconds(at: 5_000) == 210)
+        #expect(state.positionSeconds(at: 5_000) == 210)
     }
 
     @Test func theGuestsUptimeIsUntrusted() {
@@ -435,8 +453,8 @@ struct MediaStateTests {
             #expect(uptime >= 0)
         }
         #expect(state.androidUptimeMs(at: 102) == Int64.max)
-        #expect(state.elapsedSeconds(at: 100) == 10)
-        let elapsed = try! #require(state.elapsedSeconds(at: 102))
+        #expect(state.positionSeconds(at: 100) == 10)
+        let elapsed = try! #require(state.positionSeconds(at: 102))
         #expect(elapsed >= 10 && elapsed <= 12)
         // A negative time is no time.
         var none = MediaState()
@@ -453,11 +471,126 @@ struct MediaStateTests {
         state.apply(.outputStarted, at: 100)
         #expect(state.androidUptimeMs(at: 100) == 1_000_000)
         #expect(state.androidUptimeMs(at: 160) == 1_060_000)
-        #expect(state.elapsedSeconds(at: 100) == 200)
-        #expect(state.elapsedSeconds(at: 160) == 260)
+        #expect(state.positionSeconds(at: 100) == 200)
+        #expect(state.positionSeconds(at: 160) == 260)
         // A paused session stands still.
         state.update(session: musicSession(state: 2, positionMs: 100_000, updatedMs: 900_000), at: 160)
-        #expect(state.elapsedSeconds(at: 400) == 100)
+        #expect(state.positionSeconds(at: 400) == 100)
+    }
+
+    // MARK: One definition of the position
+
+    @Test func aSilentOutputFreezesThePositionAndASkipIsFromThere() {
+        // N7: the output was reported silent; a bridge frame at 60 s with rate
+        // one arrives, and 240 s later a Skip Forward must land at 75 s, not
+        // at the 315 s that counting the silent time would give.
+        let session = musicSession(
+            actions: [.seekTo], positionMs: 60_000, updatedMs: 0, durationMs: 3_600_000, source: .bridge)
+        var state = MediaState()
+        state.apply(.outputStarted, at: 100)
+        state.apply(.silence, at: 160)
+        state.update(session: session, at: 160)
+        #expect(!state.position!.isAdvancing)
+        #expect(state.positionSeconds(at: 400) == 60)
+        #expect(NowPlayingPlan.op(for: .skipForward(seconds: 15), state: state, now: 400) == .seek(positionMs: 75_000))
+        // Sound again: the position moves from where it stood.
+        state.apply(.sound, at: 400)
+        #expect(state.positionSeconds(at: 410) == 70)
+    }
+
+    @Test func aMetadataOnlyUpdateKeepsThePositionItHasComeToStandAt() {
+        // N13: a title-only frame that omits Android's clock must not read the
+        // position afresh (84 s would become 0 s, or count quiesced time).
+        let first = musicSession(positionMs: 0, updatedMs: 20_000)
+        var state = MediaState()
+        state.update(session: first, uptimeMs: 100_000, at: 100)
+        state.apply(.outputStarted, at: 100)
+        #expect(state.positionSeconds(at: 100) == 80)
+        var retitled = first
+        retitled.title = "Another title"
+        state.update(session: retitled, at: 104)
+        #expect(state.positionSeconds(at: 104) == 84)
+        #expect(state.positionSeconds(at: 106) == 86)
+        // After the stream stopped and the guest was quiesced for a long time.
+        state.apply(.outputStopped, at: 110)
+        state.apply(.outputReleased, at: 111)
+        state.quiesced(at: 112)
+        retitled.title = "A third"
+        state.update(session: retitled, at: 5_000)
+        #expect(state.positionSeconds(at: 5_000) == 90)
+        // A frame that changes the position reads afresh, from Android's clock.
+        state.update(session: musicSession(positionMs: 5_000, updatedMs: 20_000), at: 5_001)
+        #expect(state.positionSeconds(at: 5_001) == 5 + (100_000 + 4_901_000 - 20_000) / 1000.0)
+    }
+
+    @Test func thePositionNeverMovesWhileTheGuestIsQuiescedOrPaused() {
+        let session = musicSession(positionMs: 10_000, updatedMs: 0, source: .bridge)
+        var state = MediaState()
+        state.update(session: session, at: 100)
+        state.apply(.outputStarted, at: 100)
+        #expect(state.positionSeconds(at: 110) == 20)
+        state.quiesced(at: 110)
+        #expect(state.positionSeconds(at: 9_000) == 20)
+        // A start that reaches a guest that is not live changes nothing.
+        state.apply(.outputStarted, guestLive: false, at: 9_000)
+        #expect(state.positionSeconds(at: 9_010) == 20)
+        state.update(session: musicSession(state: 2, positionMs: 20_000, source: .bridge), at: 9_020)
+        state.apply(.outputStarted, at: 9_020)
+        #expect(state.positionSeconds(at: 9_100) == 20)
+    }
+
+    // MARK: Evidence ages
+
+    @Test func aFreshBufferingFrameIsEvidenceBeforeAnyStreamStarted() {
+        // N11: BUFFERING arrives on the first playback after a guest start,
+        // with no PCM stream yet; a route loss 0.4 s later must find evidence.
+        var state = MediaState()
+        state.update(session: musicSession(state: AndroidPlayback.buffering), at: 100)
+        #expect(state.isActive(at: 100.4))
+        #expect(state.isActive(at: 125))
+        #expect(!state.isActive(at: 125.1))
+    }
+
+    @Test func aFrameThatRepeatsWhatTheSessionSaidDoesNotRenewTheEvidence() {
+        // The stale-state item: a PLAYING frame 0.2 s after the stream was
+        // released must not authorise a Pause ten minutes later.
+        var state = mediaState(musicSession(), at: 100)
+        state.apply(.outputStopped, at: 110)
+        state.apply(.outputReleased, at: 110)
+        #expect(state.isActive(at: 110))
+        state.update(session: musicSession(), at: 110.2)
+        #expect(state.isActive(at: 120))
+        #expect(!state.isActive(at: 120.1))
+        state.update(session: musicSession(), at: 710.2)
+        #expect(!state.isActive(at: 710.2))
+        state.update(session: musicSession(title: "Same, retitled"), at: 710.4)
+        #expect(!state.isActive(at: 710.4))
+        // The session playing afresh (it paused, then plays) is evidence again.
+        state.update(session: musicSession(state: 2), at: 711)
+        state.update(session: musicSession(), at: 712)
+        #expect(state.isActive(at: 712))
+    }
+
+    @Test func aSoundingOutputIsEvidenceForAsLongAsItRunsAndTenSecondsAfter() {
+        var state = mediaState(musicSession(), at: 100)
+        #expect(state.isActive(at: 100_000))
+        state.apply(.outputStopped, at: 200)
+        #expect(state.isActive(at: 210))
+        #expect(!state.isActive(at: 210.1))
+        // The wait of a buffering session is longer.
+        var waiting = mediaState(musicSession(state: AndroidPlayback.buffering), at: 100)
+        waiting.apply(.outputStopped, at: 200)
+        #expect(waiting.isActive(at: 210.1))
+        #expect(!waiting.isActive(at: 225.1))
+    }
+
+    @Test func silenceEndsEvidenceAndASessionThatIsNotMediaHasNone() {
+        var state = mediaState(musicSession(), at: 100)
+        state.apply(.silence, at: 160)
+        #expect(!state.isActive(at: 160))
+        #expect(!mediaState(musicSession(usage: 14), at: 100).isActive(at: 100))
+        #expect(!mediaState(musicSession(state: 2), at: 100).isActive(at: 100))
+        #expect(!mediaState(musicSession(playbackType: 2), at: 100).isActive(at: 100))
     }
 
     @Test func castingAndGameUsageNeverEarnACard() {
@@ -487,18 +620,25 @@ struct MediaStateTests {
         #expect(MediaSession.isPackageName(String(repeating: "a", count: 255)))
     }
 
+    /// Where a session read when Android's clock said `uptimeMs` stands.
+    private func read(_ session: MediaSession, uptimeMs: Int64?) -> Double? {
+        var state = MediaState()
+        state.update(session: session, uptimeMs: uptimeMs, at: 100)
+        return state.positionSeconds(at: 100)
+    }
+
     @Test func thePositionIsCarriedForwardWhilePlayingAndBounded() {
         let playing = musicSession(positionMs: 10_000, updatedMs: 5_000, speed: 2)
-        #expect(playing.elapsedSeconds(atUptimeMs: 8_000) == 16)
-        #expect(playing.elapsedSeconds(atUptimeMs: nil) == 10)
-        #expect(playing.elapsedSeconds(atUptimeMs: 4_000) == 10)
+        #expect(read(playing, uptimeMs: 8_000) == 16)
+        #expect(read(playing, uptimeMs: nil) == 10)
+        #expect(read(playing, uptimeMs: 4_000) == 10)
         // A day at most, whatever the figures say.
         let stale = musicSession(positionMs: 0, updatedMs: 1)
-        #expect(stale.elapsedSeconds(atUptimeMs: Int64.max) == 86_400.0)
-        #expect(musicSession(state: 2, positionMs: 10_000, updatedMs: 5_000).elapsedSeconds(atUptimeMs: 99_000) == 10)
-        #expect(musicSession(positionMs: -1).elapsedSeconds(atUptimeMs: 1) == nil)
+        #expect(read(stale, uptimeMs: Int64.max) == 86_400.0)
+        #expect(read(musicSession(state: 2, positionMs: 10_000, updatedMs: 5_000), uptimeMs: 99_000) == 10)
+        #expect(read(musicSession(positionMs: -1), uptimeMs: 1) == nil)
         let bounded = musicSession(positionMs: 59_000, updatedMs: 1_000, durationMs: 60_000)
-        #expect(bounded.elapsedSeconds(atUptimeMs: 31_000) == 60)
+        #expect(read(bounded, uptimeMs: 31_000) == 60)
     }
 
     @Test func theRateIsTheSpeedWhilePlayingAndZeroOtherwise() {
@@ -521,7 +661,7 @@ struct MediaStateTests {
         #expect(musicSession(state: AndroidPlayback.rewinding, speed: .nan).playbackRate == -1)
         let rewinding = musicSession(
             state: AndroidPlayback.rewinding, positionMs: 100_000, updatedMs: 10_000, speed: -2)
-        #expect(rewinding.elapsedSeconds(atUptimeMs: 20_000) == 80)
-        #expect(rewinding.elapsedSeconds(atUptimeMs: 1_000_000) == 0)
+        #expect(read(rewinding, uptimeMs: 20_000) == 80)
+        #expect(read(rewinding, uptimeMs: 1_000_000) == 0)
     }
 }

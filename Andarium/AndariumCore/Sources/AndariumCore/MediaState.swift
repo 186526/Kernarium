@@ -153,30 +153,6 @@ public struct MediaSession: Equatable, Sendable {
         return !segmentStart
     }
 
-    /// The position in seconds at `uptimeMs` of Android's elapsed real time,
-    /// carried forward at the session's speed while it plays; nil when the
-    /// session does not know its position. Never negative, never past a
-    /// known duration. The carry is bounded to a day, so a stale or forged
-    /// update time cannot throw the figure far.
-    public func elapsedSeconds(atUptimeMs uptimeMs: Int64?) -> Double? {
-        // Both times are positive here, so the difference cannot overflow.
-        guard let uptimeMs, updatedMs > 0, uptimeMs > updatedMs else { return elapsedSeconds(carriedMs: 0) }
-        return elapsedSeconds(carriedMs: Double(uptimeMs - updatedMs))
-    }
-
-    /// The position in seconds `carriedMs` after the one the session states,
-    /// carried at its rate while it plays; nil when it does not know its
-    /// position. The carry is bounded to a day.
-    public func elapsedSeconds(carriedMs: Double) -> Double? {
-        guard positionMs >= 0 else { return nil }
-        var position = Double(positionMs)
-        if isPlaying, carriedMs.isFinite {
-            position += min(max(carriedMs, 0), Self.carryLimitMs) * playbackRate
-        }
-        if durationMs > 0 { position = min(position, Double(durationMs)) }
-        return max(position, 0) / 1000
-    }
-
     /// What iOS extrapolates the position by: the speed while the state is
     /// playing, else 0, bounded to 16 either way. A session that waits
     /// (buffering, connecting) stands still, and Media3 reports speed 0 there;
@@ -193,7 +169,6 @@ public struct MediaSession: Equatable, Sendable {
         return min(speed, Self.speedLimit)
     }
 
-    static let carryLimitMs = 24.0 * 3600 * 1000
     /// The fastest rate the host passes on.
     static let speedLimit = 16.0
 }
@@ -210,7 +185,8 @@ public enum AudioEvent: Equatable, Sendable {
     case outputReleased
     /// A running stream has played 60 s of digital silence.
     case silence
-    /// A stream that was reported silent played sound again.
+    /// The output played sound again after it was reported silent, on any
+    /// stream, or its sound device was reset.
     case sound
     /// Another app, a call or Siri took the audio session.
     case interruptionBegan
@@ -221,230 +197,373 @@ public enum AudioEvent: Equatable, Sendable {
     case routeLost
 }
 
-/// Whether the guest's sound reaches the host's output: a stream running, or
-/// one that ran within `window`, and not an output that is digitally silent.
+/// Whether the guest's sound reaches the host's output: the state of its
+/// stream, and whether the output is digitally silent.
 ///
 /// Silence is a fact of the output, not of a stream. The runtime reports
 /// `silence` once, when a running stream has played 60 s of digital silence,
 /// and `sound` at the first audible period after it on any stream, a new one
-/// included. So the output is sounding until `silence` and silent until
-/// `sound`; streams that open, stop, release or replace one another change
-/// nothing, and a guest that reopens its stream inside each grace stays
-/// silent. A guest restart clears it (`MediaState.reset`).
-public struct AudioOutput: Equatable, Sendable {
+/// included, and when the sound device is reset. So the output is sounding
+/// until `silence` and silent until `sound`; streams that open, stop, release
+/// or replace one another change nothing, and a guest that reopens its stream
+/// inside each grace stays silent. A guest restart clears it
+/// (`MediaState.reset`). `silence` latches whatever the stream is doing: a
+/// word about a stream that has just stopped is still a word about the output.
+public struct OutputState: Equatable, Sendable {
     /// How recently the stream must have run: Android's output standby
     /// releases the device about this long after the last sound.
-    public static let window = 3.0
+    public static let stopWindow = 3.0
 
-    public private(set) var running = false
-    public private(set) var stoppedAt: Double?
-    /// When the last stream stopped or was released; nil while one runs and
-    /// before any did.
-    public private(set) var endedAt: Double?
+    public enum Stream: Equatable, Sendable {
+        /// No stream: none started in this run, or the last was released.
+        case idle
+        case running
+        /// The stream stopped at this time, and may start again.
+        case stopped(at: Double)
+    }
+
+    public internal(set) var stream = Stream.idle
     /// The runtime reported silence, and no sound has been reported since.
-    public private(set) var silent = false
+    public internal(set) var silent = false
 
     public init() {}
 
-    /// Applies an output event at `now` (seconds on a monotonic clock).
-    /// Interruption and route events say nothing about the stream.
-    public mutating func apply(_ event: AudioEvent, at now: Double) {
-        switch event {
-        case .outputStarted:
-            running = true
-            stoppedAt = nil
-            endedAt = nil
-        case .outputStopped:
-            guard running else { return }
-            running = false
-            stoppedAt = now
-            endedAt = now
-        case .outputReleased:
-            if running { endedAt = now }
-            running = false
-            stoppedAt = nil
-        case .silence:
-            // Said of a running stream: a late word about a stream that has
-            // gone says nothing.
-            guard running else { return }
-            silent = true
-        case .sound:
-            silent = false
-        case .interruptionBegan, .interruptionEnded, .routeLost:
-            break
-        }
-    }
-
-    /// Whether sound reaches the output at `now`.
+    /// Whether sound reaches the output at `now`: a stream running, or one
+    /// that stopped within `stopWindow`, and the output not silent.
     public func isSounding(at now: Double) -> Bool {
         guard !silent else { return false }
-        if running { return true }
-        guard let stoppedAt else { return false }
-        return max(now - stoppedAt, 0) <= Self.window
+        switch stream {
+        case .running: return true
+        case .stopped(let at): return max(now - at, 0) <= Self.stopWindow
+        case .idle: return false
+        }
     }
 
     /// When the output's verdict next changes by itself, so that a policy can
     /// look again then (a time that is `now` itself counts: the verdict
     /// changes just after it); nil when nothing is waiting on time.
-    public func nextChange(at now: Double) -> Double? {
-        guard !running, !silent, let stoppedAt else { return nil }
-        let end = stoppedAt + Self.window
+    public func soundWindowExpiresAt(at now: Double) -> Double? {
+        guard !silent, case .stopped(let at) = stream else { return nil }
+        let end = at + Self.stopWindow
         return end >= now ? end : nil
     }
 }
 
+/// Why the host believes the session's media plays or is about to, which is
+/// what authorises a Pause, and a Play to follow it. A session's last word
+/// alone is not evidence: it ages.
+public enum ActiveEvidence: Equatable, Sendable {
+    case none
+    /// A stream runs, audibly, under a session that says it plays.
+    case sounding
+    /// The stream is not running but the session said it plays, or waits, at
+    /// `originAt`, and that stands for `bound` seconds. A frame that repeats
+    /// what the session said before does not renew it.
+    case fresh(originAt: Double, bound: Double)
+
+    public func isActive(at now: Double) -> Bool {
+        switch self {
+        case .none: return false
+        case .sounding: return true
+        case .fresh(let originAt, let bound): return max(now - originAt, 0) <= bound
+        }
+    }
+}
+
+/// Whether the session keeps its card (and its right to wake the guest) after
+/// it stopped playing: for `MediaState.cardRetention` from the end of the
+/// playing.
+public enum CardRetention: Equatable, Sendable {
+    case none
+    /// The package's media plays now, or stopped within the sound window.
+    case playing(package: String)
+    /// The package's media played until `endedAt`.
+    case kept(package: String, endedAt: Double)
+}
+
+/// Android's elapsed real time as the host last read it, with the host's own
+/// clock then, so that Android's time now can be told from either.
+public struct AndroidClock: Equatable, Sendable {
+    public var androidMs: Int64
+    public var hostAt: Double
+
+    /// Android's elapsed real time at `now`. It saturates and is never
+    /// negative, whatever the guest said.
+    public func uptimeMs(at now: Double) -> Int64 {
+        let carried = Int64(min(max(now - hostAt, 0), 24 * 3600) * 1000)
+        let (sum, overflow) = androidMs.addingReportingOverflow(carried)
+        return overflow ? Int64.max : max(sum, 0)
+    }
+}
+
+/// The one definition of where the session's playback is. A reading anchors
+/// it; from there it moves at the session's rate only while the session plays
+/// local media AND the guest's output runs AND the output is not silent, and
+/// it stands where it was when any of those stops.
+public struct PlaybackPosition: Equatable, Sendable {
+    /// What the carry from a reading to now is bounded to, a day: a stale or
+    /// forged update time cannot throw the figure far.
+    public static let carryLimitMs = 24.0 * 3600 * 1000
+
+    struct Advancing: Equatable, Sendable {
+        var since: Double
+        var rate: Double
+    }
+
+    public private(set) var anchorMs: Double
+    private var remainingCarryMs: Double
+    private var durationMs: Int64
+    private var advancing: Advancing?
+
+    init(anchorMs: Double, remainingCarryMs: Double, durationMs: Int64) {
+        self.anchorMs = anchorMs
+        self.remainingCarryMs = remainingCarryMs
+        self.durationMs = durationMs
+    }
+
+    public var isAdvancing: Bool { advancing != nil }
+
+    private static func clamp(_ ms: Double, durationMs: Int64) -> Double {
+        var value = ms
+        if durationMs > 0 { value = min(value, Double(durationMs)) }
+        return max(value, 0)
+    }
+
+    private func moved(to now: Double) -> (anchorMs: Double, remainingCarryMs: Double) {
+        guard let advancing else { return (anchorMs, remainingCarryMs) }
+        let used = min(max(now - advancing.since, 0) * 1000, remainingCarryMs)
+        return (Self.clamp(anchorMs + used * advancing.rate, durationMs: durationMs), max(remainingCarryMs - used, 0))
+    }
+
+    /// Counts the time the position moved up to `now`, before a change.
+    mutating func freeze(at now: Double) {
+        guard advancing != nil else { return }
+        (anchorMs, remainingCarryMs) = moved(to: now)
+        advancing = nil
+    }
+
+    /// A title or another field changed under a reading that did not: the
+    /// position stays where it is, within the new duration.
+    mutating func keep(durationMs newDuration: Int64) {
+        durationMs = newDuration
+        anchorMs = Self.clamp(anchorMs, durationMs: newDuration)
+    }
+
+    mutating func advance(from now: Double, rate: Double) { advancing = Advancing(since: now, rate: rate) }
+    mutating func stand() { advancing = nil }
+
+    public func seconds(at now: Double) -> Double { moved(to: now).anchorMs / 1000 }
+
+    static func reading(of session: MediaSession, carryMs: Double) -> PlaybackPosition {
+        PlaybackPosition(
+            anchorMs: clamp(Double(session.positionMs) + carryMs * session.playbackRate, durationMs: session.durationMs),
+            remainingCarryMs: max(carryLimitMs - carryMs, 0), durationMs: session.durationMs)
+    }
+}
+
 /// What the host knows of Android's media: the chosen session as last read,
-/// and the output's state. A value that the policy and the Now Playing plan
-/// both read, with every time on one monotonic clock the caller supplies.
+/// the output's state, and what follows from them, kept as facts that carry
+/// their own age. A value that the policy and the Now Playing plan both read,
+/// with every time on one monotonic clock the caller supplies.
 public struct MediaState: Equatable, Sendable {
     /// How long a session that played keeps its card, from when it stopped
     /// playing (`isPlayingNow`).
     public static let cardRetention = 10.0 * 60
 
     public private(set) var session: MediaSession?
-    public private(set) var output = AudioOutput()
-    /// The app whose media last played, and when it was last known to: the
-    /// card's retention runs from the end of the playing.
-    private var lastPlayed: Played?
-    /// Android's elapsed real time when the session was read, and the host's
-    /// own clock then, so that Android's time now can be told from either.
-    private var clock: Clock?
-    /// When the host read the session: a session that states no time of its
-    /// own (a frame of the media bridge) states its position as of then.
-    private var readAt: Double?
-    /// What carries the stated position to now: the carry the session's own
-    /// time and Android's clock gave at the read, and the time since the read
-    /// that the session played and the output ran (`isAdvancing`). Nothing is
-    /// carried while the playing stops: the stream stops or is released, the
-    /// guest is quiesced.
-    private var carryBaseMs = 0.0
-    private var playedMs = 0.0
-    private var advancingSince: Double?
-
-    private struct Played: Equatable, Sendable {
-        var package: String
-        var at: Double
-    }
-
-    private struct Clock: Equatable, Sendable {
-        var androidMs: Int64
-        var hostAt: Double
-    }
+    public private(set) var output = OutputState()
+    public private(set) var evidence = ActiveEvidence.none
+    public private(set) var card = CardRetention.none
+    public private(set) var position: PlaybackPosition?
+    public private(set) var androidClock: AndroidClock?
 
     public init() {}
 
-    /// The session the host reads now, or nil when there is none.
-    /// `uptimeMs` is Android's elapsed real time when it was read; the
-    /// guest's figure is untrusted, and a negative one is not a time.
-    public mutating func update(session: MediaSession?, uptimeMs: Int64? = nil, at now: Double) {
-        credit(at: now)
-        self.session = session
-        if let uptimeMs, uptimeMs >= 0 { clock = Clock(androidMs: uptimeMs, hostAt: now) }
-        readAt = session == nil ? nil : now
-        // A session that states when its position was taken is carried from
-        // then to the Android time of this reading; both are positive, so the
-        // difference cannot overflow.
-        carryBaseMs = 0
-        if let session, session.updatedMs > 0, let uptimeMs, uptimeMs > session.updatedMs {
-            carryBaseMs = Double(uptimeMs - session.updatedMs)
-        }
-        playedMs = 0
-        advancingSince = nil
-        advance(at: now)
-        if session == nil { lastPlayed = nil }
-        credit(at: now)
-    }
-
-    public mutating func apply(_ event: AudioEvent, at now: Double) {
-        credit(at: now)
-        settle(at: now)
-        output.apply(event, at: now)
-        advance(at: now)
-        credit(at: now)
-    }
-
-    /// Whether the position moves: the session plays and the output runs.
-    private var isAdvancing: Bool { (session?.isPlaying ?? false) && output.running }
-
-    /// Counts the time the position moved up to `now`, before a change.
-    private mutating func settle(at now: Double) {
-        if let since = advancingSince { playedMs += max(now - since, 0) * 1000 }
-        advancingSince = nil
-    }
-
-    /// Starts counting, after a change, if the position moves.
-    private mutating func advance(at now: Double) {
-        advancingSince = isAdvancing ? now : nil
-    }
-
-    /// Nothing is known: the run ended, or the guest restarted.
-    public mutating func reset() {
-        self = MediaState()
-    }
+    // MARK: Questions
 
     /// Whether the session plays and its sound reaches the output at `now`:
     /// the one state the card, the Toggle and the wake read.
     public func isPlayingNow(at now: Double) -> Bool {
-        guard let session else { return false }
-        return MediaRule.refusal(of: session) == nil && output.isSounding(at: now)
-    }
-
-    /// Notes that the media plays at `now`, before a change ends it: a track
-    /// that has played for a quarter of an hour with no update ends its play
-    /// when it is paused, not when it was last read.
-    private mutating func credit(at now: Double) {
-        guard let session, isPlayingNow(at: now) else { return }
-        lastPlayed = Played(package: session.package, at: now)
+        guard let session, MediaRule.refusal(of: session) == nil else { return false }
+        return output.isSounding(at: now)
     }
 
     /// Whether a session that is not playing still has its card: its media
     /// played within `cardRetention` of `now`, and the session is still the
     /// app that played.
     public func cardIsKept(at now: Double) -> Bool {
+        guard let session, MediaRule.mediaRefusal(of: session) == nil else { return false }
         if isPlayingNow(at: now) { return true }
-        guard let session, let lastPlayed, lastPlayed.package == session.package else { return false }
-        return max(now - lastPlayed.at, 0) <= Self.cardRetention
+        switch card {
+        case .none:
+            return false
+        case .playing(let package):
+            guard package == session.package, case .stopped(let at) = output.stream else { return false }
+            return max(now - (at + OutputState.stopWindow), 0) <= Self.cardRetention
+        case .kept(let package, let endedAt):
+            return package == session.package && max(now - endedAt, 0) <= Self.cardRetention
+        }
     }
+
+    /// Whether the host has current reason to believe the media plays.
+    public func isActive(at now: Double) -> Bool { evidence.isActive(at: now) }
 
     /// Android's elapsed real time at `now` on the host's clock, from the
-    /// reading that told it; nil when nothing did. It saturates and is never
-    /// negative, whatever the guest said.
-    public func androidUptimeMs(at now: Double) -> Int64? {
-        guard let clock else { return nil }
-        let carried = Int64(min(max(now - clock.hostAt, 0), 24 * 3600) * 1000)
-        let (sum, overflow) = clock.androidMs.addingReportingOverflow(carried)
-        return overflow ? Int64.max : max(sum, 0)
+    /// reading that told it; nil when nothing did.
+    public func androidUptimeMs(at now: Double) -> Int64? { androidClock?.uptimeMs(at: now) }
+
+    /// The session's position now, in seconds, or nil when it does not know
+    /// it. The one definition: a Now Playing card and a relative skip both
+    /// read it.
+    public func positionSeconds(at now: Double) -> Double? { position?.seconds(at: now) }
+
+    /// Whether the position moves: the guest's output runs, not silent, under
+    /// a session that plays local media at a rate.
+    private var positionMoves: Bool {
+        guard let session, MediaRule.mediaRefusal(of: session) == nil else { return false }
+        return session.playbackRate != 0 && output.stream == .running && !output.silent
     }
 
-    /// The session's position now, in seconds: the position it states carried
-    /// forward at its rate. A session that states the time of its position
-    /// (the dump's `updated`) is carried to the Android time it was read at;
-    /// one that states none states its position as of when the host read it.
-    /// From there the position moves only while the session plays and the
-    /// output runs, and stands where it was when that stops.
-    public func elapsedSeconds(at now: Double) -> Double? {
-        guard let session else { return nil }
-        var carried = carryBaseMs + playedMs
-        if let advancingSince { carried += max(now - advancingSince, 0) * 1000 }
-        return session.elapsedSeconds(carriedMs: carried)
+    // MARK: Changes
+
+    /// The session the host reads now, or nil when there is none. `uptimeMs`
+    /// is Android's elapsed real time when it was read; the guest's figure is
+    /// untrusted, and a negative one is not a time. `guestLive` says the guest
+    /// runs: a session read of a guest that is quiesced is no evidence.
+    public mutating func update(session newSession: MediaSession?, uptimeMs: Int64? = nil, guestLive: Bool = true, at now: Double) {
+        begin(at: now)
+        let old = session
+        session = newSession
+        if let uptimeMs, uptimeMs >= 0 { androidClock = AndroidClock(androidMs: uptimeMs, hostAt: now) }
+        anchor(old: old, new: newSession, uptimeMs: uptimeMs, at: now)
+        reviseEvidence(old: old, new: newSession, guestLive: guestLive, at: now)
+        end(at: now)
     }
 
-    /// How recently a stream may have ended for the media to count as still
-    /// playing without a read of the session after it: the session lags the
-    /// sound.
-    public static let evidenceWindow = 10.0
+    public mutating func apply(_ event: AudioEvent, guestLive: Bool = true, at now: Double) {
+        begin(at: now)
+        let playsMedia = session.map { MediaRule.refusal(of: $0) == nil } ?? false
+        switch event {
+        case .outputStarted:
+            // A start that reaches a guest already quiesced says nothing.
+            guard guestLive else { break }
+            output.stream = .running
+            evidence = output.silent ? .none : (playsMedia ? .sounding : evidence)
+        case .outputStopped:
+            guard output.stream == .running else { break }
+            output.stream = .stopped(at: now)
+            if evidence == .sounding { evidence = .fresh(originAt: now, bound: MediaRule.grace(for: session)) }
+        case .outputReleased:
+            let wasRunning = output.stream == .running
+            output.stream = .idle
+            if wasRunning, evidence == .sounding { evidence = .fresh(originAt: now, bound: MediaRule.grace(for: session)) }
+        case .silence:
+            output.silent = true
+            evidence = .none
+        case .sound:
+            output.silent = false
+            if guestLive, output.stream == .running, playsMedia { evidence = .sounding }
+        case .interruptionBegan, .interruptionEnded, .routeLost:
+            break
+        }
+        end(at: now)
+    }
 
-    /// Whether the media was playing, on current evidence and not on the
-    /// session's last word alone: it is local media that the session says
-    /// plays, and the stream runs, or ended only just now, or the session was
-    /// read after it ended and still says so. A session that says PLAYING
-    /// long after its stream stopped and was released, with no read since,
-    /// is stale.
-    public func wasPlaying(at now: Double) -> Bool {
-        guard let session, MediaRule.refusal(of: session) == nil else { return false }
-        if output.running { return true }
-        guard let endedAt = output.endedAt else { return false }
-        if let readAt, readAt > endedAt { return true }
-        return max(now - endedAt, 0) <= Self.evidenceWindow
+    /// The guest was quiesced at `now`: nothing plays, and what plays after
+    /// the wake is new.
+    public mutating func quiesced(at now: Double) {
+        begin(at: now)
+        output.stream = .idle
+        evidence = .none
+        end(at: now)
+    }
+
+    /// Nothing is known: the run ended, or the guest restarted.
+    public mutating func reset() { self = MediaState() }
+
+    // MARK: Bookkeeping around a change
+
+    /// Before a change: age what ages, credit the card for what played until
+    /// now, and count the time the position moved.
+    private mutating func begin(at now: Double) {
+        if case .fresh(let originAt, let bound) = evidence, max(now - originAt, 0) > bound { evidence = .none }
+        if let session, isPlayingNow(at: now) {
+            card = .kept(package: session.package, endedAt: now)
+        } else if case .playing(let package) = card, case .stopped(let at) = output.stream,
+                  max(now - at, 0) > OutputState.stopWindow {
+            card = .kept(package: package, endedAt: at + OutputState.stopWindow)
+        }
+        position?.freeze(at: now)
+    }
+
+    /// After a change: the card follows what plays, and the position moves
+    /// again if it should.
+    private mutating func end(at now: Double) {
+        if let session, isPlayingNow(at: now) {
+            card = .playing(package: session.package)
+        } else if let session, MediaRule.mediaRefusal(of: session) == nil {
+            if case .playing(let package) = card {
+                card = package == session.package ? .kept(package: package, endedAt: now) : .none
+            }
+        } else {
+            card = .none
+        }
+        if positionMoves, let session { position?.advance(from: now, rate: session.playbackRate) } else { position?.stand() }
+    }
+
+    /// Anchors the position on a reading. A session that states when its
+    /// position was taken (the dump's `updated`) is carried to the Android
+    /// time it was read at; one that states none (a frame of the media bridge)
+    /// states its position as of the host's reading. A reading that changes
+    /// nothing of the position, a title say, keeps the position as it has
+    /// come to stand.
+    private mutating func anchor(old: MediaSession?, new: MediaSession?, uptimeMs: Int64?, at now: Double) {
+        guard let new, new.positionMs >= 0 else {
+            position = nil
+            return
+        }
+        if uptimeMs == nil, new.updatedMs > 0, position != nil, let old,
+           old.package == new.package, old.state == new.state, old.positionMs == new.positionMs,
+           old.updatedMs == new.updatedMs, old.speed == new.speed {
+            position?.keep(durationMs: new.durationMs)
+            return
+        }
+        var carryMs = 0.0
+        if new.updatedMs > 0, new.playbackRate != 0 {
+            let reference = (uptimeMs.map { $0 >= 0 } ?? false) ? uptimeMs : androidClock?.uptimeMs(at: now)
+            // Both times are positive here, so the difference cannot overflow.
+            if let reference, reference > new.updatedMs {
+                carryMs = min(Double(reference - new.updatedMs), PlaybackPosition.carryLimitMs)
+            }
+        }
+        position = PlaybackPosition.reading(of: new, carryMs: carryMs)
+    }
+
+    /// What a read of the session says of whether the media plays. A frame
+    /// that says what the last one said renews nothing.
+    private mutating func reviseEvidence(old: MediaSession?, new: MediaSession?, guestLive: Bool, at now: Double) {
+        guard guestLive, let new, MediaRule.refusal(of: new) == nil else {
+            evidence = .none
+            return
+        }
+        if output.stream == .running {
+            evidence = output.silent ? .none : .sounding
+            return
+        }
+        let bound = MediaRule.grace(for: new)
+        guard !output.silent || AndroidPlayback.isWaiting(new.state) else {
+            evidence = .none
+            return
+        }
+        switch evidence {
+        case .fresh(let originAt, _):
+            evidence = .fresh(originAt: old?.package == new.package ? originAt : now, bound: bound)
+        case .sounding:
+            evidence = .fresh(originAt: now, bound: bound)
+        case .none:
+            let fresh = old == nil || old?.package != new.package || old?.isPlaying == false
+                || AndroidPlayback.isWaiting(new.state)
+            if fresh { evidence = .fresh(originAt: now, bound: bound) }
+        }
     }
 }

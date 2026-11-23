@@ -10,7 +10,7 @@ struct NowPlayingPlanTests {
         appLabel: String? = nil, sounding: Bool = true
     ) -> NowPlayingPlan? {
         NowPlayingPlan.make(
-            state: mediaState(session, sounding: sounding), mode: mode, now: now, uptimeMs: uptimeMs,
+            state: mediaState(session, uptimeMs: uptimeMs, sounding: sounding), mode: mode, now: now,
             appLabel: appLabel)
     }
 
@@ -124,7 +124,7 @@ struct NowPlayingPlanTests {
         #expect(card.elapsedSeconds == 16)
         var state = mediaState(musicSession(positionMs: 10_000, updatedMs: 1_000), at: 100)
         state.update(session: musicSession(state: 2, positionMs: 10_000, updatedMs: 1_000), at: 101)
-        #expect(NowPlayingPlan.make(state: state, mode: .media, now: 102, uptimeMs: 99_000)?.elapsedSeconds == 10)
+        #expect(NowPlayingPlan.make(state: state, mode: .media, now: 102)?.elapsedSeconds == 10)
     }
 
     @Test func theBridgeGivesADurationAndALiveStreamHasNone() throws {

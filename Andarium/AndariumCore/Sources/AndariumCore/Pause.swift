@@ -404,7 +404,7 @@ extension PauseController {
             // Headphones gone: the iOS convention is to pause, and nothing plays
             // by itself afterwards.
             cancelPendingPlay()
-            if let session = mediaState.session, mediaState.wasPlaying(at: media.now()) {
+            if let session = mediaState.session, mediaState.isActive(at: media.now()) {
                 send(PendingCommand(command: .pause, package: session.package), media)
             }
         case .outputStopped, .outputReleased, .silence, .sound:
@@ -607,7 +607,7 @@ extension PauseController {
     private func scheduleRecheck() {
         mediaPhase.recheck?.cancel()
         mediaPhase.recheck = nil
-        guard let media, phase == .media, let next = mediaState.output.nextChange(at: media.now()) else { return }
+        guard let media, phase == .media, let next = mediaState.output.soundWindowExpiresAt(at: media.now()) else { return }
         let wait = max(next - media.now(), 0) + Self.recheckSlack
         mediaPhase.recheck = media.timers.schedule(after: wait) { [weak self] in
             self?.mediaPhase.recheck = nil
@@ -639,7 +639,7 @@ extension PauseController {
         // An end that waited for the guest is overtaken: the interruption is
         // under way again, and its own end decides.
         if overtaken { mediaPhase.recovery?.ended = false }
-        if let session = mediaState.session, mediaState.wasPlaying(at: media.now()) {
+        if let session = mediaState.session, mediaState.isActive(at: media.now()) {
             var paused = false
             switch phase {
             case .foreground:

@@ -53,10 +53,9 @@ struct MediaGoldenTests {
     @Test func thePlayingSessionHasACardWithTheCarriedPosition() throws {
         let (dump, entry) = try chosen("")
         var state = MediaState()
-        state.update(session: entry.session, at: 100)
+        state.update(session: entry.session, uptimeMs: dump.elapsedMs, at: 100)
         state.apply(.outputStarted, at: 100)
-        let card = try #require(NowPlayingPlan.make(
-            state: state, mode: .media, now: 101, uptimeMs: dump.elapsedMs))
+        let card = try #require(NowPlayingPlan.make(state: state, mode: .media, now: 100))
         #expect(card.title == "Probe Tone One" && card.artist == "Probe Artist" && card.album == "Probe Album")
         #expect(card.playback == .playing && card.rate == 1)
         // 168 980 - 166 574 ms after position 0.
@@ -73,7 +72,9 @@ struct MediaGoldenTests {
         #expect(session.actions.rawValue == 7_340_029)
         #expect(session.title == "Probe Tone Two")
         #expect(MediaRule.refusal(of: session) == .notPlaying)
-        #expect(session.elapsedSeconds(atUptimeMs: dump.elapsedMs) == 29.085)
+        var state = MediaState()
+        state.update(session: session, uptimeMs: dump.elapsedMs, at: 100)
+        #expect(state.positionSeconds(at: 100) == 29.085)
         // Paused swaps PAUSE for PLAY, and PLAY_PAUSE keeps both on.
         #expect(NowPlayingPlan.commands(for: session).isSuperset(of: [.play, .pause, .togglePlayPause]))
         #expect(NowPlayingPlan.op(for: .togglePlayPause, state: mediaState(session), now: 100) == .play)

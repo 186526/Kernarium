@@ -226,8 +226,6 @@ public struct NowPlayingPlan: Equatable, Sendable {
 
     /// The card for `state` at `now`, or nil when none shows.
     ///
-    /// - `uptimeMs` is Android's elapsed real time, which carries a playing
-    ///   position forward.
     /// - `appLabel` is the owning app's label where the host knows it, and
     ///   stands for an empty title.
     ///
@@ -236,7 +234,7 @@ public struct NowPlayingPlan: Equatable, Sendable {
     /// does not reach the output, keeps its card, paused, for
     /// `MediaState.cardRetention` after it last played.
     public static func make(
-        state: MediaState, mode: BackgroundMode, now: Double, uptimeMs: Int64? = nil, appLabel: String? = nil
+        state: MediaState, mode: BackgroundMode, now: Double, appLabel: String? = nil
     ) -> NowPlayingPlan? {
         guard mode.passesMediaThrough, let session = state.session else { return nil }
         guard MediaRule.mediaRefusal(of: session) == nil else { return nil }
@@ -246,17 +244,13 @@ public struct NowPlayingPlan: Equatable, Sendable {
         // guest paused behind the edge, or one stuck playing) shows as
         // paused, and iOS must not run a clock that nothing drives.
         let playing = state.isPlayingNow(at: now)
-        // A caller that has Android's time for the session says it; else the
-        // state carries the position to now.
-        let elapsed = uptimeMs.map { session.elapsedSeconds(atUptimeMs: playing ? $0 : nil) }
-            ?? state.elapsedSeconds(at: now)
         return NowPlayingPlan(
             package: session.package,
             title: MediaText.shown(session.title) ?? MediaText.shown(appLabel),
             artist: MediaText.shown(session.artist),
             album: MediaText.shown(session.album),
             playback: playing ? .playing : .paused,
-            elapsedSeconds: elapsed,
+            elapsedSeconds: state.positionSeconds(at: now),
             rate: playing ? session.playbackRate : 0,
             durationSeconds: session.durationMs > 0 ? Double(session.durationMs) / 1000 : nil,
             isLiveStream: session.source == .bridge && session.durationMs <= 0,
@@ -333,7 +327,7 @@ public struct NowPlayingPlan: Equatable, Sendable {
     }
 
     private static func seek(_ state: MediaState, _ session: MediaSession, _ now: Double, by delta: Double) -> AndroidMediaOp? {
-        guard let elapsed = state.elapsedSeconds(at: now) else { return nil }
+        guard let elapsed = state.positionSeconds(at: now) else { return nil }
         return seek(session, to: elapsed + delta)
     }
 
