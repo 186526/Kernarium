@@ -321,6 +321,17 @@ def parse_display_dump(text: str) -> Observed:
 FRAME = re.compile(r"InsetsSource.*?type=(\w+).*?frame=\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]")
 
 
+MODE = re.compile(r"\{id=\d+, width=(\d+), height=(\d+),")
+
+
+def parse_mode_sizes(text: str) -> set[tuple[int, int]]:
+    """The sizes of the supported modes in the first `supportedModes [...]` of `dumpsys display`."""
+    for line in text.splitlines():
+        if "supportedModes" in line:
+            return {(int(width), int(height)) for width, height in MODE.findall(line.split("supportedModes", 1)[1])}
+    raise Failure("`dumpsys display` lists no supportedModes: the format differs from the one this runner reads")
+
+
 def parse_insets_frames(text: str) -> dict[str, Rect]:
     """The frames of the InsetsSources of `dumpsys window displays` by type name."""
     frames: dict[str, Rect] = {}
@@ -600,6 +611,17 @@ def check_helper(run: Run) -> None:
     if "not exported" not in text and "Permission Denial" not in text and "Error" not in text:
         raise Failure(f"the shell can start the helper's job service: {text.strip()[-300:]}")
     run.note("helper: privileged under system_ext, own uid, platform signature, two permissions, no shell start")
+
+
+def check_one_mode(run: Run) -> None:
+    """The guest's display lists one mode, its current one, so the framework scales nothing (the helper relies on it;
+    a display with more modes is scaled by the ratio of the current mode to the largest, which it handles only when
+    they are proportional)."""
+    sizes = parse_mode_sizes(run.guest.shell("dumpsys display", timeout=60))
+    if sizes != {(run.display.width, run.display.height)}:
+        raise Failure(f"the display lists the mode sizes {sorted(sizes)}, not the one {run.display.width}x"
+                      f"{run.display.height}")
+    run.note("display: one supported mode, the current one")
 
 
 def check_boot_answer(run: Run) -> None:
@@ -915,6 +937,7 @@ def check_parser(run: Run) -> None:
 
 CHECKS: list[tuple[str, Callable[[Run], None]]] = [
     ("boot answer", check_boot_answer),
+    ("one mode", check_one_mode),
     ("parser", check_parser),
     ("shapes", check_shapes),
     ("helper", check_helper),

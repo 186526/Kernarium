@@ -223,6 +223,16 @@ class DumpTests(unittest.TestCase):
         self.assertEqual(frames["statusBars"], (0, 0, 804, 101))
         self.assertEqual(frames["navigationBars"], (0, 1680, 804, 1748))
 
+    def test_the_supported_modes_are_read_from_the_first_line_that_lists_them(self) -> None:
+        line = ('mBaseDisplayInfo=DisplayInfo{real 804 x 1748, supportedModes [{id=1, width=804, height=1748, fps=60.0, '
+                'alternativeRefreshRates=[]}, {id=2, width=804, height=1748, fps=120.0, alternativeRefreshRates=[]}], '
+                'defaultModeId 1}')
+        self.assertEqual(runner.parse_mode_sizes("x\n" + line), {(804, 1748)})
+        two = line.replace("{id=2, width=804", "{id=2, width=402")
+        self.assertEqual(runner.parse_mode_sizes(two), {(804, 1748), (402, 1748)})
+        with self.assertRaises(runner.Failure):
+            runner.parse_mode_sizes("nothing")
+
     def test_the_overlay_list_and_the_users_and_the_probe_output(self) -> None:
         listing = ("android\n[x] android.kernarium.edges:edges_a\n[ ] android.kernarium.edges:edges_b\n"
                    "[x] com.android.internal.display.cutout.emulation.tall\n")
@@ -286,7 +296,7 @@ class ProtocolTests(unittest.TestCase):
     def test_the_catalogue_names_each_check_once_and_has_the_partial_parse_cases(self) -> None:
         names = [name for name, _ in runner.CHECKS]
         self.assertEqual(len(names), len(set(names)))
-        for needed in ("boot answer", "parser", "shapes", "negative", "duplicates and checks", "kill in a trial",
+        for needed in ("boot answer", "one mode", "parser", "shapes", "negative", "duplicates and checks", "kill in a trial",
                        "churn", "persistence", "users", "helper", "process", "job"):
             self.assertIn(needed, names)
         # A string whose first part parses and whose second does not must read as no cutout at all.
