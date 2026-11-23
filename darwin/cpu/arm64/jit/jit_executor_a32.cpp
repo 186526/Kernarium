@@ -164,8 +164,9 @@ JitExecutor::Implementation::translate_a32_single(
     executed = 0;
     return Event::fatal;
   }
+  const auto cells = thread_cells();
   const ::uml::cpu::HostCapabilitiesScope capabilities_scope{
-      host_capabilities_};
+      host_capabilities_, *cells.host_capabilities};
   executed = 0;
   floating_point_syndrome_ = 0;
   tlb_.fault_alignment = 0;
@@ -365,7 +366,8 @@ JitExecutor::Implementation::translate_a32_single(
   Event event{};
   bool tracked_unavailable = false;
   {
-    JitBlockPublication publication{store_participant_};
+    JitBlockPublication publication{store_participant_,
+                                    *cells.store_participant};
     if (!publication.needs_tracking()) {
       event = execute_native(block->function, false);
     } else {

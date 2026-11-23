@@ -155,7 +155,8 @@ private:
     if (translation.direct_memory_write_mask == 0)
       return invoke_single_instruction(translation, cpu, false, false,
                                        executed, deferred_exclusive);
-    JitBlockPublication publication{store_participant_};
+    JitBlockPublication publication{store_participant_,
+                                    *thread_cells().store_participant};
     if (!publication.needs_tracking())
       return invoke_single_instruction(translation, cpu, false, false,
                                        executed, deferred_exclusive);
@@ -347,6 +348,34 @@ private:
    */
   std::vector<std::uintptr_t> relocated_link_pointers_;
   JitStoreParticipant store_participant_;
+  /*
+   * The thread-local cells that each run of a block sets and restores (the
+   * active host capabilities and the current store participant). A
+   * thread-local lookup is a call on Apple hosts, so an entry loop resolves
+   * them once, in begin_execution(), and drops them in end_execution(); a
+   * run outside a loop, or on another thread than the one that began, takes
+   * its own (thread_cells()).
+   */
+  struct ThreadCells final {
+    const ::uml::cpu::HostCapabilities **host_capabilities{};
+    JitStoreParticipant **store_participant{};
+    std::uintptr_t thread{};
+  };
+  [[nodiscard]] static std::uintptr_t current_thread() noexcept {
+    std::uintptr_t thread;
+    __asm__("mrs %0, TPIDRRO_EL0" : "=r"(thread));
+    return thread;
+  }
+  [[nodiscard]] static ThreadCells resolve_thread_cells() noexcept {
+    return {&::uml::cpu::active_host_capabilities_cell(),
+            &current_jit_store_participant, current_thread()};
+  }
+  [[nodiscard, gnu::always_inline]] ThreadCells thread_cells() const noexcept {
+    if (thread_cells_.thread == current_thread())
+      return thread_cells_;
+    return resolve_thread_cells();
+  }
+  ThreadCells thread_cells_{};
   CpuState *current_cpu_{};
   std::uint32_t floating_point_syndrome_{};
 #if UML_JIT_RUNTIME_DIAGNOSTICS

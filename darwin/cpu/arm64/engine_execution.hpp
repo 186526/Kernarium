@@ -193,7 +193,8 @@ template<typename Entry, bool PollCallback, typename Executor>
 	};
 
 	std::size_t retired = 0;
-	discard_unmapped_code_synchronization();
+	auto &unmapped_note = unmapped_code_note();
+	unmapped_note.pending = false;
 	try {
 		for (;;) {
 			if (interrupt_pending())
@@ -230,12 +231,13 @@ template<typename Entry, bool PollCallback, typename Executor>
 			 * the frame it names. The block ended at the instruction, with
 			 * the PC after it: report the fault at the instruction, which
 			 * has not retired. */
-			if (std::uint64_t unmapped = 0;
-			    take_unmapped_code_synchronization(unmapped)) [[unlikely]] {
+			if (unmapped_note.pending) [[unlikely]] {
+				unmapped_note.pending = false;
 				request.cpu.pc -= sizeof(std::uint32_t);
 				if (retired != 0)
 					--retired;
-				return finish(ExitReason::memory_fault, retired, unmapped,
+				return finish(ExitReason::memory_fault, retired,
+					unmapped_note.address,
 					::uml::memory::MemoryAccess::read);
 			}
 			if (executor.preempted())

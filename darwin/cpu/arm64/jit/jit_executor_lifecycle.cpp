@@ -93,11 +93,15 @@ JitExecutor::Implementation::~Implementation() {
     return false;
   prepared_memory_ = nullptr;
   auto *context = execution_context(generation);
-  return context != nullptr &&
-         darwin_uml_static_vm_execution_context_begin(context, guest_pc) == 0;
+  if (context == nullptr ||
+      darwin_uml_static_vm_execution_context_begin(context, guest_pc) != 0)
+    return false;
+  thread_cells_ = resolve_thread_cells();
+  return true;
 }
 
 void JitExecutor::Implementation::end_execution() noexcept {
+  thread_cells_ = {};
   pending_indirect_ = {};
   prepared_memory_ = nullptr;
   if (current_cpu_ != nullptr)

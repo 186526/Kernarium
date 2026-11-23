@@ -16,6 +16,16 @@ namespace uml::cpu::arm64 {
  * space maps nothing at faults, and the kernel maps the page. The helper
  * cannot report a fault from inside translated code, so it notes the address
  * and the entry loop that regains control takes the note. */
+struct UnmappedCodeNote final {
+	bool pending{};
+	std::uint64_t address{};
+};
+
+/* This thread's note. The entry loop tests it after every block it runs, so
+ * it resolves the note once, as a thread-local lookup is a call on Apple
+ * hosts; the note outlives the loop and stays this thread's. */
+[[nodiscard]] UnmappedCodeNote &unmapped_code_note() noexcept;
+
 [[nodiscard]] bool take_unmapped_code_synchronization(
 	std::uint64_t &address) noexcept;
 /* Whether a note is waiting. An executor that runs more than one instruction
