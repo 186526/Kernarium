@@ -5,7 +5,6 @@
 #include "a32_encoders.hpp"
 #include "a32_operations.hpp"
 
-#include "cpu/arm64/jit/jit_shared_translations.hpp"
 
 #include <algorithm>
 #include <cstring>
@@ -169,9 +168,6 @@ Result A32Compiler::compile(const Request &request) {
   translation.words = words;
   translation.executable_words = emitter_.executable_words();
   translation.relocations = emitter_.relocations();
-  translation.relocatable = emitter_.relocatable() &&
-                            emitter_.relocations().size() <=
-                                maximum_shared_translation_relocations;
   translation.direct_link_refusals = direct_link_refusals();
   translation.indirect_link_refusals = indirect_link_refusals();
   translation.guest_instructions = instructions;

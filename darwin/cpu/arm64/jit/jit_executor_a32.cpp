@@ -2,8 +2,7 @@
 //
 // The AArch32 side of the JIT executor: the block entry for an A32 or T32
 // translation (run_a32_block), which finds or compiles the block for the key
-// the task's PC holds. The cache, arena, link tables and shared tier are the
-// A64 ones.
+// the task's PC holds. The cache, arena and link tables are the A64 ones.
 
 #include "jit_executor_internal.hpp"
 
@@ -223,93 +222,76 @@ JitExecutor::Implementation::translate_a32_single(
                                sizeof(std::uint32_t);
     const auto fetched_elements =
         std::span<const std::uint32_t>{elements}.first(element_count);
-    auto *shared = install_shared_translation(
-        generation, sequences.code_changes, key, 0, fetched_elements);
-    if (shared != nullptr) {
-      block = shared;
+    /* A compilation's words live in its compiler, which therefore outlives
+     * the store. The arena is emptied once, before the first compiler;
+     * the retry's compiler, made while the first is alive, takes what is
+     * left of it and the heap beyond that. */
+    const auto make_compiler = [&] {
+      return jit::a32::A32Compiler{
+          this, &Implementation::resolve_block_link, false,
+          &Implementation::resolve_indirect_link, &compile_arena_};
+    };
+    const jit::a32::Request request{
+        .key = key, .bytes = std::span<const std::byte>{bytes}.first(length)};
+    compile_arena_.reset();
+    auto compiler = make_compiler();
+    auto compiled = compiler.compile(request);
+    const auto valid_compilation = [&](const jit::a32::Result &candidate) {
+      const auto &translation = candidate.translation;
+      return !translation.words.empty() &&
+             translation.guest_instructions != 0 &&
+             translation.guest_instructions <= maximum_block_instructions &&
+             valid_link_state_metadata(translation.accesses_fp_state,
+                                       translation.native_fp);
+    };
+    if (!valid_compilation(compiled))
+      return run_a32_single(cpu, memory, executed);
+    const auto elements_of = [&](const jit::a32::Result &candidate) {
+      const auto bytes_used =
+          candidate.guest_units * aarch32::isa_unit_bytes(isa);
+      return fetched_elements.first(
+          (bytes_used + sizeof(std::uint32_t) - 1U) / sizeof(std::uint32_t));
+    };
+    const auto install = [&](const jit::a32::Result &candidate,
+                             const jit::detail::ExecutableArena::StoredBlock
+                                 &stored) {
+      const auto &compiled_translation = candidate.translation;
+      const auto internal_entry =
+          reinterpret_cast<std::uintptr_t>(stored.code) +
+          compiled_translation.internal_entry_word * sizeof(std::uint32_t);
+      return &store_native(
+          generation, sequences.code_changes, key,
+          sign_jit_function<JitFunction>(stored.code), internal_entry,
+          stored.target_link, compiled_translation.relocations,
+          stored.direct_link_refusals, elements_of(candidate),
+          compiled_translation.guest_instructions, candidate.guest_units,
+          compiled_translation.memory_write_mask,
+          compiled_translation.direct_memory_write_mask,
+          compiled_translation.accesses_fp_state,
+          compiled_translation.link_target_safe, compiled_translation.native_fp,
+          compiled_translation.guest_illegal);
+    };
+    jit::detail::ExecutableArena::StoredBlock stored{.links_exhausted = true};
+    if (compiled.translation.indirect_link_refusals == 0 ||
+        indirect_links_.size() == 0)
+      stored = arena_.store_block(key, compiled.translation.words,
+                                  compiled.translation.relocations, {},
+                                  links_, empty_link_, generation);
+    if (stored) {
+      block = install(compiled, stored);
     } else {
-      /* A compilation's words live in its compiler, which therefore outlives
-       * the store. The arena is emptied once, before the first compiler;
-       * the retry's compiler, made while the first is alive, takes what is
-       * left of it and the heap beyond that. */
-      const auto make_compiler = [&] {
-        return jit::a32::A32Compiler{
-            this, &Implementation::resolve_block_link, false,
-            &Implementation::resolve_indirect_link, &compile_arena_};
-      };
-      const jit::a32::Request request{
-          .key = key, .bytes = std::span<const std::byte>{bytes}.first(length)};
-      compile_arena_.reset();
-      auto compiler = make_compiler();
-      auto compiled = compiler.compile(request);
-      const auto valid_compilation = [&](const jit::a32::Result &candidate) {
-        const auto &translation = candidate.translation;
-        return !translation.words.empty() &&
-               translation.guest_instructions != 0 &&
-               translation.guest_instructions <= maximum_block_instructions &&
-               valid_link_state_metadata(translation.accesses_fp_state,
-                                         translation.native_fp);
-      };
-      if (!valid_compilation(compiled))
+      clear_cache();
+      arena_.reset();
+      auto retry_compiler = make_compiler();
+      auto retry = retry_compiler.compile(request);
+      if (!valid_compilation(retry))
         return run_a32_single(cpu, memory, executed);
-      const auto elements_of = [&](const jit::a32::Result &candidate) {
-        const auto bytes_used =
-            candidate.guest_units * aarch32::isa_unit_bytes(isa);
-        return fetched_elements.first(
-            (bytes_used + sizeof(std::uint32_t) - 1U) / sizeof(std::uint32_t));
-      };
-      const auto install = [&](const jit::a32::Result &candidate,
-                               const jit::detail::ExecutableArena::StoredBlock
-                                   &stored,
-                               const std::shared_ptr<const SharedTranslation>
-                                   &translation) {
-        const auto &compiled_translation = candidate.translation;
-        const auto internal_entry =
-            reinterpret_cast<std::uintptr_t>(stored.code) +
-            compiled_translation.internal_entry_word * sizeof(std::uint32_t);
-        auto saved = translation == nullptr
-                         ? std::shared_ptr<const std::uint32_t[]>{}
-                         : translation->guest_words;
-        return &store_native(
-            generation, sequences.code_changes, key,
-            sign_jit_function<JitFunction>(stored.code), internal_entry,
-            stored.target_link, compiled_translation.relocations,
-            stored.direct_link_refusals, elements_of(candidate),
-            std::move(saved), compiled_translation.guest_instructions,
-            candidate.guest_units,
-            compiled_translation.memory_write_mask,
-            compiled_translation.direct_memory_write_mask,
-            compiled_translation.accesses_fp_state,
-            compiled_translation.link_target_safe, compiled_translation.native_fp,
-            compiled_translation.guest_illegal);
-      };
-      jit::detail::ExecutableArena::StoredBlock stored{.links_exhausted = true};
-      if (compiled.translation.indirect_link_refusals == 0 ||
-          indirect_links_.size() == 0)
-        stored = arena_.store_block(key, compiled.translation.words,
-                                    compiled.translation.relocations, {},
-                                    links_, empty_link_, generation);
-      if (stored) {
-        auto published = publish_shared_translation(
-            key, 0, elements_of(compiled), compiled.guest_units,
-            compiled.translation);
-        block = install(compiled, stored, published);
-      } else {
-        clear_cache();
-        arena_.reset();
-        auto retry_compiler = make_compiler();
-        auto retry = retry_compiler.compile(request);
-        if (!valid_compilation(retry))
-          return run_a32_single(cpu, memory, executed);
-        stored = arena_.store_block(key, retry.translation.words,
-                                    retry.translation.relocations, {}, links_,
-                                    empty_link_, generation);
-        if (!stored)
-          return run_a32_single(cpu, memory, executed);
-        auto published = publish_shared_translation(
-            key, 0, elements_of(retry), retry.guest_units, retry.translation);
-        block = install(retry, stored, published);
-      }
+      stored = arena_.store_block(key, retry.translation.words,
+                                  retry.translation.relocations, {}, links_,
+                                  empty_link_, generation);
+      if (!stored)
+        return run_a32_single(cpu, memory, executed);
+      block = install(retry, stored);
     }
   }
   if (pending_source)
