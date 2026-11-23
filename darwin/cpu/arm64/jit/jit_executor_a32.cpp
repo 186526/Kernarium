@@ -85,7 +85,9 @@ fetch_a32_code(StaticGuestMemory &memory, std::uint64_t key,
   if (fetch_a32_bytes(memory, block.key, std::span{bytes}.first(length)) !=
       length)
     return nullptr;
-  jit::a32::A32Compiler compiler{nullptr, nullptr, true};
+  compile_arena_.reset();
+  jit::a32::A32Compiler compiler{nullptr, nullptr, true, nullptr,
+                                 &compile_arena_};
   const auto compiled =
       compiler.compile({.key = block.key, .bytes = std::span{bytes}.first(length)});
   return store_tracked_variant(block, compiled.translation,
@@ -162,8 +164,9 @@ JitExecutor::Implementation::translate_a32_single(
     executed = 0;
     return Event::fatal;
   }
+  const auto cells = thread_cells();
   const ::uml::cpu::HostCapabilitiesScope capabilities_scope{
-      host_capabilities_};
+      host_capabilities_, *cells.host_capabilities};
   executed = 0;
   floating_point_syndrome_ = 0;
   tlb_.fault_alignment = 0;
@@ -226,14 +229,17 @@ JitExecutor::Implementation::translate_a32_single(
       block = shared;
     } else {
       /* A compilation's words live in its compiler, which therefore outlives
-       * the store. */
+       * the store. The arena is emptied once, before the first compiler;
+       * the retry's compiler, made while the first is alive, takes what is
+       * left of it and the heap beyond that. */
       const auto make_compiler = [&] {
         return jit::a32::A32Compiler{
             this, &Implementation::resolve_block_link, false,
-            &Implementation::resolve_indirect_link};
+            &Implementation::resolve_indirect_link, &compile_arena_};
       };
       const jit::a32::Request request{
           .key = key, .bytes = std::span<const std::byte>{bytes}.first(length)};
+      compile_arena_.reset();
       auto compiler = make_compiler();
       auto compiled = compiler.compile(request);
       const auto valid_compilation = [&](const jit::a32::Result &candidate) {
@@ -362,7 +368,8 @@ JitExecutor::Implementation::translate_a32_single(
   Event event{};
   bool tracked_unavailable = false;
   {
-    JitBlockPublication publication{store_participant_};
+    JitBlockPublication publication{store_participant_,
+                                    *cells.store_participant};
     if (!publication.needs_tracking()) {
       event = execute_native(block->function, false);
     } else {

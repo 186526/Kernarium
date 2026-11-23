@@ -433,7 +433,12 @@ The session's notices stack in one column: the hosted `SessionNoticesTests`
 check their order, their place clear of the statistics capsule and the side keys,
 the scrolling of a column taller than its room and that the application shows
 nothing for memory pressure (no notice on screen, none of its words in any
-language), and `FoldSessionHostingTests` checks a notice in every pose's HUD. The
+language), `NoticeBackingTests` that the notices' words reach 4.5:1 on their
+opaque card in both appearances and with Increase Contrast, that so do the
+words on their buttons, and that none of the six, nor the card that says
+Android is paused for lack of space, is drawn over glass (read from the
+layers a window draws), and
+`FoldSessionHostingTests` checks a notice in every pose's HUD. The
 runtime's own answer to memory pressure and the reports of it are checked by
 `runtime-memory-pressure-response`, `runtime-memory-pressure-exit` (a report
 after `exit()` destroyed ordinary statics), `kernarium-memory-pressure` and

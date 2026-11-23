@@ -15,8 +15,9 @@ class JitExecutor;
  * How much retained host memory the JIT cache may spend, and how it is
  * divided. This covers every allocation made eagerly for an admitted
  * executor and every canonical entry retained by the process-global shared
- * translation cache. Short-lived compiler results and rejected publication
- * candidates remain transient caller scratch rather than cache-owned storage.
+ * translation cache. Compiler results beyond the executor's compile arena and
+ * rejected publication candidates remain transient caller scratch rather than
+ * cache-owned storage.
  *
  * The total is chosen and every per-executor structure is derived from it
  * (G135), so retained JIT memory stays bounded however many guest CPUs run.
@@ -55,6 +56,12 @@ struct JitCacheGeometry final {
 };
 
 inline constexpr unsigned maximum_jit_cache_executors = 64;
+
+/* The storage an executor keeps for the containers of its compilations
+ * (CompileArena): charged to every executor's geometry, so it comes out of
+ * the code arena and the budget stays what it was. A compilation that needs
+ * more takes transient heap storage for the excess. */
+inline constexpr std::size_t compile_arena_bytes = 64U * 1024U;
 
 /* Private caches are L1 working sets in front of the process-global canonical
  * translation cache. Their complete retained geometry, not merely the block
