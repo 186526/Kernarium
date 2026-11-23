@@ -798,14 +798,16 @@ through the executor's TLB and `StaticGuestMemory::fetch`.
   instruction, and the executor reports the system call as the engine's
   gadget does. When such an instruction faults,
   the engine also runs it again where the guest resumes, without entering
-  rewritten code for it. An entry runs at most the engine's chaining limit, plus one unpaid run of
-  at most `RUN_LIMIT` (32) instructions and two more (the differential test's
-  `entry_bound`), and the executor goes on into the next entry only while
-  nothing the dispatcher checks has changed (the interrupt, mapping and
-  code-change sequences, SVCR, the FPCR trap enables), so interrupts and
-  shootdowns are noticed as they are in the engine. The limit counts
-  instructions, not bytes or time: one memory copy or set is one instruction
-  here as it is in the engine.
+  rewritten code for it. An entry runs at most 16384 instructions (four times
+  the engine's chaining limit of 4096), plus one unpaid run of at most
+  `RUN_LIMIT` (32) instructions and two more: 16418, the differential test's
+  `entry_bound`. The executor goes on into the next entry only while nothing
+  the dispatcher checks has changed (the interrupt, mapping and code-change
+  sequences, SVCR, the FPCR trap enables). What waits for the vCPU to return
+  to its dispatcher therefore waits up to that many instructions: interrupt
+  and signal delivery, the quiesce a mapping change or shootdown runs, and the
+  stop token. The limit counts instructions, not bytes or time: one memory
+  copy or set is one instruction here as it is in the engine.
 - Admission: an address whose entries keep retiring too few instructions to
   repay the cost of entering and leaving is left to the engine, and is
   entered again from time to time to find out whether it has become worth

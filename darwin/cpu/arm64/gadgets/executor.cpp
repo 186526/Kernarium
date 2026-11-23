@@ -3440,11 +3440,14 @@ GadgetExecutor::run_block_body(
 #endif
 
 #if UML_AOT
-/* One AOT call runs at most as many instructions as the engine chains
- * between two returns to its dispatcher, which bounds how long a vCPU goes
- * without polling for an interrupt: 16384 instructions are tens of
- * microseconds, against the milliseconds of a timer tick or an audio
- * period. */
+/* The instructions the entry loop runs before it returns to the dispatcher:
+ * four times the engine's chaining limit (4096). An entry started below it
+ * may end up to one unpaid run (RUN_LIMIT, 32) and two instructions past it,
+ * so 16384 + 32 + 2 bounds how long a vCPU goes without polling. Whatever
+ * waits for that return waits this long: interrupt and signal delivery, the
+ * quiesce of a mapping change or shootdown, and the stop token. 16418
+ * instructions are tens of microseconds, against the milliseconds of a timer
+ * tick or an audio period. */
 constexpr std::uint64_t aot_entry_budget = 16384;
 /* Entering and leaving rewritten code costs about what the engine takes for
  * half this many instructions, and an instruction in rewritten code still
