@@ -28,7 +28,7 @@ import sys
 PAGE = 4096
 STT_OBJECT, STT_FUNC = 1, 2
 TEXT = 0x1000
-TEXT_PAGES = 4
+TEXT_PAGES = 5
 EH_FRAME = TEXT + TEXT_PAGES * PAGE
 
 
@@ -697,6 +697,115 @@ def reserved_functions() -> tuple[tuple[int, int], ...]:
                  for index in range(len(reserved_rows())))
 
 
+# ---- loads and stores that cross a page -----------------------------------
+# One load or store and a RET per row, in a page of their own: every
+# addressing mode and width the rewritten code probes inline, with a plain, a
+# virtual (x18, x25) or the stack pointer as the base, plain and virtual data
+# registers, and the pairs. The differential test starts a case at every row
+# with the base a few bytes below a page boundary (x1, x18 and x25; x4 and x24
+# are the index registers, SP is 16 bytes below it), so each access crosses
+# into the next page, whose state the case varies.
+CROSS_AT = TEXT + 4 * PAGE
+CROSS_STEP = 8
+
+
+def load_store(size: int, vector: int, opc: int, rn: int, rt: int, *,
+               imm12: int | None = None, imm9: int = 0, mode: int = 0,
+               rm: int | None = None, option: int = 3,
+               scaled: int = 0) -> int:
+    """A scalar load or store: `imm12` selects the unsigned offset, `rm` the
+    register offset and otherwise `imm9` with mode 0 (unscaled), 1 (post-index)
+    or 3 (pre-index). opc 0 and 1 are a store and a load; 2 and 3 are a load
+    that sign-extends to 64 or 32 bits (a general register) and the 128-bit
+    store and load (a vector register of size 0)."""
+    word = (size << 30) | (0b111 << 27) | (vector << 26) | (opc << 22) | \
+        (rn << 5) | rt
+    if imm12 is not None:
+        return word | (0b01 << 24) | (imm12 << 10)
+    if rm is not None:
+        return word | (1 << 21) | (rm << 16) | (option << 13) | \
+            (scaled << 12) | (0b10 << 10)
+    return word | ((imm9 & 0x1ff) << 12) | (mode << 10)
+
+
+def cross_rows() -> list[tuple[str, int]]:
+    rows: list[tuple[str, int]] = []
+    ls = load_store
+    # Unsigned offset: every width, general and vector, loads and stores.
+    for name, size, vector, opc in (
+            ("ldrh", 1, 0, 1), ("ldr_w", 2, 0, 1), ("ldr_x", 3, 0, 1),
+            ("ldrsh_w", 1, 0, 3), ("ldrsh_x", 1, 0, 2),
+            ("ldrsw", 2, 0, 2), ("strh", 1, 0, 0), ("str_w", 2, 0, 0),
+            ("str_x", 3, 0, 0), ("ldr_h", 1, 1, 1), ("ldr_s", 2, 1, 1),
+            ("ldr_d", 3, 1, 1), ("ldr_q", 0, 1, 3), ("str_h", 1, 1, 0),
+            ("str_s", 2, 1, 0), ("str_d", 3, 1, 0), ("str_q", 0, 1, 2)):
+        rows.append((name, ls(size, vector, opc, 1, 2, imm12=0)))
+    rows += [("ldr_x_8", ls(3, 0, 1, 1, 2, imm12=1)),
+             ("ldr_q_16", ls(0, 1, 3, 1, 2, imm12=1)),
+             ("str_x_16", ls(3, 0, 0, 1, 2, imm12=2))]
+    # Unscaled, post-index and pre-index offsets, with a negative one.
+    rows += [("ldur_x_m7", ls(3, 0, 1, 1, 2, imm9=-7)),
+             ("stur_q_5", ls(0, 1, 2, 1, 2, imm9=5)),
+             ("ldur_w_1", ls(2, 0, 1, 1, 2, imm9=1)),
+             ("ldursw_3", ls(2, 0, 2, 1, 2, imm9=3)),
+             ("ldurh_m1", ls(1, 0, 1, 1, 2, imm9=-1)),
+             ("ldr_x_post", ls(3, 0, 1, 1, 2, imm9=8, mode=1)),
+             ("str_x_pre", ls(3, 0, 0, 1, 2, imm9=-8, mode=3)),
+             ("str_w_post", ls(2, 0, 0, 1, 2, imm9=4, mode=1)),
+             ("ldr_w_pre", ls(2, 0, 1, 1, 2, imm9=4, mode=3)),
+             ("ldr_q_post", ls(0, 1, 3, 1, 2, imm9=16, mode=1)),
+             ("str_q_pre", ls(0, 1, 2, 1, 2, imm9=-16, mode=3)),
+             ("ldrsw_post", ls(2, 0, 2, 1, 2, imm9=4, mode=1)),
+             ("ldrsh_pre", ls(1, 0, 2, 1, 2, imm9=2, mode=3))]
+    # Register offsets: x4 (plain) and w4 (extended) index.
+    rows += [("ldr_x_lsl3", ls(3, 0, 1, 1, 2, rm=4, option=3, scaled=1)),
+             ("str_w_uxtw", ls(2, 0, 0, 1, 2, rm=4, option=2)),
+             ("ldr_q_lsl4", ls(0, 1, 3, 1, 2, rm=4, option=3, scaled=1)),
+             ("str_d_x", ls(3, 1, 0, 1, 2, rm=4, option=3)),
+             ("ldr_x_vi", ls(3, 0, 1, 1, 2, rm=24, option=3))]
+    # Virtual registers (base, data and both) and the stack pointer.
+    rows += [("ldr_vv", ls(3, 0, 1, 25, 24, imm12=0)),
+             ("str_vt", ls(3, 0, 0, 1, 24, imm12=0)),
+             ("ldr_vb_w", ls(2, 0, 1, 25, 2, imm12=0)),
+             ("str_vb18_8", ls(3, 0, 0, 18, 28, imm12=1)),
+             ("ldur_q_sp_8", ls(0, 1, 3, 31, 2, imm9=8)),
+             ("stur_q_sp_8", ls(0, 1, 2, 31, 2, imm9=8)),
+             ("ldur_x_sp_12", ls(3, 0, 1, 31, 2, imm9=12)),
+             ("str_x_sp_pre", ls(3, 0, 0, 31, 2, imm9=8, mode=3))]
+    # Pairs: offset, post-index and pre-index, every width, general and
+    # vector, a sign-extending load, virtual and stack-pointer bases.
+    for load in (True, False):
+        tag = "ldp" if load else "stp"
+        rows += [(f"{tag}_x", pair(load, "off", 2, 0, 0, 2, 3, 1)),
+                 (f"{tag}_w", pair(load, "off", 0, 0, 0, 2, 3, 1)),
+                 (f"{tag}_s", pair(load, "off", 0, 1, 0, 0, 1, 1)),
+                 (f"{tag}_d", pair(load, "off", 1, 1, 0, 0, 1, 1)),
+                 (f"{tag}_q", pair(load, "off", 2, 1, 0, 0, 1, 1)),
+                 (f"{tag}_x_post", pair(load, "post", 2, 0, 16, 2, 3, 1)),
+                 (f"{tag}_x_pre", pair(load, "pre", 2, 0, 16, 2, 3, 1)),
+                 (f"{tag}_q_pre", pair(load, "pre", 2, 1, -32, 0, 1, 1)),
+                 (f"{tag}_vb", pair(load, "off", 2, 0, 0, 2, 3, 25)),
+                 (f"{tag}_sp_8", pair(load, "off", 2, 0, 8, 2, 3, 31))]
+    rows.append(("ldpsw", 0x69400000 | (3 << 10) | (1 << 5) | 2))
+    rows.append(("ldpsw_post",
+                 0x68c00000 | (2 << 15) | (3 << 10) | (1 << 5) | 2))
+    return rows
+
+
+def cross_code() -> dict[int, int]:
+    code: dict[int, int] = {}
+    for index, (_, word) in enumerate(cross_rows()):
+        base = CROSS_AT + index * CROSS_STEP
+        code[base] = word
+        code[base + 4] = RET
+    return code
+
+
+def cross_functions() -> tuple[tuple[int, int], ...]:
+    return tuple((CROSS_AT + index * CROSS_STEP, CROSS_STEP)
+                 for index in range(len(cross_rows())))
+
+
 def eh_frame() -> bytes:
     # CIE: version 1, "zR", code alignment 4, data alignment -8, return
     # address x30, pointers are pc-relative signed 32-bit.
@@ -707,7 +816,7 @@ def eh_frame() -> bytes:
     for start, size in (FUNCTIONS + form_functions() + edge_functions() +
                         hammer_functions() + mops_functions() +
                         simd_functions() + pair_functions() +
-                        reserved_functions()):
+                        reserved_functions() + cross_functions()):
         position = len(out)
         field = EH_FRAME + position + 8
         body = struct.pack("<Iii", position + 4, start - field, size)
@@ -747,6 +856,10 @@ def build() -> bytes:
     if PAIRS_AT + len(pair_forms()) * PAIR_SIZE > RESERVED_AT:
         raise ValueError("the pair forms run into the reserved forms")
     for address, word in reserved_code().items():
+        struct.pack_into("<I", text, address - TEXT, word)
+    if CROSS_AT + len(cross_rows()) * CROSS_STEP > TEXT + TEXT_PAGES * PAGE:
+        raise ValueError("the page-crossing rows run out of their page")
+    for address, word in cross_code().items():
         struct.pack_into("<I", text, address - TEXT, word)
     for index, word in enumerate(PLT_CODE):
         struct.pack_into("<I", text, PLT - TEXT + 4 * index, word)

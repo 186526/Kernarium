@@ -210,6 +210,18 @@ def ldrsw_reg(rt: int, rn: int, rm: int) -> int:
     return 0xb8a07800 | (rm << 16) | (rn << 5) | rt
 
 
+def ldrb_reg(rt: int, rn: int, rm: int) -> int:
+    """LDRB Wt, [Xn, Xm] (register offset, LSL #0)."""
+    return 0x38606800 | (rm << 16) | (rn << 5) | rt
+
+
+def ldrsw_imm(rt: int, rn: int, imm: int) -> int:
+    """LDRSW Xt, [Xn, #imm] (unsigned offset, a multiple of 4)."""
+    if imm % 4 or not 0 <= imm < 4 << 12:
+        raise AsmError(f"ldrsw offset {imm} is not encodable")
+    return 0xb9800000 | ((imm >> 2) << 10) | (rn << 5) | rt
+
+
 def ldp_x(rt: int, rt2: int, rn: int, imm: int, *, load: bool = True) -> int:
     return ((0b10 << 30) | (0b101 << 27) | (0b010 << 23) |
             (int(load) << 22) | (_s(imm >> 3, 7) << 15) | (rt2 << 10) |
@@ -261,6 +273,10 @@ def br(rn: int) -> int:
     return 0xd61f0000 | (rn << 5)
 
 
+def ret(rn: int) -> int:
+    return 0xd65f0000 | (rn << 5)
+
+
 def ldrb_zero_ext(rt: int, rn: int, imm: int) -> int:
     return ldrb_w(rt, rn, imm)
 
@@ -282,6 +298,10 @@ def _branch_reach(delta_words: int) -> int:
 
 def b_word(delta_words: int) -> int:
     return (0b000101 << 26) | _branch_reach(delta_words)
+
+
+def bl_word(delta_words: int) -> int:
+    return (0b100101 << 26) | _branch_reach(delta_words)
 
 
 def bcond_word(cond: int, delta_words: int) -> int:
@@ -365,7 +385,11 @@ class Assembler:
         self._w.frombytes(blob)
 
     def b(self, target: str) -> None:
-        self._sp[self._here()] = (_B, target)
+        self._sp[self._here()] = (_B, target, False)
+        self._w.append(0)
+
+    def bl(self, target: str) -> None:
+        self._sp[self._here()] = (_B, target, True)
         self._w.append(0)
 
     def bcond(self, cond: int, target: str) -> None:
@@ -433,7 +457,7 @@ class Assembler:
             here = 4 * len(out)
             if kind == _B:
                 delta = self._address(self._label_index(item[1])) - here
-                out.append(b_word(delta // 4))
+                out.append((bl_word if item[2] else b_word)(delta // 4))
                 last = position + 1
             elif kind == _ADRP:
                 rd, target = item[1], item[2]

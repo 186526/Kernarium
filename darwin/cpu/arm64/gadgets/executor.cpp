@@ -3442,8 +3442,10 @@ GadgetExecutor::run_block_body(
 #if UML_AOT
 /* One AOT call runs at most as many instructions as the engine chains
  * between two returns to its dispatcher, which bounds how long a vCPU goes
- * without polling for an interrupt. */
-constexpr std::uint64_t aot_entry_budget = 4096;
+ * without polling for an interrupt: 16384 instructions are tens of
+ * microseconds, against the milliseconds of a timer tick or an audio
+ * period. */
+constexpr std::uint64_t aot_entry_budget = 16384;
 /* Entering and leaving rewritten code costs about what the engine takes for
  * half this many instructions, and an instruction in rewritten code still
  * costs a fraction of an engine instruction, so an entry pays only above the
@@ -3606,11 +3608,23 @@ std::optional<::uml::cpu::EngineEvent> GadgetExecutor::run_aot(
 			shorty.skipped = 0;
 		}
 		if (result.retired < aot_short_entry &&
-		    result.reason != arm64::aot::Reason::step) {
+		    result.reason != arm64::aot::Reason::step &&
+		    result.reason != arm64::aot::Reason::svc) {
 			if (shorty.streak < 255U)
 				++shorty.streak;
 		} else {
 			shorty.streak = 0;
+		}
+		if (result.reason == arm64::aot::Reason::svc) {
+			/* The system call the rewritten code left at: the PC is
+			 * the instruction after it, the way the engine's own
+			 * gadget leaves it, and the SVC has retired. */
+			cpu.gadget_indirect_miss = nullptr;
+			executed = total + 1;
+#if UML_AOT_DIAGNOSTICS
+			diag::note_dispatch(finds, entries);
+#endif
+			return ::uml::cpu::EngineEvent::system_call;
 		}
 		if (result.reason == arm64::aot::Reason::step) {
 			/* The engine runs the one instruction the rewritten code

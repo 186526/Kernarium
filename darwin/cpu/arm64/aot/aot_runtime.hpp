@@ -88,6 +88,8 @@ enum class Reason : std::uint64_t {
 	budget = 0,
 	branch = 1,
 	step = 2,
+	/* A system call: the PC is the next instruction. */
+	svc = 3,
 };
 
 /* `retired` is the budget the entry used up. In the product layout charge
@@ -134,8 +136,8 @@ struct Target final {
 
 /* What rewritten code asks the host for, and the libraries it may branch to
  * without leaving: the instances of the entered address space. The first
- * three members are called by the generated refill, lookup and MOPS
- * thunks (tools/aot/rewrite.py: XTAB_*). */
+ * four members are called by the generated refill, lookup, MOPS and
+ * page-crossing thunks (tools/aot/rewrite.py: XTAB_*). */
 struct CrossTable final {
 	static constexpr std::size_t capacity = 64;
 	using Entry = CrossEntry;
@@ -156,6 +158,17 @@ struct CrossTable final {
 	 * prologue. */
 	std::uint64_t (*mops)(CpuState *cpu, ::uml::memory::Tlb *tlb,
 		std::uint64_t *registers, std::uint64_t kind) noexcept;
+	/* A load or store of general or vector registers that crosses a page
+	 * (the refill answered 2): performed from the frames the refill thunk
+	 * saved, so that the code goes on at the next instruction. `address`
+	 * and `code` are the refill's, `pc` the guest address of the
+	 * instruction and `extra` the block the thunk pushed
+	 * (aot_cross_access.hpp). Answers 1 when the access and its register
+	 * writes are done and 0 when nothing changed and the engine must run the
+	 * instruction. */
+	std::uint64_t (*cross)(void *tlb, std::uint64_t address,
+		std::uint64_t code, std::uint64_t pc,
+		std::uint64_t *extra) noexcept;
 	std::uint64_t count{};
 	std::array<Entry, capacity> entries{};
 };
