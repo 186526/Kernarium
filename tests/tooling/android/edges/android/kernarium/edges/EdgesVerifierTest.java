@@ -337,8 +337,103 @@ public final class EdgesVerifierTest {
         check(restless.onTimeout(5000).inconclusive(), "the last poll was on another mode: inconclusive");
     }
 
+
+    /** A clock the reads and the waits move, and the readings of a display that takes time to read. */
+    private static final class Script {
+        long now = 10000;
+        final long cost;
+        final java.util.List<Long> starts = new java.util.ArrayList<>();
+        final java.util.List<Long> ends = new java.util.ArrayList<>();
+        final EdgesVerifier.Observed[] seen;
+        int waits;
+        boolean interruptAtWait;
+
+        Script(long cost, EdgesVerifier.Observed... seen) {
+            this.cost = cost;
+            this.seen = seen;
+        }
+
+        EdgesVerifier.Observed read() {
+            starts.add(now);
+            now += cost;
+            ends.add(now);
+            return seen[Math.min(starts.size() - 1, seen.length - 1)];
+        }
+
+        boolean pause(long millis) {
+            waits++;
+            if (interruptAtWait) {
+                return false;
+            }
+            now += millis;
+            return true;
+        }
+
+        EdgesVerifier.Result poll(long timeout, boolean strict) {
+            return EdgesVerifier.poll(target(), this::read, () -> now, this::pause, timeout, strict);
+        }
+    }
+
+    /**
+     * The loop that waits for a display: no reading starts once the time is out, a read in progress ends the poll at most one
+     * read after it, and a check's matching read that arrives after the time is no answer. (Review M2: four mismatching reads of
+     * 840 ms in a 2 s check ended at 3.7 s, and a matching read that took 3.25 s was taken as the shape.)
+     */
+    private static void polling() {
+        // Ordinary reads: a display that shows the shape is read once; one that does not is read at each poll until the time is out.
+        Script quick = new Script(0, good());
+        check(quick.poll(2000, true).shown() && quick.starts.size() == 1 && quick.waits == 0, "a matching display is read once");
+        Script steady = new Script(0, broken());
+        EdgesVerifier.Result result = steady.poll(2000, true);
+        check(result.failed() && steady.starts.size() == 20 && steady.now == 12000, "a check reads at each poll up to the time, not at it: "
+                + steady.starts.size() + " reads, ended at +" + (steady.now - 10000));
+        steady = new Script(0, broken());
+        result = steady.poll(2000, false);
+        check(result.failed() && steady.starts.size() == 21 && steady.now == 12000, "a verification reads once more at the time itself: "
+                + steady.starts.size() + " reads");
+        // Four mismatching reads of 840 ms: none starts after the time, and the poll ends at most one read after it.
+        for (boolean strict : new boolean[] {true, false}) {
+            Script slow = new Script(840, broken());
+            result = slow.poll(2000, strict);
+            for (long start : slow.starts) {
+                check(start - 10000 <= 2000 && (!strict || start - 10000 < 2000), "no read starts after the time: " + (start - 10000));
+            }
+            check(slow.now - 10000 <= 2000 + 840, "ended within the time and one read: +" + (slow.now - 10000) + " (strict " + strict + ")");
+            check(slow.starts.size() == 3 && !result.shown(), "three reads, no shape: " + slow.starts.size());
+        }
+        // The same display under a boot read's time of one second: two reads, ended before 1840 ms.
+        Script boot = new Script(840, broken());
+        result = boot.poll(1000, true);
+        check(boot.starts.size() == 2 && boot.now - 10000 <= 1000 + 840 && !result.shown(), "a 1 s read of a slow display costs at most 1840 ms: +"
+                + (boot.now - 10000));
+        // A matching read that arrives after the time is no shape for a check, and is for a verification, which has no one waiting.
+        Script late = new Script(3250, good());
+        result = late.poll(2000, true);
+        check(result.inconclusive() && !result.shown(), "a matching read that took 3.25 s is no answer to a 2 s check: " + result.text);
+        late = new Script(3250, good());
+        check(late.poll(5000, false).shown(), "within the time of a verification the same read is the shape");
+        late = new Script(3250, good());
+        check(late.poll(2000, false).shown(), "and a verification that is read late is still read");
+        // A read that matches in time is the shape, whatever the cost, up to the time.
+        check(new Script(1999, good()).poll(2000, true).shown(), "a read that ends within the time is the shape");
+        // A reading that does not fit the mode is read again only while there is time: after the time it is no verdict on the body.
+        Script torn = new Script(300, torn(), torn());
+        result = torn.poll(200, true);
+        check(result.inconclusive() && torn.starts.size() == 1, "no second read after the time: " + torn.starts.size() + " reads");
+        torn = new Script(0, torn(), good());
+        result = torn.poll(200, true);
+        check(result.shown() && torn.starts.size() == 2, "with time left the torn reading is read again and is the shape");
+        // The wait ends the poll when it is interrupted, with the verdict of the time that ran out.
+        Script interrupted = new Script(0, broken());
+        interrupted.interruptAtWait = true;
+        result = interrupted.poll(2000, true);
+        check(result.inconclusive() || result.failed(), "an interrupted wait ends the poll");
+        check(interrupted.starts.size() == 1, "after one read");
+    }
+
     public static void main(String[] args) {
         targets();
+        polling();
         density();
         tracker();
         EdgesShape.Shape island = shape(ISLAND, 804, 1748);

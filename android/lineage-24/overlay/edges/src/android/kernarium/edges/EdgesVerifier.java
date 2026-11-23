@@ -171,10 +171,22 @@ final class EdgesVerifier {
 
         /** One poll at {@code now}: the verdict when it is final, null to keep polling. */
         Result step(java.util.function.Supplier<Observed> readings, long now) {
+            return step(readings, now, () -> true);
+        }
+
+        /**
+         * One poll at {@code now}, whose second reading (of a display whose mode the body does not fit) is made only while
+         * {@code more} says there is time for it; with none the poll ends there with no verdict on the body.
+         */
+        Result step(java.util.function.Supplier<Observed> readings, long now, java.util.function.BooleanSupplier more) {
             Observed first = readings.get();
             EdgesShape.Display mode = first.mode();
             if (target.shapeFor(mode) != null) {
                 return judge(first, now);
+            }
+            if (!more.getAsBoolean()) {
+                return Result.inconclusive("the body does not fit the display's mode " + mode.width + "x" + mode.height
+                        + " and the time was out before it could be read again");
             }
             Observed second = readings.get();
             EdgesShape.Display again = second.mode();
@@ -220,6 +232,57 @@ final class EdgesVerifier {
             }
             return Result.inconclusive(last == MISMATCH_ON_INITIAL ? "the display changed its mode and came back: " + lastText
                     : lastText);
+        }
+    }
+
+    /** How often a poll reads the display when nothing wakes it: the helper's own resources lag a display event. */
+    static final long POLL_MILLIS = 100;
+
+    /** What a poll waits with between two reads. */
+    interface Waiter {
+        /** Waits up to {@code millis}, less when the display changed; false when the wait was interrupted. */
+        boolean pause(long millis);
+    }
+
+    /**
+     * Waits up to {@code timeoutMillis} for a display to show a target, and returns the {@link Tracker}'s verdict. The loop of
+     * {@link EdgesPorts.Verification#await}, with its clock, its read and its wait handed in so that a test runs it on a clock
+     * that reads and waits move.
+     *
+     * <p>The time is kept across the reads. The first read is always made; no other starts once the time is out (at the time itself
+     * for a verification, before it for a strict poll), and a second read of a torn reading is made only while there is time.
+     * So a poll ends at most one read after its time, whatever the reads cost. A {@code strict} poll is a check's or the boot's,
+     * which someone waits for: a matching read that ends after the time is no answer (it is inconclusive, never the shape). A
+     * verification, which no one waits for at that moment, takes the shape it reads.
+     */
+    static Result poll(Target target, java.util.function.Supplier<Observed> display, java.util.function.LongSupplier clock,
+            Waiter waiter, long timeoutMillis, boolean strict) {
+        final long deadline = clock.getAsLong() + timeoutMillis;
+        final Tracker tracker = new Tracker(target);
+        boolean first = true;
+        while (true) {
+            long now = clock.getAsLong();
+            if (!first && (strict ? now >= deadline : now > deadline)) {
+                return tracker.onTimeout(now);
+            }
+            first = false;
+            Result result = tracker.step(display, now, () -> {
+                long at = clock.getAsLong();
+                return strict ? at < deadline : at <= deadline;
+            });
+            long after = clock.getAsLong();
+            if (result != null) {
+                if (strict && result.shown() && after > deadline) {
+                    return Result.inconclusive("the display was read after the time of the read, at +" + (after - deadline) + " ms");
+                }
+                return result;
+            }
+            if (after >= deadline) {
+                return tracker.onTimeout(after);
+            }
+            if (!waiter.pause(Math.min(deadline - after, POLL_MILLIS))) {
+                return tracker.onTimeout(clock.getAsLong());
+            }
         }
     }
 

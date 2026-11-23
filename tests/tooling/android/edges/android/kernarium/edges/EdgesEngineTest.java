@@ -886,7 +886,7 @@ public final class EdgesEngineTest {
             }
         }
         check(pending != null, "the request is answered pending");
-        check(pendingAt - written <= 3000 - (EdgesEngine.CHECK_MILLIS + FakePorts.POLL_MILLIS), "pending comes with the margin of one read to the 3 s: " + (pendingAt - written));
+        check(pendingAt - written <= 3000 - (EdgesEngine.BOOT_READ_MILLIS + FakePorts.POLL_MILLIS), "pending comes with the margin of one read to the 3 s: " + (pendingAt - written));
         same("applied", rig.state(), "and the request repairs the shape");
         // The same with a count of the reads from a boot of its own, and the intact shape.
         Rig both = new Rig();
@@ -936,6 +936,56 @@ public final class EdgesEngineTest {
         same(2, reads(unknown), "a read that could not tell is made again");
         same("v=1 n=boot g=- d=" + EdgesRequest.digest(canonical(ISLAND)) + " s=applied", unknown.ports.answer, "and the display shows the shape");
         unknown.bootAnswerIsHonest("the second read");
+    }
+
+
+    /**
+     * Review M2: the boot read is the worker's, and the host's first request waits for it (the host allows 3 s from the write to
+     * {@code pending}). Its time is kept across the read: no observation starts after {@link EdgesEngine#BOOT_READ_MILLIS}, so the
+     * read costs at most that and one observation, and a matching read that arrives after it is no {@code applied}.
+     */
+    private static void bootReadIsBounded() {
+        // The worst case in numbers: the budget and one observation, and what is left of the host's 3 s.
+        check(EdgesEngine.BOOT_READ_MILLIS == 1000, "the boot read has a budget of one second");
+        // A lost shape on a display whose reads take 840 ms, and the host's request waiting behind the read.
+        Rig slow = stopped(EdgesEngine.SLOT_A);
+        slow.ports.observeMillis = 840;
+        long written = slow.ports.clock;
+        slow.ports.request = "v=1 n=0000bbbb g=9 m=a " + ISLAND;
+        slow.engine.onBoot();
+        long read = slow.ports.clock - written;
+        same(LOST_AT_BOOT, slow.ports.answer, "a display that shows nothing of the shape is lost at boot");
+        check(read <= EdgesEngine.BOOT_READ_MILLIS + 840, "the boot read ended within its budget and one observation: " + read + " ms");
+        check(read < 1840, "which is " + read + " ms, not 3.7 s");
+        slow.engine.run();
+        long pendingAt = -1;
+        for (int i = 0; i < slow.ports.answers.size(); i++) {
+            if (slow.ports.answers.get(i).startsWith("v=1 n=0000bbbb") && slow.ports.answers.get(i).endsWith("s=pending")) {
+                pendingAt = slow.ports.answerClocks.get(i);
+            }
+        }
+        check(pendingAt >= 0, "the request is answered pending");
+        check(pendingAt - written <= EdgesEngine.BOOT_READ_MILLIS + 840, "pending comes within the budget and one observation: " + (pendingAt - written));
+        check(pendingAt - written <= 3000 - 1000, "with at least a second of the host's 3 s left: " + (pendingAt - written));
+        // The shape is intact but the display answered after the time: no applied, and the next broadcast reads again.
+        Rig late = new Rig();
+        late.apply(ISLAND);
+        late.hardStop();
+        late.ports.observeMillis = 3250;
+        late.engine.onBoot();
+        same(LOST_AT_BOOT, late.ports.answer, "a matching read that arrived after the time is no applied");
+        late.bootAnswerIsHonest("a late read");
+        late.ports.observeMillis = 0;
+        late.engine.onBootCompleted();
+        same(2, reads(late), "the answer was not made from a read that could tell, so the second broadcast reads");
+        same("v=1 n=boot g=- d=" + EdgesRequest.digest(canonical(ISLAND)) + " s=applied", late.ports.answer, "and finds the shape");
+        // A read that ends within the time is the shape, however slow.
+        Rig close = new Rig();
+        close.apply(ISLAND);
+        close.hardStop();
+        close.ports.observeMillis = 999;
+        close.engine.onBoot();
+        same("v=1 n=boot g=- d=" + EdgesRequest.digest(canonical(ISLAND)) + " s=applied", close.ports.answer, "a read that ends in time is the shape");
     }
 
     /** The same disagreements by the other ways a display can differ from the record. */
@@ -1083,6 +1133,7 @@ public final class EdgesEngineTest {
         bootAfterAHardStop();
         bootDisagreements();
         bootReadsOncePerBoot();
+        bootReadIsBounded();
         repairAfterAHardStop();
         reach();
         System.out.println(checks + " checks");

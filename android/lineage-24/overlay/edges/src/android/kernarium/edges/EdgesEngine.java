@@ -30,6 +30,12 @@ final class EdgesEngine {
     static final long VERIFY_MILLIS = 5000;
     /** The longest a check waits for the display to show what it checks. */
     static final long CHECK_MILLIS = 2000;
+    /**
+     * The longest the boot answer waits for the display to show the recorded shape. The helper's one worker is the host's first
+     * request's too, and the host allows 3 s from its write to {@code pending}: no observation starts after this time, so the read
+     * costs at most it and one observation, a second and a bit, whatever the display's reads take.
+     */
+    static final long BOOT_READ_MILLIS = 1000;
     /** At most this many shape changes in the window of {@link EdgesState#CHURN_WINDOW_MILLIS}. */
     static final int CHURN_LIMIT = 12;
     /** How many requests one run takes one after another. */
@@ -191,7 +197,7 @@ final class EdgesEngine {
      * {@code lost}, and nothing is repaired here: the next request does that.
      *
      * <p>The display is read once per boot: the helper's one worker takes the second boot broadcast and the host's first
-     * request in turn, and a read of up to {@link #CHECK_MILLIS} in the second would be waited for by that request. A process
+     * request in turn, and a read of up to {@link #BOOT_READ_MILLIS} in the second would be waited for by that request. A process
      * that has written an answer from a read that could tell does not read again while the property still holds it. One
      * that has not (its first broadcast was missed or advertised nothing, the read could not tell, or the answer is gone)
      * reads.
@@ -226,8 +232,9 @@ final class EdgesEngine {
     }
 
     /**
-     * Whether the display shows the recorded body now, for the display's present mode: a check's read, with a check's
-     * bound. It costs one read when the shape is shown, and at most {@link #CHECK_MILLIS} when it is not.
+     * Whether the display shows the recorded body now, for the display's present mode: a check's read, with the boot's bound.
+     * It costs one read when the shape is shown, and at most {@link #BOOT_READ_MILLIS} and one more read when it is not; a read
+     * that shows the shape after that time is not taken for it.
      */
     private Read readDisplay(String body) {
         try {
@@ -236,7 +243,7 @@ final class EdgesEngine {
             if (target == null) {
                 return Read.UNKNOWN;
             }
-            EdgesVerifier.Result result = ports.check(target, CHECK_MILLIS);
+            EdgesVerifier.Result result = ports.check(target, BOOT_READ_MILLIS);
             return result.shown() ? Read.SHOWN : result.failed() ? Read.NOT_SHOWN : Read.UNKNOWN;
         } catch (RuntimeException e) {
             return Read.UNKNOWN;

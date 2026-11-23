@@ -319,7 +319,7 @@ final class FakePorts implements EdgesPorts {
             @Override
             public EdgesVerifier.Result await(EdgesVerifier.Target target, long timeoutMillis) {
                 log.add("await " + timeoutMillis);
-                return judge(target, timeoutMillis);
+                return judge(target, timeoutMillis, false);
             }
 
             @Override
@@ -462,29 +462,29 @@ final class FakePorts implements EdgesPorts {
     }
 
     /** The clock advances by this between the polls of a verification that does not end at the first. */
-    static final long POLL_MILLIS = 100;
+    static final long POLL_MILLIS = EdgesVerifier.POLL_MILLIS;
     /** Called between two polls of a verification: where a test lets the display change while it is waited for. */
     Runnable onPoll;
+    /** What one read of the display costs: the clock moves by it as the display is read. */
+    long observeMillis;
 
-    private EdgesVerifier.Result judge(EdgesVerifier.Target target, long timeoutMillis) {
+    private EdgesVerifier.Observed read() {
+        clock += observeMillis;
+        return observe();
+    }
+
+    /** The production loop, on this clock: a read and a wait move it, and a check's time is kept across its reads. */
+    private EdgesVerifier.Result judge(EdgesVerifier.Target target, long timeoutMillis, boolean strict) {
         if (forcedMismatch != null) {
             return EdgesVerifier.Result.failed(forcedMismatch);
         }
-        EdgesVerifier.Tracker tracker = new EdgesVerifier.Tracker(target);
-        final long deadline = clock + timeoutMillis;
-        while (true) {
-            EdgesVerifier.Result result = tracker.step(this::observe, clock);
-            if (result == null && clock >= deadline) {
-                result = tracker.onTimeout(clock);
-            }
-            if (result != null) {
-                return result;
-            }
-            clock += POLL_MILLIS;
+        return EdgesVerifier.poll(target, this::read, () -> clock, millis -> {
+            clock += millis;
             if (onPoll != null) {
                 onPoll.run();
             }
-        }
+            return true;
+        }, timeoutMillis, strict);
     }
 
     @Override
@@ -493,6 +493,6 @@ final class FakePorts implements EdgesPorts {
         if (checkFails != null) {
             throw checkFails;
         }
-        return judge(target, timeoutMillis);
+        return judge(target, timeoutMillis, true);
     }
 }

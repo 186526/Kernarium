@@ -46,8 +46,6 @@ final class EdgesApplier implements EdgesPorts {
     private static final String STATE_FILE = "edges.state";
     /** The framework's corner padding resource, which it keeps out of its generated R. */
     private static final String PADDING_RESOURCE = "rounded_corner_content_padding";
-    /** How often a verification reads the display when no display event wakes it: the helper's own resources lag. */
-    private static final long POLL_MILLIS = 100;
 
     private static EdgesEngine engine;
     private static final ExecutorService WORKER = Executors.newSingleThreadExecutor(runnable -> {
@@ -248,7 +246,8 @@ final class EdgesApplier implements EdgesPorts {
     public EdgesVerifier.Result check(EdgesVerifier.Target target, long timeoutMillis) {
         DisplayVerification verification = new DisplayVerification();
         try {
-            return verification.await(target, timeoutMillis);
+            // Someone waits for a check: a read that matches after its time is no answer.
+            return verification.poll(target, timeoutMillis, true);
         } finally {
             verification.close();
         }
@@ -334,32 +333,33 @@ final class EdgesApplier implements EdgesPorts {
 
         @Override
         public EdgesVerifier.Result await(EdgesVerifier.Target target, long timeoutMillis) {
-            final long deadline = SystemClock.elapsedRealtime() + timeoutMillis;
-            final EdgesVerifier.Tracker tracker = new EdgesVerifier.Tracker(target);
-            while (true) {
-                long now = SystemClock.elapsedRealtime();
-                EdgesVerifier.Result result = tracker.step(() -> observe(), now);
-                if (result == null && deadline - now <= 0) {
-                    result = tracker.onTimeout(now);
-                }
-                if (result != null) {
-                    if (!result.shown()) {
-                        Log.w(TAG, "verification ended: " + result.text);
-                    }
-                    return result;
-                }
-                synchronized (lock) {
-                    if (!changed) {
-                        try {
-                            lock.wait(Math.min(deadline - now, POLL_MILLIS));
-                        } catch (InterruptedException e) {
-                            Thread.currentThread().interrupt();
-                            return tracker.onTimeout(SystemClock.elapsedRealtime());
-                        }
-                    }
-                    changed = false;
-                }
+            return poll(target, timeoutMillis, false);
+        }
+
+        /** The loop of {@link EdgesVerifier#poll}, with the display's own reads and the wait that a display change ends. */
+        EdgesVerifier.Result poll(EdgesVerifier.Target target, long timeoutMillis, boolean strict) {
+            EdgesVerifier.Result result = EdgesVerifier.poll(target, () -> observe(), SystemClock::elapsedRealtime, this::pause,
+                    timeoutMillis, strict);
+            if (!result.shown()) {
+                Log.w(TAG, "verification ended: " + result.text);
             }
+            return result;
+        }
+
+        /** Waits for a display change or the time, whichever is first; false when interrupted. */
+        private boolean pause(long millis) {
+            synchronized (lock) {
+                if (!changed) {
+                    try {
+                        lock.wait(millis);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        return false;
+                    }
+                }
+                changed = false;
+            }
+            return true;
         }
 
         @Override
