@@ -42,12 +42,22 @@ enum Ev: Int, CaseIterable {
     case cmdPlay, cmdPause, cmdStop, cmdToggle, cmdNext, cmdSkip
     // The application and the guest.
     case resign, enterBackground, enterForeground, resumeReturns, oldResumeReturns, restart, end, start
-    case beginSpace, spaceRunning, resumeSpace, terminate
+    case beginSpace, spaceRunning, resumeSpace, spaceRetry, terminate
     // Time, and what is not an event of the world.
     case wait06, wait4, wait15, wait700, staleTimer, modePause, modeMedia
+    // A process that ran late: time passes and the timers that came due wait
+    // for the next look (`fireDue`, or any wait).
+    case suspend15, suspend700, fireDue
 }
 
 // MARK: The world the effects build and the history the oracles read
+
+/// What the machine did that the oracles judge, kept apart from the inputs.
+struct Observed {
+    /// A Pause or Stop was sent, or the guest quiesced, since the last
+    /// interruption began.
+    var paused = false
+}
 
 struct World {
     var gpuHeld = false
@@ -61,62 +71,6 @@ struct World {
     var marker = false
     var clockPaused = false
     var spacePauser = false
-}
-
-struct GhostFrame: Equatable {
-    var package: String
-    var state: Int
-    var positionMs: Int64
-    var updatedMs: Int64
-    var offersPause: Bool
-    var offersStop: Bool
-
-    var playing: Bool { AndroidPlayback.isPlaying(state) }
-    var waiting: Bool { AndroidPlayback.isWaiting(state) }
-    var rate: Double { playing && !waiting ? 1 : 0 }
-}
-
-/// What the history of inputs says, kept by different rules from the
-/// machine's own.
-struct Ghost {
-    var live = false
-    var frame: GhostFrame?
-    var renewedAt = -1e9
-    var outputRunning = false
-    var stoppedAt = -1e9
-    var silent = false
-    var clock: (ms: Int64, at: Double)?
-    // The position.
-    var anchorMs: Double?
-    var since = 0.0
-    var advancing = false
-    // What a person and an interruption owe.
-    var personPaused = false
-    var beganSinceStart = false
-    var cancelSinceBegan = false
-    var endedYes = false
-    var pausedSinceBegan = false
-    var beganPackage: String?
-    var userPlay = false
-
-    static let duration = 3_600_000.0
-
-    func positionMs(at now: Double) -> Double? {
-        guard let anchorMs else { return nil }
-        guard advancing else { return anchorMs }
-        return min(max(anchorMs + max(now - since, 0) * 1000, 0), Self.duration)
-    }
-
-    /// Whether the history says the media plays on current evidence.
-    func evidence(at now: Double) -> Bool {
-        guard live, let frame, frame.playing else { return false }
-        // A silent output masks the evidence; a session that waits with no
-        // stream running is silent as a matter of course and keeps its wait.
-        if silent && (!frame.waiting || outputRunning) { return false }
-        if outputRunning { return true }
-        let bound = frame.waiting ? 25.0 : 10.0
-        return now - renewedAt <= bound || now - stoppedAt <= bound
-    }
 }
 
 // MARK: The frames
@@ -166,6 +120,10 @@ struct Sim {
     var now = 1_000.0
     var world = World()
     var ghost = Ghost()
+    var observed = Observed()
+    /// The guest run, as the world counts it: a frame carries the number it
+    /// read before it read the guest.
+    var runId = 0
     var outstanding: [Int] = []
     var orphans: [Int] = []
     var staleRun = -1
@@ -178,7 +136,8 @@ struct Sim {
     static func started() -> Sim {
         var sim = Sim()
         _ = sim.feed(.guestDidStart)
-        sim.ghost.live = sim.machine.guestRunning
+        sim.runId = 1
+        sim.ghost.live = true
         return sim
     }
 
@@ -208,13 +167,13 @@ struct Sim {
                 if world.trim || world.throttle { fail("I2: \(effect) while the guest is throttled or trimmed") }
                 quiesced = true
                 if case .beginSpacePauser = effect { world.spacePauser = true }
-                for kind in [M.AssertionKind.mediaGrace, .mediaRemote] where world.assertions.contains(kind) {
-                    // The assertion must end after the quiesce, in this list.
+                for kind in [M.AssertionKind.mediaGrace, .mediaRemote, .mediaQuiesce] where world.assertions.contains(kind) {
+                    // A quiesce that is only now issued ends the assertion
+                    // that waited for it.
+                    // The assertion ends after the quiesce, in this list: it
+                    // bridges until the guest is paused, and not past it.
                     let ends = effects[(index + 1)...].contains { $0 == .endAssertion(kind) }
-                    if !ends, !effects.contains(.endAssertion(kind)) {
-                        // A grace or remote assertion may outlive a quiesce only
-                        // in a state that holds none (checked with the state).
-                    }
+                    if !ends { fail("I12: the \(kind) assertion outlives the quiesce") }
                 }
             case .setTrim(let value): world.trim = value
             case .setThrottle(let value): world.throttle = value
@@ -228,7 +187,7 @@ struct Sim {
             case .waitDisplayOff: break
             case .flush: break
             case .armGPUHold: break
-            case .resumeGuest(let generation): outstanding.append(generation)
+            case .resumeGuest(let generation), .wakeForSpaceRetry(let generation): outstanding.append(generation)
             case .resumeSpacePauser(let generation):
                 outstanding.append(generation)
                 world.spacePauser = false
@@ -261,6 +220,15 @@ struct Sim {
                 if !env.run.allowsMedia { fail("I4: dispatch while the run forbids media") }
                 if before.isSpacePaused { fail("I4: dispatch to a guest paused for space") }
                 if !before.guestRunning { fail("I4: dispatch with no guest") }
+                // The guest can be asked when it is awake before or after the
+                // input, or when the input is the resume that brings a woken
+                // guest back and nothing else is outstanding: what it asks
+                // goes out in that moment, whatever follows.
+                var back = false
+                if case .resumeCompleted = input, outstanding.isEmpty, case .backgroundWaking(.resuming, _, _, _) = before.run { back = true }
+                if !(Oracles.canBeAsked(before.run) || Oracles.canBeAsked(machine.run) || back) {
+                    fail("I4: dispatch while the guest cannot be asked (\(before.run))")
+                }
                 if machine.media.session?.package != package { fail("I4: dispatch to a package that is not the session's") }
             }
         }
@@ -297,7 +265,7 @@ struct Sim {
         switch ev {
         case .aPlay, .aBuffer, .aPause, .aSeek, .aStopOnly, .aNoActions, .aTitle, .aStamped, .bPause, .bPlay, .noSession:
             let frame = Frames.of(ev)!
-            effects = feed(.mediaSession(frame.session, uptimeMs: frame.uptimeMs, guestRun: machine.runGeneration))
+            effects = feed(.mediaSession(frame.session, uptimeMs: frame.uptimeMs, guestRun: runId))
         case .staleFrame:
             guard staleRun >= 0 else { return false }
             let frame = Frames.of(ev)!
@@ -329,18 +297,23 @@ struct Sim {
             guard !orphans.isEmpty else { return false }
             effects = feed(.resumeCompleted(generation: orphans.removeFirst()))
         case .restart:
-            guard machine.guestRunning else { return false }
-            staleRun = machine.runGeneration
+            guard ghost.live else { return false }
+            staleRun = runId
+            runId += 1
             effects = feed(.guestDidRestart)
         case .end:
-            guard machine.guestRunning else { return false }
-            staleRun = machine.runGeneration
+            guard ghost.live else { return false }
+            staleRun = runId
+            runId += 1
             effects = feed(.guestDidEnd)
             orphans += outstanding
             outstanding = []
         case .start:
-            guard !machine.guestRunning, !machine.run.isTerminated else { return false }
-            staleRun = machine.runGeneration
+            // A guest may start after the application was told it will
+            // terminate: the runtime does not know yet.
+            guard !ghost.live else { return false }
+            staleRun = runId
+            runId += 1
             effects = feed(.guestDidStart)
             orphans += outstanding
             outstanding = []
@@ -354,6 +327,9 @@ struct Sim {
         case .resumeSpace:
             guard world.spacePauser, machine.inForeground, machine.canResumeFromSpacePause else { return false }
             effects = feed(.resumeFromSpacePause)
+        case .spaceRetry:
+            guard world.spacePauser, machine.canWakeForSpaceRetry else { return false }
+            effects = feed(.spaceRetryWake)
         case .terminate:
             effects = feed(.willTerminate)
             orphans += outstanding
@@ -362,9 +338,17 @@ struct Sim {
         case .wait4: advance(by: 4); effects = []
         case .wait15: advance(by: 15); effects = []
         case .wait700: advance(by: 700); effects = []
+        case .suspend15: now += 15; effects = []
+        case .suspend700: now += 700; effects = []
+        case .fireDue: advance(by: 0); effects = []
         case .staleTimer: effects = feed(.timer(.grace, token: -1))
-        case .modePause: env.mode = .pause
-        case .modeMedia: env.mode = .media
+        // The setting is read at the next input, which here is a look.
+        case .modePause:
+            env.mode = .pause
+            effects = feed(.look)
+        case .modeMedia:
+            env.mode = .media
+            effects = feed(.look)
         }
         orphans = Array(orphans.suffix(2))
         trace.append(ev)
@@ -375,418 +359,6 @@ struct Sim {
         return true
     }
 
-    // MARK: The ghost
-
-    /// Updates the history the oracles read, by rules of its own.
-    mutating func ghostAfter(_ input: M.Input?, event: Ev? = nil, before: Sim, effects: [M.Effect]) {
-        guard before.ghost.live || event == .start || event == .restart || machine.guestRunning else {
-            ghost.live = machine.guestRunning
-            return
-        }
-        // Freeze the position at the instant of the event.
-        if ghost.advancing, let ms = ghost.positionMs(at: now) { ghost.anchorMs = ms }
-        ghost.advancing = false
-
-        let liveBefore = before.machine.guestLiveForAudio
-        switch event {
-        case .some(.aPlay), .some(.aBuffer), .some(.aPause), .some(.aSeek), .some(.aStopOnly), .some(.aNoActions),
-             .some(.aTitle), .some(.aStamped), .some(.bPause), .some(.bPlay), .some(.noSession):
-            if before.machine.guestRunning { ghostFrame(event!, live: liveBefore) }
-        case .some(.started):
-            if liveBefore { ghost.outputRunning = true }
-        case .some(.stopped), .some(.released):
-            if ghost.outputRunning { ghost.stoppedAt = now }
-            ghost.outputRunning = false
-        case .some(.silence): ghost.silent = true
-        case .some(.sound): ghost.silent = false
-        case .some(.intBegan):
-            ghost.beganSinceStart = true
-            ghost.cancelSinceBegan = ghost.personPaused
-            ghost.endedYes = false
-            ghost.pausedSinceBegan = false
-            ghost.beganPackage = ghost.frame?.package
-        case .some(.intEndedYes):
-            if ghost.beganSinceStart { ghost.endedYes = true }
-        case .some(.routeLost):
-            ghost.cancelSinceBegan = true
-        case .some(.cmdPause), .some(.cmdStop):
-            ghost.personPaused = true
-            ghost.cancelSinceBegan = true
-            ghost.userPlay = false
-        case .some(.cmdToggle):
-            // What plays is sound that reaches the output: a silent one does
-            // not, and a toggle then asks for the Play.
-            if ghost.outputRunning, !ghost.silent, ghost.frame?.playing == true {
-                // A toggle of what plays asks for a Pause. Where the session
-                // offers none, nothing is sent and nothing is paused: only
-                // what waited for the media to play is cancelled.
-                ghost.cancelSinceBegan = true
-                if ghost.frame?.offersPause == true {
-                    ghost.personPaused = true
-                    ghost.userPlay = false
-                } else {
-                    ghost.personPaused = false
-                }
-            } else {
-                ghost.personPaused = false
-                ghost.userPlay = true
-            }
-        case .some(.cmdPlay), .some(.cmdNext):
-            if event == .cmdPlay { ghost.personPaused = false }
-            ghost.userPlay = true
-        case .some(.restart), .some(.end), .some(.start):
-            ghostReset()
-        case .some(.terminate):
-            ghostReset()
-        default:
-            break
-        }
-        if effects.contains(where: { if case .dispatch(let op, _) = $0 { return op == .pause || op == .stop }; return false })
-            || effects.contains(where: { if case .quiesce = $0 { return true }; return false }) {
-            ghost.pausedSinceBegan = true
-        }
-        // A guest that is not live plays nothing.
-        if before.machine.guestLiveForAudio, !machine.guestLiveForAudio {
-            ghost.outputRunning = false
-            // What a quiesced guest played is gone with it; its frame says
-            // nothing new until the session changes.
-            ghost.renewedAt = -1e9
-            ghost.stoppedAt = -1e9
-        }
-        ghost.live = machine.guestRunning
-        let moves = ghost.live && machine.guestLiveForAudio && ghost.frame.map { $0.rate != 0 } == true
-            && ghost.outputRunning && !ghost.silent && ghost.anchorMs != nil
-        if moves { ghost.advancing = true; ghost.since = now }
-    }
-
-    private mutating func ghostReset() {
-        let alive = machine.guestRunning
-        ghost = Ghost()
-        ghost.live = alive
-    }
-
-    private mutating func ghostFrame(_ ev: Ev, live: Bool) {
-        let frame = Frames.of(ev)!
-        guard let session = frame.session else {
-            ghost.frame = nil
-            ghost.anchorMs = nil
-            ghost.renewedAt = -1e9
-            return
-        }
-        let old = ghost.frame
-        let new = GhostFrame(
-            package: session.package, state: session.state, positionMs: session.positionMs,
-            updatedMs: session.updatedMs, offersPause: session.actions.contains(.pause),
-            offersStop: session.actions.contains(.stop))
-        if let uptime = frame.uptimeMs { ghost.clock = (uptime, now) }
-        // Evidence is renewed by a frame that says something new.
-        if old == nil || old!.package != new.package || !old!.playing || new.waiting != old!.waiting && new.waiting {
-            // A guest that is not awake to be heard gives no evidence.
-            if new.playing, live { ghost.renewedAt = now }
-        }
-        if let paused = ghost.frame?.package, paused != new.package || (!(old?.playing ?? false) && new.playing) {
-            ghost.personPaused = false
-        } else if old == nil || (!(old?.playing ?? false) && new.playing) {
-            ghost.personPaused = false
-        }
-        ghost.frame = new
-        if session.positionMs < 0 {
-            ghost.anchorMs = nil
-            return
-        }
-        if frame.uptimeMs == nil, session.updatedMs > 0, ghost.anchorMs != nil, let old, old.package == new.package,
-           old.state == new.state, old.positionMs == new.positionMs, old.updatedMs == new.updatedMs {
-            return
-        }
-        var carry = 0.0
-        if session.updatedMs > 0, new.rate != 0 {
-            var reference: Int64?
-            if let uptime = frame.uptimeMs { reference = uptime } else if let clock = ghost.clock {
-                reference = clock.ms + Int64(min(max(now - clock.at, 0), 86_400) * 1000)
-            }
-            if let reference, reference > session.updatedMs {
-                carry = min(Double(reference - session.updatedMs), 86_400_000)
-            }
-        }
-        ghost.anchorMs = min(max(Double(session.positionMs) + carry * new.rate, 0), Ghost.duration)
-    }
-}
-
-// MARK: Oracles and invariants
-
-enum Oracles {
-    enum Cause { case event(Ev), timerFired }
-
-    static func check(_ cause: Cause, before: Sim, after: inout Sim, effects: [Sim.M.Effect]) {
-        let machine = after.machine
-        let now = after.now
-        let dispatches = effects.compactMap { effect -> (AndroidMediaOp, String)? in
-            if case .dispatch(let op, let package) = effect { return (op, package) }
-            return nil
-        }
-        let hasPlay = dispatches.contains { $0.0 == .play }
-        guard case .event(let ev) = cause else {
-            // A timer fired: an automatic Play may come of the settle timer.
-            if hasPlay { checkAutomaticPlay(&after, before: before, dispatches: dispatches, cause: "a timer") }
-            return
-        }
-
-        // The position, from the history of inputs.
-        if let expected = after.ghost.positionMs(at: now) {
-            guard let actual = machine.media.positionSeconds(at: now) else {
-                after.fail("N7/N13: the machine has no position, the history says \(expected / 1000)")
-                return
-            }
-            if abs(actual * 1000 - expected) > 0.5 { after.fail("position \(actual) s, the history says \(expected / 1000) s") }
-            let later = machine.media.positionSeconds(at: now + 100)!
-            if !after.ghost.advancing, abs(later - actual) > 1e-9 { after.fail("a position that does not advance moved by \(later - actual)") }
-            if after.ghost.advancing, after.ghost.anchorMs != nil,
-               abs(later * 1000 - (after.ghost.positionMs(at: now + 100) ?? 0)) > 0.5 {
-                after.fail("position at +100 s is \(later), the history says \((after.ghost.positionMs(at: now + 100) ?? 0) / 1000)")
-            }
-        } else if machine.media.positionSeconds(at: now) != nil, after.machine.guestRunning {
-            after.fail("the machine has a position the history does not")
-        }
-
-        // A relative skip lands where the position stands.
-        if ev == .cmdSkip, let seek = dispatches.first, case .seek(let target) = seek.0, let ms = after.ghost.positionMs(at: now) {
-            if abs(Double(target) - min(ms + 15_000, Ghost.duration)) > 1 { after.fail("N7: skip to \(target) from \(ms)") }
-        }
-
-        // An automatic Play is the end of an interruption that paused the
-        // session, and only that.
-        if hasPlay, !isUserCommand(ev) { checkAutomaticPlay(&after, before: before, dispatches: dispatches, cause: "\(ev)") }
-
-        // A route loss while the media plays on current evidence ends it.
-        if ev == .routeLost {
-            let ghost = before.ghost
-            let live = before.machine.guestCanBeAsked || before.machine.run.isWaitingForOutput
-            if live, env(before).mode == .media, ghost.evidence(at: before.now), let frame = ghost.frame,
-               frame.offersPause || frame.offersStop {
-                let ended = dispatches.contains { $0.0 == .pause || $0.0 == .stop }
-                if !ended { after.fail("I7: route lost while the media plays, and nothing ended it") }
-            }
-            if !ghost.evidence(at: before.now), dispatches.contains(where: { $0.0 == .pause }) {
-                after.fail("I9: a route loss with no current evidence paused the session")
-            }
-        }
-        // A BUFFERING frame that is new, and a route loss at once: a Pause,
-        // whatever the machine's evidence says. A frame that repeats a wait
-        // already reported renews nothing, and a masked output has none.
-        if ev == .routeLost, before.previous == .aBuffer, before.machine.run.isForegroundAwake, env(before).mode == .media,
-           before.ghost.live, before.now - before.ghost.renewedAt < 1, !(before.ghost.silent && before.ghost.outputRunning) {
-            if !dispatches.contains(where: { $0.0 == .pause && $0.1 == Frames.a }) {
-                after.fail("N11: BUFFERING then a route loss sent no Pause")
-            }
-        }
-        if ev == .intBegan, !before.ghost.evidence(at: before.now), dispatches.contains(where: { $0.0 == .pause }) {
-            after.fail("I9: an interruption with no current evidence paused the session")
-        }
-
-        // I8: an interruption behind the edge always quiesces the guest.
-        if ev == .intBegan {
-            switch before.machine.run {
-            case .backgroundMedia, .backgroundWaking:
-                if case .backgroundPaused = machine.run {} else { after.fail("I8: a background interruption did not quiesce") }
-            default: break
-            }
-        }
-
-        // R1: a frame of an earlier run is not current.
-        if ev == .staleFrame {
-            if !effects.isEmpty || machine.media != before.machine.media { after.fail("R1: a stale frame was taken") }
-        }
-        // R3: a resume of an earlier run only arrives.
-        if ev == .oldResumeReturns {
-            if !effects.isEmpty || machine.run != before.machine.run || machine.interruption != before.machine.interruption {
-                after.fail("R3: a resume of an earlier run changed the state")
-            }
-        }
-        // N8: a Pause or Stop leaves nothing for an interruption's end to do.
-        if ev == .cmdPause || ev == .cmdStop {
-            if case .none = machine.interruption {} else { after.fail("N8: a Pause or Stop left a recovery") }
-        }
-        // D3: a Pause owed after a route loss is not kept running.
-        if ev == .enterBackground, case .foreground(.resuming(_, _, let owed?), _) = before.machine.run, owed.origin == .routeLoss {
-            if case .backgroundMedia = machine.run { after.fail("D3: media kept running with a Pause owed") }
-        }
-        // D6: a guest that starts behind the edge is paused at once.
-        if ev == .start, !before.machine.inForeground, case .noGuest = before.machine.run {
-            if case .backgroundPaused = machine.run {} else { after.fail("D6: a guest started behind the edge is not paused") }
-        }
-        // D7: a route loss ends the playback whatever the session offers.
-        if ev == .routeLost, case .backgroundMedia = before.machine.run, before.ghost.evidence(at: before.now),
-           let frame = before.ghost.frame, !frame.offersPause, !frame.offersStop {
-            if case .backgroundPaused = machine.run {} else { after.fail("D7: nothing ended the playback of a session that offers neither") }
-        }
-    }
-
-    private static func env(_ sim: Sim) -> Sim.M.Environment { sim.env }
-
-    private static func isUserCommand(_ ev: Ev) -> Bool {
-        switch ev {
-        case .cmdPlay, .cmdToggle, .cmdNext, .cmdSkip: true
-        default: false
-        }
-    }
-
-    private static func checkAutomaticPlay(_ sim: inout Sim, before: Sim, dispatches: [(AndroidMediaOp, String)], cause: String) {
-        guard let play = dispatches.first(where: { $0.0 == .play }) else { return }
-        let ghost = sim.ghost
-        if ghost.userPlay { return }
-        if !ghost.endedYes { sim.fail("I6: Play (\(cause)) with no interruption end that advised resuming") }
-        if ghost.cancelSinceBegan { sim.fail("I5: Play (\(cause)) after a Pause, a Stop or a route loss") }
-        if !ghost.pausedSinceBegan { sim.fail("D2: Play (\(cause)) for an interruption that paused nothing") }
-        if ghost.frame?.package != play.1 || ghost.beganPackage != play.1 {
-            sim.fail("R5: Play (\(cause)) to \(play.1), the session that was interrupted was \(ghost.beganPackage ?? "none")")
-        }
-    }
-
-    // MARK: State invariants
-
-    static func checkState(_ sim: inout Sim) {
-        let m = sim.machine
-        let w = sim.world
-        func fail(_ text: String) { sim.violations.append(text) }
-
-        if m.run.isTerminated {
-            // Nothing is asked of a guest that will exit, and nothing waits.
-            if !m.armedTimers.isEmpty { fail("I12: timers after terminate") }
-            if !w.assertions.isEmpty { fail("I12: assertions after terminate") }
-            return
-        }
-        // I1, I3.
-        if !m.run.isTerminated, w.gpuHeld != m.gpuHeld { fail("I1: the hold is \(w.gpuHeld), the state says \(m.gpuHeld)") }
-        if m.audio != w.audio { fail("I3: the machine's audio level is not the one set") }
-        if case .terminated = m.run {} else if m.audio != m.desiredAudio { fail("I3: the audio level \(m.audio) is not \(m.desiredAudio)") }
-        // The microphone.
-        if w.micClosed != m.microphoneClosed { fail("mic: the effects and the state disagree") }
-        if m.microphoneClosed {
-            switch m.run {
-            case .backgroundMedia, .backgroundWaking: break
-            case .backgroundPaused: break
-            // The microphone opens when the resume that brings the guest back
-            // returns; the awake state below is the one that must have it.
-            case .foreground(.resuming, .none): break
-            // A guest paused for space in front has its screen and microphone
-            // given back when the person resumes it.
-            case .foreground(_, .paused): break
-            default: fail("mic closed in \(m.run)")
-            }
-        }
-        // I12: hygiene.
-        let armed = m.armedTimers
-        if Set(armed.keys) != Set(w.timers.keys) { fail("timers: the state says \(armed.keys), the effects \(w.timers.keys)") }
-        for (kind, token) in armed where w.timers[kind]?.token != token { fail("timer \(kind) has a different token") }
-        switch m.run {
-        case .noGuest, .foreground, .terminated:
-            if !armed.isEmpty { fail("I12: timers \(armed.keys) in \(m.run)") }
-            if !w.assertions.isEmpty { fail("I12: assertions \(w.assertions) in \(m.run)") }
-        case .backgroundMedia(let grace, _):
-            for kind in armed.keys where kind != .grace && kind != .outputRecheck { fail("I12: timer \(kind) in backgroundMedia") }
-            if w.assertions.contains(.mediaRemote) || w.assertions.contains(.mediaInterruption) { fail("I12: a remote or interruption assertion in backgroundMedia") }
-            switch grace {
-            case .keeping:
-                if armed[.grace] != nil || w.assertions.contains(.mediaGrace) { fail("I10: a grace while keeping") }
-            case .inGrace(let lossAt, let duration):
-                if armed[.grace] == nil || !w.assertions.contains(.mediaGrace) { fail("I10: a grace without its timer or assertion") }
-                // A grace that a changed session shortens past now ends at once.
-                if let due = w.timers[.grace]?.due, abs(due - max(lossAt + duration, sim.now)) > 1e-6 {
-                    fail("R11/I10: the grace ends at \(due - lossAt) s after the loss, not \(duration)")
-                }
-                if duration > 25 { fail("I10: a grace of \(duration) s") }
-                if armed[.outputRecheck] != nil { fail("I10: a recheck in a grace") }
-            }
-        case .backgroundWaking(let stage, _, _, _):
-            for kind in armed.keys where kind != .remoteStartWait { fail("I12: timer \(kind) in backgroundWaking") }
-            if !w.assertions.contains(.mediaRemote) { fail("I12: no remote assertion while waking") }
-            if w.assertions.contains(.mediaGrace) || w.assertions.contains(.mediaInterruption) { fail("I12: a grace or interruption assertion while waking") }
-            if case .waitingForOutput = stage {
-                if armed[.remoteStartWait] == nil { fail("I12: waiting for output with no wait timer") }
-            } else if armed[.remoteStartWait] != nil { fail("I12: a wait timer while resuming") }
-        case .backgroundPaused:
-            for kind in armed.keys where kind != .interruptionSettle { fail("I12: timer \(kind) in backgroundPaused") }
-            if !w.assertions.isEmpty { fail("I12: assertions \(w.assertions) in backgroundPaused") }
-        }
-        // Settle timer and its state go together.
-        if case .settlingBackground = m.interruption {
-            if armed[.interruptionSettle] == nil { fail("I12: settling with no timer") }
-            if case .backgroundPaused(.none, _, _) = m.run {} else { fail("settling outside backgroundPaused") }
-        } else if armed[.interruptionSettle] != nil { fail("I12: a settle timer with nothing settling") }
-        if case .awaitingForegroundResume = m.interruption {
-            if case .foreground(.resuming, _) = m.run {} else { fail("I6: awaiting a resume outside the foreground resume") }
-        }
-        // I10: behind the edge the rule decides, and holds a bound.
-        if case .backgroundMedia(let grace, _) = m.run {
-            let keeps = MediaRule.verdict(run: sim.env.run, state: m.media, now: sim.now).keeps
-            switch grace {
-            case .keeping:
-                if !keeps { fail("I10: keeping on a verdict that refuses") }
-                if case .stopped = m.media.output.stream, armed[.outputRecheck] == nil { fail("I10: a stopped stream and no look") }
-            case .inGrace:
-                if keeps { fail("I10: in a grace on a verdict that holds") }
-            }
-        }
-        // Resumes outstanding are the runtime's, and bounded (D8).
-        let outstanding = sim.outstanding.count
-        if m.guestRunning, m.resumesInFlight != outstanding { fail("resumes: the state says \(m.resumesInFlight), \(outstanding) are outstanding") }
-        if !m.guestRunning, m.resumesInFlight != 0 { fail("resumes counted with no guest") }
-        if m.resumesInFlight > 2 { fail("D8: \(m.resumesInFlight) resumes outstanding") }
-        if case .backgroundPaused(_, let resuming, let owed?) = m.run, resuming == 0 { fail("a quiesce owed with no resume outstanding: \(owed)") }
-        // Space.
-        if w.spacePauser != m.isSpacePaused {
-            // A pause that the pauser ended itself (settle returned running) is
-            // fed back as `.spacePauseRunning`; until then they may differ.
-            if !(m.isSpacePaused && !w.spacePauser) { fail("space: the pauser says \(w.spacePauser), the state \(m.isSpacePaused)") }
-        }
-        // I13 and the marker and the clock.
-        switch m.run {
-        case .foreground(.awake, .none):
-            if w.marker { fail("the marker stays armed with the guest awake in front") }
-            if w.clockPaused { fail("the run clock stops with the guest awake in front") }
-            if m.screenTurnedOff { fail("I13: the screen is left off in front") }
-        case .noGuest(true, _):
-            if w.marker { fail("the marker stays armed in front with no guest") }
-        case .backgroundPaused(.none, _, _):
-            if !w.clockPaused { fail("the run clock runs with the guest paused") }
-        case .foreground(.resuming, .none):
-            if !w.clockPaused { fail("the run clock runs while the guest resumes") }
-        default:
-            break
-        }
-        // The card and the verdict read one state (I14).
-        if let session = m.media.session, m.guestRunning {
-            let playing = m.media.isPlayingNow(at: sim.now)
-            let rate = playing ? session.playbackRate : 0
-            if let plan = NowPlayingPlan.make(state: m.media, mode: .media, now: sim.now) {
-                if (plan.playback == .playing) != playing { fail("I14: the card and the state disagree on playing") }
-                if plan.rate != rate { fail("I14: the card's rate is \(plan.rate), not \(rate)") }
-            }
-        }
-        // I11: a position that does not advance stands still.
-        if let position = m.media.position, !position.isAdvancing {
-            if let a = m.media.positionSeconds(at: sim.now), let b = m.media.positionSeconds(at: sim.now + 1_000), a != b {
-                fail("I11: a position that does not advance moved")
-            }
-        }
-    }
-}
-
-extension BackgroundMediaMachine.RunState {
-    var isTerminated: Bool {
-        if case .terminated = self { return true }
-        return false
-    }
-
-    var isWaitingForOutput: Bool {
-        if case .backgroundWaking(.waitingForOutput, _, _, let resuming) = self { return resuming == 0 }
-        return false
-    }
-
-    var isForegroundAwake: Bool {
-        if case .foreground(.awake, .none) = self { return true }
-        return false
-    }
 }
 
 // MARK: The explorer
@@ -807,6 +379,14 @@ enum Explorer {
         }
     }
 
+    /// An age to a tenth of a second while it can still cross a bound the
+    /// rules have (an evidence bound, the sound window, the card's retention),
+    /// and one value past `cap`: where a step of 4 s matters, the key tells
+    /// the histories apart.
+    static func exact(_ age: Double, cap: Double) -> Int {
+        age > cap ? -1 : Int((max(age, 0) * 10).rounded())
+    }
+
     static func remaining(_ due: Double, _ now: Double) -> Int {
         switch due - now {
         case ..<0.001: 0
@@ -825,18 +405,20 @@ enum Explorer {
         case .foreground(let resume, let space):
             switch resume {
             case .awake: parts.append("Fa\(space)")
-            case .resuming(let n, _, let owed): parts.append("Fr\(n)\(owed.map { "\($0.origin)" } ?? "-")\(space)")
+            case .resuming(let n, _, let owed): parts.append("Fr\(n)\(owed.map { "\($0.origin)\($0.target.package.suffix(1))\($0.ending)" } ?? "-")\(space)")
             }
-        case .backgroundPaused(let space, let n, let owed): parts.append("P\(space)\(n)\(owed ?? "-")")
+        case .backgroundPaused(let space, let n, let owed):
+            parts.append("P\(space)\(n)\(owed.map { "\($0.reason)\($0.pause.map { "\($0.origin)\($0.target.package.suffix(1))\($0.ending)" } ?? "-")" } ?? "-")")
         case .backgroundMedia(let grace, let n):
             switch grace {
             case .keeping: parts.append("Mk\(n)")
-            case .inGrace(let lossAt, let duration): parts.append("Mg\(n)d\(Int(duration))a\(bucket(sim.now - lossAt))")
+            case .inGrace(let lossAt, let duration): parts.append("Mg\(n)d\(Int(duration))a\(exact(sim.now - lossAt, cap: 26))")
             }
         case .backgroundWaking(let stage, let origin, _, let n):
             switch stage {
             case .resuming(let early, let queue, let auto, let cancelled):
-                parts.append("Wr\(n)\(early)\(queue.map { "\($0.command)" })\(auto != nil)\(cancelled)\(origin)")
+                let ends = cancelled.map { "x\($0.pause.map { "\($0.origin)\($0.target.package.suffix(1))" } ?? "-")" } ?? "-"
+                parts.append("Wr\(n)\(early)\(queue.map { "\($0.command)\($0.package.suffix(1))" })\(auto.map { "\($0.target.package.suffix(1))\(exact(sim.now - $0.endedAt, cap: 6))" } ?? "-")\(ends)\(origin)")
             case .waitingForOutput: parts.append("Ww\(n)\(origin)")
             }
         case .terminated: parts.append("T")
@@ -844,15 +426,17 @@ enum Explorer {
         switch m.interruption {
         case .none: parts.append("i-")
         case .interrupted(let t): parts.append("ii\(t.package.suffix(1))\(t.run == m.runGeneration)")
-        case .settlingBackground(let t): parts.append("is\(t.package.suffix(1))\(t.run == m.runGeneration)")
-        case .awaitingForegroundResume(let t, let g): parts.append("ia\(t.package.suffix(1))\(t.run == m.runGeneration)\(g == m.resumeGeneration)")
+        case .settlingBackground(let r):
+            parts.append("is\(r.target.package.suffix(1))\(r.target.run == m.runGeneration)\(exact(sim.now - r.endedAt, cap: 6))")
+        case .awaitingForegroundResume(let r, let g):
+            parts.append("ia\(r.target.package.suffix(1))\(r.target.run == m.runGeneration)\(g == m.resumeGeneration)\(exact(sim.now - r.endedAt, cap: 6))")
         }
         let media = m.media
         if let s = media.session { parts.append("s\(s.package.suffix(1))\(s.state)\(s.actions.rawValue)\(s.updatedMs > 0)") } else { parts.append("s-") }
         switch media.output.stream {
         case .idle: parts.append("o0")
         case .running: parts.append("o1")
-        case .stopped(let at): parts.append("o2\(bucket(sim.now - at))")
+        case .stopped(let at): parts.append("o2\(exact(sim.now - at, cap: 4))")
         }
         parts.append("\(media.output.silent)")
         switch media.evidence {
@@ -860,30 +444,34 @@ enum Explorer {
         case .sounding: parts.append("e!")
         // Evidence past its bound is as good as none, folded or not yet.
         case .fresh(let at, let bound):
-            parts.append(sim.now - at > bound ? "e-" : "ef\(bucket(sim.now - at))\(Int(bound))")
+            parts.append(sim.now - at > bound ? "e-" : "ef\(exact(sim.now - at, cap: 26))\(Int(bound))")
         }
+        parts.append("fb\(media.fallbackEvidenceAt.map { exact(sim.now - $0, cap: 26) } ?? -2)")
         switch media.card {
         case .none: parts.append("c-")
         case .playing:
             // A card that played, with its stream stopped past the sound
             // window, is kept from the end of the window, folded or not yet.
             if case .stopped(let at) = media.output.stream, sim.now - at > OutputState.stopWindow {
-                parts.append("ck\(bucket(sim.now - (at + OutputState.stopWindow)))")
+                parts.append("ck\(media.session?.package.suffix(1) ?? "-")\(exact(sim.now - (at + OutputState.stopWindow), cap: 604))")
             } else {
                 parts.append("cp")
             }
-        case .kept(_, let at): parts.append("ck\(bucket(sim.now - at))")
+        case .kept(let package, let at): parts.append("ck\(package.suffix(1))\(exact(sim.now - at, cap: 604))")
         }
         parts.append("p\(media.position != nil)\(media.position?.isAdvancing ?? false)")
         parts.append("pp\(m.personPaused != nil)")
+        parts.append("up\(m.unpaid.flatMap { $0.expires.map { sim.now <= $0 } ?? true ? $0 : nil }.map { "\($0.owed.origin)\($0.owed.target.package.suffix(1))\($0.expires != nil)\(exact(sim.now - $0.at, cap: 11))" } ?? "-")")
         for kind in BackgroundMediaMachine.TimerKind.allCases {
             if let armed = sim.world.timers[kind] { parts.append("t\(kind)\(remaining(armed.due, sim.now))") }
         }
         parts.append("w\(sim.world.display)\(sim.world.spacePauser)\(sim.outstanding.count)\(min(sim.orphans.count, 2))\(sim.staleRun >= 0)")
         parts.append("m\(sim.env.mode)")
         let g = sim.ghost
-        parts.append("g\(g.live)\(g.outputRunning)\(g.silent)\(g.personPaused)\(g.beganSinceStart)\(g.cancelSinceBegan)\(g.endedYes)\(g.pausedSinceBegan)\(g.userPlay)\(g.beganPackage?.suffix(1) ?? "-")")
-        parts.append("ga\(g.anchorMs != nil)\(g.advancing)\(bucket(sim.now - g.renewedAt))\(g.outputRunning ? 0 : bucket(sim.now - g.stoppedAt))\(g.clock != nil)")
+        parts.append("g\(g.live)\(g.outputRunning)\(g.silent)\(g.personPaused)\(g.beganSinceStart)\(g.cancelSinceBegan)\(g.endedYes)\(sim.observed.paused)\(g.userPlay)\(g.selectedOtherSinceBegan)\(g.beganPackage?.suffix(1) ?? "-")")
+        parts.append("ga\(g.anchorMs != nil)\(g.advancing)\(exact(sim.now - g.renewedAt, cap: 26))\(g.outputRunning ? 0 : exact(sim.now - g.stoppedAt, cap: 26))\(exact(sim.now - g.windowFrom, cap: 4))\(g.clock != nil)")
+        parts.append("gc\(g.cardPackage?.suffix(1) ?? "-")\(exact(sim.now - g.cardAt, cap: 604))e\(g.endedYes ? exact(sim.now - g.endedAt, cap: 6) : 0)")
+        parts.append("gd\(g.debts.map { "\($0.package.suffix(1))\($0.kind)\($0.undeliverable)\(exact(sim.now - $0.since, cap: 11))" })")
         parts.append("pv\(sim.previous == .aBuffer)")
         return ModelKey(text: parts.joined(separator: "|"))
     }
@@ -894,6 +482,8 @@ enum Explorer {
         var maxDepth = 0
         var seconds = 0.0
         var violation: (trace: [Ev], messages: [String])?
+        /// With `reporting`: the shortest sequence of each distinct violation.
+        var violations: [String: [Ev]] = [:]
         /// Every state kept, for tests that start from them.
         var reached: [Sim] = []
     }
@@ -906,12 +496,21 @@ enum Explorer {
         private(set) var found: [(key: ModelKey, sim: Sim)] = []
         private(set) var transitions = 0
         private(set) var violation: (trace: [Ev], messages: [String])?
+        private(set) var violations: [String: [Ev]] = [:]
 
-        func add(_ slice: [(key: ModelKey, sim: Sim)], transitions count: Int, violation new: (trace: [Ev], messages: [String])?) {
+        func add(
+            _ slice: [(key: ModelKey, sim: Sim)], transitions count: Int, violation new: (trace: [Ev], messages: [String])?,
+            all: [String: [Ev]]
+        ) {
             lock.lock()
             defer { lock.unlock() }
             found.append(contentsOf: slice)
             transitions += count
+            for (message, trace) in all where violations[message] == nil || trace.count < violations[message]!.count
+                || (trace.count == violations[message]!.count
+                    && trace.map(\.rawValue).lexicographicallyPrecedes(violations[message]!.map(\.rawValue))) {
+                violations[message] = trace
+            }
             // The same sequence whichever worker finds it: the smallest.
             if let new, violation == nil || new.trace.map(\.rawValue).lexicographicallyPrecedes(violation!.trace.map(\.rawValue)) {
                 violation = new
@@ -919,7 +518,7 @@ enum Explorer {
         }
     }
 
-    static func explore(depth limit: Int, cap: Int, keeping: Bool = false) -> Result {
+    static func explore(depth limit: Int, cap: Int, keeping: Bool = false, reporting: Bool = false) -> Result {
         let started = Date()
         var result = Result()
         var seen: Set<ModelKey> = []
@@ -938,6 +537,7 @@ enum Explorer {
                 var local: Set<ModelKey> = []
                 var count = 0
                 var violation: (trace: [Ev], messages: [String])?
+                var all: [String: [Ev]] = [:]
                 var index = worker
                 while index < level.count {
                     let sim = level[index]
@@ -948,16 +548,22 @@ enum Explorer {
                         count += 1
                         if !copy.violations.isEmpty {
                             violation = (copy.trace, copy.violations)
+                            if reporting {
+                                for message in copy.violations where all[message] == nil || copy.trace.count < all[message]!.count {
+                                    all[message] = copy.trace
+                                }
+                            }
                             continue
                         }
                         let k = key(copy)
                         if !known.contains(k), local.insert(k).inserted { mine.append((k, copy)) }
                     }
                 }
-                gather.add(mine, transitions: count, violation: violation)
+                gather.add(mine, transitions: count, violation: violation, all: all)
             }
             result.transitions += gather.transitions
-            if let violation = gather.violation {
+            for (message, trace) in gather.violations where result.violations[message] == nil { result.violations[message] = trace }
+            if let violation = gather.violation, !reporting {
                 result.violation = violation
                 result.states = seen.count
                 result.seconds = Date().timeIntervalSince(started)
@@ -990,6 +596,17 @@ struct MediaModelTests {
         print("media model: depth \(result.maxDepth), \(result.states) states, \(result.transitions) transitions, \(String(format: "%.2f", result.seconds)) s")
         #expect(result.violation == nil)
         #expect(result.maxDepth == ModelLimits.depth)
+    }
+
+    /// Lists the shortest sequence of every distinct violation (a way to see
+    /// what a change of the machine or of an oracle does at once).
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["MEDIA_MODEL_REPORT"] != nil))
+    func reportsEveryViolation() {
+        let result = Explorer.explore(depth: ModelLimits.depth, cap: ModelLimits.stateCap, reporting: true)
+        for (message, trace) in result.violations.sorted(by: { ($0.value.count, $0.key) < ($1.value.count, $1.key) }) {
+            print("REPORT \(trace.count) \(message) :: \(trace.map { "\($0)" }.joined(separator: ", "))")
+        }
+        print("REPORT total \(result.violations.count) distinct, \(result.states) states")
     }
 }
 

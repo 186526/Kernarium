@@ -836,8 +836,8 @@ struct PauseMediaGraceTests {
         rig.clearCalls()
         rig.controller.audioEvent(.interruptionBegan)
         #expect(rig.calls == [
-            "dispatch(pause)", "task:media-interruption", "throttle(false)", "trim(false)", "audio(paused)",
-            "quiesce(interruption,wait)", "task-end:media-interruption",
+            "dispatch(pause)", "task:media-quiesce", "throttle(false)", "trim(false)", "audio(paused)",
+            "quiesce(interruption,wait)", "task-end:media-quiesce",
         ])
         #expect(rig.controller.phase == .paused)
         #expect(rig.timers.pending == 0)
@@ -1965,7 +1965,7 @@ struct PauseMediaSequenceTests {
         // The new guest plays something that is not media; the old bridge's
         // frame arrives late.
         rig.controller.audioEvent(.outputStarted)
-        rig.controller.mediaSessionDidChange(full(), guestRun: before)
+        rig.controller.mediaSessionDidChange(full(), uptimeMs: nil, guestRun: before)
         #expect(rig.controller.mediaState.session == nil)
         rig.timers.advance(by: 11)
         #expect(rig.controller.phase == .paused)
@@ -1978,7 +1978,7 @@ struct PauseMediaSequenceTests {
         rig.controller.didEnterBackground()
         rig.controller.guestDidRestart()
         rig.controller.audioEvent(.outputStarted)
-        rig.controller.mediaSessionDidChange(full(), guestRun: rig.controller.guestRun)
+        rig.controller.mediaSessionDidChange(full())
         rig.timers.advance(by: 60)
         #expect(rig.controller.phase == .media)
     }

@@ -1,0 +1,355 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import Foundation
+@testable import AndariumCore
+
+// The history the oracles of `MediaModelTests` read.
+//
+// The ghost is kept by rules of its own from the inputs the world gave the
+// machine (frames, audio events, commands, edges), and by nothing the machine
+// decided: it classifies Android's states by its own table, keeps its own
+// notion of who is running, and of when the card of a session ends. What the
+// machine did (the effects it emitted) is the output the oracles judge, and it
+// reaches the ghost only through `Debt`: a Pause that an input made owed, and
+// that an output must deliver or supersede.
+
+enum GhostClass {
+    /// PLAYING, FAST_FORWARDING, REWINDING, BUFFERING, CONNECTING and the three
+    /// SKIPPING_TO_*: Android's own table, restated.
+    static func playing(_ state: Int) -> Bool { [3, 4, 5, 6, 8, 9, 10, 11].contains(state) }
+    /// BUFFERING and CONNECTING.
+    static func waiting(_ state: Int) -> Bool { state == 6 || state == 8 }
+}
+
+struct GhostFrame: Equatable {
+    var package: String
+    var state: Int
+    var positionMs: Int64
+    var updatedMs: Int64
+    var offersPause: Bool
+    var offersStop: Bool
+
+    var playing: Bool { GhostClass.playing(state) }
+    var waiting: Bool { GhostClass.waiting(state) }
+    var rate: Double { playing && !waiting ? 1 : 0 }
+    var deliverable: Bool { offersPause || offersStop }
+}
+
+/// A playback that an input ended and that an output owes the end of.
+struct Debt: Equatable {
+    enum Kind: Equatable { case routeLoss, interruption, person }
+    /// What ends it: the operation asked, or either of the two for a route.
+    enum Needs: Equatable { case pause, stop, either }
+    var package: String
+    var kind: Kind
+    var needs: Needs
+    var since: Double
+    /// Nothing could deliver it when it arose: the session offered neither
+    /// Pause nor Stop, so only the guest's quiesce ends the playback.
+    var undeliverable: Bool
+
+    /// Whether the frame the session shows now offers what the debt needs.
+    func deliverable(by frame: GhostFrame) -> Bool {
+        switch needs {
+        case .pause: frame.offersPause
+        case .stop: frame.offersStop
+        case .either: frame.offersPause || frame.offersStop
+        }
+    }
+}
+
+/// What the history of inputs says, kept by different rules from the
+/// machine's own.
+struct Ghost {
+    /// A guest was started and has not ended.
+    var live = false
+    var frame: GhostFrame?
+    var renewedAt = -1e9
+    var outputRunning = false
+    var stoppedAt = -1e9
+    /// When a stream stopped (not released) and so still sounds for a moment.
+    var windowFrom = -1e9
+    var silent = false
+    var clock: (ms: Int64, at: Double)?
+    // The position.
+    var anchorMs: Double?
+    var since = 0.0
+    var advancing = false
+    // What a person and an interruption owe.
+    var personPaused = false
+    var beganSinceStart = false
+    var cancelSinceBegan = false
+    var endedYes = false
+    var endedAt = -1e9
+    var beganPackage: String?
+    var selectedOtherSinceBegan = false
+    var userPlay = false
+    /// The package whose media sounded last, and when: its card.
+    var cardPackage: String?
+    var cardAt = -1e9
+    var debts: [Debt] = []
+
+    static let duration = 3_600_000.0
+    static let soundWindow = 3.0
+    static let cardRetention = 600.0
+    /// How old the end of an interruption may be when its Play is sent.
+    static let recoveryAge = 5.0
+
+    func positionMs(at now: Double) -> Double? {
+        guard let anchorMs else { return nil }
+        guard advancing else { return anchorMs }
+        return min(max(anchorMs + max(now - since, 0) * 1000, 0), Self.duration)
+    }
+
+    /// Whether the history says the media plays on current evidence.
+    func evidence(at now: Double) -> Bool {
+        guard live, let frame, frame.playing else { return false }
+        // A silent output masks the evidence; a session that waits with no
+        // stream running is silent as a matter of course and keeps its wait.
+        if silent && (!frame.waiting || outputRunning) { return false }
+        if outputRunning { return true }
+        let bound = frame.waiting ? 25.0 : 10.0
+        return now - renewedAt <= bound || now - stoppedAt <= bound
+    }
+
+    /// Whether sound reaches the output at `now`.
+    func sounds(at now: Double) -> Bool {
+        guard live, let frame, frame.playing, !silent else { return false }
+        return outputRunning || now - windowFrom <= Self.soundWindow
+    }
+
+    /// Whether the session `package` still has its card at `now`.
+    func cardKept(for package: String, at now: Double) -> Bool {
+        cardPackage == package && now - cardAt <= Self.cardRetention + Self.soundWindow + 0.5
+    }
+}
+
+// MARK: Following the inputs
+
+extension Sim {
+    /// Whether the guest's own sound counts: it runs, and is neither paused
+    /// for space nor paused behind the edge. Restated from the run.
+    static func audible(_ sim: Sim) -> Bool {
+        guard sim.ghost.live else { return false }
+        switch sim.machine.run {
+        case .foreground(_, .none), .backgroundMedia, .backgroundWaking: return true
+        default: return false
+        }
+    }
+
+    /// Updates the history the oracles read, by rules of its own, and settles
+    /// the debts against what the machine emitted.
+    mutating func ghostAfter(_ input: M.Input?, event: Ev? = nil, before: Sim, effects: [M.Effect]) {
+        let wasLive = before.ghost.live
+        let liveBefore = Self.audible(before)
+        // A route loss that nothing could end is carried for a short while.
+        ghost.debts.removeAll { $0.undeliverable && $0.kind == .routeLoss && now - $0.since > Oracles.carriedLossBound }
+        // Freeze the position at the instant of the event, and credit the
+        // card for what sounded until now.
+        if ghost.advancing, let ms = ghost.positionMs(at: now) { ghost.anchorMs = ms }
+        ghost.advancing = false
+        if before.ghost.sounds(at: now), let package = before.ghost.frame?.package {
+            ghost.cardPackage = package
+            ghost.cardAt = now
+        }
+
+        switch event {
+        case .some(.aPlay), .some(.aBuffer), .some(.aPause), .some(.aSeek), .some(.aStopOnly), .some(.aNoActions),
+             .some(.aTitle), .some(.aStamped), .some(.bPause), .some(.bPlay), .some(.noSession):
+            if wasLive { ghostFrame(event!, live: liveBefore) }
+        case .some(.started):
+            if liveBefore { ghost.outputRunning = true }
+        case .some(.stopped), .some(.released):
+            if ghost.outputRunning {
+                // Letting go of a silent stream is no sound that stopped.
+                if !ghost.silent { ghost.stoppedAt = now }
+                ghost.windowFrom = event == .stopped ? now : -1e9
+            } else if event == .released {
+                ghost.windowFrom = -1e9
+            }
+            ghost.outputRunning = false
+        case .some(.silence): ghost.silent = true
+        case .some(.sound): ghost.silent = false
+        case .some(.intBegan):
+            ghost.beganSinceStart = true
+            ghost.cancelSinceBegan = ghost.personPaused
+            ghost.endedYes = false
+            ghost.beganPackage = ghost.frame?.package
+            ghost.selectedOtherSinceBegan = false
+            observed.paused = false
+            if wasLive, before.env.mode == .media, before.ghost.evidence(at: before.now),
+               let frame = ghost.frame, frame.offersPause {
+                // An interruption pauses what plays on current evidence and
+                // offers a Pause, whoever paused it before (the frame may not
+                // have said so yet); what it may play again is another matter.
+                ghost.debts.append(Debt(package: frame.package, kind: .interruption, needs: .pause, since: now, undeliverable: false))
+            }
+        case .some(.intEndedYes):
+            if ghost.beganSinceStart {
+                ghost.endedYes = true
+                ghost.endedAt = now
+            }
+            // An interruption that ends advising to resume before its Pause
+            // was sent paused nothing: what is still owed is not paid.
+            ghost.debts.removeAll { $0.kind == .interruption }
+        case .some(.intEndedNo):
+            ghost.endedYes = false
+        case .some(.routeLost):
+            ghost.cancelSinceBegan = true
+            if wasLive, before.ghost.evidence(at: before.now) {
+                // The playback ended by the route is not an interruption's to
+                // replay, until the session plays afresh.
+                ghost.personPaused = true
+            }
+            if wasLive, before.env.mode == .media, before.ghost.evidence(at: before.now), let frame = ghost.frame {
+                ghost.debts.append(Debt(package: frame.package, kind: .routeLoss, needs: .either, since: now, undeliverable: !frame.deliverable))
+            }
+        case .some(.cmdPause), .some(.cmdStop):
+            ghost.personPaused = true
+            ghost.cancelSinceBegan = true
+            ghost.userPlay = false
+            personDebt(mode: before.env.mode, stop: event == .cmdStop, audible: liveBefore)
+        case .some(.cmdToggle):
+            // What plays is sound that reaches the output: a silent one does
+            // not, and a toggle then asks for the Play.
+            if before.ghost.sounds(at: before.now), ghost.frame?.playing == true {
+                // A toggle of what plays asks for a Pause. Where the session
+                // offers none, nothing is sent and nothing is paused: only
+                // what waited for the media to play is cancelled.
+                ghost.cancelSinceBegan = true
+                if ghost.frame?.offersPause == true {
+                    ghost.personPaused = true
+                    ghost.userPlay = false
+                    personDebt(mode: before.env.mode, stop: false, audible: liveBefore)
+                }
+            } else {
+                ghost.personPaused = false
+                ghost.userPlay = true
+                ghost.debts.removeAll()
+            }
+        case .some(.cmdPlay):
+            ghost.personPaused = false
+            ghost.userPlay = true
+            ghost.debts.removeAll()
+        case .some(.cmdNext), .some(.cmdSkip):
+            ghost.userPlay = true
+        case .some(.enterBackground):
+            // A recovery that waited for a foreground does not outlive it.
+            ghost.endedYes = false
+        case .some(.restart), .some(.end), .some(.start), .some(.terminate):
+            let alive = event == .restart ? wasLive : event == .start
+            ghostReset()
+            ghost.live = alive
+        default:
+            break
+        }
+        // A guest that is not live plays nothing, and what it played is gone
+        // with it; its frame says nothing new until the session changes.
+        if liveBefore, !Self.audible(self) {
+            ghost.outputRunning = false
+            ghost.renewedAt = -1e9
+            ghost.stoppedAt = -1e9
+            ghost.windowFrom = -1e9
+        }
+        let moves = Self.audible(self) && ghost.frame.map { $0.rate != 0 } == true
+            && ghost.outputRunning && !ghost.silent && ghost.anchorMs != nil
+        if moves { ghost.advancing = true; ghost.since = now }
+        if ghost.sounds(at: now), let package = ghost.frame?.package {
+            ghost.cardPackage = package
+            ghost.cardAt = now
+        }
+        settleDebts(effects)
+    }
+
+    /// The person's Pause (or Stop) is owed where the session offers it.
+    /// A guest that is paused already has nothing to pause.
+    private mutating func personDebt(mode: BackgroundMode, stop: Bool, audible: Bool) {
+        guard mode == .media, audible, let frame = ghost.frame, stop ? frame.offersStop : frame.offersPause else { return }
+        ghost.debts.append(Debt(package: frame.package, kind: .person, needs: stop ? .stop : .pause, since: now, undeliverable: false))
+    }
+
+    /// What the machine emitted discharges the debts it pays: a Pause or Stop
+    /// to the session, or the guest's own quiesce. A Pause nobody asked for is
+    /// a violation (I4).
+    private mutating func settleDebts(_ effects: [M.Effect]) {
+        for effect in effects {
+            switch effect {
+            case .dispatch(let op, let package) where op == .pause || op == .stop:
+                if !ghost.debts.contains(where: { $0.package == package }) {
+                    fail("I4: \(op) to \(package), which nothing asked to end")
+                }
+                observed.paused = true
+                ghost.debts.removeAll { $0.package == package }
+            case .quiesce, .beginSpacePauser:
+                observed.paused = true
+                ghost.debts.removeAll()
+            default:
+                break
+            }
+        }
+    }
+
+    mutating func ghostReset() {
+        let alive = ghost.live
+        ghost = Ghost()
+        ghost.live = alive
+    }
+
+    mutating func ghostFrame(_ ev: Ev, live: Bool) {
+        let frame = Frames.of(ev)!
+        guard let session = frame.session else {
+            ghost.frame = nil
+            ghost.anchorMs = nil
+            ghost.renewedAt = -1e9
+            ghost.cardPackage = nil
+            ghost.debts.removeAll()
+            return
+        }
+        let old = ghost.frame
+        let new = GhostFrame(
+            package: session.package, state: session.state, positionMs: session.positionMs,
+            updatedMs: session.updatedMs, offersPause: session.actions.contains(.pause),
+            offersStop: session.actions.contains(.stop))
+        if let uptime = frame.uptimeMs { ghost.clock = (uptime, now) }
+        // Evidence is renewed by a frame that says something new: a session
+        // that plays afresh, or one that newly waits (and the wait starts
+        // then, whatever came before it).
+        if old == nil || old!.package != new.package || !old!.playing || new.waiting != old!.waiting && new.waiting {
+            // A guest that is not awake to be heard gives no evidence.
+            if new.playing, live { ghost.renewedAt = now }
+        }
+        if let paused = ghost.frame?.package, paused != new.package || (!(old?.playing ?? false) && new.playing) {
+            ghost.personPaused = false
+        } else if old == nil || (!(old?.playing ?? false) && new.playing) {
+            ghost.personPaused = false
+        }
+        // Selecting another session invalidates the card and ends what was
+        // owed to the first.
+        if let old, old.package != new.package {
+            ghost.cardPackage = nil
+            ghost.debts.removeAll { $0.package == old.package }
+            if ghost.beganSinceStart { ghost.selectedOtherSinceBegan = true }
+        }
+        ghost.debts.removeAll { $0.package == new.package && (!new.playing || !(old?.playing ?? false)) }
+        ghost.frame = new
+        if session.positionMs < 0 {
+            ghost.anchorMs = nil
+            return
+        }
+        if frame.uptimeMs == nil, session.updatedMs > 0, ghost.anchorMs != nil, let old, old.package == new.package,
+           old.state == new.state, old.positionMs == new.positionMs, old.updatedMs == new.updatedMs {
+            return
+        }
+        var carry = 0.0
+        if session.updatedMs > 0, new.rate != 0 {
+            var reference: Int64?
+            if let uptime = frame.uptimeMs { reference = uptime } else if let clock = ghost.clock {
+                reference = clock.ms + Int64(min(max(now - clock.at, 0), 86_400) * 1000)
+            }
+            if let reference, reference > session.updatedMs {
+                carry = min(Double(reference - session.updatedMs), 86_400_000)
+            }
+        }
+        ghost.anchorMs = min(max(Double(session.positionMs) + carry * new.rate, 0), Ghost.duration)
+    }
+}

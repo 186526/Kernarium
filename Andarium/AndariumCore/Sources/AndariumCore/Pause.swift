@@ -144,13 +144,21 @@ public final class PauseController {
     /// no media (every edge then pauses the guest, as before the phase).
     private let media: MediaBackground?
     private var machine = BackgroundMediaMachine()
-    private var timerHandles: [BackgroundMediaMachine.TimerKind: any PauseTimerHandle] = [:]
+    /// The timers the machine armed, by kind, with the token they were armed
+    /// under: a callback delivered after its timer was withdrawn must not
+    /// unregister the timer armed since.
+    private var timerHandles: [BackgroundMediaMachine.TimerKind: (token: Int, handle: any PauseTimerHandle)] = [:]
     private var assertionHandles: [BackgroundMediaMachine.AssertionKind: any PauseTimerHandle] = [:]
     /// Inputs that arrived while the effects of an earlier one ran (a resume
     /// that finishes at once, say): they follow it, in order.
     private var queued: [(input: BackgroundMediaMachine.Input, now: Double)] = []
     private var draining = false
     private var spaceResumeFinished: (@MainActor () -> Void)?
+    /// The retry of a space pause waits for its wake: the continuation is
+    /// handed to the effect that carries the wake out, and answered when the
+    /// resume returns, however late.
+    private var spaceRetryRequest: CheckedContinuation<Bool, Never>?
+    private var spaceRetries: [Int: CheckedContinuation<Bool, Never>] = [:]
 
     /// `spaceWait` is how the confirmation of a pause for space waits between
     /// its readings (`SpacePauser`): real time unless a test says otherwise.
@@ -164,6 +172,16 @@ public final class PauseController {
         self.runClock = runClock
         self.media = media
         space = SpacePauser(effects: effects, wait: spaceWait)
+    }
+
+    /// What is held for the machine ends with the controller: no timer fires
+    /// for it, no assertion keeps the process scheduled, and no retry waits
+    /// for it.
+    isolated deinit {
+        for entry in timerHandles.values { entry.handle.cancel() }
+        for handle in assertionHandles.values { handle.cancel() }
+        for continuation in spaceRetries.values { continuation.resume(returning: false) }
+        spaceRetryRequest?.resume(returning: false)
     }
 
     // MARK: Lifecycle
@@ -226,7 +244,9 @@ public final class PauseController {
     /// `.running`. Returns nil when the pause was ended meanwhile: the guest's
     /// run ended, or the person resumed it.
     public func settleSpacePause() async -> SpaceSuspension? {
-        guard let outcome = await space.settle() else { return nil }
+        guard let outcome = await space.settle(wake: { [weak self] in await self?.wakeForSpaceRetry() ?? false }) else {
+            return nil
+        }
         if outcome == .running { feed(.spacePauseRunning) }
         return outcome
     }
@@ -244,13 +264,28 @@ public final class PauseController {
         return true
     }
 
+    /// The pauser's retry wakes the guest, as one more resume: the machine
+    /// counts it and refuses it when the bound has no room.
+    private func wakeForSpaceRetry() async -> Bool {
+        guard machine.canWakeForSpaceRetry else { return false }
+        return await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+            spaceRetryRequest = continuation
+            feed(.spaceRetryWake)
+            // Not carried out: the machine had no room for it.
+            if let unanswered = spaceRetryRequest {
+                spaceRetryRequest = nil
+                unanswered.resume(returning: false)
+            }
+        }
+    }
+
     // MARK: Android's media
 
     /// The media session the host reads from Android changed, or went away
-    /// (nil). `uptimeMs` is Android's elapsed real time when it was read.
-    /// `guestRun` is the run (`guestRun`) the reader saw before it read: a
-    /// frame of another run is dropped.
-    public func mediaSessionDidChange(_ session: MediaSession?, uptimeMs: Int64? = nil, guestRun: Int? = nil) {
+    /// (nil). `uptimeMs` is Android's elapsed real time when it was read, or
+    /// nil. `guestRun` is the run (`guestRun`) the reader saw before it read:
+    /// a frame of another run is dropped, and a frame says which run it is of.
+    public func mediaSessionDidChange(_ session: MediaSession?, uptimeMs: Int64?, guestRun: Int) {
         guard media != nil else { return }
         feed(.mediaSession(session, uptimeMs: uptimeMs, guestRun: guestRun))
     }
@@ -259,6 +294,12 @@ public final class PauseController {
     /// stopped, another app took the session, a route went away. The facts
     /// the runtime delivers as levels (stream, silence) are taken as the
     /// current state whatever intermediate events a slow receiver missed.
+    ///
+    /// The delivery the policy needs: one registration for each guest run, so
+    /// that an event is of the run it arrives in; an interruption's beginning
+    /// as an edge of its own (a level would hide a beginning that follows an
+    /// end at once); and a stream's start and stop stamped when the host
+    /// receives them, not when the stream changed.
     public func audioEvent(_ event: AudioEvent) {
         guard media != nil else { return }
         feed(.audio(event))
@@ -330,6 +371,16 @@ public final class PauseController {
             effects.quiesceGuest(reason: reason, until: wait ? deadline : nil)
         case .resumeGuest(let generation):
             effects.resumeGuest { [weak self] in self?.feed(.resumeCompleted(generation: generation)) }
+        case .wakeForSpaceRetry(let generation):
+            if let continuation = spaceRetryRequest {
+                spaceRetryRequest = nil
+                spaceRetries[generation] = continuation
+            }
+            effects.resumeGuest { [weak self] in
+                guard let self else { return }
+                self.feed(.resumeCompleted(generation: generation))
+                self.spaceRetries.removeValue(forKey: generation)?.resume(returning: true)
+            }
         case .beginSpacePauser:
             space.begin()
         case .endSpacePauser:
@@ -366,13 +417,15 @@ public final class PauseController {
             assertionHandles.removeValue(forKey: kind)?.cancel()
         case .armTimer(let kind, let seconds, let token):
             guard let media else { break }
-            timerHandles[kind] = media.timers.schedule(after: seconds) { [weak self] in
+            timerHandles.removeValue(forKey: kind)?.handle.cancel()
+            let handle = media.timers.schedule(after: seconds) { [weak self] in
                 guard let self else { return }
-                self.timerHandles.removeValue(forKey: kind)
+                if self.timerHandles[kind]?.token == token { self.timerHandles.removeValue(forKey: kind) }
                 self.feed(.timer(kind, token: token))
             }
+            timerHandles[kind] = (token, handle)
         case .cancelTimer(let kind):
-            timerHandles.removeValue(forKey: kind)?.cancel()
+            timerHandles.removeValue(forKey: kind)?.handle.cancel()
         }
         return false
     }
@@ -381,7 +434,7 @@ public final class PauseController {
         switch kind {
         case .mediaGrace: "media-grace"
         case .mediaRemote: "media-remote"
-        case .mediaInterruption: "media-interruption"
+        case .mediaQuiesce: "media-quiesce"
         }
     }
 }

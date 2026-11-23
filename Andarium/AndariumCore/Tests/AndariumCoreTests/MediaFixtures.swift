@@ -27,3 +27,11 @@ func mediaState(
     if sounding { state.apply(.outputStarted, at: now) }
     return state
 }
+
+extension PauseController {
+    /// A frame the reader read of the guest run now under way: what a test
+    /// that does not care which run a frame is of delivers.
+    func mediaSessionDidChange(_ session: MediaSession?, uptimeMs: Int64? = nil) {
+        mediaSessionDidChange(session, uptimeMs: uptimeMs, guestRun: guestRun)
+    }
+}

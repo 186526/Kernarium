@@ -1,0 +1,280 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import Foundation
+import GuestHostCore
+import Testing
+@testable import AndariumCore
+
+// The controller's shell, judged with doubles of its own. The state machine
+// is exhaustively checked over its inputs (`MediaModelTests`); what is left to
+// the shell is what the machine cannot see: the runtime operations that run
+// without it (the space pauser's retry), the timers and assertions that
+// outlive an input, and the object's own life. The doubles keep what the
+// shell did apart from what the machine said, so a test judges the physical
+// world: how many resumes the runtime holds, which timers are live, which
+// assertions are held.
+
+@MainActor
+private final class ShellEffects: PauseEffects {
+    /// The completions of the resumes the runtime holds, in the order asked.
+    var pending: [@MainActor () -> Void] = []
+    var resumesAsked = 0
+    var suspends = 0
+    var quiesces: [String] = []
+    var gpuHolds = 0
+    var gpuReleases = 0
+    /// What the guest's processor time reads; nil is a reading that cannot be
+    /// taken, which confirms nothing.
+    var processorTime: UInt64?
+
+    func holdGuestGPU() { gpuHolds += 1 }
+    func releaseGuestGPU() { gpuReleases += 1 }
+    func flushGuest(until deadline: DispatchTime?) {}
+    func quiesceGuest(reason: String, until deadline: DispatchTime?) { quiesces.append(reason) }
+    func resumeGuest(finished: @escaping @MainActor () -> Void) {
+        resumesAsked += 1
+        pending.append(finished)
+    }
+    func suspendGuestResident(reason: String, finished: @escaping @MainActor () -> Void) {
+        suspends += 1
+        finished()
+    }
+    func guestProcessorTime() async -> UInt64? { processorTime }
+
+    /// The runtime returns the resume asked first.
+    func completeOldestResume() {
+        guard !pending.isEmpty else { return }
+        pending.removeFirst()()
+    }
+}
+
+@MainActor
+private final class ShellMedia: MediaBackgroundEffects {
+    var ops: [AndroidMediaOp] = []
+    func armGuestGPUHold(after seconds: TimeInterval) {}
+    var guestDisplayActive: Bool? { true }
+    func pressPowerKey() {}
+    func waitForGuestDisplayOff(until deadline: DispatchTime) -> Bool { true }
+    func setPageCacheTrimming(_ enabled: Bool) {}
+    func setBackgroundThrottle(_ enabled: Bool) {}
+    func setMicrophoneClosed(_ closed: Bool) {}
+    func setAudioBackground(_ mode: AudioBackground) {}
+    func dispatchMedia(_ op: AndroidMediaOp, package: String) { ops.append(op) }
+}
+
+@MainActor
+private final class ShellHandle: PauseTimerHandle {
+    let due: Double
+    let action: (@MainActor () -> Void)?
+    var cancelled = false
+    var delivered = false
+    init(due: Double, action: (@MainActor () -> Void)?) {
+        self.due = due
+        self.action = action
+    }
+    func cancel() { cancelled = true }
+}
+
+/// Timers and assertions that run when the test moves time, and that can
+/// deliver a callback after it was withdrawn: a main-actor hop that was
+/// already on its way when the handle was cancelled.
+@MainActor
+private final class ShellTimers: PauseTimers {
+    var now = 1_000.0
+    private(set) var timers: [ShellHandle] = []
+    private(set) var assertions: [ShellHandle] = []
+
+    var liveTimers: Int { timers.filter { !$0.cancelled && !$0.delivered }.count }
+    var liveAssertions: Int { assertions.filter { !$0.cancelled }.count }
+
+    func schedule(after seconds: TimeInterval, _ action: @escaping @MainActor () -> Void) -> any PauseTimerHandle {
+        let handle = ShellHandle(due: now + seconds, action: action)
+        timers.append(handle)
+        return handle
+    }
+
+    func keepScheduled(named name: String) -> any PauseTimerHandle {
+        let handle = ShellHandle(due: .infinity, action: nil)
+        assertions.append(handle)
+        return handle
+    }
+
+    /// The timers armed since `count` timers existed that are still live.
+    func live(since count: Int) -> [ShellHandle] {
+        timers.dropFirst(count).filter { !$0.cancelled && !$0.delivered }
+    }
+
+    func deliver(_ handle: ShellHandle) {
+        handle.delivered = true
+        handle.action?()
+    }
+
+    func advance(by seconds: Double) {
+        let target = now + seconds
+        while let next = timers.filter({ !$0.cancelled && !$0.delivered && $0.due <= target }).min(by: { $0.due < $1.due }) {
+            now = max(now, next.due)
+            deliver(next)
+        }
+        now = target
+    }
+}
+
+@MainActor
+private final class ShellRig {
+    let effects = ShellEffects()
+    let media = ShellMedia()
+    let timers = ShellTimers()
+    var controller: PauseController?
+    var guest: PauseController { controller! }
+
+    init() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("andarium-pause-shell-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let timers = timers
+        controller = PauseController(
+            effects: effects, marker: PauseMarker(url: directory.appendingPathComponent("pause.json")),
+            runClock: GuestRunClock(), spaceWait: { _ in },
+            media: MediaBackground(
+                effects: media, timers: timers, mode: { .media }, run: { MediaRunConditions() },
+                now: { timers.now }))
+        guest.guestDidStart()
+    }
+
+    /// Android plays and its sound reaches the output.
+    func play() {
+        guest.mediaSessionDidChange(musicSession(), uptimeMs: nil, guestRun: guest.guestRun)
+        guest.audioEvent(.outputStarted)
+    }
+
+    /// Lets the tasks that wait on the main actor run until `condition` holds.
+    func until(_ condition: () -> Bool) async {
+        for _ in 0..<500 where !condition() { await Task.yield() }
+    }
+
+    /// Begins a space pause and starts settling it, as the runtime does.
+    func settle() -> Task<SpaceSuspension?, Never> {
+        let controller = guest
+        return Task { @MainActor in await controller.settleSpacePause() }
+    }
+}
+
+@MainActor
+struct PauseShellTests {
+    // MARK: R3: the space pauser's retry belongs to its run
+
+    @Test func theRetryOfAnEndedRunNeitherSuspendsNorUnpausesTheNextRun() async throws {
+        let rig = try ShellRig()
+        let began = rig.guest.beginSpacePause()
+        #expect(began)
+        let old = rig.settle()
+        // The suspension is unconfirmed: the retry wakes the guest first.
+        await rig.until { rig.effects.pending.count == 1 }
+        #expect(rig.effects.pending.count == 1)
+
+        rig.guest.guestDidEnd()
+        rig.guest.guestDidStart()
+        let beganAgain = rig.guest.beginSpacePause()
+        #expect(beganAgain)
+        let suspends = rig.effects.suspends
+        rig.effects.completeOldestResume()
+        let result = await old.value
+
+        #expect(result == nil, "the old retry reported on a pause that was not its own")
+        #expect(rig.guest.isPausedForSpace, "the old retry cleared the next run's pause")
+        #expect(rig.effects.suspends == suspends, "the old retry suspended the next run's guest")
+    }
+
+    // MARK: D8: the retry and the person's resume count
+
+    @Test func theRetryWakeAndThePersonsResumeStayWithinTheBoundOfOutstandingResumes() async throws {
+        let rig = try ShellRig()
+        let bound = BackgroundMediaMachine.resumeBound
+        rig.guest.didEnterBackground()
+        rig.guest.willEnterForeground()
+        #expect(rig.effects.pending.count == 1)
+        let began = rig.guest.beginSpacePause()
+        #expect(began)
+        let settling = rig.settle()
+        await rig.until { rig.effects.pending.count >= 2 || rig.effects.suspends > 1 }
+        #expect(rig.effects.pending.count <= bound)
+
+        _ = rig.guest.resumeFromSpacePause(finished: {})
+        #expect(rig.effects.pending.count <= bound, "the person's resume made \(rig.effects.pending.count) outstanding")
+
+        // Whatever came back, another pause is not admitted over more
+        // resumes than the bound.
+        rig.effects.completeOldestResume()
+        await rig.until { rig.effects.pending.count <= 1 }
+        if rig.guest.beginSpacePause() {
+            #expect(rig.effects.pending.count < bound, "a pause began over \(rig.effects.pending.count) resumes")
+        }
+        while !rig.effects.pending.isEmpty { rig.effects.completeOldestResume() }
+        _ = await settling.value
+    }
+
+    // MARK: I12: what is held ends with its controller
+
+    @Test func droppingTheControllerEndsItsTimersAndAssertions() throws {
+        let rig = try ShellRig()
+        rig.play()
+        rig.guest.didEnterBackground()
+        #expect(rig.guest.phase == .media)
+        rig.guest.audioEvent(.outputReleased)
+        #expect(rig.timers.liveTimers >= 1)
+        #expect(rig.timers.liveAssertions == 1)
+
+        rig.controller = nil
+
+        #expect(rig.timers.liveTimers == 0, "a timer outlived the controller")
+        #expect(rig.timers.liveAssertions == 0, "an assertion outlived the controller")
+    }
+
+    // MARK: A timer's callback delivered late
+
+    @Test func aTimerCallbackDeliveredLateDoesNotUnregisterTheNextRunsTimer() throws {
+        let rig = try ShellRig()
+        rig.play()
+        rig.guest.didEnterBackground()
+        let armed = rig.timers.timers.count
+        rig.guest.audioEvent(.outputReleased)
+        let graceOfFirstRun = rig.timers.live(since: armed)
+        #expect(graceOfFirstRun.count == 1)
+
+        // The first run ends with that callback already on its way.
+        rig.guest.guestDidEnd()
+        rig.guest.willEnterForeground()
+        rig.guest.guestDidStart()
+        rig.play()
+        rig.guest.didEnterBackground()
+        let armedBySecond = rig.timers.timers.count
+        rig.guest.audioEvent(.outputReleased)
+        let graceOfSecondRun = rig.timers.live(since: armedBySecond)
+        #expect(graceOfSecondRun.count == 1)
+
+        rig.timers.deliver(graceOfFirstRun[0])
+        #expect(rig.guest.phase == .media, "the first run's grace ended the second run's media")
+        rig.guest.willEnterForeground()
+
+        #expect(rig.timers.liveTimers == 0, "the second run's timer was left running after the return")
+        #expect(rig.guest.phase == .foreground)
+    }
+
+    // MARK: R1: a frame read of an earlier run
+
+    @Test func aFrameOfTheRunThatEndedIsNotTheNewRunsMedia() throws {
+        let rig = try ShellRig()
+        let first = rig.guest.guestRun
+        rig.guest.mediaSessionDidChange(musicSession(), uptimeMs: nil, guestRun: first)
+        rig.guest.guestDidRestart()
+        // The new kernel's own sound, of no session the host knows.
+        rig.guest.audioEvent(.outputStarted)
+        // The frame the reader had read before the restart arrives.
+        rig.guest.mediaSessionDidChange(musicSession(), uptimeMs: nil, guestRun: first)
+        #expect(rig.guest.mediaState.session == nil, "a frame of the earlier run was taken for the new one's")
+
+        rig.guest.didEnterBackground()
+        rig.timers.advance(by: 700)
+        #expect(rig.guest.phase == .paused)
+    }
+}

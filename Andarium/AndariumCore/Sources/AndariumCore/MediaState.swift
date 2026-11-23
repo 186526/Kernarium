@@ -376,8 +376,19 @@ public struct MediaState: Equatable, Sendable {
     public private(set) var card = CardRetention.none
     public private(set) var position: PlaybackPosition?
     public private(set) var androidClock: AndroidClock?
+    /// When a frame last said something new of media that plays: the session
+    /// began to play, was selected, or began to wait. What a stream that is
+    /// released silent falls back to, since no sound ended with it.
+    private var wordAt: Double?
+    /// When sound last stopped (a stream that was audible stopped or was
+    /// released).
+    private var soundEndedAt: Double?
 
     public init() {}
+
+    /// What a silent stream's release falls back to: the later of the
+    /// session's last word and the last sound that stopped.
+    var fallbackEvidenceAt: Double? { [wordAt, soundEndedAt].compactMap { $0 }.max() }
 
     // MARK: Questions
 
@@ -443,6 +454,9 @@ public struct MediaState: Equatable, Sendable {
         begin(at: now)
         let old = session
         session = newSession
+        // Selecting another session ends what the first one kept: its card
+        // does not come back when it is selected again.
+        if old?.package != newSession?.package { card = .none }
         if let uptimeMs, uptimeMs >= 0 { androidClock = AndroidClock(androidMs: uptimeMs, hostAt: now) }
         anchor(old: old, new: newSession, uptimeMs: uptimeMs, at: now)
         reviseEvidence(old: old, new: newSession, guestLive: guestLive, at: now)
@@ -461,11 +475,11 @@ public struct MediaState: Equatable, Sendable {
         case .outputStopped:
             guard output.stream == .running else { break }
             output.stream = .stopped(at: now)
-            if evidence == .sounding { evidence = .fresh(originAt: now, bound: MediaRule.grace(for: session)) }
+            if evidence == .sounding { evidence = soundEnded(at: now) }
         case .outputReleased:
             let wasRunning = output.stream == .running
             output.stream = .idle
-            if wasRunning, evidence == .sounding { evidence = .fresh(originAt: now, bound: MediaRule.grace(for: session)) }
+            if wasRunning, evidence == .sounding { evidence = soundEnded(at: now) }
         case .silence:
             // The output is silent as a level: it masks the evidence (see
             // `isActive`) and does not end it, so a silence that a slow
@@ -486,7 +500,23 @@ public struct MediaState: Equatable, Sendable {
         begin(at: now)
         output.stream = .idle
         evidence = .none
+        wordAt = nil
+        soundEndedAt = nil
         end(at: now)
+    }
+
+    /// What a stream that ended leaves as evidence: sound that stopped is
+    /// reason to believe for the session's grace; a silent stream stopped no
+    /// sound, so the later of what the session said last and when sound last
+    /// stopped is all there is.
+    private mutating func soundEnded(at now: Double) -> ActiveEvidence {
+        let bound = MediaRule.grace(for: session)
+        guard output.silent else {
+            soundEndedAt = now
+            return .fresh(originAt: now, bound: bound)
+        }
+        guard let origin = [wordAt, soundEndedAt].compactMap({ $0 }).max() else { return .none }
+        return .fresh(originAt: origin, bound: bound)
     }
 
     /// Nothing is known: the run ended, or the guest restarted.
@@ -551,12 +581,19 @@ public struct MediaState: Equatable, Sendable {
     }
 
     /// What a read of the session says of whether the media plays. A frame
-    /// that says what the last one said renews nothing.
+    /// that says what the last one said renews nothing, and a wait that
+    /// begins is new whatever the session said before it.
     private mutating func reviseEvidence(old: MediaSession?, new: MediaSession?, guestLive: Bool, at now: Double) {
         guard guestLive, let new, MediaRule.refusal(of: new) == nil else {
             evidence = .none
+            wordAt = nil
+            soundEndedAt = nil
             return
         }
+        let becameWaiting = AndroidPlayback.isWaiting(new.state)
+            && !(old.map { AndroidPlayback.isWaiting($0.state) } ?? false)
+        let said = old == nil || old?.package != new.package || old?.isPlaying == false || becameWaiting
+        if said { wordAt = now }
         if output.stream == .running {
             evidence = .sounding
             return
@@ -564,14 +601,11 @@ public struct MediaState: Equatable, Sendable {
         let bound = MediaRule.grace(for: new)
         switch evidence {
         case .fresh(let originAt, _):
-            evidence = .fresh(originAt: old?.package == new.package ? originAt : now, bound: bound)
+            evidence = .fresh(originAt: old?.package == new.package && !becameWaiting ? originAt : now, bound: bound)
         case .sounding:
             evidence = .fresh(originAt: now, bound: bound)
         case .none:
-            let becameWaiting = AndroidPlayback.isWaiting(new.state)
-                && !(old.map { AndroidPlayback.isWaiting($0.state) } ?? false)
-            let fresh = old == nil || old?.package != new.package || old?.isPlaying == false || becameWaiting
-            if fresh { evidence = .fresh(originAt: now, bound: bound) }
+            if said { evidence = .fresh(originAt: now, bound: bound) }
         }
     }
 }

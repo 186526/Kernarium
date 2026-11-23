@@ -364,11 +364,15 @@ playback (a vector for each condition and each expected case), the Now Playing
 plan with the sanitiser of the guest's text, the parser of `dumpsys
 media_session` against the golden inputs in `tests/unit/andarium/fixtures`
 and against broken, truncated and oversized text, the pause controller's
-media phase on fake effects and timers, and `MediaModelTests`, which runs every
-sequence of up to six lifecycle, media, audio and time events through the pure
-state machine behind that controller and checks its invariants and independent
-oracles after each, with a pair of audio levels merged away and the sequences it
-once found replayed by name);
+media phase on fake effects and timers, `PauseShellTests`, which judge the
+controller's shell on a double that holds resumes and delivers a withdrawn timer
+late, and `MediaModelTests`, which runs every sequence of up to six lifecycle,
+media, audio and time events through the pure state machine behind that
+controller and checks its invariants and oracles after each (the oracles read a
+history of the inputs, never what the machine decided), with random walks of
+eight to sixteen events over the same alphabet (`MEDIA_MODEL_SOAK` runs many
+more), a pair of audio levels merged away, and the sequences the reviews and the
+search once found replayed by name);
 `andarium-motion-protocol`, `andarium-device-orientation`,
 `andarium-haptics-protocol`, `andarium-haptics-player`,
 `andarium-thermal-protocol` (the MODERATE record included),
