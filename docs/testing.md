@@ -1494,8 +1494,9 @@ check judges the shape again after the display turns), checks the helper's ident
 process domain and job, runs the refusals, the duplicate and check paths (a notification
 that keeps the answered id, also after a restart, writes nothing), the commit budget, a
 kill during a trial (with `su`, or as the shell with the activity manager's crash on a
-build without it), a restart, hard stops a second after a shape was applied (the boot
-answer and the display must agree, as the files of the overlay may be gone), and a first
+build without it), a restart, hard stops a second after a shape was answered applied
+(every boot answer of the start and the display, cutout, corners, centres and padding,
+must agree, as the files of the overlay may be gone), and a first
 request written the moment boot completes, and
 passes every cutout string of the golden file to the framework's parser through
 `app_process`. A failed check does not stop the later ones, and any failure ends the run

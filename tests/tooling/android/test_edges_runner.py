@@ -8,8 +8,8 @@ runner's own model of what a body requires (checked against the cutout strings o
 reader of this test's, so that the model and the strings, which the helper's JVM test checks against the Java
 builder, agree three ways), its comparison (containment, never short, up to two pixels beyond), its readers of the
 guest's dumps against text captured from an Android 17 guest (`edges_android17/`: `dumpsys display`, `dumpsys
-jobscheduler` and `cmd overlay list`; the capture of a display with no cutout is that of a display with one, the
-cutout field replaced by the null it prints), the request and answer protocol over a scripted guest, the checks that
+jobscheduler`, `dumpsys overlay` and `cmd overlay list`), the hard-stop check on a scripted clock (the stop is timed from the
+answer, every boot answer is judged, a display with one body starts from off), the request and answer protocol over a scripted guest, the checks that
 a failure of an earlier one must not turn into an exception of the next, and the parser probe's DEX (read back with an
 independent reader, as the property probe's is).
 """
@@ -140,8 +140,10 @@ class ComparisonTests(unittest.TestCase):
     BODY = "top=0,28,189,73 bottom=322,68 rt=124 rb=124 pad=37"
 
     def observed(self, expected: "runner.Expected") -> "runner.Observed":
+        centres = [runner.corner_center(corner, radius, expected.width, expected.height) if radius else None
+                   for corner, radius in enumerate(expected.radii)]
         return runner.Observed([None if b is None else tuple(b) for b in expected.bounds], list(expected.insets),
-                               list(expected.radii), "")
+                               list(expected.radii), "", centres, expected.padding)
 
     def test_the_exact_shape_matches(self) -> None:
         expected = runner.expected_for(self.BODY, self.DISPLAY)
@@ -171,6 +173,8 @@ class ComparisonTests(unittest.TestCase):
             self.assertEqual(runner.mismatch(expected, observed) is None, passes, f"inset {delta}")
             observed = self.observed(expected)
             observed.radii[2] += delta
+            # The display's centre follows the radius it shows.
+            observed.centers[2] = runner.corner_center(2, observed.radii[2], expected.width, expected.height)
             self.assertEqual(runner.mismatch(expected, observed) is None, passes, f"radius {delta}")
 
     def test_a_piece_where_none_is_required_fails(self) -> None:
@@ -192,8 +196,12 @@ class DumpTests(unittest.TestCase):
         self.assertEqual(observed.insets, [0, 101, 0, 68])
         self.assertEqual(observed.radii, [124, 124, 124, 124])
         self.assertTrue(observed.spec.startswith("M -58.5,28"))
+        self.assertEqual(observed.centers, [(124, 124), (680, 124), (680, 1624), (124, 1624)])
         expected = runner.expected_for("top=0,28,189,73 bottom=322,68 rt=124 rb=124 pad=37",
                                        runner.Display("phone", 804, 1748, 320))
+        # The display prints no padding: it comes from the overlay's idmap (display_state attaches it).
+        self.assertIn("no padding", runner.mismatch(expected, observed) or "")
+        observed.padding = 37
         self.assertIsNone(runner.mismatch(expected, observed))
 
     def test_a_display_that_shows_nothing_of_the_shape_reads_as_none(self) -> None:
@@ -218,6 +226,7 @@ class DumpTests(unittest.TestCase):
         self.assertEqual(observed.spec, "")
         self.assertEqual(observed.radii, [124, 124, 124, 124])
         corners = runner.expected_for("top=- bottom=- rt=124 rb=124 pad=37", runner.Display("phone", 804, 1748, 320))
+        observed.padding = 37
         self.assertIsNone(runner.mismatch(corners, observed))
 
     def test_the_logical_displays_lines_are_not_where_the_cutout_is_read_from(self) -> None:
@@ -522,7 +531,8 @@ class CapturedDumpTests(unittest.TestCase):
     parses, and the neighbours that show what the reader must skip, verbatim from the command's output: `dumpsys display` (the
     built-in display device's line, with the logical display's two info lines beside it; the no-cutout file is that line from a
     guest that showed nothing of the shape after a hard stop; the corners-only file is the shape capture's device line with its
-    cutout field cut out), `cmd overlay list` (the framework's overlays: the header, two other lines and the helper's two) and
+    cutout field cut out), `cmd overlay list` (the framework's overlays: the header, two other lines and the helper's two), `dumpsys overlay` (the
+    entries of the helper's two overlays and another, and the idmap blocks the corner padding is read from) and
     `dumpsys jobscheduler` (a setting header, the helper's entry of the quota table, one other job and the helper's two jobs)."""
 
     def test_the_overlay_list_of_the_guest_gives_the_helpers_slots(self) -> None:
@@ -709,13 +719,52 @@ class CascadeTests(unittest.TestCase):
         self.assertEqual(order, ["sync", "restart"])
 
 
+class FakeClock:
+    """time.monotonic and time.sleep of a run that costs what a test says: the clock moves only when something sleeps or a fake
+    guest call takes its time."""
+
+    def __init__(self) -> None:
+        self.now = 1000.0
+        self.slept: list[float] = []
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.slept.append(seconds)
+        self.now += max(0.0, seconds)
+
+    def namespace(self) -> types.SimpleNamespace:
+        return types.SimpleNamespace(monotonic=self.monotonic, sleep=self.sleep, time=lambda: self.now)
+
+
+PHONE = runner.Display("phone", 804, 1748, 320)
+ISLAND = "top=0,28,189,73 bottom=322,68 rt=124 rb=124 pad=37"
+
+
+def overlay_padding(name: str) -> int | None:
+    """What `dumpsys overlay` says of the padding while the display shows the capture: the shape's own for the capture of a display
+    that shows it, nothing for the captures of a display whose overlay files were empty."""
+    return runner.parse_helper_padding(capture("dumpsys-overlay.txt")) if name == "dumpsys-display.txt" else None
+
+
+def display_of(name: str) -> "runner.Observed":
+    observed = runner.parse_display_dump(capture(name))
+    observed.padding = overlay_padding(name)
+    return observed
+
+
+def shown(what) -> "runner.Observed":
+    """A capture's name or an observation already made."""
+    return what if isinstance(what, runner.Observed) else display_of(what)
+
+
 class HardStopTests(unittest.TestCase):
     DIGEST = "0a829a34"
-    BODY = "top=0,28,189,73 bottom=322,68 rt=124 rb=124 pad=37"
+    BODY = ISLAND
 
     def shows(self, name: str) -> bool:
-        expected = runner.expected_for(self.BODY, runner.Display("phone", 804, 1748, 320))
-        return runner.mismatch(expected, runner.parse_display_dump(capture(name))) is None
+        return runner.mismatch(runner.expected_for(self.BODY, PHONE), display_of(name)) is None
 
     def test_the_captures_say_whether_the_display_shows_the_shape(self) -> None:
         self.assertTrue(self.shows("dumpsys-display.txt"))
@@ -759,56 +808,377 @@ class HardStopTests(unittest.TestCase):
         finally:
             runner.time.sleep = original
 
-    def run_the_check(self, boot_line: str, capture_name: str) -> tuple[list[str], list[float]]:
-        """check_boot_after_hard_stop for one stop, against a guest whose boot answer and display are given."""
+
+class HardStopCheckHarness(unittest.TestCase):
+    """check_boot_after_hard_stop against a guest whose clock, answers and display are scripted. The fake Edges costs what the
+    real one does: `send` returns when the answer is seen, and `apply` (a send that counts) then asks the overlay manager what
+    is enabled, as the real `send` does."""
+
+    QUERY_SECONDS = 4.0
+    ADB_DISCONNECT_SECONDS = 2.0
+
+    def run_the_check(self, boot_lines: list[str], captures: list[str], *, logcat: str = "", watch_lines=None,
+                      display: str = "phone", in_force: str | None = None, only_shape: bool = False,
+                      stops: int = 1, signal_delay: float = 0.0):
+        """Runs the check for `stops` stops; each boot shows `captures[stop]`, whose `boot_lines[stop]` is the answer property.
+        Returns (events, restarts, clock) where restarts is a list of (stop_at, seen_at, signalled)."""
         fixture = runner.Fixture.load()
-        shapes = [shape for shape in fixture.shapes if shape.display == "phone" and shape.body != "off"]
-        island = next(shape for shape in shapes if shape.body == self.BODY)
+        if only_shape:
+            first = next(shape for shape in fixture.shapes if shape.display == display and shape.body != "off")
+            fixture.shapes = [shape for shape in fixture.shapes if shape.display != display] + [first]
+        shapes = [shape for shape in fixture.shapes if shape.display == display and shape.body != "off"]
+        clock = FakeClock()
         events: list[str] = []
-        slept: list[float] = []
+        restarts: list[tuple[float | None, float | None, float | None]] = []
+        state = {"stop": -1, "answered": None}
+        digests = {shape.body: shape.digest for shape in fixture.shapes}
 
-        def answered(state: str, digest: str) -> object:
-            return runner.Answered("x", 1, None, 0.1, f"v=1 n=x g=1 d={digest} s={state}")
+        class Edges:
+            def send(self, mode, body, seconds=15.0, count=True):
+                clock.sleep(0.4)  # the answer arrives
+                seen = clock.now
+                state["answered"] = seen
+                if count:
+                    events.append("overlay query")
+                    clock.sleep(HardStopCheckHarness.QUERY_SECONDS)
+                events.append(f"send {mode} {body.split()[0] if body != 'off' else 'off'}")
+                digest = "off" if body == "off" else digests[body]
+                answered_state = "off" if body == "off" else "applied"
+                return runner.Answered("x", 1, None, 0.4, f"v=1 n=x g=1 d={digest} s={answered_state}", seen)
 
-        edges = types.SimpleNamespace(
-            apply=lambda body: (events.append("apply"), answered("applied", island.digest))[1],
-            check=lambda body: (events.append("check"), answered("lost", "-"))[1],
-            property=lambda: boot_line)
-        run = types.SimpleNamespace(options=types.SimpleNamespace(hard_stops=1), shape_in_force=None,
-                                    display=fixture.displays["phone"], fixture=fixture, guest=object(),
-                                    edges=edges, note=lambda text: events.append("note"))
-        saved = (runner.budget, runner.restart, runner.display_state, runner.settles_to, runner.time.sleep)
-        runner.budget = lambda r, count: None
-        runner.restart = lambda r, settle=True: events.append("restart")
-        runner.display_state = lambda guest: runner.parse_display_dump(capture(capture_name))
+            def apply(self, body):
+                return self.send("a", body)
+
+            def check(self, body):
+                events.append("check")
+                return runner.Answered("x", 1, None, 0.1, "v=1 n=x g=2 d=- s=lost", clock.now)
+
+            def property(self):
+                return boot_lines[state["stop"]]
+
+        def restart(r, settle=True, stop_at=None):
+            seen = state["answered"]
+            if stop_at is not None:
+                clock.sleep(stop_at - clock.now)
+                clock.sleep(signal_delay)
+                signalled = clock.now
+                clock.sleep(HardStopCheckHarness.ADB_DISCONNECT_SECONDS)
+            else:
+                # The old stop: the adb client is disconnected first, then the emulator is signalled.
+                clock.sleep(HardStopCheckHarness.ADB_DISCONNECT_SECONDS)
+                signalled = None
+                events.append(f"stopped without a time {clock.now - seen:.2f} s after the answer")
+            restarts.append((stop_at, seen, signalled if signalled is not None else clock.now))
+            state["stop"] += 1
+            r.boot_watch = types.SimpleNamespace(lines=list(watch_lines[state["stop"]]) if watch_lines else [])
+            events.append("restart")
+            return signalled
+
+        class Guest:
+            def shell(self, command, timeout=0):
+                return logcat if command.startswith("logcat") else ""
+
+        run = types.SimpleNamespace(options=types.SimpleNamespace(hard_stops=stops), shape_in_force=None
+                                    if in_force is None else next(s for s in shapes if s.body == in_force),
+                                    display=fixture.displays[display], fixture=fixture, guest=Guest(), edges=Edges(),
+                                    note=lambda text: events.append("note: " + text), boot_watch=None)
+        saved = (runner.budget, runner.restart, runner.display_state, runner.settles_to, runner.time)
+        runner.budget = lambda r, count: events.append(f"budget {count}")
+        runner.restart = restart
+        runner.display_state = lambda guest: shown(captures[state["stop"]])
         runner.settles_to = lambda guest, expected, seconds=10.0: events.append("settled")
-        runner.time.sleep = lambda seconds: slept.append(seconds)
+        runner.time = clock.namespace()
         try:
             runner.check_boot_after_hard_stop(run)
         finally:
-            runner.budget, runner.restart, runner.display_state, runner.settles_to, runner.time.sleep = saved
-        return events, slept
+            runner.budget, runner.restart, runner.display_state, runner.settles_to, runner.time = saved
+        return events, restarts, clock
+
+
+class HardStopCheckTests(HardStopCheckHarness):
+    DIGEST = "0a829a34"
 
     def test_a_stop_that_left_the_shape_intact_is_applied_and_needs_no_repair_beyond_the_request(self) -> None:
-        events, slept = self.run_the_check(f"v=1 n=boot g=- d={self.DIGEST} s=applied", "dumpsys-display.txt")
-        self.assertEqual(events, ["apply", "restart", "apply", "settled", "note"])
-        # The stop comes one second after the answer, not before it.
-        self.assertEqual(len(slept), 1)
-        self.assertTrue(0.5 < slept[0] <= runner.HARD_STOP_SECONDS, slept)
+        events, restarts, _ = self.run_the_check([f"v=1 n=boot g=- d={self.DIGEST} s=applied"], ["dumpsys-display.txt"])
+        self.assertEqual([e for e in events if not e.startswith("note")],
+                         ["budget 1", "send a top=0,28,189,73", "restart", "overlay query", "send a top=0,28,189,73", "settled"])
+        self.assertEqual(len(restarts), 1)
 
     def test_a_stop_that_lost_the_files_is_lost_and_a_check_and_the_request_follow(self) -> None:
-        events, _ = self.run_the_check("v=1 n=boot g=- d=- s=lost", "dumpsys-display-no-cutout.txt")
-        self.assertEqual(events, ["apply", "restart", "check", "apply", "settled", "note"])
+        events, _, _ = self.run_the_check(["v=1 n=boot g=- d=- s=lost"], ["dumpsys-display-no-cutout.txt"])
+        order = [e for e in events if e in ("restart", "check") or e.startswith("send")]
+        self.assertEqual(order, ["send a top=0,28,189,73", "restart", "check", "send a top=0,28,189,73"])
 
     def test_the_boot_that_says_applied_with_nothing_on_the_display_fails_the_run(self) -> None:
         with self.assertRaises(runner.Failure) as raised:
-            self.run_the_check(f"v=1 n=boot g=- d={self.DIGEST} s=applied", "dumpsys-display-no-cutout.txt")
+            self.run_the_check([f"v=1 n=boot g=- d={self.DIGEST} s=applied"], ["dumpsys-display-no-cutout.txt"])
         self.assertIn("applied but the display shows nothing of the shape", str(raised.exception))
 
     def test_the_boot_that_says_lost_while_the_display_shows_the_shape_fails_the_run(self) -> None:
         with self.assertRaises(runner.Failure) as raised:
-            self.run_the_check("v=1 n=boot g=- d=- s=lost", "dumpsys-display.txt")
+            self.run_the_check(["v=1 n=boot g=- d=- s=lost"], ["dumpsys-display.txt"])
         self.assertIn("lost but the display shows the shape", str(raised.exception))
+
+    # R1: the stop is timed from the observed answer.
+    def test_the_stop_signal_comes_one_second_after_the_answer_was_seen_whatever_the_queries_and_the_disconnect_cost(self) -> None:
+        events, restarts, _ = self.run_the_check([f"v=1 n=boot g=- d={self.DIGEST} s=applied"], ["dumpsys-display.txt"])
+        stop_at, seen, signalled = restarts[0]
+        self.assertIsNotNone(stop_at, "the stop is given its time")
+        self.assertAlmostEqual(stop_at - seen, runner.HARD_STOP_SECONDS, places=6)
+        self.assertAlmostEqual(signalled - seen, runner.HARD_STOP_SECONDS, places=6)
+        # No overlay query between the answer and the stop: the first query comes after the restart.
+        self.assertLess(events.index("restart"), events.index("overlay query"))
+
+    def test_a_stop_signal_that_comes_late_fails_the_run_and_names_the_delay(self) -> None:
+        run = lambda late: self.run_the_check([f"v=1 n=boot g=- d={self.DIGEST} s=applied"], ["dumpsys-display.txt"],
+                                             signal_delay=late)
+        run(runner.HARD_STOP_TOLERANCE_SECONDS - 0.01)
+        with self.assertRaises(runner.Failure) as raised:
+            run(runner.HARD_STOP_TOLERANCE_SECONDS + 0.2)
+        self.assertIn("the signal came 1.70 s after the applied answer was seen", str(raised.exception))
+
+    def test_the_delay_of_each_stop_is_reported(self) -> None:
+        events, _, _ = self.run_the_check(["v=1 n=boot g=- d=- s=lost"] * 2, ["dumpsys-display-no-cutout.txt"] * 2,
+                                          stops=2, signal_delay=0.02)
+        notes = [e for e in events if e.startswith("note: hard stop")]
+        self.assertEqual(len(notes), 3, notes)
+        self.assertIn("signal 1.02 s after the applied answer", notes[0])
+        self.assertIn("signals 1.02 to 1.02 s after the answer", notes[2])
+        self.assertIn("(2 lost, 0 applied)", notes[2])
+
+    # R1: every boot answer of a start is judged against the display at that time.
+    def test_a_false_first_applied_on_an_empty_display_followed_by_a_truthful_lost_fails_the_run(self) -> None:
+        first = runner.BootLine(f"v=1 n=boot g=- d={self.DIGEST} s=applied", display_of("dumpsys-display-no-cutout.txt"))
+        second = runner.BootLine("v=1 n=boot g=- d=- s=lost", display_of("dumpsys-display-no-cutout.txt"))
+        with self.assertRaises(runner.Failure) as raised:
+            self.run_the_check(["v=1 n=boot g=- d=- s=lost"], ["dumpsys-display-no-cutout.txt"], watch_lines=[[first, second]])
+        self.assertIn("boot answer 1", str(raised.exception))
+        self.assertIn("applied but the display shows nothing of the shape", str(raised.exception))
+        self.assertIn("as it was when the answer appeared", str(raised.exception))
+
+    def test_a_boot_answer_the_watch_missed_is_taken_from_the_helpers_log_and_judged_after_the_start(self) -> None:
+        logged = (f"11-24 05:00:01.000   500   500 I KernariumEdges: v=1 n=boot g=- d={self.DIGEST} s=applied\n"
+                  "11-24 05:00:02.000   500   500 I KernariumEdges: v=1 n=boot g=- d=- s=lost\n")
+        with self.assertRaises(runner.Failure) as raised:
+            self.run_the_check(["v=1 n=boot g=- d=- s=lost"], ["dumpsys-display-no-cutout.txt"], logcat=logged)
+        self.assertIn("boot answer 1", str(raised.exception))
+        self.assertIn("after the start", str(raised.exception))
+
+    def test_two_truthful_answers_pass_and_a_changing_display_is_judged_at_each_time(self) -> None:
+        # The first answer came while the display did not yet show the shape (lost, truthful then); the second after it did.
+        first = runner.BootLine("v=1 n=boot g=- d=- s=lost", display_of("dumpsys-display-no-cutout.txt"))
+        second = runner.BootLine(f"v=1 n=boot g=- d={self.DIGEST} s=applied", display_of("dumpsys-display.txt"))
+        events, _, _ = self.run_the_check([f"v=1 n=boot g=- d={self.DIGEST} s=applied"], ["dumpsys-display.txt"],
+                                          watch_lines=[[first, second]])
+        self.assertIn("restart", events)
+        # Judged against the display after the start alone, the first would be a lie.
+        with self.assertRaises(runner.Failure):
+            self.run_the_check([f"v=1 n=boot g=- d={self.DIGEST} s=applied"], ["dumpsys-display.txt"],
+                               logcat="I KernariumEdges: v=1 n=boot g=- d=- s=lost\n")
+
+    # R2 at the check: a boot that says applied for a display with the shape's cutout and radii but not its corners' centres or
+    # its padding is judged as the lie it is.
+    def test_a_boot_applied_with_wrong_corner_centres_fails_the_run(self) -> None:
+        wrong = runner.parse_display_dump(re.sub(r"center=Point\(-?\d+, -?\d+\)", "center=Point(0, 0)", capture("dumpsys-display.txt")))
+        wrong.padding = 37
+        with self.assertRaises(runner.Failure) as raised:
+            self.run_the_check([f"v=1 n=boot g=- d={self.DIGEST} s=applied"], [wrong])
+        self.assertIn("applied but the display shows nothing of the shape", str(raised.exception))
+
+    def test_a_boot_applied_with_another_padding_fails_the_run(self) -> None:
+        other = runner.parse_display_dump(capture("dumpsys-display.txt"))
+        other.padding = 19
+        with self.assertRaises(runner.Failure) as raised:
+            self.run_the_check([f"v=1 n=boot g=- d={self.DIGEST} s=applied"], [other])
+        self.assertIn("applied but the display shows nothing of the shape", str(raised.exception))
+
+    # R3: a display whose golden file has one body.
+    def test_the_displays_that_have_one_body_in_the_golden_file(self) -> None:
+        fixture = runner.Fixture.load()
+        for name in ("notch", "ipad", "inner", "laptop"):
+            self.assertEqual(len([shape for shape in fixture.shapes if shape.display == name and shape.body != "off"]), 1, name)
+
+    def test_the_check_puts_the_one_body_out_and_applies_it_again_before_the_stop(self) -> None:
+        fixture = runner.Fixture.load()
+        for name in ("notch", "ipad", "inner", "laptop"):
+            shape = next(item for item in fixture.shapes if item.display == name and item.body != "off")
+            events, restarts, _ = self.run_the_check(["v=1 n=boot g=- d=- s=lost"], ["dumpsys-display-no-cutout.txt"],
+                                                     display=name, in_force=shape.body)
+            sends = [e for e in events if e.startswith("send")]
+            self.assertEqual(sends[0], "send a off", name)
+            self.assertTrue(sends[1].startswith("send a top="), (name, sends))
+            self.assertEqual(events[0], "budget 2", name)
+            self.assertEqual(len(restarts), 1)
+
+    def test_a_display_with_one_body_not_in_force_needs_no_off(self) -> None:
+        events, _, _ = self.run_the_check(["v=1 n=boot g=- d=- s=lost"], ["dumpsys-display-no-cutout.txt"], display="notch")
+        self.assertEqual(events[0], "budget 1")
+        self.assertNotIn("send a off", events)
+
+    def test_the_plan_takes_the_displays_shapes_in_turn_and_off_only_for_the_one_in_force(self) -> None:
+        shapes = [runner.Shape(f"s{n}", "d", f"top=- bottom=- rt={n} rb={n} pad=0", "", "00000000", "", None) for n in (1, 2, 3)]
+        self.assertEqual(runner.hard_stop_shape(shapes, 0, None), (shapes[0], False))
+        self.assertEqual(runner.hard_stop_shape(shapes, 0, shapes[0].body), (shapes[1], False))
+        self.assertEqual(runner.hard_stop_shape(shapes, 4, shapes[1].body), (shapes[2], False))
+        self.assertEqual(runner.hard_stop_shape(shapes[:1], 0, shapes[0].body), (shapes[0], True))
+        self.assertEqual(runner.hard_stop_shape(shapes[:1], 3, None), (shapes[0], False))
+
+
+class StopTests(unittest.TestCase):
+    """stop(): with a time, the emulator is signalled at that time and first."""
+
+    def run_stop(self, at, clock):
+        events: list[str] = []
+        guest = types.SimpleNamespace(adb="adb", serial="s", process=types.SimpleNamespace(
+            wait=lambda timeout: events.append(f"wait {timeout}")))
+        saved = (runner.boot_android.signal_guest, runner.boot_android.disconnect_adb, runner.boot_android.stop_guest, runner.time)
+        runner.boot_android.signal_guest = lambda process, signum: events.append(f"signal {signum} at {clock.now - 1000.0:.1f}")
+        runner.boot_android.disconnect_adb = lambda adb, serial: (events.append(f"disconnect at {clock.now - 1000.0:.1f}"),
+                                                                   clock.sleep(2.0))
+        runner.boot_android.stop_guest = lambda process: events.append("stop_guest")
+        runner.time = clock.namespace()
+        try:
+            signalled = runner.stop(guest, at)
+        finally:
+            (runner.boot_android.signal_guest, runner.boot_android.disconnect_adb, runner.boot_android.stop_guest,
+             runner.time) = saved
+        return events, signalled
+
+    def test_the_signal_is_sent_at_the_time_and_before_the_adb_client_is_disconnected(self) -> None:
+        clock = FakeClock()
+        events, signalled = self.run_stop(clock.now + 1.0, clock)
+        self.assertEqual(events[0], f"signal {runner.signal.SIGINT} at 1.0")
+        self.assertEqual(events[1], "disconnect at 1.0")
+        self.assertEqual(events[-1], "stop_guest")
+        self.assertAlmostEqual(signalled, 1001.0)
+
+    def test_a_stop_without_a_time_disconnects_first_and_signals_nothing_itself(self) -> None:
+        clock = FakeClock()
+        events, signalled = self.run_stop(None, clock)
+        self.assertEqual(events, ["disconnect at 0.0", "stop_guest"])
+        self.assertIsNone(signalled)
+
+    def test_a_time_already_past_is_signalled_at_once(self) -> None:
+        clock = FakeClock()
+        events, signalled = self.run_stop(clock.now - 5.0, clock)
+        self.assertEqual(events[0], f"signal {runner.signal.SIGINT} at 0.0")
+        self.assertEqual(signalled, 1000.0)
+
+
+class BootWatchTests(unittest.TestCase):
+    """The reading of the helper's answers while a guest starts."""
+
+    class Guest:
+        def __init__(self, properties: list[str]) -> None:
+            self.properties = list(properties)
+            self.reads = 0
+
+        def shell(self, command: str, timeout: float = 0) -> str:
+            self.reads += 1
+            value = self.properties.pop(0) if len(self.properties) > 1 else self.properties[0]
+            if value == "FAIL":
+                raise runner.Failure("device offline")
+            return value + "\n"
+
+    def watch(self, properties: list[str], display) -> tuple["runner.BootWatch", list[str]]:
+        watch = runner.BootWatch()
+        guest = self.Guest(properties)
+        saved = runner.display_state
+        runner.display_state = display
+        try:
+            for _ in properties:
+                try:
+                    watch.poll(guest)
+                except runner.Failure:
+                    pass
+        finally:
+            runner.display_state = saved
+        return watch, guest.properties
+
+    def test_each_distinct_boot_line_is_kept_with_the_display_read_when_it_appeared(self) -> None:
+        first, second = "v=1 n=boot g=- d=0a829a34 s=applied", "v=1 n=boot g=- d=- s=lost"
+        reads = iter(["after the first", "after the second"])
+        watch, _ = self.watch(["", "FAIL", first, first, second], lambda guest: next(reads))
+        self.assertEqual([(line.text, line.observed) for line in watch.lines],
+                         [(first, "after the first"), (second, "after the second")])
+
+    def test_a_request_answer_is_no_boot_line_and_a_failed_display_read_leaves_the_line_with_none(self) -> None:
+        def broken(guest):
+            raise runner.Failure("dumpsys display is not ready")
+        watch, _ = self.watch(["v=1 n=0000000a g=3 d=0a829a34 s=applied", "v=1 n=boot g=- d=- s=lost"], broken)
+        self.assertEqual([(line.text, line.observed) for line in watch.lines], [("v=1 n=boot g=- d=- s=lost", None)])
+
+
+class HelperPaddingTests(unittest.TestCase):
+    """The padding of the corners, read from `dumpsys overlay`: the idmap of the helper's overlay in force."""
+
+    def test_the_capture_gives_the_enabled_slots_padding(self) -> None:
+        self.assertEqual(runner.parse_helper_padding(capture("dumpsys-overlay.txt")), 37)
+
+    def test_the_padding_is_the_one_of_the_slot_that_is_enabled(self) -> None:
+        text = capture("dumpsys-overlay.txt")
+        a, b = text.index("IDMAP OF android.kernarium.edges:edges_a"), text.index("IDMAP OF android.kernarium.edges:edges_b")
+        other = text[:a] + text[a:b].replace("0x00002500", "0x00001300") + text[b:]
+        self.assertEqual(runner.parse_helper_padding(other), 37)
+        swapped = other.replace("edges_a:0 {\n  mOverlayName...........: edges_a\n  mState.................: STATE_DISABLED\n  mIsEnabled.............: false",
+                                "edges_a:0 {\n  mOverlayName...........: edges_a\n  mState.................: STATE_ENABLED\n  mIsEnabled.............: true")
+        swapped = swapped.replace("mIsEnabled.............: true\n}\nIDMAP", "mIsEnabled.............: false\n}\nIDMAP")
+        self.assertNotEqual(swapped, other)
+        # edges_b is disabled in the second replacement only where it precedes the idmaps: both edits leave edges_a alone enabled.
+        self.assertIn(runner.parse_helper_padding(swapped), (19, None))
+
+    def test_no_slot_enabled_two_enabled_or_an_enabled_slot_that_maps_no_padding_read_as_none(self) -> None:
+        text = capture("dumpsys-overlay.txt")
+        none_on = text.replace("mIsEnabled.............: true\n}\nIDMAP", "mIsEnabled.............: false\n}\nIDMAP")
+        self.assertIsNone(runner.parse_helper_padding(none_on))
+        both = text.replace("mIsEnabled.............: false", "mIsEnabled.............: true")
+        self.assertIsNone(runner.parse_helper_padding(both))
+        emptied = "\n".join(line for line in text.splitlines() if "rounded_corner_content_padding" not in line)
+        self.assertIsNone(runner.parse_helper_padding(emptied))
+        self.assertIsNone(runner.parse_helper_padding(""))
+
+    def test_a_dimension_of_the_resource_table_in_pixels(self) -> None:
+        self.assertEqual(runner.dimension_pixels(0x00002500), 37)
+        self.assertEqual(runner.dimension_pixels(0x00007C00), 124)
+        self.assertEqual(runner.dimension_pixels(0), 0)
+        self.assertIsNone(runner.dimension_pixels(0x00002501))  # a dp value is not a pixel count
+
+    def test_a_padding_that_differs_or_is_missing_fails_the_comparison(self) -> None:
+        expected = runner.expected_for(ISLAND, PHONE)
+        observed = runner.parse_display_dump(capture("dumpsys-display.txt"))
+        for padding, problem in ((37, None), (39, None), (40, "padding 40 is not 37"), (19, "padding 19 is not 37"),
+                                 (None, "no padding of the corners is in force, required 37")):
+            observed.padding = padding
+            self.assertEqual(runner.mismatch(expected, observed), problem, padding)
+        # Nothing required, nothing shown: a flat shape.
+        flat = runner.expected_for("top=- bottom=- rt=0 rb=0 pad=0", PHONE)
+        self.assertIsNone(runner.mismatch(flat, runner.parse_display_dump(capture("dumpsys-display-no-cutout.txt"))))
+
+
+class CentreTests(unittest.TestCase):
+    def test_a_display_whose_corner_centres_are_not_where_the_radius_puts_them_is_another_shape(self) -> None:
+        expected = runner.expected_for(ISLAND, PHONE)
+        text = capture("dumpsys-display.txt")
+        observed = runner.parse_display_dump(text)
+        observed.padding = 37
+        self.assertIsNone(runner.mismatch(expected, observed))
+        zeroed = runner.parse_display_dump(re.sub(r"center=Point\(-?\d+, -?\d+\)", "center=Point(0, 0)", text))
+        zeroed.padding = 37
+        self.assertEqual(zeroed.radii, [124] * 4)
+        self.assertIn("corner 0 centre (0, 0) is not (124, 124)", runner.mismatch(expected, zeroed) or "")
+        for corner, point in enumerate(("Point(124, 124)", "Point(680, 124)", "Point(680, 1624)", "Point(124, 1624)")):
+            moved = runner.parse_display_dump(text.replace(point, point.replace(")", " ").replace("Point(", "Point(1").rstrip() + ")"))
+            moved.padding = 37
+            self.assertIn(f"corner {corner} centre", runner.mismatch(expected, moved) or "", corner)
+
+    def test_a_missing_centre_fails_and_an_unwanted_corner_has_none_to_check(self) -> None:
+        expected = runner.expected_for(ISLAND, PHONE)
+        observed = runner.parse_display_dump(capture("dumpsys-display.txt"))
+        observed.padding = 37
+        observed.centers[3] = None
+        self.assertIn("corner 3 centre None", runner.mismatch(expected, observed) or "")
+        laptop = runner.expected_for("top=- bottom=- rt=110 rb=0 pad=33", runner.Display("laptop", 1338, 911, 320))
+        self.assertEqual(laptop.radii, [110, 110, 0, 0])
 
 
 class KillInATrialTests(unittest.TestCase):

@@ -34,10 +34,12 @@ the macOS launcher (tools/boot_android.py) at the display the fixture names (--d
 - persistence: after a restart of the guest (the files written back first) the answer is `n=boot s=applied` with the
   same digest and the cutout is in force from boot, and a notification of the key that keeps the previous boot's id (which the persisted setting
   still holds) writes no `pending` and commits nothing;
-- a hard stop of the machine HARD_STOP_SECONDS after a shape was answered `applied`, --hard-stops times: the files of
-  the overlay may be empty at the next start while the overlay manager lists it enabled, so the boot answer and the
-  display must agree (`applied` with the shape, or `lost` without it), a check after a `lost` answers `lost`, and the
-  request that follows puts the shape in force;
+- a hard stop of the machine HARD_STOP_SECONDS after the answer `applied` was seen (the signal goes first, within
+  HARD_STOP_TOLERANCE_SECONDS, and the delay of each stop is reported), --hard-stops times: the files of the overlay may
+  be empty at the next start while the overlay manager lists it enabled, so every boot answer of the start (the helper
+  answers at both boot broadcasts) and the display as it was when that answer appeared must agree (`applied` with the
+  whole shape, its cutout, corners, centres and padding, or `lost` without it), a check after a `lost` answers `lost`,
+  and the request that follows puts the shape in force; a display with one body in the golden file starts from off;
 - the first request: a request written the moment `sys.boot_completed` shows, with no wait for the helper, is
   answered;
 - the framework's parser (edges_probe_dex.py, run as the shell through app_process): every cutout string of the
@@ -67,6 +69,7 @@ import pathlib
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -102,6 +105,11 @@ PENDING_SECONDS = 3.0
 FINAL_SECONDS = 15.0
 # How long after an `applied` answer the hard-stop check stops the machine: inside the writeback window of the overlay's files.
 HARD_STOP_SECONDS = 1.0
+# How late the stop signal may come: the runner sleeps until the instant, so only a loaded host makes it later.
+HARD_STOP_TOLERANCE_SECONDS = 0.5
+# How often the boot's answer is read while a guest starts, and how long a start waits for the reading to end.
+BOOT_WATCH_INTERVAL = 0.25
+BOOT_WATCH_JOIN_SECONDS = 90.0
 COMMIT_SPACING_SECONDS = 5.0
 CHURN_LIMIT = 12
 # A trial counts its enable and the rollback it may need, so the limit holds one change fewer that verifies.
@@ -268,16 +276,18 @@ Rect = tuple[int, int, int, int]
 class Expected:
     """What a display shows for a body, at rotation 0: the bounds of the four edges (left, top, right, bottom; None
     where the edge has no piece), the safe insets, the radii by corner (top left, top right, bottom right, bottom
-    left) and the padding."""
+    left), the padding and the panel's size (which fixes where each corner's centre is)."""
     bounds: list[Rect | None]
     insets: list[int]
     radii: list[int]
     padding: int
+    width: int = 0
+    height: int = 0
 
 
 def expected_for(body: str, display: Display) -> Expected:
     if body == "off":
-        return Expected([None] * 4, [0] * 4, [0] * 4, 0)
+        return Expected([None] * 4, [0] * 4, [0] * 4, 0, display.width, display.height)
     fields = dict(item.split("=", 1) for item in body.split())
     width, height = display.width, display.height
     top: Rect | None = None
@@ -302,7 +312,14 @@ def expected_for(body: str, display: Display) -> Expected:
         bottom = (left, height - h, left + widened, height)
     rt, rb = int(fields["rt"]), int(fields["rb"])
     insets = [0, top[3] if top else 0, 0, height - bottom[1] if bottom else 0]
-    return Expected([None, top, None, bottom], insets, [rt, rt, rb, rb], int(fields["pad"]))
+    return Expected([None, top, None, bottom], insets, [rt, rt, rb, rb], int(fields["pad"]), width, height)
+
+
+def corner_center(corner: int, radius: int, width: int, height: int) -> tuple[int, int]:
+    """Where the framework puts the centre of a corner's circle: the radius in from each of the corner's two edges
+    (corners are numbered top left, top right, bottom right, bottom left)."""
+    return ((radius, width - radius, width - radius, radius)[corner],
+            (radius, radius, height - radius, height - radius)[corner])
 
 
 def mismatch(expected: Expected, observed: "Observed") -> str | None:
@@ -327,6 +344,17 @@ def mismatch(expected: Expected, observed: "Observed") -> str | None:
     for corner in range(4):
         if not expected.radii[corner] <= observed.radii[corner] <= expected.radii[corner] + TOLERANCE:
             return f"corner {corner} radius {observed.radii[corner]} is not {expected.radii[corner]}"
+        if expected.radii[corner] > 0:
+            # The centre follows from the radius the display shows and the panel's size: a corner whose circle is
+            # elsewhere is another shape, whatever its radius.
+            centre = corner_center(corner, observed.radii[corner], expected.width, expected.height)
+            if observed.centers[corner] != centre:
+                return f"corner {corner} centre {observed.centers[corner]} is not {centre}"
+    if observed.padding is None:
+        if expected.padding > 0:
+            return f"no padding of the corners is in force, required {expected.padding}"
+    elif not expected.padding <= observed.padding <= expected.padding + TOLERANCE:
+        return f"padding {observed.padding} is not {expected.padding}"
     return None
 
 
@@ -334,11 +362,15 @@ def mismatch(expected: Expected, observed: "Observed") -> str | None:
 
 @dataclasses.dataclass
 class Observed:
-    """What `dumpsys display` shows for the display device, in the panel's own orientation."""
+    """What `dumpsys display` shows for the display device, in the panel's own orientation, and the padding of the corners that
+    `dumpsys overlay` shows for the overlay in force (the display prints no padding: it is the helper's overlay of the dimension
+    the status bar's content keeps from the corners; None where no overlay of the helper carries one)."""
     bounds: list[Rect | None]
     insets: list[int]
     radii: list[int]
     spec: str
+    centers: list[tuple[int, int] | None] = dataclasses.field(default_factory=lambda: [None] * 4)
+    padding: int | None = None
 
 
 RECT = re.compile(r"Rect\((-?\d+), (-?\d+) - (-?\d+), (-?\d+)\)")
@@ -367,10 +399,12 @@ def parse_display_dump(text: str) -> Observed:
         raise Failure("`dumpsys display` lists no DisplayDeviceInfo: the format differs from the one this runner reads")
     line = next((item for item in lines if '"Built-in Screen"' in item), lines[0])
     radii = [0, 0, 0, 0]
+    centers: list[tuple[int, int] | None] = [None] * 4
     for corner in CORNER.finditer(line):
         radii[POSITIONS[corner.group(1)]] = int(corner.group(2))
+        centers[POSITIONS[corner.group(1)]] = (int(corner.group(3)), int(corner.group(4)))
     if ", cutout " not in line and ", touch " in line:
-        return Observed([None] * 4, [0] * 4, radii, "")
+        return Observed([None] * 4, [0] * 4, radii, "", centers)
     match = CUTOUT.search(line)
     if match is None:
         raise Failure(f"the cutout of the DisplayDeviceInfo in `dumpsys display` is not in the expected form: {line[:400]}")
@@ -380,7 +414,56 @@ def parse_display_dump(text: str) -> Observed:
     pieces = [piece for piece in re.findall(r"Rect\([^)]*\)", match.group(2))]
     if len(pieces) != 4:
         raise Failure(f"the bounds of the DisplayCutout are not four rectangles: {match.group(2)}")
-    return Observed([rect_of(piece) for piece in pieces], insets, radii, match.group(3) or "")
+    return Observed([rect_of(piece) for piece in pieces], insets, radii, match.group(3) or "", centers)
+
+
+OVERLAY_ENTRY = re.compile(r"^" + re.escape(PACKAGE) + r":(\w+):\d+ \{$")
+IDMAP_HEAD = re.compile(r"^IDMAP OF " + re.escape(PACKAGE) + r":(\w+)$")
+PADDING_MAPPING = re.compile(r"^\s+0x[0-9a-f]+ -> dimension (0x[0-9a-f]+) \(dimen/rounded_corner_content_padding\)$")
+RADIX_MULTIPLIERS = (1 / 256, 1 / 32768, 1 / 8388608, 1 / 2147483648)
+
+
+def dimension_pixels(data: int) -> int | None:
+    """A dimension of the resource table (`TypedValue.complexToFloat`) in pixels; None for a unit that is not the pixel."""
+    if data & 0xF != 0:
+        return None
+    mantissa = data & 0xFFFFFF00
+    if mantissa & 0x80000000:
+        mantissa -= 1 << 32
+    return round(mantissa * RADIX_MULTIPLIERS[(data >> 4) & 3])
+
+
+def parse_helper_padding(text: str) -> int | None:
+    """The padding of the corners the helper's overlay in force gives, from `dumpsys overlay`: the entry of each slot says
+    whether it is enabled, and its idmap (the dump of the file the overlay manager loads) maps the framework's
+    `rounded_corner_content_padding` to a dimension. None where no slot is enabled, two are (a trial: which one wins is
+    for the display to say, and the shape settles to one), or the enabled one maps no padding, as an overlay whose files
+    were lost at a hard stop does not."""
+    enabled: dict[str, bool] = {}
+    slot: str | None = None
+    for line in text.splitlines():
+        entry = OVERLAY_ENTRY.match(line)
+        if entry:
+            slot = entry.group(1)
+        elif line == "}":
+            slot = None
+        elif slot is not None and line.lstrip().startswith("mIsEnabled"):
+            enabled[slot] = line.rstrip().endswith("true")
+    on = [name for name, value in enabled.items() if value]
+    if len(on) != 1:
+        return None
+    mapped: str | None = None
+    for line in text.splitlines():
+        head = IDMAP_HEAD.match(line)
+        if head:
+            mapped = head.group(1)
+        elif line.startswith("IDMAP OF "):
+            mapped = None
+        elif mapped == on[0]:
+            found = PADDING_MAPPING.match(line)
+            if found:
+                return dimension_pixels(int(found.group(1), 16))
+    return None
 
 
 WINDOW_ROTATION = re.compile(r"^\s+mRotation=(\d) mDeferredRotationPauseCount=", re.M)
@@ -460,6 +543,8 @@ class Answered:
     pending_seconds: float | None
     final_seconds: float
     line: str
+    # time.monotonic() when the final answer was first seen: what a stop that is timed from the answer counts from.
+    seen_at: float | None = None
 
     @property
     def state(self) -> str:
@@ -536,7 +621,8 @@ class Edges:
             parsed = parse_answer(current)
             if parsed is not None and parsed["state"] != "pending" and current != before and (
                     request_id is None or parsed["id"] == request_id):
-                return Answered(request_id or "-", generation or 0, None, time.monotonic() - started, current)
+                seen = time.monotonic()
+                return Answered(request_id or "-", generation or 0, None, seen - started, current, seen)
             time.sleep(0.15)
         raise Failure(f"no answer to {line!r} in {seconds:.0f} s; the property holds {self.property()!r}")
 
@@ -552,7 +638,8 @@ class Edges:
                 if parsed["state"] == "pending":
                     pending = pending if pending is not None else time.monotonic() - started
                 else:
-                    return Answered(request_id, generation, pending, time.monotonic() - started, last)
+                    seen = time.monotonic()
+                    return Answered(request_id, generation, pending, seen - started, last, seen)
             time.sleep(0.12)
         raise Failure(f"no final answer to request {request_id} in {seconds:.0f} s; the property holds {last!r}")
 
@@ -573,7 +660,12 @@ def pending_lines(guest: "base.Guest") -> int:
 
 
 def display_state(guest: "base.Guest") -> Observed:
-    return parse_display_dump(guest.shell("dumpsys display", timeout=60))
+    """The shape the display shows: its cutout and corners from `dumpsys display`, the padding of the corners from the idmap of
+    the helper's overlay in force in `dumpsys overlay`, so that a display which shows the shape's cutout and radii with
+    another padding, or none, is not taken for the shape."""
+    observed = parse_display_dump(guest.shell("dumpsys display", timeout=60))
+    observed.padding = parse_helper_padding(guest.shell("dumpsys overlay", timeout=60))
+    return observed
 
 
 def window_rotation(guest: "base.Guest") -> int:
@@ -605,6 +697,54 @@ def settle_rotation(guest: "base.Guest", rotation: int, seconds: float = 10.0) -
 
 
 @dataclasses.dataclass
+class BootLine:
+    """One `n=boot` answer of the helper's start: its text, and the display as it was read just after the line was first seen
+    (None for a line that was not seen as it appeared, which the judgement then compares with the display after the start)."""
+    text: str
+    observed: Observed | None
+
+
+class BootWatch:
+    """Reads the helper's answer property from the moment a guest's adb exists until the start is settled, and keeps each
+    distinct `n=boot` line with the display as it was right then. The helper may answer at both boot broadcasts, and the
+    property keeps only the last, so a run that reads it after the start sees one answer of two."""
+
+    def __init__(self) -> None:
+        self.lines: list[BootLine] = []
+        self.stopped = threading.Event()
+        self.thread: threading.Thread | None = None
+
+    def start(self, guest: "base.Guest") -> None:
+        self.thread = threading.Thread(target=self.run, args=(guest,), daemon=True)
+        self.thread.start()
+
+    def poll(self, guest: "base.Guest") -> None:
+        """One reading: a new boot line is recorded with a read of the display."""
+        text = guest.shell(f"getprop {ANSWER}").strip()
+        answer = parse_answer(text)
+        if answer is None or answer["id"] != "boot" or any(line.text == text for line in self.lines):
+            return
+        try:
+            observed: Observed | None = display_state(guest)
+        except (Failure, subprocess.TimeoutExpired, OSError):
+            observed = None
+        self.lines.append(BootLine(text, observed))
+
+    def run(self, guest: "base.Guest") -> None:
+        while not self.stopped.is_set():
+            try:
+                self.poll(guest)
+            except (Failure, subprocess.TimeoutExpired, OSError):
+                pass  # the guest is not there yet
+            self.stopped.wait(BOOT_WATCH_INTERVAL)
+
+    def finish(self) -> None:
+        self.stopped.set()
+        if self.thread is not None:
+            self.thread.join(BOOT_WATCH_JOIN_SECONDS)
+
+
+@dataclasses.dataclass
 class Run:
     options: argparse.Namespace
     adb: str
@@ -616,6 +756,8 @@ class Run:
     edges: Edges
     notes: list[str] = dataclasses.field(default_factory=list)
     shape_in_force: Shape | None = None
+    # What was read of the helper's answers while the guest last started (restart sets it).
+    boot_watch: "BootWatch | None" = None
 
     def note(self, text: str) -> None:
         self.notes.append(text)
@@ -623,9 +765,10 @@ class Run:
 
 
 def start_guest(options: argparse.Namespace, adb: str, private: pathlib.Path, display: Display,
-                instance: pathlib.Path, fresh: bool, settle: bool = True) -> "base.Guest":
+                instance: pathlib.Path, fresh: bool, settle: bool = True, watch: "BootWatch | None" = None) -> "base.Guest":
     """base.start_guest at the display's size and density, on the given instance (the same one again for a restart).
-    With `settle` false the guest is returned the moment `sys.boot_completed` shows, as a host that keys on it sees it."""
+    With `settle` false the guest is returned the moment `sys.boot_completed` shows, as a host that keys on it sees it. A
+    `watch` reads the helper's answers from the moment the guest's adb exists."""
     boot_options = boot_android.parse_arguments([
         *(["--release", str(options.release)] if options.release else []),
         *(["--emulator", str(options.emulator)] if options.emulator else []),
@@ -659,6 +802,8 @@ def start_guest(options: argparse.Namespace, adb: str, private: pathlib.Path, di
     try:
         console = base.Console(private / f"uml-kern{process.pid}", private)
         guest = base.Guest(adb, serial, process, log, activity, console)
+        if watch is not None:
+            watch.start(guest)
         boot_android.wait_for_adb(adb, serial, process, options.boot_timeout)
         if not boot_android.wait_for_boot_completed(adb, serial, process, options.boot_timeout):
             raise Failure("Android did not reach sys.boot_completed")
@@ -668,23 +813,51 @@ def start_guest(options: argparse.Namespace, adb: str, private: pathlib.Path, di
         if settle:
             time.sleep(base.SETTLE_SECONDS)
     except BaseException:
+        if watch is not None:
+            watch.finish()
         boot_android.disconnect_adb(adb, serial)
         boot_android.stop_guest(process)
         raise
     return guest
 
 
-def stop(guest: "base.Guest") -> None:
-    boot_android.disconnect_adb(guest.adb, guest.serial)
+def stop(guest: "base.Guest", at: float | None = None) -> float | None:
+    """Stops the guest. With `at` (a time of time.monotonic()) the emulator is signalled at that time and before anything else,
+    the adb client's disconnect included, and the time of the signal is returned; the product stops the machine so, and a
+    stop that waited for a disconnect first is later than the one that was asked for."""
+    signalled = None
+    if at is not None:
+        wait = at - time.monotonic()
+        if wait > 0:
+            time.sleep(wait)
+        boot_android.signal_guest(guest.process, signal.SIGINT)
+        signalled = time.monotonic()
+        boot_android.disconnect_adb(guest.adb, guest.serial)
+        try:
+            guest.process.wait(timeout=boot_android.GUEST_STOP_STAGES[0][1])
+        except subprocess.TimeoutExpired:
+            pass
+    else:
+        boot_android.disconnect_adb(guest.adb, guest.serial)
     boot_android.stop_guest(guest.process)
+    return signalled
 
 
-def restart(run: Run, settle: bool = True) -> None:
-    """A reboot of the guest on the same data disk: what lasts one boot is cleared, what persists is kept."""
-    stop(run.guest)
-    run.guest = start_guest(run.options, run.adb, run.private, run.display, run.instance, fresh=False, settle=settle)
+def restart(run: Run, settle: bool = True, stop_at: float | None = None) -> float | None:
+    """A reboot of the guest on the same data disk: what lasts one boot is cleared, what persists is kept. With `stop_at` the
+    machine is stopped at that time (see `stop`) and the time of the signal is returned. The helper's answers of the new start
+    are read from its first moment (`run.boot_watch`)."""
+    signalled = stop(run.guest, stop_at)
+    watch = BootWatch()
+    try:
+        run.guest = start_guest(run.options, run.adb, run.private, run.display, run.instance, fresh=False, settle=settle,
+                                watch=watch)
+    finally:
+        watch.finish()
+    run.boot_watch = watch
     run.edges.guest = run.guest
     run.edges.commit_times.clear()
+    return signalled
 
 
 # ---- the checks
@@ -1129,35 +1302,97 @@ def boot_answer_at_start(run: Run, seconds: float = 30.0) -> dict[str, str]:
         time.sleep(1.0)
 
 
+BOOT_LOG_LINE = re.compile(r"v=1 n=boot g=\S+ d=\S+ s=\S+")
+
+
+def boot_lines_in(log: str) -> list[str]:
+    """Every `n=boot` answer the helper logged, in order, from `logcat -d -s KernariumEdges` (it logs each answer it writes)."""
+    return BOOT_LOG_LINE.findall(log)
+
+
+def boot_hints(run: Run) -> list[BootLine]:
+    """Every distinct `n=boot` answer of this start: those the watch read as they appeared, then those only the helper's log
+    has, then the property's last one if neither had it."""
+    lines = list(run.boot_watch.lines) if run.boot_watch is not None else []
+    known = {line.text for line in lines}
+    for text in boot_lines_in(run.guest.shell("logcat -d -s KernariumEdges", timeout=60)) + [run.edges.property()]:
+        if text not in known and parse_answer(text) is not None:
+            known.add(text)
+            lines.append(BootLine(text, None))
+    return lines
+
+
+def judge_boot_lines(lines: list[BootLine], after: Observed, expected: Expected, digest: str) -> list[str]:
+    """What is wrong with the boot answers of one start: each is judged against the display as it was when the answer was
+    first seen, or against the display after the start where it was not seen then. An answer that said `applied` for an empty
+    display and was replaced by a truthful `lost` is a failure all the same."""
+    problems = []
+    for number, line in enumerate(lines, 1):
+        answer = parse_answer(line.text)
+        if answer is None or answer["id"] != "boot":
+            problems.append(f"boot answer {number} is not an n=boot line: {line.text!r}")
+            continue
+        observed = line.observed if line.observed is not None else after
+        problem = boot_agreement_problem(answer, digest, mismatch(expected, observed) is None)
+        if problem is not None:
+            when = "as it was when the answer appeared" if line.observed is not None else "after the start"
+            problems.append(f"boot answer {number} ({line.text!r}): {problem} (the display {when})")
+    return problems
+
+
+def hard_stop_shape(shapes: list[Shape], trial: int, in_force: str | None) -> tuple[Shape, bool]:
+    """The shape the `trial`-th stop follows (the display's shapes in turn, each other than the one in force) and whether the
+    request must come from off: a display whose golden file has one body only has no other, so the one in force is put out
+    first and applied again, which writes its files."""
+    turn = trial % len(shapes)
+    for shape in shapes[turn:] + shapes[:turn]:
+        if shape.body != in_force:
+            return shape, False
+    return shapes[turn], True
+
+
 def check_boot_after_hard_stop(run: Run) -> None:
-    """The machine is stopped hard HARD_STOP_SECONDS after a new shape was answered `applied` (the product stops it so),
-    which can leave the overlay's files empty at the next start with the overlay manager still listing it enabled:
-    the boot answer and the display must agree (applied with the shape, or lost without it), and the request that
-    follows puts the shape in force again. Whether the files are lost is up to the writeback, so each stop is judged
-    by what it left, and the run does not fail for a stop that left everything intact."""
+    """The machine is stopped hard HARD_STOP_SECONDS after the answer `applied` was seen (the product stops it so, and the
+    time is counted from the answer, not from what the runner did after it), which can leave the overlay's files empty at the
+    next start with the overlay manager still listing it enabled. Every boot answer of the start (the helper answers at
+    both boot broadcasts, and the property keeps the last) is judged against the display as it was when that answer
+    appeared: `applied` for the shape the display shows, `lost` for a display that does not. A check after a `lost` answers
+    `lost`, and the request that follows puts the shape in force again. Whether the files are lost is up to the writeback,
+    so each stop is judged by what it left, and the run does not fail for a stop that left everything intact; it fails for a
+    stop signal that came more than HARD_STOP_TOLERANCE_SECONDS later than it was timed to, which no longer tests the window."""
     shapes = display_shapes(run)
     losses = 0
+    delays: list[float] = []
     for trial in range(run.options.hard_stops):
-        in_force = run.shape_in_force.body if run.shape_in_force else None
-        candidates = [shape for shape in shapes[trial % len(shapes):] + shapes[:trial % len(shapes)]
-                      if shape.body != in_force]
-        if not candidates:
-            raise Failure(f"the golden file has no second shape for the display {run.display.name}")
-        shape = candidates[0]
-        budget(run, 1)
-        applied = run.edges.apply(shape.body)
-        answered_at = time.monotonic()
+        shape, from_off = hard_stop_shape(shapes, trial, run.shape_in_force.body if run.shape_in_force else None)
+        if from_off:
+            budget(run, 2)
+            put_out = run.edges.apply("off")
+            if put_out.state != "off":
+                raise Failure(f"off was answered {put_out.line!r} before the stop on {shape.name}")
+            run.shape_in_force = None
+        else:
+            budget(run, 1)
+        # No query between the answer and the stop: the stop is timed from the moment the answer is seen.
+        applied = run.edges.send("a", shape.body, count=False)
         if applied.state != "applied" or applied.digest != shape.digest:
             raise Failure(f"{shape.name} was answered {applied.line!r}, not applied")
         run.shape_in_force = shape
-        time.sleep(max(0.0, HARD_STOP_SECONDS - (time.monotonic() - answered_at)))
-        restart(run)
+        seen = applied.seen_at if applied.seen_at is not None else time.monotonic()
+        signalled = restart(run, stop_at=seen + HARD_STOP_SECONDS)
+        delay = (signalled if signalled is not None else time.monotonic()) - seen
+        delays.append(delay)
+        if not HARD_STOP_SECONDS <= delay <= HARD_STOP_SECONDS + HARD_STOP_TOLERANCE_SECONDS:
+            raise Failure(f"stop {trial + 1} on {shape.name}: the signal came {delay:.2f} s after the applied answer was seen, "
+                          f"not {HARD_STOP_SECONDS:g} s to {HARD_STOP_SECONDS + HARD_STOP_TOLERANCE_SECONDS:g} s")
         answer = boot_answer_at_start(run)
-        shows = mismatch(expected_for(shape.body, run.display), display_state(run.guest)) is None
-        problem = boot_agreement_problem(answer, shape.digest, shows)
-        if problem is not None:
-            raise Failure(f"after a hard stop {HARD_STOP_SECONDS:g} s after {shape.name}: {problem} "
-                          f"({run.edges.property()!r})")
+        expected = expected_for(shape.body, run.display)
+        problems = judge_boot_lines(boot_hints(run), display_state(run.guest), expected, shape.digest)
+        if problems:
+            raise Failure(f"after a hard stop {delay:.2f} s after {shape.name}: " + "; ".join(problems)
+                          + f" ({run.edges.property()!r})")
+        run.note(f"hard stop {trial + 1} ({shape.name}): signal {delay:.2f} s after the applied answer; boot answer "
+                 f"{answer['state']}")
         losses += answer["state"] == "lost"
         if answer["state"] == "lost":
             # A check says the same, reads only, and the request repairs.
@@ -1167,9 +1402,10 @@ def check_boot_after_hard_stop(run: Run) -> None:
         repaired = run.edges.apply(shape.body)
         if repaired.state != "applied" or repaired.digest != shape.digest:
             raise Failure(f"the request after a boot that said {answer['state']} answered {repaired.line!r}")
-        settles_to(run.guest, expected_for(shape.body, run.display))
-    run.note(f"hard stop: {run.options.hard_stops} stops {HARD_STOP_SECONDS:g} s after an applied shape; the boot answer "
-             f"and the display agreed each time ({losses} lost, {run.options.hard_stops - losses} applied)")
+        settles_to(run.guest, expected)
+    run.note(f"hard stop: {run.options.hard_stops} stops {HARD_STOP_SECONDS:g} s after an applied shape (signals "
+             f"{min(delays):.2f} to {max(delays):.2f} s after the answer); every boot answer and the display agreed each "
+             f"time ({losses} lost, {run.options.hard_stops - losses} applied)")
 
 
 def boot_request_shape(fixture: Fixture, display: Display, in_force: str | None) -> Shape:

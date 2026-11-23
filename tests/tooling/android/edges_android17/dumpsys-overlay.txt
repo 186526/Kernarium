@@ -1,0 +1,28 @@
+android.kernarium.overlay.pinner:0 {
+  mOverlayName...........: null
+  mState.................: STATE_ENABLED
+  mIsEnabled.............: true
+}
+android.kernarium.edges:edges_a:0 {
+  mOverlayName...........: edges_a
+  mState.................: STATE_DISABLED
+  mIsEnabled.............: false
+}
+android.kernarium.edges:edges_b:0 {
+  mOverlayName...........: edges_b
+  mState.................: STATE_ENABLED
+  mIsEnabled.............: true
+}
+IDMAP OF android.kernarium.edges:edges_a
+Mapping:
+    0x0105033d -> dimension 0x00002500 (dimen/rounded_corner_content_padding)
+    0x01050342 -> dimension 0x00007c00 (dimen/rounded_corner_radius_top)
+
+IDMAP OF com.android.wifi.resources.kernarium
+Mapping:
+    0x7f02000b -> 0x7f010000 (bool/config_wifi5ghzSupport -> bool/config_wifi5ghzSupport)
+
+IDMAP OF android.kernarium.edges:edges_b
+Mapping:
+    0x0105033d -> dimension 0x00002500 (dimen/rounded_corner_content_padding)
+    0x01050342 -> dimension 0x00007c00 (dimen/rounded_corner_radius_top)
