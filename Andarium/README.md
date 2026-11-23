@@ -629,7 +629,7 @@ address space holds, so this is a fallback.
   holds the newest position while the reading is live: a device that stands
   still gets none from iOS for long stretches, and silence means unchanged.
   Every change starts a new reading: an answer of iOS's access that differs
-  from the last (the first answer excepted when it is Precise), the switch
+  from the last (the first answer of a launch excepted when it is Precise), the switch
   going off, a refusal iOS reports (which also ends the reading until the
   access changes), the run ending, and a step of the wall clock (the system's
   notification, or the two clocks disagreeing between two events). Starting

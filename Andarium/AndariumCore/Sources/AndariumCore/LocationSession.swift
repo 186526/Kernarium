@@ -75,7 +75,7 @@ public final class LocationStream {
 /// reading stops and the held position is dropped at once.
 ///
 /// Every change starts a new reading: an answer of iOS's access that differs
-/// from the last (the first answer excepted when it is Precise), the switch
+/// from the last (the first answer of a launch excepted when it is Precise), the switch
 /// going off, a refusal, the run ending, and a step of the wall clock (the
 /// system's notification, or the two clocks disagreeing between two events).
 /// Starting one withdraws the receiver's position, discards the position
@@ -109,6 +109,9 @@ public final class LocationSession {
     private var running = false
     private var receiverPowered = false
     private var locating = false
+    /// Whether iOS has answered the question of the access yet (anything but
+    /// notDetermined): only the first answer of a launch is no change.
+    private var answered = false
     private var deniedUnder: LocationAuthorization?
     private let clocks: LocationClocks
     /// The current reading: the stream its manager delivers to.
@@ -164,10 +167,14 @@ public final class LocationSession {
         observeClocks()
         let changed = authorization != self.authorization
         if changed { deniedUnder = nil }
-        // The first answer is no change when it is Precise: nothing could have
-        // been read before it. A first answer that reduces the position is, so
-        // that whatever the system held from before is not the reading's.
-        let answer = changed && !(self.authorization == .notDetermined && authorization == .precise)
+        // The first answer of a launch is no change when it is Precise:
+        // nothing could have been read before it. One that reduces the position
+        // is, so that whatever the system held from before is not the
+        // reading's; and so is a Precise that follows an answer that went
+        // (notDetermined again), whose gap the system's cache can span.
+        let first = self.authorization == .notDetermined && !answered
+        let answer = changed && !(first && authorization == .precise)
+        if authorization != .notDetermined { answered = true }
         let ending = (switchOn && !enabled) || (self.running && !running)
         self.switchOn = enabled
         self.authorization = authorization
@@ -181,6 +188,9 @@ public final class LocationSession {
     /// The guest powered its receiver (true) or stopped it (false). Outside a
     /// run the event is a late one and means nothing.
     public func receiverPower(_ powered: Bool) {
+        // A step of the wall clock is a change, and what it withdrew is not
+        // given to the receiver that powers on after it.
+        observeClocks()
         guard running else { return }
         receiverPowered = powered
         reconcile()
@@ -232,15 +242,22 @@ public final class LocationSession {
     /// the failure shows in `failure` until the next position. Outside a
     /// reading, or of an earlier one, it means nothing.
     fileprivate func failed(_ failure: LocationFailure, from stream: LocationStream) {
-        observeClocks()
-        guard stream === self.stream, locating, self.failure != failure else { return }
+        // The refusal of the current reading is latched before the clocks can
+        // replace the reading it belongs to: the event that finds a step of the
+        // wall clock must still end the reading.
+        guard stream === self.stream, locating, self.failure != failure else {
+            observeClocks()
+            return
+        }
         guard failure == .denied else {
             self.failure = failure
+            observeClocks()
             return
         }
         startReading()
-        self.failure = failure
         deniedUnder = authorization
+        observeClocks()
+        self.failure = failure
     }
 
     private var wanted: Bool {

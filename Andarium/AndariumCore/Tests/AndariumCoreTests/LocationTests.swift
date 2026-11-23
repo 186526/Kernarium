@@ -302,6 +302,40 @@ struct LocationSessionTests {
         #expect(recorder.reports == [held])
     }
 
+    @Test func aRegrantAfterTheAnswerWentIsAChangeAndNotAFirstAnswer() {
+        // R7, renewed authorization: Precise, then iOS asks again (a one-time
+        // grant ended), then Precise once more. Only the first answer of a
+        // launch is no change: a position measured between the loss and the
+        // regrant is not the new reading's.
+        let (session, recorder) = reading()
+        clocks.pass(10)
+        session.update(enabled: true, authorization: .notDetermined, foreground: true, running: true)
+        clocks.pass(5)
+        let between = measured(2)
+        session.update(enabled: true, authorization: .precise, foreground: true, running: true)
+        session.receiverPower(true)
+        recorder.forget()
+        session.stream.deliver(between)
+        #expect(recorder.reports.isEmpty)
+        // One measured since is the guest's.
+        let position = fresh()
+        session.stream.deliver(position)
+        #expect(recorder.reports == [position])
+    }
+
+    @Test func theFirstAnswerOfALaunchIsNoChangeOnlyWhenNothingWasAnsweredYet() {
+        // The person answers iOS's question with Precise: still the first
+        // answer, though the state was notDetermined for a while.
+        let (session, recorder) = rig()
+        session.update(enabled: true, authorization: .notDetermined, foreground: true, running: true)
+        clocks.pass(10)
+        session.update(enabled: true, authorization: .precise, foreground: true, running: true)
+        session.receiverPower(true)
+        let held = measured(3)
+        session.stream.deliver(held)
+        #expect(recorder.reports == [held])
+    }
+
     @Test func aFirstAnswerThatReducesThePositionIsAChange() {
         // M1: the system's cache can hold a position of full accuracy from
         // before the person reduced it (here, a coordinate that says it is
@@ -483,6 +517,31 @@ struct LocationSessionTests {
         #expect(session.failure == nil)
         session.receiverPower(true)
         #expect(session.failure == nil)
+    }
+
+    @Test func aRefusalThatItselfFindsAStepOfTheWallClockStillEndsTheReading() {
+        // P1: the current reading's denial is the event that detects the step.
+        // The refusal ends the reading until the access changes, whatever else
+        // the event finds.
+        let (session, recorder) = reading()
+        let reader = session.stream
+        reader.deliver(measured(100))
+        recorder.forget()
+        clocks.set(-3600)
+        clocks.pass(1)
+        reader.failed(.denied)
+        #expect(!session.isLocating && !recorder.reading && session.failure == .denied)
+        #expect(recorder.starts == 0)
+        // Nothing reads again, and nothing a manager delivers is the guest's.
+        clocks.pass(1)
+        session.stream.deliver(measured(0.5))
+        session.receiverPower(false)
+        session.receiverPower(true)
+        #expect(recorder.starts == 0 && recorder.reports.isEmpty && !session.isLocating)
+        // The access changing is what starts it again.
+        session.update(enabled: true, authorization: .denied, foreground: true, running: true)
+        session.update(enabled: true, authorization: .precise, foreground: true, running: true)
+        #expect(session.isLocating && recorder.starts == 1)
     }
 
     @Test func aFailureOfAnEarlierReadingMeansNothing() {
@@ -836,6 +895,25 @@ struct LocationSessionTests {
         session.clockChanged()
         #expect(recorder.events == [.clear, .discard, .start])
         #expect(session.isLocating)
+    }
+
+    @Test func aReceiverPoweredOnAfterAStepOfTheWallClockIsNotGivenThePositionOfBefore() {
+        // P2: network time corrects a fast clock while the guest's receiver is
+        // off, and the receiver's reopen is processed before the system's
+        // notification.
+        let (session, recorder) = reading()
+        session.stream.deliver(measured(100))
+        session.receiverPower(false)
+        recorder.forget()
+        clocks.set(-10)
+        clocks.pass(1)
+        session.receiverPower(true)
+        #expect(recorder.reports.isEmpty)
+        #expect(recorder.events == [.clear, .discard, .start])
+        // What its new manager delivers is the new reading's.
+        let position = fresh()
+        session.stream.deliver(position)
+        #expect(recorder.reports == [position])
     }
 
     @Test func aStepNobodyToldUsOfClearsTheReceiversPositionAtTheNextEvent() {
