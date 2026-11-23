@@ -3618,9 +3618,11 @@ std::optional<::uml::cpu::EngineEvent> GadgetExecutor::run_aot(
 		if (result.reason == arm64::aot::Reason::svc) {
 			/* The system call the rewritten code left at: the PC is
 			 * the instruction after it, the way the engine's own
-			 * gadget leaves it, and the SVC has retired. */
+			 * gadget leaves it, and the SVC has retired. The entry's
+			 * count includes it (a run is paid for up to and including
+			 * its last instruction), so nothing is added. */
 			cpu.gadget_indirect_miss = nullptr;
-			executed = total + 1;
+			executed = total;
 #if UML_AOT_DIAGNOSTICS
 			diag::note_dispatch(finds, entries);
 #endif

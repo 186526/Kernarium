@@ -503,6 +503,8 @@ struct Result final {
 	bool finished{};
 	std::size_t blocks{};
 	std::size_t max_block{};
+	/* The instructions the blocks reported as retired, added up. */
+	std::size_t retired{};
 
 	/* The run ended in a system call or an exit the guest sees, rather than
 	 * by running out of blocks. */
@@ -703,6 +705,7 @@ void warm_pages(StaticGuestMemory &memory, unsigned long generation,
 				static_cast<std::uint64_t>(out.event), out.executed,
 				cpu.pc, aot::stats().enters});
 		r.max_block = std::max(r.max_block, out.executed);
+		r.retired += out.executed;
 		r.last = out.event;
 		if (out.event == EngineEvent::continued ||
 		    out.event == EngineEvent::interrupt) {
@@ -1627,6 +1630,9 @@ struct SharedRun final {
 	return {std::move(result), aot::stats()};
 }
 
+#ifndef AOT_TEST_COUNT_RETIRED
+#define AOT_TEST_COUNT_RETIRED 0
+#endif
 #ifndef AOT_TEST_SHARED_VERDICTS
 #define AOT_TEST_SHARED_VERDICTS 1
 #endif
@@ -4440,6 +4446,66 @@ void a_crossing_on_a_pages_last_word_is_the_engines(const LibraryImage &image)
 	}
 }
 
+/* A system call inside rewritten code retires the instructions the engine
+ * retires, the call among them: the entry's own count includes it and the
+ * executor adds none. The fixture's SVC_ONE is a function of the one
+ * instruction; SVC_PATH runs four to the call (bl, the callee's add and ret,
+ * the svc). A layout that counts each instruction (UML_AOT_COUNT_RETIRED)
+ * reports the engine's number; the product's reports the budget the entry
+ * spent, which pays for a run in advance and is never less. */
+[[gnu::noinline]]
+void a_system_call_retires_once(const LibraryImage &image)
+{
+	struct Row final {
+		const char *what;
+		std::uint64_t at;
+		std::size_t retired;
+		std::uint64_t pc_after;
+		std::uint64_t x0_after;
+		bool exact_in_product;
+	};
+	const Row rows[] = {
+		{"a function of one svc", 0x6100, 1, 0x6104, 41, true},
+		{"call, add, ret, svc", 0x6110, 4, 0x6118, 42, false},
+	};
+	const auto bias = Fixture::bias;
+	const auto base = arena_base(bias);
+	SplitMix rng{61};
+	unsigned long id = 4901;
+	for (const auto &row : rows) {
+		auto c = make_case(rng, bias, row.at, false, true, base);
+		enterable(c);
+		c.cpu.registers[0] = 41;
+		Environment ref_env{id, bias, image, SIZE_MAX};
+		Arena ref_arena{id, base};
+		Environment aot_env{id + 1, bias, image, SIZE_MAX};
+		Arena aot_arena{id + 1, base};
+		id += 2;
+		aot::set_enabled(false);
+		const auto want = drive(ref_env, ref_arena, c, max_blocks);
+		aot::reset_stats();
+		aot::set_enabled(true);
+		const auto have = drive(aot_env, aot_arena, c, aot_max_blocks);
+		aot::set_enabled(false);
+		const auto st = aot::stats();
+		std::fprintf(stderr, "  %s: engine %zu, aot %zu retired\n", row.what,
+			want.retired, have.retired);
+		require(want.finished && have.finished);
+		require(same(want, have, c));
+		require(want.cpu.pc == bias + row.pc_after);
+		require(want.cpu.registers[0] == row.x0_after);
+		require(want.retired == row.retired);
+		/* It ran in rewritten code and left by the system call's exit. */
+		require(st.svc_exits == 1);
+		require(st.poisoned == 0);
+		if (AOT_TEST_COUNT_RETIRED != 0 || row.exact_in_product)
+			require(have.retired == want.retired);
+		else
+			require(have.retired >= want.retired &&
+				have.retired <= entry_bound);
+	}
+}
+
 /* A function that retires a handful of instructions costs more to enter than
  * the engine takes to run it: after two such entries in a row the engine runs
  * it, and rewritten code is entered again one time in 64. */
@@ -6363,6 +6429,7 @@ int main(int argc, char **argv)
 			structure_accesses_over_a_boundary_match_the_engine(image);
 			accesses_over_a_boundary_match_the_engine(image);
 			a_crossing_on_a_pages_last_word_is_the_engines(image);
+			a_system_call_retires_once(image);
 			short_entries_are_left_to_the_engine(image);
 			admission_history_survives_changes_as_a_hint_only(image);
 			a_stepped_fault_hint_survives_changes_as_a_hint_only(image);

@@ -817,6 +817,23 @@ LASTWORD_CODE = {LASTWORD_AT: 0x91000400,      # add x0, x0, #1
                  LASTWORD_AT + 12: RET}
 
 
+# System calls inside rewritten code. SVC_ONE is a function of one word, the
+# system call itself. SVC_PATH is four instructions to the call: `bl` to
+# SVC_CALLEE, whose `add x0, x0, #1` and `ret` come back to the `svc`. The
+# retired count a run reports must be the engine's, the system call included.
+SVC_AT = TEXT + 5 * PAGE + 0x100
+SVC_ONE = SVC_AT
+SVC_PATH = SVC_AT + 0x10
+SVC_CALLEE = SVC_AT + 0x20
+SVC = 0xd4000001                                # svc #0
+SVC_CODE = {SVC_ONE: SVC,
+            SVC_PATH: bl(SVC_PATH, SVC_CALLEE),
+            SVC_PATH + 4: SVC,
+            SVC_CALLEE: 0x91000400,             # add x0, x0, #1
+            SVC_CALLEE + 4: RET}
+SVC_FUNCTIONS = ((SVC_ONE, 4), (SVC_PATH, 8), (SVC_CALLEE, 8))
+
+
 def eh_frame() -> bytes:
     # CIE: version 1, "zR", code alignment 4, data alignment -8, return
     # address x30, pointers are pc-relative signed 32-bit.
@@ -828,7 +845,7 @@ def eh_frame() -> bytes:
                         hammer_functions() + mops_functions() +
                         simd_functions() + pair_functions() +
                         reserved_functions() + cross_functions() +
-                        ((LASTWORD_AT, 16),)):
+                        ((LASTWORD_AT, 16),) + SVC_FUNCTIONS):
         position = len(out)
         field = EH_FRAME + position + 8
         body = struct.pack("<Iii", position + 4, start - field, size)
@@ -874,6 +891,10 @@ def build() -> bytes:
     for address, word in cross_code().items():
         struct.pack_into("<I", text, address - TEXT, word)
     for address, word in LASTWORD_CODE.items():
+        struct.pack_into("<I", text, address - TEXT, word)
+    if CROSS_AT + len(cross_rows()) * CROSS_STEP > SVC_AT:
+        raise ValueError("the page-crossing rows run into the system calls")
+    for address, word in SVC_CODE.items():
         struct.pack_into("<I", text, address - TEXT, word)
     for index, word in enumerate(PLT_CODE):
         struct.pack_into("<I", text, PLT - TEXT + 4 * index, word)
