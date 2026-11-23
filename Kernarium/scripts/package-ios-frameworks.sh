@@ -166,8 +166,6 @@ SIMULATOR_RUNTIME_4K="$ROOT_DIR/.build/$SIMULATOR_RUNTIME_TREE/Kernarium/Runtime
 SIMULATOR_RUNTIME_ANDROID="$ROOT_DIR/.build/$SIMULATOR_ANDROID_TREE/Kernarium/Runtime/$RUNTIME_ANDROID_4K.framework"
 SIMULATOR_GPU_PREFIX=${KERNARIUM_SIMULATOR_GPU_PREFIX:-"$ROOT_DIR/.build/dependencies/apple-gpu-vulkan-experiment/ios-simulator-arm64"}
 SIMULATOR_GPU="$SIMULATOR_GPU_PREFIX/Frameworks"
-STORAGE="$ROOT_DIR/.build/dependencies/ios-storage/GPTFDisk.xcframework"
-ZSTD="$ROOT_DIR/.build/dependencies/ios-zstd/LibZstd.xcframework"
 HOST_BATTERY="$ROOT_DIR/.build/$ANDROID_TREE/darwin/platform/libuml_host_battery.a"
 HOST_BATTERY_HEADER="$ROOT_DIR/darwin/platform/host_battery.hpp"
 ANDROID_RUNTIME_TREE="$ROOT_DIR/.build/$ANDROID_TREE"
@@ -194,18 +192,11 @@ if has_sdk device; then
 	"$ROOT_DIR/dependencies/build-apple-gpu.sh" --platform ios \
 		--prefix "$DEVICE_GPU_PREFIX" --verify-only
 fi
-"$ROOT_DIR/dependencies/build-ios-storage.sh"
-"$ROOT_DIR/dependencies/build-ios-zstd.sh"
 if has_sdk simulator; then
 	"$ROOT_DIR/dependencies/build-apple-gpu.sh" --platform ios-simulator \
 		--prefix "$SIMULATOR_GPU_PREFIX" --verify-only
 fi
 
-for framework in \
-	"$STORAGE" \
-	"$ZSTD"; do
-	[ -d "$framework" ] || fail "missing framework slice: $framework"
-done
 if has_sdk device; then
 	[ -d "$DEVICE_RUNTIME_ANDROID" ] ||
 		fail "missing framework slice: $DEVICE_RUNTIME_ANDROID"
@@ -422,10 +413,6 @@ for framework in $GPU_FRAMEWORKS; do
 	[ ! -d "$STAGE/$framework.xcframework" ] ||
 		install_privacy_manifest "$framework" "$framework"
 done
-"$CMAKE" -E copy_directory "$STORAGE" \
-	"$STAGE/GPTFDisk.xcframework"
-"$CMAKE" -E copy_directory "$ZSTD" \
-	"$STAGE/LibZstd.xcframework"
 # The two archives serve KernariumTests: each slice is the archive of the
 # runtime tree of its SDK, and an SDK that is not packaged leaves its slice out.
 # create_archive_xcframework NAME HEADER... -- DEVICE-ARCHIVE SIMULATOR-ARCHIVE
@@ -590,15 +577,6 @@ for slice_platform in $PACKAGED_SLICES; do
 		[ "$ANDROID_AUTOMATION" -eq 0 ] ||
 			fail "$RUNTIME_ANDROID_4K is an automation runtime without the GPU hold delay setting; rebuild it"
 	fi
-done
-
-# The storage and compression cores carry no Metal dependency, so their
-# XCFrameworks keep both published slices.
-for platform in ios-arm64 ios-arm64-simulator; do
-	binary="$STAGE/GPTFDisk.xcframework/$platform/GPTFDisk.framework/GPTFDisk"
-	[ -f "$binary" ] || fail "missing packaged GPT fdisk core: $binary"
-	binary="$STAGE/LibZstd.xcframework/$platform/LibZstd.framework/LibZstd"
-	[ -f "$binary" ] || fail "missing packaged zstd decompressor: $binary"
 done
 
 # The device slices are what an upload carries: each must declare the

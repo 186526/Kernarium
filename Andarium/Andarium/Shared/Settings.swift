@@ -8,7 +8,8 @@ import UniformTypeIdentifiers
 /// Settings while the guest runs, opened from the side keys. It slides up over
 /// the guest, which keeps running behind it: install an app from Files and
 /// browse the guest's files (the first sections, where the side keys' tip
-/// points), watch the stats, connect a computer with adb, make a bug report
+/// points), watch the stats, set how far the closed side keys fade when left
+/// alone, connect a computer with adb, make a bug report
 /// and, last, turn Android's screen reader (TalkBack) on and off. An operation on the guest dismisses
 /// Settings and shows the full-screen progress, and then how it ended.
 struct SessionSettingsSheet: View {
@@ -37,6 +38,7 @@ struct SessionSettingsSheet: View {
                     if offersInstall { apps }
                     if normalSession, model.capabilities.guestFiles, model.fileBrowser != nil { files }
                     if model.capabilities.statistics { stats(session) }
+                    sideKeys
                     // The thermal session runs in a normal run; Recovery has no HAL.
                     if normalSession { PerformanceSection() }
                     if model.host.supportsPointer { pointer }
@@ -434,6 +436,44 @@ struct SessionSettingsSheet: View {
                 .textInputAutocapitalization(.never)
                 .accessibilityIdentifier("inputProbeField")
         }
+    }
+
+    // MARK: Side keys
+
+    /// How far the closed side keys fade once left alone, from 20 to 100
+    /// percent (`SideKeysOverlay`).
+    private var sideKeys: some View {
+        Section {
+            VStack(alignment: .leading, spacing: 6) {
+                // The slider is the row's one stop: it carries the title and the
+                // value, so the line above it is for the eye alone. Each text is
+                // hidden as well as the line: hiding the line alone left its title
+                // a stop of its own once Settings was hosted a second time.
+                LabeledContent {
+                    value(Self.percent(model.sideKeysIdleOpacity))
+                        .accessibilityHidden(true)
+                } label: {
+                    rowLabel("Side keys opacity when idle", symbol: "capsule.portrait")
+                        .accessibilityHidden(true)
+                }
+                .accessibilityHidden(true)
+                Slider(
+                    value: Binding(
+                        get: { model.sideKeysIdleOpacity },
+                        set: { model.sideKeysIdleOpacity = SideKeysPreference.clampedIdleOpacity($0) }),
+                    in: SideKeysPreference.minimumIdleOpacity...1,
+                    step: SideKeysPreference.idleOpacityStep
+                )
+                .accessibilityLabel("Side keys opacity when idle")
+                .accessibilityValue(Self.percent(model.sideKeysIdleOpacity))
+                .accessibilityIdentifier("sideKeysIdleOpacity")
+            }
+        }
+        .id("sideKeys")
+    }
+
+    private static func percent(_ opacity: Double) -> String {
+        opacity.formatted(.percent.precision(.fractionLength(0)))
     }
 
     // MARK: Stats

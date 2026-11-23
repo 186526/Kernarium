@@ -192,6 +192,72 @@ struct LaunchEnvironmentTests {
         #expect(!person.translatedLibrariesDecidedByLaunch)
     }
 
+    /// The model the application builds reads the person's kept opacity of the
+    /// closed side keys, and starts at the default where none is kept.
+    @MainActor
+    @Test func theModelOfAPersonsLaunchReadsTheKeptSideKeysOpacity() {
+        let defaults = UserDefaults.standard
+        let kept = defaults.object(forKey: SideKeysPreference.key)
+        defer {
+            if let kept { defaults.set(kept, forKey: SideKeysPreference.key) }
+            else { defaults.removeObject(forKey: SideKeysPreference.key) }
+        }
+        let entry = AppEntry.fromArguments()
+        defaults.removeObject(forKey: SideKeysPreference.key)
+        #expect(entry.makeModel(environment: [:]).sideKeysIdleOpacity == SideKeysPreference.defaultIdleOpacity)
+        SideKeysPreference(defaults: defaults).keep(0.3)
+        #expect(entry.makeModel(environment: [:]).sideKeysIdleOpacity == 0.3)
+    }
+
+    /// Every harness launch, whatever its only mark, starts the closed keys
+    /// opaque and keeps nothing, so that a capture or a measured run never
+    /// catches a fade and the person's choice is neither inherited nor
+    /// overwritten.
+    @Test func everyHarnessLaunchStartsTheSideKeysOpaqueAndKeepsNothing() throws {
+        let name = "andarium-tests-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let preference = SideKeysPreference(defaults: defaults)
+        preference.keep(0.3)
+        let marks: [[String: String]] = [
+            ["ANDARIUM_JIT": "0"], ["ANDARIUM_THERMAL_STATE": "serious"], ["ANDARIUM_HEAT_LIMIT": "0"],
+            ["ANDARIUM_INPUT_PROBE": "1"], ["ANDARIUM_OLD_APPS_PROBE": "1"], ["XCTestConfigurationFilePath": "/tmp/x"],
+            ["KERNARIUM_ANDROID_BOOT_MODE": "recovery"],
+        ]
+        for environment in marks {
+            let overrides = LaunchOverrides(environment: environment, processorCount: 4)
+            let launch = AppEntry.sideKeysLaunch(overrides: overrides, environment: environment, preference: preference)
+            #expect(launch.idleOpacity == 1, "\(environment)")
+            #expect(!launch.keepsChanges, "\(environment)")
+        }
+        let own = AppEntry.sideKeysLaunch(
+            overrides: LaunchOverrides(environment: [:], processorCount: 4), environment: [:], preference: preference)
+        #expect(own.idleOpacity == 0.3)
+        #expect(own.keepsChanges)
+    }
+
+    /// The same through the model the application builds, and through the
+    /// input probe's path.
+    @MainActor
+    @Test func theModelOfAHarnessLaunchHasOpaqueSideKeysAndKeepsNothing() {
+        let defaults = UserDefaults.standard
+        let kept = defaults.object(forKey: SideKeysPreference.key)
+        defer {
+            if let kept { defaults.set(kept, forKey: SideKeysPreference.key) }
+            else { defaults.removeObject(forKey: SideKeysPreference.key) }
+        }
+        SideKeysPreference(defaults: defaults).keep(0.3)
+        let entry = AppEntry.fromArguments()
+        for environment in [["ANDARIUM_JIT": "0"], ["ANDARIUM_INPUT_PROBE": "1"]] {
+            let harness = entry.makeModel(environment: environment)
+            #expect(harness.sideKeysIdleOpacity == 1, "\(environment)")
+            #expect(harness.sideKeysIdleOpacityToKeep == nil, "\(environment)")
+        }
+        let person = entry.makeModel(environment: [:])
+        #expect(person.sideKeysIdleOpacity == 0.3)
+        #expect(person.sideKeysIdleOpacityToKeep == 0.3)
+    }
+
     @Test func kernariumsBootModeAsksForARecoveryStartOnly() {
         #expect(LaunchOverrides(environment: ["KERNARIUM_ANDROID_BOOT_MODE": "recovery"], processorCount: 4).start == .recovery)
         #expect(LaunchOverrides(environment: ["KERNARIUM_ANDROID_BOOT_MODE": "normal"], processorCount: 4).start == nil)

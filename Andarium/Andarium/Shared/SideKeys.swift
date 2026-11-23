@@ -60,7 +60,48 @@ struct SideKeysOverlay: View {
     /// tip wants to show.
     @State private var tipShown = false
     @Environment(AppModel.self) private var model: AppModel?
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @Environment(\.accessibilitySwitchControlEnabled) private var switchControl
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
     @AccessibilityFocusState private var focus: SideKeyFocus?
+    /// The closed keys have been left alone long enough to fade to Settings'
+    /// "Side keys opacity when idle".
+    @State private var idle = false
+    /// Counts the changes of the screen's size (a rotation, a window resized);
+    /// each one starts the wait again.
+    @State private var wake = 0
+    /// A finger is dragging the keys, which the drag takes to be so once it has
+    /// moved six points: a finger resting on them does not count. It resets
+    /// when the drag ends or is cancelled.
+    @GestureState private var touching = false
+
+    /// How long the closed keys stay fully opaque after they appear or are
+    /// touched.
+    static let idleDelay: Duration = .seconds(3)
+
+    /// What keeps the closed keys opaque, as it stands: the person's
+    /// accessibility settings, their tip and a finger dragging them.
+    private var fade: SideKeysFade {
+        SideKeysFade(
+            voiceOver: voiceOver, switchControl: switchControl, reduceTransparency: reduceTransparency,
+            increasedContrast: contrast == .increased, tipShown: tipShown, touching: touching)
+    }
+
+    /// The closed keys' opacity now: faded while idle, never while something
+    /// keeps them opaque (`SideKeysFade`).
+    private var closedOpacity: Double {
+        fade.opacity(idle: idle, idleOpacity: model?.sideKeysIdleOpacity ?? 1)
+    }
+
+    /// What starts the wait for the fade again: a change of the screen's size,
+    /// and anything that keeps the keys opaque starting or ending (a drag, the
+    /// tip, a setting). The wait reads what holds the keys as its task begins,
+    /// which a task that sleeps on could not do.
+    private struct Wait: Equatable {
+        var wake: Int
+        var held: Bool
+    }
 
     /// `tip` is the tip beside the closed keys. It says where Install APK is
     /// where Settings has the row in this session
@@ -80,6 +121,8 @@ struct SideKeysOverlay: View {
     var body: some View {
         GeometryReader { geo in
             keys(in: geo.size)
+                // The keys move with the size: they come back whole, and wait again.
+                .onChange(of: geo.size) { wake += 1 }
         }
         .ignoresSafeArea(.keyboard)
         .interfaceFeedback(.impact(weight: .light), trigger: keyPresses)
@@ -87,6 +130,9 @@ struct SideKeysOverlay: View {
         .onChange(of: leading) { publishEdge() }
         .onChange(of: open) { _, isOpen in
             guard isOpen else { return }
+            // The closed keys come back whole whenever they were faded: closing
+            // draws no faded frame.
+            idle = false
             // VoiceOver goes to the first key once the keys have swollen.
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
                 if open { focus = .power }
@@ -134,7 +180,14 @@ struct SideKeysOverlay: View {
                 }
                 .position(x: edgeX + inward * (KeyMetrics.edgeGap + groupWidth / 2), y: openY)
             } else {
-                ClosedKeys(space: keysSpace, leading: leading)
+                ClosedKeys(space: keysSpace, leading: leading, opacity: closedOpacity)
+                    .task(id: Wait(wake: wake, held: fade.keepsKeysOpaque)) {
+                        if idle { withAnimation(.easeOut(duration: 0.15)) { idle = false } }
+                        guard !fade.keepsKeysOpaque else { return }
+                        try? await Task.sleep(for: model?.sideKeysIdleDelay ?? Self.idleDelay)
+                        guard !Task.isCancelled else { return }
+                        withAnimation(.easeOut(duration: 0.6)) { idle = true }
+                    }
                     // SwiftUI's own popover, not `popoverTip`: TipKit leaves
                     // its popover on screen when the keys it points at go
                     // away (opening, or the session ending), over the open
@@ -221,7 +274,9 @@ struct SideKeysOverlay: View {
 
     private func dragKeys(size: CGSize) -> some Gesture {
         DragGesture(minimumDistance: 6, coordinateSpace: .local)
+            .updating($touching) { _, touching, _ in touching = true }
             .onChanged { value in
+                if idle { withAnimation(.easeOut(duration: 0.15)) { idle = false } }
                 if dragStart == nil {
                     dragStart = CGPoint(x: leading ? 0 : size.width, y: size.height * fraction)
                 }
@@ -273,6 +328,9 @@ enum KeyMetrics {
 struct ClosedKeys: View {
     let space: Namespace.ID
     let leading: Bool
+    /// How much of the keys shows ("Side keys opacity when idle"). Only what
+    /// is drawn fades: the keys take their touches where they are.
+    var opacity: Double = 1
 
     var body: some View {
         VStack(spacing: 6) {
@@ -281,6 +339,7 @@ struct ClosedKeys: View {
             key(height: 58)
                 .matchedGeometryEffect(id: "rocker", in: space)
         }
+        .opacity(opacity)
         .padding(leading ? .leading : .trailing, 3)
         .frame(width: 36, height: 124, alignment: leading ? .leading : .trailing)
         .contentShape(Rectangle())
