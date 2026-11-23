@@ -33,8 +33,9 @@ The project file is the JSON format Xcode 27 reads, kept in the canonical form
 `xcrun xcprojformatter --update Andarium/Andarium.xcodeproj` produces: format
 after every hand edit. Every configuration takes its base settings from
 `Config/Andarium.xcconfig`, which includes
-`../GuestHost/Config/Signing.xcconfig` and sets whether
-[Follow developer on X](#follow-developer-on-x) is compiled in; the
+`../GuestHost/Config/Signing.xcconfig` and sets what decides
+[Send feedback](#send-feedback) and
+[Follow developer on X](#follow-developer-on-x); the
 signer's team is only in the ignored `Signing.local.xcconfig` beside the
 signing file ([`GuestHost/README.md`](../GuestHost/README.md#signing)), so the
 project names no team.
@@ -148,7 +149,8 @@ every screen is laid out as on an iPad of the same size and shape.
   and the boot of a standing device to the upper half. While bent, Welcome
   and the end screen scroll when taller than their half. System alerts stay
   where iOS puts them, inside the device's own safe area. A sheet turned and
-  bent rises to a little below the fold; a sheet keeps the placement it opened
+  bent rises to a little below the fold (Send feedback's stays full height); a
+  sheet keeps the placement it opened
   with, and what has been typed in it, until it closes, whatever the hinge or
   the turn does meanwhile.
   On the cover the file browser's Import is a round button in the toolbar's
@@ -236,20 +238,23 @@ the iPad harness reads, as Debug does. A launch that sets no `ANDARIUM_` or
 - The JIT's policy and words (`Shared/Jit.swift`), debugger side
   (`Live/JitDebugger.swift`) and Home row are in the application and not in
   AndariumCore.
-- The document picker of Install APK and of the file browser's Import is the
-  one in copy mode (`Shared/CopyDocumentPicker.swift`): it moves each copy at
-  once into a folder of its own under `tmp/PickedFiles/` and removes it when
-  the install or import that uses it is over (Install anyway and Try Again
-  still find it) and at the next launch. A picker that fails shows an alert.
+- The document picker of Install APK, of the file browser's Import and of
+  Send feedback's Files is the one in copy mode
+  (`Shared/CopyDocumentPicker.swift`): it moves each copy at once into a folder
+  of its own under `tmp/PickedFiles/` and removes it when the install, import
+  or draft that uses it is over (Install anyway and Try Again still find it)
+  and at the next launch. A picker that fails shows an alert.
   The build phase "Check document pickers" runs
   [`scripts/check-document-pickers.py`](scripts/check-document-pickers.py) on
   every build: the sources hold no SwiftUI `fileImporter` and no document
-  picker made without `asCopy: true` outside that file, and both call sites
-  present the copy-mode picker.
+  picker made without `asCopy: true` outside that file, and the three call
+  sites present the copy-mode picker.
 - A launch removes what an ended process staged in the temporary directory
-  (`BugReports/`, `GuestFiles/`, `PickedFiles/`) and `Feedback/`, where an older
-  build staged the files of an email feedback draft
-  (`Shared/LegacyFeedbackFolder.swift`; the hosted `LaunchSweepTests`).
+  (`BugReports/`, `GuestFiles/`, `PickedFiles/`) and `Feedback/`, where a draft
+  of Send feedback stages its files (`Shared/LegacyFeedbackFolder.swift`; the
+  hosted `LaunchSweepTests`). A build without a receiver removes it too, for
+  what an older build or one made with a receiver left. The sweep runs once as
+  the process starts, before any sheet exists, so it never meets a live draft.
 - The scheme's Archive action uses Release, the build offered to Macs as an
   iPad app too. The app icon is `DuskJade` (`Shared/DuskJade.icon`).
 - An archive refuses an embedded artifact that is behind the archived commit: a
@@ -283,15 +288,22 @@ the iPad harness reads, as Debug does. A launch that sets no `ANDARIUM_` or
   in the ignored `Config/Local/`. The same build phase runs
   [`scripts/check-release-archive.py`](scripts/check-release-archive.py), which
   refuses a handle that is not a handle of X and the placeholder of
-  `Developer.local.xcconfig.example` in any letter case (no handle is no
-  link); a home, volume or temporary-directory path in the host code of the
+  `Developer.local.xcconfig.example` in any letter case (no handle is no link);
+  a Send feedback receiver the mail cannot go to, the example receiver of
+  `Feedback.local.xcconfig.example` and any receiver at a domain RFC 2606 or
+  RFC 6761 reserves (example.com, .org and .net; the .example, .invalid,
+  .localhost and .test top-level domains) in any letter case (no receiver is
+  no Send feedback); a home, volume or temporary-directory path in the host code of the
   executable or of an embedded framework (the guest's sections are not host
-  code); the linker's debug map in an embedded framework; a test bundle or
-  the frameworks that run tests (XCTest, XCUIAutomation, Swift Testing and the
-  SDK's other test frameworks), embedded or only named by a load command; and
-  a linked test-support library (`AndariumCoreTestSupport`). It refuses an
-  update address the notice cannot read and the example host of
+  code); the linker's debug map in an embedded framework; a test bundle or the
+  frameworks that run tests (XCTest, XCUIAutomation, Swift Testing and the
+  SDK's other test frameworks), embedded or only named by a load command; and a
+  linked test-support library (`AndariumCoreTestSupport`). It refuses an update
+  address the notice cannot read and the example host of
   `Update.local.xcconfig.example` (see [Update notice](#update-notice)).
+- [Send feedback](#send-feedback) is carried by Release and Debug alike when
+  the receiver is in the ignored `Config/Feedback.local.xcconfig`; an archive
+  made without it has none, and its Info is the plain button.
 
 An archive is made after the steps of [Build](#build), with
 `xcodebuild -project Andarium/Andarium.xcodeproj -scheme Andarium archive`.
@@ -301,6 +313,84 @@ of the frameworks (`Kernarium/PrivacyManifests`) declare the required-reason
 APIs the binaries use, which `scripts/check-privacy-manifests.py` checks for
 the frameworks as they are packaged. The application also reads the system
 uptime for its thermal report, which its manifest does not declare.
+
+### Send feedback
+
+Home's toolbar menu and a running session's Settings open a sheet that writes
+an email to the developer (`Shared/Feedback/`, the system's Mail composer sends
+it). It is compiled in, under the `FEEDBACK_MAIL` condition, exactly when the
+build names a receiver: the ignored `Config/Feedback.local.xcconfig` (from
+`Feedback.local.xcconfig.example`) sets `FEEDBACK_RECEIVER`, and
+`FEEDBACK_ADDRESS` takes it in Debug and Release alike, so a sideload build
+made by a maker who names one has the sheet, and a fork or a clone holds none
+of it and no address (Info is then the plain button). The address reaches the
+build in `Info.plist` alone. Tests and captures state
+`FEEDBACK_ADDRESS=feedback@example.com` on the `xcodebuild` line, which wins
+over the local file, so none of them carries the maker's receiver;
+`AndariumPreview` takes that arrangement only, never the local receiver. Its
+logic (`Shared/Feedback/Logic`) is also built, and tested, by AndariumCore's
+tests through a symlinked target no product links.
+The feature's words are looked up in the `Feedback` string table (zh-Hans,
+zh-Hant and ja are in [Languages](#languages)); the mail's subject prefix and
+its information block are English whatever the interface language, and the bug
+report's overlay text is the app's own.
+
+Send needs both a problem (the mail's subject) and details (its body); white
+space counts as empty, and a file or the start log is neither. Send stays
+enabled while one is empty: its tap opens no composer and shows one alert that
+names what is missing, and the first empty field takes the focus after OK. With
+both written, no bug report attached and one that can be made now, Send asks
+first (Create bug report, which stays in the sheet, or Send without bug report),
+and the bug report's row leads in to read-only pages inside the sheet's own
+navigation (Back, no Done): the file as the mail carries it, its top level as
+folders and files (at most sixteen levels of folders: what a deeper path has
+beyond them is the file's name), a text as one page that scrolls on with a thumb on the edge (only a band
+around it takes a touch, until it is held),
+and the screenshot (a PNG, rebuilt from its critical chunks before it is decoded
+as a bounded thumbnail; a JPEG is not shown). Nothing is
+extracted, and a file that is not text is dimmed and opens nothing. The start
+log's row shows its text the same way
+(`Shared/Feedback/Logic/SendFeedbackArchive*.swift`, `SendFeedbackReportPages.swift`). Once
+the mail is sent, the Feedback sent notice stays over the sheet, which keeps what
+was sent and takes no touch; the notice's Done closes both and ends the draft,
+and a swipe down or the toolbar's close does nothing meanwhile.
+
+The sheet attaches the bug report, a screenshot, photos and videos from the
+photo library, and any number of files from Files, except an Android package
+(`.apk`, `.apks`, `.xapk`, `.apkm`, told by the name or the type a provider
+gives, never by opening it), which mail services reject: one alert per pick
+says so and asks for a download link in the details. The bar has three buttons:
+Bug report, Screenshot and Add, a paperclip whose menu offers Photos and Files
+(the system's menu, anchored on the button). A file comes from the document
+picker in copy mode, as Install APK's does (`Shared/CopyDocumentPicker.swift`,
+which the sheet presents): Files hands over a copy in the application's own
+temporary folder, and that copy is moved at once into a folder of its own under
+`tmp/PickedFiles/`. The row is attached from that copy and not copied again:
+the copy goes with its row (one that was refused goes at once), the folder with
+the sheet when it closes, and a launch removes what an ended process left. An
+original that a provider hands over as it is keeps the access the pick gave
+until its row goes, each start stopped once. Send maps the file from where it
+is for the composer, so a file of any size is never read into memory. A file
+the composer cannot map (its volume refuses mapping) is copied into the sheet's
+folder instead, after a free-space check, under the app's progress overlay with
+Cancel; a copy that is cancelled or fails leaves nothing. A pick that does not
+arrive says what a file that cannot be read says. Cancel ends the whole batch:
+what was attached before it
+stays, the files that were not yet taken in are not. Send looks at every file
+again and maps it before the composer opens: one that is gone or can no longer
+be mapped is taken out of the list, and nothing is sent. The mail names
+what the app makes itself `bugreport-yyyyMMdd-HHmmss.zip` and
+`screenshot-yyyyMMdd-HHmmss.png`: fixed English words and a fixed date (Gregorian,
+ASCII digits, the device's time zone) whatever the interface language or the
+device's calendar and digits. The mail carries a picked
+file's name as written, in any script; only path separators, control
+characters (the ones that reverse text among them) and a leading dot are
+replaced or removed, and a long name is cut to 100 characters and 200 bytes
+with its extension kept; a name another attachment has is numbered. The row
+keeps the name as the person knows it. Above 20 MiB in all, files included,
+the sheet warns that a mail service may refuse the mail; Send is never
+blocked. Nothing about a picked file (name, size, place) is logged or kept
+once the sheet closes.
 
 ### Follow developer on X
 
@@ -375,6 +465,15 @@ and the launch (`Live/AppUpdateLaunch.swift`).
 - The sentences are `UpdateWords` in the package's catalog, in the four
   languages; the application's name is the only value inserted besides the
   version, its build and its day.
+
+### Home toolbar menu
+
+When Send feedback is compiled in, Home's toolbar holds one menu in place of
+the Info button: it keeps Info's glyph and accessibility label, so the toolbar
+looks as it does without a menu, and holds Info, a separator, then Send
+feedback (`Shared/HomeMenu.swift`). Welcome has the menu too, so Send feedback
+is reachable before a virtual machine is set up. Without it Info stays the
+plain button and the build holds no menu code that names a feature.
 
 ## Model and storage
 
@@ -518,16 +617,18 @@ address space holds, so this is a fallback.
 
 - **No Google apps, on purpose.** The boot screen of a new installation's
   first Android boot (a first start, and the retry of one that ended before
-  Android booted) carries a panel saying that Android has no Google apps. Its
-  strings are the only ones that name Google, which `scripts/localization.py`
-  allows by key.
+  Android booted) carries a panel saying that Android has no Google apps.
+  Every presentation of Send feedback opens with a line that answers the same
+  question in place, closed; closing it takes it away from that presentation
+  alone, and nothing about it is kept. Their strings are the only ones that
+  name Google, which `scripts/localization.py` allows by key.
 - **Slow start.** A start still on the boot screen after three minutes
   (`SlowStart`; eight for a guest's first start and the first start after an
   update, which also get a title that does not say the start is slower than
   usual; a first start that ended before Android booted is still the first,
   by the guest's `first-boot-pending` record, kept until `sys.boot_completed`
-  is seen) puts a notice above the steps: the step under way and the time, and
-  Stop. The boot goes on
+  is seen) puts a notice above the steps: the step under way and the time, Stop
+  and, where Send feedback is compiled in, Send feedback. The boot goes on
   behind it and the notice goes with the boot; it has no dismissal. It sits
   above the steps and pushes them down; where the screen is short, the screen
   scrolls. The time is the start's, on the runtime's pause-aware run clock
@@ -535,8 +636,8 @@ address space holds, so this is a fallback.
   application is away before the runtime runs) and kept through the restarts
   of a start that had not finished. Stop asks first (an alert with Stop and Cancel, in the
   screen's own appearance: the boot's dark screen asks the window for dark, so the
-  alert over it is dark whatever the system's is, and Recovery's
-  light screen leaves it to the system), then the
+  alert and the Send feedback sheet over it are dark whatever the system's is, and Recovery's
+  light screen leaves them to the system), then the
   application states the intent at once and the runtime's stop is requested
   off the main actor, on the queue of the runtime's other waiting calls, again
   every second until the run has ended (`RunStop`: the runtime drops a stop
@@ -550,10 +651,32 @@ address space holds, so this is a fallback.
   (`RunEnd.stoppedByUser`), not Home, and a stop before the runtime runs ends
   at Home. A start the person stopped leaves its preparation to end: the
   guest's files stay its own until then, and a start asked for since, Erase,
-  Create, the update's Restore and a snapshot rename wait for it. A process
-  that ended in the boot leaves the runtime's session record with the console's
-  last output of that boot, which the next bug report carries as the previous
-  session's record.
+  Create, the update's Restore and a snapshot rename wait for it. Send
+  feedback opens the sheet the root presents (`feedbackFromBoot`), which stays
+  up with its draft when the boot completes or the run ends. During the start
+  its tip says that a bug report and a screenshot wait for the start to finish
+  and that the start log is attached, and the sheet attaches the log
+  once, when it opens: the step, the time on the notice's clock, the kind of
+  start and this boot's printed output, from the session record's last 4 KiB.
+  Only the running record of the boot under way counts (this process, with the
+  run's count of the guest's restarts, and not the record the file held as the
+  run began: `BootRecordBinding`, which compares no clock); an ended record,
+  another process's or an earlier boot's gives "(nothing yet)". What
+  identifies the installation is masked: the serial, the adb key, the hardware
+  address and the time zone the application knows, wherever they stand, and by
+  shape every `adb_key=`, `serialno=` and `timezone=` value,
+  init's `Init cannot set 'NAME' to 'VALUE'`, any UUID, any IPv6 address
+  (`::1` stays), any colon hardware address and the application's folders. Its
+  name in the mail is
+  `start-log-yyyyMMdd-HHmmss.txt`, the moment it was made, in the device's
+  clock and never localized (English, Gregorian, ASCII digits). It is a row the person can remove, counted in the total;
+  a removed log is not made again, and the file is not refreshed while the sheet
+  is open. When the boot completes the tip becomes the running one and the log
+  stays. The information block gains a Boot line with the step, the time and
+  the restarts. A process that ended in the
+  boot leaves the runtime's session record with the console's last output of
+  that boot, which the next bug report carries as the previous session's
+  record.
 - **Recovery the guest asked for.** `init: starting service 'recovery'` on the
   console (`ConsoleScanner.recoveryStartedCount`) makes the session a recovery
   session, as the launch's recovery mode does, whatever the start was: `adb
@@ -592,11 +715,13 @@ address space holds, so this is a fallback.
   nothing of, serious included, has no hold. While critical is told Android
   lowers the guest's frame rate to 30, and the first time in a run that this
   starts the session screen says so once. The session and stall records, the
-  statistics keep iOS's real state, serious included. A system without the HAL hears nothing and shows no notice; the
+  statistics and the feedback information keep iOS's real state, serious
+  included. A system without the HAL hears nothing and shows no notice; the
   [Android README](../android/lineage-24/README.md) owns the HAL.
   Settings' Performance section, after Stats in a normal session, has "When
   hot": Limit frame rate, the default, or Full frame rate
-  (`HeatLimitPreference`, stored until it is turned back on). Full frame rate tells
+  (`HeatLimitPreference`, stored until it is turned back on; the feedback
+  information says it in "Frame rate limit when hot"). Full frame rate tells
   Android none at every state of iOS's, critical included, at once when it is
   chosen, and shows no notice at any heat; Limit frame rate again tells it the
   policy's severity at once. The policy runs either way (`deviceIsHot` says
@@ -1407,6 +1532,26 @@ is on. `AndariumCore/Adb` speaks the protocol.
   staged copy inside the application's container (C617.1), so both keep the
   file's own date.
 
+### Reporting a problem
+
+A public problem report uses the form
+[`.github/ISSUE_TEMPLATE/bug-report.yml`](../.github/ISSUE_TEMPLATE/bug-report.yml),
+which asks for the facts a report needs: the version and build (Info on Home),
+the installation route and Apple ID kind, the device and system, JIT, the
+settings changed and the steps. Questions and feature requests have forms of
+their own, and blank issues are off.
+
+A bug report is never attached to a public issue: an attachment is readable by
+anyone and stays reachable after it is deleted, and Android's own report holds
+what an Android device's report holds, account names, installed apps,
+notifications, logs, the position while Location is on, and the installation's
+serial number, adb key, time zone and eth0 address
+([installation identity](../darwin/device/block/README.md#installation-identity)).
+The reporter sends it by e-mail from the application with Send feedback, which
+attaches the bug report, and names the issue's number in the message so the two
+can be matched. A build without a feedback address, a fork or a self-built copy,
+has no Send feedback, and its reporter describes the problem in the issue alone.
+
 ## Acknowledgements
 
 The application's Info screen lists every project it carries and shows its
@@ -1445,9 +1590,10 @@ Andarium is in English, Simplified Chinese, Traditional Chinese (Taiwan usage)
 and Japanese, and follows the language of iOS and the per-app language setting.
 The strings are String Catalogs in `Localization/` (screens, permission texts,
 What's New notes) and in `AndariumCore`'s resources. The JIT texts are their own
-catalog, table `JIT`. The text of Follow developer on X is a
-catalog of its own, table `FollowX`, built only where the feature is compiled
-in (`EXCLUDED_SOURCE_FILE_NAMES` in `Config/Andarium.xcconfig`). English is the key (a readout or a
+catalog, table `JIT`. The texts of Send feedback and Follow developer on X are
+catalogs of their own, tables `Feedback` and `FollowX`, built only where their
+feature is compiled in (`EXCLUDED_SOURCE_FILE_NAMES` in
+`Config/Andarium.xcconfig`). English is the key (a readout or a
 joined list has a named key whose comment says which readout it serves), and
 the person's virtual machine is "virtual machine" in English, 虚拟机, 虛擬機器
 and 仮想マシン, and its storage is 存储空间 in Simplified Chinese; the name of
@@ -1462,8 +1608,9 @@ short quoted Chinese or Japanese name is not cut across two lines.
 --stringsdata <DerivedData>` fails on a key the code uses and a catalog lacks,
 or the reverse, and on a key of no text (a title written as a literal `""`;
 a label closure with `Text(verbatim: "")` has none). It runs on a development
-build made with `FOLLOW_X_HANDLE=example_handle` (the output of
-`Andarium` and `AndariumPreview` together; one without the feature has none of
+build made with `FEEDBACK_ADDRESS=feedback@example.com` and
+`FOLLOW_X_HANDLE=example_handle` (the output of
+`Andarium` and `AndariumPreview` together; one without a feature has none of
 its strings and fails). A
 string no catalog reaches (a `String` built in code) shows as English under
 Xcode's Accented Pseudolanguage, so a run with it on is part of adding a

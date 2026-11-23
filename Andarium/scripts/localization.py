@@ -10,6 +10,7 @@ text is the key. The strings live in:
   Andarium/Localization/InfoPlist.xcstrings     the permission explanations
   Andarium/Localization/WhatsNew.xcstrings      the release notes, Shared/WhatsNew.json
   Andarium/Localization/JIT.xcstrings           the JIT texts (table "JIT")
+  Andarium/Localization/Feedback.xcstrings      the texts of Send feedback (table "Feedback"), carried by the builds that name a receiver only
   Andarium/Localization/FollowX.xcstrings       the text of Follow developer on X (table "FollowX"), carried by the builds that name a handle only
   Andarium/Localization/AppShortcuts.xcstrings  the phrases Siri and Search understand for Add to Home Screen (table "AppShortcuts")
   Andarium/AndariumCore/Sources/AndariumCore/Resources/Localizable.xcstrings
@@ -51,6 +52,12 @@ catalogs, adding a new key in the state `new` and marking a key no code uses
 no text (a title written as a literal "") is refused with its place and syncs
 nothing.
 
+Send feedback (Andarium/README.md#send-feedback) has its own Feedback table,
+built only where the build names a receiver: a check needs
+`FEEDBACK_ADDRESS=feedback@example.com` on the `xcodebuild` line and fails on a
+build that extracted no string of the table, as the keys of code compiled out
+would read as stale.
+
 Follow developer on X (Andarium/README.md#follow-developer-on-x) has its own
 FollowX table, built only where the build names a handle: a check needs
 `FOLLOW_X_HANDLE=example_handle` on the `xcodebuild` line and fails on a build
@@ -88,6 +95,7 @@ CATALOGS = {
     "InfoPlist": "Andarium/Localization/InfoPlist.xcstrings",
     "WhatsNew": "Andarium/Localization/WhatsNew.xcstrings",
     "JIT": "Andarium/Localization/JIT.xcstrings",
+    "Feedback": "Andarium/Localization/Feedback.xcstrings",
     "FollowX": "Andarium/Localization/FollowX.xcstrings",
     "AppShortcuts": "Andarium/Localization/AppShortcuts.xcstrings",
     "AndariumCore": CORE_CATALOG,
@@ -103,6 +111,7 @@ APPLICATION_TARGET = "Andarium"
 # The tables of the features that are compiled in only where the build names their value, and how a development
 # build names it.
 FEATURE_TABLES = {
+    "Feedback": "FEEDBACK_ADDRESS=feedback@example.com to compile Send feedback in",
     "FollowX": "FOLLOW_X_HANDLE=example_handle to compile Follow developer on X in",
 }
 
@@ -110,6 +119,7 @@ FEATURE_TABLES = {
 SYNC_SOURCES = {
     "Localizable": ("Andarium/Andarium/", "GuestHost/Sources/"),
     "JIT": ("Andarium/Andarium/",),
+    "Feedback": ("Andarium/Andarium/",),
     "FollowX": ("Andarium/Andarium/",),
     "AppShortcuts": ("Andarium/Andarium/",),
     "AndariumCore": ("Andarium/AndariumCore/Sources/AndariumCore/",),
@@ -125,8 +135,8 @@ GOOGLE_NAMES = re.compile(
 )
 
 # The one exception to that rule: the notice that Android has no Google apps, on
-# purpose (the boot screen's panel, Andarium/README.md#runtime) names Google
-# and Google Play services. Only
+# purpose (the boot screen's panel and Send feedback's line,
+# Andarium/README.md#runtime) names Google and Google Play services. Only
 # these keys may, and only by these two names, in Latin letters in every
 # language: "Google" not followed by another name ("Google Maps", "GoogleTV")
 # and "Google Play" followed by the word for services in the language. The rule
@@ -135,6 +145,12 @@ GOOGLE_NAMES = re.compile(
 GOOGLE_NOTICE_KEYS = {
     "Localizable": {
         "No Google apps",
+        "Google licenses its apps and Google Play services only to makers of certified devices. "
+        "Install apps from files you have; many work without them.",
+    },
+    "Feedback": {
+        "Missing Google apps?",
+        "Dismiss Google apps note",
         "Google licenses its apps and Google Play services only to makers of certified devices. "
         "Install apps from files you have; many work without them.",
     },

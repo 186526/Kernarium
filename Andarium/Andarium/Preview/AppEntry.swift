@@ -133,6 +133,7 @@ struct AppEntry {
     private static let settingsScrolls: [String: String] = [
         "settings-stats": "stats",
         "settings-side-keys": "sideKeys",
+        "settings-feedback": "diagnostics",
         "settings-text-message": "developer",
         "settings-adb": "developer", "settings-adb-no-address": "developer", "settings-adb-off": "developer",
         "settings-accessibility": "accessibility",
@@ -454,7 +455,7 @@ struct AppEntry {
             }
             model.previewTextMessage(screen)
         case "settings", "settings-medium", "settings-adb-off", "settings-adb-no-address", "settings-adb", "settings-stats",
-             "settings-side-keys",
+             "settings-side-keys", "settings-feedback",
              "settings-text-message", "settings-accessibility", "settings-accessibility-left",
              "settings-performance", "settings-performance-menu", "settings-performance-off",
              "settings-performance-hot", "settings-performance-hot-off", "settings-performance-120",
@@ -531,6 +532,9 @@ struct AppEntry {
         case "stopped":
             // What Stop on the slow-start notice leaves: the run ended by the person.
             model.fail(RunEnd(result: -5, stoppedByUser: true), uptimeSeconds: 203)
+        case "feedback-boot", "feedback-boot-filled", "feedback-boot-details", "feedback-boot-finished",
+             "feedback-boot-removed":
+            slowBoot(stage: 3, seconds: 197)
         case let name where AddToHomePreview.handles(name):
             AddToHomePreview.prepare(screen: name, model: model, freeze: freeze)
         default:
@@ -540,6 +544,9 @@ struct AppEntry {
         WhatsNewPreview.apply(screen: screen, to: model)
         UpdatePreview.apply(screen: screen, to: model)
         RootPreview.apply(screen: screen, to: model, freeze: freeze)
+        #if FEEDBACK_MAIL
+        FeedbackPreview.configure(screen: screen, model: model)
+        #endif
         if let statsReadings {
             model.session.readout = Readout(
                 previewReadings: statsReadings, memoryMiB: model.guest?.memoryMiB ?? Limits.defaultMemoryRangeMiB.lowerBound
@@ -818,6 +825,12 @@ struct AppEntry {
         case "info", "info-acknowledgements", "info-license", "info-license-gpl", "whatsnew-info",
              "whatsnew-history", "info-acknowledgements-root", "info-license-magisk":
             model.sheet = .info
+        #if FEEDBACK_MAIL
+        case "home-menu", "welcome-menu":
+            // Home's toolbar menu open, as a tap leaves it.
+            try? await Task.sleep(for: .milliseconds(600))
+            PreviewMenu.openToolbarMenu()
+        #endif
         case "whatsnew-open", "whatsnew-skipped-open", "whatsnew-unsupported-open":
             model.sheet = .whatsNew
         case "start-low-space":
