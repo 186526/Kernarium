@@ -75,14 +75,15 @@ struct UndockedKeyboardReaderTests {
             let height: CGFloat = 334
             // Parked at the top, as the system last said. A keyboard that has not been dragged has the guide
             // at the band the system leaves at the bottom, whatever the notification says.
-            let parked = CGRect(x: 250, y: 79, width: 334, height: height)
+            let parked = CGRect(x: 20, y: 79, width: 334, height: height)
             let band = screen.bounds.maxY - height
+            let middle = band - 300
             postKeyboard(parked, on: screen)
             reader.guideMoved(to: band)
             #expect(await eventually { reports.last.frame == parked }, "\(String(describing: reports.last.frame))")
             // The person drags it down: the guide is where the keyboard is, and no notification says so.
-            reader.guideMoved(to: 520)
-            #expect(await eventually { reports.last.frame?.minY == 520 }, "\(String(describing: reports.last.frame))")
+            reader.guideMoved(to: middle)
+            #expect(await eventually { reports.last.frame?.minY == middle }, "\(String(describing: reports.last.frame))")
             // On down, until its bottom meets the window's: the guide is within the band again.
             reader.guideMoved(to: band + 4)
             #expect(await eventually { reports.last.frame?.minY == band + 4 }, "\(String(describing: reports.last.frame))")
