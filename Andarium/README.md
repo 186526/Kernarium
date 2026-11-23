@@ -1131,7 +1131,15 @@ address space holds, so this is a fallback.
   message… under ADB over network, in every build configuration, while Android
   runs in a normal start (`Capabilities.device`). Pressed, the row closes
   Settings and a bar rises over the running Android, above the keyboard, which
-  does not move Android. The bar has a
+  does not move Android. While an iPad's keyboard floats or is detached, the
+  bar goes by the keyboard's own frame, its suggestions and handle included
+  (`TextBarKeyboard`): it stays at the bottom unless the keyboard covers it
+  there, then sits directly above the keyboard if the whole bar fits below the
+  top safe area, and otherwise stays at the bottom. The frame is the keyboard's
+  notification, asked for again after the screen turns (never while an input
+  method is composing, and only of the bar's own fields), and the keyboard
+  layout guide's top once the keyboard has been dragged
+  (`UndockedKeyboardReader`). The bar has a
   title (the row's symbol, "Text message" as the heading VoiceOver starts on,
   and a line saying Android receives it as an incoming text) with Close, a
   sender (the last one used, else Andarium; it is cleaned before it is judged),
@@ -1516,6 +1524,26 @@ is on. `AndariumCore/Adb` speaks the protocol.
   date of a file the person picked (3B52.1) and an export sets the date of its
   staged copy inside the application's container (C617.1), so both keep the
   file's own date.
+
+### Reporting a problem
+
+A public problem report uses the form
+[`.github/ISSUE_TEMPLATE/bug-report.yml`](../.github/ISSUE_TEMPLATE/bug-report.yml),
+which asks for the facts a report needs: the version and build (Info on Home),
+the installation route and Apple ID kind, the device and system, JIT, the
+settings changed and the steps. Questions and feature requests have forms of
+their own, and blank issues are off.
+
+A bug report is never attached to a public issue: an attachment is readable by
+anyone and stays reachable after it is deleted, and Android's own report holds
+what an Android device's report holds, account names, installed apps,
+notifications, logs, the position while Location is on, and the installation's
+serial number, adb key, time zone and eth0 address
+([installation identity](../darwin/device/block/README.md#installation-identity)).
+The reporter sends it by e-mail from the application with Send feedback, which
+attaches the bug report, and names the issue's number in the message so the two
+can be matched. A build without a feedback address, a fork or a self-built copy,
+has no Send feedback, and its reporter describes the problem in the issue alone.
 
 ## Acknowledgements
 
