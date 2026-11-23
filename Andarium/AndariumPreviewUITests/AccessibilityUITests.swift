@@ -21,7 +21,7 @@ final class AccessibilityUITests: XCTestCase {
         ("home-aot", ""), ("home-aot-off", ""), ("home-aot-jit", ""),
         ("create", ""), ("resize", ""), ("system-edit", ""), ("info", ""), ("info-acknowledgements", ""),
         ("info-license", ""), ("boot", ""), ("boot-first", ""), ("boot-recovery", ""),
-        ("session", "side-keys"), ("session-open", "side-keys-power"), ("session-stats", ""),
+        ("session", "side-keys|side-keys-power"), ("session-open", "side-keys-power"), ("session-stats", ""),
         ("session-graphics-notice", ""), ("settings", "Settings"),
         ("settings-accessibility", "settings-talkback"), ("settings-adb", "Settings"),
         ("install-done", ""), ("install-failed", ""), ("space-pause", "space-pause"),
@@ -69,15 +69,38 @@ final class AccessibilityUITests: XCTestCase {
         (control.exists ? control : toggle).tap()
     }
 
+    /// The session's keys as the display lays them out. On an edge (a phone's,
+    /// an iPad's, a folding iPhone's flat inner display) they are closed until
+    /// touched, as `side-keys`. A folding iPhone's cover holds them in a column
+    /// and its standing deck in a row, both always open: only Power's
+    /// identifier is there, and no closed keys to touch, drag or name an edge by.
+    private enum SessionKeys {
+        case closed(XCUIElement)
+        case alwaysOpen
+    }
+
+    /// Waits, within `timeout`, for the session's keys, however the display
+    /// lays them out; nil when neither is there.
+    @MainActor
+    private func sessionKeys(in app: XCUIApplication, timeout: TimeInterval = 90) -> SessionKeys? {
+        let either = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier IN %@", ["side-keys", "side-keys-power"])).firstMatch
+        guard either.waitForExistence(timeout: timeout) else { return nil }
+        let closed = app.descendants(matching: .any)["side-keys"]
+        return closed.exists ? .closed(closed) : .alwaysOpen
+    }
+
     /// Opens the session's Settings through the side keys, as a person does.
     @MainActor
     private func openSettings(in app: XCUIApplication) {
-        let keys = app.descendants(matching: .any)["side-keys"]
-        XCTAssertTrue(keys.waitForExistence(timeout: 90), "the session did not start")
-        // The keys slide in with the session; a tap before they land misses.
-        let landed = expectation(for: NSPredicate(format: "hittable == true"), evaluatedWith: keys)
-        wait(for: [landed], timeout: 10)
-        keys.tap()
+        let found = sessionKeys(in: app)
+        XCTAssertNotNil(found, "the session did not start")
+        if case .closed(let keys)? = found {
+            // The keys slide in with the session; a tap before they land misses.
+            let landed = expectation(for: NSPredicate(format: "hittable == true"), evaluatedWith: keys)
+            wait(for: [landed], timeout: 10)
+            keys.tap()
+        }
         let settings = app.buttons["Settings"]
         XCTAssertTrue(settings.waitForExistence(timeout: 10), "the side keys have no Settings")
         settings.tap()
@@ -98,8 +121,11 @@ final class AccessibilityUITests: XCTestCase {
             if ready.isEmpty {
                 _ = app.descendants(matching: .any).firstMatch.waitForExistence(timeout: 10)
             } else {
-                XCTAssertTrue(
-                    app.descendants(matching: .any)[ready].waitForExistence(timeout: 20), "\(screen) has no \(ready)")
+                // `a|b`: whichever of the identifiers the display shows.
+                let identifiers = ready.split(separator: "|").map(String.init)
+                let shown = app.descendants(matching: .any)
+                    .matching(NSPredicate(format: "identifier IN %@ OR label IN %@", identifiers, identifiers)).firstMatch
+                XCTAssertTrue(shown.waitForExistence(timeout: 20), "\(screen) has no \(ready)")
             }
             try app.performAccessibilityAudit(for: [.sufficientElementDescription, .trait]) { issue in
                 let element = issue.element.map { "\($0.label) (\($0.identifier))" } ?? "no element"
@@ -264,6 +290,21 @@ final class AccessibilityUITests: XCTestCase {
 
     @MainActor
     func testTheCardAndTheFooterNameTheEdgeTheKeysAreOn() {
+        // How the display lays the keys out decides what the way back names.
+        let probe = launch("session")
+        let layout = sessionKeys(in: probe)
+        XCTAssertNotNil(layout, "the session did not start")
+        probe.terminate()
+        if case .alwaysOpen? = layout {
+            // A column or a row on no edge: the way back names none.
+            let wayBack = "To come back to VoiceOver, touch the side keys."
+            var app = launch("session", "-voiceOver", "YES")
+            XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", wayBack))
+                .firstMatch.waitForExistence(timeout: 20), "the card does not give the way back without an edge")
+            app = launch("settings-accessibility")
+            XCTAssertTrue(footer(in: app, saying: wayBack).exists, "the footer does not give the way back without an edge")
+            return
+        }
         var app = launch("session", "-voiceOver", "YES")
         XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "side keys on the right edge"))
             .firstMatch.waitForExistence(timeout: 20), "the card does not name the right edge")
@@ -279,10 +320,13 @@ final class AccessibilityUITests: XCTestCase {
     /// The keys are dragged across, as a person moves them; the way back
     /// follows them to the other edge.
     @MainActor
-    func testMovingTheKeysMovesTheWayBack() {
+    func testMovingTheKeysMovesTheWayBack() throws {
         let app = launch("session")
-        let keys = app.descendants(matching: .any)["side-keys"]
-        XCTAssertTrue(keys.waitForExistence(timeout: 90), "the session did not start")
+        let found = sessionKeys(in: app)
+        XCTAssertNotNil(found, "the session did not start")
+        guard case .closed(let keys)? = found else {
+            throw XCTSkip("the keys here are always open, in a column or a row on no edge: there are none to move")
+        }
         let landed = expectation(for: NSPredicate(format: "hittable == true"), evaluatedWith: keys)
         wait(for: [landed], timeout: 10)
         keys.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(
@@ -302,7 +346,7 @@ final class AccessibilityUITests: XCTestCase {
         flip(toggle)
         expect(toggle, value: "0")
         app.buttons["Done"].tap()
-        XCTAssertTrue(app.descendants(matching: .any)["side-keys"].waitForExistence(timeout: 10))
+        XCTAssertNotNil(sessionKeys(in: app, timeout: 10), "the keys are not back")
         XCTAssertFalse(app.buttons["screen-reader-card-turn-on"].waitForExistence(timeout: 5), "the card asked again")
     }
 
@@ -317,7 +361,7 @@ final class AccessibilityUITests: XCTestCase {
     @MainActor
     func testWithoutVoiceOverThereIsNoCard() {
         let app = launch("session")
-        XCTAssertTrue(app.descendants(matching: .any)["side-keys"].waitForExistence(timeout: 20))
+        XCTAssertNotNil(sessionKeys(in: app, timeout: 20), "the session did not start")
         XCTAssertFalse(app.buttons["screen-reader-card-turn-on"].waitForExistence(timeout: 3))
     }
 
