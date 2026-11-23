@@ -6,7 +6,9 @@
  *   still finds code rewritten under them;
  * - while another vCPU holds a reservation, a block that stores runs as its
  *   tracked variant, built from the code now in memory, and falls back to one
- *   instruction when that code no longer matches the block;
+ *   instruction when that code no longer matches the block (in its shape or
+ *   in the words the block saved), so a variant never outlives a validation
+ *   of the block against other words;
  * - a single step, and an entry in the middle of an IT block, run one
  *   instruction as its own translation, tracked or not;
  * - a fetch that cannot supply the first instruction reports the fault at the
@@ -345,6 +347,66 @@ void tracked_variant_that_no_longer_matches_runs_one_instruction(Isa isa,
 	}
 	std::printf("tracked variant of a %s %s block runs one instruction\n",
 		name(rewrite), name(isa));
+}
+
+/* The program's first instruction: an add of one, or of two. */
+void write_first_add(Region &region, Isa isa, bool of_two)
+{
+	switch (isa) {
+	case Isa::a64:
+		region.put32(0, of_two ? 0x9100'0800U : a64_add_x0);
+		break;
+	case Isa::a32:
+		region.put32(0, of_two ? 0xe280'0002U : a32_add_r0);
+		break;
+	case Isa::t32:
+		region.put16(0, of_two ? std::uint16_t{0x3002} : t32_adds_r0);
+		break;
+	}
+}
+
+/* A block's tracked variant is built when it first runs while another vCPU
+ * reserves, from the code in memory then. Code that differs there from what
+ * the block was translated from, in the same shape (the same instructions,
+ * units and stores), is rewritten behind the cache's back; when the writer
+ * restores it and publishes the change, the block is validated against the
+ * words it saved and is found unchanged, so the variant it holds must have
+ * been built from those words or not at all. */
+void tracked_variant_is_not_built_from_other_words(Isa isa,
+	unsigned long generation)
+{
+	Region region{generation, code_base};
+	write_tracking_program(region, isa);
+	JitExecutor executor;
+	StaticGuestMemory memory;
+	const auto address = code_base;
+	{
+		auto cpu = task(isa, address, code_base);
+		require(run_to_svc(executor, memory, generation, isa, cpu) == 4);
+		require(cpu.registers[0] == 2);
+	}
+	region.put32(data_offset, 0);
+	write_first_add(region, isa, true);
+	{
+		/* Whatever this run does with the changed first instruction, it
+		 * must leave nothing of it in the cached block. */
+		ForeignReservation foreign;
+		auto cpu = task(isa, address, code_base);
+		(void)run_to_svc(executor, memory, generation, isa, cpu);
+	}
+	write_first_add(region, isa, false);
+	region.changed(0, 16);
+	region.put32(data_offset, 0);
+	{
+		ForeignReservation foreign;
+		auto cpu = task(isa, address, code_base);
+		require(run_to_svc(executor, memory, generation, isa, cpu) == 4);
+		require(cpu.registers[0] == 2,
+			"a tracked variant built from other words ran");
+		require(data_word(region) == stored_value);
+	}
+	std::printf("tracked variant of a %s block keeps to its saved words\n",
+		name(isa));
 }
 
 /* A step that stores runs as a one-instruction translation, and the tracked
@@ -712,6 +774,7 @@ int main()
 		for (const auto rewrite : {Rewrite::shorter, Rewrite::no_store})
 			tracked_variant_that_no_longer_matches_runs_one_instruction(
 				isa, generation++, rewrite);
+		tracked_variant_is_not_built_from_other_words(isa, generation++);
 		single_step_stores(isa, generation++);
 		a_block_ends_at_the_end_of_the_mapping(isa, generation++);
 	}

@@ -353,6 +353,9 @@ JitExecutor::Implementation::tracked_store_function(CompiledBlock &block, Static
             std::as_writable_bytes(std::span{&instructions[index], 1})))
       return nullptr;
   }
+  if (!holds_saved_words(block, std::as_bytes(std::span{instructions}.first(
+                                    block.instruction_count))))
+    return nullptr;
   compile_arena_.reset();
   JitCompiler compiler{nullptr, nullptr, true, nullptr, &compile_arena_};
   compiler.set_translation_mode(translation_key_mode(block.key));

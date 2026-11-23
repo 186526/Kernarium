@@ -84,6 +84,9 @@ fetch_a32_code(StaticGuestMemory &memory, std::uint64_t key,
   if (fetch_a32_bytes(memory, block.key, std::span{bytes}.first(length)) !=
       length)
     return nullptr;
+  if (!holds_saved_words(block,
+                         std::span<const std::byte>{bytes}.first(length)))
+    return nullptr;
   compile_arena_.reset();
   jit::a32::A32Compiler compiler{nullptr, nullptr, true, nullptr,
                                  &compile_arena_};

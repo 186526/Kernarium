@@ -73,6 +73,13 @@ JitExecutor::Implementation::validate_stale_block(
   return JitCacheValidationResult::hit;
 }
 
+[[nodiscard]] bool JitExecutor::Implementation::holds_saved_words(
+    const CompiledBlock &block, std::span<const std::byte> fetched) noexcept {
+  return block.saved_guest_words == nullptr ||
+         std::memcmp(block.saved_guest_words, fetched.data(),
+                     fetched.size()) == 0;
+}
+
 [[nodiscard]] CompiledBlock *JitExecutor::Implementation::find(unsigned long generation,
                                   std::uint64_t changes, std::uint64_t key,
                                   StaticGuestMemory &memory) {

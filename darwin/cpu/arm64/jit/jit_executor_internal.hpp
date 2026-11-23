@@ -98,8 +98,20 @@ private:
     bool native_fp{};
   };
 
+  /* The block's tracked variant, built from its code in memory when first
+   * needed. Null when that code is no longer what the block was translated
+   * from (see holds_saved_words), or the variant cannot be stored. */
   [[nodiscard]] JitFunction
   tracked_store_function(CompiledBlock &block, StaticGuestMemory &memory);
+  /* Whether `fetched`, the block's guest bytes read again, are the saved
+   * words its validation holds. A block that kept no words is never
+   * validated again (a stale lookup retranslates it), so nothing built for
+   * it outlives the code sequence it was found in and any bytes pass. A
+   * variant built from other words would stay with a block that
+   * validation later finds unchanged. */
+  [[nodiscard]] static bool
+  holds_saved_words(const CompiledBlock &block,
+                    std::span<const std::byte> fetched) noexcept;
   /* The tracked variant of `block`, stored in the tracked-store arena, when
    * `compiled` (the block's code built again from memory with tracking on,
    * `guest_units` units of the key's ISA) is the same translation: its
