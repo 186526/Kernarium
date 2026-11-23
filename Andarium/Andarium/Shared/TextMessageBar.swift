@@ -8,26 +8,37 @@ import SwiftUI
 /// that waits for a code can be read while the code is typed.
 struct TextMessageBarOverlay: View {
     @Environment(AppModel.self) private var model
-    /// Where the iPad's keyboard is while it is undocked, in this overlay's space.
+    /// Where the iPad's keyboard is while it is undocked, and the window's space for the bar, all in the
+    /// window's coordinates.
     @State private var keyboard = UndockedKeyboard()
-    @State private var barHeight: CGFloat = 0
+    @State private var barSize = CGSize.zero
 
     var body: some View {
-        // A docked keyboard is the safe area's; an undocked one (floating, split, detached) can sit
-        // over the bar, which then rises clear of it (`TextBarKeyboard`).
-        let lift = TextBarKeyboard.lift(container: keyboard.container, bar: barHeight, keyboard: keyboard.frame)
-        ZStack {
-            if model.session.textMessage.isOpen {
-                TextMessageBar()
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { barHeight = $0 }
-                    .frame(maxHeight: .infinity, alignment: .bottom)
-                    .padding(.bottom, lift)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+        // A docked keyboard is the safe area's: the bar sits on it, as the system lays it out. An undocked
+        // one (floating, split, detached) is not: the system's safe area leaves a band of the keyboard's height
+        // at the bottom whether or not the keyboard is there. While one is on screen the bar is placed from the
+        // keyboard's own frame alone (`TextBarKeyboard`): at the bottom of the window unless the keyboard
+        // covers it there, and then directly above the keyboard if the whole bar fits.
+        GeometryReader { proxy in
+            let space = proxy.frame(in: .global)
+            let lift = keyboardLift(in: space)
+            let shift = keyboard.frame == nil ? 0 : keyboard.bottom - lift - space.maxY
+            ZStack {
+                if model.session.textMessage.isOpen {
+                    TextMessageBar()
+                        .onGeometryChange(for: CGSize.self) { $0.size } action: { barSize = $0 }
+                        // The space the system leaves can be shorter than the bar (a keyboard dragged high on a
+                        // short screen): a frame of exactly its size keeps the bar's bottom at its bottom.
+                        .frame(width: proxy.size.width, height: proxy.size.height, alignment: .bottom)
+                        .offset(y: shift)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
             }
+            .animation(.snappy, value: model.session.textMessage.isOpen)
+            .animation(.snappy, value: lift)
+            .animation(.snappy, value: keyboard.frame == nil)
         }
         .background { UndockedKeyboardReader { keyboard = $0 } }
-        .animation(.snappy, value: model.session.textMessage.isOpen)
-        .animation(.snappy, value: lift)
         // A line counts as told only while the application is active. The application's own state is
         // read, never SwiftUI's scenePhase: the root is hosted by UIKit (`AndariumHostingController`), where
         // scenePhase stays at .background, so no line would ever have counted as told.
@@ -38,6 +49,19 @@ struct TextMessageBarOverlay: View {
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
             model.textMessageSceneChanged(active: false)
         }
+    }
+}
+
+private extension TextMessageBarOverlay {
+    /// How far the bar rises from the bottom of the window's safe area. `space` is the overlay's frame in the
+    /// window's coordinates, and the bar is centred in it.
+    func keyboardLift(in space: CGRect) -> CGFloat {
+        guard let frame = keyboard.frame else { return 0 }
+        // The bar's own space: its width, from the window's top safe area to its bottom one.
+        let origin = CGPoint(x: space.midX - barSize.width / 2, y: keyboard.top)
+        return TextBarKeyboard.lift(
+            container: CGSize(width: barSize.width, height: keyboard.bottom - keyboard.top), bar: barSize.height,
+            keyboard: frame.offsetBy(dx: -origin.x, dy: -origin.y))
     }
 }
 
