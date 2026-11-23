@@ -50,8 +50,12 @@ final class TranslatedLibrariesUITests: XCTestCase {
 
     /// Taps where the row's control is, at its trailing end: the row reads as
     /// one switch for VoiceOver, and a touch on its words is not the control's.
+    /// The control sits a fixed distance from the row's trailing edge, so on a
+    /// row as wide as an iPad's a share of the width falls short of it: the
+    /// place is the later of that share and the distance from the edge.
     private func tapControl(of row: XCUIElement) {
-        row.coordinate(withNormalizedOffset: CGVector(dx: 0.88, dy: 0.5)).tap()
+        let width = max(row.frame.width, 1)
+        row.coordinate(withNormalizedOffset: CGVector(dx: max(0.88, 1 - 42 / width), dy: 0.5)).tap()
     }
 
     /// Waits, within `timeout`, until the row's value is `value`.
