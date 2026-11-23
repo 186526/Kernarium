@@ -3621,11 +3621,15 @@ std::optional<::uml::cpu::EngineEvent> GadgetExecutor::run_aot(
 		if (result.reason == arm64::aot::Reason::svc) {
 			/* The system call the rewritten code left at: the PC is
 			 * the instruction after it, the way the engine's own
-			 * gadget leaves it, and the SVC has retired. The entry's
+			 * gadget leaves it, and the SVC has retired. A paid run's
 			 * count includes it (a run is paid for up to and including
-			 * its last instruction), so nothing is added. */
+			 * its last instruction), and so does a counting layout's.
+			 * An entry that starts at a word that is not a charge point
+			 * pays for nothing and reports 0, the second of two calls in
+			 * a row among them: the call is then the one instruction
+			 * that retired, as for any other exit. */
 			cpu.gadget_indirect_miss = nullptr;
-			executed = total;
+			executed = total != 0 ? total : 1;
 #if UML_AOT_DIAGNOSTICS
 			diag::note_dispatch(finds, entries);
 #endif

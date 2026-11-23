@@ -4465,12 +4465,16 @@ void a_crossing_on_a_pages_last_word_is_the_engines(const LibraryImage &image)
 }
 
 /* A system call inside rewritten code retires the instructions the engine
- * retires, the call among them: the entry's own count includes it and the
- * executor adds none. The fixture's SVC_ONE is a function of the one
- * instruction; SVC_PATH runs four to the call (bl, the callee's add and ret,
- * the svc). A layout that counts each instruction (UML_AOT_COUNT_RETIRED)
- * reports the engine's number; the product's reports the budget the entry
- * spent, which pays for a run in advance and is never less. */
+ * retires, the call among them: a paid run's count includes it and the
+ * executor adds none. An entry that starts at a word no branch reaches is not
+ * paid for and reports nothing, so the call itself is the one instruction
+ * that retired. The fixture's SVC_ONE is a function of the one instruction;
+ * SVC_PATH runs four to the call (bl, the callee's add and ret, the svc),
+ * and its svc is also entered alone; SVC_TWICE is two calls in a row, the
+ * second entered where the first left the PC. A layout that counts each
+ * instruction (UML_AOT_COUNT_RETIRED) reports the engine's number; the
+ * product's reports the budget the entry spent, which pays for a run in
+ * advance and is never less. */
 [[gnu::noinline]]
 void a_system_call_retires_once(const LibraryImage &image)
 {
@@ -4485,6 +4489,8 @@ void a_system_call_retires_once(const LibraryImage &image)
 	const Row rows[] = {
 		{"a function of one svc", 0x6100, 1, 0x6104, 41, true},
 		{"call, add, ret, svc", 0x6110, 4, 0x6118, 42, false},
+		{"an entry at that svc, which no branch reaches", 0x6114, 1, 0x6118,
+			41, true},
 	};
 	const auto bias = Fixture::bias;
 	const auto base = arena_base(bias);
@@ -4522,6 +4528,46 @@ void a_system_call_retires_once(const LibraryImage &image)
 			require(have.retired >= want.retired &&
 				have.retired <= entry_bound);
 	}
+	/* Two calls in a row. The first entry is a function's and pays for both
+	 * words; the second starts where the first left the PC, at a word that
+	 * is not a charge point, and the call is its one instruction. */
+	auto c = make_case(rng, bias, 0x6130, false, true, base);
+	enterable(c);
+	c.cpu.registers[0] = 41;
+	Environment ref_env{id, bias, image, SIZE_MAX};
+	Arena ref_arena{id, base};
+	Environment aot_env{id + 1, bias, image, SIZE_MAX};
+	Arena aot_arena{id + 1, base};
+	aot::set_enabled(false);
+	const auto want_first = drive(ref_env, ref_arena, c, max_blocks);
+	aot::reset_stats();
+	aot::set_enabled(true);
+	const auto have_first = drive(aot_env, aot_arena, c, aot_max_blocks);
+	aot::set_enabled(false);
+	require(want_first.finished && have_first.finished);
+	require(same(want_first, have_first, c));
+	require(want_first.cpu.pc == bias + 0x6134);
+	require(want_first.retired == 1);
+	if (AOT_TEST_COUNT_RETIRED != 0)
+		require(have_first.retired == 1);
+	else
+		require(have_first.retired >= 1 && have_first.retired <= entry_bound);
+	const auto want = run_from(ref_env.executor, ref_env.memory,
+		ref_env.generation, ref_arena, want_first.cpu, max_blocks);
+	aot::set_enabled(true);
+	const auto have = run_from(aot_env.executor, aot_env.memory,
+		aot_env.generation, aot_arena, have_first.cpu, aot_max_blocks);
+	aot::set_enabled(false);
+	const auto st = aot::stats();
+	std::fprintf(stderr, "  two svc, the second: engine %zu, aot %zu "
+		"retired\n", want.retired, have.retired);
+	require(want.finished && have.finished);
+	require(same(want, have, c));
+	require(want.cpu.pc == bias + 0x6138);
+	require(want.retired == 1);
+	require(have.retired == want.retired);
+	require(st.svc_exits == 2);
+	require(st.poisoned == 0);
 }
 
 /* The layouts that count runs of accesses (UML_AOT_COUNT_RUNS) and tagged

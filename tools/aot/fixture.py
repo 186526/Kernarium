@@ -819,19 +819,25 @@ LASTWORD_CODE = {LASTWORD_AT: 0x91000400,      # add x0, x0, #1
 
 # System calls inside rewritten code. SVC_ONE is a function of one word, the
 # system call itself. SVC_PATH is four instructions to the call: `bl` to
-# SVC_CALLEE, whose `add x0, x0, #1` and `ret` come back to the `svc`. The
-# retired count a run reports must be the engine's, the system call included.
+# SVC_CALLEE, whose `add x0, x0, #1` and `ret` come back to the `svc`.
+# SVC_TWICE is two system calls in a row, the second of them at a word that no
+# branch reaches. The retired count a run reports must be the engine's, the
+# system call included.
 SVC_AT = TEXT + 5 * PAGE + 0x100
 SVC_ONE = SVC_AT
 SVC_PATH = SVC_AT + 0x10
 SVC_CALLEE = SVC_AT + 0x20
+SVC_TWICE = SVC_AT + 0x30
 SVC = 0xd4000001                                # svc #0
 SVC_CODE = {SVC_ONE: SVC,
             SVC_PATH: bl(SVC_PATH, SVC_CALLEE),
             SVC_PATH + 4: SVC,
             SVC_CALLEE: 0x91000400,             # add x0, x0, #1
-            SVC_CALLEE + 4: RET}
-SVC_FUNCTIONS = ((SVC_ONE, 4), (SVC_PATH, 8), (SVC_CALLEE, 8))
+            SVC_CALLEE + 4: RET,
+            SVC_TWICE: SVC,
+            SVC_TWICE + 4: SVC}
+SVC_FUNCTIONS = ((SVC_ONE, 4), (SVC_PATH, 8), (SVC_CALLEE, 8),
+                 (SVC_TWICE, 8))
 
 # Loads off x1 (a tagged pointer) and x4 (an untagged one), then a system
 # call, for the layouts that count runs and tagged accesses: each access is
