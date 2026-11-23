@@ -340,6 +340,18 @@ uml_add_tooling_test(
 set_tests_properties(android17-edges-helper PROPERTIES
     SKIP_RETURN_CODE 77)
 
+# The display edges runner without a guest: the golden file's reading, its model
+# of what a body requires against the cutout strings of the file, its comparison
+# (containment at every rotation), its readers of the guest's dumps, the request
+# and answer protocol over a scripted guest, the catalogue of checks, and the
+# parser probe's DEX read back with an independent reader.
+uml_add_tooling_test(
+    NAME android17-edges-runner
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_edges_runner.py
+    LABELS android
+    TIMEOUT 120)
+
 # The old-application runner without a guest: the probe application's two
 # packages (manifest, DEX file, libraries built for armv7 when the host has the
 # tools), the verdicts, the permission review and the commands it sends.

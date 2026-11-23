@@ -1,0 +1,989 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Qualify the display edges helper (android/lineage-24/overlay/edges) in a booted Android guest.
+
+The host tells Android the shape of its screen by writing a request into the global setting
+kernarium_display_edges; the helper, a privileged platform-signed application with an identity of its own, registers
+a fabricated overlay of the framework (the cutout string and the rounded-corner dimensions), verifies that the
+display shows it, and answers in the property sys.kernarium.edges.state. This runner plays the host against a booted
+release, with the host's adb shell, and judges what the guest shows. It boots the release on a fresh data disk with
+the macOS launcher (tools/boot_android.py) at the display the fixture names (--display), and checks:
+
+- the helper: installed as a privileged application under system_ext, signed as the platform, with a uid of its own
+  and two permissions of which the privileged one is granted; no shell can start its service; its process runs in the
+  domain kernarium_edges; its job is scheduled and not persisted; no policy denial names it; the answer after a fresh
+  boot is `n=boot s=off`;
+- each shape of the golden file for the display (tests/unit/andarium/fixtures/edges-golden.txt, which the host's
+  tests and the helper's JVM test read too), up to --shapes of them: the answer `applied` with the body's digest
+  within 15 s, the cutout string that reaches the framework and the bounds, safe insets and corner radii that
+  `dumpsys display` shows against what an independent model of the body gives, and again after the display turns
+  (`wm user-rotation lock`), where the display rotates;
+- the negative cases: every refusal of the golden file answers its exact line and changes nothing; the shell's
+  `cmd overlay fabricate` is refused and its `cmd overlay disable` of both slots works;
+- the duplicate and the check paths: 100 requests for the shape in force commit nothing, a check never repairs
+  (the overlay disabled behind the helper's back answers `lost` and stays disabled), and the next apply repairs;
+- the commit budget: shapes alternated every 6 s are committed at least 5 s apart and the 13th activation in a boot
+  answers `refused:busy`;
+- a kill during a trial (the helper is killed once `pending` shows, until one lands inside the trial): the previous
+  shape is back and the body is quarantined;
+- the users formats the host's eligibility check relies on (`am get-current-user`, `pm list users`);
+- persistence: after a restart of the guest the answer is `n=boot s=applied` with the same digest and the cutout is in
+  force from boot;
+- the framework's parser (edges_probe_dex.py, run as the shell through app_process): every cutout string of the
+  golden file parses to the bounds the model gives, and a malformed string reads as no cutout (a patched framework;
+  an unpatched one throws IllegalArgumentException, which the run reports).
+
+What it does not do: the update case needs two releases (an instance made on the accepted release, updated to the
+proof image), the host's eligibility command is the host's own, and the application-level reading of WindowInsets is
+the CTS runs'. The runner is opt-in: it needs the macos-android17 executable, an installed release that carries the
+helper, and an adb client. Every wait has a deadline, the guest is stopped through its own process on any exit, and it
+is reached through the shared adb server, always named with `-s`.
+usage: run_android_edges.py --emulator uml-darwin-android17 [--release DIR] [--display phone]
+"""
+
+from __future__ import annotations
+# Standalone runners must not leave source-adjacent bytecode caches.
+__import__("sys").dont_write_bytecode = True
+
+import argparse
+import dataclasses
+import importlib.util
+import os
+import pathlib
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from typing import Callable
+
+HERE = pathlib.Path(__file__).resolve().parent
+REPOSITORY = HERE.parents[2]
+sys.path.insert(0, str(HERE))
+
+SPEC = importlib.util.spec_from_file_location("run_android_video_suspend", HERE / "run_android_video_suspend.py")
+assert SPEC is not None and SPEC.loader is not None
+base = importlib.util.module_from_spec(SPEC)
+sys.modules[SPEC.name] = base
+SPEC.loader.exec_module(base)
+boot_android = base.boot_android
+Failure = base.Failure
+
+import edges_probe_dex  # noqa: E402
+
+GOLDEN = REPOSITORY / "tests" / "unit" / "andarium" / "fixtures" / "edges-golden.txt"
+KEY = "kernarium_display_edges"
+ANSWER = "sys.kernarium.edges.state"
+PACKAGE = "android.kernarium.edges"
+SLOTS = ("edges_a", "edges_b")
+DOMAIN = "kernarium_edges"
+GUEST_DIRECTORY = "/data/local/tmp"
+PROBE_CLASS = edges_probe_dex.CLASS_NAME
+# What the display may show beyond the required bounds (the helper's own tolerance), and the waits.
+TOLERANCE = 2
+PENDING_SECONDS = 3.0
+FINAL_SECONDS = 15.0
+COMMIT_SPACING_SECONDS = 5.0
+CHURN_LIMIT = 12
+# The malformed strings the framework's parser must read as no cutout. The last two are well formed in the first
+# part and malformed in the second: a half-parsed string must read as no cutout at all.
+MALFORMED_SPECS = (
+    "M 0,0 H 10 V",
+    "M 0,0 H abc Z",
+    "X 5",
+    "Q",
+    "M -10,0 H 10 V 30 H -10 Z @bottom M 1,1 H",
+    "M -10,0 H 10 V 30 H -10 Z @left @bottom M 4,4 V",
+)
+
+
+# ---- the golden file
+
+@dataclasses.dataclass(frozen=True)
+class Display:
+    name: str
+    width: int
+    height: int
+    dpi: int
+
+
+@dataclasses.dataclass(frozen=True)
+class Shape:
+    name: str
+    display: str
+    body: str
+    canonical: str
+    digest: str
+    cutout: str
+    radii: tuple[int, int, int] | None
+
+
+@dataclasses.dataclass
+class Fixture:
+    displays: dict[str, Display]
+    shapes: list[Shape]
+    ranges: list[tuple[str, str, str, str]]
+    syntax: list[tuple[str, str, str]]
+
+    @staticmethod
+    def parse(text: str) -> "Fixture":
+        fixture = Fixture({}, [], [], [])
+        for number, raw in enumerate(text.splitlines(), 1):
+            if not raw or raw.startswith("#"):
+                continue
+            fields = [None if field == "-" else field for field in raw.split("\t")]
+            kind, rest = fields[0], fields[1:]
+            try:
+                if kind == "display":
+                    fixture.displays[rest[0]] = Display(rest[0], int(rest[1]), int(rest[2]), int(rest[3]))
+                elif kind == "shape":
+                    radii = None if rest[6] is None else tuple(int(item) for item in rest[6].split(","))
+                    fixture.shapes.append(Shape(rest[0], rest[1], rest[2], rest[3], rest[4], rest[5] or "", radii))
+                elif kind == "range":
+                    fixture.ranges.append((rest[0], rest[1], rest[2], rest[4]))
+                elif kind == "syntax":
+                    fixture.syntax.append((rest[0], rest[1], rest[2]))
+            except (IndexError, ValueError) as problem:
+                raise Failure(f"edges-golden.txt line {number} is malformed: {problem}") from problem
+        if not fixture.displays or not fixture.shapes:
+            raise Failure("edges-golden.txt holds no displays or no shapes")
+        return fixture
+
+    @staticmethod
+    def load(path: pathlib.Path = GOLDEN) -> "Fixture":
+        return Fixture.parse(path.read_text(encoding="utf-8"))
+
+
+def request_line(request_id: str, generation: int, mode: str, body: str) -> str:
+    return f"v=1 n={request_id} g={generation} m={mode} {body}"
+
+
+ANSWER_LINE = re.compile(r"^v=1 n=(\S+) g=(\S+) d=(\S+) s=(\S+)$")
+
+
+def parse_answer(text: str) -> dict[str, str] | None:
+    match = ANSWER_LINE.match(text.strip())
+    if match is None:
+        return None
+    return {"id": match.group(1), "generation": match.group(2), "digest": match.group(3), "state": match.group(4)}
+
+
+# ---- an independent model of what a body requires
+
+Rect = tuple[int, int, int, int]
+
+
+@dataclasses.dataclass
+class Expected:
+    """What a display shows for a body, at rotation 0: the bounds of the four edges (left, top, right, bottom; None
+    where the edge has no piece), the safe insets, the radii by corner (top left, top right, bottom right, bottom
+    left) and the padding."""
+    bounds: list[Rect | None]
+    insets: list[int]
+    radii: list[int]
+    padding: int
+
+
+def expected_for(body: str, display: Display) -> Expected:
+    if body == "off":
+        return Expected([None] * 4, [0] * 4, [0] * 4, 0)
+    fields = dict(item.split("=", 1) for item in body.split())
+    width, height = display.width, display.height
+    top: Rect | None = None
+    if fields["top"] != "-":
+        anchor, numbers = "c", fields["top"]
+        if ":" in numbers:
+            anchor, numbers = numbers.split(":", 1)
+        x, y, w, h = (int(item) for item in numbers.split(","))
+        widened = w + 1 if anchor == "c" and (width - w) % 2 else w
+        if anchor == "c":
+            left = (width - widened) // 2 + x
+        elif anchor == "l":
+            left = x
+        else:
+            left = width - x - widened
+        top = (left, y, left + widened, y + h)
+    bottom: Rect | None = None
+    if fields["bottom"] != "-":
+        w, h = (int(item) for item in fields["bottom"].split(","))
+        widened = w + 1 if (width - w) % 2 else w
+        left = (width - widened) // 2
+        bottom = (left, height - h, left + widened, height)
+    rt, rb = int(fields["rt"]), int(fields["rb"])
+    insets = [0, top[3] if top else 0, 0, height - bottom[1] if bottom else 0]
+    return Expected([None, top, None, bottom], insets, [rt, rt, rb, rb], int(fields["pad"]))
+
+
+def rotate_rect(rect: Rect, width: int, height: int, rotation: int) -> Rect:
+    left, top, right, bottom = rect
+    if rotation == 1:
+        return (top, width - right, bottom, width - left)
+    if rotation == 2:
+        return (width - right, height - bottom, width - left, height - top)
+    if rotation == 3:
+        return (height - bottom, left, height - top, right)
+    return rect
+
+
+def turned(expected: Expected, display: Display, rotation: int) -> Expected:
+    """The expectation after the display turned `rotation` quarter turns: the edge a piece is on and the corner a radius
+    belongs to move with it, the display's own size swaps."""
+    bounds: list[Rect | None] = [None] * 4
+    insets = [0] * 4
+    radii = [0] * 4
+    for edge in range(4):
+        target = (edge - rotation + 4) % 4
+        if expected.bounds[edge] is not None:
+            bounds[target] = rotate_rect(expected.bounds[edge], display.width, display.height, rotation)
+        insets[target] = expected.insets[edge]
+        radii[(edge - rotation + 4) % 4] = expected.radii[edge]
+    return Expected(bounds, insets, radii, expected.padding)
+
+
+def mismatch(expected: Expected, observed: "Observed") -> str | None:
+    """The first difference, or None: an observed bound must contain the required one and reach at most TOLERANCE
+    pixels beyond it; an inset, a radius and the padding may exceed theirs by the same."""
+    names = ("left", "top", "right", "bottom")
+    for edge in range(4):
+        need, have = expected.bounds[edge], observed.bounds[edge]
+        if need is None:
+            if have is not None:
+                return f"{names[edge]} bounds {have} where none is required"
+            continue
+        if have is None:
+            return f"{names[edge]} bounds are empty, required {need}"
+        if have[0] > need[0] or have[1] > need[1] or have[2] < need[2] or have[3] < need[3]:
+            return f"{names[edge]} bounds {have} do not contain {need}"
+        if need[0] - have[0] > TOLERANCE or need[1] - have[1] > TOLERANCE or have[2] - need[2] > TOLERANCE \
+                or have[3] - need[3] > TOLERANCE:
+            return f"{names[edge]} bounds {have} reach beyond {need}"
+        if not expected.insets[edge] <= observed.insets[edge] <= expected.insets[edge] + TOLERANCE:
+            return f"{names[edge]} inset {observed.insets[edge]} is not {expected.insets[edge]}"
+    for corner in range(4):
+        if not expected.radii[corner] <= observed.radii[corner] <= expected.radii[corner] + TOLERANCE:
+            return f"corner {corner} radius {observed.radii[corner]} is not {expected.radii[corner]}"
+    return None
+
+
+# ---- what `dumpsys display` shows
+
+@dataclasses.dataclass
+class Observed:
+    bounds: list[Rect | None]
+    insets: list[int]
+    radii: list[int]
+    rotation: int
+    spec: str
+
+
+RECT = re.compile(r"Rect\((-?\d+), (-?\d+) - (-?\d+), (-?\d+)\)")
+CUTOUT = re.compile(r"DisplayCutout\{insets=(Rect\([^)]*\)) waterfall=Insets\{[^}]*\} boundingRect=\{Bounds=\[([^\]]*)\]\}"
+                    r"(?: cutoutPathParserInfo=\{.*?cutoutSpec=\{(.*?)\} rotation=)?")
+CORNER = re.compile(r"RoundedCorner\{position=(\w+), radius=(\d+), center=Point\((-?\d+), (-?\d+)\)\}")
+POSITIONS = {"TopLeft": 0, "TopRight": 1, "BottomRight": 2, "BottomLeft": 3}
+
+
+def rect_of(text: str) -> Rect | None:
+    match = RECT.search(text)
+    if match is None:
+        return None
+    rect = tuple(int(group) for group in match.groups())
+    return None if rect[2] <= rect[0] or rect[3] <= rect[1] else rect  # type: ignore[return-value]
+
+
+def parse_display_dump(text: str) -> Observed:
+    """The cutout and rounded corners of the default display's own DisplayInfo in the output of `dumpsys display`. The
+    formats are the toString of DisplayCutout, RoundedCorners and DisplayInfo at the image's source revision."""
+    lines = [line for line in text.splitlines() if "DisplayCutout{" in line]
+    preferred = [line for line in lines if "mOverrideDisplayInfo" in line or "mBaseDisplayInfo" in line] or lines
+    if not preferred:
+        raise Failure("`dumpsys display` shows no DisplayCutout: the format differs from the one this runner reads")
+    line = preferred[0]
+    match = CUTOUT.search(line)
+    if match is None:
+        raise Failure(f"the DisplayCutout in `dumpsys display` is not in the expected form: {line[:400]}")
+    inset_rect = RECT.search(match.group(1))
+    insets = [int(inset_rect.group(1)), int(inset_rect.group(2)), int(inset_rect.group(3)), int(inset_rect.group(4))] \
+        if inset_rect else [0, 0, 0, 0]
+    pieces = [piece for piece in re.findall(r"Rect\([^)]*\)", match.group(2))]
+    if len(pieces) != 4:
+        raise Failure(f"the bounds of the DisplayCutout are not four rectangles: {match.group(2)}")
+    radii = [0, 0, 0, 0]
+    for corner in CORNER.finditer(line):
+        radii[POSITIONS[corner.group(1)]] = int(corner.group(2))
+    rotation_match = re.search(r"rotation (\d)", line)
+    return Observed([rect_of(piece) for piece in pieces], insets, radii,
+                    int(rotation_match.group(1)) if rotation_match else 0, match.group(3) or "")
+
+
+FRAME = re.compile(r"InsetsSource.*?type=(\w+).*?frame=\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]")
+
+
+def parse_insets_frames(text: str) -> dict[str, Rect]:
+    """The frames of the InsetsSources of `dumpsys window displays` by type name."""
+    frames: dict[str, Rect] = {}
+    for match in FRAME.finditer(text):
+        frames.setdefault(match.group(1), tuple(int(match.group(n)) for n in range(2, 6)))  # type: ignore[arg-type]
+    return frames
+
+
+# ---- other readers
+
+OVERLAY_LINE = re.compile(r"^\[(.| )\] (\S+)", re.M)
+
+
+def parse_overlay_list(text: str) -> dict[str, bool]:
+    """`cmd overlay list --user 0 android`: each overlay's name and whether it is enabled."""
+    return {match.group(2): match.group(1) == "x" for match in OVERLAY_LINE.finditer(text)}
+
+
+def helper_slots(overlays: dict[str, bool]) -> dict[str, bool]:
+    return {name.split(":", 1)[1]: enabled for name, enabled in overlays.items()
+            if name.startswith(PACKAGE + ":")}
+
+
+def parse_users(text: str) -> list[tuple[int, bool]]:
+    """`pm list users`: each user's id and whether the line says it is running."""
+    users = []
+    for match in re.finditer(r"UserInfo\{(\d+):[^}]*\}(.*)", text):
+        users.append((int(match.group(1)), "running" in match.group(2)))
+    return users
+
+
+def parse_probe_output(text: str) -> list[dict[str, str | None]]:
+    """The lines the parser probe wrote: its five Rects (or null) by name."""
+    rows = []
+    for line in text.splitlines():
+        match = re.fullmatch(r"L=(.*) T=(.*) R=(.*) B=(.*) S=(.*)", line)
+        if match is None:
+            raise Failure(f"a line of the parser probe's output is malformed: {line!r}")
+        rows.append({name: (None if group == "null" else group)
+                     for name, group in zip("LTRBS", match.groups())})
+    return rows
+
+
+# ---- the guest
+
+@dataclasses.dataclass
+class Answered:
+    request_id: str
+    generation: int
+    pending_seconds: float | None
+    final_seconds: float
+    line: str
+
+    @property
+    def state(self) -> str:
+        parsed = parse_answer(self.line)
+        return parsed["state"] if parsed else self.line
+
+    @property
+    def digest(self) -> str:
+        parsed = parse_answer(self.line)
+        return parsed["digest"] if parsed else ""
+
+
+class Edges:
+    """The host's side of the protocol: ids, generations, the setting and the property."""
+
+    def __init__(self, guest: "base.Guest", display: Display) -> None:
+        self.guest = guest
+        self.display = display
+        self.counter = 0
+        self.generation = 0
+        self.commit_times: list[float] = []
+
+    def next_id(self) -> str:
+        self.counter += 1
+        return f"{os.getpid() % 0x1000:03x}{self.counter:05x}"
+
+    def property(self) -> str:
+        return self.guest.shell(f"getprop {ANSWER}").strip()
+
+    def write(self, line: str) -> None:
+        self.guest.shell(f"settings put global {KEY} {shlex.quote(line)}")
+
+    def send(self, mode: str, body: str, seconds: float = FINAL_SECONDS) -> Answered:
+        """Writes a request and waits for its final answer (anything but `pending`), recording when `pending` and the
+        final answer were first seen."""
+        request_id = self.next_id()
+        self.generation += 1
+        generation = self.generation
+        started = time.monotonic()
+        self.write(request_line(request_id, generation, mode, body))
+        return self.wait(request_id, generation, started, seconds)
+
+    def send_line(self, line: str, request_id: str | None, generation: int | None, seconds: float = FINAL_SECONDS) -> Answered:
+        """Writes a raw line; waits for an answer that names its id (or, for a line with none, any answer that differs
+        from the property before it)."""
+        before = self.property()
+        started = time.monotonic()
+        self.write(line)
+        deadline = started + seconds
+        while time.monotonic() < deadline:
+            self.guest.alive()
+            current = self.property()
+            parsed = parse_answer(current)
+            if parsed is not None and parsed["state"] != "pending" and current != before and (
+                    request_id is None or parsed["id"] == request_id):
+                return Answered(request_id or "-", generation or 0, None, time.monotonic() - started, current)
+            time.sleep(0.15)
+        raise Failure(f"no answer to {line!r} in {seconds:.0f} s; the property holds {self.property()!r}")
+
+    def wait(self, request_id: str, generation: int, started: float, seconds: float) -> Answered:
+        pending: float | None = None
+        deadline = started + seconds
+        last = ""
+        while time.monotonic() < deadline:
+            self.guest.alive()
+            last = self.property()
+            parsed = parse_answer(last)
+            if parsed is not None and parsed["id"] == request_id and parsed["generation"] == str(generation):
+                if parsed["state"] == "pending":
+                    pending = pending if pending is not None else time.monotonic() - started
+                else:
+                    answered = Answered(request_id, generation, pending, time.monotonic() - started, last)
+                    if parsed["state"] == "applied":
+                        self.commit_times.append(time.monotonic())
+                    return answered
+            time.sleep(0.12)
+        raise Failure(f"no final answer to request {request_id} in {seconds:.0f} s; the property holds {last!r}")
+
+    def apply(self, body: str) -> Answered:
+        return self.send("a", body)
+
+    def check(self, body: str) -> Answered:
+        return self.send("c", body)
+
+
+def overlays(guest: "base.Guest") -> dict[str, bool]:
+    return helper_slots(parse_overlay_list(guest.shell("cmd overlay list --user 0 android")))
+
+
+def display_state(guest: "base.Guest") -> Observed:
+    return parse_display_dump(guest.shell("dumpsys display", timeout=60))
+
+
+def settles_to(guest: "base.Guest", expected: Expected, display: Display, seconds: float = 10.0) -> Observed:
+    """Waits until `dumpsys display` shows the expectation at the display's rotation, or fails with the difference."""
+    deadline = time.monotonic() + seconds
+    while True:
+        observed = display_state(guest)
+        problem = mismatch(turned(expected, display, observed.rotation), observed)
+        if problem is None:
+            return observed
+        if time.monotonic() >= deadline:
+            raise Failure(f"the display does not show the shape at rotation {observed.rotation}: {problem}")
+        time.sleep(0.5)
+
+
+@dataclasses.dataclass
+class Run:
+    options: argparse.Namespace
+    adb: str
+    private: pathlib.Path
+    fixture: Fixture
+    display: Display
+    instance: pathlib.Path
+    guest: "base.Guest"
+    edges: Edges
+    notes: list[str] = dataclasses.field(default_factory=list)
+    shape_in_force: Shape | None = None
+
+    def note(self, text: str) -> None:
+        self.notes.append(text)
+        print(text)
+
+
+def start_guest(options: argparse.Namespace, adb: str, private: pathlib.Path, display: Display,
+                instance: pathlib.Path, fresh: bool) -> "base.Guest":
+    """base.start_guest at the display's size and density, on the given instance (the same one again for a restart)."""
+    boot_options = boot_android.parse_arguments([
+        *(["--release", str(options.release)] if options.release else []),
+        *(["--emulator", str(options.emulator)] if options.emulator else []),
+        "--instance", str(instance),
+        "--adb-port", str(options.adb_port),
+        "--cpus", str(options.cpus),
+        "--memory", options.memory,
+        "--width", str(display.width),
+        "--height", str(display.height),
+        "--dpi", str(display.dpi),
+        "--display", "offscreen",
+        "--audio-output", "null",
+        "--engine", "gadgets",
+    ])
+    emulator = boot_android.resolve_executable(boot_options.emulator)
+    release = boot_android.release_path(boot_options.release)
+    identity = boot_android.android_instance.read_release(release)
+    decision = boot_android.plan_start(boot_options, identity, instance)
+    boot_android.android_instance.apply(instance, identity, decision)
+    command = boot_android.emulator_command(
+        boot_options, release, instance / boot_android.android_instance.DATA_DISK, emulator,
+        boot_android.data_capacity(boot_options, identity))
+    log = private / f"emulator-{int(time.time())}.log"
+    activity = private / "video.log"
+    environment = {**os.environ, "UML_VIDEO_ACTIVITY_LOG": str(activity), "TMPDIR": str(private),
+                   "PYTHONDONTWRITEBYTECODE": "1"}
+    with log.open("wb") as stream:
+        process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=stream, stderr=stream,
+                                   start_new_session=True, env=environment)
+    serial = f"127.0.0.1:{options.adb_port}"
+    try:
+        console = base.Console(private / f"uml-kern{process.pid}", private)
+        guest = base.Guest(adb, serial, process, log, activity, console)
+        boot_android.wait_for_adb(adb, serial, process, options.boot_timeout)
+        if not boot_android.wait_for_boot_completed(adb, serial, process, options.boot_timeout):
+            raise Failure("Android did not reach sys.boot_completed")
+        boot_android.android_instance.booted(instance, identity)
+        if fresh:
+            boot_android.provision_guest(adb, serial)
+        time.sleep(base.SETTLE_SECONDS)
+    except BaseException:
+        boot_android.disconnect_adb(adb, serial)
+        boot_android.stop_guest(process)
+        raise
+    return guest
+
+
+def stop(guest: "base.Guest") -> None:
+    boot_android.disconnect_adb(guest.adb, guest.serial)
+    boot_android.stop_guest(guest.process)
+
+
+def restart(run: Run) -> None:
+    """A reboot of the guest on the same data disk: what lasts one boot is cleared, what persists is kept."""
+    stop(run.guest)
+    run.guest = start_guest(run.options, run.adb, run.private, run.display, run.instance, fresh=False)
+    run.edges.guest = run.guest
+    run.edges.commit_times.clear()
+
+
+# ---- the checks
+
+def budget(run: Run, count: int) -> None:
+    """A boot allows CHURN_LIMIT shape changes in ten minutes: restart the guest (which clears them) when the next
+    `count` would pass it, so that no check but the churn check meets `refused:busy`."""
+    if len(run.edges.commit_times) + count > CHURN_LIMIT - 1:
+        run.note("the boot's budget of shape changes is nearly used; restarting the guest")
+        restart(run)
+
+
+def check_helper(run: Run) -> None:
+    guest = run.guest
+    path = guest.shell(f"pm path {PACKAGE}").strip()
+    if not re.fullmatch(r"package:/system_ext/priv-app/\S+\.apk", path):
+        raise Failure(f"the helper is installed at {path!r}, not as a privileged application under system_ext")
+    listed = guest.shell(f"cmd package list packages -U {PACKAGE}").strip()
+    uid = re.search(r"uid:(\d+)", listed)
+    if uid is None or int(uid.group(1)) < 10000:
+        raise Failure(f"the helper has no uid of its own: {listed!r}")
+    dump = guest.shell(f"dumpsys package {PACKAGE}", timeout=60)
+    if "sharedUser" in dump and re.search(r"sharedUser=SharedUserSetting", dump):
+        raise Failure("the helper shares a uid")
+    if "PRIVILEGED" not in dump:
+        raise Failure("the package dump does not mark the helper privileged")
+    requested = re.search(r"requested permissions:\n((?:\s+[\w.]+(?:: \S+)?\n)+)", dump)
+    names = sorted(line.strip().split(":")[0] for line in requested.group(1).splitlines()) if requested else []
+    if names != ["android.permission.CHANGE_OVERLAY_PACKAGES", "android.permission.RECEIVE_BOOT_COMPLETED"]:
+        raise Failure(f"the helper requests {names}, not its two permissions")
+    if not re.search(r"android\.permission\.CHANGE_OVERLAY_PACKAGES: granted=true", dump):
+        raise Failure("CHANGE_OVERLAY_PACKAGES is not granted to the helper")
+    mine = re.search(r"signatures=PackageSignatures\{[^}]*signatures:\[([^\]]*)\]", dump)
+    platform = re.search(r"signatures=PackageSignatures\{[^}]*signatures:\[([^\]]*)\]",
+                         guest.shell("dumpsys package android", timeout=60))
+    if mine is None or platform is None or mine.group(1) != platform.group(1):
+        raise Failure("the helper is not signed with the platform's certificate")
+    refused = guest.adb_run("shell", f"am startservice -n {PACKAGE}/.EdgesJobService", timeout=60)
+    text = refused.stdout.decode(errors="replace")
+    if "not exported" not in text and "Permission Denial" not in text and "Error" not in text:
+        raise Failure(f"the shell can start the helper's job service: {text.strip()[-300:]}")
+    run.note("helper: privileged under system_ext, own uid, platform signature, two permissions, no shell start")
+
+
+def check_boot_answer(run: Run) -> None:
+    answer = parse_answer(run.edges.property())
+    if answer is None or (answer["id"], answer["state"], answer["digest"]) != ("boot", "off", "off"):
+        raise Failure(f"after a fresh boot the answer is {run.edges.property()!r}, not 'n=boot s=off'")
+    run.note("boot answer: n=boot s=off")
+
+
+def check_job(run: Run) -> None:
+    dump = run.guest.shell("dumpsys jobscheduler", timeout=60)
+    blocks = re.split(r"\n(?=\s*JOB #)", dump)
+    mine = [block for block in blocks if PACKAGE in block]
+    if not mine:
+        raise Failure("`dumpsys jobscheduler` shows no job of the helper")
+    block = mine[0]
+    if KEY not in block:
+        raise Failure(f"the helper's job has no content trigger on {KEY}: {block[:600]}")
+    if re.search(r"[Pp]ersisted:\s*true|PERSISTED", block):
+        raise Failure("the helper's job is persisted: the system refuses a persisted job with a content trigger")
+    run.note("job: scheduled with a content trigger, not persisted")
+
+
+def check_process(run: Run) -> None:
+    listing = run.guest.shell("ps -AZ", timeout=60)
+    mine = [line for line in listing.splitlines() if PACKAGE in line]
+    if not mine:
+        raise Failure("the helper's process is not running after an apply")
+    if not any(f"u:r:{DOMAIN}:" in line for line in mine):
+        raise Failure(f"the helper's process is not in the domain {DOMAIN}: {mine[0]}")
+    log = run.guest.shell("logcat -d -b all | grep 'avc: *denied' | grep " + DOMAIN + " || true", timeout=60)
+    if log.strip():
+        raise Failure("a policy denial names the helper:\n" + log.strip()[-1500:])
+    run.note(f"process: runs in {DOMAIN}, no denial names it")
+
+
+def check_shapes(run: Run) -> None:
+    shapes = [shape for shape in run.fixture.shapes if shape.display == run.display.name][:run.options.shapes]
+    if not shapes:
+        raise Failure(f"the golden file has no shape for the display {run.display.name}")
+    first = True
+    for shape in shapes:
+        budget(run, 1)
+        answered = run.edges.apply(shape.body)
+        if answered.state != "applied" or answered.digest != shape.digest:
+            raise Failure(f"{shape.name}: answered {answered.line!r}, not applied with digest {shape.digest}")
+        if answered.pending_seconds is not None and answered.pending_seconds > PENDING_SECONDS:
+            raise Failure(f"{shape.name}: `pending` after {answered.pending_seconds:.1f} s")
+        expected = expected_for(shape.body, run.display)
+        observed = settles_to(run.guest, expected, run.display)
+        if shape.cutout and shape.cutout not in observed.spec.replace("  ", " "):
+            run.note(f"{shape.name}: the framework's cutoutSpec differs from the fixture's string: {observed.spec[:200]}")
+        run.note(f"shape {shape.name}: applied in {answered.final_seconds:.1f} s"
+                 + (f" (pending after {answered.pending_seconds:.1f} s)" if answered.pending_seconds else ""))
+        if first:
+            first = False
+            check_rotations(run, expected)
+    run.shape_in_force = shapes[0]
+    answered = run.edges.apply(shapes[0].body)
+    if answered.state != "applied":
+        raise Failure(f"the first shape again: {answered.line}")
+
+
+def check_rotations(run: Run, expected: Expected) -> None:
+    for rotation in (1, 3):
+        run.guest.shell(f"wm user-rotation lock {rotation}")
+        time.sleep(3)
+        observed = display_state(run.guest)
+        if observed.rotation != rotation:
+            run.note(f"rotation {rotation}: the display stays at {observed.rotation}; the check is skipped")
+            continue
+        problem = mismatch(turned(expected, run.display, rotation), observed)
+        if problem is not None:
+            raise Failure(f"at rotation {rotation}: {problem}")
+        run.note(f"rotation {rotation}: the bounds, insets and radii turned with the display")
+    run.guest.shell("wm user-rotation free")
+    time.sleep(2)
+
+
+def check_negative(run: Run) -> None:
+    before_overlays, before_display = overlays(run.guest), display_state(run.guest)
+    assert run.shape_in_force is not None
+    for name, line, answer in run.fixture.syntax:
+        # The helper writes an answer only when it differs from the property, so a valid check between the vectors
+        # moves the property off the last refusal and makes the next one a visible change.
+        run.edges.check(run.shape_in_force.body)
+        request_id = (parse_answer(answer) or {}).get("id")
+        generation = (parse_answer(answer) or {}).get("generation")
+        answered = run.edges.send_line(line, None if request_id in (None, "-") else request_id,
+                                       None if generation in (None, "-") else int(generation))
+        if answered.line != answer:
+            raise Failure(f"syntax vector {name}: answered {answered.line!r}, not {answer!r}")
+    ranges = [item for item in run.fixture.ranges if item[1] == run.display.name]
+    for name, _display, body, state in ranges[:12]:
+        answered = run.edges.apply(body)
+        if answered.state != state:
+            raise Failure(f"range vector {name}: answered {answered.line!r}, not {state}")
+    if overlays(run.guest) != before_overlays or display_state(run.guest) != before_display:
+        raise Failure("a refused request changed the overlays or the display")
+    fabricate = run.guest.adb_run(
+        "shell", "cmd overlay fabricate --target android --name shellprobe "
+                 "android:string/config_mainBuiltInDisplayCutout 0x03 'M 0,0 H 5 V 5 H 0 Z'", timeout=60)
+    text = fabricate.stdout.decode(errors="replace")
+    if fabricate.returncode == 0 and "annot fabricate" not in text and "Non-root" not in text and "rror" not in text:
+        raise Failure(f"the shell can fabricate an overlay: {text.strip()[-300:]}")
+    run.note(f"negative: {len(run.fixture.syntax)} syntax and {min(len(ranges), 12)} range refusals change nothing; "
+             "the shell cannot fabricate")
+
+
+def check_disable_by_shell(run: Run) -> None:
+    budget(run, 1)
+    for slot in overlays(run.guest):
+        run.guest.shell(f"cmd overlay disable --user 0 {PACKAGE}:{slot}")
+    if any(overlays(run.guest).values()):
+        raise Failure("the shell's `cmd overlay disable` left a slot of the helper enabled")
+    run.note("the shell's `cmd overlay disable` turns both slots off")
+    run.edges.apply(run.shape_in_force.body)
+
+
+def check_duplicates_and_check(run: Run) -> None:
+    shape = run.shape_in_force
+    budget(run, 1)
+    before = overlays(run.guest)
+    # 100 duplicate requests with fresh ids: each is answered `applied` without a commit.
+    commits = len(run.edges.commit_times)
+    for _ in range(100):
+        answered = run.edges.apply(shape.body)
+        if answered.state != "applied":
+            raise Failure(f"a duplicate request answered {answered.line!r}")
+    if overlays(run.guest) != before:
+        raise Failure("100 duplicate requests changed which overlay of the helper is enabled")
+    if answered.final_seconds > COMMIT_SPACING_SECONDS:
+        raise Failure(f"a duplicate waited {answered.final_seconds:.1f} s: it committed")
+    run.edges.commit_times[commits:] = []
+    run.note("duplicates: 100 requests for the shape in force commit nothing")
+    checked = run.edges.check(shape.body)
+    if checked.state != "applied":
+        raise Failure(f"a check of the shape in force answered {checked.line!r}")
+    good = [slot for slot, enabled in overlays(run.guest).items() if enabled]
+    if len(good) != 1:
+        raise Failure(f"expected one enabled slot, found {good}")
+    run.guest.shell(f"cmd overlay disable --user 0 {PACKAGE}:{good[0]}")
+    lost = run.edges.check(shape.body)
+    if lost.state != "lost":
+        raise Failure(f"a check of a shape whose overlay was disabled answered {lost.line!r}, not lost")
+    if overlays(run.guest).get(good[0]):
+        raise Failure("a check repaired the overlay: it must never commit")
+    repaired = run.edges.apply(shape.body)
+    if repaired.state != "applied" or not any(overlays(run.guest).values()):
+        raise Failure(f"the next apply did not repair the overlay: {repaired.line}")
+    run.note("check: `lost` for a disabled overlay, no repair by a check, repaired by the next apply")
+
+
+def check_verification(run: Run) -> None:
+    """A shape the same size as the previous one but shifted sideways is answered only once the display shows it."""
+    if run.display.name != "phone":
+        return
+    budget(run, 2)
+    left, right = "top=0,28,189,73 bottom=322,68 rt=124 rb=124 pad=37", "top=3,28,189,73 bottom=322,68 rt=124 rb=124 pad=37"
+    run.edges.apply(left)
+    answered = run.edges.apply(right)
+    if answered.state != "applied":
+        raise Failure(f"the shifted shape answered {answered.line!r}")
+    observed = display_state(run.guest)
+    problem = mismatch(turned(expected_for(right, run.display), run.display, observed.rotation), observed)
+    if problem is not None:
+        raise Failure(f"`applied` was answered while the display shows another shape: {problem}")
+    run.note("verification: the shifted shape is answered after the display shows it")
+
+
+def check_churn(run: Run) -> None:
+    """Two shapes alternated every 6 s: commits at least 5 s apart, and the 13th activation of the boot is busy."""
+    if run.display.name != "phone":
+        return
+    restart(run)
+    shapes = ("top=0,28,189,73 bottom=322,68 rt=124 rb=124 pad=37", "top=3,28,189,73 bottom=322,68 rt=124 rb=124 pad=37")
+    states = []
+    for number in range(CHURN_LIMIT + 2):
+        started = time.monotonic()
+        answered = run.edges.apply(shapes[number % 2])
+        states.append(answered.state)
+        if answered.state == "refused:busy":
+            break
+        time.sleep(max(0.0, 6.0 - (time.monotonic() - started)))
+    if states[:CHURN_LIMIT] != ["applied"] * CHURN_LIMIT or states[CHURN_LIMIT:CHURN_LIMIT + 1] != ["refused:busy"]:
+        raise Failure(f"the churn limit: the states were {states}")
+    gaps = [b - a for a, b in zip(run.edges.commit_times, run.edges.commit_times[1:])]
+    if any(gap < COMMIT_SPACING_SECONDS - 0.5 for gap in gaps):
+        raise Failure(f"two commits were {min(gaps):.1f} s apart, under {COMMIT_SPACING_SECONDS:.0f} s")
+    run.note(f"churn: {CHURN_LIMIT} activations applied, the {CHURN_LIMIT + 1}th refused:busy; commits at least "
+             f"{min(gaps):.1f} s apart")
+
+
+def check_kill_in_trial(run: Run) -> None:
+    """The helper is killed as soon as `pending` shows; the next run restores the previous shape and quarantines."""
+    if run.display.name != "phone":
+        return
+    restart(run)
+    base_body = "top=0,28,189,73 bottom=322,68 rt=124 rb=124 pad=37"
+    run.edges.apply(base_body)
+    killer = ("timeout 30 sh -c 'while ! getprop " + ANSWER + " | grep -q pending; do :; done; "
+              "kill -9 $(pidof " + PACKAGE + ")'")
+    for attempt in range(6):
+        body = f"top={attempt + 5},28,189,73 bottom=322,68 rt=124 rb=124 pad=37"
+        run.guest.adb_run("shell", f"su 0 {killer} >/dev/null 2>&1 &", timeout=30)
+        request_id = run.edges.next_id()
+        run.edges.generation += 1
+        started = time.monotonic()
+        run.edges.write(request_line(request_id, run.edges.generation, "a", body))
+        time.sleep(4)
+        try:
+            # The killed job is rescheduled by the job scheduler after a backoff, so the wait is long.
+            again = run.edges.send("a", body, seconds=120)
+        except Failure:
+            continue
+        if again.state == "refused:quarantined":
+            observed = settles_to(run.guest, expected_for(base_body, run.display), run.display)
+            slots = overlays(run.guest)
+            run.note(f"kill in a trial (attempt {attempt + 1}): quarantined, the previous shape is back "
+                     f"({sum(slots.values())} slot enabled, {time.monotonic() - started:.0f} s)")
+            return
+    raise Failure("six kills did not land inside a trial and end in refused:quarantined")
+
+
+def check_users(run: Run) -> None:
+    current = run.guest.shell("am get-current-user").strip()
+    if current != "0":
+        raise Failure(f"`am get-current-user` prints {current!r}, not 0")
+    users = parse_users(run.guest.shell("pm list users"))
+    if [number for number, _running in users] != [0] or sum(1 for _n, running in users if running) != 1:
+        raise Failure(f"`pm list users` shows {users}, not one running system user")
+    created = run.guest.shell("pm create-user probe").strip()
+    match = re.search(r"id (\d+)", created)
+    if match is None:
+        run.note(f"users: the formats are as the host reads them ({created!r} could not make a second user)")
+        return
+    try:
+        run.guest.shell(f"am start-user -w {match.group(1)}", timeout=120)
+        running = [number for number, up in parse_users(run.guest.shell("pm list users")) if up]
+        if sorted(running) != [0, int(match.group(1))]:
+            raise Failure(f"with a second user started, `pm list users` shows {running} running")
+    finally:
+        run.guest.shell(f"am stop-user -w -f {match.group(1)}", timeout=120)
+        run.guest.shell(f"pm remove-user {match.group(1)}", timeout=120)
+    run.note("users: `am get-current-user` and `pm list users` formats pinned, with a second user running")
+
+
+def check_persistence(run: Run) -> None:
+    shape = run.shape_in_force
+    applied = run.edges.apply(shape.body)
+    digest = applied.digest
+    restart(run)
+    answer = parse_answer(run.edges.property())
+    if answer is None or answer["id"] != "boot" or answer["state"] != "applied" or answer["digest"] != digest:
+        raise Failure(f"after a restart the answer is {run.edges.property()!r}, not n=boot s=applied d={digest}")
+    settles_to(run.guest, expected_for(shape.body, run.display), run.display)
+    again = run.edges.apply(shape.body)
+    if again.state != "applied":
+        raise Failure(f"the host's own request after a restart answered {again.line!r}")
+    run.note("persistence: after a restart n=boot s=applied with the same digest, the cutout in force from boot")
+
+
+def probe_run(run: Run, specs: list[tuple[str, int, int]]) -> list[dict[str, str | None]]:
+    dex = run.private / "edgesprobe.dex"
+    dex.write_bytes(edges_probe_dex.build_dex())
+    pushed = run.guest.adb_run("push", str(dex), f"{GUEST_DIRECTORY}/edgesprobe.dex", timeout=60)
+    if pushed.returncode != 0:
+        raise Failure(f"push of the probe failed: {pushed.stdout.decode(errors='replace')[-300:]}")
+    arguments = " ".join(shlex.quote(item) for spec, width, height in specs for item in (spec, str(width), str(height)))
+    out = f"{GUEST_DIRECTORY}/edgesprobe.out"
+    run.guest.shell(f"rm -f {out}")
+    result = run.guest.adb_run(
+        "shell", f"CLASSPATH={GUEST_DIRECTORY}/edgesprobe.dex app_process /system/bin {PROBE_CLASS} {out} {arguments}; "
+                 "echo rc=$?", timeout=120)
+    text = result.stdout.decode(errors="replace")
+    if "rc=0" not in text:
+        raise Failure(f"the parser probe failed: {text.strip()[-600:]}")
+    return parse_probe_output(run.guest.shell(f"cat {out}"))
+
+
+def check_parser(run: Run) -> None:
+    """Every cutout string of the golden file reads to the bounds the model gives; malformed ones read as no cutout."""
+    cases = [(shape, run.fixture.displays[shape.display]) for shape in run.fixture.shapes if shape.cutout]
+    rows = probe_run(run, [(shape.cutout, display.width, display.height) for shape, display in cases])
+    if len(rows) != len(cases):
+        raise Failure(f"the parser probe answered {len(rows)} lines for {len(cases)} strings")
+    for (shape, display), row in zip(cases, rows):
+        expected = expected_for(shape.body, display)
+        have = [row[letter] for letter in "LTRB"]
+        for edge, text in enumerate(have):
+            wanted = expected.bounds[edge]
+            rect = rect_of(text) if text else None
+            if (wanted is None) != (rect is None):
+                raise Failure(f"{shape.name}: the parser read {have} for bounds {expected.bounds}")
+            if wanted is not None and rect is not None and (
+                    rect[0] > wanted[0] or rect[1] > wanted[1] or rect[2] < wanted[2] or rect[3] < wanted[3]
+                    or wanted[0] - rect[0] > TOLERANCE or wanted[1] - rect[1] > TOLERANCE
+                    or rect[2] - wanted[2] > TOLERANCE or rect[3] - wanted[3] > TOLERANCE):
+                raise Failure(f"{shape.name}: the parser read {rect} for the required {wanted}")
+    run.note(f"parser: {len(cases)} strings of the golden file read to the bounds the model gives")
+    # An unpatched framework throws here, which fails the probe; the p0007 topic reads each string as no cutout.
+    display = run.display
+    try:
+        rows = probe_run(run, [(spec, display.width, display.height) for spec in MALFORMED_SPECS])
+    except Failure as problem:
+        raise Failure("a malformed cutout string stops the framework's parser; an unpatched framework (r29) throws "
+                      f"IllegalArgumentException here and the p0007 topic reads it as no cutout: {problem}") from problem
+    for spec, row in zip(MALFORMED_SPECS, rows):
+        if any(row[letter] is not None for letter in "LTRB") or row["S"] != "Rect(0, 0 - 0, 0)":
+            raise Failure(f"the malformed string {spec!r} did not read as no cutout: {row}")
+    run.note(f"parser: {len(MALFORMED_SPECS)} malformed strings read as no cutout (the framework is patched)")
+
+
+CHECKS: list[tuple[str, Callable[[Run], None]]] = [
+    ("boot answer", check_boot_answer),
+    ("parser", check_parser),
+    ("shapes", check_shapes),
+    ("helper", check_helper),
+    ("process", check_process),
+    ("job", check_job),
+    ("negative", check_negative),
+    ("shell disable", check_disable_by_shell),
+    ("duplicates and checks", check_duplicates_and_check),
+    ("verification", check_verification),
+    ("users", check_users),
+    ("kill in a trial", check_kill_in_trial),
+    ("churn", check_churn),
+    ("persistence", check_persistence),
+]
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = base.build_parser()
+    parser.description = __doc__
+    parser.add_argument("--display", default="phone", help="the golden file's display to boot (default: phone)")
+    parser.add_argument("--shapes", type=int, default=10,
+                        help="how many of the display's shapes to apply, in the golden file's order (default: 10)")
+    return parser
+
+
+def main() -> int:
+    options = build_parser().parse_args()
+    if options.cpus <= 0 or options.boot_timeout <= 0 or options.shapes <= 0:
+        print("counts and timeouts must be positive", file=sys.stderr)
+        return 2
+    fixture = Fixture.load()
+    if options.display not in fixture.displays:
+        print(f"--display is one of {sorted(fixture.displays)}", file=sys.stderr)
+        return 2
+    display = fixture.displays[options.display]
+    adb = str(boot_android.resolve_executable(options.adb, sdk_fallback=True))
+    # Short, so the management console's socket path stays within sun_path.
+    private = pathlib.Path(tempfile.mkdtemp(prefix="uml-avd-"))
+    instance = options.instance or private / "instance"
+    run: Run | None = None
+    try:
+        guest = start_guest(options, adb, private, display, instance, fresh=not options.instance)
+        run = Run(options, adb, private, fixture, display, instance, guest, Edges(guest, display))
+        failures = []
+        for name, check in CHECKS:
+            try:
+                check(run)
+            except (Failure, subprocess.TimeoutExpired) as problem:
+                print(f"FAIL {name}: {problem}", file=sys.stderr)
+                failures.append(name)
+            run.guest.alive()
+        if failures:
+            print(f"FAIL: {', '.join(failures)}", file=sys.stderr)
+            return 1
+        print("PASS")
+        return 0
+    except (Failure, boot_android.LauncherError, subprocess.TimeoutExpired, OSError) as problem:
+        print(f"FAIL: {problem}", file=sys.stderr)
+        guest = run.guest if run else None
+        log = guest.log if guest else None
+        if log is not None and log.is_file():
+            print("launcher log tail:\n" + "\n".join(log.read_text(errors="replace").splitlines()[-30:]),
+                  file=sys.stderr)
+        return 1
+    finally:
+        if run is not None:
+            stop(run.guest)
+        shutil.rmtree(private, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

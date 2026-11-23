@@ -583,3 +583,28 @@ if(UML_ANDROID_VDSO_RELEASE AND TARGET uml-darwin-android17)
         PROCESSORS 4
         RESOURCE_GROUPS cpus:4)
 endif()
+
+# The display edges helper (android/lineage-24/overlay/edges): the runner plays
+# the host against a release built with the helper, at each golden-file display.
+# It boots the release on a fresh data disk, applies the display's shapes and
+# compares what `dumpsys display` shows with an independent model, runs the
+# negative, duplicate, check, budget, kill and persistence cases, and passes the
+# cutout strings of the golden file to the framework's parser through app_process.
+# An unsigned proof image qualifies it before any release carries the helper.
+set(UML_ANDROID_EDGES_RELEASE "" CACHE PATH
+    "Installed Android release directory, built with the display edges helper, that the android-edges tests boot")
+if(UML_ANDROID_EDGES_RELEASE AND TARGET uml-darwin-android17)
+    foreach(display phone phone-odd cover notch inner ipad laptop landscape)
+        uml_add_integration_test(
+            NAME android-edges-${display}
+            COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/run_android_edges.py
+                --release ${UML_ANDROID_EDGES_RELEASE}
+                --emulator $<TARGET_FILE:uml-darwin-android17>
+                --display ${display}
+            LABELS guest;boot;android
+            TIMEOUT 3600
+            PROCESSORS 4
+            RESOURCE_GROUPS cpus:4)
+    endforeach()
+endif()
