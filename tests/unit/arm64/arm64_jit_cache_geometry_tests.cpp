@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+#include "cpu/arm64/jit/jit_cache.hpp"
 #include "cpu/arm64/jit/jit_cache_geometry.hpp"
 #include "cpu/arm64/jit/jit_arena.hpp"
 #include "cpu/arm64/jit/jit_linking.hpp"
@@ -145,6 +146,15 @@ void saved_words_are_charged_by_set_and_the_arena_takes_the_rest()
 		"device geometry changed its set count");
 	require(geometry.arena_bytes > 42U * mib,
 		"the arena did not take what the saved words left");
+	/* Every set the geometry adds is charged for its cache set and its saved
+	 * words. */
+	auto doubled = geometry;
+	doubled.cache_sets *= 2;
+	require(doubled.total_bytes() - geometry.total_bytes() >=
+			geometry.cache_sets *
+				(sizeof(arm64::CacheSet) +
+				 arm64::saved_guest_word_bytes_per_set),
+		"a set was not charged for its saved words");
 	/* Every set count the budgets reach keeps its saved words charged. */
 	for (const auto executors : std::array{1U, 2U, 3U, 4U, 8U}) {
 		const auto spread =
