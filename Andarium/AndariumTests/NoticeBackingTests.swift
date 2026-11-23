@@ -353,16 +353,19 @@ struct NoticeBackingTests {
             }
         }
         .padding(.top, 24)
-        let drawn = try await draw(column, style: .dark, width: 390, height: 224)
+        // The column is 390 points wide at the window's top-left, whatever the window's width is (an
+        // iPad's is wider), so the middle and the right edge are the column's, not the window's.
+        let columnWidth = 390
+        let drawn = try await draw(column, style: .dark, width: CGFloat(columnWidth), height: 224)
         #expect(drawn.scrollViews >= 1, "four notices do not fit 200 points: they scroll")
         // The white behind, far from any card, is white: the shadow is what darkens.
         #expect(drawn.pixel(x: 2, y: 200).r == 255, "the window behind the column is not white")
         // The first card: the first dark pixel down the middle, then across its middle.
-        let centre = drawn.width / drawn.scale / 2
+        let centre = columnWidth / 2
         let top = try #require((0..<(drawn.height / drawn.scale)).first { drawn.pixel(x: centre, y: $0).r < 80 }, "no card")
         let middle = top + 24
         let left = try #require((0..<centre).first { drawn.pixel(x: $0, y: middle).r < 80 }, "no card edge")
-        let right = try #require((centre..<(drawn.width / drawn.scale)).last { drawn.pixel(x: $0, y: middle).r < 80 }, "no card edge")
+        let right = try #require((centre..<columnWidth).last { drawn.pixel(x: $0, y: middle).r < 80 }, "no card edge")
         #expect(drawn.pixel(x: left - 3, y: middle).r < 253, "no shadow beside the card's left edge")
         #expect(drawn.pixel(x: right + 3, y: middle).r < 253, "no shadow beside the card's right edge")
         #expect(drawn.pixel(x: centre, y: top - 2).r < 254, "no shadow above the first card")
@@ -435,7 +438,7 @@ struct NoticeBackingTests {
         LowSpaceOverlay(pause: pause, resume: {}, shutDown: {}, checkAgain: {})
     }
 
-    /// The six notices and the three cards that are also read over Android's
+    /// The seven notices and the three cards that are also read over Android's
     /// screen: the one that says Android is paused for want of space, the one
     /// that asks about its screen reader and the one that says a task runs.
     @Test func noNoticeNorCardOverAndroidsScreenIsDrawnOnGlass() async throws {
@@ -453,6 +456,10 @@ struct NoticeBackingTests {
             ("heat", AnyView(ThermalNoticeBanner(ask: {}, dismiss: {}))),
             ("camera", AnyView(CameraNoticeBanner(notice: .cameraOff, dismiss: {}))),
             ("camera paused", AnyView(CameraNoticeBanner(notice: .pausedForOtherApps, dismiss: {}))),
+            ("location off", AnyView(LocationNoticeBanner(cause: .off, fix: {}, notNow: {}))),
+            ("location not allowed", AnyView(LocationNoticeBanner(cause: .notAllowed, fix: {}, notNow: {}))),
+            ("location services off", AnyView(LocationNoticeBanner(cause: .servicesOff, fix: {}, notNow: {}))),
+            ("location is on", AnyView(LocationOnBanner())),
             ("app opening", AnyView(AppOpenPill(request: request))),
             ("app failing to open", AnyView(AppOpenFailureBanner(banner: banner, retry: {}, dismiss: {}))),
             ("space paused", AnyView(spaceCard(SpacePause(freeBytes: 820 * Limits.bytesPerMiB)))),

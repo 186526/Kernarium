@@ -429,6 +429,19 @@ the Simulator has no camera and `simctl privacy` cannot grant or revoke one, so
 the denied, restricted and absent states are shown by the preview
 (`-systemCamera` asks the Simulator's own permission).
 
+The notice that Android asked for the location while Location is off is held
+by `LocationNoticeTests` and `LocationReportTests` (`AndariumCoreTests`: when
+it comes and for which cause, once in a run, how long it stays and what the time
+away does to that, the confirmation after Turn On, the count of requests and
+the report's three lines with no position in them), by the hosted
+`LocationNoticeModelTests` (the model on a fake iOS permission and a clock the
+test moves: Turn On asks iOS as Home's switch does, a restart of Android is a
+new run, what VoiceOver is told, the bug report's `andarium/location.txt`, every
+word in every language and none saying GPS, and the notice drawn in a window),
+`SettingsOrderTests` (no Location row in the session's Settings) and by
+`LocationNoticeUITests` of `AndariumPreviewUITests`, which show each state. No
+test reads a real location.
+
 The session's notices stack in one column: the hosted `SessionNoticesTests`
 check their order, their place clear of the statistics capsule and the side keys,
 the scrolling of a column taller than its room and that the application shows
@@ -438,7 +451,7 @@ opaque card in both appearances and with Increase Contrast, that so do the
 words on their buttons (the white words on the prominent buttons of the screen
 reader card and the busy card, and the words on the busy card's Cancel, read
 from the pixels the window draws), that the column keeps the
-shadow of the cards it scrolls in view, and that none of the six notices, nor
+shadow of the cards it scrolls in view, and that none of the seven notices, nor
 any of the three cards over Android's screen (the space card, the screen reader
 card and the busy card), is drawn over glass (read from the layers a window
 draws), and
