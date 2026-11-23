@@ -56,9 +56,16 @@ its own validation words. With one, an executor still finds its entries
 whatever the count, and it admits new translations only while two executors
 live. The 768 MiB floor is where a tier paid for its lookups, publications
 and reclaim sweeps in the experiment behind it, not a bound for every
-workload. An iOS device's budget is all private. The compile arena (64 KiB) is
-charged to each executor's share, so the code arena is that much smaller and the
-budget does not change ([`jit_cache_geometry.hpp`](jit_cache_geometry.hpp)).
+workload. An iOS device's budget is all private. The compile arena (64 KiB)
+and the link tables are charged to each executor's share, and a link record is
+funded for every 400 bytes of code arena, so the accounted budget does not
+change and the code arena takes what the link tables leave. Device preparation
+wires each executor's executable region (the code arena and its two
+companions) for the process's lifetime, so a larger arena is wired memory: at
+four vCPUs and a 256 MiB budget the region is 168.56 MiB (154.94 MiB with a
+record for every 256 bytes), while link records and the other tables are
+resident only as used. The smallest budget one executor accepts is 761,784
+bytes ([`jit_cache_geometry.hpp`](jit_cache_geometry.hpp)).
 
 ## Top-byte ignore
 
