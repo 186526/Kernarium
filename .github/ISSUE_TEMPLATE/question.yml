@@ -1,0 +1,31 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+
+name: Question
+description: Ask how something works, or whether Andarium can do something.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Andarium needs iOS or iPadOS 26 or later and a device with an A14 chip or newer, or an Apple silicon Mac with macOS 27 or later. No jailbreak is needed: install it with AltStore or SideStore.
+
+        Something that does not work is a bug: use the bug report form. An idea is a feature request.
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before you post
+      options:
+        - label: I read the README and searched the existing issues, open and closed, and found no answer.
+          required: true
+  - type: textarea
+    id: question
+    attributes:
+      label: Your question
+      description: Say what you want to know, and what you tried.
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: Your device and iOS version
+      description: Settings > General > About. Leave it empty if it does not matter.
+      placeholder: iPhone 15 Pro, iOS 26.1

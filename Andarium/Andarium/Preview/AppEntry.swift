@@ -133,7 +133,9 @@ struct AppEntry {
     private static let settingsScrolls: [String: String] = [
         "settings-stats": "stats",
         "settings-side-keys": "sideKeys",
+        "settings-feedback": "diagnostics",
         "settings-text-message": "developer",
+        "settings-adb": "developer", "settings-adb-no-address": "developer", "settings-adb-off": "developer",
         "settings-accessibility": "accessibility",
         "settings-accessibility-left": "accessibility",
         "settings-performance": "stats", "settings-performance-menu": "stats", "settings-performance-off": "stats",
@@ -408,7 +410,8 @@ struct AppEntry {
              "session-power", "session-setup", "session-off", "session-left", "session-volume",
              "session-graphics-notice", "session-thermal-notice", "session-network-cellular", "session-network-wifi",
              "session-camera-notice", "session-camera-off-notice", "session-thermal-alert", "session-thermal-off",
-             "session-notices":
+             "session-location-off", "session-location-not-allowed", "session-location-services-off",
+             "session-location-on", "session-notices":
             model.session.showStats = screen == "session-stats"
             model.session.sideKeysOpen = ["session-open", "session-off", "session-left", "session-volume"].contains(screen)
             model.sessionPreset = SessionPreset(
@@ -435,6 +438,10 @@ struct AppEntry {
             if screen == "session-network-wifi" { model.previewNetworkNotice(.wifi) }
             if screen == "session-camera-notice" { model.previewCameraNotice() }
             if screen == "session-camera-off-notice" { model.previewCameraNotice(.blockedInUse) }
+            if screen == "session-location-off" { model.previewLocationNotice(.off) }
+            if screen == "session-location-not-allowed" { model.previewLocationNotice(.notAllowed) }
+            if screen == "session-location-services-off" { model.previewLocationNotice(.servicesOff) }
+            if screen == "session-location-on" { model.previewLocationConfirmation() }
             // A measuring run reads the screen reader card's words from the frames this writes.
             if voiceOver { Task { await NoticeReport.write(after: .seconds(1.5)) } }
         case "sms-bar", "sms-bar-typing", "sms-bar-near-limit", "sms-bar-sending", "sms-bar-sent",
@@ -448,7 +455,7 @@ struct AppEntry {
             }
             model.previewTextMessage(screen)
         case "settings", "settings-medium", "settings-adb-off", "settings-adb-no-address", "settings-adb", "settings-stats",
-             "settings-side-keys",
+             "settings-side-keys", "settings-feedback",
              "settings-text-message", "settings-accessibility", "settings-accessibility-left",
              "settings-performance", "settings-performance-menu", "settings-performance-off",
              "settings-performance-hot", "settings-performance-hot-off", "settings-performance-120",
@@ -525,6 +532,9 @@ struct AppEntry {
         case "stopped":
             // What Stop on the slow-start notice leaves: the run ended by the person.
             model.fail(RunEnd(result: -5, stoppedByUser: true), uptimeSeconds: 203)
+        case "feedback-boot", "feedback-boot-filled", "feedback-boot-details", "feedback-boot-finished",
+             "feedback-boot-removed":
+            slowBoot(stage: 3, seconds: 197)
         case let name where AddToHomePreview.handles(name):
             AddToHomePreview.prepare(screen: name, model: model, freeze: freeze)
         default:
@@ -534,6 +544,9 @@ struct AppEntry {
         WhatsNewPreview.apply(screen: screen, to: model)
         UpdatePreview.apply(screen: screen, to: model)
         RootPreview.apply(screen: screen, to: model, freeze: freeze)
+        #if FEEDBACK_MAIL
+        FeedbackPreview.configure(screen: screen, model: model)
+        #endif
         if let statsReadings {
             model.session.readout = Readout(
                 previewReadings: statsReadings, memoryMiB: model.guest?.memoryMiB ?? Limits.defaultMemoryRangeMiB.lowerBound
@@ -812,6 +825,12 @@ struct AppEntry {
         case "info", "info-acknowledgements", "info-license", "info-license-gpl", "whatsnew-info",
              "whatsnew-history", "info-acknowledgements-root", "info-license-magisk":
             model.sheet = .info
+        #if FEEDBACK_MAIL
+        case "home-menu", "welcome-menu":
+            // Home's toolbar menu open, as a tap leaves it.
+            try? await Task.sleep(for: .milliseconds(600))
+            PreviewMenu.openToolbarMenu()
+        #endif
         case "whatsnew-open", "whatsnew-skipped-open", "whatsnew-unsupported-open":
             model.sheet = .whatsNew
         case "start-low-space":

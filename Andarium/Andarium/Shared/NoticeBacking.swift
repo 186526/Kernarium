@@ -9,13 +9,13 @@ import UIKit
 /// heat notice's title measured 2.0:1 and its lines 2.4:1. A notice is
 /// therefore an opaque card (the colour of the app's other cards, with no
 /// glass under it) and the line under its title is a darker grey than the
-/// system's secondary one. The network, graphics memory, heat, camera and
-/// app opening notices, the failed-open banner and the card that says Android
-/// is paused for want of space share this, and so do the two cards over a
-/// running session, the one that asks about Android's screen reader and the
-/// one that covers the screens while a task runs, and so may any notice that
-/// follows them (`View.noticeBacking`). Glass stays on the side keys and the statistics
-/// capsule, which carry no sentence to read.
+/// system's secondary one. The network, graphics memory, heat, camera,
+/// location and app opening notices, the failed-open banner and the card that
+/// says Android is paused for want of space share this, and so do the two
+/// cards over a running session, the one that asks about Android's screen
+/// reader and the one that covers the screens while a task runs, and so may
+/// any notice that follows them (`View.noticeBacking`). Glass stays on the
+/// side keys and the statistics capsule, which carry no sentence to read.
 enum NoticeBacking {
     /// The corner radius of a notice that is a card; the capsule is a capsule.
     static let cornerRadius: CGFloat = 22
