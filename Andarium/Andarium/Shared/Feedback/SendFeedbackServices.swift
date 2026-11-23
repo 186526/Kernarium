@@ -32,6 +32,8 @@ struct SendFeedbackServices {
     var files = SendFeedbackFileSystem()
     /// The virtual machine's display as it is now.
     var captureScreen: @MainActor (AppModel) -> UIImage? = { $0.driver?.captureGuestDisplay() }
+    /// The PNG of a screenshot, made off the main thread before the sheet's folder is asked for its path.
+    var encodeScreenshot: @Sendable (UIImage) -> Data? = { $0.pngData() }
     /// Seconds the virtual machine has run.
     var runningSeconds: @MainActor (AppModel) -> Int? = { $0.driver?.runningSeconds() }
     /// The moment a file the sheet makes by itself is named for.

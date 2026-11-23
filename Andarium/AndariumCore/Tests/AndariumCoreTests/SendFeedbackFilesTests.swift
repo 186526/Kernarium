@@ -396,6 +396,24 @@ struct SendFeedbackFilesTests {
         return try folder.stageCopy(of: source, bytes: bytes, named: name, cancellation: cancellation, progress: progress)
     }
 
+    @Test func aDisposedFolderTakesNoMoreFilesAndIsNotMadeAgain() throws {
+        let root = try scratch()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appendingPathComponent("s.bin")
+        try Data([1, 2, 3]).write(to: source)
+        let folder = folder(root)
+        let kept = try folder.reserve("kept.bin")
+        try Data([9]).write(to: kept)
+        folder.dispose()
+        #expect(!folder.exists, "its files went with it")
+        // A writer that was under way as the draft ended asks for its path: it finds none, and makes no folder.
+        #expect(throws: SendFeedbackFileRefusal.cancelled) { try folder.reserve("late.png") }
+        #expect(throws: SendFeedbackFileRefusal.cancelled) { try folder.adopt(source, named: "late.bin") }
+        #expect(throws: SendFeedbackFileRefusal.cancelled) { try copy(folder, source) }
+        #expect(!folder.exists)
+        #expect(FileManager.default.fileExists(atPath: source.path), "what was offered is left alone")
+    }
+
     @Test func aCopyHasTheFilesBytesAndLeavesTheOriginalAlone() throws {
         let root = try scratch()
         defer { try? FileManager.default.removeItem(at: root) }

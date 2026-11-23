@@ -105,7 +105,7 @@ final class SendFeedbackModel {
     }
 
     deinit {
-        folder.removeAll()
+        folder.dispose()
         scopes.releaseAll()
     }
 
@@ -228,6 +228,9 @@ final class SendFeedbackModel {
 
     // MARK: Screenshot
 
+    /// The screenshot being written, until it ends: the picture is encoded and saved off the main thread.
+    @ObservationIgnored private(set) var screenshotWriting: Task<Void, Never>?
+
     /// Takes the virtual machine's picture as it is now and attaches it.
     func takeScreenshot() {
         guard state.canTakeScreenshot else { return }
@@ -241,12 +244,17 @@ final class SendFeedbackModel {
         }
         form.takingScreenshot = true
         let folder = folder
-        Task { [weak self] in
+        let encode = app.feedbackServices.encodeScreenshot
+        screenshotWriting = Task { [weak self] in
             let box = ImageBox(image: image)
-            let written = await Task.detached { try Self.writePNG(box.image, into: folder) }.result
+            let written = await Task.detached { try Self.writePNG(box.image, into: folder, encode: encode) }.result
             let thumbnail = await image.byPreparingThumbnail(
                 ofSize: Self.thumbnailSize(for: image.size, longSide: CGFloat(SendFeedbackMedia.thumbnailPixels)))
-            guard let self else { return }
+            guard let self else {
+                // The model was let go while the picture was written: nothing else will remove the file.
+                if case .success(let url) = written { folder.remove(url) }
+                return
+            }
             form.takingScreenshot = false
             switch written {
             case .success(let url):
@@ -260,6 +268,7 @@ final class SendFeedbackModel {
                 form.attachments.add(attachment)
                 thumbnails[attachment.id] = thumbnail
             case .failure(let error):
+                guard !closed else { return }
                 fail(String(localized: "Screenshot not taken", table: "Feedback"), error.localizedDescription)
             }
         }
@@ -269,8 +278,10 @@ final class SendFeedbackModel {
         let image: UIImage
     }
 
-    private nonisolated static func writePNG(_ image: UIImage, into folder: SendFeedbackFolder) throws -> URL {
-        guard let data = image.pngData() else { throw CocoaError(.fileWriteUnknown) }
+    private nonisolated static func writePNG(
+        _ image: UIImage, into folder: SendFeedbackFolder, encode: @Sendable (UIImage) -> Data?
+    ) throws -> URL {
+        guard let data = encode(image) else { throw CocoaError(.fileWriteUnknown) }
         let url = try folder.reserve("screenshot.png")
         try data.write(to: url)
         return url
@@ -425,8 +436,8 @@ final class SendFeedbackModel {
         fileBusy = nil
         fileCancellation = nil
         form.addingFiles = false
-        // A copy that was still under way as the sheet closed may have made its folder again.
-        if closed { folder.removeAll() }
+        // A copy that was still under way as the sheet closed finds the folder disposed of; it leaves nothing.
+        if closed { folder.dispose() }
         guard !refusals.isEmpty, !closed else { return }
         failure = Self.fileFailure(refusals, device: app.host.name)
     }
@@ -788,7 +799,7 @@ final class SendFeedbackModel {
         for item in form.attachments.items where item.inPlace { scopes.release(item.id) }
         pickedFolders.forEach { $0.discard() }
         pickedFolders = []
-        folder.removeAll()
+        folder.dispose()
         try? FileManager.default.removeItem(at: staging.incoming)
     }
 

@@ -62,6 +62,8 @@ nonisolated final class SendFeedbackFolder: @unchecked Sendable {
     /// The names handed out, as `SendFeedbackNames.key` writes them: two names that differ only in their
     /// letters' case or in how an accent is composed are one name to a mail and to a volume that ignores both.
     private var reserved: Set<String> = []
+    /// The folder was disposed of: its draft ended, so it takes no file any more (`dispose`).
+    private var disposed = false
 
     init(url: URL, freeBytes: @escaping @Sendable (URL) -> UInt64? = SendFeedbackStaging.liveFreeBytes) {
         self.url = url
@@ -72,6 +74,8 @@ nonisolated final class SendFeedbackFolder: @unchecked Sendable {
     /// folder in place; nothing is written yet.
     func reserve(_ name: String) throws -> URL {
         try lock.withLock {
+            // A writer that was still under way as its draft ended must not make the folder again.
+            guard !disposed else { throw SendFeedbackFileRefusal.cancelled }
             try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
             let present = Set((try? FileManager.default.contentsOfDirectory(atPath: url.path))?.map(SendFeedbackNames.key) ?? [])
             var candidate = Self.safeName(name)
@@ -206,6 +210,16 @@ nonisolated final class SendFeedbackFolder: @unchecked Sendable {
     /// Removes the folder and what is in it.
     func removeAll() {
         lock.withLock {
+            reserved = []
+            try? FileManager.default.removeItem(at: url)
+        }
+    }
+
+    /// Removes the folder and what is in it for good: the draft it belongs to ended, so a file that is
+    /// still being written (a screenshot's PNG, a copy) finds no path to take and nothing stays behind.
+    func dispose() {
+        lock.withLock {
+            disposed = true
             reserved = []
             try? FileManager.default.removeItem(at: url)
         }

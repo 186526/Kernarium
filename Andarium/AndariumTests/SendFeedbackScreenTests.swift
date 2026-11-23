@@ -111,6 +111,11 @@ struct SendFeedbackScreenTests {
         private var open = false
         func release() { lock.withLock { open = true } }
         var isOpen: Bool { lock.withLock { open } }
+        /// Waits until it is released, or 20 s: a test that never releases it fails on what it checks.
+        func wait() {
+            let deadline = ContinuousClock.now + .seconds(20)
+            while !isOpen && ContinuousClock.now < deadline { usleep(2000) }
+        }
     }
 
     // MARK: Entrances
@@ -332,6 +337,32 @@ struct SendFeedbackScreenTests {
         #expect(await eventually { sheet.thumbnails[shot.id] != nil })
         #expect(!sheet.state.takingScreenshot)
         sheet.close()
+    }
+
+    /// The writer encodes the picture off the main thread and only then reserves its path in the sheet's folder.
+    /// A sheet discarded in between (and, in the second case, let go of too) must not have the folder made again
+    /// with a PNG in it: nothing is left behind, with or without a model to clean up.
+    @Test(arguments: [false, true])
+    func aScreenshotStillBeingWrittenWhenTheDraftIsDiscardedLeavesNothingBehind(modelLetGo: Bool) async throws {
+        let gate = Gate()
+        let fixture = fixture()
+        // The picture is encoded off the main thread, before the path is reserved: hold it there.
+        fixture.app.feedbackServices.encodeScreenshot = { image in
+            gate.wait()
+            return image.pngData()
+        }
+        var sheet: SendFeedbackModel? = fixture.sheet()
+        let folder = try #require(sheet).folder.url
+        try #require(sheet).takeScreenshot()
+        let writing = try #require(sheet?.screenshotWriting)
+        sheet?.close()
+        if modelLetGo { sheet = nil }
+        gate.release()
+        await writing.value
+        #expect(!FileManager.default.fileExists(atPath: folder.path), "no folder and no PNG after the draft ended")
+        #expect(sheet?.form.attachments.isEmpty ?? true && sheet?.failure == nil)
+        gate.release()
+        sheet?.close()
     }
 
     @Test func aDisplayThatIsNotThereGivesAnAlertAndNoRow() {
