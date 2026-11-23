@@ -37,8 +37,8 @@ static_assert((translation_mode_tbi & svcr_mask) == 0);
 /* A translation's key: its guest PC with its mode (above). The SVCR mode
  * is in the two low bits, which every PC that reaches a translation leaves
  * clear; the top-byte-ignore bit is aarch32::a64_tbi_key_bit, which no
- * user PC reaches. The block cache, the shared cache, every link record and
- * every indirect site use the key, so code compiled for one mode only ever
+ * user PC reaches. The block cache, every link record and every indirect
+ * site use the key, so code compiled for one mode only ever
  * runs, links or chains in that mode. A mode-0 key is its PC.
  */
 [[nodiscard]] constexpr std::uint64_t
@@ -150,9 +150,9 @@ unpack_jit_result(std::uint64_t result) noexcept {
 /*
  * A translation has two executor-owned link operands: a direct successor key
  * whose mutable descriptor is regenerated beside the installed code, and an
- * indirect-link site. Canonical shared words zero both pointer cells and retain
- * only their neutral guest keys. Recording the cells lets every executor
- * recreate its private link state while reusing decode and emission work.
+ * indirect-link site. Recording the literal cell of each, with the neutral
+ * guest key it resolves from, lets the arena point the stored code at the
+ * executor's current link records.
  */
 enum class JitRelocationKind : std::uint8_t {
   direct_link,

@@ -43,24 +43,22 @@ struct GraphicsNoticeBanner: View {
 
 /// The banners over the top of the session when the model has a notice to
 /// show: iOS denying Andarium the network, the guest's graphics memory, the
-/// lowered frame rate and the camera (paused for other apps sharing the
-/// screen, or off when the guest opens it), one below the other in that order,
-/// below the statistics capsule when that is up. The stack is one column at the
+/// lowered frame rate, the camera (paused for other apps sharing the
+/// screen, or off when the guest opens it) and the location (Android asked
+/// for it while Location is off, and the confirmation after Turn On), one
+/// below the other in that order, below the statistics capsule when that is up. The stack is one column at the
 /// top, each banner as wide as its words, clear of the side keys and the
 /// capsule.
 ///
 /// The column is plain while it fits the room it is given, so a tap beside the
 /// banners reaches the guest. When the notices are together taller than the
-/// room (a short window), it scrolls instead, no wider than the banners and no
-/// taller than the room, so every Dismiss can be reached and the side keys stay
-/// tappable.
+/// room (a short window), it scrolls instead, wider than the banners and
+/// taller than the room only by the room their shadow needs, so every Dismiss
+/// can be reached and the side keys stay tappable.
 struct SessionNoticesOverlay: View {
     @Environment(AppModel.self) private var model
     @Environment(\.heatQuestionPatience) private var patience
     @Environment(\.alertIsUp) private var alertIsUp
-
-    /// The side padding every banner draws itself with.
-    private static let bannerInset: CGFloat = 24
 
     var body: some View {
         let denial = model.networkDenialShowing
@@ -68,22 +66,17 @@ struct SessionNoticesOverlay: View {
         let failure = model.androidApps.open.banner
         let showing = denial != nil || model.graphicsNotice.isShowing || model.thermalNotice.isShowing
             || model.cameraNoticeShowing || opening != nil || failure != nil
-        ViewThatFits(in: .vertical) {
+            || model.locationBanner != nil || model.locationConfirmationShowing
+        NoticeColumn {
             column(denial: denial, opening: opening, failure: failure)
-            ScrollView(.vertical) {
-                // The scroll view is as wide as the glass, and not the
-                // padding around it, which would take touches too.
-                column(denial: denial, opening: opening, failure: failure)
-                    .padding(.horizontal, -Self.bannerInset)
-            }
-            .scrollBounceBehavior(.basedOnSize)
-            .padding(.horizontal, Self.bannerInset)
         }
         .padding(.top, showing ? StatsPlacement.noticeTop(statsShowing: model.session.showStats) : 0)
         .animation(.easeInOut(duration: 0.2), value: denial)
         .animation(.easeInOut(duration: 0.2), value: model.graphicsNotice.isShowing)
         .animation(.easeInOut(duration: 0.2), value: model.thermalNotice.isShowing)
         .animation(.easeInOut(duration: 0.2), value: model.cameraNoticeKind)
+        .animation(.easeInOut(duration: 0.2), value: model.locationBanner)
+        .animation(.easeInOut(duration: 0.2), value: model.locationConfirmationShowing)
         .animation(.easeInOut(duration: 0.2), value: opening)
         .animation(.easeInOut(duration: 0.2), value: failure)
         // The thermal notice's words ask before the frame rate limit goes. The
@@ -143,6 +136,18 @@ struct SessionNoticesOverlay: View {
             }
             if let notice = model.cameraNoticeKind {
                 CameraNoticeBanner(notice: notice) { model.dismissCameraNotice() }
+                    .transition(.move(edge: .top).combined(with: .opacity))
+            }
+            if let cause = model.locationBanner {
+                LocationNoticeBanner(
+                    cause: cause,
+                    fix: { cause == .off ? model.turnOnLocationFromNotice() : model.openSettingsFromLocationNotice() },
+                    notNow: { model.dismissLocationNotice() }
+                )
+                .transition(.move(edge: .top).combined(with: .opacity))
+            }
+            if model.locationConfirmationShowing {
+                LocationOnBanner()
                     .transition(.move(edge: .top).combined(with: .opacity))
             }
         }

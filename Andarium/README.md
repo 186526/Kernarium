@@ -681,7 +681,25 @@ address space holds, so this is a fallback.
   shows in the session's state. The guest owns what apps see of it. The row is dimmed and off when iOS refuses, the device restricts
   location or Location Services are off, and says Approximate location, with an
   explanation and Settings, when Precise Location is off. No test reads a real
-  location.
+  location. The session's Settings has no Location row: the switch stays on
+  Home.
+
+  While the switch shows off, an Android that powers the guest's receiver
+  raises a notice over its screen, once in a run of Android
+  (`LocationNoticeBanner`, decided by `LocationNoticeState`): Turn On, which
+  goes the way of Home's switch and asks iOS first when it never has, and Not
+  now, followed by a short "Location is on". Where iOS refuses Andarium, or
+  Location Services are off, its button is Open Settings; a restricted device
+  and an approximate position have no notice. The host learns that the
+  receiver is powered and nothing else, so the notice names no app. It stays
+  while the receiver is powered and 2 s after, and at least 8 s once it came,
+  not counting time Andarium is away, and goes at once when its cause ends.
+  The run's end clears it and Android booting again in the process starts a
+  new run. VoiceOver is told once when it comes. A bug report carries
+  `andarium/location.txt`: the switch as shown, iOS's access and how many
+  times the receiver powered up in the run, never a position, an accuracy, a
+  time of a fix or an app (`LocationReport`). The preview shows each state
+  (`-screen session-location-off`, `-not-allowed`, `-services-off` and `-on`).
 - **Camera.** Camera is a per-guest switch under Capabilities on Home, after
   Microphone; it is off for a new guest and for one stored before. iOS is asked
   for camera access only when the person turns it on. The guest always lists
@@ -1091,9 +1109,12 @@ address space holds, so this is a fallback.
   session share one column, which scrolls when they are together taller than
   its room.
 - **Notices over Android's screen.** The network, graphics memory, heat,
-  camera, app opening and app failing to open notices, and the card that says
-  Android is paused for lack of space (`LowSpaceOverlay`), are read over a
-  screen Android draws and the person cannot choose, so each is an opaque card,
+  camera, location, app opening and app failing to open notices, the card that
+  says Android is paused for lack of space (`LowSpaceOverlay`), the card that
+  asks about Android's screen reader (`ScreenReaderCard`) and the card that
+  covers the screens while a task runs (`BusyOverlay`) are read over a
+  screen the person cannot choose, in a session the one Android draws, so each
+  is an opaque card,
   the colour of the app's other cards with no glass under it, a hairline edge
   (one point with Increase Contrast) and a soft shadow, and its second line is
   the text colour at 62% (75% with Increase Contrast), the text message bar's
@@ -1104,8 +1125,8 @@ address space holds, so this is a fallback.
   (`noticeButtonWords`), and a prominent button's fill in dark mode is the
   accent's light-mode shade under its white words (`noticePrimaryButton`). Every
   word reaches 4.5:1 over any screen. A notice added over Android's screen takes
-  the same modifiers. Glass stays on the side keys and the statistics capsule,
-  which carry no sentence. The preview draws the six notices in one column
+  the same modifiers. Glass stays on the side keys and the statistics capsule.
+  The preview draws the six notices in one column
   (`-screen session-notices`) over a white, a black or a photo-like Android
   screen (`-androidScreen white|black|photo`).
 - **Session ends.** The runtime records how each session ended

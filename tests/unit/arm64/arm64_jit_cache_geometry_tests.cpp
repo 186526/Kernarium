@@ -31,26 +31,20 @@ void geometry_respects_every_supported_executor_count()
 	const auto per_executor_minimum =
 		arm64::minimum_jit_cache_budget_per_executor();
 	const auto minimum = arm64::minimum_jit_cache_budget(1);
-	/* The minimum funds every executor's minimum and nothing else: a tier
-	 * that small does not exist. */
+	/* The minimum funds every executor's minimum and nothing else. */
 	require(per_executor_minimum != 0 && minimum == per_executor_minimum,
 		"the minimum budget is not the executors' minimum");
 	require(!arm64::derive_jit_cache_geometry(minimum - 1U, 1).valid(),
 		"a budget below the true one-executor minimum was accepted");
 	const auto exact = arm64::derive_jit_cache_geometry(minimum, 1);
-	require(exact.valid() &&
-		exact.total_bytes() +
-			arm64::derive_shared_translation_cache_budget(minimum, 1) <=
-			minimum,
+	require(exact.valid() && exact.total_bytes() <= minimum,
 		"the exact one-executor minimum did not fit");
 
 	const auto minimum_for_64 = arm64::minimum_jit_cache_budget(
 		arm64::maximum_jit_cache_executors);
 	const auto exact_64 = arm64::derive_jit_cache_geometry(
 		minimum_for_64, arm64::maximum_jit_cache_executors);
-	const auto shared_64 = arm64::derive_shared_translation_cache_budget(
-		minimum_for_64, arm64::maximum_jit_cache_executors);
-	require(exact_64.valid() && shared_64 == 0 &&
+	require(exact_64.valid() &&
 		minimum_for_64 ==
 			per_executor_minimum * arm64::maximum_jit_cache_executors &&
 		exact_64.total_bytes() * arm64::maximum_jit_cache_executors <=
@@ -70,24 +64,17 @@ void geometry_respects_every_supported_executor_count()
 	 */
 	const auto default_64 = arm64::derive_jit_cache_geometry(
 		128U * mib, arm64::maximum_jit_cache_executors);
-	const auto default_shared =
-		arm64::derive_shared_translation_cache_budget(
-			128U * mib, arm64::maximum_jit_cache_executors);
 	require(default_64.valid() &&
-		default_64.total_bytes() * arm64::maximum_jit_cache_executors +
-			default_shared <= 128U * mib,
+		default_64.total_bytes() * arm64::maximum_jit_cache_executors <=
+			128U * mib,
 		"default guest memory cannot fund 64 JIT executors");
 
 	const auto extreme = arm64::derive_jit_cache_geometry(
 		std::numeric_limits<std::size_t>::max(),
 		arm64::maximum_jit_cache_executors);
-	const auto extreme_shared =
-		arm64::derive_shared_translation_cache_budget(
-			std::numeric_limits<std::size_t>::max(),
-			arm64::maximum_jit_cache_executors);
 	require(extreme.valid() &&
 		extreme.total_bytes() <=
-			(std::numeric_limits<std::size_t>::max() - extreme_shared) /
+			std::numeric_limits<std::size_t>::max() /
 			arm64::maximum_jit_cache_executors,
 		"extreme budget overflowed its per-executor share");
 }
@@ -97,34 +84,24 @@ void representative_geometry_remains_stable_and_bounded()
 	constexpr std::array guest_sizes{4U * gib, 8U * gib, 16U * gib};
 	for (const auto executors : std::array{4U, 10U}) {
 		std::optional<arm64::JitCacheGeometry> expected_geometry;
-		std::size_t preceding_shared = 0;
 		for (const auto guest_bytes : guest_sizes) {
 			const auto total = guest_bytes / 2U;
 			const auto geometry =
 				arm64::derive_jit_cache_geometry(total, executors);
-			const auto shared =
-				arm64::derive_shared_translation_cache_budget(total, executors);
 			require(geometry.valid(), "representative geometry was rejected");
 			require(geometry.total_bytes() <=
 					arm64::default_jit_cache_budget_per_executor,
-				"private executor geometry exceeded its fixed cap");
+				"executor geometry exceeded its fixed cap");
 			if (total >= executors *
 					arm64::default_jit_cache_budget_per_executor) {
 				if (expected_geometry)
 					require(geometry == *expected_geometry,
-						"fully funded private geometry grew with guest memory");
+						"fully funded geometry grew with guest memory");
 				else
 					expected_geometry = geometry;
 			}
-			require((shared != 0) ==
-					(total - geometry.total_bytes() * executors >=
-						arm64::minimum_shared_translation_tier_bytes),
-				"shared cache did not follow its floor");
-			require(shared >= preceding_shared,
-				"shared cache did not grow with guest memory");
-			require(geometry.total_bytes() * executors + shared <= total,
+			require(geometry.total_bytes() * executors <= total,
 				"representative geometry exceeded its executor budget");
-			preceding_shared = shared;
 		}
 	}
 
@@ -135,111 +112,73 @@ void representative_geometry_remains_stable_and_bounded()
 		const auto geometry = arm64::derive_jit_cache_geometry(
 			4U * gib, 10, cap);
 		require(geometry.valid() && geometry.total_bytes() <= cap,
-			"private tuning cap was not respected");
+			"tuning cap was not respected");
 		if (preceding_geometry) {
 			require(geometry.cache_sets >= preceding_geometry->cache_sets &&
 				geometry.arena_bytes >= preceding_geometry->arena_bytes,
-				"larger private cap reduced private geometry");
+				"larger cap reduced geometry");
 		}
 		preceding_geometry = geometry;
 	}
 	require(!arm64::derive_jit_cache_geometry(
 		4U * gib, 10,
 		arm64::maximum_jit_cache_budget_per_executor + 1U).valid(),
-		"private cap above the production ceiling was accepted");
+		"a cap above the production ceiling was accepted");
 }
 
-/* The split of a whole-process budget at every executor count: the private
- * caches take min(cap, budget / executors) each, and the shared tier takes
- * what is left when that reaches its floor and there is a peer to share
- * with. Nothing in it names a platform.
+/* The split of a whole-process budget at every executor count: each executor
+ * takes min(cap, budget / executors), and a budget beyond the caps is not
+ * allocated. Nothing in it names a platform.
  */
-void the_shared_tier_exists_only_above_its_floor()
+void the_budget_splits_by_executor_count_alone()
 {
 	constexpr auto cap = arm64::default_jit_cache_budget_per_executor;
-	constexpr auto floor = arm64::minimum_shared_translation_tier_bytes;
-	static_assert(floor >= 128U * mib && floor <= gib);
 
-	/* Below the cap every byte of the budget is the private caches': what
-	 * rounding leaves of it is less than a mapping granule each, and no tier
-	 * is funded, at any executor count. This is the budget of an iOS device
-	 * (the gadget cache's cap, 160 to 304 MiB, at 1 to 8 vCPUs) and of a
-	 * small Mac guest. */
+	/* Below the cap every byte of the budget is the executors': what
+	 * rounding leaves of it is less than a mapping granule each, at any
+	 * executor count. This is the budget of an iOS device (the gadget cache's
+	 * cap, 160 to 304 MiB, at 1 to 8 vCPUs) and of a small Mac guest. */
 	constexpr std::array device{160U, 192U, 224U, 256U, 272U, 272U, 304U, 304U};
 	for (unsigned executors = 1; executors <= device.size(); ++executors) {
 		const auto total = device[executors - 1U] * mib;
 		const auto geometry = arm64::derive_jit_cache_geometry(total, executors);
 		require(geometry.valid() && geometry.total_bytes() <= total / executors,
-			"a device budget had no private geometry");
-		require(arm64::derive_shared_translation_cache_budget(
-				total, executors) == 0,
-			"a device budget funded a shared tier");
+			"a device budget had no geometry");
 		require(total - geometry.total_bytes() * executors <
 				executors * 64U * 1024U,
-			"the private caches left budget unspent");
+			"the executors left budget unspent");
 	}
-	/* A tier that is off takes nothing from the executors: the same private
-	 * geometry as a budget with only that executor's share. */
+	/* An executor's share is all it sees: the same geometry as a budget with
+	 * only that executor's share. */
 	for (const auto executors : {2U, 4U, 8U}) {
 		const auto total = 256U * mib;
 		require(arm64::derive_jit_cache_geometry(total, executors) ==
 				arm64::derive_jit_cache_geometry(
 					total / executors, 1),
-			"an off tier changed the private geometry");
+			"an executor's geometry depended on the others");
 	}
 
-	/* At the boundary: the budget above which the executors are funded to
-	 * their cap, plus the floor. */
+	/* Above the budget that funds every executor to its cap, geometry does
+	 * not move. */
 	for (const auto executors : {2U, 3U, 4U, 8U, 64U}) {
 		const auto full = executors * cap;
 		const auto geometry = arm64::derive_jit_cache_geometry(full, executors);
-		const auto private_bytes = geometry.total_bytes() * executors;
-		require(geometry.valid() && private_bytes <= full &&
+		require(geometry.valid() &&
+			geometry.total_bytes() * executors <= full &&
 			geometry == arm64::derive_jit_cache_geometry(
-				full + floor, executors) &&
+				full + 768U * mib, executors) &&
 			geometry == arm64::derive_jit_cache_geometry(
-				full + 64U * floor, executors),
-			"the private geometry moved above its cap");
-		const auto boundary = private_bytes + floor;
-		require(arm64::derive_shared_translation_cache_budget(
-				boundary - 1U, executors) == 0,
-			"a tier under its floor was funded");
-		require(arm64::derive_shared_translation_cache_budget(
-				boundary, executors) == floor,
-			"a tier at its floor was not funded");
-		require(arm64::derive_shared_translation_cache_budget(
-				full + 3U * floor, executors) ==
-				full + 3U * floor - private_bytes,
-			"the shared tier did not take the remainder");
-		require(arm64::derive_shared_translation_cache_budget(
-				full, executors) == 0,
-			"a budget of exactly the private caches funded a tier");
+				full + 64U * 768U * mib, executors),
+			"the geometry moved above its cap");
 	}
 
-	/* One executor has no peer: its tier is off whatever the budget. */
-	require(arm64::derive_shared_translation_cache_budget(4U * gib, 1) == 0 &&
-		arm64::derive_shared_translation_cache_budget(
-			std::numeric_limits<std::size_t>::max(), 1) == 0,
-		"a single executor funded a shared tier");
-
-	/* A lowered private cap leaves more to the tier: four executors at
-	 * 32 MiB each spend 128 MiB, and the floor on top of that is funded. */
-	require(arm64::derive_shared_translation_cache_budget(
-			128U * mib + floor, 4, 32U * mib) >= floor,
-		"a lowered private cap did not fund the tier with the difference");
-	require(arm64::derive_shared_translation_cache_budget(
-			128U * mib + floor, 4, 64U * mib) == 0,
-		"a private cap that spends the difference funded a tier");
-
-	/* The Mac's default: half of a 4 GiB guest at four and eight vCPUs. */
-	const auto four = arm64::derive_shared_translation_cache_budget(2U * gib, 4);
-	require(four >= gib && four < gib + 4U * 64U * 1024U,
-		"the Mac default at four vCPUs did not fund a gigabyte of tier");
-	require(arm64::derive_shared_translation_cache_budget(2U * gib, 8) == 0,
-		"the Mac default at eight vCPUs funded a tier");
-	const auto eight = arm64::derive_shared_translation_cache_budget(4U * gib, 8);
-	require(eight >= 2U * gib && eight < 2U * gib + 8U * 64U * 1024U,
-		"eight vCPUs at 8 GiB did not fund the remainder");
+	/* The Mac's default: half of a 4 GiB guest at four and eight vCPUs, and
+	 * of an 8 GiB guest at eight. */
+	const auto capped = arm64::derive_jit_cache_geometry(cap, 1);
+	require(arm64::derive_jit_cache_geometry(2U * gib, 4) == capped &&
+		arm64::derive_jit_cache_geometry(2U * gib, 8) == capped &&
+		arm64::derive_jit_cache_geometry(4U * gib, 8) == capped,
+		"the Mac default did not give each executor its capped geometry");
 }
 
 void publication_is_an_atomic_first_valid_pair()
@@ -476,7 +415,7 @@ int main()
 	try {
 		geometry_respects_every_supported_executor_count();
 		representative_geometry_remains_stable_and_bounded();
-		the_shared_tier_exists_only_above_its_floor();
+		the_budget_splits_by_executor_count_alone();
 		publication_is_an_atomic_first_valid_pair();
 		one_jit_run_session_is_admitted_at_a_time();
 		a_standalone_executor_lease_is_excluded_by_a_managed_session();
