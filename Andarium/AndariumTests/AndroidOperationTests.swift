@@ -638,6 +638,50 @@ struct AdbOverNetworkModelTests {
         model.setAdbOverNetwork(false)
     }
 
+    @Test func aListenerThatEndedOnItsOwnIsOpenedAgainWhileTheApplicationIsActive() async {
+        let (model, driver) = running()
+        await model.refreshUsbDebugging()
+        model.setAdbOverNetwork(true)
+        #expect(driver.starts == 1 && driver.listening)
+        // A listener that is up is left alone.
+        model.reopenAdbListenerIfLost()
+        #expect(driver.starts == 1)
+        // iOS ends the listening socket while Andarium is away: nothing is
+        // opened until it is active again, and then at once.
+        model.applicationActive = false
+        driver.endListenerByItself()
+        model.reopenAdbListenerIfLost()
+        #expect(driver.starts == 1 && model.session.adb, "the switch stays on and nothing opens while inactive")
+        model.applicationActive = true
+        #expect(driver.starts == 2 && driver.listening && model.session.adb && model.session.adbProblem == nil)
+        // It ends while the application is active: told by the bridge.
+        driver.endListenerByItself()
+        model.reopenAdbListenerIfLost()
+        #expect(driver.starts == 3 && driver.listening)
+        // Nothing is opened for a switch that is off.
+        model.setAdbOverNetwork(false)
+        model.reopenAdbListenerIfLost()
+        #expect(driver.starts == 3 && !driver.listening)
+    }
+
+    @Test func aListenerThatCannotBeOpenedAgainSwitchesItOffAndSaysWhy() async {
+        let (model, driver) = running()
+        await model.refreshUsbDebugging()
+        model.setAdbOverNetwork(true)
+        driver.endListenerByItself()
+        driver.startError = AdbError.io(EADDRINUSE)
+        model.reopenAdbListenerIfLost()
+        #expect(!model.session.adb && !driver.listening)
+        #expect(model.session.adbProblem == "Port 5555 is already in use on this device.")
+        driver.endListenerByItself()
+        model.setAdbOverNetwork(true)
+        #expect(!model.session.adb, "the same error stops the next start too")
+        driver.startError = nil
+        model.setAdbOverNetwork(true)
+        #expect(model.session.adb && model.session.adbProblem == nil)
+        model.setAdbOverNetwork(false)
+    }
+
     @Test func aPortInUseIsSaidAndTheToggleStaysOff() async {
         let (model, driver) = running()
         await model.refreshUsbDebugging()

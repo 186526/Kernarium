@@ -597,6 +597,113 @@ struct AdbNetworkBridgeTests {
         #expect(!second.isRunning)
     }
 
+    // MARK: A listener that fails on its own
+
+    /// Takes connections off the listener until told to fail, then fails the
+    /// way `accept(2)` does on a listener the system has ended.
+    private final class FailingAccept: @unchecked Sendable {
+        private let lock = NSLock()
+        private var failing = false
+
+        func fail(_ on: Bool) { lock.withLock { failing = on } }
+
+        func accept(_ listener: Int32) -> Int32 {
+            if lock.withLock({ failing }) {
+                errno = EBADF
+                return -1
+            }
+            return Darwin.accept(listener, nil, nil)
+        }
+    }
+
+    private func bridge(
+        _ guest: LoopbackGuest, _ accepting: FailingAccept, ended: DispatchSemaphore, port: UInt16 = 0
+    ) -> AdbNetworkBridge {
+        AdbNetworkBridge(
+            port: port, maxPeers: AdbNetworkBridge.defaultMaxPeers, opener: guest,
+            onListenerEnded: { ended.signal() }, acceptConnection: accepting.accept)
+    }
+
+    /// The next connection finds a listener that cannot accept: the loop
+    /// ends, the listener closes, and the bridge is told. The connection that
+    /// triggered it is reset with the listener.
+    private func failListener(_ accepting: FailingAccept, port: UInt16) {
+        accepting.fail(true)
+        // The reset can come before the connect has returned.
+        if let trigger = try? Computer(port: port) { #expect(trigger.sawEnd()) }
+    }
+
+    @Test func aListenerThatFailsIsOpenedAgainWithTheConnectionsAlreadyMade() throws {
+        let ended = DispatchSemaphore(value: 0)
+        let accepting = FailingAccept()
+        let guest = LoopbackGuest(handler: LoopbackGuest.echo)
+        let bridge = bridge(guest, accepting, ended: ended)
+        let port = try bridge.start()
+        defer { bridge.stop() }
+        let first = try Computer(port: port)
+        #expect(first.send(Data("one".utf8)) && first.receive(count: 3) == Data("one".utf8))
+        #expect(bridge.isListening)
+        failListener(accepting, port: port)
+        // The bridge says so once, and stops claiming to listen.
+        #expect(ended.wait(timeout: .now() + 10) == .success)
+        #expect(bridge.isRunning && !bridge.isListening)
+        #expect(throws: AdbError.io(ECONNREFUSED)) { try Computer(port: port) }
+        // The connection made before goes on.
+        #expect(first.send(Data("two".utf8)) && first.receive(count: 3) == Data("two".utf8))
+        #expect(bridge.peerCount == 1)
+        // Starting again opens a listener on the same port, which serves.
+        accepting.fail(false)
+        #expect(try bridge.start() == port)
+        #expect(bridge.isListening)
+        let second = try Computer(port: port)
+        #expect(second.send(Data("new".utf8)) && second.receive(count: 3) == Data("new".utf8))
+        #expect(bridge.peerCount == 2 && guest.streamsOpened == 2)
+        // Starting a listening bridge changes nothing, and it stops cleanly:
+        // both connections end and the port is free.
+        #expect(try bridge.start() == port)
+        bridge.stop()
+        #expect(first.sawEnd() && second.sawEnd())
+        #expect(bridge.waitUntilIdle(timeout: .seconds(10)))
+        #expect(!bridge.isRunning && !bridge.isListening && bridge.peerCount == 0)
+        #expect(throws: AdbError.io(ECONNREFUSED)) { try Computer(port: port) }
+        // The failure was reported once: not again for the stop or the new loop.
+        #expect(ended.wait(timeout: .now() + 0.2) == .timedOut)
+    }
+
+    @Test func stoppingAListenerThatFailedNeitherCrashesNorSaysItEndedAgain() throws {
+        let ended = DispatchSemaphore(value: 0)
+        let accepting = FailingAccept()
+        let bridge = bridge(LoopbackGuest(handler: LoopbackGuest.echo), accepting, ended: ended)
+        let port = try bridge.start()
+        failListener(accepting, port: port)
+        #expect(ended.wait(timeout: .now() + 10) == .success)
+        // The loop closed its end of the wake pipe: the stop must not write to it.
+        bridge.stop()
+        #expect(!bridge.isRunning && bridge.waitUntilIdle(timeout: .seconds(10)))
+        // A stop that is asked for is not a failure, and the bridge starts anew.
+        accepting.fail(false)
+        #expect(try bridge.start() == bridge.start())
+        bridge.stop()
+        #expect(ended.wait(timeout: .now() + 0.2) == .timedOut)
+    }
+
+    @Test func aListenerThatCannotBeOpenedAgainSaysSo() throws {
+        let ended = DispatchSemaphore(value: 0)
+        let accepting = FailingAccept()
+        let guest = LoopbackGuest(handler: LoopbackGuest.echo)
+        let bridge = bridge(guest, accepting, ended: ended)
+        let port = try bridge.start()
+        defer { bridge.stop() }
+        failListener(accepting, port: port)
+        #expect(ended.wait(timeout: .now() + 10) == .success)
+        // Another process takes the port meanwhile.
+        let taker = AdbNetworkBridge(port: port, opener: guest)
+        #expect(try taker.start() == port)
+        defer { taker.stop() }
+        #expect(throws: AdbError.io(EADDRINUSE)) { try bridge.start() }
+        #expect(bridge.isRunning && !bridge.isListening)
+    }
+
     // MARK: Clients on the device itself
 
     /// A process of the device, another application or the Mac's own adb for

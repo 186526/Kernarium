@@ -399,6 +399,10 @@ final class StubDriver: RuntimeDriver {
         connectedComputers = 0
     }
     func localNetworkAddress() -> String? { address }
+    var adbListening: Bool { listening }
+    /// The listener ends on its own, as iOS can end a listening socket while
+    /// the application is suspended.
+    func endListenerByItself() { listening = false }
 }
 
 /// The update, interrupted-update (Start retries, Restore, Erase) and

@@ -42,9 +42,18 @@ public final class AdbNetworkBridge: @unchecked Sendable {
     private let port: UInt16
     private let maxPeers: Int
     private let opener: any GuestStreamOpener
+    private let listenerEnded: (@Sendable () -> Void)?
+    private let acceptConnection: @Sendable (Int32) -> Int32
 
     private let lock = NSLock()
     private var running = false
+    /// The accept loop of the current listener is alive. It ends on its own
+    /// when the listener fails (iOS can end a listening socket while the
+    /// application is suspended), and `start()` then opens it again.
+    private var listening = false
+    /// Names the current accept loop, so that a loop that ended long ago
+    /// cannot mark a newer one as ended.
+    private var generation = 0
     private var boundPort: UInt16 = 0
     private var wakeWriter: Int32 = -1
     private var links: [ObjectIdentifier: Link] = [:]
@@ -53,14 +62,31 @@ public final class AdbNetworkBridge: @unchecked Sendable {
     private let threadsIdle = NSCondition()
     private var threads = 0
 
-    /// `port` 0 asks for any free port, which tests use.
-    public init(
+    /// `port` 0 asks for any free port, which tests use. `onListenerEnded`
+    /// runs, on a thread of the bridge, when the listener fails on its own;
+    /// the connections already made go on, and `start()` opens a new listener
+    /// on the same port. It does not run for `stop()`.
+    public convenience init(
         port: UInt16 = AdbNetworkBridge.defaultPort, maxPeers: Int = AdbNetworkBridge.defaultMaxPeers,
-        opener: any GuestStreamOpener
+        opener: any GuestStreamOpener, onListenerEnded: (@Sendable () -> Void)? = nil
+    ) {
+        self.init(
+            port: port, maxPeers: maxPeers, opener: opener, onListenerEnded: onListenerEnded,
+            acceptConnection: { Darwin.accept($0, nil, nil) })
+    }
+
+    /// `acceptConnection` takes the next connection off the listener, as
+    /// `accept(2)` does; a test makes it fail the way a listener does when the
+    /// system has ended it, which no call from outside can do on Darwin.
+    init(
+        port: UInt16, maxPeers: Int, opener: any GuestStreamOpener, onListenerEnded: (@Sendable () -> Void)?,
+        acceptConnection: @escaping @Sendable (Int32) -> Int32
     ) {
         self.port = port
         self.maxPeers = maxPeers
         self.opener = opener
+        self.listenerEnded = onListenerEnded
+        self.acceptConnection = acceptConnection
     }
 
     /// The number of clients connected now.
@@ -68,14 +94,20 @@ public final class AdbNetworkBridge: @unchecked Sendable {
 
     public var isRunning: Bool { lock.withLock { running } }
 
+    /// The listener is open: started, not stopped, and not ended by a
+    /// failure of its own.
+    public var isListening: Bool { lock.withLock { running && listening } }
+
     /// Binds the listener on every IPv4 address and starts accepting. Returns
     /// the port bound. Throws `AdbError.io(EADDRINUSE)` when another
-    /// listener holds the port. Starting a running bridge changes nothing.
+    /// listener holds the port. Starting a listening bridge changes nothing;
+    /// starting one whose listener ended on its own opens a new listener on
+    /// the port it had and keeps the connections already made.
     @discardableResult
     public func start() throws -> UInt16 {
         try lock.withLock { () throws -> UInt16 in
-            if running { return boundPort }
-            let listener = try Self.makeListener(port: port)
+            if running && listening { return boundPort }
+            let listener = try Self.makeListener(port: running ? boundPort : port)
             var pipeEnds: [Int32] = [-1, -1]
             guard pipe(&pipeEnds) == 0 else {
                 let code = errno
@@ -93,14 +125,18 @@ public final class AdbNetworkBridge: @unchecked Sendable {
                 throw error
             }
             running = true
+            listening = true
             boundPort = bound
             wakeWriter = pipeEnds[1]
+            generation += 1
+            let mine = generation
             let finished = DispatchSemaphore(value: 0)
             acceptFinished = finished
             spawn(name: "andarium-adb-listener") { [self] in
                 acceptLoop(listener: listener, wake: wakeReader)
                 Darwin.close(listener)
                 Darwin.close(wakeReader)
+                acceptLoopEnded(generation: mine)
                 finished.signal()
             }
             return bound
@@ -113,6 +149,7 @@ public final class AdbNetworkBridge: @unchecked Sendable {
         let taken: (links: [Link], writer: Int32, finished: DispatchSemaphore?)? = lock.withLock {
             guard running else { return nil }
             running = false
+            listening = false
             let writer = wakeWriter
             wakeWriter = -1
             let finished = acceptFinished
@@ -120,9 +157,12 @@ public final class AdbNetworkBridge: @unchecked Sendable {
             return (Array(links.values), writer, finished)
         }
         guard let taken else { return }
-        var byte: UInt8 = 1
-        _ = Darwin.write(taken.writer, &byte, 1)
-        Darwin.close(taken.writer)
+        // A loop that ended by itself has closed its end of the pipe already.
+        if taken.writer >= 0 {
+            var byte: UInt8 = 1
+            _ = Darwin.write(taken.writer, &byte, 1)
+            Darwin.close(taken.writer)
+        }
         for link in taken.links { link.abort() }
         _ = taken.finished?.wait(timeout: .now() + 2)
     }
@@ -180,6 +220,24 @@ public final class AdbNetworkBridge: @unchecked Sendable {
         return UInt16(bigEndian: address.sin_port)
     }
 
+    /// The accept loop of `generation` has returned and closed the listener.
+    /// For a stop, or a loop that a restart replaced, nothing is left to say;
+    /// otherwise the listener failed on its own: the bridge is not listening
+    /// any more, and whoever asked for a listener is told.
+    private func acceptLoopEnded(generation ended: Int) {
+        let tell: (@Sendable () -> Void)? = lock.withLock {
+            guard running, ended == generation else { return nil }
+            listening = false
+            // No loop reads the wake pipe now: a write to it would raise SIGPIPE.
+            if wakeWriter >= 0 {
+                Darwin.close(wakeWriter)
+                wakeWriter = -1
+            }
+            return listenerEnded
+        }
+        tell?()
+    }
+
     private func acceptLoop(listener: Int32, wake: Int32) {
         var fds = [
             pollfd(fd: listener, events: Int16(POLLIN), revents: 0),
@@ -198,7 +256,7 @@ public final class AdbNetworkBridge: @unchecked Sendable {
                 if fds[0].revents != 0 { return }
                 continue
             }
-            let peer = accept(listener, nil, nil)
+            let peer = acceptConnection(listener)
             if peer < 0 {
                 switch errno {
                 case EINTR, EAGAIN, ECONNABORTED, EPROTO:

@@ -1045,8 +1045,13 @@ final class LiveRuntime: RuntimeDriver {
     // MARK: ADB over network
 
     /// The listener on the network addresses, whose every connection is
-    /// joined to a fresh stream to the guest's adbd.
-    private let network = AdbNetworkBridge(opener: VsockConnector())
+    /// joined to a fresh stream to the guest's adbd. A listener that ends on
+    /// its own is opened again by the model while the application is active.
+    private lazy var network = AdbNetworkBridge(
+        opener: VsockConnector(),
+        onListenerEnded: { [weak self] in
+            Task { @MainActor in self?.model?.reopenAdbListenerIfLost() }
+        })
 
     func startAdbOverNetwork() throws {
         try network.start()
@@ -1055,6 +1060,8 @@ final class LiveRuntime: RuntimeDriver {
     func stopAdbOverNetwork() {
         network.stop()
     }
+
+    var adbListening: Bool { network.isListening }
 
     func localNetworkAddress() -> String? {
         LanAddress.current()

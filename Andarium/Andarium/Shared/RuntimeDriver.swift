@@ -223,6 +223,10 @@ protocol RuntimeDriver: AnyObject, OldAppsSource, AndroidAppsSource {
     func startAdbOverNetwork() throws
     /// Closes the listener and every computer's connection through it.
     func stopAdbOverNetwork()
+    /// The listener is open. It is not after it ended on its own (iOS can end
+    /// a listening socket while the application is suspended); starting it
+    /// again opens a new one and keeps the connections already made.
+    var adbListening: Bool { get }
     /// The device's IPv4 address on a local network, which a computer
     /// connects to; nil without one.
     func localNetworkAddress() -> String?

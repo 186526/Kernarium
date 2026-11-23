@@ -809,6 +809,7 @@ final class AppModel {
                 refreshGraphicsNotice()
                 refreshNetworkWatch()
                 refreshJit()
+                if applicationActive { reopenAdbListenerIfLost() }
             }
         }
     }
@@ -1333,6 +1334,22 @@ final class AppModel {
             session.adbAddress = driver?.localNetworkAddress() ?? (driver == nil ? SessionState.previewAddress : nil)
         }
         watchAdbOverNetwork()
+    }
+
+    /// The listener ended on its own, which iOS can do to a listening socket
+    /// while the application is suspended: while the switch is on and Android
+    /// runs, it is opened again once the application is active, with the
+    /// connections already made. When that cannot be done the switch goes off
+    /// and says why, as a start that failed does.
+    func reopenAdbListenerIfLost() {
+        guard session.adb, applicationActive, case .running(.normal) = phase, let driver, !driver.adbListening
+        else { return }
+        do {
+            try driver.startAdbOverNetwork()
+        } catch {
+            stopAdbOverNetwork()
+            session.adbProblem = AdbNetworkMessages.cannotStart(error)
+        }
     }
 
     /// Closes the listener and switches the toggle off.
