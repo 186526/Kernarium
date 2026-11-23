@@ -1405,51 +1405,6 @@ class EntryTableTests(unittest.TestCase):
             A.ldrsw_imm(0, 1, 6)
 
 
-class PageGateSharingTests(unittest.TestCase):
-    """A direct branch to another text page goes through that page's gate;
-    a later function within reach of an earlier function's gate for the same
-    target uses it instead of emitting its own."""
-
-    def build(self):
-        # Page 0: two one-word functions that branch to the same word of page
-        # 1 (word 1024) and a padding function; page 1: a ret.
-        def branch(word: int) -> int:
-            return 0x14000000 | ((1024 - word) & 0x3ffffff)
-        words = [branch(0), branch(1)] + [NOP] * (1022 + 1024)
-        words[1024] = RET
-        functions = [(0, 4), (4, 8), (8, 4096), (4096, 4 * 1024 + 4)]
-        library = library_of(words, functions)
-        built = library.build([1] * ((4 * len(words) + 4095) // 4096))
-        return library, built
-
-    def gates(self, library) -> list[str]:
-        return sorted(name for name in library.asm._labels
-                      if name.startswith(f"L{library.index}PG"))
-
-    def test_two_functions_share_one_gate_within_reach(self) -> None:
-        library, built = self.build()
-        self.assertEqual(len(self.gates(library)), 1)
-        self.assertEqual(library.stats.census["other"], 0)
-        self.assertEqual(sum(library.stats.census.values()),
-                         len(built["unit"]))
-        # Both branches land on the one gate.
-        gate = library.asm.label_address(self.gates(library)[0])
-        for word in (0, 1):
-            offset = library.table_base + 4 * word
-            site = library.asm.label_address(library.lab("E", offset))
-            (value,) = struct.unpack_from("<I", built["unit"], site)
-            delta = value & 0x3ffffff
-            delta -= (1 << 26) if delta >> 25 else 0
-            self.assertEqual(value >> 26, 0b000101)
-            self.assertEqual(site + 4 * delta, gate)
-
-    def test_a_gate_out_of_reach_is_emitted_again(self) -> None:
-        with mock.patch.object(rewrite, "XB_SHARE_WORDS", 4):
-            library, _ = self.build()
-        # Each of the three functions that reach the page emits its own.
-        self.assertEqual(len(self.gates(library)), 3)
-
-
 class HostPredictedReturnTests(unittest.TestCase):
     """A call is a host `bl` to a stub that sets the guest's x30 and goes on
     to the callee, and a guest `ret` ends in a host `ret`, so the host's

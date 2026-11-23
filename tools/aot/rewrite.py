@@ -561,7 +561,6 @@ class Library:
         # word the stub starts at). A later function branches to one within
         # reach instead of emitting its own.
         self.xb_emitted: dict[int, tuple[str, int]] = {}
-        self.pg_emitted: dict[int, tuple[str, int]] = {}
         # The refill routines the cold miss stubs enter: (kind, bytes,
         # chunk of the entry table, whether the probe left the address of
         # the first byte rather than the last).
@@ -787,24 +786,14 @@ class Library:
             # A target on another text page goes through that page's gate:
             # the page must have matched its stored hash.
             if target // PAGE != self.cur // PAGE:
-                return self.pg_ref(target)
+                self.fn_pg.add(target)
+                return self.pg_label(target)
             return self.direct_label(target)
         return self.xb_ref(target)
 
     def direct_label(self, target: int) -> str:
         # The branch charges the budget where the target is a charge point.
         return self.lab("G" if target in self.charge else "E", target)
-
-    def pg_ref(self, target: int) -> str:
-        """The gate of `target`'s page: the one an earlier function emitted
-        when it is behind this word within the reach of a conditional
-        branch, else this function's own (emitted after its code)."""
-        emitted = self.pg_emitted.get(target)
-        if emitted is not None and \
-                len(self.asm._w) - emitted[1] < XB_SHARE_WORDS:
-            return emitted[0]
-        self.fn_pg.add(target)
-        return self.pg_label(target)
 
     def pg_label(self, target: int) -> str:
         return f"L{self.index}PG{self.fn_start:x}_{target:x}"
@@ -859,7 +848,6 @@ class Library:
         """
         asm = self.asm = A.Assembler()
         self.xb_emitted = {}
-        self.pg_emitted = {}
         self.refill_used = set()
         asm.label("UNIT")
         emit_exits(asm, self)
@@ -2036,7 +2024,6 @@ class Library:
         # branch-exit stubs they leave by).
         for target in sorted(self.fn_pg):
             asm.label(self.pg_label(target))
-            self.pg_emitted[target] = (self.pg_label(target), len(asm._w))
             before = len(asm._w)
             self.page_test(target)
             asm.b(self.direct_label(target))
