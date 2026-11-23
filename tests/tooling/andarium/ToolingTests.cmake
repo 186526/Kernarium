@@ -91,8 +91,8 @@ uml_add_tooling_test(
 
 # The document pickers open the files a person picks as copies: no fileImporter
 # in the application, no document picker without `asCopy: true` outside
-# Shared/CopyDocumentPicker.swift, and both call sites present the copy-mode
-# picker. The fixtures change one source each; the build phase "Check document
+# Shared/CopyDocumentPicker.swift, and each of its three call sites presents
+# the copy-mode picker. The fixtures change one source each; the build phase "Check document
 # pickers" runs the check on every build.
 uml_add_tooling_test(
     NAME andarium-document-pickers

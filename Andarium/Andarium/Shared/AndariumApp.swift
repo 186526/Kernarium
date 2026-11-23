@@ -36,8 +36,7 @@ final class AndariumProcess {
 
     /// What a process that ended left in the temporary directory is of no use: a
     /// report staged for sharing, a file staged for an export, the copies of a
-    /// pick, and what an older build staged for a feedback draft. A test gives
-    /// a root of its own.
+    /// pick, and what a feedback draft staged. A test gives a root of its own.
     static func sweepLeftovers(in temporary: URL = FileManager.default.temporaryDirectory) {
         BugReportStaging.sweep(in: temporary)
         GuestFileStaging.sweep(in: temporary)

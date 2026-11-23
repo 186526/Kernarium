@@ -12,13 +12,13 @@
 #include "../../GuestHost/Config/Signing.xcconfig"
 #include "../../GuestHost/Config/Update.xcconfig"
 
-// Send feedback, an email sheet from Info and Settings, exists only in a build
-// whose maker has the ignored Feedback.local.xcconfig beside this file
-// (Feedback.local.xcconfig.example) with a receiver address, so a fork or a
-// clone carries none of it and no address. FEEDBACK_ADDRESS is that address in
-// every configuration; a non-empty one adds the FEEDBACK_MAIL compilation
-// condition, puts the address in Info.plist and builds the Feedback string
-// table. The tests and the screen captures state
+// Send feedback, an email sheet from Home's menu, Settings and the slow-start
+// notice, exists only in a build whose maker has the ignored
+// Feedback.local.xcconfig beside this file (Feedback.local.xcconfig.example)
+// with a receiver address, so a fork or a clone carries none of it and no
+// address. FEEDBACK_ADDRESS is that address in every configuration; a
+// non-empty one adds the FEEDBACK_MAIL compilation condition, puts the address
+// in Info.plist and builds the Feedback string table. The tests and the screen captures state
 // `FEEDBACK_ADDRESS=feedback@example.com` on the xcodebuild command line, which
 // wins over the local file, so none of them carries the maker's address.
 // AndariumPreview sets FEEDBACK_ADDRESS empty itself, so it takes that
