@@ -370,9 +370,10 @@ init set the answer property. The host's adb shell cannot do this work: the
 overlay manager refuses it a fabricated overlay by uid.
 
 A request is parsed and range-checked for the display it arrives on before
-anything reaches the framework: the cutout string that the framework's path
-parser reads is built from validated integers by one template, and no text of
-the host's goes into it. The shape goes into one of two fabricated overlays of
+anything reaches the framework (the status bar keeps half of the display's
+short side between the corner paddings, as the display turns): the cutout
+string that the framework's path parser reads is built from validated
+integers by one template, and no text of the host's goes into it. The shape goes into one of two fabricated overlays of
 the `android` package (`edges_a`, `edges_b`), five resources in all: the
 two cutout strings (centre-relative pixels, empty for corners only) and the
 three rounded-corner dimensions. The helper records a trial, enables the new
@@ -381,7 +382,9 @@ overlay and disables the old in one transaction, and then reads the display
 mode and rotation until it contains the shape asked for. A shape that does not
 verify is rolled back in one transaction and quarantined, so a request that
 fails twice is refused until the image changes. A check request only verifies,
-and nothing but a recorded trial is ever repaired in the overlay manager. At
+and nothing but a recorded trial is ever repaired in the overlay manager. A result
+is answered `applied` or `off` only when the helper's record of it was written, and
+an off disables an unverified shape with the commit that its trial reserved. At
 most one overlay change runs in 5 s and 12 in 10 minutes, rollbacks included
 (a trial counts its rollback before it enables the shape, so 11 changes verify
 in a window), and only the system user's process acts: the host checks that no
