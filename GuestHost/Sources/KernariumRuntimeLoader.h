@@ -372,10 +372,14 @@ void kernarium_runtime_loader_set_memory_pressure_handler(
     KernariumMemoryPressureHandler _Nullable handler);
 /* Receives what the guest's sound did (see
  * kernarium_runtime_set_audio_activity_callback_function), or none for a nil
- * handler. It may be set before a runtime is selected. Each event is queued to
- * the main queue as one block that holds the handler of its time, so setting or
- * clearing the handler does not cancel the events already queued: they reach
- * the handler they were queued for. */
+ * handler. It may be set before a runtime is selected. Each event waits for the
+ * main queue with the handler of its time, so setting or clearing the handler
+ * does not cancel the events already waiting: they reach the handler they were
+ * queued for. At most 32 events wait. When the main queue is busy and more
+ * arrive, the oldest waiting events are dropped and the runtime's sound thread
+ * is never held up, so the handler hears the events in order with a gap at the
+ * front of a burst, and the last event it hears is always the latest one that
+ * happened: what it knows of the sound ends on the current state. */
 void kernarium_runtime_loader_set_audio_activity_handler(
     KernariumAudioActivityHandler _Nullable handler);
 /* Sets how the guest's sound behaves while the application is not in front (a

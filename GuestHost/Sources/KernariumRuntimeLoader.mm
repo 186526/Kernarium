@@ -8,6 +8,7 @@
 #include "../../darwin/runtime/guest_memory_budget.hpp"
 
 #import <Foundation/Foundation.h>
+#include <array>
 #include <atomic>
 #include <cerrno>
 #include <cstddef>
@@ -20,6 +21,7 @@
 #include <sys/proc.h>
 #include <sys/sysctl.h>
 #include <unistd.h>
+#include <utility>
 
 namespace {
 
@@ -62,11 +64,32 @@ struct MemoryPressureHandlerState final {
 };
 MemoryPressureHandlerState& memoryPressure = *new MemoryPressureHandlerState;
 /* And for the audio activity, in the same shape and with the same lifetime: the
- * sound thread can still deliver an event while exit() runs. */
+ * sound thread can still deliver an event while exit() runs.
+ *
+ * What waits for the main queue is bounded. The events are kept in a ring of
+ * `pendingLimit`, each with the handler of its time; when the main queue is
+ * busy and the ring is full, the sound thread drops the oldest waiting event
+ * and goes on, so it never waits and the application's memory does not grow
+ * with a guest that cycles its stream. What the application hears is therefore
+ * the events in order with a gap at the front of a burst, and the last event it
+ * hears is always the latest one the guest's sound reported, so its picture of
+ * the sound ends on the current state. One block per burst drains the ring on
+ * the main queue. */
 struct AudioActivityHandlerState final {
+    static constexpr std::size_t pendingLimit = 32;
+    struct Pending final {
+        KernariumAudioActivityHandler handler {nil};
+        int event {};
+        int detail {};
+    };
     std::mutex handlerMutex;
     std::mutex registrationMutex;
     KernariumAudioActivityHandler handler {nil};
+    // Guarded by handlerMutex.
+    std::array<Pending, pendingLimit> pending;
+    std::size_t first {};
+    std::size_t count {};
+    bool drainQueued {};
 };
 AudioActivityHandlerState& audioActivity = *new AudioActivityHandlerState;
 /* And for the input status. */
@@ -217,20 +240,74 @@ void updateMemoryPressureForwarder(const kernarium_runtime_api* runtime)
         wanted ? forwardMemoryPressure : nullptr, nullptr);
 }
 
-/* Runs on the runtime's sound thread, inside the runtime's call, so it only
- * hands the event to the main queue. */
-void forwardAudioActivity(void*, int event, int detail)
+/* Delivers what waits, on the main queue, in the order it came. A burst that
+ * is longer than one block delivers is finished by the next one, so that the
+ * main queue is shared with what else is queued on it. */
+void drainAudioActivity()
 {
-    KernariumAudioActivityHandler handler;
+    std::size_t due;
     {
         std::lock_guard lock(audioActivity.handlerMutex);
-        handler = audioActivity.handler;
+        due = audioActivity.count;
     }
-    if (handler == nil)
-        return;
-    dispatch_async(dispatch_get_main_queue(), ^{
-        handler(event, detail);
-    });
+    for (; due != 0U; --due) {
+        AudioActivityHandlerState::Pending item;
+        {
+            std::lock_guard lock(audioActivity.handlerMutex);
+            if (audioActivity.count == 0U)
+                break;
+            item = std::move(audioActivity.pending[audioActivity.first]);
+            audioActivity.pending[audioActivity.first] = {};
+            audioActivity.first =
+                (audioActivity.first + 1U) % AudioActivityHandlerState::pendingLimit;
+            --audioActivity.count;
+        }
+        item.handler(item.event, item.detail);
+    }
+    bool more;
+    {
+        std::lock_guard lock(audioActivity.handlerMutex);
+        more = audioActivity.count != 0U;
+        audioActivity.drainQueued = more;
+    }
+    if (more)
+        dispatch_async(dispatch_get_main_queue(), ^{
+            drainAudioActivity();
+        });
+}
+
+/* Runs on the runtime's sound thread, inside the runtime's call, so it only
+ * queues the event for the main queue, within the bound above. */
+void forwardAudioActivity(void*, int event, int detail)
+{
+    AudioActivityHandlerState::Pending dropped;
+    bool schedule = false;
+    {
+        std::lock_guard lock(audioActivity.handlerMutex);
+        if (audioActivity.handler == nil)
+            return;
+        auto& state = audioActivity;
+        if (state.count == AudioActivityHandlerState::pendingLimit) {
+            dropped = std::move(state.pending[state.first]);
+            state.pending[state.first] = {};
+            state.first = (state.first + 1U) % AudioActivityHandlerState::pendingLimit;
+            --state.count;
+        }
+        const auto slot =
+            (state.first + state.count) % AudioActivityHandlerState::pendingLimit;
+        state.pending[slot] = {state.handler, event, detail};
+        ++state.count;
+        if (!state.drainQueued) {
+            state.drainQueued = true;
+            schedule = true;
+        }
+    }
+    // The dropped event's handler is released outside the lock.
+    dropped = {};
+    if (schedule)
+        dispatch_async(dispatch_get_main_queue(), ^{
+            drainAudioActivity();
+        });
 }
 
 void updateAudioActivityForwarder(const kernarium_runtime_api* runtime)

@@ -18,7 +18,8 @@
  *   loader_memory_pressure_tests --audio  what the loader does with the audio
  *                                         activity events and the background
  *                                         mode: delivery on the main queue in
- *                                         order, and the mode's forwarding
+ *                                         order, the bound on what waits for
+ *                                         it, and the mode's forwarding
  *   loader_memory_pressure_tests --publish a handler set while a runtime is
  *                                         being selected is registered with it
  */
@@ -235,6 +236,16 @@ void reportFromSoundThread(int count, int event, int detail)
     sound.join();
 }
 
+/* The same, numbering the events by their detail from `first`. */
+void reportNumberedFromSoundThread(int count, int event, int first)
+{
+    std::thread sound([count, event, first] {
+        for (int index = 0; index < count; ++index)
+            fakeAudio.callback(fakeAudio.context, event, first + index);
+    });
+    sound.join();
+}
+
 void audioTests()
 {
     static kernarium_runtime_api table;
@@ -293,25 +304,40 @@ void audioTests()
         check(heard == events, "the events did not arrive in order, once each");
         check(onMainQueue, "an event reached the handler off the main queue");
 
-        /* One queued block per event, and replacing the handler does not
-         * cancel them. */
+        /* What waits for a busy main queue is bounded: the sound thread
+         * returns from every call, the oldest waiting events are dropped, the
+         * handler hears the newest in order and ends on the latest, and
+         * replacing the handler does not cancel what waits. */
         __block int oldHeard = 0;
         __block int newHeard = 0;
-        kernarium_runtime_loader_set_audio_activity_handler(^(int, int) { ++oldHeard; });
+        __block int firstDetail = -1;
+        __block int lastDetail = -1;
+        __block bool inOrder = true;
+        kernarium_runtime_loader_set_audio_activity_handler(^(int, int detail) {
+            ++oldHeard;
+            if (firstDetail < 0)
+                firstDetail = detail;
+            inOrder = inOrder && detail > lastDetail;
+            lastDetail = detail;
+        });
         constexpr int queued = 1000;
-        reportFromSoundThread(queued, KERNARIUM_RUNTIME_AUDIO_EVENT_SOUND, 0);
+        constexpr int bound = 32;
+        reportNumberedFromSoundThread(queued, KERNARIUM_RUNTIME_AUDIO_EVENT_SOUND, 0);
         kernarium_runtime_loader_set_audio_activity_handler(nil);
         check(fakeAudio.callback == nullptr, "clearing the handler left the forwarder in the runtime");
         kernarium_runtime_loader_set_audio_activity_handler(^(int, int) { ++newHeard; });
         check(fakeAudio.callback != nullptr, "setting a handler again did not register the forwarder");
         check(oldHeard == 0, "a queued event ran while the main queue was busy");
         dispatch_async(dispatch_get_main_queue(), ^{
-            check(oldHeard == queued, "a queued event was lost or doubled by the replacement");
+            check(oldHeard == bound, "the events that waited were not bounded, or the newest were lost");
+            check(firstDetail == queued - bound && lastDetail == queued - 1,
+                "the handler did not end on the latest event, or the dropped ones were not the oldest");
+            check(inOrder, "the events that waited were delivered out of order");
             check(newHeard == 0, "an event queued for the old handler reached the new one");
             reportFromSoundThread(5, KERNARIUM_RUNTIME_AUDIO_EVENT_STARTED, 0);
             dispatch_async(dispatch_get_main_queue(), ^{
                 check(newHeard == 5, "an event after the replacement missed the new handler");
-                check(oldHeard == queued, "an event after the replacement reached the old handler");
+                check(oldHeard == bound, "an event after the replacement reached the old handler");
                 /* A straggler after the clearing is dropped. */
                 kernarium_runtime_loader_set_audio_activity_handler(nil);
                 forwardAudioActivity(nullptr, KERNARIUM_RUNTIME_AUDIO_EVENT_STOPPED, 0);
