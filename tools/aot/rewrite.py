@@ -448,9 +448,29 @@ CENSUS_OUTER = {"branch_imm": "branch", "condbranch": "branch",
                 "comswap": "atomic", "hint": "hint"}
 
 
+# The most bytes one run of accesses off the same base covers (the refill
+# routines name an access's size in the byte above its kind).
+RUN_SPAN_LIMIT = 255
+
+
+@dataclasses.dataclass
+class Run:
+    """Consecutive loads (or stores) with an immediate offset off one base
+    register, no member writing the base: one probe of the bytes from the
+    lowest offset to the end of the highest can serve all of them."""
+    leader: int
+    members: list
+    base: int
+    load: bool
+    lo: int
+    span: int
+
+
 @dataclasses.dataclass
 class Stats:
     functions: int = 0
+    runs: int = 0
+    run_members: int = 0
     instructions: int = 0
     inlined: int = 0
     steps: int = 0
@@ -475,8 +495,13 @@ class Library:
 
     def __init__(self, index: int, name: str, elf: elf64.Elf,
                  decoder: a64decode.Decoder, layout: dict[str, int],
-                 count_retired: bool = False) -> None:
+                 count_retired: bool = False,
+                 count_runs: bool = False) -> None:
         self.count_retired = count_retired
+        # A diagnostics layout that also counts, in the count word, the runs
+        # of accesses the planner finds and those whose bytes would cross a
+        # page (it needs the counting layout's count word).
+        self.count_runs = count_runs
         self.index = index
         self.name = name
         self.elf = elf
@@ -532,6 +557,12 @@ class Library:
         # The guest offset of the instruction being emitted.
         self.cur = 0
         self.charge = self._plan_charges()
+        # The runs of accesses off one base (see Run), planned only for the
+        # diagnostics layout that counts them.
+        self.runs: dict[int, Run] = {}
+        self.run_follower: dict[int, int] = {}
+        if count_runs:
+            self._plan_runs()
         # One census code per emitted word (see CENSUS).
         self.census = bytearray()
 
@@ -572,6 +603,8 @@ class Library:
         budget and one unpaid run.
         """
         points = {function.start for function in self.functions}
+        # Every instruction a direct branch of the library lands on.
+        self.branch_targets: set[int] = set()
         flow: dict[int, tuple[str, int | None]] = {}
         for offset, word in self.words.items():
             kind, target = self._flow(word, offset)
@@ -579,6 +612,8 @@ class Library:
             if target is not None and target in self.covered and (
                     kind == "call" or target <= offset):
                 points.add(target)
+            if target is not None and target in self.covered:
+                self.branch_targets.add(target)
         run: dict[int, int] = {}
         for offset in sorted(self.words, reverse=True):
             kind, target = flow[offset]
@@ -597,6 +632,117 @@ class Library:
                 points.add(offset)
         return {offset: run[offset] for offset in points
                 if offset in self.covered}
+
+    def _run_member(self, word: int):
+        """What a plain load or store with an immediate offset and no
+        writeback contributes to a run: (load, base field, offset, bytes,
+        element bytes of a pair or 0, whether it writes its base register),
+        or None when the access is not one a run can hold (a form _memory
+        steps is none either)."""
+        if (word & 0x3a000000) not in (0x38000000, 0x28000000):
+            return None
+        encoding = self.decoder.decode(word)
+        if encoding is None or encoding.feature not in MEM_FEATURES:
+            return None
+        cls = encoding.decode_class
+        if cls not in ("ldst_pos", "ldst_unscaled", "ldstpair_off"):
+            return None
+        if (cls in RESERVED_CORNER_CLASSES and reserved_corner(cls, word)) \
+                or reserved_form(cls, word):
+            return None
+        vector = (word >> 26) & 1
+        if cls == "ldstpair_off":
+            opc = word >> 30
+            if opc == 3:
+                return None
+            load = bool((word >> 22) & 1)
+            rt2, base, rt = (word >> 10) & 31, (word >> 5) & 31, word & 31
+            n = {0: 4, 1: 8, 2: 16}[opc] if vector else \
+                {0: 4, 1: 4, 2: 8}[opc]
+            if load and rt == rt2:
+                return None
+            if not vector and rt == rt2 and rt in VIRTUAL:
+                return None
+            offset = sext((word >> 15) & 0x7f, 7) * n
+            writes = (not vector and load and base != 31 and
+                      base in (rt, rt2))
+            return load, base, offset, 2 * n, n, writes
+        size = word >> 30
+        mem_opc = (word >> 22) & 3
+        base, rt = (word >> 5) & 31, word & 31
+        if not vector and size == 3 and mem_opc == 2:
+            return None
+        n = 16 if (vector and size == 0 and mem_opc >= 2) else 1 << size
+        load = bool(mem_opc & 1) if vector else mem_opc != 0
+        if cls == "ldst_pos":
+            offset = ((word >> 10) & 0xfff) * n
+        else:
+            offset = sext((word >> 12) & 0x1ff, 9)
+        writes = not vector and load and base != 31 and base == rt
+        return load, base, offset, n, 0, writes
+
+    def _plan_runs(self) -> None:
+        """Find the runs of accesses off one base a single probe can serve
+        (see Run). A run lies in one function and one text page, its members
+        follow each other, and no member after the first is a target of a
+        direct branch or a charge point: nothing enters a run but at its
+        first instruction. The offsets from the lowest must be reachable by
+        the access forms the followers take (a pair's by its scaled
+        offset)."""
+        words = self.words
+        for function in self.functions:
+            current: list = []
+
+            def flush() -> None:
+                if len(current) >= 2:
+                    self._close_run(current)
+                current.clear()
+
+            for offset in range(function.start, function.end, 4):
+                member = self._run_member(words[offset])
+                if member is not None and member[5]:
+                    # A load of its own base register ends the run before
+                    # it, and the next run starts after it.
+                    flush()
+                    continue
+                if member is None:
+                    flush()
+                    continue
+                interior = offset in self.branch_targets or \
+                    offset in self.charge or offset % PAGE == 0
+                if current:
+                    first = current[0][1]
+                    if interior or member[0] != first[0] or \
+                            member[1] != first[1] or \
+                            not self._run_fits(current + [(offset, member)]):
+                        flush()
+                current.append((offset, member))
+            flush()
+
+    @staticmethod
+    def _run_fits(members: list) -> bool:
+        lo = min(m[2] for _, m in members)
+        end = max(m[2] + m[3] for _, m in members)
+        if end - lo > RUN_SPAN_LIMIT:
+            return False
+        for _, (_, _, offset, _, element, _) in members:
+            if element and ((offset - lo) % element or
+                            (offset - lo) // element > 63):
+                return False
+        return True
+
+    def _close_run(self, members: list) -> None:
+        lo = min(m[2] for _, m in members)
+        end = max(m[2] + m[3] for _, m in members)
+        leader = members[0][0]
+        first = members[0][1]
+        run = Run(leader, [offset for offset, _ in members], first[1],
+                  first[0], lo, end - lo)
+        self.runs[leader] = run
+        for offset, _ in members[1:]:
+            self.run_follower[offset] = leader
+        self.stats.runs += 1
+        self.stats.run_members += len(members)
 
     # labels
     def tag(self, kind: str, start: int) -> None:
@@ -835,6 +981,8 @@ class Library:
                 asm.word(A.str_x(T2, 31, SLOT_COUNT))
                 self.tag("count", before)
                 self.stats.words["count"] += 3
+            if self.count_runs and offset in self.runs:
+                self._count_run(self.runs[offset])
             self.entry_labels.append(offset)
             self.stats.instructions += 1
             last_falls_through = self._emit_instruction(offset, word)
@@ -846,6 +994,44 @@ class Library:
         before = len(asm._w)
         self._emit_stubs(function)
         self.stats.words["stubs"] += len(asm._w) - before
+
+    def _count_run(self, run: Run) -> None:
+        """Diagnostics: at a run's first instruction, count the run (bits
+        16 to 31 of the count word), its members (bits 48 to 63) and, when
+        its bytes from the lowest offset to the end of the highest lie on
+        two pages, the crossing (bits 32 to 47). An entry starts at most
+        a few thousand instructions, so no field overflows into the next.
+        The flags are the guest's and stay untouched."""
+        asm = self.asm
+        before = len(asm._w)
+        base_g = self._resolve(run.base, True)
+        if base_g in VIRTUAL:
+            self._load_guest(T0, base_g)
+            source = T0
+        else:
+            source = run.base
+        if run.lo:
+            self._add_immediate(T0, source, run.lo)
+        elif source != T0:
+            asm.word(A.add_imm(T0, source, 0))
+        if base_g != "sp":
+            asm.word(A.ubfx(T0, T0, 0, 56))
+        asm.word(A.add_imm(T1, T0, run.span - 1))
+        asm.word(A.eor_reg(T1, T1, T0))
+        asm.word(A.lsr_imm(T1, T1, 12))
+        asm.word(A.ldr_x(T2, 31, SLOT_COUNT))
+        asm.word(A.movz(T0, 1, 1))
+        asm.word(A.add_reg(T2, T2, T0))
+        asm.word(A.movz(T0, len(run.members), 3))
+        asm.word(A.add_reg(T2, T2, T0))
+        skip = f"L{self.index}RC{run.leader:x}"
+        asm.cbz(T1, skip, sf=1)
+        asm.word(A.movz(T0, 1, 2))
+        asm.word(A.add_reg(T2, T2, T0))
+        asm.label(skip)
+        asm.word(A.str_x(T2, 31, SLOT_COUNT))
+        self.tag("count", before)
+        self.stats.words["count"] += len(asm._w) - before
 
     # classification of one instruction; returns whether it falls through
     def _emit_instruction(self, offset: int, word: int) -> bool:
@@ -2494,11 +2680,13 @@ def expand_libraries(root: pathlib.Path, mounts: dict[str, pathlib.Path],
 def build_unit(job: tuple) -> dict:
     """One library to its self-contained unit (runs in a worker process)."""
     index, name, file_path, count_retired = job[:4]
+    count_runs = len(job) > 4 and job[4]
     decoder = a64decode.Decoder(a64decode.DEFAULT_TABLE)
     layout = read_layout(LAYOUT_HEADER)
     data = pathlib.Path(file_path).read_bytes()
     elf = elf64.Elf(data)
-    library = Library(index, name, elf, decoder, layout, count_retired)
+    library = Library(index, name, elf, decoder, layout, count_retired,
+                      count_runs)
     segment = library.segment
     digests = []
     pages = []
@@ -2529,6 +2717,8 @@ def build_unit(job: tuple) -> dict:
         "sites": library.sites,
         "host_path": file_path,
         "stats": {"functions": library.stats.functions,
+                  "runs": library.stats.runs,
+                  "run_members": library.stats.run_members,
                   "instructions": library.stats.instructions,
                   "inlined": library.stats.inlined,
                   "steps": library.stats.steps,
@@ -2716,6 +2906,10 @@ def main(argv: list[str] | None = None) -> int:
                         help="count the instructions each entry starts and "
                         "report that count (a diagnostics build, to measure "
                         "the budget's bound independently)")
+    parser.add_argument("--count-runs", action="store_true",
+                        help="with --count-retired, also count the runs of "
+                        "accesses off one base and those whose bytes cross "
+                        "a page (a diagnostics build)")
     parser.add_argument("--jobs", type=int, default=0,
                         help="worker processes (default: about half the CPUs)")
     arguments = parser.parse_args(argv)
@@ -2724,14 +2918,17 @@ def main(argv: list[str] | None = None) -> int:
         guest, _, directory = item.partition("=")
         mounts[guest.rstrip("/")] = pathlib.Path(directory)
     count = arguments.count_retired
+    if arguments.count_runs and not count:
+        parser.error("--count-runs needs --count-retired")
+    runs = arguments.count_runs
     arguments.library, skipped = expand_libraries(
         arguments.root, mounts, arguments.library)
     jobs = [(index, path, str(resolve_library(arguments.root, mounts, path)),
-             count)
+             count, runs)
             for index, path in enumerate(arguments.library)]
     for item in arguments.generated:
         guest, _, host = item.partition("=")
-        jobs.append((len(jobs), guest, host, count))
+        jobs.append((len(jobs), guest, host, count, runs))
     workers = arguments.jobs or max(1, (os.cpu_count() or 2) // 2)
     order = sorted(jobs, key=lambda job: -pathlib.Path(job[2]).stat().st_size)
     if workers == 1 or len(jobs) == 1:

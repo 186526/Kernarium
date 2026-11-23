@@ -1415,6 +1415,126 @@ class CrossRowTests(unittest.TestCase):
             self.assertIsNone(causes.get(base + 4), name)
 
 
+def _stp(rt, rt2, rn, offset):
+    return 0xa9000000 | (((offset // 8) & 0x7f) << 15) | (rt2 << 10) | \
+        (rn << 5) | rt
+
+
+def _ldp(rt, rt2, rn, offset):
+    return _stp(rt, rt2, rn, offset) | (1 << 22)
+
+
+def _str_x(rt, rn, offset):
+    return 0xf9000000 | ((offset // 8) << 10) | (rn << 5) | rt
+
+
+def _ldr_x(rt, rn, offset):
+    return _str_x(rt, rn, offset) | (1 << 22)
+
+
+def _ldur_x(rt, rn, offset):
+    return 0xf8400000 | ((offset & 0x1ff) << 12) | (rn << 5) | rt
+
+
+class RunPlanTests(unittest.TestCase):
+    """Consecutive accesses off one base that one probe could serve."""
+
+    @staticmethod
+    def plan(words: list[int]) -> "rewrite.Library":
+        return library_of(words, [(0, 4 * len(words))], count_runs=True)
+
+    def test_stores_off_one_base_form_a_run(self) -> None:
+        library = self.plan([_stp(19, 20, 31, 16), _stp(21, 22, 31, 32),
+                             _str_x(30, 31, 48), RET])
+        run = library.runs[0x1000]
+        self.assertEqual(run.members, [0x1000, 0x1004, 0x1008])
+        self.assertEqual((run.base, run.load, run.lo, run.span),
+                         (31, False, 16, 48 + 8 - 16))
+        self.assertEqual(library.run_follower, {0x1004: 0x1000,
+                                                0x1008: 0x1000})
+        self.assertEqual((library.stats.runs, library.stats.run_members),
+                         (1, 3))
+
+    def test_a_load_and_a_store_never_share_a_run(self) -> None:
+        library = self.plan([_stp(19, 20, 31, 16), _ldp(21, 22, 31, 32),
+                             _str_x(30, 31, 48)])
+        self.assertEqual(library.runs, {})
+
+    def test_another_base_ends_the_run(self) -> None:
+        library = self.plan([_ldr_x(2, 1, 0), _ldr_x(3, 1, 8),
+                             _ldr_x(4, 5, 0), _ldr_x(6, 5, 8)])
+        self.assertEqual(sorted(library.runs), [0x1000, 0x1008])
+
+    def test_a_load_of_the_base_ends_the_run_before_it(self) -> None:
+        library = self.plan([_ldr_x(2, 1, 0), _ldr_x(1, 1, 8),
+                             _ldr_x(3, 1, 16), _ldr_x(4, 1, 24)])
+        # The load of x1 is not a member; the run that follows it starts at
+        # the next instruction.
+        self.assertEqual(sorted(library.runs), [0x1008])
+        self.assertEqual(library.runs[0x1008].members, [0x1008, 0x100c])
+
+    def test_a_branch_target_starts_a_run(self) -> None:
+        # b 0x1008, after three loads off x1
+        branch = 0x14000000 | ((-1) & 0x3ffffff)
+        library = self.plan([_ldr_x(2, 1, 0), _ldr_x(3, 1, 8),
+                             _ldr_x(4, 1, 16), branch])
+        self.assertIn(0x1008, library.branch_targets)
+        self.assertEqual(library.runs[0x1000].members, [0x1000, 0x1004])
+        self.assertNotIn(0x1008, library.runs)
+
+    def test_a_run_is_at_most_the_span_limit(self) -> None:
+        # ldp q0, q1, [x9, #32 * i]: seven of them end at byte 224, an
+        # eighth at 256.
+        words = [0xad400000 | ((2 * i) << 15) | (1 << 10) | (9 << 5)
+                 for i in range(9)]
+        library = self.plan(words)
+        for run in library.runs.values():
+            self.assertLessEqual(run.span, rewrite.RUN_SPAN_LIMIT)
+        self.assertEqual(len(library.runs[0x1000].members), 7)
+        self.assertEqual(library.runs[0x1000].span, 224)
+        self.assertEqual(sorted(library.runs), [0x1000, 0x101c])
+
+    def test_a_charge_point_starts_a_run(self) -> None:
+        # More than RUN_LIMIT instructions in a row: the planner puts a
+        # charge point inside them, and nothing enters a run at one.
+        library = self.plan([_ldr_x(i % 8, 9, 8 * i) for i in range(40)])
+        interior = [offset for run in library.runs.values()
+                    for offset in run.members[1:]]
+        self.assertTrue(library.charge)
+        self.assertFalse(set(interior) & set(library.charge))
+
+    def test_a_pair_needs_its_offset_a_multiple_of_its_element(self) -> None:
+        library = self.plan([_ldur_x(2, 0, 1), _ldp(3, 4, 0, 8)])
+        self.assertEqual(library.runs, {})
+        library = self.plan([_ldur_x(2, 0, 8), _ldp(3, 4, 0, 24)])
+        self.assertEqual(list(library.runs), [0x1000])
+
+    def test_nothing_after_the_first_starts_a_page(self) -> None:
+        library = self.plan([NOP] * 1023 + [_ldr_x(2, 1, 0),
+                                            _ldr_x(3, 1, 8)])
+        self.assertEqual(library.runs, {})
+        library = self.plan([NOP] * 1022 + [_ldr_x(2, 1, 0),
+                                            _ldr_x(3, 1, 8)])
+        self.assertEqual(list(library.runs), [0x1000 + 4 * 1022])
+
+    def test_the_product_layout_plans_nothing(self) -> None:
+        library = library_of([_stp(19, 20, 31, 16), _stp(21, 22, 31, 32), RET],
+                             [(0, 12)])
+        self.assertEqual((library.runs, library.stats.runs), ({}, 0))
+
+    def test_the_counting_layout_counts_a_run(self) -> None:
+        library = library_of(
+            [_stp(19, 20, 31, 16), _stp(21, 22, 31, 32), RET],
+            [(0, 12)], count_retired=True, count_runs=True)
+        plain = library_of(
+            [_stp(19, 20, 31, 16), _stp(21, 22, 31, 32), RET],
+            [(0, 12)], count_retired=True)
+        counting = unit_words(library)
+        self.assertGreater(len(counting), len(unit_words(plain)))
+        self.assertIn(A.movz(rewrite.T0, 2, 3), counting)
+        self.assertNotIn(A.movz(rewrite.T0, 2, 3), unit_words(plain))
+
+
 class SameFileTwiceTests(unittest.TestCase):
     """A unit binds by the content of its pages, not by its path. A file
     shipped in several places (an APEX copy) is one unit: listed under two
