@@ -655,6 +655,22 @@ final class AppModel {
     /// What is kept of the setting across launches; nil where the launch
     /// decided it.
     var pointerAsTouchToKeep: Bool? { pointerAsTouchDecidedByLaunch ? nil : pointerAsTouch }
+    /// Settings' "Side keys opacity when idle": the closed keys' opacity once
+    /// left alone, from the floor (0.2) to 1. Kept for the install
+    /// (`SideKeysPreference`).
+    var sideKeysIdleOpacity = SideKeysPreference.defaultIdleOpacity
+    /// The launch decided it (automation): the value belongs to that run and
+    /// is not kept.
+    var sideKeysIdleOpacityDecidedByLaunch = false
+    /// What is kept of the setting across launches, within what it allows; nil
+    /// where the launch decided it.
+    var sideKeysIdleOpacityToKeep: Double? {
+        sideKeysIdleOpacityDecidedByLaunch ? nil : SideKeysPreference.clampedIdleOpacity(sideKeysIdleOpacity)
+    }
+    /// How long the closed keys stay whole once left alone. The preview states
+    /// a longer one for its UI tests, whose steps can take seconds on a busy
+    /// machine.
+    var sideKeysIdleDelay = SideKeysOverlay.idleDelay
     /// Settings is open over the session. A sheet has the keys, so the guest
     /// does not hold the keyboard focus meanwhile.
     var sessionSettingsOpen = false
