@@ -314,20 +314,23 @@ void direct_success_path_has_scheduled_remaining_budget() {
 
   const auto resident_words =
       successful_path_words(resident, resident_literal.source);
-  require(resident_words == 11,
+  require(resident_words == 9,
           "direct successful path word count changed");
   require(resident_literal.source + 2U < resident.size() &&
               resident[resident_literal.source + 1U] == 0xd100'0694U &&
-              resident[resident_literal.source + 2U] == 0xa940'2590U,
-          "direct path does not schedule SUB before its paired metadata load");
-  require(count_word(resident, 0xb940'298dU) == 1 &&
-              count_word(resident, 0x9ad5'25adU) == 1 &&
-              count_word(resident, 0xf940'098dU) == 1,
-          "direct path does not validate and load the compact link record");
+              resident[resident_literal.source + 2U] == 0xa940'b589U,
+          "direct path does not schedule SUB before its paired link load");
+  /* ldr w16, [x12, #40]; lsrv x16, x16, x21: the selector test. The entry
+   * comes with the count in the pair and has no test of its own. */
+  require(count_word(resident, 0xb940'2990U) == 1 &&
+              count_word(resident, 0x9ad5'2610U) == 1 &&
+              count_word(resident, 0xf940'098dU) == 0,
+          "direct path does not validate the compact link record by its "
+          "selector alone");
   require(count_word(resident, 0xeb09'029fU) == 1,
           "direct path does not compare remaining budget with target count");
   const auto selector_fallback = require_unique_instruction(
-      resident, 0xff00'001fU, 0xb400'000dU,
+      resident, 0xff00'001fU, 0x3600'0010U,
       "direct path does not have one selector fallback");
   const auto fairness_fallback = require_unique_instruction(
       resident, 0xff00'001fU, 0x5400'0003U,
@@ -360,10 +363,10 @@ void conditional_arms_each_use_the_persistent_path() {
   constexpr std::array guest{0x5400'0040U}; // b.eq pc + 8
   const auto compiled = jit_test::compile_linked_block(pc, guest);
   const auto hot = hot_code(compiled);
-  require(count_word(hot, 0xa940'2590U) == 2 &&
-              count_word(hot, 0xb940'298dU) == 2 &&
-              count_word(hot, 0x9ad5'25adU) == 2 &&
-              count_word(hot, 0xf940'098dU) == 2,
+  require(count_word(hot, 0xa940'b589U) == 2 &&
+              count_word(hot, 0xb940'2990U) == 2 &&
+              count_word(hot, 0x9ad5'2610U) == 2 &&
+              count_word(hot, 0xf940'098dU) == 0,
           "conditional branch does not validate both compact link records");
   require(count_word(hot, 0xd100'0694U) == 2 &&
               count_word(hot, 0x9100'0694U) == 2,
@@ -426,7 +429,7 @@ void pic_success_path_has_scheduled_remaining_budget() {
 
   const auto resident_words =
       successful_path_words(resident, resident_literal.source);
-  require(resident_words == 17,
+  require(resident_words == 15,
           "PIC successful path word count changed");
   require(resident_literal.source + 2U < resident.size() &&
               resident[resident_literal.source + 1U] == 0xd100'0694U &&
@@ -435,7 +438,7 @@ void pic_success_path_has_scheduled_remaining_budget() {
   require(count_word(resident, 0xeb09'029fU) == 1,
           "PIC path does not compare remaining budget with target count");
   const auto selector_fallback = require_unique_instruction(
-      resident, 0xff00'001fU, 0xb400'000dU,
+      resident, 0xff00'001fU, 0x3600'0010U,
       "PIC path does not have one selector fallback");
   const auto fairness_fallback = require_unique_instruction(
       resident, 0xff00'001fU, 0x5400'0003U,

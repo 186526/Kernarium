@@ -358,6 +358,12 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
     uml_add_arm64_unit_test(jit_top_byte_ignore WITHOUT_HARNESS
         OBJECTS ${UML_ARM64_RUNTIME_TEST_OBJECTS})
 
+    # The arena of the JIT's compilations (cpu/arm64/jit/jit_compile_arena.hpp).
+    uml_add_arm64_unit_test(jit_compile_arena WITHOUT_HARNESS
+        OBJECTS ${UML_ARM64_RUNTIME_TEST_OBJECTS})
+    target_link_libraries(uml_arm64_jit_compile_arena_tests PRIVATE
+        uml_test_allocation_failure)
+
     # The JIT's AArch32 support (cpu/arm64/jit/a32).
     uml_add_arm64_unit_test(jit_a32_runtime WITHOUT_HARNESS
         OBJECTS ${UML_ARM64_RUNTIME_TEST_OBJECTS})

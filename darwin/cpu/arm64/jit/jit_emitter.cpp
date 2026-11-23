@@ -6,8 +6,15 @@
 
 namespace uml::cpu::arm64 {
 
-Arm64Emitter::Arm64Emitter(std::size_t literal_range_words) noexcept
-      : literal_range_words_{
+Arm64Emitter::Arm64Emitter(std::size_t literal_range_words,
+                           jit::CompileArena *arena) noexcept
+      : arena_{arena},
+        words_{jit::ArenaAllocator<std::uint32_t>{arena}},
+        labels_{jit::ArenaAllocator<std::size_t>{arena}},
+        patches_{jit::ArenaAllocator<Patch>{arena}},
+        literal_patches_{jit::ArenaAllocator<StablePointerPatch>{arena}},
+        relocations_{jit::ArenaAllocator<JitRelocation>{arena}},
+        literal_range_words_{
             std::min(literal_range_words, std::size_t{1} << 18U)} {}
 
 [[nodiscard]] Arm64Emitter::Label Arm64Emitter::make_label() {
@@ -295,6 +302,15 @@ void Arm64Emitter::branch_register(unsigned reg) {
   }
 
 void Arm64Emitter::prologue() {
+    if (arena_ != nullptr && words_.capacity() == 0) {
+      /* Room for the usual block at once, instead of the doublings from one
+       * element; a larger block grows past it as any vector does. */
+      words_.reserve(384);
+      labels_.reserve(48);
+      patches_.reserve(96);
+      literal_patches_.reserve(24);
+      relocations_.reserve(12);
+    }
     /*
      * Preserve the original argument slots, especially x2 at +32: tracked
      * store lowering consumes that stable stack ABI. x19-x21 remain private
@@ -434,7 +450,8 @@ void Arm64Emitter::return_dynamic(std::size_t instructions) {
         (words_.size() +
          literal_patches_.size() * maximum_fallback_words + 1U) &
         ~std::size_t{1};
-    std::vector<bool> literal_mask(literal_patches_.size());
+    std::vector<bool, jit::ArenaAllocator<bool>> literal_mask(
+        literal_patches_.size(), false, jit::ArenaAllocator<bool>{arena_});
     std::size_t literal_count = 0;
     for (std::size_t index = 0; index < literal_patches_.size(); ++index) {
       const auto source = literal_patches_[index].word;

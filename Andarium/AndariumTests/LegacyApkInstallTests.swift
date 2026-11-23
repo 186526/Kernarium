@@ -566,7 +566,8 @@ struct LegacyApkInstallAlertTests {
 
     /// A running guest. The person normally reached Settings through the side keys, which ends
     /// their tip, so the tests leave the keys open; `leavingTheTip` keeps them closed, as on a
-    /// folding iPhone's cover or standing deck, where the tip can be up.
+    /// phone or an iPad, where the tip can be up. A folding iPhone's cover and standing deck hold
+    /// their keys in a column and a row that are always open, with no tip.
     private func running(leavingTheTip: Bool = false) -> (AppModel, StubDriver) {
         let system = SystemInfo(
             version: "17", release: "r2", kernel: "Linux 6.18", architecture: "arm64, 4 KB pages", appVersion: "1")
@@ -731,6 +732,10 @@ struct LegacyApkInstallAlertTests {
         defer { lease.give() }
         let controller = AndariumHostingController(
             rootView: RootView(entry: AppEntry(overrides: LaunchOverrides())).environment(model), model: model)
+        // The tip is beside the keys on an edge, a phone's or an iPad's; a display that folds
+        // lays them out by its pose (`FoldSessionHostingTests`), so the scene reads as one that
+        // does not fold.
+        controller.foldReader.stub = { nil }
         lease.window.rootViewController = controller
         try #require(await eventually { controller.presentedViewController != nil }, "the tip never came up")
         #expect(alert(over: controller) == nil)

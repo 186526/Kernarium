@@ -46,11 +46,14 @@ constexpr std::size_t minimum_tracked_store_bytes = 16U * 1024U;
 constexpr std::size_t maximum_tracked_store_bytes = 32U * 1024U * 1024U;
 /* Each registered target consumes a stable data record and reverse-index
  * storage, while a useful linked source also consumes code and alignment.
- * This stride funds both within the private budget. Records are keyed by
- * address space and reclaimed with the whole cache, so a workload that
- * reaches the table capacity first recycles the cache as a full arena does.
+ * This stride funds both within the private budget: one record for every 400
+ * bytes of arena, which a boot, a launch and a 32-bit application's start
+ * fill to about three quarters when the arena is full, so the arena is the
+ * limit and no table recycles the cache first. Records are keyed by address
+ * space and reclaimed with the whole cache, so a workload that reaches the
+ * table capacity first recycles the cache as a full arena does.
  */
-constexpr std::size_t direct_link_record_budget_stride = 256U;
+constexpr std::size_t direct_link_record_budget_stride = 400U;
 
 /* Darwin supports 4 KiB and 16 KiB host pages. Charging every mapping at the
  * larger granule plus one granule of VM/allocation metadata keeps the policy
@@ -184,6 +187,9 @@ std::size_t JitCacheGeometry::total_bytes() const noexcept
 	/* Shared materialization retains this bounded pointer scratch capacity. */
 	checked_add_product(total, maximum_relocated_link_pointers,
 		sizeof(std::uintptr_t));
+	checked_add(total, allocation_allowance);
+	/* The compile arena's storage is one allocation. */
+	checked_add(total, compile_arena_bytes);
 	checked_add(total, allocation_allowance);
 	checked_add(total, rounded_mapping_bytes(arena_bytes));
 	checked_add(total, rounded_mapping_bytes(tracked_store_arena_bytes));
@@ -331,6 +337,22 @@ JitCacheGeometry derive_jit_cache_geometry(std::size_t total_bytes,
 	}
 	geometry.arena_bytes = low;
 	geometry.block_links = low / direct_link_record_budget_stride;
+
+	/* The link index grows in powers of two, so one more record can cost more
+	 * than the budget has left while the arena alone still fits. Keep the
+	 * records and give the rest of the budget to the arena.
+	 */
+	high = maximum_arena_bytes;
+	while (low < high) {
+		const auto candidate = low + (high - low + 1U) / 2U;
+		auto expanded = geometry;
+		expanded.arena_bytes = candidate;
+		if (expanded.total_bytes() <= budget)
+			low = candidate;
+		else
+			high = candidate - 1U;
+	}
+	geometry.arena_bytes = low;
 	return geometry;
 }
 

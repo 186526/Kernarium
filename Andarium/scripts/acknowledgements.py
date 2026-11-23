@@ -67,8 +67,7 @@ import release_artifact  # noqa: E402
 RESOURCE = ROOT / "Andarium/Andarium/Shared/Acknowledgements.json"
 PROJECT_FILE = ROOT / "Andarium/Andarium.xcodeproj/project.xcproj"
 PLATFORMS = ROOT / "dependencies/platforms"
-# The iOS device prefixes whose libraries the application's runtime links. The
-# storage and compression prefixes are linked by no application.
+# The iOS device prefixes whose libraries the application's runtime links.
 DEVICE_CONTRACTS = (
     "ios-device-gpu-vulkan-arm64.tsv",
     "ios-device-network-arm64.tsv",
