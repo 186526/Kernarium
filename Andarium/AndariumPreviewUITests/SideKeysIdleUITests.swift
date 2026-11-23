@@ -145,9 +145,8 @@ final class SideKeysIdleUITests: XCTestCase {
 
         // A drag moves them and shows them whole, and they fade where they are.
         let origin = keys.frame
-        let corner = app.windows.firstMatch.coordinate(withNormalizedOffset: .zero)
-        let from = corner.withOffset(CGVector(dx: origin.midX, dy: origin.midY))
-        let to = corner.withOffset(CGVector(dx: origin.midX, dy: origin.midY + 160))
+        let from = keys.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        let to = from.withOffset(CGVector(dx: 0, dy: 160))
         from.press(forDuration: 0.1, thenDragTo: to)
         Thread.sleep(forTimeInterval: 0.8)
         XCTAssertGreaterThan(keys.frame.midY, origin.midY + 100, "the drag did not move the keys")
