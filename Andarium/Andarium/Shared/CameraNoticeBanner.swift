@@ -49,7 +49,7 @@ struct CameraNoticeBanner: View {
 
     private func titleText(oneLine: Bool) -> some View {
         Text(CameraWords.noticeTitle(for: notice))
-            .font(.subheadline.weight(.semibold))
+            .noticeTitleText()
             .fixedSize(horizontal: oneLine, vertical: true)
     }
 
@@ -57,8 +57,7 @@ struct CameraNoticeBanner: View {
     private func detailText(oneLine: Bool) -> some View {
         if let detail = CameraWords.noticeDetail(for: notice) {
             Text(detail.keepingTogether)
-                .font(.footnote)
-                .foregroundStyle(.secondary)
+                .noticeBodyText()
                 .fixedSize(horizontal: oneLine, vertical: true)
         }
     }
@@ -74,6 +73,6 @@ struct CameraNoticeBanner: View {
         }
         .padding(.vertical, 10)
         .padding(.horizontal, 14)
-        .glassEffect(.regular, in: .rect(cornerRadius: 22))
+        .noticeBacking()
     }
 }
