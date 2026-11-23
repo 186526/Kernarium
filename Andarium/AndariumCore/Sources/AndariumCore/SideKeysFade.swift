@@ -20,7 +20,7 @@ public struct SideKeysFade: Equatable, Sendable {
     /// Their tip points at them.
     public var tipShown: Bool
     /// A finger is dragging them: they never fade under it, however long the
-    /// drag lasts.
+    /// drag lasts. A finger that only rests on them does not hold them.
     public var touching: Bool
 
     public init(

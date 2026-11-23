@@ -71,8 +71,9 @@ struct SideKeysOverlay: View {
     /// Counts the changes of the screen's size (a rotation, a window resized);
     /// each one starts the wait again.
     @State private var wake = 0
-    /// A finger is dragging the keys: it resets when the drag ends or is
-    /// cancelled.
+    /// A finger is dragging the keys, which the drag takes to be so once it has
+    /// moved six points: a finger resting on them does not count. It resets
+    /// when the drag ends or is cancelled.
     @GestureState private var touching = false
 
     /// How long the closed keys stay fully opaque after they appear or are

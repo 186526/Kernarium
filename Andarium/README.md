@@ -759,18 +759,20 @@ address space holds, so this is a fallback.
   keys take touches: while they are open, a touch that begins anywhere else
   reaches Android from its first event and closes the keys
   (`SessionState.closeSideKeys`, called by the display's `touchDidBegin`).
-  The closed keys are fully opaque until the person sets Settings' "Side keys
-  opacity when idle" (0 to 100 percent, kept as `SideKeysPreference`); below
-  100 percent they fade to it three seconds after they appear, after a drag,
-  after they close, after a rotation or a window resize and after their tip
-  closes, and are opaque again from the first touch of a drag. They never fade
-  under a finger, or while VoiceOver, Switch Control, Reduce Transparency or
-  Increase Contrast is on, or their tip shows, and a change of one of those
-  starts the wait again (`SideKeysFade`). Only what they draw fades, so out of
-  sight at 0 percent they still open and move where they are. A harness
-  launch starts them fully opaque and keeps nothing, and the preview's are
-  opaque unless `-sideKeysIdleOpacity` says otherwise, so a capture never
-  catches a fade.
+  The closed keys fade to Settings' "Side keys opacity when idle" (20 to 100
+  percent; 60 percent until the person sets one, on a fresh install and an
+  update alike; kept as `SideKeysPreference`, where a stored value below 20
+  reads as 20) three seconds after they appear, after a drag, after they
+  close, after a rotation or a window resize and after their tip closes, and
+  are opaque again from the first touch of a drag. They stay opaque while a
+  finger drags them (a finger that rests on them without moving past the
+  drag's six points does not hold them: they fade under it), while VoiceOver,
+  Switch Control, Reduce Transparency or Increase Contrast is on, and while
+  their tip shows; a change of one of these starts the wait again
+  (`SideKeysFade`). Only what they draw fades: they take touches where they
+  are. A harness launch starts them fully opaque and keeps nothing, and the
+  preview's are opaque unless `-sideKeysIdleOpacity` says otherwise, so a
+  capture never catches a fade.
   Beside the closed keys their tip, while it shows, takes touches on its card
   alone (on a Mac, where an iPad app's popover keeps its dimming view, every
   touch), and it goes with the closed keys when they open or the session ends.
