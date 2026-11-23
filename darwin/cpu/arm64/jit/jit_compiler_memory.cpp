@@ -23,19 +23,23 @@ void JitCompiler::emit_translate(unsigned address, Access access,
       emitter_.test_zero(fallback, 0, page_shift, true);
     }
 
-    emit_tlb_set(address);
+    emit_tlb_entry(address);
     const unsigned page_offset = access == Access::write ? 16U : 0U;
     const auto slow = emitter_.make_label();
     const auto complete = emitter_.make_label();
     /*
      * The access-specific tag and backing delta are adjacent immutable fields.
-     * Load both before matching the tag. The overwhelmingly common hit falls
-     * through one normally-not-taken CBNZ and directly applies the
+     * Load both before matching the tag. The tag is the guest page number, so
+     * the compare shifts the address itself (as the AArch32 compiler's does)
+     * and no register holds the page number. The overwhelmingly common hit
+     * falls through one normally-not-taken CBNZ and directly applies the
      * host-owned delta. The preserving miss bridge is emitted after the
      * complete hot block and branches back to the same continuation.
      */
     emitter_.load_pair_x(2, 9, 0, page_offset);
-    emitter_.emit(0xca01'0042U); // eor x2, x2, x1
+    /* eor x2, x2, Xaddress, lsr #page_shift */
+    emitter_.emit(0xca40'0042U | (page_shift << 10) |
+                  ((address & 31U) << 16));
     emitter_.compare_zero(slow, 2, true, true);
     emitter_.add_shifted(address, address, 9, 0);
     emitter_.bind(complete);
@@ -57,6 +61,12 @@ void JitCompiler::emit_tlb_set(unsigned address) {
      * still relative to the page-aligned address.
      */
     emitter_.ubfm(1, address, page_shift, 63U); // lsr x1, Xn, #page_shift
+    emit_tlb_entry(address);
+  }
+
+void JitCompiler::emit_tlb_entry(unsigned address) {
+    /* x0 = the entry of the address's page: the page number's low bits index
+     * the direct-mapped TLB, 32 bytes an entry. */
     emitter_.ubfm(0, address, page_shift,
                   page_shift + ::uml::memory::tlb_index_bits - 1U);
     emitter_.add_shifted(0, 14, 0, 5);

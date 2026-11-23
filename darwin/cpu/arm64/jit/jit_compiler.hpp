@@ -439,6 +439,9 @@ private:
   /* The TLB set for the guest address in `address` in x0 and its page
    * tag in x1, as emit_translate() computes them. */
   void emit_tlb_set(unsigned address);
+  /* The index half of emit_tlb_set: x0 is the entry of the address's page,
+   * and x1 is left alone. */
+  void emit_tlb_entry(unsigned address);
 
   /* Records the native access emitted next as one of the straddle's. */
   void note_run_straddle_access(RunStraddle &straddle, std::uint64_t offset,
