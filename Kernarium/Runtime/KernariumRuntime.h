@@ -1148,11 +1148,18 @@ enum {
      * had prepared one: the guest has no stream and the output owes it
      * nothing. */
     KERNARIUM_RUNTIME_AUDIO_EVENT_RELEASED = 2,
-    /* A running stream has played 60 seconds of digital silence. It is
-     * reported once; a running guest that is not heard (a game's muted menu)
-     * and one that plays a pause both end up here. */
+    /* The output has played 60 seconds of digital silence, counted in the
+     * frames that played or were paced, across the guest's streams: a stream
+     * that is stopped, released and opened again does not restart the count,
+     * and time with no stream playing counts for nothing. It is reported
+     * once; a running guest that is not heard (a game's muted menu) and one
+     * that plays a pause both end up here. */
     KERNARIUM_RUNTIME_AUDIO_EVENT_SILENT = 3,
-    /* A stream that was reported silent played sound again. */
+    /* After SILENT, the first audible period played on any stream, also a new
+     * one that was never reported itself. It is reported once per change from
+     * silence to sound. An audible period before any SILENT restarts the
+     * count, and so does a device reset or guest restart, which is the only
+     * point at which the output is taken as not silent without a period. */
     KERNARIUM_RUNTIME_AUDIO_EVENT_SOUND = 4,
     /* The system took the audio session from the host (a call, Siri,
      * another application's audio). iOS only. */

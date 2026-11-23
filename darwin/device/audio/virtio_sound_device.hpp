@@ -107,8 +107,10 @@ private:
     std::shared_ptr<PeriodClock> clock_;
     std::shared_ptr<AudioBackground> background_;
     StreamState state_ {StreamState::unconfigured};
-    // Frames of digital silence the running stream has played in a row, and
-    // whether the silence was reported (the sound is reported when it ends).
+    // Frames of digital silence the output has played in a row, across the
+    // streams the guest ran, and whether the silence was reported (the sound
+    // is reported when an audible period ends it, on whichever stream). Only
+    // a device reset clears both.
     std::uint64_t silentFrames_ {};
     bool silentReported_ {};
     // The requests of outstanding periods that are digital silence, which the

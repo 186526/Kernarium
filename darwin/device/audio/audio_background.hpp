@@ -51,9 +51,15 @@ enum class ActivityEvent : std::uint8_t {
     // The guest released it (PCM_RELEASE), or the device was reset: nothing
     // is queued and the output owes the guest nothing.
     released = 2,
-    // The running stream has played digital silence for `silenceFrames`.
+    // The output has played digital silence for `silenceFrames` in frames, as
+    // many streams as that took: the count is the output's, so a stream that
+    // is stopped, released and opened again does not restart it, and time with
+    // no stream playing counts for nothing. Said once.
     silent = 3,
-    // A running stream that was reported silent played sound again.
+    // After `silent`, the first audible period played on any stream, also a
+    // new one that was never itself reported. Said once per change from
+    // silence to sound. An audible period before any report restarts the
+    // count; only a device reset does too.
     sound = 4,
     // The system took the audio session from the output (a call, Siri,
     // another application's audio). iOS only.

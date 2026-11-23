@@ -132,9 +132,14 @@ returns promptly.
   `PCM_STOP` and `PCM_RELEASE` of the playback stream when they succeed. A
   device reset ends the stream the way the guest would: `stopped` if it ran,
   then `released` if it had been prepared.
-- `silent` is said once when a running stream has played 60 s of digital
-  silence in frames, and `sound` when a period with sound follows it. The
-  count starts at each `PCM_START`.
+- `silent` is said once when the output has played (or paced) 60 s of digital
+  silence in frames. The count is the output's, not a stream's: it accumulates
+  across streams, so a stream that is stopped, released and opened again does
+  not restart it, and time with no stream playing counts for nothing. `sound`
+  follows at the first audible period played on any stream, also a new one that
+  was never itself reported, once per change from silence to sound. An audible
+  period before any report restarts the count. Only a device reset (or a guest
+  restart) returns to "not silent, zero accumulated".
 - `interruptionBegan` and `interruptionEnded` (the detail is 1 when the system
   recommends resuming) report the system's word, in the order it came and
   whatever the output does with it, and `routeLost` the loss of the device the

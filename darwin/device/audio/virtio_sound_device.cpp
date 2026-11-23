@@ -140,9 +140,13 @@ std::size_t VirtioSoundDevice::outstandingLimit() const noexcept
 
 /* Counts the digital silence of a period that has been through its time and
  * says so once a minute of it has passed, and again when sound returns. The
- * periods of the guest's own buffer are counted as they complete, the ones it
- * queued before the stream started included, and a period the device gave back
- * at a release is not. */
+ * silence is a fact of the output, not of one stream: the minute accumulates
+ * across streams (one that is stopped, released and opened again does not
+ * restart it, and time with no stream playing counts for nothing), an audible
+ * period on any stream ends it, and only a device reset starts the count
+ * over. The periods of the guest's own buffer are counted as they complete, the
+ * ones it queued before the stream started included, and a period the device
+ * gave back at a release is not. */
 void VirtioSoundDevice::countPeriod(
     std::uint64_t requestId, bool played) noexcept
 {
@@ -339,8 +343,6 @@ uml::virtio::VhostUserQueueResult VirtioSoundDevice::processControl(
                 return status(protocol::Status::ioError, responseCapacity);
             }
             state_ = StreamState::running;
-            silentFrames_ = 0;
-            silentReported_ = false;
             timePacedTransfers();
             announce(ActivityEvent::started);
         } else if (command == protocol::Request::pcmStop) {
