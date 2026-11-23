@@ -295,7 +295,6 @@ final class LiveRuntime: RuntimeDriver {
         // wanted (the model decides when); the path monitor calls back for a
         // change of the path alone.
         model.networkWatcher = NetworkAccessWatcher(source: SystemNetworkPathSource())
-        hostLocation.deliver = { [weak self] fix in self?.location.deliver(fix) }
         model.location = LocationController(model: model, source: hostLocation.access) { [weak self] in
             self?.updateLocation()
         }
@@ -1795,6 +1794,9 @@ final class LiveRuntime: RuntimeDriver {
             }),
             (UIApplication.willTerminateNotification, { $0.pause.willTerminate() }),
             (UIApplication.didBecomeActiveNotification, { $0.didBecomeActive() }),
+            // The wall clock was set: what the location session judged by it
+            // is in doubt (`LocationSession.clockChanged`).
+            (.NSSystemClockDidChange, { $0.location.clockChanged() }),
         ]
         observers = edges.map { name, edge in
             NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
@@ -1810,6 +1812,9 @@ final class LiveRuntime: RuntimeDriver {
     private func didBecomeActive() {
         print(ConsoleReport.application(active: true))
         active = true
+        // What iOS allows now is read before anything starts from the old
+        // grant: updating the guest's rotation also sets the location session.
+        model?.location?.refresh()
         updateGuestRotation()
         if normalRun {
             thermalMonitor.refresh()
@@ -1823,7 +1828,6 @@ final class LiveRuntime: RuntimeDriver {
         // room while Andarium was away: the screen says what is free now.
         if model.spacePause != nil { model.spacePause?.freeBytes = free }
         model.microphone?.refresh()
-        model.location?.refresh()
         model.camera?.refresh()
     }
 

@@ -461,7 +461,8 @@ tests run on an iOS 26 and an iOS 27 Simulator; a row that asserts what only
 iOS 27 does (an alert's preferred action, a toolbar button's inner label, a
 popover card's width, a sheet's custom detent on the iPad, the rows an iPad
 shows at once) expects the earlier system's value or leaves that case out below
-iOS 27; from iOS 27 it asserts the full value. The scheme's Test action pins English, so the tests that read the
+iOS 27; from iOS 27 it asserts the full value. The gate for an Andarium change also runs
+`AndariumTests` on an iPhone Duo Simulator, and `AndariumPreviewUITests` there for a change that concerns the fold's layout. The scheme's Test action pins English, so the tests that read the
 application's words do not depend on the language of the device;
 `LocalizationTests` names a lost pin and looks each language up by name, and
 the language a `-testLanguage` run asks for fails only the tests that read the
@@ -652,7 +653,10 @@ Resolution following the switch turned through its row, and the rotation
 rule. `TheRealDisplay` reads the iPhone Duo Simulator's own display in the pose
 a harness put it in (`TEST_RUNNER_ANDARIUM_FOLD_POSE`; a harness outside the
 repository poses the Simulator, which no Xcode control does) and checks nothing
-without it. `WholeScreenSwitchTests` check that Home's row is there only
+without it. The preview UI tests of the side keys read the same variable: the
+cover and the standing deck (`turned-book`) hold the keys in an always open rail,
+every other pose and device on an edge, and a Duo run without it skips what
+depends on the layout. `WholeScreenSwitchTests` check that Home's row is there only
 where the display folds, after Resolution and with a machine to start, and that
 VoiceOver reaches it as its one switch; `WholeScreenUITests`
 (`AndariumPreviewUITests`) read the same in the preview's accessibility tree:
@@ -1173,13 +1177,20 @@ its patch series and the target-files verifier's constants name the same
 settings and values; what the application then does is the image's to show.
 `guest-android-disks` (integration) boots the Linux test guest on a release
 and a data disk the library created. `gnss-hal-nmea`, `gnss-hal-policy`,
-`gnss-hal-engine`, `gnss-hal-entry` and `gnss-hal-callbacks` (unit) compile the
+`gnss-hal-engine`, `gnss-hal-entry`, `gnss-hal-callbacks` and `gnss-hal-device`
+(unit) compile the
 guest GNSS HAL's headers
 ([Location](../android/lineage-24/README.md#location)) against the host
 writer's own epochs: the reading of the stream, the reporting rules, the
 session and the AIDL entry points, with a pipe for the receiver and a counting
 wakelock, and with a framework callback that does not answer, so that no entry
 point waits for one and what the framework hears is the delivery contract's.
+`gnss-hal-device` reads the host device's own bytes in the driver's 256-byte
+buffers through the parser and the report pacer, while the host withdraws a
+position or steps its clock. `guest-gnss-holds-fix` runs the test-only launcher
+`uml-darwin-gnss-test`, the only one that takes `--location=silent:`
+(`launcher-gnss-test-location`; `launcher-host-device-refusals` shows the
+product launcher refuses it).
 
 A release candidate is qualified on its image, opt-in, on every engine that
 runs Android (the Mac gadgets and JIT engines, the iPad gadgets). A `SIGILL`

@@ -279,8 +279,10 @@ used. A fix never sets the clock or the time zone.
 A fix the host marked approximate (iOS's reduced accuracy) is reported as a GNSS
 fix at least 2000 m uncertain with no altitude, speed or bearing, whatever the
 stream carries, and the NMEA sentences an application can listen to are
-rewritten to the same. An application that holds only the coarse permission
-gets Android's own coarse location of the fix.
+rewritten to the same. A listener gets nothing of an epoch the host ended with
+a no-fix sentence after its position sentences had been taken (the host
+withdrew the position half way): none of it was vetted. An application that
+holds only the coarse permission gets Android's own coarse location of the fix.
 
 A session holds a system-suspend wakelock from `start()` to `stop()`. A guest
 that suspends itself with its display off is woken once an epoch while the
