@@ -345,6 +345,8 @@ inline constexpr std::uint64_t key_state_bits =
 JitExecutor::Implementation::tracked_store_function(CompiledBlock &block, StaticGuestMemory &memory) {
   if (block.tracked_function != nullptr)
     return block.tracked_function;
+  if (block.saved_guest_words == nullptr)
+    return nullptr;
 
   std::array<std::uint32_t, maximum_block_instructions> instructions{};
   for (std::size_t index = 0; index < block.instruction_count; ++index) {

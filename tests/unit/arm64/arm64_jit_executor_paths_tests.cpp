@@ -29,6 +29,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <span>
 
 using namespace uml::emulator::tests;
@@ -409,6 +410,122 @@ void tracked_variant_is_not_built_from_other_words(Isa isa,
 		name(isa));
 }
 
+/* An executor whose saved-word arena holds nothing, so that every block it
+ * caches has no saved copy of its words, as a block has once the arena is
+ * full. Such a block cannot be proved unchanged, so no variant built from the
+ * code in memory can be shown to be the block's. */
+[[nodiscard]] arm64::JitExecutorDiagnosticsOptions copyless_blocks() noexcept
+{
+	return {.saved_word_capacity = 1};
+}
+
+/* The program's four instructions with an add of one first, or, for the code
+ * a guest rewrites over it, a move of 1.0 into S0 (the same size and shape,
+ * and no more stores). */
+void write_fp_program(Region &region, Isa isa, bool move_first)
+{
+	switch (isa) {
+	case Isa::a64:
+		region.put32(0, move_first ? 0x1e2e'1000U : a64_add_x0);
+		region.put32(4, a64_str);
+		region.put32(8, a64_add_x0);
+		region.put32(12, a64_svc);
+		break;
+	case Isa::a32:
+		region.put32(0, move_first ? 0xeeb7'0a00U : a32_add_r0);
+		region.put32(4, a32_str);
+		region.put32(8, a32_add_r0);
+		region.put32(12, a32_svc);
+		break;
+	case Isa::t32:
+		/* Both first instructions take two halfwords. */
+		region.put16(0, move_first ? std::uint16_t{0xeeb7} : std::uint16_t{0xf100});
+		region.put16(2, move_first ? std::uint16_t{0x0a00} : std::uint16_t{0x0001});
+		region.put16(4, t32_str);
+		region.put16(6, t32_adds_r0);
+		region.put16(8, t32_svc);
+		break;
+	}
+}
+
+/* A block that kept no copy of its words, which code rewritten behind the
+ * cache's back leaves valid: a tracked run (another vCPU reserves) must run
+ * the code now in memory with the floating-point state that code needs, not a
+ * variant of it under the block's own metadata. The block does not touch the
+ * vectors; the code that replaced it moves 1.0 into S0, which the vCPU holds
+ * only as a lazy load. */
+void block_without_a_copy_runs_current_code_with_its_fp_state(Isa isa,
+	unsigned long generation)
+{
+	Region region{generation, code_base};
+	write_fp_program(region, isa, false);
+	JitExecutor executor{arm64::JitExecutorOptions{}, copyless_blocks()};
+	StaticGuestMemory memory;
+	const auto address = code_base;
+	{
+		auto cpu = task(isa, address, code_base);
+		require(run_to_svc(executor, memory, generation, isa, cpu) == 4);
+		require(cpu.registers[0] == 2);
+	}
+	region.put32(data_offset, 0);
+	write_fp_program(region, isa, true);
+	{
+		ForeignReservation foreign;
+		alignas(16) std::array<std::byte, sizeof(arm64::CpuState::vectors)>
+			zero{};
+		auto cpu = task(isa, address, code_base);
+		cpu.defer_fp_load(zero.data(), 0, 0, 0xffff'ffffU);
+		(void)run_to_svc(executor, memory, generation, isa, cpu);
+		/* A vCPU that never loaded its vectors loads them over whatever the
+		 * code wrote. */
+		cpu.access_fp_state();
+		std::uint32_t s0;
+		std::memcpy(&s0, cpu.vectors[0].bytes.data(), sizeof s0);
+		require(cpu.registers[0] == 1);
+		require(s0 == 0x3f80'0000U,
+			"the code moved 1.0 into S0 without the vectors loaded");
+	}
+	std::printf("%s block without a copy runs the current code with its FP state\n",
+		name(isa));
+}
+
+/* The same block, rewritten and then put back without a published change:
+ * with no copy of its words nothing can say which words a tracked variant was
+ * built from, so the block never keeps one. */
+void block_without_a_copy_keeps_no_tracked_variant(Isa isa,
+	unsigned long generation)
+{
+	Region region{generation, code_base};
+	write_tracking_program(region, isa);
+	JitExecutor executor{arm64::JitExecutorOptions{}, copyless_blocks()};
+	StaticGuestMemory memory;
+	const auto address = code_base;
+	{
+		auto cpu = task(isa, address, code_base);
+		require(run_to_svc(executor, memory, generation, isa, cpu) == 4);
+		require(cpu.registers[0] == 2);
+	}
+	region.put32(data_offset, 0);
+	write_first_add(region, isa, true);
+	{
+		ForeignReservation foreign;
+		auto cpu = task(isa, address, code_base);
+		(void)run_to_svc(executor, memory, generation, isa, cpu);
+	}
+	write_first_add(region, isa, false);
+	region.put32(data_offset, 0);
+	{
+		ForeignReservation foreign;
+		auto cpu = task(isa, address, code_base);
+		require(run_to_svc(executor, memory, generation, isa, cpu) == 4);
+		require(cpu.registers[0] == 2,
+			"a tracked variant of code since rewritten ran");
+		require(data_word(region) == stored_value);
+	}
+	std::printf("%s block without a copy keeps no tracked variant\n",
+		name(isa));
+}
+
 /* A step that stores runs as a one-instruction translation, and the tracked
  * form of it while another vCPU reserves. */
 void single_step_stores(Isa isa, unsigned long generation)
@@ -775,6 +892,8 @@ int main()
 			tracked_variant_that_no_longer_matches_runs_one_instruction(
 				isa, generation++, rewrite);
 		tracked_variant_is_not_built_from_other_words(isa, generation++);
+		block_without_a_copy_runs_current_code_with_its_fp_state(isa, generation++);
+		block_without_a_copy_keeps_no_tracked_variant(isa, generation++);
 		single_step_stores(isa, generation++);
 		a_block_ends_at_the_end_of_the_mapping(isa, generation++);
 	}

@@ -75,7 +75,7 @@ JitExecutor::Implementation::validate_stale_block(
 
 [[nodiscard]] bool JitExecutor::Implementation::holds_saved_words(
     const CompiledBlock &block, std::span<const std::byte> fetched) noexcept {
-  return block.saved_guest_words == nullptr ||
+  return block.saved_guest_words != nullptr &&
          std::memcmp(block.saved_guest_words, fetched.data(),
                      fetched.size()) == 0;
 }

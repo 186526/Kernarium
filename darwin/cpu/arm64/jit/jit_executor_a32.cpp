@@ -78,6 +78,8 @@ fetch_a32_code(StaticGuestMemory &memory, std::uint64_t key,
     CompiledBlock &block, StaticGuestMemory &memory) {
   if (block.tracked_function != nullptr)
     return block.tracked_function;
+  if (block.saved_guest_words == nullptr)
+    return nullptr;
   alignas(8) std::array<std::byte, maximum_block_bytes> bytes{};
   const auto isa = aarch32::key_isa(block.key);
   const auto length = block.saved_units * aarch32::isa_unit_bytes(isa);

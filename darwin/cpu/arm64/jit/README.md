@@ -60,7 +60,8 @@ four vCPUs and a 256 MiB budget the region is 191.63 MiB, while link records
 and the other tables are resident only as used. A block's saved guest words,
 which validate it exactly after an unrelated code change, are kept at their
 length in one arena per executor, 192 bytes for each cache set; a block that
-finds the arena full runs without them and is retranslated when stale. The
+finds the arena full runs without them, is retranslated when stale, and runs
+its stores one instruction at a time while another vCPU reserves. The
 smallest budget one executor accepts is 825,944 bytes
 ([`jit_cache_geometry.hpp`](jit_cache_geometry.hpp)).
 
