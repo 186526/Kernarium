@@ -19,7 +19,7 @@ on return so no saved or traced register carries it.
  1 file changed, 34 insertions(+), 1 deletion(-)
 
 diff --git a/arch/um/os-Darwin/skas/process.c b/arch/um/os-Darwin/skas/process.c
-index 5f8e8893f9b540b19d4a88c98aea0fcbdfe09937..31a9c8f1d30ec97ee961a6fd485bafa66f8a84d7 100644
+index 5f8e8893f9b540b19d4a88c98aea0fcbdfe09937..bc0e897a693d08432d9c072bd5c42822c56bda2c 100644
 --- a/arch/um/os-Darwin/skas/process.c
 +++ b/arch/um/os-Darwin/skas/process.c
 @@ -67,6 +67,31 @@ _Static_assert(UML_ARM64_FAULT_PAGE == DARWIN_UML_FAULT_PAGE,
@@ -62,15 +62,14 @@ index 5f8e8893f9b540b19d4a88c98aea0fcbdfe09937..31a9c8f1d30ec97ee961a6fd485bafa6
  		int snapshots_mm;
  
  		/*
-@@ -410,6 +436,7 @@ void userspace(struct uml_pt_regs *registers)
- 		if (darwin_uml_static_guest_interrupt_sequence(
+@@ -411,12 +437,14 @@ void userspace(struct uml_pt_regs *registers)
  			guest_ipi_sequence, guest_ipi_snapshot) < 0)
  			fatal_userspace(registers, "interrupt registration", -1);
-+		stepping = begin_guest_step(registers);
  		activate_generation(registers, mm_id);
++		stepping = begin_guest_step(registers);
  		darwin_ipi_guest_begin();
  		event = darwin_uml_enter_guest(registers, registers->fp,
-@@ -417,6 +444,7 @@ void userspace(struct uml_pt_regs *registers)
+ 				host_fp_size,
  				mm_id == NULL ? 0 : mm_id->darwin_generation,
  				&guest_tls);
  		darwin_ipi_guest_end();

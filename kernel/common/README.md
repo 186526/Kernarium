@@ -219,11 +219,13 @@ it. The bridge fields used below are defined by the comments in
   sharing ([`tests/integration/kernel`](../../tests/integration/kernel)).
 - The host keeps one active address-space generation per carrier thread, which
   a bridge call that names none resolves its address in. The uaccess path
-  activates the task's before its stale-mapping discard and write-back, and
-  the user-mode return loop activates it after the last call that can sleep or
-  migrate the task and directly before it enters the guest, and again before
-  each fault retry, because another task may have run on the thread, or this
-  one resumed on another, in between (`kernel-darwin-userspace-generation`).
+  activates the task's before its stale-mapping discard and write-back. The
+  user-mode return loop activates it after the last call that can sleep or
+  migrate the task, ahead of the entry's `PSTATE.SS` and dispatch flags so a
+  failed activation ends the task without them, and again before each fault
+  retry, because another task may have run on the thread, or this one resumed
+  on another, in between. `kernel-darwin-userspace-generation` runs that loop
+  and, for the x86_64 slice, checks the order of its calls.
 - In the x86_64 slice a guest entry carries `DARWIN_UML_DISPATCH_MM_SHARED`
   while another agent may observe the task's `mm` memory: another task may run
   on it (a vfork child does not count its waiting parent), it maps a

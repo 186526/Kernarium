@@ -2589,7 +2589,7 @@ index 1309cdaa33ac42c16fc89916d61d7cb64690347e..dbd286c05aaebd6ca678e31dcb4ceb03
  	/*
  	 * If no time passes, then sched_yield may not actually yield, causing
 diff --git a/arch/um/os-Darwin/skas/process.c b/arch/um/os-Darwin/skas/process.c
-index c04220be4ba75652b62503df1c701e1c9b697a99..0731971f3323ca96cf7cc9f3814a561424bbbab5 100644
+index c5e71f4cd2a266602c6bc5ed74057bc23734593a..abd62ace7d870fd0af2c975b981b4bf69e39989a 100644
 --- a/arch/um/os-Darwin/skas/process.c
 +++ b/arch/um/os-Darwin/skas/process.c
 @@ -470,6 +470,10 @@ void userspace(struct uml_pt_regs *registers)

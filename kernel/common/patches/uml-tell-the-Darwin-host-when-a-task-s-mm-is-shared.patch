@@ -287,7 +287,7 @@ index e770c638bc22feef6238890837e6d3f50bae46f4..7a70e528b66dd95c7102ff2f8bc33590
  	id->sock = -1;
  	id->syscall_data_len = 0;
 diff --git a/arch/um/os-Darwin/skas/process.c b/arch/um/os-Darwin/skas/process.c
-index 5a0702b110b83800fc66206b34ccd06f4a223471..4acfa96861f03bac49f6bf5370db1bf9f75d2095 100644
+index 42720d210243a5330f8780c2dadddea2615c633c..085fc59792f19a29e912a3810a57ecab2ad10be1 100644
 --- a/arch/um/os-Darwin/skas/process.c
 +++ b/arch/um/os-Darwin/skas/process.c
 @@ -106,6 +106,38 @@ static void end_guest_step(struct uml_pt_regs *regs, int stepping)
@@ -337,15 +337,14 @@ index 5a0702b110b83800fc66206b34ccd06f4a223471..4acfa96861f03bac49f6bf5370db1bf9
  		int event;
  		int stepping;
  
-@@ -394,6 +427,7 @@ void userspace(struct uml_pt_regs *registers)
- 			guest_ipi_sequence, guest_ipi_snapshot) < 0)
+@@ -395,12 +428,14 @@ void userspace(struct uml_pt_regs *registers)
  			fatal_userspace(registers, "interrupt registration", -1);
+ 		activate_generation(registers, mm_id);
  		stepping = begin_guest_step(registers);
 +		dispatch = begin_guest_dispatch(registers, mm_id);
- 		activate_generation(registers, mm_id);
  		darwin_ipi_guest_begin();
  		event = darwin_uml_enter_guest(registers, registers->fp,
-@@ -401,6 +435,7 @@ void userspace(struct uml_pt_regs *registers)
+ 				host_fp_size,
  				mm_id == NULL ? 0 : mm_id->darwin_generation,
  				&guest_tls);
  		darwin_ipi_guest_end();

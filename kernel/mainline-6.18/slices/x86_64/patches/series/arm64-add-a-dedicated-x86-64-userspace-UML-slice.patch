@@ -3111,7 +3111,7 @@ index 4f6054efa435cad2ef29cb147806058cff96109e..5e9fd804f83a415c87a74bffca82986c
  		printk(KERN_ERR "Attempted to relay unknown signal %d (si_code = %d) with errno %d\n",
  		       sig, code, err);
 diff --git a/arch/um/os-Darwin/skas/process.c b/arch/um/os-Darwin/skas/process.c
-index 7770ebfe292b5c1b36b7dde2a13f5040c5b356d7..c04220be4ba75652b62503df1c701e1c9b697a99 100644
+index 1be83c25c9b109d32f41c2d748ad0cedc855af88..c5e71f4cd2a266602c6bc5ed74057bc23734593a 100644
 --- a/arch/um/os-Darwin/skas/process.c
 +++ b/arch/um/os-Darwin/skas/process.c
 @@ -85,12 +85,24 @@ _Static_assert(UML_ARM64_SME_P_OFFSET(64, 3) ==

@@ -44,19 +44,30 @@ struct Counters {
 };
 Counters counters;
 
-// One entry of the guest and what the kernel finds when it returns.
+// One entry of the guest and what the kernel finds when it returns.  A fault
+// whose PTE grants the access is replayed and retried; first_retry is what that
+// first retry finds: 1 when the replay made the access work, 0 when it did not,
+// which leaves the fault to Linux.
 struct Step {
 	int event;
 	bool write;
 	bool access_granted;
+	int first_retry = 1;
 };
 std::vector<Step> script;
 std::size_t next_step = 0;
 Step current{};
 bool migrate_next_poll = false;
+int retries_in_entry = 0;
 int cpu = 0;
 mm_id task_mm{kTask};
 struct Finished {};
+struct Fatal {};
+// PSTATE.SS, which the loop sets for a ptrace single step and clears after the entry.
+constexpr unsigned long kPstateSS = 1UL << 21;
+bool step_next_entry = false;
+// The call to the host's activation that fails, 1-based; 0 for none.
+int fail_activation = 0;
 
 void another_task_ran()
 {
@@ -81,11 +92,8 @@ void panic(const char *fmt, ...)
 	std::abort();
 }
 void os_warn(const char *fmt, ...) { std::fprintf(stderr, "warn: %s\n", fmt); }
-void fatal_sigsegv(void)
-{
-	std::fprintf(stderr, "fatal_sigsegv\n");
-	std::abort();
-}
+// The task is ended; what the registers hold now is what a core dump shows.
+void fatal_sigsegv(void) { throw Fatal{}; }
 int um_get_signals(void) { return 1; }
 int um_set_signals(int enable) { return enable; }
 int um_set_signals_trace(int enable) { return enable; }
@@ -97,7 +105,7 @@ void unblock_signals_trace(void) { another_task_ran(); }
 void block_signals_trace(void) {}
 int change_sig(int, int) { return 0; }
 void interrupt_end(void) { another_task_ran(); }
-int singlestepping(void) { return 0; }
+int singlestepping(void) { return step_next_entry; }
 void handle_syscall(struct uml_pt_regs *) { another_task_ran(); }
 unsigned long segv(struct faultinfo, unsigned long, int, struct uml_pt_regs *, void *)
 {
@@ -147,8 +155,10 @@ void darwin_exit_cpu_carrier(void) { std::abort(); }
 // The two host calls that read the active generation without being told one.
 int darwin_uml_vm_activate(unsigned long generation)
 {
-	active = generation;
 	counters.activations++;
+	if (counters.activations == fail_activation)
+		return -1;
+	active = generation;
 	return 0;
 }
 int darwin_uml_vm_retry_fault(unsigned long, int, int)
@@ -156,12 +166,15 @@ int darwin_uml_vm_retry_fault(unsigned long, int, int)
 	counters.retries++;
 	if (active != kTask)
 		counters.retried_foreign++;
-	return 1;
+	// Only the retry in front of a Linux fault can miss; the one after Linux
+	// resolved it is a retry the loop does not look at.
+	return ++retries_in_entry == 1 ? current.first_retry : 1;
 }
 
 int darwin_uml_enter_guest(void *registers, void *, unsigned long, unsigned long generation, unsigned long *)
 {
 	counters.entries++;
+	retries_in_entry = 0;
 	if (active != generation)
 		counters.entered_foreign++;
 	if (next_step == script.size())
@@ -233,6 +246,50 @@ bool run(const Scenario &scenario)
 	return ok;
 }
 
+// A failed activation ends the task before any state of the entry is set, so
+// that no core dump or exit stop shows PSTATE.SS or a dispatch flag that was
+// never run with.
+bool run_failed_activation()
+{
+	counters = {};
+	script = {Step{DARWIN_UML_EVENT_SYSCALL, false, false}};
+	next_step = 0;
+	active = kOther;
+	cpu = 0;
+	migrate_next_poll = false;
+	step_next_entry = true;
+	fail_activation = 1;
+	std::memset(register_storage, 0, sizeof register_storage);
+	auto *registers = reinterpret_cast<struct uml_pt_regs *>(register_storage);
+	bool ended = false;
+	try {
+		userspace(registers);
+	} catch (const Fatal &) {
+		ended = true;
+	}
+	step_next_entry = false;
+	fail_activation = 0;
+	unsigned int dispatch_flags;
+	std::memcpy(&dispatch_flags, register_storage + DARWIN_UML_ABI_GUEST_REGISTERS_DISPATCH_FLAGS_OFFSET,
+		    sizeof dispatch_flags);
+	std::printf("failed activation: task ended %d, entries %d, PSTATE.SS %d, dispatch flags %#x\n", ended,
+		    counters.entries, (UPT_PSTATE(registers) & kPstateSS) != 0, dispatch_flags);
+	bool ok = true;
+	if (!ended || counters.entries != 0) {
+		std::printf("  FAIL: the task was not ended before the guest was entered\n");
+		ok = false;
+	}
+	if (UPT_PSTATE(registers) & kPstateSS) {
+		std::printf("  FAIL: PSTATE.SS was set when the activation failed\n");
+		ok = false;
+	}
+	if (dispatch_flags != 0) {
+		std::printf("  FAIL: dispatch flags were set when the activation failed\n");
+		ok = false;
+	}
+	return ok;
+}
+
 } // namespace
 
 int main()
@@ -244,6 +301,10 @@ int main()
 	// resolved is retried so it does not fault again to mark its shadow dirty.
 	const Step replay_read{DARWIN_UML_EVENT_FAULT, false, true};
 	const Step replay_write{DARWIN_UML_EVENT_FAULT, true, true};
+	// The replay misses, so Linux resolves the fault after all: a read retries
+	// once, a store a second time once Linux has made the slot writable.
+	const Step replay_miss_read{DARWIN_UML_EVENT_FAULT, false, true, 0};
+	const Step replay_miss_write{DARWIN_UML_EVENT_FAULT, true, true, 0};
 	const Step linux_read{DARWIN_UML_EVENT_FAULT, false, false};
 	const Step linux_write{DARWIN_UML_EVENT_FAULT, true, false};
 
@@ -251,9 +312,12 @@ int main()
 	ok &= run({"entry after a system call", {syscall, interrupt, syscall}, 0});
 	ok &= run({"fault replayed from the page table", {replay_read, replay_write}, 2});
 	ok &= run({"fault resolved by Linux", {linux_read, linux_write}, 1});
+	ok &= run({"replay misses, Linux resolves", {replay_miss_read, replay_miss_write}, 3});
 	ok &= run({"every kind in a row",
-		   {syscall, replay_write, linux_write, interrupt, linux_read, replay_read, syscall},
-		   3});
+		   {syscall, replay_write, linux_write, interrupt, linux_read, replay_read, replay_miss_write,
+		    syscall},
+		   5});
+	ok &= run_failed_activation();
 	if (!ok)
 		return 1;
 	std::printf("PASS\n");

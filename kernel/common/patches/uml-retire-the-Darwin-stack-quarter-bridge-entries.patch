@@ -19,7 +19,7 @@ Retire both entries and the path, as bridge ABI 17.
  3 files changed, 2 insertions(+), 32 deletions(-)
 
 diff --git a/arch/um/os-Darwin/skas/process.c b/arch/um/os-Darwin/skas/process.c
-index 8fac7c01d3d054dda2a19c2726917aeada0d8677..5a0702b110b83800fc66206b34ccd06f4a223471 100644
+index 550aa90be4ba582beff8de4e6714ed6897b4bd43..42720d210243a5330f8780c2dadddea2615c633c 100644
 --- a/arch/um/os-Darwin/skas/process.c
 +++ b/arch/um/os-Darwin/skas/process.c
 @@ -271,30 +271,6 @@ void __attribute__((noreturn)) darwin_host_stop(void)

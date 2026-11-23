@@ -185,7 +185,7 @@ index 445785ad9f7d919d26afa87b5cf8992dacfdba75..757777fb3aca3f35797b51a887eb2847
  
  void block_signals_hard(void)
 diff --git a/arch/um/os-Darwin/skas/process.c b/arch/um/os-Darwin/skas/process.c
-index 151e30c15d4c8efbf3704d3effa283ab1611ba9f..f55acd8cd7a95c7fc69de22e26c79b30bf50564a 100644
+index 87ac761b26ecc8df3bc0178796bc149491528a06..34dddb61ec1e137d4bcdf8736d7367eb83c53443 100644
 --- a/arch/um/os-Darwin/skas/process.c
 +++ b/arch/um/os-Darwin/skas/process.c
 @@ -408,7 +408,7 @@ void userspace(struct uml_pt_regs *registers)

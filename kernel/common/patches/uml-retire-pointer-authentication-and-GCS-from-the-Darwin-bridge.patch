@@ -59,7 +59,7 @@ index d0f443c195f30b51bd8e011b1dbab1e8b32eaa88..3ebfd69039436852e72bb82bbc324588
  }
  
 diff --git a/arch/um/os-Darwin/skas/process.c b/arch/um/os-Darwin/skas/process.c
-index 08217af3891f3f7a7e86388fc0a1bbc5879c7b8c..cfc3104e9c57db95e463b0455626fbda7c94ef08 100644
+index 2fb0264a8c9fa9510b580de4c7704bfbda8c51ca..76933e715351304fdd083ff43265b7e4844b73d6 100644
 --- a/arch/um/os-Darwin/skas/process.c
 +++ b/arch/um/os-Darwin/skas/process.c
 @@ -34,9 +34,9 @@ _Static_assert(offsetof(struct uml_pt_regs, syscall) ==
