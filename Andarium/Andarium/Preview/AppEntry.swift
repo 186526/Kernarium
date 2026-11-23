@@ -407,7 +407,8 @@ struct AppEntry {
         case "session", "session-closed-left", "session-tip", "session-tip-left", "session-open", "session-keyboard", "session-stats",
              "session-power", "session-setup", "session-off", "session-left", "session-volume",
              "session-graphics-notice", "session-thermal-notice", "session-network-cellular", "session-network-wifi",
-             "session-camera-notice", "session-camera-off-notice", "session-thermal-alert", "session-thermal-off":
+             "session-camera-notice", "session-camera-off-notice", "session-thermal-alert", "session-thermal-off",
+             "session-notices", "session-notice-buttons":
             model.session.showStats = screen == "session-stats"
             model.session.sideKeysOpen = ["session-open", "session-off", "session-left", "session-volume"].contains(screen)
             model.sessionPreset = SessionPreset(

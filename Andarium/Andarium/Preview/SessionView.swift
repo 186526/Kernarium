@@ -103,7 +103,12 @@ struct SessionView: View {
                 }
             }
             .overlay(alignment: .top) {
-                SessionNoticesOverlay()
+                // The study screens draw the notices themselves (`NoticeStudy.swift`).
+                switch NoticeStudy.current {
+                case .notices: NoticeStudyColumn()
+                case .buttons: NoticeButtonColumn()
+                case nil: SessionNoticesOverlay()
+                }
             }
             .overlay {
                 SideKeysOverlay(
@@ -125,7 +130,11 @@ struct SessionView: View {
             } else {
                 switch screen {
                 case .home:
-                    GuestHomeScreen(onSearch: { withAnimation(.easeOut(duration: 0.2)) { screen = .search } })
+                    if let mock = NoticeMockScreen.stored {
+                        mock.view
+                    } else {
+                        GuestHomeScreen(onSearch: { withAnimation(.easeOut(duration: 0.2)) { screen = .search } })
+                    }
                 case .search:
                     GuestSearchScreen(onBack: { pressBack() }, onHome: { pressHome() })
                 case .setup:

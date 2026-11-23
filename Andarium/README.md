@@ -1049,7 +1049,9 @@ address space holds, so this is a fallback.
   `noticeTitleText` and `noticeBodyText` in `Shared/NoticeBacking.swift`). The
   words reach 4.5:1 over any screen. A notice added over Android's screen takes
   the same modifier. Glass stays on the side keys and the statistics capsule,
-  which carry no sentence.
+  which carry no sentence. The preview draws the six notices in one column
+  (`-screen session-notices`) over a white, a black or a photo-like Android
+  screen (`-androidScreen white|black|photo`).
 - **Session ends.** The runtime records how each session ended
   ([`docs/architecture.md`](../docs/architecture.md)). The next launch keeps
   that record as the previous session's (`PreviousSession`) and, after an end
