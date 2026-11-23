@@ -1,74 +1,89 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import XCTest
 
-/// Settings' "Use the whole inner screen" as VoiceOver reaches it, read in the accessibility tree the way the
-/// other preview tests read theirs: the switch and the button of its note are two elements, each with a label
-/// (a button inside a toggle's label is part of the toggle's one element, which `WholeInnerScreenSwitchTests`
-/// checks in the application's own target too). The row is there only where the display folds, so the
-/// iPhone Duo Simulator runs these and every other device skips them.
+/// Home's "Use the whole inner screen" in the Simulator preview, in the Virtual machine group beside Resolution.
+/// The row is one element as VoiceOver reaches it, its switch, which carries the title (the application's own
+/// target checks the accessibility tree too, in `WholeInnerScreenSwitchTests`). It is there only where the
+/// display folds, so the iPhone Duo Simulator runs the tests of the row and every other device runs the one that
+/// finds no row.
 final class WholeInnerScreenUITests: XCTestCase {
     private static let title = "Use the whole inner screen"
+    private static let theDuo = "iPhone19,4"
 
     override func setUp() {
         continueAfterFailure = false
     }
 
-    /// The preview on the iPhone Duo Simulator, with the session's Settings open.
+    private var onTheDuo: Bool {
+        ProcessInfo.processInfo.environment["SIMULATOR_MODEL_IDENTIFIER"] == Self.theDuo
+    }
+
+    /// Home, once it is up: Resolution's Change button is on the screen.
     @MainActor
-    private func launchSettings() throws -> XCUIApplication {
-        let machine = ProcessInfo.processInfo.environment["SIMULATOR_MODEL_IDENTIFIER"] ?? ""
-        try XCTSkipUnless(machine == "iPhone19,4", "only the iPhone Duo folds, and shows the row (this is \(machine))")
+    private func launchHome() -> XCUIApplication {
         let app = XCUIApplication()
-        app.launchArguments = previewTestLanguage + ["-screen", "settings"]
+        app.launchArguments = previewTestLanguage + ["-screen", "home"]
         app.launch()
-        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 20), "Settings did not open")
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 20), "Home did not open")
+        XCTAssertTrue(app.buttons["home-resolution-change"].waitForExistence(timeout: 20), "Home has no Resolution row")
         return app
     }
 
-    /// The row's switch, scrolled to: it is a section low in a long list, which draws a row only once it is
-    /// near the screen.
+    /// The row carries the switch's identifier, and so does the switch inside it: the first match is the row.
     @MainActor
-    private func switchOfTheRow(in app: XCUIApplication) -> XCUIElement {
-        let toggle = app.switches["wholeInnerDisplay"]
-        var swipes = 0
-        while !(toggle.waitForExistence(timeout: swipes == 0 ? 10 : 1) && toggle.isHittable), swipes < 12 {
-            app.swipeUp()
-            swipes += 1
-        }
-        XCTAssertTrue(toggle.exists && toggle.isHittable, "Settings has no switch for the whole inner screen on screen")
-        return toggle
+    private func rowSwitch(in app: XCUIApplication) -> XCUIElement {
+        app.switches["home-whole-inner-switch"].firstMatch
     }
 
     @MainActor
-    func testTheSwitchAndItsNoteAreTwoLabelledElements() throws {
-        let app = try launchSettings()
-        let toggle = switchOfTheRow(in: app)
+    func testTheRowIsItsSwitchAloneAndFollowsResolution() throws {
+        try XCTSkipUnless(onTheDuo, "only the iPhone Duo folds, and shows the row")
+        let app = launchHome()
+        let toggle = rowSwitch(in: app)
+        XCTAssertTrue(toggle.waitForExistence(timeout: 10), "Home has no switch for the whole inner screen")
         XCTAssertEqual(toggle.label, Self.title)
         XCTAssertNotNil(toggle.value as? String, "the switch states no value")
-        let note = app.buttons["wholeInnerDisplayInfo"]
-        XCTAssertTrue(note.exists, "the note's button is no element of the tree")
-        XCTAssertEqual(note.label, "About \(Self.title)")
-        XCTAssertTrue(note.isHittable)
-        XCTAssertFalse(
-            toggle.frame.intersects(note.frame),
-            "the switch's element \(toggle.frame) holds the note's button \(note.frame): VoiceOver reads them as one")
+        XCTAssertTrue(toggle.isHittable, "the switch is not on the screen")
+        // No note and no button for one: the title is the switch's label and nothing else of the row is a stop.
+        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "whole inner")).count, 0)
+        XCTAssertFalse(app.staticTexts["Available for iPhone Duo"].exists)
+        // It follows Resolution's Change button and comes before Storage's Resize: the row is in that group.
+        let resolution = app.buttons["home-resolution-change"]
+        XCTAssertGreaterThan(toggle.frame.minY, resolution.frame.minY, "the row is above Resolution")
+        let storage = app.buttons["home-storage-resize"]
+        if storage.exists { XCTAssertLessThan(toggle.frame.minY, storage.frame.minY, "the row is below Storage") }
     }
 
     @MainActor
-    func testTheSwitchTurnsOffAndOnAndTheNoteOpens() throws {
-        let app = try launchSettings()
-        let toggle = switchOfTheRow(in: app)
-        let before = toggle.value as? String
-        let control = toggle.switches.firstMatch
-        (control.exists ? control : toggle).tap()
-        let flipped = expectation(for: NSPredicate(format: "value != %@", before ?? ""), evaluatedWith: toggle)
-        wait(for: [flipped], timeout: 10)
-        (control.exists ? control : toggle).tap()
-        let back = expectation(for: NSPredicate(format: "value == %@", before ?? ""), evaluatedWith: toggle)
-        wait(for: [back], timeout: 10)
-        let note = app.buttons["wholeInnerDisplayInfo"]
-        XCTAssertTrue(note.isHittable)
-        note.tap()
-        XCTAssertTrue(app.staticTexts["Available for iPhone Duo"].waitForExistence(timeout: 10), "the note did not open")
+    func testTheSwitchTurnsOffAndOn() throws {
+        try XCTSkipUnless(onTheDuo, "only the iPhone Duo folds, and shows the row")
+        let app = launchHome()
+        let row = rowSwitch(in: app)
+        XCTAssertTrue(row.waitForExistence(timeout: 10), "Home has no switch for the whole inner screen")
+        // The row is one element, which reads the switch's value; the switch inside it takes the touch and states
+        // the value first.
+        let control = row.switches.firstMatch
+        XCTAssertTrue(control.waitForExistence(timeout: 10), "the row has no switch inside it")
+        // A touch in the first moments after the launch is lost: the preview is still putting its state in place.
+        Thread.sleep(forTimeInterval: 2)
+        let before = control.value as? String ?? ""
+        let after = before == "1" ? "0" : "1"
+        func flip(to value: String) {
+            control.tap()
+            let done = expectation(for: NSPredicate(format: "value == %@", value), evaluatedWith: control)
+            wait(for: [done], timeout: 10)
+            Thread.sleep(forTimeInterval: 1)
+        }
+        flip(to: after)
+        XCTAssertEqual(row.value as? String, after, "the row reads \(String(describing: row.value)) after the switch turned")
+        flip(to: before)
+    }
+
+    @MainActor
+    func testADisplayThatDoesNotFoldHasNoRow() throws {
+        try XCTSkipIf(onTheDuo, "the iPhone Duo folds and shows the row")
+        let app = launchHome()
+        XCTAssertFalse(rowSwitch(in: app).exists, "this display does not fold and has the row")
+        XCTAssertFalse(app.staticTexts[Self.title].exists, "this display does not fold and says the title")
     }
 }

@@ -257,7 +257,7 @@ final class AppModel {
     var sessionPlan: SessionPlan? {
         fold.flatMap { SessionPlan($0, wholeInnerDisplay: wholeInnerDisplay && sessionDefersBottomEdge) }
     }
-    /// Settings' "Use the whole inner screen" on a folding iPhone: the guest
+    /// Home's "Use the whole inner screen" on a folding iPhone: the guest
     /// takes the strip the home indicator keeps too, where the session defers
     /// the bottom edge (`sessionDefersBottomEdge`). Kept for the install
     /// (`WholeInnerDisplayPreference`).
@@ -273,11 +273,13 @@ final class AppModel {
     /// then does the guest take the strip the home indicator keeps. True until
     /// the root says otherwise.
     var sessionDefersBottomEdge = true
-    /// Settings' "Use the whole inner screen". The change is not animated: an
-    /// animation would take the guest's display through every size in between,
-    /// and each is a resize of Android. The guest is resized once, as a turn
-    /// of the display does it; Andarium's own pieces stay where they are
-    /// (`SessionPlan.controls`).
+    /// Home's "Use the whole inner screen", which can only change between
+    /// runs (Home shows only while no guest runs). The plan reads the value
+    /// live, so a change during a run would resize the guest: the change is
+    /// not animated, since an animation would take the guest's display through
+    /// every size in between, and each is a resize of Android. The guest is
+    /// resized once, as a turn of the display does it; Andarium's own pieces
+    /// stay where they are (`SessionPlan.controls`).
     func setWholeInnerDisplay(_ on: Bool) {
         wholeInnerDisplay = on
     }

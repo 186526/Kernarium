@@ -94,6 +94,32 @@ struct ResolutionRow: View {
     }
 }
 
+/// Whether the guest takes the whole inner screen of a folding iPhone, the
+/// strip the home indicator keeps included, where the run defers the bottom
+/// edge's system gesture (`SessionPlan`). It follows the resolution it changes
+/// the pixels of, in the same group, and is drawn only where the display
+/// folds. The guest's display is sized when Android starts and Home shows only
+/// while no guest runs, so a change applies at the next start, as a
+/// resolution's does. It is an option row: VoiceOver reads the switch, which
+/// carries the title, and no second stop.
+struct WholeInnerDisplayRow: View {
+    static let symbol = "rectangle.inset.filled"
+
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        OptionRow(title: String(localized: "Use the whole inner screen"), symbol: Self.symbol) {
+            Toggle("Use the whole inner screen", isOn: Binding(
+                get: { model.wholeInnerDisplay },
+                set: { model.setWholeInnerDisplay($0) }
+            ))
+            .labelsHidden()
+            .accessibilityIdentifier("home-whole-inner-switch")
+        }
+        .id("whole-inner-display")
+    }
+}
+
 /// Change on the resolution row: every choice, the sharpest first, with its
 /// resolution and its density. Save keeps the one ticked; it takes effect
 /// when the guest next starts.

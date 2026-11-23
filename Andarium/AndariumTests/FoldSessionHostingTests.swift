@@ -77,7 +77,7 @@ struct FoldSessionHostingTests {
             }
         }
 
-        /// The guest's rectangle in the window, from the design's table. `whole` is Settings' "Use the whole
+        /// The guest's rectangle in the window, from the design's table. `whole` is Home's "Use the whole
         /// inner screen": on, the inner display's guest takes the whole display, the strip the home indicator
         /// keeps included; off, it stays in the session's safe area. The cover and the standing pose are the
         /// same either way.
@@ -150,7 +150,7 @@ struct FoldSessionHostingTests {
 
         /// `phase` is what the root shows; Home and the boot have no guest's
         /// display to wait for, `withoutGuest` is the screen before a virtual
-        /// machine exists, and `withMachine` is Home with one to start. `whole` is Settings' "Use the whole
+        /// machine exists, and `withMachine` is Home with one to start. `whole` is Home's "Use the whole
         /// inner screen", which the model is given whatever the install stored.
         init(
             _ pose: Pose, phase: Phase = .running(.normal), withoutGuest: Bool = false, withMachine: Bool = false,
@@ -603,9 +603,11 @@ struct FoldSessionHostingTests {
         #expect(rig.model.wholeInnerDisplay && !rig.model.sessionDefersBottomEdge, "\(pose)")
     }
 
-    /// Settings' "Use the whole inner screen" changed during a run resizes the guest once, to the size the
-    /// switch's state gives, through the same view-driven resize as a turn of the display: the guest's display is
-    /// the one view throughout and takes no size in between, whatever the animation of the change does.
+    /// A change of "Use the whole inner screen" during a run resizes the guest once, to the size the switch's
+    /// state gives, through the same view-driven resize as a turn of the display: the guest's display is the one
+    /// view throughout and takes no size in between, whatever the animation of the change does. Home's row, the
+    /// only place the person sets it, shows while no guest runs; the plan reads the model's value live all the
+    /// same, as it does the scene's, so this is the resize of every change that reaches a run.
     @Test(arguments: [Pose.uprightBook, .uprightFlat, .turnedFlat])
     func theSwitchChangedDuringARunResizesTheGuestOnce(_ pose: Pose) async throws {
         let rig = try await Rig(pose, whole: true, test: self)
@@ -638,7 +640,7 @@ struct FoldSessionHostingTests {
     }
 
     /// Home states the guest's resolution from the display the next start gives, and that follows the switch: the
-    /// row's words and the pixels the model reads.
+    /// row's words and the pixels the model reads, the switch turned through its own row on Home.
     @Test(arguments: [Pose.uprightFlat, .turnedFlat])
     func homesResolutionFollowsTheSwitch(_ pose: Pose) async throws {
         let rig = try await Rig(pose, phase: .home, withMachine: true, whole: true, test: self)
@@ -649,8 +651,17 @@ struct FoldSessionHostingTests {
             rig.controller.view.layoutIfNeeded()
             return rig.labelled().first { $0.label.hasPrefix("Resolution, ") }?.label
         }
+        func theSwitch() -> NSObject? {
+            rig.controller.view.layoutIfNeeded()
+            return Self.labelledNodes(in: rig.controller.view).first { $0.accessibilityLabel == "Use the whole inner screen" }
+        }
+        #expect(await eventually { theSwitch() != nil }, "\(pose): Home has no switch for the whole inner screen")
         for whole in [true, false, true] {
-            rig.model.setWholeInnerDisplay(whole)
+            if rig.model.wholeInnerDisplay != whole {
+                let toggle = try #require(theSwitch(), "\(pose): the switch is gone")
+                #expect(toggle.accessibilityActivate(), "\(pose): the switch did not toggle")
+            }
+            #expect(rig.model.wholeInnerDisplay == whole, "\(pose): the model says \(rig.model.wholeInnerDisplay), not \(whole)")
             let size = pose.guest(whole: whole).size
             let words = "Resolution, \(Int(size.width)) by \(Int(size.height))"
             #expect(await eventually { rig.model.displayPoints == size }, "\(pose), whole \(whole): points \(String(describing: rig.model.displayPoints))")

@@ -125,12 +125,14 @@ every screen is laid out as on an iPad of the same size and shape.
   swipe from the bottom then reaches Android. Recovery, and a scene that does
   not fill its screen, defer nothing, so the guest stays above the strip
   there. The side keys, the statistics, the notices and the deck stay in the
-  safe area (`SessionPlan.controls`). Settings' "Use the whole inner screen"
-  (shown only on a folding iPhone, with an info button saying so, which
-  VoiceOver reaches as an element of its own beside the switch; its default is
-  `WholeInnerDisplayPreference.defaultIsOn`, a harness launch starts with it
-  and keeps nothing) turns it off, and the guest then stays above the strip as
-  on an iPhone; the change resizes Android once, not animated.
+  safe area (`SessionPlan.controls`). Home's "Use the whole inner screen"
+  (`WholeInnerDisplayRow`, in the Virtual machine group after Resolution, on a
+  folding iPhone only) turns it off, and the guest then stays above the strip
+  as on an iPhone. Its default is `WholeInnerDisplayPreference.defaultIsOn`
+  and a harness launch starts with it and keeps nothing. Home shows only while
+  no guest runs, so a change applies at the next start, as Resolution's does,
+  and Resolution's row states the pixels the next start gives. VoiceOver reads
+  the row as its switch, which carries the title, as it reads every option row.
 - **Other screens.** Bent, Home is one page each side of the fold; flat it is
   Home as on an iPad, one scrolling list with Start at the foot of the screen.
   Flat, Welcome, the boot, the busy, low-space and end cards, and the cards
@@ -148,9 +150,10 @@ every screen is laid out as on an iPad of the same size and shape.
 
 The guest is resized only where its shape changes: between the cover and the
 inner display, between standing and the other turned poses, and where it takes
-or leaves the home indicator's strip (the switch, or a run that stops deferring
-the bottom edge). It is resized through the display's ordinary resize. Telling
-Android where the crease is is not done.
+or leaves the home indicator's strip (a run that stops deferring the bottom
+edge; the switch changes only on Home, between runs). It is resized through
+the display's ordinary resize, not animated. Telling Android where the crease
+is is not done.
 
 While the guest's display is shown (the boot and the run) everything behind it
 is black, in the light appearance too: the scene's root view and its window

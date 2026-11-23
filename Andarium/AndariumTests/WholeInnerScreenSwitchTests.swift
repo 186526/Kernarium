@@ -7,34 +7,33 @@ import Testing
 import UIKit
 @testable import Andarium
 
-/// Settings' "Use the whole inner screen" on a folding iPhone: the row is there only where the display folds,
-/// VoiceOver reaches its switch and its note as two labelled elements, and the guest follows the switch
-/// (`FoldSessionHostingTests` has the layout in every pose).
+/// Home's "Use the whole inner screen" on a folding iPhone: the row is there only where the display folds, beside
+/// Resolution, and VoiceOver reaches it as one element, its switch, which carries the title
+/// (`FoldSessionHostingTests` has the layout in every pose and Home's resolution following the switch).
 @MainActor
 @Suite(.serialized)
 struct WholeInnerScreenSwitchTests {
     private static let title = "Use the whole inner screen"
-    private static let noteLabel = "About Use the whole inner screen"
 
     private let host = HostDevice(
         name: "iPhone", processorCount: 6, memory: MemoryPolicy(maximumsMiB: [4096]), freeStorageBytes: 40_000_000_000
     )
 
-    private func model(fold: FoldReading?, mode: StartMode = .normal) -> AppModel {
+    /// Home with a machine to start, on a display that reads as `fold` (nil: one that does not fold).
+    private func model(fold: FoldReading?) -> AppModel {
         let model = AppModel(
             guest: Guest.fresh(on: host), host: host,
             system: SystemInfo(version: "17", release: "r2", kernel: "Linux 6.18", architecture: "arm64, 4 KiB pages", appVersion: "1"),
             capabilities: .device, createRequirementBytes: 1
         )
+        model.launchApplied = true
         model.driver = StubDriver(plan: .normal)
-        model.refreshPlan()
-        model.start(mode)
-        model.finishBoot(mode == .recovery ? .recovery : .normal)
+        model.phase = .home
         model.fold = fold
         return model
     }
 
-    /// An accessibility element as Settings draws it.
+    /// An accessibility element as Home draws it.
     private struct Element {
         var label: String
         var value: String?
@@ -61,9 +60,9 @@ struct WholeInnerScreenSwitchTests {
         return found
     }
 
-    /// Settings hosted in a view tall enough to draw every section, which a test reads the accessibility tree of
-    /// and acts on.
-    private final class Settings {
+    /// Home hosted in a view tall enough to draw every section, which a test reads the accessibility tree of and
+    /// acts on. The model's fold reading stays as the test gave it: nothing here reads the scene's.
+    private final class HomeHost {
         let lease: HostWindow.Lease
         let container = UIViewController()
         let controller: UIHostingController<AnyView>
@@ -71,7 +70,8 @@ struct WholeInnerScreenSwitchTests {
         init(_ model: AppModel) async throws {
             lease = try await HostWindow.take()
             lease.window.rootViewController = container
-            controller = UIHostingController(rootView: AnyView(SessionSettingsSheet(large: true).environment(model)))
+            controller = UIHostingController(
+                rootView: AnyView(HomeView(hints: ScreenHints()).environment(model)))
             container.addChild(controller)
             controller.view.frame = CGRect(x: 0, y: 0, width: 390, height: 2600)
             container.view.addSubview(controller.view)
@@ -85,7 +85,7 @@ struct WholeInnerScreenSwitchTests {
             lease.give()
         }
 
-        /// The elements in the order VoiceOver reads them, once Settings has drawn the same ones four times
+        /// The elements in the order VoiceOver reads them, once Home has drawn the same ones four times
         /// running.
         func settled() async throws -> [Element] {
             var found: [Element] = []
@@ -112,52 +112,55 @@ struct WholeInnerScreenSwitchTests {
         ("turned, flat", FoldSessionHostingTests.Pose.turnedFlat.reading),
     ]
 
-    /// The row is Settings' own section and shows where the display folds, in any of its poses, and nowhere
-    /// else: the switch and the button of its note both.
+    /// Home's own row, in the Virtual machine group beside Resolution, shown where the display folds, in any of
+    /// its poses, and nowhere else.
     @Test(arguments: poses.indices)
     func theRowShowsOnlyOnADisplayThatFolds(_ index: Int) async throws {
         let (name, fold) = Self.poses[index]
-        let settings = try await Settings(model(fold: fold))
-        defer { settings.end() }
-        let labels = try await settings.settled().map(\.label)
+        let home = try await HomeHost(model(fold: fold))
+        defer { home.end() }
+        let labels = try await home.settled().map(\.label)
         #expect(labels.contains(Self.title) == (fold != nil), "\(name): \(labels)")
-        #expect(labels.contains(Self.noteLabel) == (fold != nil), "\(name): \(labels)")
-        // Settings itself is there either way.
-        #expect(labels.contains { $0.contains("pointer") || $0.contains("CPU") || $0.contains("When hot") }, "\(name): \(labels)")
+        // Home itself is there either way.
+        #expect(labels.contains { $0.hasPrefix("Resolution") }, "\(name): \(labels)")
     }
 
-    /// Recovery's Settings has the row too: it shows where the display folds, in a normal run and in Recovery.
-    @Test func theRowShowsInRecoveryToo() async throws {
-        let settings = try await Settings(model(fold: FoldSessionHostingTests.Pose.uprightFlat.reading, mode: .recovery))
-        defer { settings.end() }
-        let labels = try await settings.settled().map(\.label)
-        #expect(labels.contains(Self.title) && labels.contains(Self.noteLabel), "\(labels)")
+    /// The row is Resolution's neighbour: after it and before Storage, in the group of the machine's system. It
+    /// needs a machine, as Resolution does, so Home before one exists has none.
+    @Test func theRowFollowsResolutionAndNeedsAMachine() async throws {
+        let home = try await HomeHost(model(fold: FoldSessionHostingTests.Pose.uprightFlat.reading))
+        let labels = try await home.settled().map(\.label)
+        home.end()
+        let at = { (prefix: String) in labels.firstIndex { $0.hasPrefix(prefix) } ?? Int.max }
+        #expect(at("Resolution") < at(Self.title), "the order is \(labels)")
+        #expect(at(Self.title) < at("Storage"), "the order is \(labels)")
+        let without = model(fold: FoldSessionHostingTests.Pose.uprightFlat.reading)
+        without.guest = nil
+        let welcome = try await HomeHost(without)
+        defer { welcome.end() }
+        let before = try await welcome.settled().map(\.label)
+        #expect(!before.contains(Self.title), "\(before)")
     }
 
-    /// VoiceOver reaches the switch and the note as two elements, each with its own label: a switch that
-    /// states its value and toggles, and a button that opens the note, with the switch read first.
-    @Test func voiceOverReachesTheSwitchAndItsNoteAsTwoLabelledElements() async throws {
+    /// VoiceOver reaches the row as one element: its switch, which states its value and toggles, and carries the
+    /// title. The words beside it are for the eye, and no second stop is called by the title; the note and its
+    /// button of Settings' row are gone.
+    @Test func voiceOverReachesTheRowAsItsSwitchAlone() async throws {
         let model = model(fold: FoldSessionHostingTests.Pose.uprightFlat.reading)
-        let settings = try await Settings(model)
-        defer { settings.end() }
-        let elements = try await settings.settled()
+        let home = try await HomeHost(model)
+        defer { home.end() }
+        let elements = try await home.settled()
         let labels = elements.map(\.label)
         let toggle = try #require(elements.first { $0.label == Self.title }, "no switch in \(labels)")
-        let note = try #require(elements.first { $0.label == Self.noteLabel }, "no note button in \(labels)")
-        #expect(toggle.node !== note.node)
         #expect(toggle.traits.contains(.toggleButton), "the switch is \(toggle.traits)")
         #expect(toggle.value == (model.wholeInnerDisplay ? "1" : "0"), "the switch says \(String(describing: toggle.value))")
-        #expect(note.traits.contains(.button), "the note is \(note.traits)")
-        #expect(!toggle.frame.intersects(note.frame), "the switch at \(toggle.frame) and the note at \(note.frame) overlap")
-        // The words beside them are for the eye: nothing else is called by the title.
         #expect(labels.filter { $0 == Self.title }.count == 1, "\(labels)")
-        // The switch is read first, then its note.
-        let at = { (label: String) in labels.firstIndex(of: label) ?? Int.max }
-        #expect(at(Self.title) < at(Self.noteLabel), "the order is \(labels)")
-        // The switch toggles, and the note opens.
+        #expect(!labels.contains { $0.contains("About") || $0.contains("Available for iPhone Duo") }, "\(labels)")
+        // The switch toggles, in both directions, and the model keeps what it was set to.
         let before = model.wholeInnerDisplay
         #expect(toggle.node.accessibilityActivate())
         #expect(model.wholeInnerDisplay == !before)
-        #expect(note.node.accessibilityActivate())
+        #expect(toggle.node.accessibilityActivate())
+        #expect(model.wholeInnerDisplay == before)
     }
 }

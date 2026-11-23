@@ -352,7 +352,7 @@ struct SessionPlanTests {
     }
 
     @Test func withoutTheWholeInnerScreenTheGuestStaysAboveTheHomeIndicator() throws {
-        // Settings' "Use the whole inner screen" off: the layout before it.
+        // Home's "Use the whole inner screen" off: the layout before it.
         func plan(_ pose: Pose) throws -> SessionPlan {
             try #require(SessionPlan(reading(pose), wholeInnerDisplay: false))
         }

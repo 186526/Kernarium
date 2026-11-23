@@ -5,8 +5,9 @@ import Foundation
 import Observation
 
 /// Keeps what the person sets across launches: Home's "120 Hz", AOT and JIT
-/// rows, the display options chosen on Home, and Settings' "Show on screen",
-/// "Use the pointer as touch", "When hot" and "Use the whole inner screen".
+/// rows, the display options chosen on Home, Home's "Use the whole inner
+/// screen", and Settings' "Show on screen", "Use the pointer as touch" and
+/// "When hot".
 /// Each is written when it changes. A value the launch decided for its own run
 /// is not written, so a harness launch never replaces what the person stored
 /// (`AppModel.displayOptionsToKeep`, `showStatsToKeep`).

@@ -200,7 +200,7 @@ public struct SessionPlan: Equatable, Sendable {
 
     /// Nil where the display does not fold: the session is then laid out as
     /// it always was. `wholeInnerDisplay` is whether the guest takes the whole
-    /// inner display, the home indicator's strip included: Settings' "Use the
+    /// inner display, the home indicator's strip included: Home's "Use the
     /// whole inner screen", given only where the session defers the bottom
     /// edge's system gesture. Without it the guest stays above the strip, in
     /// the session's safe area, as it does on an iPhone.

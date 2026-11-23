@@ -24,8 +24,6 @@ struct SessionSettingsSheet: View {
     @State private var oldAppsOpen = false
     /// The Add to Home Screen page is pushed.
     @State private var addToHomeOpen = false
-    /// The note beside "Use the whole inner screen" is up.
-    @State private var wholeInnerDisplayInfo = false
 
     init(large: Bool) {
         _detent = State(initialValue: large ? .large : .medium)
@@ -42,7 +40,6 @@ struct SessionSettingsSheet: View {
                     // The thermal session runs in a normal run; Recovery has no HAL.
                     if normalSession { PerformanceSection() }
                     if model.host.supportsPointer { pointer }
-                    if model.foldPose.folds { innerScreen }
                     if let probe = model.inputProbe { inputProbe(probe) }
                     if normalSession, model.capabilities.adbOverNetwork || model.capabilities.textMessages {
                         developer(session)
@@ -413,46 +410,6 @@ struct SessionSettingsSheet: View {
             .background(Color(.tertiarySystemFill), in: .rect(cornerRadius: 12, style: .continuous))
         }
         .padding(.vertical, 4)
-    }
-
-    // MARK: Inner screen
-
-    /// On a folding iPhone, whether the guest takes the whole inner screen,
-    /// the strip the home indicator keeps included, where the session defers
-    /// the bottom edge's system gesture (`SessionPlan`).
-    ///
-    /// The switch and the note's button are two elements side by side, as
-    /// VoiceOver reads them: a button inside a toggle's label is part of the
-    /// toggle's one element and cannot be reached. The switch carries the
-    /// title, so the words beside it are for the eye, and it is read first.
-    private var innerScreen: some View {
-        Section {
-            HStack(spacing: 6) {
-                rowLabel("Use the whole inner screen", symbol: "rectangle.inset.filled")
-                    .accessibilityHidden(true)
-                Button {
-                    wholeInnerDisplayInfo = true
-                } label: {
-                    Image(systemName: "info.circle")
-                        .foregroundStyle(.secondary)
-                }
-                .buttonStyle(.borderless)
-                .accessibilityLabel("About Use the whole inner screen")
-                .accessibilityIdentifier("wholeInnerDisplayInfo")
-                .popover(isPresented: $wholeInnerDisplayInfo) {
-                    Text("Available for iPhone Duo")
-                        .font(.subheadline)
-                        .padding()
-                        .presentationCompactAdaptation(.popover)
-                }
-                Spacer(minLength: 8)
-                Toggle("Use the whole inner screen", isOn: Binding(
-                    get: { model.wholeInnerDisplay }, set: { model.setWholeInnerDisplay($0) }))
-                .labelsHidden()
-                .accessibilitySortPriority(1)
-                .accessibilityIdentifier("wholeInnerDisplay")
-            }
-        }
     }
 
     // MARK: Pointer
