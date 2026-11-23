@@ -1,0 +1,207 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+package android.kernarium.edges;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.function.Consumer;
+
+/**
+ * The helper killed after every effect of every operation, then restarted: for each number of earlier changes and each
+ * operation, the process is stopped after the first effect (a write of the answer property, a registration, a removal, a
+ * commit to the overlay manager or a write to the store), then after the second, and so on to the last; the new process
+ * reconciles, takes the request again and, when the ledger held something back, is woken at the moment it allows. After
+ * each, the invariants of {@link Rig} hold: no more than twelve visible changes in ten minutes, no new shape inside the
+ * spacing, a ledger that covers the display's changes, one final answer per request, no slot enabled that is not in
+ * force, nothing left owed, no body quarantined that did not earn it, and after an off no shape comes back.
+ */
+public final class EdgesCrashTest {
+    private static int checks;
+    private static int crashPoints;
+
+    private static void check(boolean condition, String what) {
+        checks++;
+        if (!condition) {
+            throw new AssertionError(what);
+        }
+    }
+
+    /** One operation: how the device is prepared, and what the request is. */
+    private static final class Op {
+        final String name;
+        final Consumer<Rig> setup;
+        final Consumer<Rig> run;
+        /** Whether a trial is made, so that a kill in it can quarantine the body. */
+        final String body;
+        final boolean off;
+
+        Op(String name, Consumer<Rig> setup, Consumer<Rig> run, String body, boolean off) {
+            this.name = name;
+            this.setup = setup;
+            this.run = run;
+            this.body = body;
+            this.off = off;
+        }
+    }
+
+    private static String body(int i) {
+        return "top=" + (i % 60) + ",28,189,73 bottom=322,68 rt=" + (100 + i / 60) + " rb=124 pad=37";
+    }
+
+    private static final String NEW = body(40);
+    private static final EdgesShape.Display PARITY = new EdgesShape.Display(805, 1748, 320);
+
+    private static void applyMany(Rig rig, int n) {
+        for (int i = 0; i < n; i++) {
+            check(rig.apply(body(i)).equals("applied"), "setup change " + (i + 1) + ": " + rig.state());
+            rig.later(6000);
+        }
+    }
+
+    /** A failed trial whose rollback the overlay manager refused: the candidate is enabled and the rollback owed. */
+    private static void owedRollback(Rig rig, int prior) {
+        applyMany(rig, prior);
+        rig.ports.forcedMismatch = "no";
+        rig.ports.failCommitNumber = rig.ports.count("commit") + 2;
+        rig.apply(body(41));
+        rig.mayBeQuarantined.add(Rig.canonical(body(41)));
+        rig.ports.forcedMismatch = null;
+        rig.ports.failCommitNumber = 0;
+        rig.later(6000);
+    }
+
+    /** A second slot, registered and enabled from outside with the shape of the one in force. */
+    private static void bothEnabled(Rig rig, int prior) {
+        applyMany(rig, Math.max(prior, 1));
+        String good = rig.ports.enabledSlot();
+        String other = good.equals(EdgesEngine.SLOT_A) ? EdgesEngine.SLOT_B : EdgesEngine.SLOT_A;
+        rig.ports.outsideRegister(other, rig.ports.slots.get(good).shape, true);
+        rig.outsideTouched = true;
+    }
+
+    private static List<Op> operations(int prior) {
+        List<Op> ops = new ArrayList<>();
+        ops.add(new Op("apply-new", rig -> applyMany(rig, prior), rig -> rig.send("a", NEW), NEW, false));
+        ops.add(new Op("apply-fail-verify", rig -> applyMany(rig, prior), rig -> {
+            rig.ports.forcedMismatch = "no";
+            rig.send("a", NEW);
+        }, NEW, false));
+        ops.add(new Op("apply-inconclusive", rig -> applyMany(rig, prior), rig -> {
+            rig.ports.perturb = observed -> observed.padding += 9;
+            rig.ports.onPoll = () -> rig.ports.display = PARITY;
+            rig.send("a", NEW);
+        }, NEW, false));
+        if (prior > 0) {
+            ops.add(new Op("apply-dup", rig -> applyMany(rig, prior), rig -> rig.send("a", body(prior - 1)), null, false));
+        }
+        ops.add(new Op("off", rig -> applyMany(rig, prior), rig -> rig.send("a", "off"), null, true));
+        ops.add(new Op("off-after-failed-rollback", rig -> owedRollback(rig, prior), rig -> rig.send("a", "off"), null, true));
+        ops.add(new Op("apply-after-failed-rollback", rig -> owedRollback(rig, prior), rig -> rig.send("a", NEW), NEW, false));
+        ops.add(new Op("off-both-enabled", rig -> bothEnabled(rig, prior), rig -> rig.send("a", "off"), null, true));
+        ops.add(new Op("apply-both-enabled", rig -> bothEnabled(rig, prior), rig -> rig.send("a", NEW), NEW, false));
+        ops.add(new Op("check", rig -> applyMany(rig, prior), rig -> rig.send("c", body(Math.max(prior, 1) - 1)), null, false));
+        // A check only reads: what is owed is not settled by it (I6).
+        ops.add(new Op("check-while-owed", rig -> owedRollback(rig, prior), rig -> rig.send("c", body(Math.max(prior, 1) - 1)), null, false));
+        return ops;
+    }
+
+    /** How many effects the operation has when nothing kills it. */
+    private static int effects(Op op) {
+        Rig rig = new Rig();
+        op.setup.accept(rig);
+        Killer counter = rig.killer();
+        op.run.accept(rig);
+        return counter.effects;
+    }
+
+    private static void killedAt(Op op, int prior, int point) {
+        String when = op.name + " after " + prior + " changes, killed after effect " + point;
+        Rig rig = new Rig();
+        op.setup.accept(rig);
+        Killer killer = rig.killer();
+        killer.killAfter = point;
+        boolean killed = false;
+        try {
+            op.run.accept(rig);
+        } catch (FakePorts.Crash crash) {
+            killed = true;
+        }
+        check(killed, when + ": the process was killed");
+        crashPoints++;
+        String killedOn = killer.killedOn;
+        // What the process did and what the verifier said is not known to the next one.
+        rig.ports.forcedMismatch = null;
+        rig.ports.perturb = null;
+        rig.ports.onPoll = null;
+        rig.ports.display = new EdgesShape.Display(804, 1748, 320);
+        rig.ports.failCommitNumber = 0;
+        boolean verdictRecorded = false;
+        for (String effect : killer.trace) {
+            if (effect.startsWith("store ROLLING_BACK INCONCLUSIVE")) {
+                verdictRecorded = true;
+            }
+        }
+        if (op.body != null && !(op.name.equals("apply-inconclusive") && verdictRecorded)) {
+            rig.mayBeQuarantined.add(Rig.canonical(op.body));
+        }
+        if (op.body != null && op.name.equals("apply-fail-verify")) {
+            rig.mayBeQuarantined.add(Rig.canonical(op.body));
+        }
+        rig.store.killer = null;
+        rig.ports.killer = null;
+        int logAtKill = rig.ports.log.size();
+        rig.restart();
+        rig.ports.clock += 1000;
+        rig.engine.reconcile();
+        rig.ledgerCovers(when + " (after the restart: " + killedOn + ")");
+        rig.invariants(when + " (after the restart: " + killedOn + ")", false);
+        if (!rig.durable.phase().settled()) {
+            check(rig.engine.retryDelayMillis() > 0, when + ": work that is owed is asked for: " + rig.describe());
+            check(rig.durable.activeCount(rig.ports.clock, rig.ports.boot) + 1 > EdgesEngine.CHURN_LIMIT,
+                    when + ": work is owed only while the window is full: " + rig.describe());
+        }
+        // The key still holds the request: a notification takes it again.
+        rig.engine.run();
+        rig.ledgerCovers(when + " (after the notification)");
+        rig.invariants(when + " (after the notification)", false);
+        // The window passes, and a wake-up does what the window held back.
+        rig.ports.clock += EdgesState.CHURN_WINDOW_MILLIS + 1;
+        rig.engine.wake();
+        rig.invariants(when + " (after the window)", true);
+        check(rig.engine.retryDelayMillis() == -1, when + ": nothing is owed after the wake-up");
+        if (op.off) {
+            // A rollback that was owed may put the shape that was in force back; once a commit has only disabled, nothing
+            // is enabled again.
+            boolean disabled = false;
+            for (String entry : rig.ports.log.subList(logAtKill, rig.ports.log.size())) {
+                disabled |= entry.startsWith("commit +null");
+                check(!(disabled && entry.startsWith("commit +edges")), when + ": a shape came back after the off: " + entry);
+            }
+            String last = rig.state();
+            check(last.equals("off") || last.equals("refused:busy"), when + ": the off is answered off, or busy when the window is full: " + last);
+            if (last.equals("off")) {
+                check(rig.ports.enabledSlot() == null, when + ": the off stands");
+            }
+        }
+        rig.quarantinesAreEarned(when, body(prior), NEW, body(41));
+        if (op.body != null && op.name.equals("apply-inconclusive") && verdictRecorded) {
+            check(!rig.quarantined(op.body), when + ": a recorded inconclusive verdict never quarantines");
+        }
+    }
+
+    public static void main(String[] args) {
+        int[] priors = {0, 1, 2, 10, 11};
+        int operations = 0;
+        for (int prior : priors) {
+            for (Op op : operations(prior)) {
+                operations++;
+                int points = effects(op);
+                for (int point = 1; point <= points; point++) {
+                    killedAt(op, prior, point);
+                }
+            }
+        }
+        System.out.println(checks + " checks, " + crashPoints + " crash points in " + operations + " operations");
+        check(crashPoints >= 250, "the matrix reaches at least 250 crash points: " + crashPoints);
+        System.out.println("PASS");
+    }
+}
