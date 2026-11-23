@@ -118,8 +118,16 @@ final class AddToHomeUITests: XCTestCase {
     func testSearchNarrowsTheListAndSaysSoWhenNothingMatches() throws {
         try requireShortcutTiles()
         let app = launch("add-home-page")
+        XCTAssertTrue(app.buttons[cometLabel].waitForExistence(timeout: 20), "the chooser has no list")
+        // On a phone the search bar can start out of sight, above the list, and a person pulls the
+        // list down to it; where it is already in view nothing is pulled.
         let search = app.searchFields["Search Android apps"]
-        XCTAssertTrue(search.waitForExistence(timeout: 20), "the chooser has no search field")
+        var pulls = 0
+        while !search.waitForExistence(timeout: 3), pulls < 3 {
+            app.swipeDown()
+            pulls += 1
+        }
+        XCTAssertTrue(search.exists, "the chooser has no search field")
         search.tap()
         search.typeText("Moon")
         XCTAssertTrue(app.buttons["Add \u{201C}Moonclock\u{201D} to Home Screen"].waitForExistence(timeout: 5))
