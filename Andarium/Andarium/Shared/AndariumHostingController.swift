@@ -70,8 +70,9 @@ final class AndariumHostingController<Content: View>: UIHostingController<Conten
     /// follows the device's orientation on a device that is no iPhone (a launch
     /// states it) keeps a portrait-only interface as an iPhone does. The one
     /// place that decides it for this scene's display, for the supported
-    /// orientations and the guest's policy.
-    private var interfaceRotates: Bool {
+    /// orientations and the guest's policy. A test that supplies the update's
+    /// inputs (`inputsSource`) reads it for theirs.
+    var interfaceRotates: Bool {
         let phoneLike = UIDevice.current.userInterfaceIdiom == .phone || model.followsDeviceOrientation
         return model.foldPose.interfaceRotates(idiomIsPhone: phoneLike)
     }
@@ -231,6 +232,11 @@ final class AndariumHostingController<Content: View>: UIHostingController<Conten
                 deferredEdges = deferral.deferredEdges
                 setNeedsUpdateOfScreenEdgesDeferringSystemGestures()
             }
+            // The guest's display takes the strip the home indicator keeps
+            // only where a swipe from the bottom reaches it (`SessionPlan`).
+            let defersBottom = SessionGestureDeferral.defersBottomEdge(
+                phase: inputs.phase, sceneSize: inputs.sceneSize, screenSize: inputs.screenSize)
+            if model.sessionDefersBottomEdge != defersBottom { model.sessionDefersBottomEdge = defersBottom }
             // One call per turn, whatever the number of layouts and geometry
             // updates that scheduled it.
             model.driver?.sceneGeometryDidChange()

@@ -108,8 +108,8 @@ reports no hinge keeps every layout it has. Only the inner display bent at the
 fold is placed around the hinge (`FoldPose.spreads`): flat, upright or turned,
 every screen is laid out as on an iPad of the same size and shape.
 
-- **Cover.** The guest keeps an iPhone's shape beside the strip the camera
-  keeps, which holds the side keys as an always-open column and the statistics.
+- **Cover.** The guest is an iPhone's width beside the strip the camera keeps,
+  which holds the side keys as an always-open column and the statistics.
 - **Inner display, upright.** The guest is one display across both halves, so
   moving the hinge never resizes Android, and the side keys stay on its edge.
   Bent, the statistics and notices hang from the trailing half and Andarium's
@@ -118,6 +118,27 @@ every screen is laid out as on an iPad of the same size and shape.
   on its edge and the statistics and notices at its top. Bent, the device
   stands like a laptop: the guest is the upper half and the lower half is a
   deck with the keys in one row and the statistics and notices above them.
+- **Whole screen.** On either display the guest takes the strip the home
+  indicator keeps at the foot of the display (`FoldReading.sessionGuestArea`)
+  where the session defers the bottom edge's system gesture
+  (`SessionGestureDeferral`): a first swipe from the bottom then reaches
+  Android, and the indicator is drawn over it. On the inner display, held
+  upright, flat or bent, and turned flat, the guest is the whole display; on
+  the cover it is the display's full height beside the camera's strip.
+  Standing, the guest is the upper half, which does not reach the bottom edge,
+  and the switch changes nothing. Recovery, and a scene that does not fill its
+  screen, defer nothing, so the guest stays above the strip there. The side
+  keys, the cover's column, the statistics, the notices and the deck stay in
+  the safe area (`SessionPlan.controls`). Home's "Whole screen"
+  (`WholeScreenRow`, in the Virtual machine group after Resolution, in every
+  pose of a folding iPhone and nowhere else) turns it off, and the guest then
+  stays above the strip as on an iPhone. Its default is
+  `WholeScreenPreference.defaultIsOn`, a harness launch starts with it and
+  keeps nothing, and the stored key keeps its earlier name so that an install
+  keeps its value. Home shows only while no guest runs, so a change applies at
+  the next start, as Resolution's does, and Resolution's row states the pixels
+  the next start gives on the display in use. VoiceOver reads the row as its
+  switch, which carries the title, as it reads every option row.
 - **Other screens.** Bent, Home is one page each side of the fold; flat it is
   Home as on an iPad, one scrolling list with Start at the foot of the screen.
   Flat, Welcome, the boot, the busy, low-space and end cards, and the cards
@@ -133,9 +154,12 @@ every screen is laid out as on an iPad of the same size and shape.
   On the cover the file browser's Import is a round button in the toolbar's
   column beside the camera, between More and Done, and the bar keeps Export.
 
-The guest is resized only where its shape changes (the cover and the inner
-display, standing and the other turned poses), through the display's ordinary
-resize. Telling Android where the crease is is not done.
+The guest is resized only where its shape changes: between the cover and the
+inner display, between standing and the other turned poses, and where it takes
+or leaves the home indicator's strip (a run that stops deferring the bottom
+edge; the switch changes only on Home, between runs). It is resized through
+the display's ordinary resize, not animated. Telling Android where the crease
+is is not done.
 
 While the guest's display is shown (the boot and the run) everything behind it
 is black, in the light appearance too: the scene's root view and its window
@@ -849,8 +873,9 @@ address space holds, so this is a fallback.
   its density is 160 dpi a point of choice (`GuestDisplayLayout`), so
   Android's interface keeps its size at every choice. The row states what the
   next start gives: the display is the window less the session's safe area
-  (`SessionDisplayArea`, read by `DisplayAreaProbe`), and follows a window as it
-  resizes. A choice applies at the next start. Native is stored as the symbol
+  (`SessionDisplayArea`, read by `DisplayAreaProbe`; on a folding display the
+  session plan's guest, `SessionPlan`), and follows a window as it resizes. A
+  choice applies at the next start. Native is stored as the symbol
   and follows the screen, and a stored number that is no choice of this screen
   goes to the nearest one. A person who never chose gets the choice nearest 1.5
   (240 dpi) where the system holds the application to 4 GiB of memory or less,
