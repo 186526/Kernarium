@@ -47,6 +47,16 @@ final class AccessibilityUITests: XCTestCase {
         wait(for: [holds], timeout: timeout)
     }
 
+    /// Swipes up on the list a sheet draws, by its own frame, not the application's:
+    /// on a folding iPhone's inner display the application's frame is not the window's
+    /// (it is 669 by 951 points in a window of 951 by 669), so a swipe from its centre
+    /// can start off the sheet and scroll nothing.
+    @MainActor
+    private func swipeListUp(in app: XCUIApplication) {
+        let list = app.collectionViews.allElementsBoundByIndex.last ?? app.tables.allElementsBoundByIndex.last
+        if let list { list.swipeUp() } else { app.swipeUp() }
+    }
+
     /// Settings' switch for Android's screen reader, scrolled to if the sheet
     /// opened above it: it is the last section of a long list, which draws a
     /// row only once it is near the screen.
@@ -55,7 +65,7 @@ final class AccessibilityUITests: XCTestCase {
         let toggle = app.switches["settings-talkback"]
         var swipes = 0
         while !(toggle.waitForExistence(timeout: swipes == 0 ? 10 : 1) && toggle.isHittable), swipes < 12 {
-            app.swipeUp()
+            swipeListUp(in: app)
             swipes += 1
         }
         XCTAssertTrue(toggle.exists && toggle.isHittable, "Settings has no switch for the screen reader on screen")
@@ -282,7 +292,7 @@ final class AccessibilityUITests: XCTestCase {
         let text = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", words)).firstMatch
         var swipes = 0
         while !(text.waitForExistence(timeout: 1) && text.isHittable), swipes < 6 {
-            app.swipeUp()
+            swipeListUp(in: app)
             swipes += 1
         }
         return text
