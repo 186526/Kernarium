@@ -50,9 +50,9 @@ final class LocationNoticeUITests: XCTestCase {
         let app = launch("session-location-off")
         XCTAssertTrue(element(app, "location-notice").waitForExistence(timeout: 20))
         app.buttons["Turn On"].tap()
+        // Only what a short life allows: the confirmation goes by itself after four seconds, so its words
+        // are checked on the screen that holds it (`testTheConfirmationStandsAloneWithNoButton`).
         XCTAssertTrue(element(app, "location-notice-on").waitForExistence(timeout: 10), "no confirmation")
-        XCTAssertTrue(app.staticTexts["Location is on"].exists)
-        XCTAssertTrue(app.staticTexts["If the app is still searching, try again in the app."].exists)
         XCTAssertFalse(element(app, "location-notice").exists, "the notice stays beside its confirmation")
     }
 
@@ -86,6 +86,8 @@ final class LocationNoticeUITests: XCTestCase {
     func testTheConfirmationStandsAloneWithNoButton() {
         let app = launch("session-location-on")
         XCTAssertTrue(element(app, "location-notice-on").waitForExistence(timeout: 20), "no confirmation")
+        XCTAssertTrue(app.staticTexts["Location is on"].exists)
+        XCTAssertTrue(app.staticTexts["If the app is still searching, try again in the app."].exists)
         XCTAssertFalse(element(app, "location-notice").exists)
         XCTAssertFalse(app.buttons["Turn On"].exists || app.buttons["Not now"].exists)
     }
