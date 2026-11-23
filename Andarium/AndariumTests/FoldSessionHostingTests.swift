@@ -36,11 +36,18 @@ struct FoldSessionHostingTests {
     /// A pose of the Spread design, with the session's safe area (the status
     /// bar hidden).
     enum Pose: CaseIterable, CustomStringConvertible, Sendable {
-        case cover, uprightBook, uprightFlat, turnedBook, turnedFlat
+        case cover, coverTurned, uprightBook, uprightFlat, turnedBook, turnedFlat
+
+        /// The poses most tests run in. The cover turned, with its camera's strip on the leading side, is the
+        /// plan's other reading of the cover (the cover's interface is portrait-only, so a device never reads
+        /// it); the tests of where the guest goes and of the switch run in it too (`withTheCoverTurned`).
+        static var allCases: [Pose] { [.cover, .uprightBook, .uprightFlat, .turnedBook, .turnedFlat] }
+        static var withTheCoverTurned: [Pose] { allCases + [.coverTurned] }
 
         var description: String {
             switch self {
             case .cover: "cover"
+            case .coverTurned: "cover, turned"
             case .uprightBook: "upright, book"
             case .uprightFlat: "upright, flat"
             case .turnedBook: "turned, book (standing)"
@@ -62,6 +69,10 @@ struct FoldSessionHostingTests {
                 return FoldReading(
                     window: rect(0, 0, 466, 678), safeArea: rect(0, 0, 382, 644), hinge: .closed,
                     occlusions: [rect(399.7, 29.3, 37, 37), rect(382, 0, 84, 82)])
+            case .coverTurned:
+                return FoldReading(
+                    window: rect(0, 0, 678, 466), safeArea: rect(84, 0, 594, 432), hinge: .closed,
+                    occlusions: [rect(29.3, 29.3, 37, 37), rect(0, 0, 84, 82)])
             case .uprightBook, .uprightFlat:
                 let bent = self == .uprightBook
                 return FoldReading(
@@ -77,21 +88,25 @@ struct FoldSessionHostingTests {
             }
         }
 
-        /// The guest's rectangle in the window, from the design's table.
-        var guest: CGRect {
+        /// The guest's rectangle in the window, from the design's table. `whole` is Home's "Whole screen": on,
+        /// the guest takes the whole display, the strip the home indicator keeps included (on the cover beside
+        /// the camera's strip); off, it stays in the session's safe area. The standing pose is the same either
+        /// way: its upper half does not reach the bottom edge.
+        func guest(whole: Bool) -> CGRect {
             switch self {
-            case .cover: rect(0, 0, 382, 644)
-            case .uprightBook, .uprightFlat: rect(0, 0, 951, 635)
+            case .cover: whole ? rect(0, 0, 382, 678) : rect(0, 0, 382, 644)
+            case .coverTurned: whole ? rect(84, 0, 594, 466) : rect(84, 0, 594, 432)
+            case .uprightBook, .uprightFlat: whole ? rect(0, 0, 951, 669) : rect(0, 0, 951, 635)
             case .turnedBook: rect(0, 0, 669, 455.5)
-            case .turnedFlat: rect(0, 0, 669, 917)
+            case .turnedFlat: whole ? rect(0, 0, 669, 951) : rect(0, 0, 669, 917)
             }
         }
 
-        var inner: Bool { self != .cover }
+        var inner: Bool { self != .cover && self != .coverTurned }
 
         var foldPose: FoldPose {
             switch self {
-            case .cover: .cover
+            case .cover, .coverTurned: .cover
             case .uprightBook: .upright(bent: true)
             case .uprightFlat: .upright(bent: false)
             case .turnedBook: .turned(bent: true)
@@ -139,20 +154,26 @@ struct FoldSessionHostingTests {
         var pose: Pose
         /// The scene reports no hinge, as an iPad does, in the pose's own window.
         let plain: Bool
+        /// Whether the scene fills its screen, which decides whether a run defers the bottom edge's gesture
+        /// (`SessionGestureDeferral`). Every pose is tested as a scene that does, whatever window the test
+        /// runs in (a Mac's is no screen's size); a test turns it off to see a window.
+        var fillsScreen = true
         private(set) var guest: GuestMetalView!
 
         /// `phase` is what the root shows; Home and the boot have no guest's
         /// display to wait for, `withoutGuest` is the screen before a virtual
-        /// machine exists, and `withMachine` is Home with one to start.
+        /// machine exists, and `withMachine` is Home with one to start. `whole` is Home's "Whole screen",
+        /// which the model is given whatever the install stored.
         init(
             _ pose: Pose, phase: Phase = .running(.normal), withoutGuest: Bool = false, withMachine: Bool = false,
-            plain: Bool = false, test: FoldSessionHostingTests
+            plain: Bool = false, whole: Bool = true, test: FoldSessionHostingTests
         ) async throws {
             self.pose = pose
             self.plain = plain
             let entry = AppEntry.fromArguments()
             let model = steadyModel(entry)
             model.launchApplied = true
+            model.wholeScreen = whole
             self.model = model
             lease = try await HostWindow.take()
             windowBacking = lease.window.backgroundColor
@@ -160,6 +181,7 @@ struct FoldSessionHostingTests {
             controller = AndariumHostingController(rootView: AnyView(RootView(entry: entry).environment(model)), model: model)
             model.driver = driver
             controller.foldReader.stub = { [unowned self] in self.plain ? nil : self.pose.reading }
+            controller.inputsSource = { [weak self] in self?.sceneInputs() }
             container.view.backgroundColor = .black
             lease.window.rootViewController = container
             container.view.addSubview(holder)
@@ -201,6 +223,25 @@ struct FoldSessionHostingTests {
 
         enum Failure: Error { case noDisplay }
 
+        /// What the scene root reads of the scene: the pose's window, which fills its screen or does not.
+        private func sceneInputs() -> SceneUpdateInputs? {
+            guard let scene = controller.view.window?.windowScene else { return nil }
+            let size = pose.reading.window.size
+            return SceneUpdateInputs(
+                scene: ObjectIdentifier(scene), driver: model.driver.map { ObjectIdentifier($0) },
+                sceneSize: size,
+                screenSize: fillsScreen ? size : CGSize(width: size.width + 120, height: size.height + 120),
+                interfaceOrientation: scene.effectiveGeometry.interfaceOrientation.rawValue, phase: model.phase,
+                interfaceRotates: controller.interfaceRotates)
+        }
+
+        /// Asks the root to read the scene again, as a geometry change of the scene does.
+        func sceneDidChange() {
+            controller.view.setNeedsLayout()
+            controller.view.layoutIfNeeded()
+            controller.sceneGeometryDidChange()
+        }
+
         func end() {
             // The session ends first, so that the root hands the window back.
             model.phase = .home
@@ -230,6 +271,10 @@ struct FoldSessionHostingTests {
 
         var guestFrame: CGRect { guest.convert(guest.bounds, to: holder) }
 
+        /// The guest's rectangle in the pose's window, from the design's table, for the model's
+        /// "Whole screen".
+        var guestRect: CGRect { pose.guest(whole: model.wholeScreen) }
+
         func hit(_ point: CGPoint) -> UIView? { holder.hitTest(point, with: nil) }
 
         /// What the screen's accessibility tree names, in the order it is read,
@@ -251,6 +296,22 @@ struct FoldSessionHostingTests {
         func reachesGuest(_ point: CGPoint) -> Bool {
             guard let view = hit(point) else { return false }
             return view === guest || view.isDescendant(of: guest)
+        }
+
+        /// Moves the closed side keys as low as they go, as VoiceOver's "Move down" does, until it is offered no
+        /// more. Returns how many moves it took.
+        func dragTheKeysToTheLowestPlace() async -> Int {
+            var moves = 0
+            while moves < 8 {
+                controller.view.layoutIfNeeded()
+                let keys = FoldSessionHostingTests.labelledNodes(in: controller.view).first { $0.accessibilityLabel == "Side keys" }
+                guard let down = keys?.accessibilityCustomActions?.first(where: { $0.name == "Move down" }) else { break }
+                _ = down.actionHandler?(down)
+                moves += 1
+                try? await Task.sleep(for: .milliseconds(500))
+            }
+            controller.view.layoutIfNeeded()
+            return moves
         }
     }
 
@@ -276,6 +337,28 @@ struct FoldSessionHostingTests {
                 }
             }
             add(node)
+        }
+        func walkViews(_ view: UIView) {
+            walk(view, depth: 0)
+            for subview in view.subviews { walkViews(subview) }
+        }
+        walkViews(root)
+        return found
+    }
+
+    /// The accessibility nodes under `root` that carry a label, found as `labelled(in:relativeTo:)` finds them, for
+    /// a test that acts on one.
+    static func labelledNodes(in root: UIView) -> [NSObject] {
+        var found: [NSObject] = []
+        func walk(_ node: NSObject, depth: Int) {
+            guard depth < 10 else { return }
+            let count = node.accessibilityElementCount()
+            if count != NSNotFound, count > 0 {
+                for index in 0..<count {
+                    if let child = node.accessibilityElement(at: index) as? NSObject { walk(child, depth: depth + 1) }
+                }
+            }
+            if let label = node.accessibilityLabel, !label.isEmpty, node !== root { found.append(node) }
         }
         func walkViews(_ view: UIView) {
             walk(view, depth: 0)
@@ -343,12 +426,14 @@ struct FoldSessionHostingTests {
 
     // MARK: Where the guest is
 
-    @Test(arguments: Pose.allCases)
-    func theGuestIsWhereThePlanPutsItInEveryPose(_ pose: Pose) async throws {
-        let rig = try await Rig(pose, test: self)
+    @Test(arguments: Pose.withTheCoverTurned, [true, false])
+    func theGuestIsWhereThePlanPutsItInEveryPose(_ pose: Pose, whole: Bool) async throws {
+        let rig = try await Rig(pose, whole: whole, test: self)
         defer { rig.end() }
-        #expect(await eventually { near(rig.guestFrame, pose.guest) }, "\(pose): the guest is at \(rig.guestFrame)")
-        #expect(rig.model.sessionPlan?.guest == pose.guest, "\(pose)")
+        let want = pose.guest(whole: whole)
+        #expect(
+            await eventually { near(rig.guestFrame, want) }, "\(pose), whole \(whole): the guest is at \(rig.guestFrame)")
+        #expect(rig.model.sessionPlan?.guest == want, "\(pose), whole \(whole)")
         let frame = rig.guestFrame
         // Inside the guest's corners a touch reaches it; beside it, it does not.
         for point in [
@@ -389,11 +474,11 @@ struct FoldSessionHostingTests {
             // notice is there.
             var points: [CGPoint] = []
             if band.height > band.width {
-                for y in stride(from: CGFloat(10), to: pose.guest.height - 10, by: 25) {
+                for y in stride(from: CGFloat(10), to: rig.guestRect.height - 10, by: 25) {
                     points += [CGPoint(x: band.midX, y: y), CGPoint(x: band.minX + 2, y: y), CGPoint(x: band.maxX - 2, y: y)]
                 }
             } else {
-                for x in stride(from: CGFloat(10), to: pose.guest.width - 10, by: 25) {
+                for x in stride(from: CGFloat(10), to: rig.guestRect.width - 10, by: 25) {
                     points += [CGPoint(x: x, y: band.midY), CGPoint(x: x, y: band.minY + 2), CGPoint(x: x, y: band.maxY - 2)]
                 }
             }
@@ -430,6 +515,178 @@ struct FoldSessionHostingTests {
         }
     }
 
+    // MARK: The strip the home indicator keeps
+
+    /// The guest takes the whole display, the strip the home indicator keeps included, and Andarium's own
+    /// pieces keep to the session's safe area: the side keys closed and open, dragged as low as they go (the
+    /// lowest place a person can leave them in), the statistics and a notice. The corners of both displays are
+    /// rounded and the indicator is drawn in that strip; on every other device the keys stay clear of both. On
+    /// the cover the keys are the rail in the strip beside the camera, always open, and the same holds of it.
+    @Test(arguments: Pose.allCases, [true, false])
+    func theKeysTheStatisticsAndTheNoticesKeepToTheSafeAreaWhateverTheGuestTakes(_ pose: Pose, whole: Bool) async throws {
+        let rig = try await Rig(pose, whole: whole, test: self)
+        defer { rig.end() }
+        let safe = pose.reading.sessionSafeArea
+        let rail = pose.foldPose == .cover
+        // The cover's rail is beside the guest, outside the safe area by design, and above the strip all the same.
+        let window = pose.reading.window
+        let kept = rail ? CGRect(x: window.minX, y: safe.minY, width: window.width, height: safe.height) : safe
+        let allowed = kept.insetBy(dx: -0.6, dy: -0.6)
+        rig.model.session.showStats = true
+        rig.model.session.sideKeysOpen = false
+        rig.model.cameraAccess = .notDetermined
+        rig.model.cameraCaptureChanged(.blockedInUse)
+        #expect(
+            await eventually { near(rig.guestFrame, pose.guest(whole: whole)) },
+            "\(pose), whole \(whole): the guest is at \(rig.guestFrame)")
+        // The deck's keys and the cover's rail are open all the time and are not dragged.
+        let standing = pose.foldPose == .turned(bent: true) || rail
+        if !standing {
+            // The keys sit on the edge, closed, and go to the lowest place.
+            let moves = await rig.dragTheKeysToTheLowestPlace()
+            #expect(moves > 0, "\(pose): the closed keys offered no move down")
+        }
+        try await Task.sleep(for: .milliseconds(500))
+        rig.controller.view.layoutIfNeeded()
+        func pieces() -> [(label: String, frame: CGRect)] { rig.labelledApartFromDisplay().controls }
+        // The loader's camera state handler is the newest model's, so a state an earlier suite's runtime
+        // was still delivering reaches this model as `idle` and takes the notice away. Every read raises the
+        // notice again until it is on the screen, as the notice test of this suite polls for it.
+        func readWithTheNotice() async -> (pieces: [(label: String, frame: CGRect)], noticeShown: Bool) {
+            let shown = await eventually {
+                rig.model.cameraCaptureChanged(.blockedInUse)
+                rig.controller.view.layoutIfNeeded()
+                return pieces().contains { $0.label == CameraWords.offTitle }
+            }
+            return (pieces(), shown)
+        }
+        let first = await readWithTheNotice()
+        var seen = first.pieces
+        if !standing {
+            let closed = try #require(seen.first { $0.label == "Side keys" }, "\(pose): no closed keys in \(seen.map(\.label))")
+            #expect(closed.frame.maxY > safe.maxY - 140, "\(pose): the keys are at \(closed.frame), not at the lowest place")
+        }
+        #expect(seen.contains { $0.label.hasPrefix("CPU") }, "\(pose): no statistics in \(seen.map(\.label))")
+        #expect(first.noticeShown, "\(pose): no notice in \(seen.map(\.label))")
+        for open in standing ? [true] : [false, true] {
+            rig.model.session.sideKeysOpen = open
+            try await Task.sleep(for: .milliseconds(800))
+            rig.controller.view.layoutIfNeeded()
+            let read = await readWithTheNotice()
+            seen = read.pieces
+            #expect(read.noticeShown, "\(pose), keys open \(open): no notice in \(seen.map(\.label))")
+            if open {
+                let names = ["Power", "Settings", "Back", "Home", "Volume up", "Volume down"]
+                #expect(Set(names).isSubset(of: Set(seen.map(\.label))), "\(pose): the open keys are \(seen.map(\.label))")
+            }
+            for piece in seen {
+                #expect(
+                    allowed.contains(piece.frame),
+                    "\(pose), whole \(whole), keys open \(open): \(piece.label) at \(piece.frame) leaves the safe area \(safe)")
+            }
+        }
+        // The guest still has the whole display, or the safe area when the switch is off.
+        #expect(near(rig.guestFrame, pose.guest(whole: whole)), "\(pose), whole \(whole): the guest is at \(rig.guestFrame)")
+    }
+
+    /// The guest takes the strip the home indicator keeps only where a swipe from the bottom reaches it: a run in
+    /// a scene that does not fill its screen defers no edge, and nor does Recovery. The switch stays on, and the
+    /// guest is above the strip until the run defers the edge again.
+    @Test(arguments: [Pose.cover, .coverTurned, .uprightFlat, .turnedFlat])
+    func aSceneThatDoesNotFillItsScreenKeepsTheGuestAboveTheStrip(_ pose: Pose) async throws {
+        let rig = try await Rig(pose, whole: true, test: self)
+        defer { rig.end() }
+        #expect(await eventually { near(rig.guestFrame, pose.guest(whole: true)) }, "\(pose): the guest is at \(rig.guestFrame)")
+        rig.fillsScreen = false
+        rig.sceneDidChange()
+        #expect(
+            await eventually { rig.controller.view.layoutIfNeeded(); return near(rig.guestFrame, pose.guest(whole: false)) },
+            "\(pose): in a window the guest is at \(rig.guestFrame)")
+        #expect(rig.model.wholeScreen, "\(pose): the person's switch is untouched")
+        #expect(rig.model.sessionPlan?.guest == pose.guest(whole: false), "\(pose)")
+        rig.fillsScreen = true
+        rig.sceneDidChange()
+        #expect(
+            await eventually { rig.controller.view.layoutIfNeeded(); return near(rig.guestFrame, pose.guest(whole: true)) },
+            "\(pose): full screen again the guest is at \(rig.guestFrame)")
+    }
+
+    @Test(arguments: [Pose.cover, .coverTurned, .uprightFlat, .turnedFlat])
+    func recoveryKeepsTheGuestAboveTheStrip(_ pose: Pose) async throws {
+        let rig = try await Rig(pose, phase: .running(.recovery), whole: true, test: self)
+        defer { rig.end() }
+        #expect(
+            await eventually { rig.controller.view.layoutIfNeeded(); return near(rig.guestFrame, pose.guest(whole: false)) },
+            "\(pose): in Recovery the guest is at \(rig.guestFrame)")
+        #expect(rig.model.wholeScreen && !rig.model.sessionDefersBottomEdge, "\(pose)")
+    }
+
+    /// A change of "Whole screen" during a run resizes the guest once, to the size the switch's
+    /// state gives, through the same view-driven resize as a turn of the display: the guest's display is the one
+    /// view throughout and takes no size in between, whatever the animation of the change does. Home's row, the
+    /// only place the person sets it, shows while no guest runs; the plan reads the model's value live all the
+    /// same, as it does the scene's, so this is the resize of every change that reaches a run.
+    @Test(arguments: [Pose.cover, .coverTurned, .uprightBook, .uprightFlat, .turnedFlat])
+    func theSwitchChangedDuringARunResizesTheGuestOnce(_ pose: Pose) async throws {
+        let rig = try await Rig(pose, whole: true, test: self)
+        defer { rig.end() }
+        let display = rig.guest!
+        #expect(await eventually { near(rig.guestFrame, pose.guest(whole: true)) })
+        var sizes: [CGSize] = [display.bounds.size]
+        let observation = display.layer.observe(\.bounds, options: [.new]) { layer, _ in
+            MainActor.assumeIsolated {
+                if layer.bounds.size != sizes.last { sizes.append(layer.bounds.size) }
+            }
+        }
+        defer { observation.invalidate() }
+        for whole in [false, true, false] {
+            let before = sizes.count
+            rig.model.setWholeScreen(whole)
+            #expect(await eventually { near(rig.guestFrame, pose.guest(whole: whole)) }, "\(pose), whole \(whole): at \(rig.guestFrame)")
+            // Long enough for the animation of the change to have ended.
+            try await Task.sleep(for: .milliseconds(700))
+            rig.controller.view.layoutIfNeeded()
+            let took = sizes.suffix(sizes.count - before)
+            #expect(took.count == 1, "\(pose), whole \(whole): the display took the sizes \(Array(took))")
+            if let size = took.last {
+                let want = pose.guest(whole: whole).size
+                #expect(abs(size.width - want.width) < 0.34 && abs(size.height - want.height) < 0.34, "\(size) is not \(want)")
+            }
+            #expect(rig.guest === display, "\(pose), whole \(whole): the guest's display was replaced")
+            #expect(rig.model.phase == .running(.normal))
+        }
+    }
+
+    /// Home states the guest's resolution from the display the next start gives, and that follows the switch: the
+    /// row's words and the pixels the model reads, the switch turned through its own row on Home.
+    @Test(arguments: [Pose.cover, .coverTurned, .uprightFlat, .turnedFlat])
+    func homesResolutionFollowsTheSwitch(_ pose: Pose) async throws {
+        let rig = try await Rig(pose, phase: .home, withMachine: true, whole: true, test: self)
+        defer { rig.end() }
+        // A choice that is a point of the display to a pixel states the display's own size.
+        rig.model.chooseResolution(.points)
+        func stated() -> String? {
+            rig.controller.view.layoutIfNeeded()
+            return rig.labelled().first { $0.label.hasPrefix("Resolution, ") }?.label
+        }
+        func theSwitch() -> NSObject? {
+            rig.controller.view.layoutIfNeeded()
+            return Self.labelledNodes(in: rig.controller.view).first { $0.accessibilityLabel == "Whole screen" }
+        }
+        #expect(await eventually { theSwitch() != nil }, "\(pose): Home has no switch for the whole screen")
+        for whole in [true, false, true] {
+            if rig.model.wholeScreen != whole {
+                let toggle = try #require(theSwitch(), "\(pose): the switch is gone")
+                #expect(toggle.accessibilityActivate(), "\(pose): the switch did not toggle")
+            }
+            #expect(rig.model.wholeScreen == whole, "\(pose): the model says \(rig.model.wholeScreen), not \(whole)")
+            let size = pose.guest(whole: whole).size
+            let words = "Resolution, \(Int(size.width)) by \(Int(size.height))"
+            #expect(await eventually { rig.model.displayPoints == size }, "\(pose), whole \(whole): points \(String(describing: rig.model.displayPoints))")
+            #expect(await eventually { stated()?.hasPrefix(words) ?? false }, "\(pose), whole \(whole): Home says \(String(describing: stated())), not \(words)")
+        }
+    }
+
     /// Flat, the session is the iPad's and nothing is placed by the fold: the
     /// statistics hang centred from the top of the display, across the fold.
     @Test(arguments: [Pose.uprightFlat, .turnedFlat])
@@ -441,8 +698,9 @@ struct FoldSessionHostingTests {
         try await Task.sleep(for: .milliseconds(700))
         rig.controller.view.layoutIfNeeded()
         let stats = try #require(rig.labelled().first { $0.label.hasPrefix("CPU") }, "no statistics in \(rig.labelled())").frame
-        #expect(abs(stats.midX - pose.guest.midX) < 1.5, "\(pose): the statistics \(stats) are not centred on \(pose.guest)")
-        #expect(stats.minY < pose.guest.minY + 80, "\(pose): the statistics \(stats) are not at the top")
+        let guest = rig.guestRect
+        #expect(abs(stats.midX - guest.midX) < 1.5, "\(pose): the statistics \(stats) are not centred on \(guest)")
+        #expect(stats.minY < guest.minY + 80, "\(pose): the statistics \(stats) are not at the top")
         if pose == .uprightFlat {
             // Upright, the top centre is where the fold runs: nothing avoids it.
             let band = try #require(pose.reading.division).frame
@@ -476,10 +734,17 @@ struct FoldSessionHostingTests {
             }
         }
         // Nothing of Andarium's is in the band between the halves, and the
-        // guest does not reach into it.
-        for element in elements {
+        // guest does not reach into it. The guest's picture is the display's
+        // own element, set apart by identity: it ends where the upper half
+        // does, to the pixel grid (the display lays out on the screen's
+        // pixels, so the half point of its lower edge may round to the next
+        // pixel, a third of a point on a 3x screen).
+        let apart = rig.labelledApartFromDisplay()
+        for element in apart.controls {
             #expect(!element.frame.intersects(band), "\(element.label) is on the fold at \(element.frame)")
         }
+        let display = try #require(apart.display.first, "the display's own element is not there")
+        #expect(display.frame.maxY <= band.minY + 0.34, "the guest reaches into the fold at \(display.frame)")
         for x in stride(from: CGFloat(10), to: window.width - 10, by: 25) {
             for y in [band.minY + 2, band.midY, band.maxY - 2] {
                 #expect(!rig.reachesGuest(CGPoint(x: x, y: y)), "\(x), \(y)")
@@ -509,12 +774,14 @@ struct FoldSessionHostingTests {
     // MARK: Folding, turning and bending
 
     /// Every change the walk makes, with the size the guest's display takes
-    /// by it: only a change of the guest's shape gives a new one.
-    @Test func theGuestIsNeverReplacedAndIsResizedOnlyWhereItsShapeChanges() async throws {
-        let rig = try await Rig(.cover, test: self)
+    /// by it: only a change of the guest's shape gives a new one, with "Whole
+    /// screen" on or off.
+    @Test(arguments: [true, false])
+    func theGuestIsNeverReplacedAndIsResizedOnlyWhereItsShapeChanges(whole: Bool) async throws {
+        let rig = try await Rig(.cover, whole: whole, test: self)
         defer { rig.end() }
         let display = rig.guest!
-        #expect(await eventually { near(rig.guestFrame, Pose.cover.guest) })
+        #expect(await eventually { near(rig.guestFrame, Pose.cover.guest(whole: whole)) })
         var sizes: [CGSize] = [display.bounds.size]
         let observation = display.layer.observe(\.bounds, options: [.new]) { layer, _ in
             MainActor.assumeIsolated {
@@ -537,20 +804,24 @@ struct FoldSessionHostingTests {
         for (next, resizes) in walk {
             let before = sizes.count
             await rig.move(to: next, test: self)
-            #expect(await eventually { near(rig.guestFrame, next.guest) }, "\(previous) to \(next): at \(rig.guestFrame)")
+            #expect(
+                await eventually { near(rig.guestFrame, next.guest(whole: whole)) },
+                "\(previous) to \(next), whole \(whole): at \(rig.guestFrame)")
             #expect(sizes.count - before == (resizes ? 1 : 0), "\(previous) to \(next): sizes \(sizes.suffix(sizes.count - before))")
             #expect(rig.guest === display, "\(previous) to \(next): the guest's display was replaced")
             #expect(rig.model.phase == .running(.normal), "\(previous) to \(next)")
-            #expect(SessionPlan.resizesGuest(from: SessionPlan(previous.reading), to: SessionPlan(next.reading)) == resizes)
+            #expect(
+                SessionPlan.resizesGuest(
+                    from: SessionPlan(previous.reading, wholeScreen: whole),
+                    to: SessionPlan(next.reading, wholeScreen: whole)) == resizes)
             previous = next
         }
         // The sizes the guest took, one for each change of its shape, to the
         // pixel grid (the display lays out on the screen's pixels).
-        let expected = [
-            CGSize(width: 382, height: 644), CGSize(width: 951, height: 635), CGSize(width: 669, height: 917),
-            CGSize(width: 669, height: 455.5), CGSize(width: 669, height: 917), CGSize(width: 951, height: 635),
-            CGSize(width: 382, height: 644),
-        ]
+        let cover = whole ? CGSize(width: 382, height: 678) : CGSize(width: 382, height: 644)
+        let upright = whole ? CGSize(width: 951, height: 669) : CGSize(width: 951, height: 635)
+        let turned = whole ? CGSize(width: 669, height: 951) : CGSize(width: 669, height: 917)
+        let expected = [cover, upright, turned, CGSize(width: 669, height: 455.5), turned, upright, cover]
         #expect(sizes.count == expected.count)
         for (got, want) in zip(sizes, expected) {
             #expect(abs(got.width - want.width) < 0.34 && abs(got.height - want.height) < 0.34, "\(got) is not \(want)")
@@ -1158,6 +1429,7 @@ struct TheRealDisplay {
         let entry = AppEntry.fromArguments()
         let model = steadyModel(entry)
         model.launchApplied = true
+        model.wholeScreen = true
         model.driver = StubDriver(plan: nil)
         let lease = try await HostWindow.take()
         defer { lease.give() }
@@ -1172,7 +1444,7 @@ struct TheRealDisplay {
         // The pose the system reports, and the plan the design gives it.
         #expect(model.foldPose == pose.foldPose, "the scene reads as \(model.foldPose)")
         let plan = try #require(model.sessionPlan)
-        #expect(plan.guest == pose.guest, "the plan's guest is \(plan.guest)")
+        #expect(plan.guest == pose.guest(whole: true), "the plan's guest is \(plan.guest)")
         // The guest's display is there.
         var display: GuestMetalView?
         let end = ContinuousClock.now + .seconds(10)
@@ -1183,10 +1455,23 @@ struct TheRealDisplay {
             try await Task.sleep(for: .milliseconds(50))
         }
         let shown = try #require(display)
-        let frame = shown.convert(shown.bounds, to: lease.window)
-        #expect(abs(frame.minX - pose.guest.minX) < 0.6 && abs(frame.minY - pose.guest.minY) < 0.6
-                && abs(frame.width - pose.guest.width) < 0.6 && abs(frame.height - pose.guest.height) < 0.6,
-                "the display is at \(frame)")
+        // The guest's display is where the plan puts it, with the switch on and then off.
+        for whole in [true, false] {
+            model.wholeScreen = whole
+            let want = pose.guest(whole: whole)
+            var frame = CGRect.zero
+            let arrived = ContinuousClock.now + .seconds(10)
+            while ContinuousClock.now < arrived {
+                controller.view.layoutIfNeeded()
+                frame = shown.convert(shown.bounds, to: lease.window)
+                if abs(frame.width - want.width) < 0.6 && abs(frame.height - want.height) < 0.6 { break }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            #expect(model.sessionPlan?.guest == want, "whole \(whole): the plan's guest is \(String(describing: model.sessionPlan?.guest))")
+            #expect(abs(frame.minX - want.minX) < 0.6 && abs(frame.minY - want.minY) < 0.6
+                    && abs(frame.width - want.width) < 0.6 && abs(frame.height - want.height) < 0.6,
+                    "whole \(whole): the display is at \(frame)")
+        }
         // The rotation rule.
         let phone = UIDevice.current.userInterfaceIdiom == .phone
         let rotates = !phone || pose.inner

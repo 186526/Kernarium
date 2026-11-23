@@ -26,7 +26,7 @@ Config/               entitlements, Info.plist, privacy manifest, bridging heade
 scripts/              system staging, acknowledgements, screen capture
 Andarium.xcodeproj/   JSON project (project.xcproj) and its shared schemes
 ../GuestHost/Sources  host code shared with Kernarium: the runtime loader, the
-                      display and touch view, zstd, the shader caches
+                      display and touch view, the shader caches
 ```
 
 The project file is the JSON format Xcode 27 reads, kept in the canonical form
@@ -108,8 +108,8 @@ reports no hinge keeps every layout it has. Only the inner display bent at the
 fold is placed around the hinge (`FoldPose.spreads`): flat, upright or turned,
 every screen is laid out as on an iPad of the same size and shape.
 
-- **Cover.** The guest keeps an iPhone's shape beside the strip the camera
-  keeps, which holds the side keys as an always-open column and the statistics.
+- **Cover.** The guest is an iPhone's width beside the strip the camera keeps,
+  which holds the side keys as an always-open column and the statistics.
 - **Inner display, upright.** The guest is one display across both halves, so
   moving the hinge never resizes Android, and the side keys stay on its edge.
   Bent, the statistics and notices hang from the trailing half and Andarium's
@@ -118,6 +118,27 @@ every screen is laid out as on an iPad of the same size and shape.
   on its edge and the statistics and notices at its top. Bent, the device
   stands like a laptop: the guest is the upper half and the lower half is a
   deck with the keys in one row and the statistics and notices above them.
+- **Whole screen.** On either display the guest takes the strip the home
+  indicator keeps at the foot of the display (`FoldReading.sessionGuestArea`)
+  where the session defers the bottom edge's system gesture
+  (`SessionGestureDeferral`): a first swipe from the bottom then reaches
+  Android, and the indicator is drawn over it. On the inner display, held
+  upright, flat or bent, and turned flat, the guest is the whole display; on
+  the cover it is the display's full height beside the camera's strip.
+  Standing, the guest is the upper half, which does not reach the bottom edge,
+  and the switch changes nothing. Recovery, and a scene that does not fill its
+  screen, defer nothing, so the guest stays above the strip there. The side
+  keys, the cover's column, the statistics, the notices and the deck stay in
+  the safe area (`SessionPlan.controls`). Home's "Whole screen"
+  (`WholeScreenRow`, in the Virtual machine group after Resolution, in every
+  pose of a folding iPhone and nowhere else) turns it off, and the guest then
+  stays above the strip as on an iPhone. Its default is
+  `WholeScreenPreference.defaultIsOn`, a harness launch starts with it and
+  keeps nothing, and the stored key keeps its earlier name so that an install
+  keeps its value. Home shows only while no guest runs, so a change applies at
+  the next start, as Resolution's does, and Resolution's row states the pixels
+  the next start gives on the display in use. VoiceOver reads the row as its
+  switch, which carries the title, as it reads every option row.
 - **Other screens.** Bent, Home is one page each side of the fold; flat it is
   Home as on an iPad, one scrolling list with Start at the foot of the screen.
   Flat, Welcome, the boot, the busy, low-space and end cards, and the cards
@@ -133,9 +154,12 @@ every screen is laid out as on an iPad of the same size and shape.
   On the cover the file browser's Import is a round button in the toolbar's
   column beside the camera, between More and Done, and the bar keeps Export.
 
-The guest is resized only where its shape changes (the cover and the inner
-display, standing and the other turned poses), through the display's ordinary
-resize. Telling Android where the crease is is not done.
+The guest is resized only where its shape changes: between the cover and the
+inner display, between standing and the other turned poses, and where it takes
+or leaves the home indicator's strip (a run that stops deferring the bottom
+edge; the switch changes only on Home, between runs). It is resized through
+the display's ordinary resize, not animated. Telling Android where the crease
+is is not done.
 
 While the guest's display is shown (the boot and the run) everything behind it
 is black, in the light appearance too: the scene's root view and its window
@@ -245,10 +269,15 @@ the iPad harness reads, as Debug does. A launch that sets no `ANDARIUM_` or
   artifact: an archive embeds `UmlArm64Aot.framework` (made by the packaging
   step when the runtime links it, and embedded only then) only when
   `android/lineage-24/metadata/accepted-aot.env` accepts it for archives, and
-  the framework's blob is the accepted one. A release that records no input trees, a
-  dirty input, or a staged or packaged artifact that is not the accepted one
-  (an unsigned proof image included) stops the archive; only the user decides to
-  ship pending changes, by naming the release ID in `PENDING_INPUTS_DECISION`.
+  the framework's blob is the accepted one. With `--acknowledgements` it also
+  refuses an Acknowledgements list that was not generated from the notices of
+  the accepted AOT artifact, or that cannot be compared with them because the
+  artifact is not installed ([Acknowledgements](#acknowledgements)), whatever
+  the user decides about pending changes. A release that records no input
+  trees, a dirty input, or a staged or packaged artifact that is not the
+  accepted one (an unsigned proof image included) stops the archive; only the
+  user decides to ship pending changes, by naming the release ID in
+  `PENDING_INPUTS_DECISION`.
 - [Follow developer on X](#follow-developer-on-x) is carried by Release when
   the handle is in the ignored `Config/Developer.local.xcconfig` and the logo
   in the ignored `Config/Local/`. The same build phase runs
@@ -865,8 +894,9 @@ address space holds, so this is a fallback.
   its density is 160 dpi a point of choice (`GuestDisplayLayout`), so
   Android's interface keeps its size at every choice. The row states what the
   next start gives: the display is the window less the session's safe area
-  (`SessionDisplayArea`, read by `DisplayAreaProbe`), and follows a window as it
-  resizes. A choice applies at the next start. Native is stored as the symbol
+  (`SessionDisplayArea`, read by `DisplayAreaProbe`; on a folding display the
+  session plan's guest, `SessionPlan`), and follows a window as it resizes. A
+  choice applies at the next start. Native is stored as the symbol
   and follows the screen, and a stored number that is no choice of this screen
   goes to the nearest one. A person who never chose gets the choice nearest 1.5
   (240 dpi) where the system holds the application to 4 GiB of memory or less,
@@ -1326,22 +1356,29 @@ is on. `AndariumCore/Adb` speaks the protocol.
 ## Acknowledgements
 
 The application's Info screen lists every project it carries and shows its
-copyright holders, license and full license text. The list is the bundled resource
+copyright holders, license and full license text. The list covers what the
+application itself links; components that ship only inside the Android image
+are attributed by the image's NOTICE files. The list is the bundled resource
 `Andarium/Shared/Acknowledgements.json`, generated by
 `scripts/acknowledgements.py` from the verified dependency sources and the
 kernel's license files (never fetched; `--verify` compares the resource with
-them). A tooling test fails when the Andarium project embeds a framework, or an
-iOS device prefix contract declares a component, that no entry covers
-([`docs/testing.md`](../docs/testing.md#andarium)). Adding a library therefore
+them). A tooling test fails when the Andarium project embeds a framework, or the
+iOS device prefixes it links (GPU, network) declare a component, that no entry
+covers ([`docs/testing.md`](../docs/testing.md#andarium)). Adding a library therefore
 means adding its entry to the script's table and running it. Magisk and BusyBox,
 which the Android release carries only with root, are listed only where the
 release the application carries has root (`requires_root`, answered from
 `AppModel.rootAvailable`): Magisk's page holds the GPL-3.0 text, which the
 generator takes from two upstream projects' own copies and refuses unless they
 agree, and each page says where the source of both is available (the Magisk
-project, at the tag of the version the release carries). The machine code
-translated from the Android libraries (`UmlArm64Aot.framework`) carries its own
-notices: the generator reads the AOT artifact's `licences.json`
+project, at the tag of the version the release carries). The resource records
+the digest of the `licences.json` it was generated from
+(`generated_from.aot_licences_sha256`), and an archive build refuses a list
+whose digest is not the accepted AOT artifact's, or whose Translated system
+libraries entry (text, parent and required framework) is not the one that
+artifact's notices produce: run `scripts/acknowledgements.py` again. The
+machine code translated from the Android libraries (`UmlArm64Aot.framework`)
+carries its own notices: the generator reads the AOT artifact's `licences.json`
 (`--aot-artifact`, else the accepted artifact installed below
 `.build/android/aot`) and lists each distinct notice once as "Translated system
 libraries", a page opened from the page of Android Open Source Project, with the
