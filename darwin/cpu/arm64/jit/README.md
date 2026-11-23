@@ -56,12 +56,12 @@ funded for every 400 bytes of code arena, so the accounted budget does not
 change and the code arena takes what the link tables leave. Device preparation
 wires each executor's executable region (the code arena and its two
 companions) for the process's lifetime, so a larger arena is wired memory: at
-four vCPUs and a 256 MiB budget the region is 191.88 MiB, while link records
+four vCPUs and a 256 MiB budget the region is 191.63 MiB, while link records
 and the other tables are resident only as used. A block's saved guest words,
 which validate it exactly after an unrelated code change, are kept at their
 length in one arena per executor, 192 bytes for each cache set; a block that
 finds the arena full runs without them and is retranslated when stale. The
-smallest budget one executor accepts is 760,344 bytes
+smallest budget one executor accepts is 825,944 bytes
 ([`jit_cache_geometry.hpp`](jit_cache_geometry.hpp)).
 
 ## Top-byte ignore
