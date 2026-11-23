@@ -193,8 +193,11 @@ template<typename Entry, bool PollCallback, typename Executor>
 	};
 
 	std::size_t retired = 0;
+	/* The note is this thread's, and the loop does not change thread: it runs
+	 * on the one that called it, from here to its return, so the reference
+	 * taken here stays the right one for every block. */
 	auto &unmapped_note = unmapped_code_note();
-	unmapped_note.pending = false;
+	unmapped_note.clear();
 	try {
 		for (;;) {
 			if (interrupt_pending())
@@ -231,13 +234,11 @@ template<typename Entry, bool PollCallback, typename Executor>
 			 * the frame it names. The block ended at the instruction, with
 			 * the PC after it: report the fault at the instruction, which
 			 * has not retired. */
-			if (unmapped_note.pending) [[unlikely]] {
-				unmapped_note.pending = false;
+			if (std::uint64_t named; unmapped_note.take(named)) [[unlikely]] {
 				request.cpu.pc -= sizeof(std::uint32_t);
 				if (retired != 0)
 					--retired;
-				return finish(ExitReason::memory_fault, retired,
-					unmapped_note.address,
+				return finish(ExitReason::memory_fault, retired, named,
 					::uml::memory::MemoryAccess::read);
 			}
 			if (executor.preempted())

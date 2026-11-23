@@ -19,6 +19,21 @@ namespace uml::cpu::arm64 {
 struct UnmappedCodeNote final {
 	bool pending{};
 	std::uint64_t address{};
+
+	/* Takes the note: whether one was waiting, and the address it named. */
+	[[nodiscard]] bool take(std::uint64_t &named) noexcept
+	{
+		if (!pending)
+			return false;
+		pending = false;
+		named = address;
+		return true;
+	}
+
+	/* Forgets a note nothing took (a caller that runs an executor outside
+	 * the entry loop), so a later run does not report an old instruction's
+	 * fault. */
+	void clear() noexcept { pending = false; }
 };
 
 /* This thread's note. The entry loop tests it after every block it runs, so
@@ -26,8 +41,6 @@ struct UnmappedCodeNote final {
  * hosts; the note outlives the loop and stays this thread's. */
 [[nodiscard]] UnmappedCodeNote &unmapped_code_note() noexcept;
 
-[[nodiscard]] bool take_unmapped_code_synchronization(
-	std::uint64_t &address) noexcept;
 /* Whether a note is waiting. An executor that runs more than one instruction
  * between two returns to the entry loop tests it after each instruction it
  * takes the engine's way, as the entry loop would at the end of a block: the
@@ -35,8 +48,5 @@ struct UnmappedCodeNote final {
  * takes it, because the loop reports the fault at the instruction before the
  * PC it finds. */
 [[nodiscard]] bool has_unmapped_code_synchronization() noexcept;
-/* Forgets a note nothing took (a caller that runs an executor outside the
- * entry loop), so a later run does not report an old instruction's fault. */
-void discard_unmapped_code_synchronization() noexcept;
 
 } // namespace uml::cpu::arm64

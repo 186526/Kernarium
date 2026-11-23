@@ -34,23 +34,9 @@ UnmappedCodeNote &unmapped_code_note() noexcept
 	return unmapped_note;
 }
 
-bool take_unmapped_code_synchronization(std::uint64_t &address) noexcept
-{
-	if (!unmapped_note.pending)
-		return false;
-	unmapped_note.pending = false;
-	address = unmapped_note.address;
-	return true;
-}
-
 bool has_unmapped_code_synchronization() noexcept
 {
 	return unmapped_note.pending;
-}
-
-void discard_unmapped_code_synchronization() noexcept
-{
-	unmapped_note.pending = false;
 }
 
 } // namespace uml::cpu::arm64
