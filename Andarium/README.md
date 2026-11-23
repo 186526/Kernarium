@@ -1059,7 +1059,7 @@ address space holds, so this is a fallback.
   refused the guest ([`docs/graphics.md`](../docs/graphics.md#device-memory-budget)).
   While a normal session runs in the foreground the model reads the count every
   2 s, with or without a statistics view (`AppModel.refreshGraphicsNotice`), and
-  a rise shows `GraphicsNoticeBanner`: a glass banner that takes touches only
+  a rise shows `GraphicsNoticeBanner`: a banner that takes touches only
   where it is drawn, dismissible and gone after 30 s. It tells the person to
   swipe a broken app away in Recents, which restarts the process that lost its
   graphics. `GraphicsNotice` decides: the first reading is a baseline, and
@@ -1090,6 +1090,24 @@ address space holds, so this is a fallback.
   not a measure of how near Andarium is to its own limit. The notices of a
   session share one column, which scrolls when they are together taller than
   its room.
+- **Notices over Android's screen.** The network, graphics memory, heat,
+  camera, app opening and app failing to open notices, and the card that says
+  Android is paused for lack of space (`LowSpaceOverlay`), are read over a
+  screen Android draws and the person cannot choose, so each is an opaque card,
+  the colour of the app's other cards with no glass under it, a hairline edge
+  (one point with Increase Contrast) and a soft shadow, and its second line is
+  the text colour at 62% (75% with Increase Contrast), the text message bar's
+  second rank, not the system's secondary grey (`View.noticeBacking`,
+  `noticeTitleText`, `noticeBodyText` and `noticeLineColor` in
+  `Shared/NoticeBacking.swift`). The words on a bordered button are a deeper
+  shade of the accent than the system's, on the system's fill
+  (`noticeButtonWords`), and a prominent button's fill in dark mode is the
+  accent's light-mode shade under its white words (`noticePrimaryButton`). Every
+  word reaches 4.5:1 over any screen. A notice added over Android's screen takes
+  the same modifiers. Glass stays on the side keys and the statistics capsule,
+  which carry no sentence. The preview draws the six notices in one column
+  (`-screen session-notices`) over a white, a black or a photo-like Android
+  screen (`-androidScreen white|black|photo`).
 - **Session ends.** The runtime records how each session ended
   ([`docs/architecture.md`](../docs/architecture.md)). The next launch keeps
   that record as the previous session's (`PreviousSession`) and, after an end
