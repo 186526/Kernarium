@@ -3487,14 +3487,8 @@ constexpr std::uint8_t aot_short_again = 64;
 	const auto &program = slot.built->program;
 	cpu.gadget_indirect_miss = nullptr;
 	cpu.gadget_target_tier = nullptr;
-	/* The guest's floating-point environment rewritten code left live
-	 * stays live for the instruction and for the next entry, as it does
-	 * between the blocks of an engine run: the gadgets that read or write
-	 * FPCR and FPSR follow the live flag, and the dispatcher restores the
-	 * host's environment where a run ends. */
-	const auto event =
-		arm64::gadgets::execute_preserving_native_fp_environment(
-			program, cpu, tlb_, executed);
+	arm64::gadgets::restore_native_fp_environment(cpu);
+	const auto event = arm64::gadgets::execute(program, cpu, tlb_, executed);
 	correct_terminal_instruction_count(program, event, cpu.pc, executed);
 	cpu.gadget_indirect_miss = nullptr;
 	/* A one-instruction fallthrough ends in Builder's synthetic interrupt
