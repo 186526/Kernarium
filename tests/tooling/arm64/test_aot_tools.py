@@ -1203,6 +1203,21 @@ class EntryTableTests(unittest.TestCase):
         return rewrite.build_unit(
             (0, "/aot-test/libaotfixture.so", str(self.path), False))
 
+    def test_a_generated_blob_passes_the_artifact_checks_of_its_table(
+            self) -> None:
+        # The native code forms the table's address itself and restarts a
+        # missed access through the table at its own word: the checks that
+        # hold a blob to both read the code the rewriter generates, in the
+        # product layout and the counting ones.
+        import release_artifact
+        for count, runs in ((False, False), (True, False), (True, True)):
+            unit = rewrite.build_unit(
+                (0, "/aot-test/libaotfixture.so", str(self.path), count,
+                 runs))
+            blob, _ = rewrite.build_blob([unit], self.layout, "native-table",
+                                         count, **RELEASE)
+            release_artifact.check_blob_layout(blob)
+
     @staticmethod
     def entries(unit: dict) -> dict[int, int]:
         at, words = unit["table_at"], unit["table_words"]

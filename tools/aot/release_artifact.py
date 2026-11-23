@@ -73,6 +73,14 @@ BLOB_PAGE_HASH_BYTES = 32
 BLOB_GROUP_WORDS = 16
 BLOB_GROUP_RECORD = BLOB_GROUP_WORDS + 4
 BLOB_HASH_SLOT = struct.Struct("<QII")
+# The registers and routines of a unit's native code that the entry table is
+# read through (tools/aot/rewrite.py: T0, T1, T2, _entry_jump and the refill
+# thunk): a lookup forms the table's address in T0, an access whose probe
+# misses names its word in T1 and enters a refill routine that sets T2.
+NATIVE_T0, NATIVE_T1, NATIVE_T2 = 26, 27, 28
+NATIVE_REFILL_TOTALS = (1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64)
+NATIVE_LSR_T2_T1_6 = 0xd3400000 | 6 << 16 | 63 << 10 | NATIVE_T1 << 5 | \
+    NATIVE_T2
 # Every file the blob is a function of, relative to the repository root.
 GENERATOR_INPUTS = (
     "tools/aot/a64decode.py",
@@ -309,6 +317,8 @@ def check_blob_layout(blob) -> None:
                            "native code outside the unit")
             group += 1
 
+        _check_native_table(blob, start, table_at, words, broken)
+
     occupied = 0
     digests = bytes(blob[hash_at:hash_at + BLOB_HASH_SLOT.size * slots])
     for slot, (digest, library, page) in enumerate(
@@ -330,6 +340,89 @@ def check_blob_layout(blob) -> None:
             probe = (probe + 1) & (slots - 1)
     if occupied >= slots:
         fail("blob.bin: the page-digest hash has no empty slot")
+
+
+def _signed(value: int, bits: int) -> int:
+    return value - (1 << bits) if value >> (bits - 1) else value
+
+
+def _refill_slot(code, index: int):
+    """The word a refill stub at `index` (a MOVZ of T1 and a branch) names,
+    when the branch leads to a refill routine, else None."""
+    count = len(code)
+    slot = (code[index] >> 5) & 0xffff
+    at = index
+    for _ in range(4):
+        if at + 1 >= count or (code[at + 1] & 0xfc000000) != 0x14000000:
+            return None
+        at = at + 1 + _signed(code[at + 1] & 0x3ffffff, 26)
+        # A stub of a later 64 KiB of the table supplies the rest of the
+        # slot before it branches on; a routine for a probe that left the
+        # first byte adjusts the address and falls into the next.
+        while 0 <= at < count and (code[at] & 0xffc003ff) == \
+                0x91000000 | NATIVE_T0 << 5 | NATIVE_T0:
+            at += 1
+        if not 0 <= at < count:
+            return None
+        word = code[at]
+        if (word & 0xffe0001f) == 0xf2a00000 | NATIVE_T1:
+            slot |= ((word >> 5) & 0xffff) << 16
+            continue
+        if (word & 0xffe0001f) == 0xd2800000 | NATIVE_T2:
+            imm = (word >> 5) & 0xffff
+            if imm & 0xff in (0, 1) and imm >> 8 in NATIVE_REFILL_TOTALS:
+                return slot
+        return None
+    return None
+
+
+def _check_native_table(blob, start: int, table_at: int, words: int,
+                        broken) -> None:
+    """The native code of a unit reads the entry table the record names, and
+    every word a miss restarts through it has an entry.
+
+    The runtime finds the table by the record; the code forms its address
+    itself (ADRP and ADD, the head of every lookup the unit makes), so a
+    record that names another table sends the native lookups through a table
+    nothing checked. A load or store whose probe misses refills and starts
+    again through the table at its own word (a MOVZ of the word's byte offset
+    into T1 and a branch to a refill routine); a zero byte there is a word
+    without an entry, which the lookup answers for an indirect branch and a
+    restart cannot, and it would branch to the group's anchor."""
+    count = (table_at - start) // 4
+    if count <= 0:
+        broken("the unit has no native code before its entry table")
+    code = memoryview(bytes(blob[start:start + 4 * count])).cast("I")
+    lookups = 0
+    for index in range(count - 2):
+        word = code[index]
+        if (word & 0x9f00001f) == 0x90000000 | NATIVE_T0:
+            if (code[index + 1] & 0xffc003ff) == \
+                    0x91000000 | NATIVE_T0 << 5 | NATIVE_T0 and \
+                    code[index + 2] == NATIVE_LSR_T2_T1_6:
+                pages = _signed(((word >> 5) & 0x7ffff) << 2 |
+                                (word >> 29) & 3, 21)
+                address = ((start + 4 * index) & ~0xfff) + (pages << 12) + \
+                    ((code[index + 1] >> 10) & 0xfff)
+                if address != table_at:
+                    broken(f"a lookup at word {index} reads the table at "
+                           f"{address:#x}, not the record's {table_at:#x}")
+                lookups += 1
+        elif (word & 0xffe0001f) == 0xd2800000 | NATIVE_T1:
+            slot = _refill_slot(code, index)
+            if slot is None:
+                continue
+            number = slot // 4
+            if slot % 4 or number >= words:
+                broken(f"the refill at word {index} names slot {slot:#x}, "
+                       "outside the table's span")
+            record = table_at + BLOB_GROUP_RECORD * (
+                number // BLOB_GROUP_WORDS)
+            if blob[record + number % BLOB_GROUP_WORDS] == 0:
+                broken(f"the refill at word {index} restarts word {number}, "
+                       "which has no entry")
+    if lookups == 0:
+        broken("the native code reads no entry table")
 
 
 def _check_blob_file(path: Path) -> None:

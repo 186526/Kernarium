@@ -24,6 +24,7 @@ import unittest
 HERE = pathlib.Path(__file__).resolve()
 sys.path.insert(0, str(HERE.parents[3] / "tools" / "aot"))
 
+import asm as A  # noqa: E402
 import release_artifact as R  # noqa: E402
 
 RELEASE_ID = "20261201-los24-r99"
@@ -72,6 +73,34 @@ HASH_AT = ENTER_AT + 3 * UNIT_BYTES
 RECORD_FIELDS_AT = 152
 
 
+def b_word(here: int, target: int) -> int:
+    return 0x14000000 | ((target - here) // 4) & 0x3ffffff
+
+
+def native_code(blob: bytearray, library: int) -> None:
+    """The native code of a unit the checks read: the head of a lookup
+    through the entry table (ADRP, ADD and the shift that begins it), and
+    refill stubs for the words the table gives an entry (MOVZ of the word's
+    byte offset into T1, and a branch to a refill routine, which sets T2).
+    Words 8, 9 and 20 are the entries the table names, and stay zero."""
+    unit = unit_at(library)
+    table = unit + 0x100
+    words = {
+        0: A.adrp_word(R.NATIVE_T0, (table >> 12) - (unit >> 12)),
+        1: A.add_imm(R.NATIVE_T0, R.NATIVE_T0, table & 0xfff),
+        2: R.NATIVE_LSR_T2_T1_6,
+        # The refill routine, and the stubs of slots 0, 4 and 328 (words 0,
+        # 1 and 82: the words the table gives an entry).
+        12: A.movz(R.NATIVE_T2, 8 << 8),
+        13: b_word(unit + 52, unit + 52),
+    }
+    for at, slot in ((4, 0), (6, 4), (14, 328)):
+        words[at] = A.movz(R.NATIVE_T1, slot)
+        words[at + 1] = b_word(unit + 4 * (at + 1), unit + 4 * 12)
+    for at, word in words.items():
+        struct.pack_into("<I", blob, unit + 4 * at, word)
+
+
 def layout_blob() -> bytearray:
     """A blob of two libraries of two text pages each, laid out the way
     tools/aot/rewrite.py lays one out: the header, the library records,
@@ -99,6 +128,7 @@ def layout_blob() -> bytearray:
             struct.pack_into("<i", blob, record + 16, anchor - record)
             for word, at in words.items():
                 blob[record + word] = at - (min(words.values()) - 1)
+        native_code(blob, library)
     # Each digest is at the slot its low bits name.
     for digest, library, page in ((0x1234, 1, 1), (0x5678, 0, 0)):
         struct.pack_into("<QII", blob,
@@ -219,6 +249,76 @@ class BlobLayoutTests(unittest.TestCase):
             struct.pack_into("<i", b, record + 16, UNIT_BYTES - 0x100 - 120
                              - 4 * 100)
         self.refuses(entry, "outside the unit")
+
+    def test_native_code_reads_the_table_the_record_names(self) -> None:
+        def word(library, at, value):
+            return lambda b: struct.pack_into(
+                "<I", b, unit_at(library) + 4 * at, value)
+
+        # The lookup's ADD forms another address than the record's.
+        self.refuses(word(0, 1, A.add_imm(R.NATIVE_T0, R.NATIVE_T0,
+                                          (unit_at(0) + 0x104) & 0xfff)),
+                     "reads the table at")
+        # Its ADRP names another page.
+        self.refuses(word(1, 0, A.adrp_word(
+            R.NATIVE_T0, (unit_at(1) + 0x100 >> 12) - (unit_at(1) >> 12) + 1)),
+            "reads the table at")
+        # No lookup at all: the shift that identifies one is gone.
+        self.refuses(word(0, 2, 0), "reads no entry table")
+
+    def test_a_refill_restarts_only_words_with_an_entry(self) -> None:
+        def entry(library, group, word, value):
+            return lambda b: b.__setitem__(
+                unit_at(library) + 0x100 + 20 * group + word, value)
+
+        def stub(library, at, value):
+            return lambda b: struct.pack_into(
+                "<I", b, unit_at(library) + 4 * at, value)
+
+        # The stub of word 1 restarts through a byte that is zero; so does
+        # the stub of word 82 of the second library.
+        self.refuses(entry(0, 0, 1, 0), "restarts word 1, which has no entry")
+        self.refuses(entry(1, 5, 2, 0), "restarts word 82")
+        # A slot that is not a word of the table, or past its span.
+        self.refuses(stub(0, 6, A.movz(R.NATIVE_T1, 6)), "outside the table")
+        self.refuses(stub(0, 6, A.movz(R.NATIVE_T1, 0x2000)),
+                     "outside the table")
+
+        def later_chunk(chunk):
+            # The stub of word 82 branches through a routine of a later
+            # 64 KiB of the table that supplies the rest of its slot.
+            def edit(b):
+                unit = unit_at(0)
+                struct.pack_into("<I", b, unit + 4 * 15,
+                                 b_word(unit + 60, unit + 4 * 16))
+                struct.pack_into("<I", b, unit + 4 * 16,
+                                 A.movk(R.NATIVE_T1, chunk, 1))
+                struct.pack_into("<I", b, unit + 4 * 17,
+                                 b_word(unit + 68, unit + 4 * 12))
+            return edit
+
+        self.refuses(later_chunk(1), "outside the table")
+        blob = layout_blob()
+        later_chunk(0)(blob)
+        R.check_blob_layout(bytes(blob))
+
+    def test_other_code_that_moves_a_constant_into_t1_is_not_a_refill(
+            self) -> None:
+        # The exit routines load T1 with a reason and branch: nothing a
+        # restart goes through.
+        blob = layout_blob()
+        unit = unit_at(0)
+        struct.pack_into("<I", blob, unit + 4 * 24, A.movz(R.NATIVE_T1, 6))
+        struct.pack_into("<I", blob, unit + 4 * 25,
+                         b_word(unit + 100, unit + 4 * 30))
+        R.check_blob_layout(bytes(blob))
+
+    def test_the_native_constants_are_the_generators(self) -> None:
+        import rewrite as W
+        self.assertEqual((R.NATIVE_T0, R.NATIVE_T1, R.NATIVE_T2),
+                         (W.T0, W.T1, W.T2))
+        self.assertEqual(R.NATIVE_REFILL_TOTALS, W.REFILL_TOTALS)
+        self.assertEqual(R.NATIVE_LSR_T2_T1_6, A.lsr_imm(W.T2, W.T1, 6))
 
     def test_a_hash_the_runtime_cannot_read_is_refused(self) -> None:
         def slot(index, digest, library, page):
