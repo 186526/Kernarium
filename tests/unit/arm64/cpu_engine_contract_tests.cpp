@@ -696,6 +696,23 @@ void test_production_translated_exception_contract()
 			.boundary = fail_next_block_allocation,
 			.boundary_context = &boundary,
 		};
+		if (kind == uml::cpu::EngineKind::jit) {
+			/* The JIT compiles in its executor's arena, so a fresh translation
+			 * allocates nothing for the failure to take (arm64-jit-compile-
+			 * arena proves it): the failure stays pending and the run goes on
+			 * to the system call. */
+			const auto completed = engine->run(request);
+			require(completed.reason == uml::cpu::ExitReason::system_call &&
+				completed.retired_instructions == 4 &&
+				cpu.pc == target + 8 && boundary.blocks == 2,
+				"a fresh JIT translation did not run to the system call");
+			require(uml::testing::cancel_pending_allocation_failure(),
+				"a fresh JIT translation allocated from the heap");
+			require(!cpu.gadget_fp_active && native_fpcr() == caller_fpcr,
+				"the JIT run leaked the guest host environment");
+			++generation;
+			continue;
+		}
 		const auto failed = engine->run(request);
 		require(failed.reason == uml::cpu::ExitReason::fatal &&
 			failed.retired_instructions == 2 && cpu.pc == target,
