@@ -1369,9 +1369,13 @@ struct FoldSessionHostingTests {
         defer { rig.end() }
         let plan = try #require(rig.model.sessionPlan, "\(pose): no plan")
         rig.model.cameraAccess = .notDetermined
-        rig.model.cameraCaptureChanged(.blockedInUse)
         var parts: (title: CGRect, detail: CGRect, dismiss: CGRect)?
         _ = await eventually {
+            // The loader keeps one camera state handler, the newest model's, so run after the camera
+            // suites in one process a state an earlier suite's runtime is still delivering reaches
+            // this model as `idle` and takes the notice away. Every read raises it again (one model
+            // serves the application's process: only a run of many models meets this).
+            rig.model.cameraCaptureChanged(.blockedInUse)
             rig.controller.view.layoutIfNeeded()
             let labelled = rig.labelled()
             guard let title = labelled.first(where: { $0.label == CameraWords.offTitle })?.frame,
