@@ -20,22 +20,28 @@ the macOS launcher (tools/boot_android.py) at the display the fixture names (--d
   (`wm user-rotation lock`), where the display rotates;
 - the negative cases: every refusal of the golden file answers its exact line and changes nothing; the shell's
   `cmd overlay fabricate` is refused and its `cmd overlay disable` of both slots works;
-- the duplicate and the check paths: 100 requests for the shape in force commit nothing, a check never repairs
-  (the overlay disabled behind the helper's back answers `lost` and stays disabled), and the next apply repairs;
-- the commit budget: shapes alternated every 6 s are committed at least 5 s apart and the 13th activation in a boot
-  answers `refused:busy`;
+- the duplicate and the check paths: 100 requests for the shape in force commit nothing, 30 more that change the
+  key's value and keep its id write no `pending` and commit nothing (what a notification that changed nothing of the
+  request costs), a check never repairs (the overlay disabled behind the helper's back answers `lost` and stays
+  disabled), and the next apply repairs;
+- the commit budget: shapes alternated every 6 s are committed at least 5 s apart, a trial counts its rollback, and
+  the 12th change in a boot answers `refused:busy` (11 verify);
 - a kill during a trial (the helper is killed once `pending` shows, until one lands inside the trial): the previous
   shape is back and the body is quarantined;
 - the users formats the host's eligibility check relies on (`am get-current-user`, `pm list users`);
 - persistence: after a restart of the guest the answer is `n=boot s=applied` with the same digest and the cutout is in
-  force from boot;
+  force from boot, and a notification of the key that keeps the previous boot's id (which the persisted setting
+  still holds) writes no `pending` and commits nothing;
+- the first request: a request written the moment `sys.boot_completed` shows, with no wait for the helper, is
+  answered;
 - the framework's parser (edges_probe_dex.py, run as the shell through app_process): every cutout string of the
   golden file parses to the bounds the model gives, and a malformed string reads as no cutout (a patched framework;
   an unpatched one throws IllegalArgumentException, which the run reports).
 
 What it does not do: the update case needs two releases (an instance made on the accepted release, updated to the
-proof image), the host's eligibility command is the host's own, and the application-level reading of WindowInsets is
-the CTS runs'. The runner is opt-in: it needs the macos-android17 executable, an installed release that carries the
+proof image), which this runner, run on one release, cannot show: it restarts the same release over its own data, so
+a helper that fails to take over the state of an older image goes unseen; the host's eligibility command is the
+host's own, and the application-level reading of WindowInsets is the CTS runs'. The runner is opt-in: it needs the macos-android17 executable, an installed release that carries the
 helper, and an adb client. Every wait has a deadline, the guest is stopped through its own process on any exit, and it
 is reached through the shared adb server, always named with `-s`.
 usage: run_android_edges.py --emulator uml-darwin-android17 [--release DIR] [--display phone]
@@ -47,6 +53,7 @@ __import__("sys").dont_write_bytecode = True
 
 import argparse
 import dataclasses
+import hashlib
 import importlib.util
 import os
 import pathlib
@@ -87,6 +94,9 @@ PENDING_SECONDS = 3.0
 FINAL_SECONDS = 15.0
 COMMIT_SPACING_SECONDS = 5.0
 CHURN_LIMIT = 12
+# A trial counts its enable and the rollback it may need, so the limit holds one change fewer that verifies.
+CHURN_CHANGES = CHURN_LIMIT - 1
+UNCHANGED_NOTIFICATIONS = 30
 # The malformed strings the framework's parser must read as no cutout. The last two are well formed in the first
 # part and malformed in the second: a half-parsed string must read as no cutout at all.
 MALFORMED_SPECS = (
@@ -158,6 +168,33 @@ class Fixture:
 
 def request_line(request_id: str, generation: int, mode: str, body: str) -> str:
     return f"v=1 n={request_id} g={generation} m={mode} {body}"
+
+
+def digest_of(canonical: str) -> str:
+    """The first eight lower case hex digits of the SHA-256 of a canonical body: the answer's `d` (`off` is answered
+    as the literal `off`, not as the digest of its body)."""
+    return hashlib.sha256(canonical.encode("ascii")).hexdigest()[:8]
+
+
+def judge_churn(states: list[str], real_changes: int) -> str | None:
+    """What went wrong with the churn run, or None: the alternating requests must each have applied as a real change
+    until CHURN_CHANGES of them had, and the next must have been refused as busy."""
+    if real_changes != CHURN_CHANGES:
+        return f"{real_changes} of the requests changed the enabled shape, not {CHURN_CHANGES}"
+    if states[:CHURN_CHANGES] != ["applied"] * CHURN_CHANGES or states[CHURN_CHANGES:CHURN_CHANGES + 1] != ["refused:busy"]:
+        return f"the states were {states}"
+    return None
+
+
+def malformed_problems(specs: tuple[str, ...], rows: list[dict[str, str | None]]) -> str | None:
+    """What went wrong with the parser probe's answers to the malformed strings, or None: one row for each, and each
+    reads as no cutout at all."""
+    if len(rows) != len(specs):
+        return f"the parser probe answered {len(rows)} lines for {len(specs)} malformed strings"
+    for spec, row in zip(specs, rows):
+        if any(row[letter] is not None for letter in "LTRB") or row["S"] != "Rect(0, 0 - 0, 0)":
+            return f"the malformed string {spec!r} did not read as no cutout: {row}"
+    return None
 
 
 ANSWER_LINE = re.compile(r"^v=1 n=(\S+) g=(\S+) d=(\S+) s=(\S+)$")
@@ -404,7 +441,10 @@ class Edges:
         self.display = display
         self.counter = 0
         self.generation = 0
+        # The times of the changes of the enabled slot (an apply that repairs, a new shape, off), which are what the
+        # helper's budget counts: a duplicate, a check and a refusal change nothing.
         self.commit_times: list[float] = []
+        self.last: tuple[str, int, str] | None = None
 
     def next_id(self) -> str:
         self.counter += 1
@@ -416,15 +456,33 @@ class Edges:
     def write(self, line: str) -> None:
         self.guest.shell(f"settings put global {KEY} {shlex.quote(line)}")
 
-    def send(self, mode: str, body: str, seconds: float = FINAL_SECONDS) -> Answered:
+    def enabled_slots(self) -> tuple[str, ...]:
+        return tuple(sorted(name for name, on in overlays(self.guest).items() if on))
+
+    def send(self, mode: str, body: str, seconds: float = FINAL_SECONDS, count: bool = True) -> Answered:
         """Writes a request and waits for its final answer (anything but `pending`), recording when `pending` and the
-        final answer were first seen."""
+        final answer were first seen, and the time of the change when it changed which slot is enabled."""
         request_id = self.next_id()
         self.generation += 1
         generation = self.generation
+        before = self.enabled_slots() if count else None
         started = time.monotonic()
         self.write(request_line(request_id, generation, mode, body))
-        return self.wait(request_id, generation, started, seconds)
+        self.last = (request_id, generation, body)
+        answered = self.wait(request_id, generation, started, seconds)
+        if count and answered.state in ("applied", "off") and self.enabled_slots() != before:
+            self.commit_times.append(time.monotonic())
+        return answered
+
+    def notify_unchanged(self, count: int) -> None:
+        """Writes the last request again with the generation changed: the setting's value changes, so its observers are
+        told, and the id is the one the helper has already answered."""
+        assert self.last is not None
+        request_id, generation, body = self.last
+        for number in range(count):
+            self.write(request_line(request_id, (generation + number) % 99998 + 1, "a", body))
+            time.sleep(0.4)
+        time.sleep(3.0)
 
     def send_line(self, line: str, request_id: str | None, generation: int | None, seconds: float = FINAL_SECONDS) -> Answered:
         """Writes a raw line; waits for an answer that names its id (or, for a line with none, any answer that differs
@@ -455,10 +513,7 @@ class Edges:
                 if parsed["state"] == "pending":
                     pending = pending if pending is not None else time.monotonic() - started
                 else:
-                    answered = Answered(request_id, generation, pending, time.monotonic() - started, last)
-                    if parsed["state"] == "applied":
-                        self.commit_times.append(time.monotonic())
-                    return answered
+                    return Answered(request_id, generation, pending, time.monotonic() - started, last)
             time.sleep(0.12)
         raise Failure(f"no final answer to request {request_id} in {seconds:.0f} s; the property holds {last!r}")
 
@@ -471,6 +526,11 @@ class Edges:
 
 def overlays(guest: "base.Guest") -> dict[str, bool]:
     return helper_slots(parse_overlay_list(guest.shell("cmd overlay list --user 0 android")))
+
+
+def pending_lines(guest: "base.Guest") -> int:
+    """How many `pending` answers the helper has logged since the guest booted (it logs every answer it writes)."""
+    return guest.shell("logcat -d -s KernariumEdges", timeout=60).count("s=pending")
 
 
 def display_state(guest: "base.Guest") -> Observed:
@@ -509,8 +569,9 @@ class Run:
 
 
 def start_guest(options: argparse.Namespace, adb: str, private: pathlib.Path, display: Display,
-                instance: pathlib.Path, fresh: bool) -> "base.Guest":
-    """base.start_guest at the display's size and density, on the given instance (the same one again for a restart)."""
+                instance: pathlib.Path, fresh: bool, settle: bool = True) -> "base.Guest":
+    """base.start_guest at the display's size and density, on the given instance (the same one again for a restart).
+    With `settle` false the guest is returned the moment `sys.boot_completed` shows, as a host that keys on it sees it."""
     boot_options = boot_android.parse_arguments([
         *(["--release", str(options.release)] if options.release else []),
         *(["--emulator", str(options.emulator)] if options.emulator else []),
@@ -550,7 +611,8 @@ def start_guest(options: argparse.Namespace, adb: str, private: pathlib.Path, di
         boot_android.android_instance.booted(instance, identity)
         if fresh:
             boot_android.provision_guest(adb, serial)
-        time.sleep(base.SETTLE_SECONDS)
+        if settle:
+            time.sleep(base.SETTLE_SECONDS)
     except BaseException:
         boot_android.disconnect_adb(adb, serial)
         boot_android.stop_guest(process)
@@ -563,10 +625,10 @@ def stop(guest: "base.Guest") -> None:
     boot_android.stop_guest(guest.process)
 
 
-def restart(run: Run) -> None:
+def restart(run: Run, settle: bool = True) -> None:
     """A reboot of the guest on the same data disk: what lasts one boot is cleared, what persists is kept."""
     stop(run.guest)
-    run.guest = start_guest(run.options, run.adb, run.private, run.display, run.instance, fresh=False)
+    run.guest = start_guest(run.options, run.adb, run.private, run.display, run.instance, fresh=False, settle=settle)
     run.edges.guest = run.guest
     run.edges.commit_times.clear()
 
@@ -574,9 +636,9 @@ def restart(run: Run) -> None:
 # ---- the checks
 
 def budget(run: Run, count: int) -> None:
-    """A boot allows CHURN_LIMIT shape changes in ten minutes: restart the guest (which clears them) when the next
-    `count` would pass it, so that no check but the churn check meets `refused:busy`."""
-    if len(run.edges.commit_times) + count > CHURN_LIMIT - 1:
+    """A boot allows CHURN_CHANGES shape changes that verify in ten minutes: restart the guest (which clears them) when
+    the next `count` would come within one of it, so that no check but the churn check meets `refused:busy`."""
+    if len(run.edges.commit_times) + count > CHURN_CHANGES - 2:
         run.note("the boot's budget of shape changes is nearly used; restarting the guest")
         restart(run)
 
@@ -666,8 +728,10 @@ def check_shapes(run: Run) -> None:
     for shape in shapes:
         budget(run, 1)
         answered = run.edges.apply(shape.body)
-        if answered.state != "applied" or answered.digest != shape.digest:
-            raise Failure(f"{shape.name}: answered {answered.line!r}, not applied with digest {shape.digest}")
+        # An off request is answered `off` and names `off`, not the digest of its body.
+        wanted_state, wanted_digest = ("off", "off") if shape.body == "off" else ("applied", shape.digest)
+        if answered.state != wanted_state or answered.digest != wanted_digest:
+            raise Failure(f"{shape.name}: answered {answered.line!r}, not {wanted_state} with digest {wanted_digest}")
         if answered.pending_seconds is not None and answered.pending_seconds > PENDING_SECONDS:
             raise Failure(f"{shape.name}: `pending` after {answered.pending_seconds:.1f} s")
         expected = expected_for(shape.body, run.display)
@@ -683,22 +747,39 @@ def check_shapes(run: Run) -> None:
     answered = run.edges.apply(shapes[0].body)
     if answered.state != "applied":
         raise Failure(f"the first shape again: {answered.line}")
+    # An explicit off: answered off with the literal digest, and the display shows no cutout and no corners.
+    off = run.edges.apply("off")
+    if (off.state, off.digest) != ("off", "off") or any(overlays(run.guest).values()):
+        raise Failure(f"off: answered {off.line!r} with overlays {overlays(run.guest)}")
+    settles_to(run.guest, expected_for("off", run.display), run.display)
+    again = run.edges.apply(shapes[0].body)
+    if again.state != "applied":
+        raise Failure(f"the first shape after off: {again.line}")
 
 
 def check_rotations(run: Run, expected: Expected) -> None:
-    for rotation in (1, 3):
-        run.guest.shell(f"wm user-rotation lock {rotation}")
-        time.sleep(3)
-        observed = display_state(run.guest)
-        if observed.rotation != rotation:
-            run.note(f"rotation {rotation}: the display stays at {observed.rotation}; the check is skipped")
-            continue
-        problem = mismatch(turned(expected, run.display, rotation), observed)
-        if problem is not None:
-            raise Failure(f"at rotation {rotation}: {problem}")
-        run.note(f"rotation {rotation}: the bounds, insets and radii turned with the display")
-    run.guest.shell("wm user-rotation free")
+    """The display turns with a rotatable activity in front (the home screen of a phone may not), and the check fails
+    when it does not turn: a skipped rotation is a rotation the helper's expectation was never tested at."""
+    run.guest.shell("am start -W -a android.settings.SETTINGS", timeout=60)
     time.sleep(2)
+    try:
+        for rotation in (1, 3):
+            run.guest.shell(f"wm user-rotation lock {rotation}")
+            deadline = time.monotonic() + 10
+            observed = display_state(run.guest)
+            while observed.rotation != rotation and time.monotonic() < deadline:
+                time.sleep(0.5)
+                observed = display_state(run.guest)
+            if observed.rotation != rotation:
+                raise Failure(f"rotation {rotation} did not take: the display stays at {observed.rotation}")
+            problem = mismatch(turned(expected, run.display, rotation), observed)
+            if problem is not None:
+                raise Failure(f"at rotation {rotation}: {problem}")
+            run.note(f"rotation {rotation}: the bounds, insets and radii turned with the display")
+    finally:
+        run.guest.shell("wm user-rotation free")
+        run.guest.shell("input keyevent KEYCODE_HOME")
+        time.sleep(2)
 
 
 def check_negative(run: Run) -> None:
@@ -746,17 +827,25 @@ def check_duplicates_and_check(run: Run) -> None:
     budget(run, 1)
     before = overlays(run.guest)
     # 100 duplicate requests with fresh ids: each is answered `applied` without a commit.
-    commits = len(run.edges.commit_times)
     for _ in range(100):
-        answered = run.edges.apply(shape.body)
+        answered = run.edges.send("a", shape.body, count=False)
         if answered.state != "applied":
             raise Failure(f"a duplicate request answered {answered.line!r}")
     if overlays(run.guest) != before:
         raise Failure("100 duplicate requests changed which overlay of the helper is enabled")
     if answered.final_seconds > COMMIT_SPACING_SECONDS:
         raise Failure(f"a duplicate waited {answered.final_seconds:.1f} s: it committed")
-    run.edges.commit_times[commits:] = []
     run.note("duplicates: 100 requests for the shape in force commit nothing")
+    # The same id again, with the value of the key changed so that its observers are told: the helper has answered
+    # that id, so it writes no `pending` and commits nothing, and its final answer stands.
+    pendings = pending_lines(run.guest)
+    final = run.edges.property()
+    run.edges.notify_unchanged(UNCHANGED_NOTIFICATIONS)
+    if pending_lines(run.guest) != pendings:
+        raise Failure("a notification that kept the answered id made the helper answer `pending` again")
+    if run.edges.property() != final or overlays(run.guest) != before:
+        raise Failure(f"a notification that kept the answered id changed the answer ({run.edges.property()!r}) or the overlays")
+    run.note(f"duplicates: {UNCHANGED_NOTIFICATIONS} notifications that keep the answered id write nothing and commit nothing")
     checked = run.edges.check(shape.body)
     if checked.state != "applied":
         raise Failure(f"a check of the shape in force answered {checked.line!r}")
@@ -793,26 +882,33 @@ def check_verification(run: Run) -> None:
 
 
 def check_churn(run: Run) -> None:
-    """Two shapes alternated every 6 s: commits at least 5 s apart, and the 13th activation of the boot is busy."""
+    """Two shapes alternated every 6 s: commits at least 5 s apart, CHURN_CHANGES real changes verify (a trial counts its
+    rollback, so the 12th is refused), and what is in force stays. The first shape is the one that is not in force."""
     if run.display.name != "phone":
         return
     restart(run)
-    shapes = ("top=0,28,189,73 bottom=322,68 rt=124 rb=124 pad=37", "top=3,28,189,73 bottom=322,68 rt=124 rb=124 pad=37")
+    shapes = ["top=0,28,189,73 bottom=322,68 rt=124 rb=124 pad=37", "top=3,28,189,73 bottom=322,68 rt=124 rb=124 pad=37"]
+    boot = parse_answer(run.edges.property())
+    if boot is not None and boot["digest"] == digest_of(shapes[0]):
+        shapes.reverse()
     states = []
-    for number in range(CHURN_LIMIT + 2):
+    for number in range(CHURN_CHANGES + 2):
         started = time.monotonic()
         answered = run.edges.apply(shapes[number % 2])
         states.append(answered.state)
         if answered.state == "refused:busy":
             break
         time.sleep(max(0.0, 6.0 - (time.monotonic() - started)))
-    if states[:CHURN_LIMIT] != ["applied"] * CHURN_LIMIT or states[CHURN_LIMIT:CHURN_LIMIT + 1] != ["refused:busy"]:
-        raise Failure(f"the churn limit: the states were {states}")
+    problem = judge_churn(states, len(run.edges.commit_times))
+    if problem is not None:
+        raise Failure(f"the churn limit: {problem}")
+    last = shapes[(CHURN_CHANGES - 1) % 2]
+    settles_to(run.guest, expected_for(last, run.display), run.display)
     gaps = [b - a for a, b in zip(run.edges.commit_times, run.edges.commit_times[1:])]
     if any(gap < COMMIT_SPACING_SECONDS - 0.5 for gap in gaps):
         raise Failure(f"two commits were {min(gaps):.1f} s apart, under {COMMIT_SPACING_SECONDS:.0f} s")
-    run.note(f"churn: {CHURN_LIMIT} activations applied, the {CHURN_LIMIT + 1}th refused:busy; commits at least "
-             f"{min(gaps):.1f} s apart")
+    run.note(f"churn: {CHURN_CHANGES} changes applied, the {CHURN_CHANGES + 1}th refused:busy and the last shape stays; "
+             f"commits at least {min(gaps):.1f} s apart")
 
 
 def check_kill_in_trial(run: Run) -> None:
@@ -878,10 +974,35 @@ def check_persistence(run: Run) -> None:
     if answer is None or answer["id"] != "boot" or answer["state"] != "applied" or answer["digest"] != digest:
         raise Failure(f"after a restart the answer is {run.edges.property()!r}, not n=boot s=applied d={digest}")
     settles_to(run.guest, expected_for(shape.body, run.display), run.display)
+    # The key still holds the request of the previous boot. A notification that keeps its id is not a new request: the
+    # helper writes no `pending`, commits nothing and leaves the boot answer alone.
+    kept = overlays(run.guest)
+    before = run.edges.property()
+    run.edges.last = (applied.request_id, applied.generation, shape.body)
+    run.edges.notify_unchanged(3)
+    if pending_lines(run.guest) != 0 or run.edges.property() != before or overlays(run.guest) != kept:
+        raise Failure(f"a notification after the restart that kept the previous boot's id was taken as a request: "
+                      f"{run.edges.property()!r}")
+    run.note("persistence: a notification that keeps the previous boot's id writes no `pending` and commits nothing")
     again = run.edges.apply(shape.body)
     if again.state != "applied":
         raise Failure(f"the host's own request after a restart answered {again.line!r}")
     run.note("persistence: after a restart n=boot s=applied with the same digest, the cutout in force from boot")
+
+
+def check_first_request_at_boot(run: Run) -> None:
+    """The first request is written the moment `sys.boot_completed` shows, as a host that keys on it writes it: the
+    helper is a cold process behind every other boot receiver, and the request must be answered all the same."""
+    restart(run, settle=False)
+    body = "top=3,28,189,73 bottom=322,68 rt=124 rb=124 pad=37"
+    started = time.monotonic()
+    answered = run.edges.send("a", body, seconds=60)
+    if answered.state != "applied" or answered.digest != digest_of(body):
+        raise Failure(f"a request written at boot completion answered {answered.line!r}")
+    settles_to(run.guest, expected_for(body, run.display), run.display)
+    run.note(f"first request: written at sys.boot_completed, answered {answered.state} after "
+             f"{time.monotonic() - started:.1f} s (pending after "
+             f"{'-' if answered.pending_seconds is None else f'{answered.pending_seconds:.1f} s'})")
 
 
 def probe_run(run: Run, specs: list[tuple[str, int, int]]) -> list[dict[str, str | None]]:
@@ -929,9 +1050,9 @@ def check_parser(run: Run) -> None:
     except Failure as problem:
         raise Failure("a malformed cutout string stops the framework's parser; an unpatched framework (r29) throws "
                       f"IllegalArgumentException here and the p0007 topic reads it as no cutout: {problem}") from problem
-    for spec, row in zip(MALFORMED_SPECS, rows):
-        if any(row[letter] is not None for letter in "LTRB") or row["S"] != "Rect(0, 0 - 0, 0)":
-            raise Failure(f"the malformed string {spec!r} did not read as no cutout: {row}")
+    problem = malformed_problems(MALFORMED_SPECS, rows)
+    if problem is not None:
+        raise Failure(problem)
     run.note(f"parser: {len(MALFORMED_SPECS)} malformed strings read as no cutout (the framework is patched)")
 
 
@@ -951,6 +1072,7 @@ CHECKS: list[tuple[str, Callable[[Run], None]]] = [
     ("kill in a trial", check_kill_in_trial),
     ("churn", check_churn),
     ("persistence", check_persistence),
+    ("first request", check_first_request_at_boot),
 ]
 
 

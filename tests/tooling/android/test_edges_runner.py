@@ -249,10 +249,12 @@ class DumpTests(unittest.TestCase):
 class ScriptedGuest:
     """A guest whose property follows a script: `settings put` writes the request, and the answers appear after it."""
 
-    def __init__(self, answers: list[str]) -> None:
+    def __init__(self, answers: list[str], overlay_lists: list[str] | None = None) -> None:
         self.answers = list(answers)
         self.written: list[str] = []
         self.current = ""
+        # What `cmd overlay list` prints at each call, the last one again after that.
+        self.overlay_lists = list(overlay_lists or [""])
 
     def alive(self) -> None:
         pass
@@ -261,11 +263,18 @@ class ScriptedGuest:
         if command.startswith("settings put global"):
             self.written.append(command)
             return ""
+        if command.startswith("cmd overlay list"):
+            return self.overlay_lists.pop(0) if len(self.overlay_lists) > 1 else self.overlay_lists[0]
         if command.startswith("getprop"):
             if self.written and self.answers:
                 self.current = self.answers.pop(0)
             return self.current + "\n"
         return ""
+
+
+OVERLAYS_OFF = "[ ] android.kernarium.edges:edges_a\n"
+OVERLAYS_A = "[x] android.kernarium.edges:edges_a\n"
+OVERLAYS_B = "[x] android.kernarium.edges:edges_b\n"
 
 
 class ProtocolTests(unittest.TestCase):
@@ -276,7 +285,8 @@ class ProtocolTests(unittest.TestCase):
         generation = edges.generation + 1
         guest = ScriptedGuest(["v=1 n=ffffffff g=9 d=- s=applied",
                                f"v=1 n={request_id} g={generation} d=0a829a34 s=pending",
-                               f"v=1 n={request_id} g={generation} d=0a829a34 s=applied"])
+                               f"v=1 n={request_id} g={generation} d=0a829a34 s=applied"],
+                              overlay_lists=[OVERLAYS_OFF, OVERLAYS_A])
         edges = runner.Edges(guest, display)
         edges.counter = int(request_id[3:], 16) - 1
         answered = edges.apply("top=0,28,189,73 bottom=322,68 rt=124 rb=124 pad=37")
@@ -287,17 +297,101 @@ class ProtocolTests(unittest.TestCase):
         self.assertIn("m=a top=0,28,189,73", guest.written[0])
         self.assertEqual(len(edges.commit_times), 1)
 
+    def test_only_a_change_of_the_enabled_slot_is_a_commit(self) -> None:
+        display = runner.Display("phone", 804, 1748, 320)
+        body = "top=0,28,189,73 bottom=322,68 rt=124 rb=124 pad=37"
+        # A duplicate: the slot in force is the same before and after, however the request is answered.
+        guest = ScriptedGuest(["v=1 n=ffffffff g=9 d=0a829a34 s=applied"], overlay_lists=[OVERLAYS_A])
+        edges = runner.Edges(guest, display)
+        edges.counter = 0
+        request_id = edges.next_id()
+        edges.counter = 0
+        guest.answers = [f"v=1 n={request_id} g=1 d=0a829a34 s=applied"]
+        self.assertEqual(edges.apply(body).state, "applied")
+        self.assertEqual(edges.commit_times, [], "a duplicate is no commit")
+        # A change of slot is one, and so is off.
+        guest = ScriptedGuest([], overlay_lists=[OVERLAYS_A, OVERLAYS_B, OVERLAYS_B, OVERLAYS_OFF])
+        edges = runner.Edges(guest, display)
+        request_id = edges.next_id()
+        edges.counter = 0
+        guest.answers = [f"v=1 n={request_id} g=1 d=0a829a34 s=applied"]
+        edges.apply(body)
+        self.assertEqual(len(edges.commit_times), 1)
+        request_id = edges.next_id()
+        edges.counter = 1
+        guest.answers = [f"v=1 n={request_id} g=2 d=off s=off"]
+        edges.apply("off")
+        self.assertEqual(len(edges.commit_times), 2, "off with a slot in force is a change")
+
+    def test_a_check_a_refusal_and_a_duplicate_are_not_counted_when_the_caller_says_so(self) -> None:
+        display = runner.Display("phone", 804, 1748, 320)
+        guest = ScriptedGuest([], overlay_lists=[OVERLAYS_A, OVERLAYS_B])
+        edges = runner.Edges(guest, display)
+        request_id = edges.next_id()
+        edges.counter = 0
+        guest.answers = [f"v=1 n={request_id} g=1 d=0a829a34 s=applied"]
+        edges.send("a", "top=0,28,189,73 bottom=322,68 rt=124 rb=124 pad=37", count=False)
+        self.assertEqual(edges.commit_times, [])
+        self.assertIsNotNone(edges.last)
+
+    def test_the_unchanged_id_is_written_again_with_another_generation(self) -> None:
+        guest = ScriptedGuest([])
+        edges = runner.Edges(guest, runner.Display("phone", 804, 1748, 320))
+        edges.last = ("0a0b0c0d", 99999, "off")
+        slept = []
+        original = runner.time.sleep
+        runner.time.sleep = slept.append
+        try:
+            edges.notify_unchanged(3)
+        finally:
+            runner.time.sleep = original
+        lines = [command.split("'")[1] if "'" in command else command for command in guest.written]
+        self.assertEqual(len(lines), 3)
+        generations = [int(re.search(r" g=(\d+) ", line).group(1)) for line in lines]
+        self.assertEqual(len(set(generations)), 3, "each write changes the value")
+        self.assertTrue(all(1 <= generation <= 99999 for generation in generations))
+        self.assertTrue(all(" n=0a0b0c0d " in line for line in lines), "the id never changes")
+
     def test_the_ids_are_eight_hex_digits_and_distinct(self) -> None:
         edges = runner.Edges(ScriptedGuest([]), runner.Display("phone", 804, 1748, 320))
         ids = [edges.next_id() for _ in range(300)]
         self.assertEqual(len(set(ids)), 300)
         self.assertTrue(all(re.fullmatch(r"[0-9a-f]{8}", item) for item in ids))
 
+    def test_the_digest_of_a_body_and_the_literal_off(self) -> None:
+        # The answer names the digest of a body and the literal `off` for off, whose own digest is b4dc66dd.
+        self.assertEqual(runner.digest_of("top=0,28,189,73 bottom=322,68 rt=124 rb=124 pad=37"), "0a829a34")
+        self.assertEqual(runner.digest_of("off"), "b4dc66dd")
+        shapes = {shape.body: shape for shape in runner.Fixture.load().shapes}
+        self.assertEqual(shapes["off"].digest, "b4dc66dd")
+        for body, shape in shapes.items():
+            self.assertEqual(runner.digest_of(shape.canonical), shape.digest, body)
+
+    def test_the_churn_run_is_judged_on_real_changes_and_the_limit_a_trial_leaves(self) -> None:
+        applied = ["applied"] * runner.CHURN_CHANGES
+        self.assertEqual(runner.CHURN_CHANGES, 11)
+        self.assertIsNone(runner.judge_churn(applied + ["refused:busy"], runner.CHURN_CHANGES))
+        # A cap of twelve (a trial that does not count its rollback) is a defect, not a pass.
+        self.assertIsNotNone(runner.judge_churn(applied + ["applied", "refused:busy"], runner.CHURN_CHANGES + 1))
+        self.assertIsNotNone(runner.judge_churn(applied + ["applied"], runner.CHURN_CHANGES))
+        # Duplicates that answered applied are not changes.
+        self.assertIsNotNone(runner.judge_churn(applied + ["refused:busy"], runner.CHURN_CHANGES - 1))
+        self.assertIsNotNone(runner.judge_churn(["applied"] * 5 + ["refused:busy"], 5))
+
+    def test_the_malformed_strings_need_one_row_each(self) -> None:
+        specs = runner.MALFORMED_SPECS
+        nothing = {"L": None, "T": None, "R": None, "B": None, "S": "Rect(0, 0 - 0, 0)"}
+        self.assertIsNone(runner.malformed_problems(specs, [dict(nothing) for _ in specs]))
+        self.assertIn("answered 0 lines", runner.malformed_problems(specs, []) or "")
+        self.assertIn("answered 5 lines", runner.malformed_problems(specs, [dict(nothing) for _ in specs[:-1]]) or "")
+        parsed = dict(nothing, T="Rect(0, 0 - 10, 10)")
+        self.assertIn("did not read as no cutout", runner.malformed_problems(specs, [parsed] + [dict(nothing)] * (len(specs) - 1)) or "")
+
     def test_the_catalogue_names_each_check_once_and_has_the_partial_parse_cases(self) -> None:
         names = [name for name, _ in runner.CHECKS]
         self.assertEqual(len(names), len(set(names)))
         for needed in ("boot answer", "one mode", "parser", "shapes", "negative", "duplicates and checks", "kill in a trial",
-                       "churn", "persistence", "users", "helper", "process", "job"):
+                       "churn", "persistence", "first request", "users", "helper", "process", "job"):
             self.assertIn(needed, names)
         # A string whose first part parses and whose second does not must read as no cutout at all.
         self.assertTrue(any("@bottom" in spec and spec.startswith("M -10,0 H 10 V 30 H -10 Z") for spec in runner.MALFORMED_SPECS))
