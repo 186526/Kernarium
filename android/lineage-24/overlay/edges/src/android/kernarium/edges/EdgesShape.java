@@ -47,6 +47,12 @@ final class EdgesShape {
             return (long) maxWidth * height == (long) maxHeight * width && maxWidth >= width && maxHeight >= height;
         }
 
+        /** Whether this is the same mode, density and largest mode: what a shape built for a display depends on. */
+        boolean sameAs(Display other) {
+            return other != null && width == other.width && height == other.height && densityDpi == other.densityDpi
+                    && maxWidth == other.maxWidth && maxHeight == other.maxHeight;
+        }
+
         /** A smallest width of 600 dp or more. */
         boolean largeScreen() {
             return (long) Math.min(width, height) * 160 >= (long) LARGE_SMALLEST_WIDTH_DP * densityDpi;

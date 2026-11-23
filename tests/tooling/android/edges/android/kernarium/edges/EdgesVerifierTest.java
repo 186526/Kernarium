@@ -185,7 +185,8 @@ public final class EdgesVerifierTest {
     private static void targets() {
         EdgesShape.Shape island = shape(ISLAND, 804, 1748);
         EdgesRequest.Body body = EdgesRequest.parse("v=1 n=00000000 g=1 m=a " + ISLAND).body;
-        EdgesVerifier.Target target = new EdgesVerifier.Target(body, island);
+        EdgesShape.Display built = new EdgesShape.Display(804, 1748, 320);
+        EdgesVerifier.Target target = new EdgesVerifier.Target(body, island, built);
         EdgesVerifier.Observed seen = EdgesVerifier.expected(island, 0);
         seen.densityDpi = 320;
         check(target.judge(seen).shown(), "the mode the shape was built for");
@@ -195,7 +196,7 @@ public final class EdgesVerifierTest {
         for (int rotation = 0; rotation < 4; rotation++) {
             EdgesVerifier.Observed turned = EdgesVerifier.expected(shorter, rotation);
             turned.densityDpi = 320;
-            EdgesVerifier.Target fresh = new EdgesVerifier.Target(body, island);
+            EdgesVerifier.Target fresh = new EdgesVerifier.Target(body, island, built);
             EdgesVerifier.Result result = fresh.judge(turned);
             check(result.shown(), "the shape of the new mode, turned by " + rotation + ": " + result.text);
         }
@@ -213,8 +214,72 @@ public final class EdgesVerifierTest {
         check(outOfRange.outOfRange() && !outOfRange.shown(), "a mode that does not take the body is out of range");
     }
 
+    /** Review N3: the density is part of what a built shape stands for, so a change of it is read, not remembered. */
+    private static void density() {
+        EdgesShape.Shape island = shape(ISLAND, 804, 1748);
+        EdgesRequest.Body body = EdgesRequest.parse("v=1 n=00000000 g=1 m=a " + ISLAND).body;
+        EdgesShape.Display built = new EdgesShape.Display(804, 1748, 320);
+        EdgesVerifier.Target target = new EdgesVerifier.Target(body, island, built);
+        // The display is resized to 900x1800 while the padding settles: the shape is built again for that size.
+        EdgesShape.Display resized = new EdgesShape.Display(900, 1800, 320);
+        check(target.shapeFor(resized) != null && target.shape().width == 900, "the shape is built for the new size");
+        // Then the density drops to 200 dpi at that size: a smallest width of 720 dp, a large screen, which takes corners only.
+        EdgesShape.Display sparse = new EdgesShape.Display(900, 1800, 200);
+        check(target.shapeFor(sparse) == null, "a density that makes the display a large screen does not take the island");
+        EdgesVerifier.Observed seen = EdgesVerifier.expected(shape(ISLAND, 900, 1800), 0);
+        seen.densityDpi = 200;
+        check(target.judge(seen).outOfRange(), "a reading at the new density is out of range, not a shape that settled");
+        // The same size at another density that still takes the body builds the shape again for it.
+        EdgesShape.Display denser = new EdgesShape.Display(804, 1748, 480);
+        EdgesVerifier.Target fresh = new EdgesVerifier.Target(body, island, built);
+        check(fresh.shapeFor(denser) != null, "a density that still takes the body");
+        check(fresh.shapeFor(new EdgesShape.Display(804, 1748, 200)) == null, "804x1748 at 200 dpi is 643 dp wide and takes no island");
+    }
+
+    /** The reading that is torn by a turning display: out of range is final only when the next reading says the same. */
+    private static void twoReadings() {
+        EdgesShape.Shape island = shape(ISLAND, 804, 1748);
+        EdgesRequest.Body body = EdgesRequest.parse("v=1 n=00000000 g=1 m=a " + ISLAND).body;
+        EdgesShape.Display built = new EdgesShape.Display(804, 1748, 320);
+        EdgesVerifier.Observed good = EdgesVerifier.expected(island, 0);
+        good.densityDpi = 320;
+        // A reading that pairs the portrait size with a quarter turn is the landscape mode 1748x804, which takes no island.
+        EdgesVerifier.Observed torn = EdgesVerifier.expected(island, 0);
+        torn.densityDpi = 320;
+        torn.rotation = 1;
+        check(new EdgesVerifier.Target(body, island, built).judge(torn).outOfRange(), "the torn reading alone says out of range");
+        int[] reads = {0};
+        java.util.function.Supplier<EdgesVerifier.Observed> once = () -> reads[0]++ == 0 ? torn : good;
+        EdgesVerifier.Result result = new EdgesVerifier.Target(body, island, built).judge(once);
+        check(result.shown() && reads[0] == 2, "one torn reading is read again and the display shows the shape: " + result.text);
+        reads[0] = 0;
+        java.util.function.Supplier<EdgesVerifier.Observed> always = () -> {
+            reads[0]++;
+            return torn;
+        };
+        result = new EdgesVerifier.Target(body, island, built).judge(always);
+        check(result.outOfRange() && reads[0] == 2, "two readings that agree end it: " + result.text);
+        EdgesVerifier.Observed other = EdgesVerifier.expected(island, 0);
+        other.densityDpi = 320;
+        other.width = 900;
+        other.height = 1800;
+        other.rotation = 1;
+        reads[0] = 0;
+        java.util.function.Supplier<EdgesVerifier.Observed> changing = () -> reads[0]++ == 0 ? torn : other;
+        result = new EdgesVerifier.Target(body, island, built).judge(changing);
+        check(!result.outOfRange() && !result.shown(), "two readings of different modes are not final: " + result.text);
+        reads[0] = 0;
+        java.util.function.Supplier<EdgesVerifier.Observed> fine = () -> {
+            reads[0]++;
+            return good;
+        };
+        check(new EdgesVerifier.Target(body, island, built).judge(fine).shown() && reads[0] == 1, "a reading that is not out of range is read once");
+    }
+
     public static void main(String[] args) {
         targets();
+        density();
+        twoReadings();
         EdgesShape.Shape island = shape(ISLAND, 804, 1748);
         shifted(island);
         insetsRadiiPadding(island);

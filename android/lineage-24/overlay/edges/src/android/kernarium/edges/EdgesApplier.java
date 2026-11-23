@@ -321,7 +321,8 @@ final class EdgesApplier implements EdgesPorts {
             final long deadline = SystemClock.elapsedRealtime() + timeoutMillis;
             EdgesVerifier.Result result;
             while (true) {
-                result = target.judge(observe());
+                // Two readings of a display that says the body does not fit, so that one torn reading ends nothing.
+                result = target.judge(() -> observe());
                 if (result.shown() || result.outOfRange()) {
                     if (result.outOfRange()) {
                         Log.w(TAG, "verification ended: " + result.text);

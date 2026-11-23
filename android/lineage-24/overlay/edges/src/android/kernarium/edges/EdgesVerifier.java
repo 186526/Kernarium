@@ -86,30 +86,34 @@ final class EdgesVerifier {
     }
 
     /**
-     * A body to verify: judged in the mode the display is in at each reading, because the guest's display can change
-     * its mode between a request and its verification. The shape is built again from the body for the mode the display
-     * shows; a body that does not fit that mode is not a failure of the body.
+     * A body to verify: judged in the display the readings come from, which can change its mode, its density or its
+     * largest mode between a request and its verification. The shape is built again from the body whenever any of them
+     * differs from the display the shape was built for; a body that does not fit the display now is not a failure of
+     * the body.
      */
     static final class Target {
         final EdgesRequest.Body body;
         private EdgesShape.Shape shape;
+        private EdgesShape.Display builtFor;
 
-        Target(EdgesRequest.Body body, EdgesShape.Shape shape) {
+        Target(EdgesRequest.Body body, EdgesShape.Shape shape, EdgesShape.Display builtFor) {
             this.body = body;
             this.shape = shape;
+            this.builtFor = builtFor;
         }
 
-        /** The shape for the display's mode, built again when the mode changed; null when the body does not fit it. */
-        EdgesShape.Shape shapeFor(EdgesShape.Display mode) {
-            if (shape == null || mode.width != shape.width || mode.height != shape.height) {
-                if (!EdgesShape.legal(body, mode)) {
+        /** The shape for the display, built again when it is not the one the shape was built for; null when the body does not fit it. */
+        EdgesShape.Shape shapeFor(EdgesShape.Display display) {
+            if (shape == null || !display.sameAs(builtFor)) {
+                if (!EdgesShape.legal(body, display)) {
                     return null;
                 }
-                EdgesShape.Shape built = EdgesShape.build(body, mode);
+                EdgesShape.Shape built = EdgesShape.build(body, display);
                 if (built == null) {
                     return null;
                 }
                 shape = built;
+                builtFor = display;
             }
             return shape;
         }
@@ -127,6 +131,23 @@ final class EdgesVerifier {
             }
             String mismatch = mismatch(wanted, actual);
             return mismatch == null ? Result.OK : Result.differs(mismatch);
+        }
+
+        /**
+         * Judges a reading of the display. A reading that says the body does not fit is final only when the next
+         * reading says the same: the display's size and its rotation are two reads of a display that is turning, and a
+         * pair taken between them is no mode the display has. A pair that disagrees is not final either way.
+         */
+        Result judge(java.util.function.Supplier<Observed> readings) {
+            Result first = judge(readings.get());
+            if (!first.outOfRange()) {
+                return first;
+            }
+            Result second = judge(readings.get());
+            if (!second.outOfRange()) {
+                return second;
+            }
+            return first.text.equals(second.text) ? first : Result.differs("the display changed its mode while it was read: " + second.text);
         }
     }
 

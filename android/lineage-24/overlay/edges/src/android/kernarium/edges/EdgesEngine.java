@@ -233,7 +233,7 @@ final class EdgesEngine {
             if (shape == null) {
                 return "refused:range";
             }
-            target = new EdgesVerifier.Target(body, shape);
+            target = new EdgesVerifier.Target(body, shape, display);
         }
         // What an earlier trial left outstanding is put right before anything is judged or changed on top of it; an
         // off request needs no restoring, because it supersedes the trial.

@@ -262,7 +262,7 @@ final class FakePorts implements EdgesPorts {
         if (forcedMismatch != null) {
             return EdgesVerifier.Result.differs(forcedMismatch);
         }
-        return target.judge(observe());
+        return target.judge(this::observe);
     }
 
     @Override
