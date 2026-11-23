@@ -192,6 +192,30 @@ struct LaunchEnvironmentTests {
         #expect(!person.translatedLibrariesDecidedByLaunch)
     }
 
+    /// The model the application builds: a harness launch (one that states any setting) starts the whole
+    /// screen on the default and keeps nothing, and the person's own launch reads what is stored.
+    @MainActor
+    @Test func theModelOfAHarnessLaunchDoesNotInheritTheWholeScreenChoice() {
+        let defaults = UserDefaults.standard
+        let kept = defaults.object(forKey: WholeScreenPreference.key)
+        defer {
+            if let kept { defaults.set(kept, forKey: WholeScreenPreference.key) }
+            else { defaults.removeObject(forKey: WholeScreenPreference.key) }
+        }
+        let stored = !WholeScreenPreference.defaultIsOn
+        WholeScreenPreference(defaults: defaults).keep(stored)
+        var states = LaunchOverrides()
+        states.statistics = false
+        let harness = AppEntry(overrides: states).makeModel()
+        #expect(harness.wholeScreen == WholeScreenPreference.defaultIsOn)
+        #expect(harness.wholeScreenDecidedByLaunch)
+        #expect(harness.wholeScreenToKeep == nil)
+        let person = AppEntry(overrides: LaunchOverrides()).makeModel()
+        #expect(person.wholeScreen == stored)
+        #expect(!person.wholeScreenDecidedByLaunch)
+        #expect(person.wholeScreenToKeep == stored)
+    }
+
     /// The model the application builds reads the person's kept opacity of the
     /// closed side keys, and starts at the default where none is kept.
     @MainActor

@@ -257,6 +257,62 @@ struct PreferenceKeeperTests {
         }
     }
 
+    @Test func theWholeScreenChoiceIsWrittenWhenMadeAndASecondSessionReadsIt() async throws {
+        try await withDefaults { defaults in
+            let model = model()
+            #expect(model.wholeScreen == WholeScreenPreference.defaultIsOn)
+            #expect(model.wholeScreenToKeep == WholeScreenPreference.defaultIsOn)
+            let keeper = PreferenceKeeper(model: model, defaults: defaults)
+            keeper.start()
+
+            let other = !WholeScreenPreference.defaultIsOn
+            model.wholeScreen = other
+            try await written(by: keeper)
+            #expect(WholeScreenPreference(defaults: defaults).isOn == other)
+            // A new session starts as the person left it.
+            let next = WholeScreenPreference(defaults: defaults).launch(automated: false)
+            #expect(next.isOn == other && next.keepsChanges)
+            model.wholeScreen = !other
+            try await written(by: keeper)
+            #expect(WholeScreenPreference(defaults: defaults).isOn == !other)
+        }
+    }
+
+    /// An install that never chose keeps no value of its own, so it follows the default as it is.
+    @Test func anUnrelatedChangeWritesNoValueOfTheWholeScreen() async throws {
+        try await withDefaults { defaults in
+            let model = model()
+            let keeper = PreferenceKeeper(model: model, defaults: defaults)
+            keeper.start()
+
+            model.session.showStats = true
+            try await written(by: keeper)
+            #expect(defaults.object(forKey: WholeScreenPreference.key) == nil)
+        }
+    }
+
+    @Test func aLaunchThatDecidedTheWholeScreenLeavesTheStoredChoice() async {
+        await withDefaults { defaults in
+            let stored = !WholeScreenPreference.defaultIsOn
+            WholeScreenPreference(defaults: defaults).keep(stored)
+            let model = model()
+            model.wholeScreen = WholeScreenPreference.defaultIsOn
+            model.wholeScreenDecidedByLaunch = true
+            #expect(model.wholeScreenToKeep == nil)
+            let keeper = PreferenceKeeper(model: model, defaults: defaults)
+            keeper.start()
+
+            model.wholeScreen = stored
+            model.wholeScreen = WholeScreenPreference.defaultIsOn
+            model.session.showStats = true
+            await keeper.pending?.value
+            keeper.keep()
+            #expect(
+                WholeScreenPreference(defaults: defaults).isOn == stored,
+                "a harness launch replaced the person's choice")
+        }
+    }
+
     /// The opacity is written only once the person has chosen: a fresh model
     /// writes nothing, whatever else changes, so a later change of the default
     /// reaches whoever never chose. A choice is written clamped, and the write

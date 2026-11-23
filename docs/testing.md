@@ -635,14 +635,25 @@ run the commands in a real shell with fake `am`, `pm` and `settings` tools that
 keep a store per user.
 
 The folding iPhone's layout ([devices](../Andarium/README.md#devices)) is
-`andarium-core`'s `FoldLayoutTests`, one test per pose of the iPhone Duo.
-`FoldSessionHostingTests` puts the real scene root in a window of each pose's
-size through the reader's stub, so it runs on every Simulator: the guest's
-frame, nothing of Andarium's on the fold, the guest kept and resized once where
-its shape changes, and the rotation rule. `TheRealDisplay` reads the iPhone Duo
-Simulator's own display in the pose a harness put it in
-(`TEST_RUNNER_ANDARIUM_FOLD_POSE`; a harness outside the repository poses the
-Simulator, which no Xcode control does) and checks nothing without it.
+`andarium-core`'s `FoldLayoutTests`, one test per pose of the iPhone Duo,
+the cover in both turns included. `FoldSessionHostingTests` puts the real scene
+root in a window of each pose's size through the reader's stub, so it runs on
+every Simulator: the guest's frame with Home's "Whole screen" on and off, on
+the cover and the inner display, nothing of
+Andarium's on the fold, the keys (dragged as low as they go), the statistics
+and a notice inside the safe area whatever the guest takes, the guest above the
+strip in Recovery and in a window, the guest kept and resized once where its
+shape changes and once when the switch's value changes during a run, Home's
+Resolution following the switch turned through its row, and the rotation
+rule. `TheRealDisplay` reads the iPhone Duo Simulator's own display in the pose
+a harness put it in (`TEST_RUNNER_ANDARIUM_FOLD_POSE`; a harness outside the
+repository poses the Simulator, which no Xcode control does) and checks nothing
+without it. `WholeScreenSwitchTests` check that Home's row is there only
+where the display folds, after Resolution and with a machine to start, and that
+VoiceOver reaches it as its one switch; `WholeScreenUITests`
+(`AndariumPreviewUITests`) read the same in the preview's accessibility tree:
+the iPhone Duo Simulator runs the tests of the row and any other device runs
+the one that finds none.
 
 The opt-in suites each need a `TEST_RUNNER_ANDARIUM_*` switch that the suite's
 header names: rotation, motion compatibility, power-off and over-vsock,
