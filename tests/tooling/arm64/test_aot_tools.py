@@ -1778,8 +1778,11 @@ class RunPlanTests(unittest.TestCase):
             [(0, 12)], count_retired=True)
         counting = unit_words(library)
         self.assertGreater(len(counting), len(unit_words(plain)))
-        self.assertIn(A.movz(rewrite.T0, 2, 3), counting)
-        self.assertNotIn(A.movz(rewrite.T0, 2, 3), unit_words(plain))
+        # Each member counts itself where the retired count counts the
+        # instruction: the first with the run, the second on its own.
+        member = A.movz(rewrite.T0, 1, 3)
+        self.assertEqual(counting.count(member), 2)
+        self.assertNotIn(member, unit_words(plain))
 
 
 class CountTagsTests(unittest.TestCase):

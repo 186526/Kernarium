@@ -4625,11 +4625,19 @@ void a_counted_access_is_counted_once(const LibraryImage &image)
 		 * point. */
 		std::array<long, 3> tags;
 		std::array<long, 3> runs;
+		/* The second load of the pair is at the first byte of a page nothing
+		 * maps: the engine runs it and faults, and the entry has not counted
+		 * it as a member of its run. What the entries counted is the first
+		 * load; the second and the call after the page is repaired are the
+		 * engine's. */
+		bool faults{};
 	};
 	const Row rows[] = {
 		{"two loads off one tagged base", 0x6200, 3, {2, 2, 0}, {1, 0, 2}},
 		{"tagged, untagged, tagged", 0x6210, 4, {3, 2, 2}, {-1, -1, -1}},
 		{"untagged, then tagged", 0x6230, 3, {2, 1, 1}, {-1, -1, -1}},
+		{"two loads, the second at an unmapped page", 0x6200, 3,
+			{-1, -1, -1}, {1, 1, 1}, true},
 	};
 	const auto bias = Fixture::bias;
 	const auto base = arena_base(bias);
@@ -4642,6 +4650,10 @@ void a_counted_access_is_counted_once(const LibraryImage &image)
 		c.cpu.registers[1] = (std::uint64_t{0x2a} << 56) |
 			(base + 2 * page_bytes + 0x100);
 		c.cpu.registers[4] = base + 3 * page_bytes + 0x200;
+		if (row.faults) {
+			c.cpu.registers[1] = base + 3 * page_bytes - 8;
+			c.kinds[3] = 0;
+		}
 		Environment env{id, bias, image, SIZE_MAX};
 		Arena arena{id, base};
 		id += 1;
@@ -4660,10 +4672,10 @@ void a_counted_access_is_counted_once(const LibraryImage &image)
 				static_cast<unsigned long long>(st.run_crossings),
 				static_cast<unsigned long long>(st.run_members));
 			require(have.finished);
-			require(st.svc_exits == 1);
+			require(st.svc_exits == (row.faults ? 0U : 1U));
 			if (!warm)
 				require(st.refills > 0);
-			require(st.retired == row.instructions);
+			require(st.retired == row.instructions - (row.faults ? 2 : 0));
 			require(have.retired == row.instructions);
 			const auto &want = AOT_TEST_COUNT_TAGS != 0 ? row.tags : row.runs;
 			if (want[0] >= 0) {
