@@ -196,8 +196,23 @@ class DumpTests(unittest.TestCase):
                                        runner.Display("phone", 804, 1748, 320))
         self.assertIsNone(runner.mismatch(expected, observed))
 
-    def test_a_display_with_no_cutout_reads_as_none_and_keeps_its_corners(self) -> None:
-        observed = runner.parse_display_dump(capture("dumpsys-display-no-cutout.txt"))
+    def test_a_display_that_shows_nothing_of_the_shape_reads_as_none(self) -> None:
+        # A real capture of Android 17 (the guest after a hard stop whose overlay files were empty): the device line has
+        # no `cutout` field and no `roundedCorners` field at all.
+        text = capture("dumpsys-display-no-cutout.txt")
+        self.assertNotIn("cutout", next(line for line in text.splitlines() if "DisplayDeviceInfo{" in line))
+        observed = runner.parse_display_dump(text)
+        self.assertEqual(observed.bounds, [None] * 4)
+        self.assertEqual(observed.insets, [0] * 4)
+        self.assertEqual(observed.spec, "")
+        self.assertEqual(observed.radii, [0] * 4)
+        self.assertIsNone(runner.mismatch(runner.expected_for("off", runner.Display("phone", 804, 1748, 320)), observed))
+        shape = runner.expected_for("top=0,28,189,73 bottom=322,68 rt=124 rb=124 pad=37", runner.Display("phone", 804, 1748, 320))
+        self.assertIn("bounds are empty", runner.mismatch(shape, observed) or "")
+
+    def test_a_display_with_corners_and_no_cutout_keeps_its_corners(self) -> None:
+        # The shape capture with its `cutout` field taken out, which is how the real line differs when there is none.
+        observed = runner.parse_display_dump(capture("dumpsys-display-corners-only.txt"))
         self.assertEqual(observed.bounds, [None] * 4)
         self.assertEqual(observed.insets, [0] * 4)
         self.assertEqual(observed.spec, "")
@@ -667,17 +682,123 @@ class CascadeTests(unittest.TestCase):
             pass
 
         bodies: list[str] = []
+        order: list[str] = []
         run, _ = self.run_for([])
         run.edges.apply = lambda body: (bodies.append(body), runner.Answered("x", 1, None, 0.1, "v=1 n=x g=1 d=0a829a34 s=applied"))[1]
+        run.guest = types.SimpleNamespace(shell=lambda command, **kwargs: order.append(command) or "")
         original = (runner.budget, runner.restart)
         runner.budget = lambda r, count: None
-        runner.restart = lambda r, settle=True: (_ for _ in ()).throw(Stop())
+        runner.restart = lambda r, settle=True: (order.append("restart"), (_ for _ in ()).throw(Stop()))[1]
         try:
             with self.assertRaises(Stop):
                 runner.check_persistence(run)
         finally:
             runner.budget, runner.restart = original
         self.assertEqual(bodies, [self.SHAPE.body])
+        # The files are written back before the restart: this check is about the state, not about the writeback.
+        self.assertEqual(order, ["sync", "restart"])
+
+
+class HardStopTests(unittest.TestCase):
+    DIGEST = "0a829a34"
+    BODY = "top=0,28,189,73 bottom=322,68 rt=124 rb=124 pad=37"
+
+    def shows(self, name: str) -> bool:
+        expected = runner.expected_for(self.BODY, runner.Display("phone", 804, 1748, 320))
+        return runner.mismatch(expected, runner.parse_display_dump(capture(name))) is None
+
+    def test_the_captures_say_whether_the_display_shows_the_shape(self) -> None:
+        self.assertTrue(self.shows("dumpsys-display.txt"))
+        # The real capture of the guest whose overlay files were empty after a hard stop.
+        self.assertFalse(self.shows("dumpsys-display-no-cutout.txt"))
+        self.assertFalse(self.shows("dumpsys-display-corners-only.txt"))
+
+    def test_applied_with_the_shape_and_lost_without_it_agree(self) -> None:
+        applied = runner.parse_answer("v=1 n=boot g=- d=0a829a34 s=applied")
+        lost = runner.parse_answer("v=1 n=boot g=- d=- s=lost")
+        assert applied is not None and lost is not None
+        self.assertIsNone(runner.boot_agreement_problem(applied, self.DIGEST, self.shows("dumpsys-display.txt")))
+        self.assertIsNone(runner.boot_agreement_problem(lost, self.DIGEST, self.shows("dumpsys-display-no-cutout.txt")))
+
+    def test_applied_with_nothing_shown_is_the_defect_this_check_exists_for(self) -> None:
+        applied = runner.parse_answer("v=1 n=boot g=- d=0a829a34 s=applied")
+        assert applied is not None
+        problem = runner.boot_agreement_problem(applied, self.DIGEST, self.shows("dumpsys-display-no-cutout.txt"))
+        self.assertIn("applied but the display shows nothing", problem or "")
+        self.assertIn("applied with digest ffffffff", runner.boot_agreement_problem(
+            {**applied, "digest": "ffffffff"}, self.DIGEST, True) or "")
+
+    def test_lost_with_the_shape_shown_and_any_other_state_do_not_agree(self) -> None:
+        lost = runner.parse_answer("v=1 n=boot g=- d=- s=lost")
+        assert lost is not None
+        self.assertIn("lost but the display shows the shape", runner.boot_agreement_problem(lost, self.DIGEST, True) or "")
+        for state in ("off", "refused:range", "pending", "error:commit"):
+            self.assertIn("neither applied nor lost", runner.boot_agreement_problem(
+                {**lost, "state": state}, self.DIGEST, False) or "", state)
+
+    def test_the_boot_answer_is_waited_for_and_a_missing_one_is_a_failure(self) -> None:
+        lines = iter(["", "v=1 n=0000000a g=3 d=0a829a34 s=applied", "v=1 n=boot g=- d=- s=lost"])
+        run = types.SimpleNamespace(edges=types.SimpleNamespace(property=lambda: next(lines)))
+        original = runner.time.sleep
+        runner.time.sleep = lambda seconds: None
+        try:
+            self.assertEqual(runner.boot_answer_at_start(run, 30.0)["state"], "lost")
+            quiet = types.SimpleNamespace(edges=types.SimpleNamespace(property=lambda: ""))
+            with self.assertRaises(runner.Failure):
+                runner.boot_answer_at_start(quiet, 0.0)
+        finally:
+            runner.time.sleep = original
+
+    def run_the_check(self, boot_line: str, capture_name: str) -> tuple[list[str], list[float]]:
+        """check_boot_after_hard_stop for one stop, against a guest whose boot answer and display are given."""
+        fixture = runner.Fixture.load()
+        shapes = [shape for shape in fixture.shapes if shape.display == "phone" and shape.body != "off"]
+        island = next(shape for shape in shapes if shape.body == self.BODY)
+        events: list[str] = []
+        slept: list[float] = []
+
+        def answered(state: str, digest: str) -> object:
+            return runner.Answered("x", 1, None, 0.1, f"v=1 n=x g=1 d={digest} s={state}")
+
+        edges = types.SimpleNamespace(
+            apply=lambda body: (events.append("apply"), answered("applied", island.digest))[1],
+            check=lambda body: (events.append("check"), answered("lost", "-"))[1],
+            property=lambda: boot_line)
+        run = types.SimpleNamespace(options=types.SimpleNamespace(hard_stops=1), shape_in_force=None,
+                                    display=fixture.displays["phone"], fixture=fixture, guest=object(),
+                                    edges=edges, note=lambda text: events.append("note"))
+        saved = (runner.budget, runner.restart, runner.display_state, runner.settles_to, runner.time.sleep)
+        runner.budget = lambda r, count: None
+        runner.restart = lambda r, settle=True: events.append("restart")
+        runner.display_state = lambda guest: runner.parse_display_dump(capture(capture_name))
+        runner.settles_to = lambda guest, expected, seconds=10.0: events.append("settled")
+        runner.time.sleep = lambda seconds: slept.append(seconds)
+        try:
+            runner.check_boot_after_hard_stop(run)
+        finally:
+            runner.budget, runner.restart, runner.display_state, runner.settles_to, runner.time.sleep = saved
+        return events, slept
+
+    def test_a_stop_that_left_the_shape_intact_is_applied_and_needs_no_repair_beyond_the_request(self) -> None:
+        events, slept = self.run_the_check(f"v=1 n=boot g=- d={self.DIGEST} s=applied", "dumpsys-display.txt")
+        self.assertEqual(events, ["apply", "restart", "apply", "settled", "note"])
+        # The stop comes one second after the answer, not before it.
+        self.assertEqual(len(slept), 1)
+        self.assertTrue(0.5 < slept[0] <= runner.HARD_STOP_SECONDS, slept)
+
+    def test_a_stop_that_lost_the_files_is_lost_and_a_check_and_the_request_follow(self) -> None:
+        events, _ = self.run_the_check("v=1 n=boot g=- d=- s=lost", "dumpsys-display-no-cutout.txt")
+        self.assertEqual(events, ["apply", "restart", "check", "apply", "settled", "note"])
+
+    def test_the_boot_that_says_applied_with_nothing_on_the_display_fails_the_run(self) -> None:
+        with self.assertRaises(runner.Failure) as raised:
+            self.run_the_check(f"v=1 n=boot g=- d={self.DIGEST} s=applied", "dumpsys-display-no-cutout.txt")
+        self.assertIn("applied but the display shows nothing of the shape", str(raised.exception))
+
+    def test_the_boot_that_says_lost_while_the_display_shows_the_shape_fails_the_run(self) -> None:
+        with self.assertRaises(runner.Failure) as raised:
+            self.run_the_check("v=1 n=boot g=- d=- s=lost", "dumpsys-display.txt")
+        self.assertIn("lost but the display shows the shape", str(raised.exception))
 
 
 class KillInATrialTests(unittest.TestCase):

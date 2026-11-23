@@ -31,9 +31,13 @@ the macOS launcher (tools/boot_android.py) at the display the fixture names (--d
   `su` where the build has it and `cmd activity crash` as the shell where it has not): the previous shape is back and
   the body is quarantined;
 - the users formats the host's eligibility check relies on (`am get-current-user`, `pm list users`);
-- persistence: after a restart of the guest the answer is `n=boot s=applied` with the same digest and the cutout is in
-  force from boot, and a notification of the key that keeps the previous boot's id (which the persisted setting
+- persistence: after a restart of the guest (the files written back first) the answer is `n=boot s=applied` with the
+  same digest and the cutout is in force from boot, and a notification of the key that keeps the previous boot's id (which the persisted setting
   still holds) writes no `pending` and commits nothing;
+- a hard stop of the machine HARD_STOP_SECONDS after a shape was answered `applied`, --hard-stops times: the files of
+  the overlay may be empty at the next start while the overlay manager lists it enabled, so the boot answer and the
+  display must agree (`applied` with the shape, or `lost` without it), a check after a `lost` answers `lost`, and the
+  request that follows puts the shape in force;
 - the first request: a request written the moment `sys.boot_completed` shows, with no wait for the helper, is
   answered;
 - the framework's parser (edges_probe_dex.py, run as the shell through app_process): every cutout string of the
@@ -96,6 +100,8 @@ PROBE_CLASS = edges_probe_dex.CLASS_NAME
 TOLERANCE = 2
 PENDING_SECONDS = 3.0
 FINAL_SECONDS = 15.0
+# How long after an `applied` answer the hard-stop check stops the machine: inside the writeback window of the overlay's files.
+HARD_STOP_SECONDS = 1.0
 COMMIT_SPACING_SECONDS = 5.0
 CHURN_LIMIT = 12
 # A trial counts its enable and the rollback it may need, so the limit holds one change fewer that verifies.
@@ -226,6 +232,23 @@ def without_bare_command(spec: str) -> str:
     return spec[:-1].rstrip()
 
 
+def boot_agreement_problem(answer: dict[str, str], digest: str, shows: bool) -> str | None:
+    """Whether the boot answer and the display agree after a hard stop: `applied` with the shape's digest while the
+    display shows the shape, or `lost` while it does not. The files of an overlay written just before the stop may be
+    empty at the next start while the overlay manager still lists the overlay enabled, so the shape may be gone; the
+    helper must say so, and never say `applied` for a display that shows nothing of it."""
+    state = answer["state"]
+    if state == "applied":
+        if answer["digest"] != digest:
+            return f"the boot answer is applied with digest {answer['digest']}, not {digest}"
+        if not shows:
+            return "the boot answer is applied but the display shows nothing of the shape"
+        return None
+    if state == "lost":
+        return "the boot answer is lost but the display shows the shape" if shows else None
+    return f"the boot answer is {state!r}, neither applied nor lost"
+
+
 ANSWER_LINE = re.compile(r"^v=1 n=(\S+) g=(\S+) d=(\S+) s=(\S+)$")
 
 
@@ -323,7 +346,6 @@ CUTOUT = re.compile(r"DisplayCutout\{insets=(Rect\([^)]*\)) waterfall=Insets\{[^
                     r"(?: cutoutPathParserInfo=\{.*?cutoutSpec=\{(.*?)\} rotation=)?")
 CORNER = re.compile(r"RoundedCorner\{position=(\w+), radius=(\d+), center=Point\((-?\d+), (-?\d+)\)\}")
 POSITIONS = {"TopLeft": 0, "TopRight": 1, "BottomRight": 2, "BottomLeft": 3}
-NO_CUTOUT = re.compile(r", cutout null,")
 
 
 def rect_of(text: str) -> Rect | None:
@@ -338,7 +360,8 @@ def parse_display_dump(text: str) -> Observed:
     """The cutout and rounded corners of the built-in display in the output of `dumpsys display`: its `DisplayDeviceInfo`
     line (Android 17's `DisplayInfo` lines of the logical display carry neither). That line is the panel's own: its
     `rotation` stayed 0 with the window manager at 1, so it is read for the shape and not for the rotation. A device
-    with no cutout prints `cutout null`."""
+    with no cutout prints no `cutout` field, and one with no rounded corners no `roundedCorners` field; `touch`, which
+    follows the cutout, shows that the line is whole."""
     lines = [line for line in text.splitlines() if line.lstrip().startswith("DisplayDeviceInfo{")]
     if not lines:
         raise Failure("`dumpsys display` lists no DisplayDeviceInfo: the format differs from the one this runner reads")
@@ -346,7 +369,7 @@ def parse_display_dump(text: str) -> Observed:
     radii = [0, 0, 0, 0]
     for corner in CORNER.finditer(line):
         radii[POSITIONS[corner.group(1)]] = int(corner.group(2))
-    if NO_CUTOUT.search(line):
+    if ", cutout " not in line and ", touch " in line:
         return Observed([None] * 4, [0] * 4, radii, "")
     match = CUTOUT.search(line)
     if match is None:
@@ -1069,9 +1092,12 @@ def check_persistence(run: Run) -> None:
     budget(run, 1)
     applied = run.edges.apply(shape.body)
     digest = applied.digest
+    # The overlay's files are written back first, so that this check is about the helper's state across a restart and
+    # not about the writeback; the hard-stop check below is about that.
+    run.guest.shell("sync", timeout=120)
     restart(run)
-    answer = parse_answer(run.edges.property())
-    if answer is None or answer["id"] != "boot" or answer["state"] != "applied" or answer["digest"] != digest:
+    answer = boot_answer_at_start(run)
+    if answer["state"] != "applied" or answer["digest"] != digest:
         raise Failure(f"after a restart the answer is {run.edges.property()!r}, not n=boot s=applied d={digest}")
     settles_to(run.guest, expected_for(shape.body, run.display))
     # The key still holds the request of the previous boot. A notification that keeps its id is not a new request: the
@@ -1088,6 +1114,62 @@ def check_persistence(run: Run) -> None:
     if again.state != "applied":
         raise Failure(f"the host's own request after a restart answered {again.line!r}")
     run.note("persistence: after a restart n=boot s=applied with the same digest, the cutout in force from boot")
+
+
+def boot_answer_at_start(run: Run, seconds: float = 30.0) -> dict[str, str]:
+    """The `n=boot` answer of this start: the property is empty when the machine starts, and the helper writes its
+    boot answer at the boot broadcasts, after it has read the display."""
+    deadline = time.monotonic() + seconds
+    while True:
+        answer = parse_answer(run.edges.property())
+        if answer is not None and answer["id"] == "boot":
+            return answer
+        if time.monotonic() >= deadline:
+            raise Failure(f"no boot answer within {seconds:.0f} s of the start: {run.edges.property()!r}")
+        time.sleep(1.0)
+
+
+def check_boot_after_hard_stop(run: Run) -> None:
+    """The machine is stopped hard HARD_STOP_SECONDS after a new shape was answered `applied` (the product stops it so),
+    which can leave the overlay's files empty at the next start with the overlay manager still listing it enabled:
+    the boot answer and the display must agree (applied with the shape, or lost without it), and the request that
+    follows puts the shape in force again. Whether the files are lost is up to the writeback, so each stop is judged
+    by what it left, and the run does not fail for a stop that left everything intact."""
+    shapes = display_shapes(run)
+    losses = 0
+    for trial in range(run.options.hard_stops):
+        in_force = run.shape_in_force.body if run.shape_in_force else None
+        candidates = [shape for shape in shapes[trial % len(shapes):] + shapes[:trial % len(shapes)]
+                      if shape.body != in_force]
+        if not candidates:
+            raise Failure(f"the golden file has no second shape for the display {run.display.name}")
+        shape = candidates[0]
+        budget(run, 1)
+        applied = run.edges.apply(shape.body)
+        answered_at = time.monotonic()
+        if applied.state != "applied" or applied.digest != shape.digest:
+            raise Failure(f"{shape.name} was answered {applied.line!r}, not applied")
+        run.shape_in_force = shape
+        time.sleep(max(0.0, HARD_STOP_SECONDS - (time.monotonic() - answered_at)))
+        restart(run)
+        answer = boot_answer_at_start(run)
+        shows = mismatch(expected_for(shape.body, run.display), display_state(run.guest)) is None
+        problem = boot_agreement_problem(answer, shape.digest, shows)
+        if problem is not None:
+            raise Failure(f"after a hard stop {HARD_STOP_SECONDS:g} s after {shape.name}: {problem} "
+                          f"({run.edges.property()!r})")
+        losses += answer["state"] == "lost"
+        if answer["state"] == "lost":
+            # A check says the same, reads only, and the request repairs.
+            checked = run.edges.check(shape.body)
+            if checked.state != "lost":
+                raise Failure(f"a check after a boot that said lost answered {checked.line!r}")
+        repaired = run.edges.apply(shape.body)
+        if repaired.state != "applied" or repaired.digest != shape.digest:
+            raise Failure(f"the request after a boot that said {answer['state']} answered {repaired.line!r}")
+        settles_to(run.guest, expected_for(shape.body, run.display))
+    run.note(f"hard stop: {run.options.hard_stops} stops {HARD_STOP_SECONDS:g} s after an applied shape; the boot answer "
+             f"and the display agreed each time ({losses} lost, {run.options.hard_stops - losses} applied)")
 
 
 def boot_request_shape(fixture: Fixture, display: Display, in_force: str | None) -> Shape:
@@ -1188,6 +1270,7 @@ CHECKS: list[tuple[str, Callable[[Run], None]]] = [
     ("kill in a trial", check_kill_in_trial),
     ("churn", check_churn),
     ("persistence", check_persistence),
+    ("hard stop", check_boot_after_hard_stop),
     ("first request", check_first_request_at_boot),
 ]
 
@@ -1196,6 +1279,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser = base.build_parser()
     parser.description = __doc__
     parser.add_argument("--display", default="phone", help="the golden file's display to boot (default: phone)")
+    parser.add_argument("--hard-stops", type=int, default=4,
+                        help="how many times to stop the machine hard just after a shape was applied (default: 4)")
     parser.add_argument("--shapes", type=int, default=10,
                         help="how many of the display's shapes to apply, in the golden file's order (default: 10)")
     return parser
@@ -1203,7 +1288,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main() -> int:
     options = build_parser().parse_args()
-    if options.cpus <= 0 or options.boot_timeout <= 0 or options.shapes <= 0:
+    if options.cpus <= 0 or options.boot_timeout <= 0 or options.shapes <= 0 or options.hard_stops <= 0:
         print("counts and timeouts must be positive", file=sys.stderr)
         return 2
     fixture = Fixture.load()
