@@ -6,6 +6,70 @@ import XCTest
 /// with (a new one takes the Mac's).
 let previewTestLanguage = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
 
+/// How a display lays out the session's side keys. On an edge (a phone's, an iPad's, a folding iPhone's flat
+/// inner display) they are closed until touched, as `side-keys`. A folding iPhone's cover holds them in a
+/// column and its standing deck in a row, both always open: Power's `side-keys-power` is there, and no closed
+/// keys to touch, drag or name an edge by. Power also names the keys of an edge once they are opened, so it
+/// alone says nothing of the layout.
+enum SessionKeys {
+    case closed(XCUIElement)
+    case alwaysOpen
+
+    /// What the display is expected to do, from what the harness states and not from what the session draws, so
+    /// that a layout that comes out wrong fails instead of being read as the other. Every device but the
+    /// iPhone Duo holds the keys on an edge; the Duo's pose is the one the harness states
+    /// (`TEST_RUNNER_ANDARIUM_FOLD_POSE`, as `TheRealDisplay` reads it): the cover and the standing deck
+    /// (`turned-book`) hold them in a rail, the other poses on an edge. `unstated` is a Duo the harness did not
+    /// pose by name.
+    enum Expected {
+        case closed, alwaysOpen, unstated
+    }
+
+    static var expected: Expected {
+        let environment = ProcessInfo.processInfo.environment
+        guard environment["SIMULATOR_MODEL_IDENTIFIER"] == "iPhone19,4" else { return .closed }
+        switch environment["ANDARIUM_FOLD_POSE"] {
+        case "cover", "turned-book": return .alwaysOpen
+        case "upright-book", "upright-flat", "turned-flat": return .closed
+        default: return .unstated
+        }
+    }
+}
+
+extension XCTestCase {
+    /// Waits, within `timeout`, for the session's keys, however the display lays them out; nil when neither is
+    /// there. What shows must be what the display is expected to lay out (`SessionKeys.expected`): keys that
+    /// are open where the display holds them closed, or closed where it holds them in a rail, fail here.
+    /// Both are read in one pass each time, so that closed keys that vanish between two reads are not taken
+    /// for a rail.
+    @MainActor
+    func sessionKeys(in app: XCUIApplication, timeout: TimeInterval = 90, file: StaticString = #filePath, line: UInt = #line) -> SessionKeys? {
+        let closed = app.descendants(matching: .any)["side-keys"]
+        let power = app.descendants(matching: .any)["side-keys-power"]
+        let expected = SessionKeys.expected
+        let deadline = Date().addingTimeInterval(timeout)
+        repeat {
+            if closed.exists {
+                XCTAssertNotEqual(expected, .alwaysOpen, "the keys are closed where this pose holds them in an open rail", file: file, line: line)
+                return .closed(closed)
+            }
+            if power.exists {
+                if expected == .alwaysOpen {
+                    XCTAssertFalse(closed.exists, "the keys are a rail and closed keys at once", file: file, line: line)
+                    return .alwaysOpen
+                }
+                // Closed keys may still be sliding in; a few seconds of Power alone is a layout of open keys.
+                if closed.waitForExistence(timeout: 5) { return .closed(closed) }
+                if expected == .unstated { return .alwaysOpen }
+                XCTFail("the keys start open where this display holds them closed on an edge", file: file, line: line)
+                return nil
+            }
+            Thread.sleep(forTimeInterval: 0.25)
+        } while Date() < deadline
+        return nil
+    }
+}
+
 extension XCTestCase {
     /// Turns a switch to `value` ("1" or "0") with one tap, and asserts the value itself at the end. The value
     /// is checked before the tap (a switch that is not at the other value fails here, not later), and a tap
@@ -109,27 +173,6 @@ final class AccessibilityUITests: XCTestCase {
     private func flip(_ toggle: XCUIElement) {
         let control = toggle.switches.firstMatch
         (control.exists ? control : toggle).tap()
-    }
-
-    /// The session's keys as the display lays them out. On an edge (a phone's,
-    /// an iPad's, a folding iPhone's flat inner display) they are closed until
-    /// touched, as `side-keys`. A folding iPhone's cover holds them in a column
-    /// and its standing deck in a row, both always open: only Power's
-    /// identifier is there, and no closed keys to touch, drag or name an edge by.
-    private enum SessionKeys {
-        case closed(XCUIElement)
-        case alwaysOpen
-    }
-
-    /// Waits, within `timeout`, for the session's keys, however the display
-    /// lays them out; nil when neither is there.
-    @MainActor
-    private func sessionKeys(in app: XCUIApplication, timeout: TimeInterval = 90) -> SessionKeys? {
-        let either = app.descendants(matching: .any)
-            .matching(NSPredicate(format: "identifier IN %@", ["side-keys", "side-keys-power"])).firstMatch
-        guard either.waitForExistence(timeout: timeout) else { return nil }
-        let closed = app.descendants(matching: .any)["side-keys"]
-        return closed.exists ? .closed(closed) : .alwaysOpen
     }
 
     /// Opens the session's Settings through the side keys, as a person does.
@@ -367,7 +410,12 @@ final class AccessibilityUITests: XCTestCase {
         let found = sessionKeys(in: app)
         XCTAssertNotNil(found, "the session did not start")
         guard case .closed(let keys)? = found else {
-            throw XCTSkip("the keys here are always open, in a column or a row on no edge: there are none to move")
+            // The rail's own controls are required before the test leaves it: the pose is the cover or the
+            // standing deck (`sessionKeys` fails any other), or one the harness did not state.
+            XCTAssertTrue(app.buttons["Settings"].waitForExistence(timeout: 10), "the rail has no Settings")
+            throw XCTSkip(SessionKeys.expected == .unstated
+                ? "the iPhone Duo's pose is not stated (TEST_RUNNER_ANDARIUM_FOLD_POSE), so whether its keys move is not known"
+                : "the keys here are an always open rail on no edge: there are none to move")
         }
         let landed = expectation(for: NSPredicate(format: "hittable == true"), evaluatedWith: keys)
         wait(for: [landed], timeout: 10)

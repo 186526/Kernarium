@@ -45,15 +45,22 @@ final class SideKeysIdleUITests: XCTestCase {
 
     /// Waits until the closed keys are on screen and take touches: they slide in
     /// with the session. A folding phone's cover and standing deck hold the keys
-    /// in an open rail that does not fade, so there a test of the closed keys has
-    /// nothing to read and is skipped.
+    /// in an always open rail that does not fade, so there a test of the closed
+    /// keys has nothing to read and is skipped, once the rail's own controls
+    /// are found (`SessionKeys.expected` says where that is).
     @MainActor
     private func landed(_ keys: XCUIElement, in app: XCUIApplication) throws {
-        let rail = app.descendants(matching: .any)["side-keys-power"]
-        let deadline = Date().addingTimeInterval(90)
-        while Date() < deadline, !keys.exists, !rail.exists { Thread.sleep(forTimeInterval: 0.25) }
-        try XCTSkipIf(!keys.exists && rail.exists, "the keys are an open rail on this screen, which does not fade")
-        XCTAssertTrue(keys.exists, "the session did not start")
+        guard let found = sessionKeys(in: app) else {
+            XCTFail("the session did not start")
+            return
+        }
+        if case .alwaysOpen = found {
+            XCTAssertTrue(app.buttons["Settings"].waitForExistence(timeout: 10), "the rail has no Settings")
+            XCTAssertFalse(keys.exists, "there are closed keys beside the rail")
+            throw XCTSkip(SessionKeys.expected == .unstated
+                ? "the iPhone Duo's pose is not stated (TEST_RUNNER_ANDARIUM_FOLD_POSE), so whether its keys fade is not known"
+                : "the keys are an always open rail in this pose, which does not fade")
+        }
         let hittable = expectation(for: NSPredicate(format: "hittable == true"), evaluatedWith: keys)
         wait(for: [hittable], timeout: 10)
     }
