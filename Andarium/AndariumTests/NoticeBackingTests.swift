@@ -33,10 +33,11 @@ struct NoticeBackingTests {
         }
 
         var traits: UITraitCollection {
-            UITraitCollection(traitsFrom: [
-                UITraitCollection(userInterfaceStyle: style), UITraitCollection(accessibilityContrast: contrast),
-                UITraitCollection(userInterfaceLevel: .base),
-            ])
+            UITraitCollection { traits in
+                traits.userInterfaceStyle = style
+                traits.accessibilityContrast = contrast
+                traits.userInterfaceLevel = .base
+            }
         }
     }
 
