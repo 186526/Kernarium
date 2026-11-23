@@ -6,12 +6,14 @@ import Foundation
 /// Where the text message bar goes while the iPad's keyboard is not docked.
 /// A docked keyboard is the system's to avoid: it takes the bottom of the
 /// screen, and the safe area moves the bar above it. A floating or detached
-/// keyboard does not take the bottom, and the system does not always leave room
-/// for it where it is: a keyboard that has just floated leaves a band of its
-/// height at the bottom, while the keyboard sits wherever it floated, so the
-/// bar can land under it. The keyboard's own frame, which its notifications
-/// carry, says where it is; the bar rises clear of that frame, and only when
-/// the frame covers the bar.
+/// keyboard does not take the bottom, and the system does not report where it
+/// is: a keyboard that has just floated leaves a band of its height at the
+/// bottom, while the keyboard sits wherever it floated, so the bar can land
+/// under it. The keyboard's own frame, which its notifications carry, says
+/// where it is, with its suggestion row above and its handle below. The bar
+/// stays where it rests unless that frame covers it, and then goes directly
+/// above the keyboard when the whole bar fits there; it never goes anywhere
+/// the keyboard covers it, and never partly above the top of its space.
 public enum TextBarKeyboard {
     /// The frame a keyboard notification reports, if it is a keyboard that
     /// is on screen and not docked. Both rectangles are in the screen's space.
@@ -25,17 +27,19 @@ public enum TextBarKeyboard {
         return docked ? nil : frame
     }
 
-    /// How far the bar rises from where the safe area leaves it. `container`
-    /// is the space the bar sits at the bottom of, `bar` its height, and
-    /// `keyboard` the undocked keyboard's frame in the container's own space.
-    /// Nothing moves unless the keyboard covers some of the bar; then its
-    /// bottom edge goes to the keyboard's top, as far as the container has room.
+    /// How far the bar rises from where it rests at the bottom of its space.
+    /// `container` is that space, `bar` the bar's height, and `keyboard` the
+    /// undocked keyboard's frame in the container's own space.
+    /// Nothing moves unless the keyboard covers some of the bar where it
+    /// rests. Then the bar's bottom edge goes to the keyboard's top, if the
+    /// whole bar fits above the keyboard inside the container; if it does not,
+    /// the bar stays where it rests.
     public static func lift(container: CGSize, bar: CGFloat, keyboard: CGRect?) -> CGFloat {
         guard let keyboard, keyboard.width > 0, keyboard.height > 0, container.width > 0, bar > 0 else { return 0 }
-        let top = container.height - bar
+        let restTop = container.height - bar
         let covers = keyboard.maxX > 0 && keyboard.minX < container.width
-            && keyboard.maxY > top && keyboard.minY < container.height
-        guard covers else { return 0 }
-        return max(0, min(container.height - keyboard.minY, top))
+            && keyboard.maxY > restTop && keyboard.minY < container.height
+        guard covers, keyboard.minY >= bar else { return 0 }
+        return container.height - keyboard.minY
     }
 }
