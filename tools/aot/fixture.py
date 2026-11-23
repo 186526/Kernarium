@@ -856,6 +856,30 @@ def boundary_functions() -> tuple[tuple[int, int], ...]:
     return ((SVC_STEP_AT, 16), (FPCR_AT, 12))
 
 
+# A covered addition, and then words that rewritten code leaves to the engine
+# (structure loads off the stack pointer): an entry at the addition retires it
+# and leaves at the first load, which the host then has to run as a block of
+# its own. The block is as long as one can be (64 words with the addition), so
+# that its compilation outgrows the arena and allocates; the differential test
+# fails each of those allocations, and a stack pointer that maps nothing makes
+# the block fault when it does run.
+STEPFAIL_AT = TEXT + 0x2500
+STEPFAIL_LOADS = 62
+
+
+def stepfail_code() -> dict[int, int]:
+    word = simd_multi(True, 1, 7, 0, 31, 0)
+    code = {STEPFAIL_AT: ADD_X0_X0_1}
+    for index in range(STEPFAIL_LOADS):
+        code[STEPFAIL_AT + 4 * (1 + index)] = word
+    code[STEPFAIL_AT + 4 * (1 + STEPFAIL_LOADS)] = RET
+    return code
+
+
+def stepfail_functions() -> tuple[tuple[int, int], ...]:
+    return ((STEPFAIL_AT, 4 * (2 + STEPFAIL_LOADS)),)
+
+
 # A crossing load on the last word of a text page, whose next instruction is
 # the first word of the next page: the host refuses to perform it, so that
 # page's own state is seen (the differential maps that page with other bytes
@@ -923,6 +947,7 @@ def eh_frame() -> bytes:
                         simd_functions() + pair_functions() +
                         reserved_functions() + cross_functions() +
                         series_functions() + boundary_functions() +
+                        stepfail_functions() +
                         ((LASTWORD_AT, 16),) + SVC_FUNCTIONS +
                         COUNT_FUNCTIONS):
         position = len(out)
@@ -974,6 +999,8 @@ def build() -> bytes:
     for address, word in series_code().items():
         struct.pack_into("<I", text, address - TEXT, word)
     for address, word in boundary_code().items():
+        struct.pack_into("<I", text, address - TEXT, word)
+    for address, word in {**stepfail_code()}.items():
         struct.pack_into("<I", text, address - TEXT, word)
     for address, word in LASTWORD_CODE.items():
         struct.pack_into("<I", text, address - TEXT, word)

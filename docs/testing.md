@@ -909,10 +909,11 @@ blocker in every one of them.
   `android-release-identity` the launcher's reading of the release identity.
   The same differential binary runs against the JIT executor
   (`--executor jit`): `arm64-aot-differential-jit` runs the fixture library
-  with every row, `arm64-aot-jit-boundary` the rows of the JIT host (the
-  entry refused while a reservation is held, a step resolved in the call
-  that found it, the system call's count, a written FPCR read again, an SME
-  mode and an AArch32 key left to the JIT, a pooled executor's choice) and
+  with every row, `arm64-aot-jit-boundary` the rows of the JIT host (the entry
+  refused while a reservation is held, a step resolved in the call that found
+  it, a step whose block cannot be built keeping the count of the entries
+  before it, the system call's count, a written FPCR read again, an SME mode
+  and an AArch32 key left to the JIT, a pooled executor's choice) and
   `arm64-aot-jit-exclusive` the vCPUs that hold a reservation or copy memory
   beside rewritten code. `arm64-aot-binder-ring` holds the page states of a
   binder to its ring at three capacities and the bytes its tables map to the

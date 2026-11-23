@@ -213,6 +213,10 @@ public:
 			++entered;
 			const auto result = *entering;
 			total += static_cast<std::size_t>(result.retired);
+			/* The entry has changed the guest: whatever unwinds from here
+			 * (the engine's catch adds `executed` to the request's count)
+			 * must carry what the entries retired. */
+			executed = total;
 			if (shorty.pc != start) {
 				shorty.pc = start;
 				shorty.streak = 0;
@@ -250,7 +254,19 @@ public:
 				 * reports faults and system calls as any block does. */
 				std::size_t stepped = 0;
 				const auto began = step_begin();
-				const auto stepping = host.step(cpu, memory, stepped);
+				StepResult stepping;
+				try {
+					stepping = host.step(cpu, memory, stepped);
+				} catch (...) {
+					/* The step can fail after the entry before it (and
+					 * the host's own committed prefix) has advanced the
+					 * guest, as when the JIT cannot allocate the block it
+					 * resolves the step with: both counts go out with the
+					 * exception, as a block's committed prefix does. */
+					step_end(began);
+					executed = total + stepped;
+					throw;
+				}
 				step_end(began);
 				total += stepped;
 				if (stepping.event != ::uml::cpu::EngineEvent::continued) {

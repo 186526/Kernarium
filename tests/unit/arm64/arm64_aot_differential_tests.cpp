@@ -25,6 +25,7 @@
 #include "cpu/arm64/jit/jit_executor_pool.hpp"
 #include "cpu/arm64/jit/jit_publication.hpp"
 #include "cpu/host_capabilities.hpp"
+#include "allocation_failure.hpp"
 #include "memory/count_audit.hpp"
 #include "platform/apple/host_features.hpp"
 
@@ -46,6 +47,7 @@
 #include <sys/mman.h>
 #include <unistd.h>
 #include <memory>
+#include <new>
 #include <set>
 #include <optional>
 #include <span>
@@ -4142,6 +4144,11 @@ constexpr std::size_t series_steps = 40;
 /* tools/aot/fixture.py (SVC_STEP_AT, FPCR_AT): `add x0, x0, #1; svc #0; add x0,
  * x0, #2; ret`, and `msr fpcr, x1; fadd d0, d0, d1; ret`. */
 constexpr std::uint64_t svc_at = 0x3400, fpcr_at = 0x3440;
+/* tools/aot/fixture.py (STEPFAIL_AT): `add x0, x0, #1` and sixty-two
+ * structure loads off the stack pointer, which rewritten code leaves to the
+ * engine: the block the JIT compiles for the step is as long as a block can
+ * be. */
+constexpr std::uint64_t stepfail_at = 0x3500;
 
 struct MopsRun final {
 	std::size_t compared{}, faulted{};
@@ -4977,6 +4984,134 @@ void a_step_is_resolved_in_the_call_that_found_it(const LibraryImage &image)
 	require(have.executed >= want.executed);
 	require(have.cpu.pc == bias + stub_offset);
 	require(same_block(want, have));
+}
+
+/* The block that resolves a step cannot always be built: the JIT may fail to
+ * allocate for it. The entry before it has advanced the guest (the addition
+ * ran, the PC is at the first load), so the call must report what retired
+ * even as it unwinds, as the engine's own catch adds it to the request's
+ * count: zero retired with a guest that has moved would lose the
+ * instructions of the entry. Every allocation the call makes is failed in
+ * turn; wherever it lands, the guest has moved only where the call reports
+ * the charge of its entry, which a run that fails at the load (the stack
+ * pointer maps nothing) reports as the control does. */
+[[gnu::noinline]]
+void a_step_that_cannot_be_built_keeps_the_count_of_its_entry(
+	const LibraryImage &image)
+{
+	if (!g_jit_executor)
+		return;
+	const auto bias = Fixture::bias;
+	auto c = loop_case(91, bias, stepfail_at, arena_base(bias));
+	c.kinds.assign(arena_pages + stack_pages, 2);
+	c.cpu.registers[0] = 40;
+	/* Aligned, and nothing is mapped there. */
+	c.cpu.sp = 0x0000'1000'0000'0000ULL;
+	const auto start_pc = bias + stepfail_at;
+
+	struct Run final {
+		bool threw;
+		EngineEvent event;
+		std::size_t executed;
+		arm64::CpuState cpu;
+	};
+	/* One dispatch of the AOT block on a fresh executor, whose first
+	 * `allowed` allocations succeed and whose next one fails (SIZE_MAX:
+	 * none does). */
+	const auto run = [&](unsigned long id, std::size_t allowed) {
+		Fixture f{id, image};
+		auto b = c;
+		b.cpu.pc = start_pc;
+		for (std::size_t i = 0; i < f.arena.total(); ++i)
+			if (i < b.kinds.size())
+				f.arena.set_kind(i, b.kinds[i]);
+		SplitMix fill{b.seed};
+		f.arena.fill(fill);
+		warm_pages(f.env.memory, f.env.generation, f.arena);
+		auto cpu = b.cpu;
+		aot::set_enabled(true);
+		/* The executor's state for rewritten code is made by its first
+		 * dispatch: one of a loop elsewhere, so that the allocations
+		 * failed below are those of the step's own block. */
+		{
+			auto warm = loop_case(95, f.env.bias, 0x1000, arena_base(f.env.bias));
+			warm.cpu.registers[3] = 4;
+			run_until_stub(f.env.executor, f.env.memory, f.env.generation,
+				warm.cpu);
+		}
+		arm64::unmapped_code_note().clear();
+		require(f.env.executor.begin_execution(f.env.generation, cpu.pc));
+		std::size_t executed = 0;
+		auto event = EngineEvent::continued;
+		bool threw = false;
+		if (allowed != SIZE_MAX)
+			uml::testing::fail_after_allocations(allowed);
+		else
+			uml::testing::begin_allocation_count();
+		try {
+			event = f.env.executor.run_aot_block(cpu, f.env.memory,
+				f.env.generation, executed);
+		} catch (const std::bad_alloc &) {
+			threw = true;
+		}
+		if (allowed == SIZE_MAX)
+			std::fprintf(stderr, "step that fails to build: the call made "
+				"%zu allocations\n", uml::testing::end_allocation_count());
+		(void)uml::testing::cancel_pending_allocation_failure();
+		f.env.executor.end_execution();
+		aot::set_enabled(false);
+		arm64::restore_native_fp_environment(cpu);
+		cpu.access_fp_state();
+		return Run{threw, event, executed, cpu};
+	};
+
+	/* The control: nothing fails; the entry retires the addition and the
+	 * block at the first load takes the read fault there. */
+	aot::reset_stats();
+	const auto control = run(5700, SIZE_MAX);
+	const auto st = aot::stats();
+	std::fprintf(stderr, "step that fails to build: control event %d "
+		"retired %zu pc %llx x0 %llu, enters %llu steps %llu\n",
+		static_cast<int>(control.event), control.executed,
+		static_cast<unsigned long long>(control.cpu.pc),
+		static_cast<unsigned long long>(control.cpu.registers[0]),
+		static_cast<unsigned long long>(st.enters),
+		static_cast<unsigned long long>(st.steps));
+	require(!control.threw && control.event == EngineEvent::memory_fault);
+	require(control.cpu.pc == start_pc + 4 && control.cpu.registers[0] == 41);
+	require(st.enters >= 1 && st.steps >= 1);
+	require(control.executed >= 1);
+
+	std::size_t thrown = 0, moved = 0;
+	for (std::size_t allowed = 0; allowed < 512; ++allowed) {
+		const auto out = run(5701 + allowed, allowed);
+		if (!out.threw) {
+			/* Past the last allocation of the call: the control's. */
+			require(out.event == control.event &&
+				out.executed == control.executed);
+			break;
+		}
+		++thrown;
+		const bool advanced = out.cpu.pc != start_pc ||
+			out.cpu.registers[0] != 40;
+		if (!advanced) {
+			require(out.executed == 0);
+			continue;
+		}
+		++moved;
+		/* The guest is where the control had it when the load was reached:
+		 * the entry's count stands, whatever failed after it. */
+		require(out.cpu.pc == control.cpu.pc &&
+			out.cpu.registers[0] == control.cpu.registers[0]);
+		if (out.executed != control.executed)
+			std::fprintf(stderr, "allocation %zu failed: guest moved, "
+				"retired %zu, the control %zu\n", allowed, out.executed,
+				control.executed);
+		require(out.executed == control.executed);
+	}
+	std::fprintf(stderr, "step that fails to build: %zu failures, %zu with "
+		"the guest moved\n", thrown, moved);
+	require(thrown >= 1 && moved >= 1);
 }
 
 /* The trap enables a write of the FPCR set are read before the instruction
@@ -7157,6 +7292,8 @@ int main(int argc, char **argv)
 		AOT_ROW(a_system_call_retires_what_the_executor_alone_retires(image));
 		if (g_jit_executor) {
 			AOT_ROW(a_step_is_resolved_in_the_call_that_found_it(image));
+			AOT_ROW(a_step_that_cannot_be_built_keeps_the_count_of_its_entry(
+				image));
 			AOT_ROW(an_fpcr_write_enables_traps_for_the_next_instruction(image));
 			AOT_ROW(an_entry_is_refused_while_a_reservation_is_held(image));
 			AOT_ROW(an_aarch32_key_is_never_entered(image));

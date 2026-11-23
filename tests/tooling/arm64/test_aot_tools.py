@@ -1734,6 +1734,48 @@ class BoundaryFunctionTests(unittest.TestCase):
         self.assertEqual(code[fixture.FPCR_AT + 4], 0x1e612800)
 
 
+def _differential_source() -> str:
+    return (pathlib.Path(__file__).resolve().parents[3] / "tests" / "unit" /
+            "arm64" / "arm64_aot_differential_tests.cpp").read_text()
+
+
+def _differential_constants(pattern: str) -> tuple[int, ...]:
+    found = re.search(pattern, _differential_source())
+    assert found is not None, pattern
+    return tuple(int(group, 16) for group in found.groups())
+
+
+def _stay_apart(spans) -> bool:
+    spans = sorted(spans)
+    return all(start + length <= following
+               for (start, length), (following, _) in zip(spans, spans[1:]))
+
+
+class StepFailFunctionTests(unittest.TestCase):
+    """The fixture's step that cannot be built, which the JIT host's row
+    starts (arm64_aot_differential_tests.cpp, stepfail_at)."""
+
+    def test_the_tests_constant_is_the_fixtures(self) -> None:
+        self.assertEqual(_differential_constants(
+            r"constexpr std::uint64_t stepfail_at = (0x[0-9a-f]+);"),
+            (fixture.STEPFAIL_AT,))
+
+    def test_the_step_is_a_whole_block(self) -> None:
+        code = fixture.stepfail_code()
+        self.assertEqual(code[fixture.STEPFAIL_AT], fixture.ADD_X0_X0_1)
+        loads = [code[fixture.STEPFAIL_AT + 4 * (1 + index)]
+                 for index in range(fixture.STEPFAIL_LOADS)]
+        self.assertEqual(len(set(loads)), 1)
+        self.assertEqual(code[fixture.STEPFAIL_AT +
+                              4 * (1 + fixture.STEPFAIL_LOADS)], fixture.RET)
+        # The addition and the loads fill the 64 words of a block.
+        self.assertEqual(1 + fixture.STEPFAIL_LOADS, 63)
+
+    def test_the_function_stays_apart(self) -> None:
+        self.assertTrue(_stay_apart(fixture.stepfail_functions() +
+                                    fixture.boundary_functions()))
+
+
 def _stp(rt, rt2, rn, offset):
     return 0xa9000000 | (((offset // 8) & 0x7f) << 15) | (rt2 << 10) | \
         (rn << 5) | rt
