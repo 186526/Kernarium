@@ -164,6 +164,11 @@ struct AppEntry {
         let pointer = PointerPreference().launch(automated: !launch.isEmpty)
         model.pointerAsTouch = pointer.isOn
         model.pointerAsTouchDecidedByLaunch = !pointer.keepsChanges
+        // How far the closed side keys fade is the person's last choice, unless
+        // the launch is a harness's: its keys stay opaque and keep nothing.
+        let keys = Self.sideKeysLaunch(overrides: launch, environment: environment)
+        model.sideKeysIdleOpacity = keys.idleOpacity
+        model.sideKeysIdleOpacityDecidedByLaunch = !keys.keepsChanges
         // Settings' "When hot" is the person's last choice, unless the launch
         // is a harness's and decides for its run alone (`HeatLimitPreference`).
         let heat = HeatLimitPreference().launch(
@@ -299,6 +304,8 @@ struct AppEntry {
             automated: true, stated: HighRefreshLaunch.stated(in: environment)).isOn
         model.highRefreshDecidedByLaunch = true
         model.translatedLibrariesDecidedByLaunch = true
+        model.sideKeysIdleOpacity = SideKeysPreference().launch(automated: true).idleOpacity
+        model.sideKeysIdleOpacityDecidedByLaunch = true
         // The side keys play their feedback here too: a launch that keeps the
         // phone silent does so on this path as on the ordinary one.
         model.hapticsSilencedByLaunch = HapticsLaunch.silences(in: environment)
