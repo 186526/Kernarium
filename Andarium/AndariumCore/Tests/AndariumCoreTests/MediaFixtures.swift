@@ -1,0 +1,28 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import Foundation
+@testable import AndariumCore
+
+/// A session of local music that plays, and the states the tests turn it into.
+func musicSession(
+    package: String = "com.example.music", state: Int = AndroidPlayback.playing, usage: Int = 1,
+    playbackType: Int = MediaSession.localPlayback, actions: MediaActions = [.play, .pause, .skipToNext, .skipToPrevious],
+    title: String = "Tone", artist: String = "Probe", album: String = "Album", positionMs: Int64 = 1_000,
+    updatedMs: Int64 = 0, speed: Double = 1, durationMs: Int64 = -1, artworkID: UInt32? = nil,
+    source: MediaSession.Source = .dump
+) -> MediaSession {
+    MediaSession(
+        package: package, state: state, positionMs: positionMs, speed: speed, updatedMs: updatedMs,
+        actions: actions, usage: usage, playbackType: playbackType, title: title, artist: artist, album: album,
+        durationMs: durationMs, artworkID: artworkID, source: source)
+}
+
+/// A state whose session was read at `at`, with the output running since then.
+func mediaState(
+    _ session: MediaSession?, sounding: Bool = true, at now: Double = 100
+) -> MediaState {
+    var state = MediaState()
+    state.update(session: session, at: now)
+    if sounding { state.apply(.outputStarted, at: now) }
+    return state
+}
