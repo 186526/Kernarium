@@ -130,7 +130,7 @@ public struct MediaBackground {
 /// A command of the person's (or the system's) waiting for a guest that cannot
 /// be asked yet. It names the session it was given for and what it asks, and
 /// is resolved against the media the host knows at the time it goes out.
-struct PendingCommand: Equatable {
+struct PendingCommand: Equatable, Sendable {
     var command: RemoteCommand
     var package: String
 }
