@@ -18,13 +18,12 @@ struct GraphicsNoticeBanner: View {
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(GraphicsNotice.title)
-                    .font(.subheadline.weight(.semibold))
+                    .noticeTitleText()
                 Text(GraphicsNotice.detail.keepingTogether)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
+                    .noticeBodyText()
                     .fixedSize(horizontal: false, vertical: true)
             }
-            Button(GraphicsNotice.dismissLabel, action: dismiss)
+            Button(action: dismiss) { Text(GraphicsNotice.dismissLabel).noticeButtonWords() }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
                 .accessibilityIdentifier("graphics-notice-dismiss")
@@ -32,7 +31,7 @@ struct GraphicsNoticeBanner: View {
         .padding(.vertical, 10)
         .padding(.horizontal, 14)
         .frame(maxWidth: 480)
-        .glassEffect(.regular, in: .rect(cornerRadius: 22))
+        .noticeBacking()
         .padding(.horizontal, 24)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("graphics-notice")
