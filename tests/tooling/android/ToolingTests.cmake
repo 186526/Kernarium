@@ -323,6 +323,23 @@ uml_add_tooling_test(
 set_tests_properties(android17-sms-service PROPERTIES
     SKIP_RETURN_CODE 77)
 
+# The display edges helper: its manifest, allowlist, module and policy sources
+# against the contract (no exported component, two permissions, one property
+# only its domain sets, two overlay slots and five resources), its logic on a
+# plain JVM against the golden file that the host's tests read too and a fake
+# overlay manager, display and clock (grammar, shapes, containment, slots,
+# trial, budget, quarantine, and the engine killed at each step of a run), and
+# its Android glue compiled against stand-ins for the platform classes. It
+# skips (77) where the host has no JDK.
+uml_add_tooling_test(
+    NAME android17-edges-helper
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_edges_helper.py
+    LABELS android
+    TIMEOUT 300)
+set_tests_properties(android17-edges-helper PROPERTIES
+    SKIP_RETURN_CODE 77)
+
 # The old-application runner without a guest: the probe application's two
 # packages (manifest, DEX file, libraries built for armv7 when the host has the
 # tools), the verdicts, the permission review and the commands it sends.

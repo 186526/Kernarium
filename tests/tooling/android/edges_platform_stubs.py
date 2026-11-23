@@ -1,0 +1,98 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Stand-ins for the platform classes the display edges helper's glue names.
+
+The image build compiles the glue (EdgesApplier, EdgesJobService, BootReceiver, PreferencesStore) against the
+platform; nothing on the host has the platform. The table below shapes each class the glue reaches after the
+platform's own declarations (the signatures it calls, at the source revision of the image), so that javac can
+reject a call to a method that does not exist, a wrong argument or an unhandled exception in the glue. A stand-in
+proves the glue's names and types, not its behaviour: behaviour is the guest test's. Every method returns a
+neutral value.
+"""
+
+from __future__ import annotations
+__import__("sys").dont_write_bytecode = True
+
+import pathlib
+
+STUBS = {
+    'android/app/job/JobInfo.java':
+        'package android.app.job; public class JobInfo { public static class TriggerContentUri { public TriggerContentUri(android.net.Uri u, int f){} } public static class Builder { public Builder(int id, android.content.ComponentName c){} public Builder addTriggerContentUri(TriggerContentUri u){return this;} public Builder setTriggerContentUpdateDelay(long d){return this;} public Builder setTriggerContentMaxDelay(long d){return this;} public Builder setPersisted(boolean p){return this;} public JobInfo build(){return null;} } }',
+    'android/app/job/JobParameters.java':
+        'package android.app.job; public class JobParameters {}',
+    'android/app/job/JobScheduler.java':
+        'package android.app.job; public abstract class JobScheduler { public static final int RESULT_SUCCESS=1; public abstract int schedule(JobInfo j); }',
+    'android/app/job/JobService.java':
+        'package android.app.job; public abstract class JobService extends android.content.Context { public final void jobFinished(JobParameters p, boolean r){} public abstract boolean onStartJob(JobParameters p); public abstract boolean onStopJob(JobParameters p); }',
+    'android/content/BroadcastReceiver.java':
+        'package android.content; public abstract class BroadcastReceiver { public static class PendingResult { public final void finish() {} } public final PendingResult goAsync(){return null;} public abstract void onReceive(Context c, Intent i); }',
+    'android/content/ComponentName.java':
+        'package android.content; public class ComponentName { public ComponentName(Context c, Class<?> k) {} }',
+    'android/content/ContentResolver.java':
+        'package android.content; public abstract class ContentResolver {}',
+    'android/content/Context.java':
+        'package android.content;\npublic class Context {\n  public static final int MODE_PRIVATE = 0;\n  public <T> T getSystemService(Class<T> c) { return null; }\n  public Context getApplicationContext() { return null; }\n  public Context createDeviceProtectedStorageContext() { return null; }\n  public android.content.SharedPreferences getSharedPreferences(String n, int m) { return null; }\n  public android.content.ContentResolver getContentResolver() { return null; }\n  public android.content.res.Resources getResources() { return null; }\n}',
+    'android/content/Intent.java':
+        'package android.content; public class Intent { public static final String ACTION_LOCKED_BOOT_COMPLETED="a"; public static final String ACTION_BOOT_COMPLETED="b"; public String getAction(){return null;} }',
+    'android/content/SharedPreferences.java':
+        'package android.content;\npublic interface SharedPreferences { String getString(String k, String d); Editor edit();\n interface Editor { Editor putString(String k, String v); Editor remove(String k); boolean commit(); } }',
+    'android/content/om/FabricatedOverlay.java':
+        'package android.content.om; public class FabricatedOverlay {\n public FabricatedOverlay(String a, String b) {} public void setOwningPackage(String p) {}\n public void setResourceValue(String n, int t, String v, String c) {}\n public void setResourceValue(String n, float v, int u, String c) {} }',
+    'android/content/om/OverlayIdentifier.java':
+        'package android.content.om; public class OverlayIdentifier { public OverlayIdentifier(String a, String b) {} }',
+    'android/content/om/OverlayInfo.java':
+        'package android.content.om; public class OverlayInfo { public boolean isFabricated(){return true;} public String getPackageName(){return null;} public String getOverlayName(){return null;} public boolean isEnabled(){return false;} }',
+    'android/content/om/OverlayManager.java':
+        'package android.content.om; public class OverlayManager { public java.util.List<OverlayInfo> getOverlayInfosForTarget(String t, android.os.UserHandle u){return null;} public void commit(OverlayManagerTransaction t){} }',
+    'android/content/om/OverlayManagerTransaction.java':
+        'package android.content.om; public class OverlayManagerTransaction { public static class Builder { public Builder registerFabricatedOverlay(FabricatedOverlay o){return this;} public Builder unregisterFabricatedOverlay(OverlayIdentifier i){return this;} public Builder setEnabled(OverlayIdentifier i, boolean e, int u){return this;} public OverlayManagerTransaction build(){return null;} } }',
+    'android/content/res/Resources.java':
+        'package android.content.res; public class Resources { public int getDimensionPixelSize(int id){return 0;} }',
+    'android/graphics/Point.java':
+        'package android.graphics; public class Point { public int x, y; }',
+    'android/graphics/Rect.java':
+        'package android.graphics; public class Rect { public int left, top, right, bottom; public boolean isEmpty(){return false;} }',
+    'android/hardware/display/DisplayManager.java':
+        'package android.hardware.display; public class DisplayManager { public interface DisplayListener { void onDisplayAdded(int i); void onDisplayRemoved(int i); void onDisplayChanged(int i);} public android.view.Display getDisplay(int i){return null;} public void registerDisplayListener(DisplayListener l, android.os.Handler h){} public void unregisterDisplayListener(DisplayListener l){} }',
+    'android/net/Uri.java':
+        'package android.net; public class Uri {}',
+    'android/os/Build.java':
+        'package android.os; public class Build { public static final String FINGERPRINT="f"; }',
+    'android/os/Handler.java':
+        'package android.os; public class Handler { public Handler(Looper l){} }',
+    'android/os/Looper.java':
+        'package android.os; public class Looper { public static Looper getMainLooper(){return null;} }',
+    'android/os/SystemClock.java':
+        'package android.os; public class SystemClock { public static long elapsedRealtime(){return 0;} }',
+    'android/os/SystemProperties.java':
+        'package android.os; public class SystemProperties { public static String get(String k, String d){return d;} public static void set(String k, String v){} }',
+    'android/os/UserHandle.java':
+        'package android.os; public class UserHandle { public static final UserHandle SYSTEM=null; public static final int USER_SYSTEM=0; public static int myUserId(){return 0;} }',
+    'android/provider/Settings.java':
+        'package android.provider; public class Settings { public static class Global { public static final String BOOT_COUNT="boot_count"; public static String getString(android.content.ContentResolver r, String k){return null;} public static int getInt(android.content.ContentResolver r, String k, int d){return d;} public static android.net.Uri getUriFor(String k){return null;} } }',
+    'android/util/DisplayMetrics.java':
+        'package android.util; public class DisplayMetrics { public int widthPixels; public int heightPixels; public int densityDpi; }',
+    'android/util/Log.java':
+        'package android.util; public class Log { public static int i(String t, String m){return 0;} public static int w(String t, String m){return 0;} public static int e(String t, String m){return 0;} public static int e(String t, String m, Throwable e){return 0;} }',
+    'android/util/TypedValue.java':
+        'package android.util; public class TypedValue { public static final int TYPE_STRING=3; public static final int COMPLEX_UNIT_PX=0; }',
+    'android/view/Display.java':
+        'package android.view; public class Display { public static final int DEFAULT_DISPLAY=0; public static class Mode { public int getPhysicalWidth(){return 0;} public int getPhysicalHeight(){return 0;} }\n public Mode getMode(){return null;} public Mode[] getSupportedModes(){return null;} public void getRealMetrics(android.util.DisplayMetrics m){} public int getRotation(){return 0;} public DisplayCutout getCutout(){return null;} public RoundedCorner getRoundedCorner(int p){return null;} }',
+    'android/view/DisplayCutout.java':
+        'package android.view; import android.graphics.Rect; public class DisplayCutout { public Rect getBoundingRectLeft(){return null;} public Rect getBoundingRectTop(){return null;} public Rect getBoundingRectRight(){return null;} public Rect getBoundingRectBottom(){return null;} public int getSafeInsetLeft(){return 0;} public int getSafeInsetTop(){return 0;} public int getSafeInsetRight(){return 0;} public int getSafeInsetBottom(){return 0;} }',
+    'android/view/RoundedCorner.java':
+        'package android.view; public class RoundedCorner { public boolean isEmpty(){return false;} public int getRadius(){return 0;} public android.graphics.Point getCenter(){return null;} }',
+    'com/android/internal/R.java':
+        'package com.android.internal; public class R { public static class dimen { public static final int rounded_corner_content_padding=1; } }',
+}
+
+
+def write_stubs(directory: pathlib.Path) -> list[pathlib.Path]:
+    """Writes every stand-in below the directory and returns the paths of the sources."""
+    paths = []
+    for name, source in sorted(STUBS.items()):
+        path = directory / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(source + "\n", encoding="utf-8")
+        paths.append(path)
+    return paths
