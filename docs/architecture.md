@@ -688,8 +688,10 @@ framework is text and read-only tables only:
 no data segment, no relocation, no executable allocation, so its pages are
 clean and file-backed and one copy serves every process at any load bias.
 `darwin/cpu/arm64/aot` is shared arm64 CPU code: its targets are declared
-`shared`, so either engine kind may link them, the engine factory selects it,
-and `GadgetExecutor::run_aot` calls it. It includes no engine and reaches
+`shared`, so either engine kind may link them, and the engine factory
+selects it. The series of entries one dispatch makes is one template
+(`aot_entry_loop.hpp`) that an executor instantiates with a host of its own
+(`GadgetExecutor::run_aot`). The component includes no engine and reaches
 memory only through the executor's TLB and `StaticGuestMemory::fetch`.
 
 - Switch: the component is on wherever a product carries it and the launch boots
