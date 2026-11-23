@@ -14458,19 +14458,19 @@
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "画面全体"
+            "value" : "全画面"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "整个屏幕"
+            "value" : "全屏"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "整個螢幕"
+            "value" : "全螢幕"
           }
         }
       }
