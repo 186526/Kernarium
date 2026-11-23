@@ -24,9 +24,9 @@ import Foundation
 /// 6. The text is cut to `graphemeLimit` grapheme clusters, then trimmed
 ///    again.
 ///
-/// `shown` also refuses a text with no visible content (only marks, joiners
-/// and variation selectors), so that a title that draws nothing falls back to
-/// the app's label.
+/// `shown` also refuses a text with no visible content (only marks, joiners,
+/// variation selectors and fillers), so that a title that draws nothing falls
+/// back to the app's label.
 public enum MediaText {
     /// The most grapheme clusters a title, artist or album keeps.
     public static let graphemeLimit = 200
@@ -97,9 +97,13 @@ public enum MediaText {
     }
 
     /// Whether a scalar draws by itself: not a mark, a joiner, a variation
-    /// selector, a space or a control.
+    /// selector, a filler or other default-ignorable character, a blank
+    /// braille cell, a space or a control.
     private static func drawsAlone(_ scalar: Unicode.Scalar) -> Bool {
-        if scalar.properties.isWhitespace || scalar.properties.isVariationSelector { return false }
+        if scalar.properties.isWhitespace || scalar.properties.isVariationSelector
+            || scalar.properties.isDefaultIgnorableCodePoint || scalar.value == 0x2800 {
+            return false
+        }
         switch scalar.properties.generalCategory {
         case .nonspacingMark, .spacingMark, .enclosingMark, .format, .control, .unassigned,
              .surrogate, .lineSeparator, .paragraphSeparator, .spaceSeparator:

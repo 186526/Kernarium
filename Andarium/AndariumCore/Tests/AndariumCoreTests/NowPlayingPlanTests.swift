@@ -98,7 +98,7 @@ struct NowPlayingPlanTests {
     }
 
     @Test func aTitleThatDrawsNothingTakesTheAppsLabel() throws {
-        for title in ["\u{FE0F}", "\u{301}", "\u{200D}\u{FE0F}"] {
+        for title in ["\u{FE0F}", "\u{301}", "\u{200D}\u{FE0F}", "\u{3164}", "\u{2800}"] {
             #expect(try #require(plan(musicSession(title: title), appLabel: "Twelve")).title == "Twelve")
             #expect(try #require(plan(musicSession(title: title))).title == nil)
         }

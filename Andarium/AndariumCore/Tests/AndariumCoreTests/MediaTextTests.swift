@@ -103,10 +103,12 @@ struct MediaTextTests {
 
     @Test func aTextWithNoVisibleContentIsNoText() {
         for text in ["\u{FE0F}", "\u{301}\u{301}", "\u{200D}", "\u{FE0F}\u{200D}\u{FE0F}", "\u{903}", " \u{FE0F} ",
-                     "\u{E0100}"] {
+                     "\u{E0100}", "\u{3164}", "\u{115F}\u{1160}", "\u{FFA0}", "\u{2800}", "\u{3164} \u{2800} \u{FE0F}",
+                     "\u{34F}", "\u{17B4}"] {
             #expect(MediaText.shown(text) == nil, "\(text.unicodeScalars.map(\.value))")
         }
         #expect(MediaText.shown("a\u{FE0F}") == "a\u{FE0F}")
+        #expect(MediaText.shown("\u{3164}A") == "\u{3164}A")
         #expect(MediaText.shown("\u{1F600}") == "\u{1F600}")
     }
 

@@ -112,8 +112,9 @@ public struct MediaSessionDump: Equatable, Sendable {
         func finish() {
             guard let builder = current else { return }
             current = nil
-            // A session whose block ends before its audio attributes was cut.
-            if builder.package != nil, !builder.hasUsage { wasCut = true }
+            // A session whose block ends before its audio attributes or its volume
+            // type was cut.
+            if builder.package != nil, !(builder.hasUsage && builder.hasVolume) { wasCut = true }
             guard let entry = builder.entry() else { return }
             if entries.count < sessionLimit {
                 entries.append(entry)
@@ -380,7 +381,12 @@ public struct MediaSessionDump: Equatable, Sendable {
                 artist = Self.field(parts[1])
                 album = Self.field(parts[2])
             } else {
-                title = Self.field(String(text))
+                // The whole text is the title, less the parts that print as
+                // "null" at its ends (a missing subtitle or description).
+                var whole = parts[...]
+                while whole.count > 1, whole.last == "null" { whole = whole.dropLast() }
+                if whole.count > 1, whole.first == "null" { whole = whole.dropFirst() }
+                title = Self.field(whole.joined(separator: ", "))
             }
         }
 

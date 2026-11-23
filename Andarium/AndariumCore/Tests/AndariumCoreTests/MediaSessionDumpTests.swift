@@ -193,6 +193,32 @@ struct MediaSessionDumpTests {
         #expect(dump.chosen == nil)
     }
 
+    @Test func aDumpCutBeforeTheVolumeTypeIsNotComplete() {
+        // A remote session cut after its audio attributes would otherwise read
+        // as the local playback that a missing volume type means.
+        let text = Sample.dump(sessions: [Sample.session(volumeType: "REMOTE")])
+        let cutAt = text.range(of: "volumeType=")!.lowerBound
+        let dump = MediaSessionDump.parse(String(text[..<cutAt]))
+        #expect(dump.wasCut && !dump.isComplete)
+        #expect(dump.chosen == nil)
+        #expect(MediaSessionDump.parse(text).chosen?.session.playbackType == 2)
+    }
+
+    @Test func theNullPartsOfAWholeTextTitleDoNotShow() {
+        func title(_ metadata: String) -> String {
+            MediaSessionDump.parse(Sample.dump(sessions: [Sample.session(metadata: metadata)])).entries[0].session.title
+        }
+        #expect(title("Episode 5, Part 2, My Podcast, null") == "Episode 5, Part 2, My Podcast")
+        #expect(title("Episode 5, Part 2, My Podcast, null, null") == "Episode 5, Part 2, My Podcast")
+        #expect(title("Hello, null") == "Hello")
+        #expect(title("null, Hello, World, again") == "Hello, World, again")
+        #expect(title("Hello, World") == "Hello, World")
+        #expect(title("null, null, null, null") == "")
+        // Exactly three parts are title, artist and album, as before.
+        #expect(title("Tone, null, null") == "Tone")
+        #expect(title("Tone, Probe, Album") == "Tone")
+    }
+
     @Test func aHugeTitleCutsTheDumpAndChoosesNothing() {
         let big = String(repeating: "A", count: 300 * 1024)
         let dump = MediaSessionDump.parse(Sample.dump(sessions: [Sample.session(metadata: big)]))
