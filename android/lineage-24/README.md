@@ -397,10 +397,12 @@ most one overlay change runs in 5 s and 12 in 10 minutes, rollbacks included
 the system user's process acts: the host checks that no other user runs before
 it grows its screen.
 
-Three limits hold. While battery saver is on the helper's jobs do not run, so
+Four limits hold. While battery saver is on the helper's jobs do not run, so
 a request waits until it ends. A force stop of the helper (Settings, Apps)
 cancels its jobs, and no request is answered until the next boot. A timer wake
-may run late by a share of its delay.
+may run late by a share of its delay. A shape committed just before the virtual
+machine is stopped hard may be gone at the next start; the helper then answers
+`lost`, and the next request restores it.
 
 The bound of 12 in 10 minutes holds per boot, counts the helper's own changes,
 and is best effort across a kill of the helper that follows a failed write and
