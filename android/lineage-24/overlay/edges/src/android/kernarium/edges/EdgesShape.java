@@ -119,8 +119,9 @@ final class EdgesShape {
         }
         int topBottom = 0;
         if (body.top == null) {
-            // No piece: the status bar is one stretch between the two corner paddings, and it keeps half the width.
-            if (Math.multiplyExact(2, Math.subtractExact(w, Math.multiplyExact(2, body.pad))) < w) {
+            // No piece: the status bar is one stretch between the two corner paddings, and it keeps half the width. The
+            // display turns, and the bar is then as wide as the short side, so that is the width that counts.
+            if (Math.multiplyExact(2, Math.subtractExact(shortSide, Math.multiplyExact(2, body.pad))) < shortSide) {
                 return false;
             }
         } else {

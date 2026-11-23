@@ -856,6 +856,24 @@ public final class EdgesEngineTest {
                 "an edge piece of 400 leaves 401");
     }
 
+    // ---- review R1 (second round): the status bar of a display that turns is as wide as its short side
+    private static void roomTurned() {
+        // 1748x804 at rotation 0 is 804 wide when turned a quarter: a padding of 402 on each side leaves it no content.
+        Rig rig = new Rig();
+        rig.ports.display = new EdgesShape.Display(1748, 804, 320);
+        rig.ports.rotation = 1;
+        same("refused:range", rig.apply("top=- bottom=- rt=402 rb=402 pad=402"), "radii and padding that fill the turned bar");
+        same("refused:range", rig.apply("top=- bottom=- rt=202 rb=202 pad=202"), "a padding that leaves a turned bar less than half");
+        same("applied", rig.apply("top=- bottom=- rt=201 rb=201 pad=201"), "a padding that leaves it half");
+        // The same display not turned is judged the same: the rule does not depend on the rotation it is read in.
+        Rig straight = new Rig();
+        straight.ports.display = new EdgesShape.Display(1748, 804, 320);
+        same("refused:range", straight.apply("top=- bottom=- rt=402 rb=402 pad=402"), "and at rotation 0");
+        // A display taller than wide keeps its width as the short side.
+        Rig tall = new Rig();
+        same("refused:range", tall.apply("top=- bottom=- rt=402 rb=402 pad=402"), "a phone");
+    }
+
     // ---- checklist 7: user scope
     private static void userScope() {
         Rig rig = new Rig();
@@ -965,6 +983,7 @@ public final class EdgesEngineTest {
         verification();
         modeChanges();
         room();
+        roomTurned();
         budgetAndChurn();
         reservation();
         slots();

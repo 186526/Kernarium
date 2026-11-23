@@ -254,6 +254,10 @@ range	room-corners-pad-just-over	phone	top=- bottom=- rt=402 rb=402 pad=202	top=
 range	room-band-pad-fills-bar	phone	top=- bottom=322,68 rt=402 rb=402 pad=402	top=- bottom=322,68 rt=402 rb=402 pad=402	6c6d85bb	refused:range
 range	room-corners-odd-pad-fills-bar	phone-odd	top=- bottom=- rt=196 rb=196 pad=196	top=- bottom=- rt=196 rb=196 pad=196	e59e70e5	refused:range
 range	room-corners-cover-pad-fills-bar	cover	top=- bottom=- rt=466 rb=466 pad=466	top=- bottom=- rt=466 rb=466 pad=466	13730dbd	refused:range
+# A display wider than tall turns to a status bar as wide as its short side: the room is judged on that width.
+range	room-landscape-turned-fills-bar	landscape	top=- bottom=- rt=402 rb=402 pad=402	top=- bottom=- rt=402 rb=402 pad=402	aad3b788	refused:range
+shape	room-landscape-pad-max	landscape	top=- bottom=- rt=201 rb=201 pad=201	top=- bottom=- rt=201 rb=201 pad=201	287da84c	-	201,201,201
+range	room-landscape-pad-just-over	landscape	top=- bottom=- rt=202 rb=202 pad=202	top=- bottom=- rt=202 rb=202 pad=202	8e4f9cb7	refused:range
 # Vertical room: the piece and the band together keep a quarter of the height at most.
 range	room-vertical	phone	top=0,300,189,73 bottom=322,68 rt=124 rb=124 pad=37	top=0,300,189,73 bottom=322,68 rt=124 rb=124 pad=37	0b00d20e	refused:range
 range	band-too-deep	phone	top=0,28,189,73 bottom=322,110 rt=124 rb=124 pad=37	top=0,28,189,73 bottom=322,110 rt=124 rb=124 pad=37	97764023	refused:range
