@@ -181,6 +181,12 @@ bool perform_crossing_access(::uml::memory::Tlb &tlb, std::uint64_t first,
 	const std::uint64_t offset = first & (page_bytes - 1);
 	if (bytes < 2 || bytes > 32 || offset + bytes <= page_bytes)
 		return false;
+	/* Rewritten code goes on at the next instruction through the entry table,
+	 * past the page test that guards the fall-through from the last word of
+	 * a page. After that word the next page's state (changed, unverified or
+	 * unmapped text) is the engine's to see: it steps. */
+	if ((pc & (page_bytes - 1)) == page_bytes - 4)
+		return false;
 	const std::byte *code = tlb.translate(pc, Access::execute);
 	if (code == nullptr)
 		return false;

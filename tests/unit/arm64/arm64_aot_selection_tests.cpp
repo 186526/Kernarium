@@ -17,6 +17,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -410,7 +411,147 @@ int the_factory_ends_a_session_and_puts_a_choice_back()
 	return 0;
 }
 
+/* A blob of two libraries of two text pages each, laid out the way
+ * tools/aot/rewrite.py lays one out: the header, the library records, ENTER,
+ * a unit of 16 KiB for each library holding its entry table and stored page
+ * hashes, and the page-digest hash of 16 slots. */
+struct Blob final {
+	static constexpr std::size_t records = 256, enter = 1024,
+		unit_size = 16384, hash = enter + 3 * unit_size, slots = 16,
+		size = hash + 16 * slots;
+	std::vector<std::uint8_t> bytes = std::vector<std::uint8_t>(size);
+
+	void put32(std::size_t at, std::uint32_t value)
+	{
+		std::memcpy(&bytes[at], &value, sizeof(value));
+	}
+	void put64(std::size_t at, std::uint64_t value)
+	{
+		std::memcpy(&bytes[at], &value, sizeof(value));
+	}
+	[[nodiscard]] static std::size_t unit(unsigned library)
+	{
+		return enter + unit_size * (library + 1);
+	}
+	/* The library records (tools/aot/rewrite.py: build_blob). */
+	[[nodiscard]] static std::size_t record(unsigned library)
+	{
+		return records + 256 * library;
+	}
+	Blob()
+	{
+		std::memcpy(bytes.data(), "UMLAOT19", 8);
+		put32(8, 3);                   /* layout version */
+		put32(12, 256);                /* header size */
+		put32(16, 2);                  /* libraries */
+		put32(20, records);
+		put32(24, enter);
+		put32(28, hash);
+		put32(32, slots);
+		for (unsigned library = 0; library < 2; ++library) {
+			const auto at = record(library);
+			put64(at + 152, 0x1000);              /* table_base */
+			put64(at + 160, 0x3000);              /* table_end */
+			put32(at + 168, unit(library) + 0x100); /* table_offset */
+			put32(at + 172, 0x800);               /* table_words */
+			put32(at + 180, 2);                   /* pages */
+			put32(at + 200, unit(library));       /* unit_offset */
+			put32(at + 204, unit(library) + 0x40); /* page_hashes */
+		}
+		/* Two digests, each at the slot its low bits name: the second page
+		 * of the second library, and the first of the first. */
+		put64(hash + 16 * 4, 0x1234);
+		put32(hash + 16 * 4 + 8, 1);
+		put32(hash + 16 * 4 + 12, 1);
+		put64(hash + 16 * 8, 0x5678);
+		put32(hash + 16 * 8 + 8, 0);
+		put32(hash + 16 * 8 + 12, 0);
+	}
+	[[nodiscard]] bool sound(std::size_t length = size) const
+	{
+		return aot::blob_layout_is_sound(bytes.data(), length);
+	}
+};
+
+/* The directory is admitted once, from the blob's header, its library
+ * records and its page-digest hash, and a lookup then indexes the records and
+ * the tables from what they hold. A layout that puts any of them where the
+ * reader would run past a unit, a table or the blob, or that names a library
+ * or a page the blob does not hold, or that leaves the hash no empty slot (a
+ * lookup of a digest it lacks would probe for ever), is not admitted. */
+int a_malformed_layout_is_not_admitted()
+{
+	{
+		Blob good;
+		require(good.sound());
+	}
+	struct Edit final {
+		const char *what;
+		void (*apply)(Blob &);
+	};
+	const Edit edits[] = {
+		{"no library", [](Blob &b) { b.put32(16, 0); }},
+		{"records overlap ENTER", [](Blob &b) { b.put32(24, 512); }},
+		{"ENTER past the blob", [](Blob &b) { b.put32(24, Blob::size); }},
+		{"records before the header ends",
+			[](Blob &b) { b.put32(20, 64); }},
+		{"no hash slot", [](Blob &b) { b.put32(32, 0); }},
+		{"hash slots not a power of two", [](Blob &b) { b.put32(32, 12); }},
+		{"hash runs past the blob",
+			[](Blob &b) { b.put32(28, Blob::size - 8); }},
+		{"hash past the blob", [](Blob &b) { b.put32(28, Blob::size + 4); }},
+		{"units out of order", [](Blob &b) {
+			b.put32(Blob::record(1) + 200, Blob::unit(0)); }},
+		{"unit before ENTER", [](Blob &b) {
+			b.put32(Blob::record(0) + 200, Blob::enter); }},
+		{"unit at the hash", [](Blob &b) {
+			b.put32(Blob::record(1) + 200, Blob::hash); }},
+		{"table span unaligned", [](Blob &b) {
+			b.put64(Blob::record(0) + 160, 0x3002); }},
+		{"table span reversed", [](Blob &b) {
+			b.put64(Blob::record(0) + 152, 0x4000); }},
+		{"table words are not its span", [](Blob &b) {
+			b.put32(Blob::record(0) + 172, 0x7f0); }},
+		{"table before its unit", [](Blob &b) {
+			b.put32(Blob::record(1) + 168, Blob::unit(1) - 20); }},
+		{"table runs past its unit", [](Blob &b) {
+			b.put32(Blob::record(0) + 168, Blob::unit(1) - 20); }},
+		{"last group's anchor past the blob", [](Blob &b) {
+			b.put32(Blob::record(1) + 168, Blob::hash - 2559); }},
+		{"too few pages for the span", [](Blob &b) {
+			b.put32(Blob::record(0) + 180, 1); }},
+		{"page hashes past their unit", [](Blob &b) {
+			b.put32(Blob::record(0) + 204, Blob::unit(1) - 32); }},
+		{"hash names a library the blob lacks", [](Blob &b) {
+			b.put32(Blob::hash + 16 * 4 + 8, 2); }},
+		{"hash names a page the library lacks", [](Blob &b) {
+			b.put32(Blob::hash + 16 * 8 + 12, 2); }},
+		{"hash with no empty slot", [](Blob &b) {
+			for (unsigned slot = 0; slot < Blob::slots; ++slot) {
+				b.put64(Blob::hash + 16 * slot, 0x100 + slot);
+				b.put32(Blob::hash + 16 * slot + 8, 0);
+				b.put32(Blob::hash + 16 * slot + 12, 0);
+			} }},
+	};
+	for (const auto &edit : edits) {
+		Blob blob;
+		edit.apply(blob);
+		if (blob.sound()) {
+			std::fprintf(stderr, "admitted: %s\n", edit.what);
+			return 1;
+		}
+	}
+	/* Nor is a blob cut short of what its header names. */
+	Blob cut;
+	require(!cut.sound(Blob::size - 1));
+	require(!cut.sound(Blob::hash));
+	require(!cut.sound(100));
+	return 0;
+}
+
 const Case cases[]{
+	{"malformed_layout_is_not_admitted", nullptr,
+		a_malformed_layout_is_not_admitted},
 	{"blob_names_a_release", nullptr, the_blob_names_a_release},
 	{"same_release_is_on", nullptr, same_release_is_on},
 	{"environment_turns_it_off", "0", environment_turns_it_off},

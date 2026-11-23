@@ -37,6 +37,7 @@
 
 /* The framework's blob (aot_blob.S). */
 extern "C" const std::uint8_t uml_aot_blob[];
+extern "C" const std::uint8_t uml_aot_blob_end[];
 
 namespace uml::cpu::arm64::aot {
 namespace {
@@ -105,11 +106,17 @@ constexpr std::uint64_t group_words = 16;
 constexpr std::uint64_t group_record_size = group_words + 4;
 
 template<typename T>
-[[nodiscard]] T read(std::size_t offset) noexcept
+[[nodiscard]] T read_from(const std::uint8_t *blob, std::size_t offset) noexcept
 {
 	T value;
-	std::memcpy(&value, uml_aot_blob + offset, sizeof(T));
+	std::memcpy(&value, blob + offset, sizeof(T));
 	return value;
+}
+
+template<typename T>
+[[nodiscard]] T read(std::size_t offset) noexcept
+{
+	return read_from<T>(uml_aot_blob, offset);
 }
 
 struct Library final {
@@ -142,6 +149,12 @@ struct Library final {
 		static_cast<std::int64_t>(library.unit_offset));
 }
 
+/* The end of the header's fields, which is where the library records may
+ * begin (tools/aot/rewrite.py: the system partition's SHA-256 ends there). */
+constexpr std::size_t header_bytes = header_system_sha256 + 32;
+/* Each hash slot: the page's digest, its library and its page's index. */
+constexpr std::size_t hash_slot_size = 16;
+
 struct Directory final {
 	bool valid{};
 	std::uint32_t libraries{};
@@ -167,6 +180,79 @@ struct Directory final {
 	}
 };
 
+} // namespace
+
+bool blob_layout_is_sound(const std::uint8_t *blob, std::size_t size) noexcept
+{
+	if (size < header_bytes)
+		return false;
+	const std::uint64_t libraries =
+		read_from<std::uint32_t>(blob, header_library_count);
+	const std::uint64_t records = read_from<std::uint32_t>(blob, header_records);
+	const std::uint64_t enter = read_from<std::uint32_t>(blob, header_enter);
+	const std::uint64_t hash = read_from<std::uint32_t>(blob, header_hash);
+	const std::uint64_t slots = read_from<std::uint32_t>(blob, header_slots);
+	if (libraries == 0 || records < header_bytes ||
+	    records + record_size * libraries > enter || enter >= size)
+		return false;
+	if (slots == 0 || (slots & (slots - 1)) != 0 || hash > size ||
+	    hash_slot_size * slots > size - hash)
+		return false;
+	/* The units lie one after another between ENTER and the hash, each
+	 * holding its library's table and stored page hashes. */
+	const auto field = [&](std::uint64_t index, std::size_t at) {
+		return read_from<std::uint32_t>(blob, records + record_size * index +
+			at);
+	};
+	std::uint64_t previous = enter;
+	for (std::uint64_t index = 0; index < libraries; ++index) {
+		const std::uint64_t start = field(index, record_unit_offset);
+		if (start <= previous || start >= hash)
+			return false;
+		previous = start;
+	}
+	for (std::uint64_t index = 0; index < libraries; ++index) {
+		const std::uint64_t start = field(index, record_unit_offset);
+		const std::uint64_t stop = index + 1 < libraries ?
+			field(index + 1, record_unit_offset) : hash;
+		const auto base = records + record_size * index;
+		const auto table_start = read_from<std::uint64_t>(
+			blob, base + record_table_base);
+		const auto table_stop = read_from<std::uint64_t>(
+			blob, base + record_table_end);
+		const std::uint64_t table_at = field(index, record_table_offset);
+		const std::uint64_t words = field(index, record_table_words);
+		const std::uint64_t page_count = field(index, record_pages);
+		const std::uint64_t hashes = field(index, record_page_hashes);
+		if (table_start > table_stop || ((table_stop - table_start) & 3U) != 0 ||
+		    words != (table_stop - table_start) / 4)
+			return false;
+		const auto groups = (words + group_words - 1) / group_words;
+		if (table_at < start || table_at + group_record_size * groups > stop)
+			return false;
+		if (page_count * page_size < table_stop - table_start)
+			return false;
+		if (hashes < start || hashes + page_hash_size * page_count > stop)
+			return false;
+	}
+	/* A lookup probes until it finds an empty slot, so one must exist. */
+	std::uint64_t occupied = 0;
+	for (std::uint64_t slot = 0; slot < slots; ++slot) {
+		const auto at = hash + hash_slot_size * slot;
+		if (read_from<std::uint64_t>(blob, at) == 0)
+			continue;
+		++occupied;
+		const auto library = read_from<std::uint32_t>(blob, at + 8);
+		if (library >= libraries ||
+		    read_from<std::uint32_t>(blob, at + 12) >=
+			    field(library, record_pages))
+			return false;
+	}
+	return occupied < slots;
+}
+
+namespace {
+
 /* The blob runs SDOT and UDOT as the host's own instruction
  * (tools/aot/rewrite.py: DOT_CLASSES): a host without FEAT_DotProd would
  * fault on them, so the engine runs everything there. */
@@ -190,8 +276,9 @@ struct Directory final {
 		d.hash = read<std::uint32_t>(header_hash);
 		d.slots = read<std::uint32_t>(header_slots);
 		d.refused = read<std::uint32_t>(header_refused);
-		d.valid = d.libraries != 0 && d.slots != 0 &&
-			(d.slots & (d.slots - 1)) == 0 && host_runs_blob();
+		d.valid = blob_layout_is_sound(uml_aot_blob,
+			static_cast<std::size_t>(uml_aot_blob_end - uml_aot_blob)) &&
+			host_runs_blob();
 		if (d.valid)
 			for (std::uint32_t index = 0; index < d.libraries; ++index)
 				d.max_pages = std::max(d.max_pages, d.library(index).pages);
@@ -2462,9 +2549,10 @@ EnterResult enter(CpuState &cpu, ::uml::memory::Tlb &tlb, const Hit &hit,
 	 * --count-runs) keeps them in the count word above the 16 bits of
 	 * instructions: runs, the crossing ones and the members; one that
 	 * counts tags (--count-tags) keeps the accesses, the tagged ones and
-	 * the changes between tagged and untagged there (bit 63 is its state).
-	 * Any other layout leaves those bits zero. */
-	counters::run_leaders.fetch_add((result.retired >> 16) & 0xffff,
+	 * the changes between tagged and untagged there (bit 31 is whether it
+	 * saw an access, bit 63 the last one's state). Any other layout leaves
+	 * those bits zero. */
+	counters::run_leaders.fetch_add((result.retired >> 16) & 0x7fff,
 		std::memory_order_relaxed);
 	counters::run_crossings.fetch_add((result.retired >> 32) & 0xffff,
 		std::memory_order_relaxed);

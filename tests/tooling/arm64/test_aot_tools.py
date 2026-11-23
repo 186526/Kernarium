@@ -410,6 +410,33 @@ class DotProductTests(unittest.TestCase):
                 self.assertEqual(library.step_list, [])
                 self.assertIn(word, built)
 
+    def test_only_the_size_10_forms_are_inlined(self) -> None:
+        # The decoder's rows leave the size field open; the other sizes of
+        # both forms are unallocated, the engine raises an illegal
+        # instruction at each and the host would raise it too.
+        for name, word in self.NATIVE.items():
+            if name == "udot_2s_register_operands":
+                continue
+            for size in (0, 1, 3):
+                changed = (word & ~(3 << 22)) | (size << 22)
+                with self.subTest(name=name, size=size):
+                    library = library_of([changed, RET], [(0, 8)])
+                    built = unit_words(library)
+                    self.assertEqual([offset for offset, _ in
+                                      library.step_list], [0x1000])
+                    self.assertNotIn(changed, built)
+
+    def test_the_corpus_words_of_the_review_are_steps(self) -> None:
+        # Two of the sixteen words the instruction corpus expects to exit as
+        # illegal instructions: a vector form of size 00 and an indexed form
+        # of size 01.
+        for word in (0x0e1e97bc, 0x0f7eebbc):
+            with self.subTest(word=hex(word)):
+                library = library_of([word, RET], [(0, 8)])
+                unit_words(library)
+                self.assertEqual([offset for offset, _ in library.step_list],
+                                 [0x1000])
+
     def test_usdot_and_sudot_are_left_to_the_engine(self) -> None:
         for name, word in self.ENGINE.items():
             with self.subTest(name):
@@ -1517,23 +1544,55 @@ class CountingLayoutTests(unittest.TestCase):
     def words(code: bytes) -> list[int]:
         return list(struct.unpack(f"<{len(code) // 4}I", code))
 
-    def test_every_instruction_pays_three_words_to_count(self) -> None:
+    def test_every_instruction_pays_four_words_to_count(self) -> None:
         product = self.unit(False)
         counting = self.unit(True)
         instructions = counting["stats"]["instructions"]
         self.assertGreater(instructions, 40)
         self.assertEqual(product["stats"]["instructions"], instructions)
         self.assertEqual(product["stats"]["words"].get("count", 0), 0)
-        self.assertEqual(counting["stats"]["words"]["count"], 3 * instructions)
+        self.assertEqual(counting["stats"]["words"]["count"], 4 * instructions)
         # Every counter word has a census kind, so the unit builds at all.
         self.assertEqual(product["stats"]["census"]["count"], 0)
         self.assertEqual(counting["stats"]["census"]["count"],
-                         12 * instructions)
+                         16 * instructions)
         self.assertGreater(len(counting["unit"]), len(product["unit"]))
         load = A.ldr_x(rewrite.T2, 31, rewrite.SLOT_COUNT)
         self.assertNotIn(load, self.words(product["unit"]))
         self.assertGreaterEqual(self.words(counting["unit"]).count(load),
                                 instructions)
+
+    def test_an_instruction_that_starts_again_or_steps_gives_back_its_count(
+            self) -> None:
+        # Each instruction saves the count it found. The refill thunk, which
+        # sends an instruction through its entry again, and the step exit,
+        # which leaves it to the engine to run and count, put that value
+        # back.
+        product = self.words(self.unit(False)["unit"])
+        counting = self.unit(True)
+        words = self.words(counting["unit"])
+        save = A.str_x(rewrite.T2, 31, rewrite.SLOT_SAVED)
+        back = A.ldr_x(rewrite.T2, 31, rewrite.SLOT_SAVED)
+        self.assertNotIn(save, product)
+        self.assertEqual(words.count(save),
+                         counting["stats"]["instructions"])
+        self.assertEqual(words.count(back), 1)
+        self.assertEqual(words.count(
+            A.ldr_x(rewrite.T0, 31, rewrite.SLOT_SAVED)), 1)
+        # The slot is inside the frame the counting layout allocates, which
+        # is the product's and one more pair of words.
+        self.assertEqual(rewrite.frame_bytes(False), rewrite.FRAME)
+        self.assertEqual(rewrite.frame_bytes(True), rewrite.FRAME + 16)
+        self.assertLess(rewrite.SLOT_SAVED + 8, rewrite.frame_bytes(True))
+        self.assertGreater(rewrite.SLOT_SAVED, rewrite.SLOT_LR)
+        sub = A.add_imm(31, 31, rewrite.frame_bytes(True), sub=True)
+        self.assertEqual(self.words(self.unit(True)["unit"]).count(sub), 0)
+        blob, _ = rewrite.build_blob([counting], self.layout, "counting-row",
+                                     True, **RELEASE)
+        self.assertIn(sub, self.words(blob))
+        product_blob, _ = rewrite.build_blob([self.unit(False)], self.layout,
+                                             "counting-row", False, **RELEASE)
+        self.assertNotIn(sub, self.words(product_blob))
 
     def test_the_entry_zeroes_and_reports_the_count(self) -> None:
         for count in (False, True):
@@ -1664,12 +1723,12 @@ class BoundaryFunctionTests(unittest.TestCase):
         svc = re.search(r"constexpr std::uint64_t svc_at = (0x[0-9a-f]+), "
                         r"fpcr_at = (0x[0-9a-f]+);", source)
         self.assertIsNotNone(svc)
-        self.assertEqual(int(svc.group(1), 16), fixture.SVC_AT)
+        self.assertEqual(int(svc.group(1), 16), fixture.SVC_STEP_AT)
         self.assertEqual(int(svc.group(2), 16), fixture.FPCR_AT)
 
     def test_the_words_are_what_they_say(self) -> None:
         code = fixture.boundary_code()
-        self.assertEqual(code[fixture.SVC_AT + 4], 0xd4000001)
+        self.assertEqual(code[fixture.SVC_STEP_AT + 4], 0xd4000001)
         # msr fpcr, x1 and fadd d0, d0, d1.
         self.assertEqual(code[fixture.FPCR_AT], 0xd51b4401)
         self.assertEqual(code[fixture.FPCR_AT + 4], 0x1e612800)
@@ -1811,8 +1870,12 @@ class CountTagsTests(unittest.TestCase):
             shift = A.lsr_imm(rewrite.T1, register, 56)
             self.assertNotIn(shift, plain)
             self.assertEqual(tagged.count(shift), 1)
-        # Ten words to count each of the two accesses.
-        self.assertEqual(len(tagged) - len(plain), 20)
+        # Fourteen words to count each of the two accesses.
+        self.assertEqual(len(tagged) - len(plain), 28)
+        # The first access of an entry has no previous one to differ from:
+        # a branch on whether there was one, and the bit that says so.
+        self.assertEqual(tagged.count(A.orr_bit(rewrite.T2, rewrite.T2, 31)),
+                         2)
 
     def test_a_stack_access_has_no_tag_to_count(self) -> None:
         words = [_ldr_x(2, 31, 8), RET]

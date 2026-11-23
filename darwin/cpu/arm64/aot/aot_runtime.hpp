@@ -32,6 +32,17 @@ namespace uml::cpu::arm64::aot {
  * (the ID points into the blob); empty when the blob is not valid. */
 [[nodiscard]] std::optional<::uml::cpu::AotRelease> embedded_release() noexcept;
 
+/* Whether `blob` (`size` bytes) has the layout the runtime reads: the library
+ * records, the units and the page-digest hash in order and inside the blob,
+ * every library's entry table and stored page hashes inside its unit, and a
+ * hash that names only libraries and pages the blob holds and keeps a slot
+ * empty. The runtime admits its directory once, and only for a blob that has
+ * it. What the entry tables themselves name is checked with the artifact
+ * (tools/aot/release_artifact.py), which reads all of them: a pass over them
+ * at every start would read the whole table region. */
+[[nodiscard]] bool blob_layout_is_sound(const std::uint8_t *blob,
+	std::size_t size) noexcept;
+
 /* A launch's own word (--aot=) and the release it boots (null for a guest
  * that is not an Android release). The blob runs only with the release it
  * was made from: `automatic` is on (unless DARWIN_UML_AOT=0) only for that

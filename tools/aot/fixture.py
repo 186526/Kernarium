@@ -28,7 +28,7 @@ import sys
 PAGE = 4096
 STT_OBJECT, STT_FUNC = 1, 2
 TEXT = 0x1000
-TEXT_PAGES = 5
+TEXT_PAGES = 7
 EH_FRAME = TEXT + TEXT_PAGES * PAGE
 
 
@@ -835,18 +835,17 @@ def series_functions() -> tuple[tuple[int, int], ...]:
 # instruction may trap on. The differential starts cases at both, and the
 # JIT host's rows (the retired count at the call, the trap enables read again
 # after a step) at their addresses.
-SVC_AT = TEXT + 0x2400
+SVC_STEP_AT = TEXT + 0x2400
 FPCR_AT = TEXT + 0x2440
 ADD_X0_X0_1 = 0x91000400
 ADD_X0_X0_2 = 0x91000800
-SVC_0 = 0xd4000001
 MSR_FPCR_X1 = 0xd51b4401
 FADD_D0_D0_D1 = 0x1e612800
 
 
 def boundary_code() -> dict[int, int]:
     code: dict[int, int] = {}
-    for at, words in ((SVC_AT, (ADD_X0_X0_1, SVC_0, ADD_X0_X0_2, RET)),
+    for at, words in ((SVC_STEP_AT, (ADD_X0_X0_1, SVC, ADD_X0_X0_2, RET)),
                       (FPCR_AT, (MSR_FPCR_X1, FADD_D0_D0_D1, RET))):
         for index, word in enumerate(words):
             code[at + 4 * index] = word
@@ -854,7 +853,62 @@ def boundary_code() -> dict[int, int]:
 
 
 def boundary_functions() -> tuple[tuple[int, int], ...]:
-    return ((SVC_AT, 16), (FPCR_AT, 12))
+    return ((SVC_STEP_AT, 16), (FPCR_AT, 12))
+
+
+# A crossing load on the last word of a text page, whose next instruction is
+# the first word of the next page: the host refuses to perform it, so that
+# page's own state is seen (the differential maps that page with other bytes
+# and without it).
+LASTWORD_AT = TEXT + 6 * PAGE - 8
+LASTWORD_CODE = {LASTWORD_AT: 0x91000400,      # add x0, x0, #1
+                 LASTWORD_AT + 4: 0xf9400022,  # ldr x2, [x1]
+                 LASTWORD_AT + 8: 0x91001000,  # add x0, x0, #4 (next page)
+                 LASTWORD_AT + 12: RET}
+
+
+# System calls inside rewritten code. SVC_ONE is a function of one word, the
+# system call itself. SVC_PATH is four instructions to the call: `bl` to
+# SVC_CALLEE, whose `add x0, x0, #1` and `ret` come back to the `svc`.
+# SVC_TWICE is two system calls in a row, the second of them at a word that no
+# branch reaches. The retired count a run reports must be the engine's, the
+# system call included.
+SVC_AT = TEXT + 5 * PAGE + 0x100
+SVC_ONE = SVC_AT
+SVC_PATH = SVC_AT + 0x10
+SVC_CALLEE = SVC_AT + 0x20
+SVC_TWICE = SVC_AT + 0x30
+SVC = 0xd4000001                                # svc #0
+SVC_CODE = {SVC_ONE: SVC,
+            SVC_PATH: bl(SVC_PATH, SVC_CALLEE),
+            SVC_PATH + 4: SVC,
+            SVC_CALLEE: 0x91000400,             # add x0, x0, #1
+            SVC_CALLEE + 4: RET,
+            SVC_TWICE: SVC,
+            SVC_TWICE + 4: SVC}
+SVC_FUNCTIONS = ((SVC_ONE, 4), (SVC_PATH, 8), (SVC_CALLEE, 8),
+                 (SVC_TWICE, 8))
+
+# Loads off x1 (a tagged pointer) and x4 (an untagged one), then a system
+# call, for the layouts that count runs and tagged accesses: each access is
+# counted once, however the TLB answers it.
+COUNT_AT = SVC_AT + 0x100
+LDR_X1_0 = 0xf9400022       # ldr x2, [x1]
+LDR_X1_8 = 0xf9400423       # ldr x3, [x1, #8]
+LDR_X4_0 = 0xf9400083       # ldr x3, [x4]
+LDR_X1_0_X5 = 0xf9400025    # ldr x5, [x1]
+COUNT_PAIR = COUNT_AT
+COUNT_ALTERNATING = COUNT_AT + 0x10
+COUNT_UNTAGGED_FIRST = COUNT_AT + 0x30
+COUNT_CODE = {COUNT_PAIR: LDR_X1_0, COUNT_PAIR + 4: LDR_X1_8,
+              COUNT_PAIR + 8: SVC,
+              COUNT_ALTERNATING: LDR_X1_0, COUNT_ALTERNATING + 4: LDR_X4_0,
+              COUNT_ALTERNATING + 8: LDR_X1_0_X5, COUNT_ALTERNATING + 12: SVC,
+              COUNT_UNTAGGED_FIRST: LDR_X4_0,
+              COUNT_UNTAGGED_FIRST + 4: LDR_X1_0,
+              COUNT_UNTAGGED_FIRST + 8: SVC}
+COUNT_FUNCTIONS = ((COUNT_PAIR, 12), (COUNT_ALTERNATING, 16),
+                   (COUNT_UNTAGGED_FIRST, 12))
 
 
 def eh_frame() -> bytes:
@@ -868,7 +922,9 @@ def eh_frame() -> bytes:
                         hammer_functions() + mops_functions() +
                         simd_functions() + pair_functions() +
                         reserved_functions() + cross_functions() +
-                        series_functions() + boundary_functions()):
+                        series_functions() + boundary_functions() +
+                        ((LASTWORD_AT, 16),) + SVC_FUNCTIONS +
+                        COUNT_FUNCTIONS):
         position = len(out)
         field = EH_FRAME + position + 8
         body = struct.pack("<Iii", position + 4, start - field, size)
@@ -918,6 +974,12 @@ def build() -> bytes:
     for address, word in series_code().items():
         struct.pack_into("<I", text, address - TEXT, word)
     for address, word in boundary_code().items():
+        struct.pack_into("<I", text, address - TEXT, word)
+    for address, word in LASTWORD_CODE.items():
+        struct.pack_into("<I", text, address - TEXT, word)
+    if CROSS_AT + len(cross_rows()) * CROSS_STEP > SVC_AT:
+        raise ValueError("the page-crossing rows run into the system calls")
+    for address, word in {**SVC_CODE, **COUNT_CODE}.items():
         struct.pack_into("<I", text, address - TEXT, word)
     for index, word in enumerate(PLT_CODE):
         struct.pack_into("<I", text, PLT - TEXT + 4 * index, word)

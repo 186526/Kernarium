@@ -687,12 +687,21 @@ one has no AOT target, and the gadget executor compiles none of its hooks. The
 framework is text and read-only tables only:
 no data segment, no relocation, no executable allocation, so its pages are
 clean and file-backed and one copy serves every process at any load bias.
+The blob's layout is checked twice: the runtime admits its directory once, and
+only for a header, library records and page-digest hash that lie in order
+inside the blob, name only libraries and pages it holds and leave the hash a
+free slot; the artifact check (`verify`) also reads every library's entry
+table, so that no group names code outside its unit. The runtime does not read
+the tables before the guest runs.
 `darwin/cpu/arm64/aot` is shared arm64 CPU code: its targets are declared
 `shared`, so either engine kind may link them, and the engine factory
-selects it. The series of entries one dispatch makes is one template
-(`cpu/arm64/aot/aot_entry_loop.hpp`) that an executor instantiates with a host of its own
-(`GadgetExecutor::run_aot`, the JIT's `AotHost`). The component includes no engine and reaches
-memory only through the executor's TLB and `StaticGuestMemory::fetch`.
+selects it. The one blob it embeds, taken from a verified artifact or
+generated from the image, serves both engines, so the JIT reads no group
+anchor either. The series of entries one dispatch makes is one template
+(`cpu/arm64/aot/aot_entry_loop.hpp`) that an executor instantiates with a
+host of its own (`GadgetExecutor::run_aot`, the JIT's `AotHost`). The
+component includes no engine and reaches memory only through the executor's
+TLB and `StaticGuestMemory::fetch`.
 
 - Switch: the component is on wherever a product carries it and the launch boots
   the release the blob was made from (Release, below). `DARWIN_UML_AOT=0`
@@ -826,16 +835,22 @@ memory only through the executor's TLB and `StaticGuestMemory::fetch`.
   instruction, and the executor reports the system call as the engine's
   gadget does. When such an instruction faults,
   the engine also runs it again where the guest resumes, without entering
-  rewritten code for it. An entry runs at most the engine's chaining limit, plus one unpaid run of
-  at most `RUN_LIMIT` (32) instructions and two more (the differential test's
-  `entry_bound`), and the executor goes on into the next entry only while
-  nothing the dispatcher checks has changed (the interrupt, mapping and
-  code-change sequences, SVCR, the FPCR trap enables) and the series has made
-  fewer than 32 entries and spent less than its budget, so interrupts and
-  shootdowns are noticed as they are in the engine and an entry that retires
-  nothing cannot hold the vCPU. The limit counts
-  instructions, not bytes or time: one memory copy or set is one instruction
-  here as it is in the engine.
+  rewritten code for it. An entry runs at most its host's budget of
+  instructions: the gadget executor's is 16384 (four times the engine's
+  chaining limit of 4096) and the JIT's is that chaining limit, 4096. An entry
+  started below the budget may end up to one unpaid run of at most `RUN_LIMIT`
+  (32) instructions and two more past it: 16418 on the gadget engine and 4130
+  on the JIT (the differential test's `entry_bound`, the host's budget plus
+  34). The executor goes on into the next entry only while nothing the
+  dispatcher checks has changed (the interrupt, mapping and code-change
+  sequences, SVCR, the FPCR trap enables) and the series has made fewer than
+  32 entries and spent less than its budget, so interrupts and shootdowns are
+  noticed as they are in the engine and an entry that retires nothing cannot
+  hold the vCPU. What waits for the vCPU to return to its dispatcher
+  therefore waits up to that many instructions: interrupt and signal
+  delivery, the quiesce a mapping change or shootdown runs, and the stop
+  token. The limit counts instructions, not bytes or time: one memory copy or
+  set is one instruction here as it is in the engine.
 - Admission: an address whose entries keep retiring too few instructions to
   repay the cost of entering and leaving is left to the engine, and is
   entered again from time to time to find out whether it has become worth

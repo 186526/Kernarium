@@ -100,6 +100,11 @@ def orr_ones(rd: int, rn: int, ones: int) -> int:
     return 0xb2400000 | ((_u(ones, 6) - 1) << 10) | (rn << 5) | rd
 
 
+def orr_bit(rd: int, rn: int, bit: int) -> int:
+    """ORR (immediate), 64-bit, with the one bit `bit` set in the mask."""
+    return 0xb2400000 | (((64 - bit) & 63) << 16) | (rn << 5) | rd
+
+
 def cmp_reg(rn: int, rm: int) -> int:
     """SUBS XZR, Rn, Rm (64-bit)."""
     return 0xeb00001f | (rm << 16) | (rn << 5)

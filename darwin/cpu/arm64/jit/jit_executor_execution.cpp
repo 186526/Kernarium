@@ -748,7 +748,11 @@ namespace {
 
 /* What one series of entries may charge before it returns to the dispatcher:
  * the JIT's own chain limit, so that rewritten code leaves a vCPU as quick to
- * stop and to interrupt as the JIT alone. */
+ * stop and to interrupt as the JIT alone. An entry started below it may end
+ * up to one unpaid run (RUN_LIMIT, 32) and two instructions past it, so
+ * 4096 + 32 + 2 = 4130 instructions bound how long a vCPU goes without
+ * polling (the gadget executor's bound, 16418, is four times the budget
+ * and the same slack). */
 inline constexpr std::uint64_t aot_entry_budget = maximum_chain_instructions;
 
 } // namespace
