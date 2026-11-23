@@ -49,6 +49,10 @@ struct Stats final {
 	 * one, not estimated from the budget) and nanoseconds spent verifying
 	 * instances. */
 	std::uint64_t max_retired{};
+	/* The most entries one dispatch's series took, and the most budget a
+	 * series used up (instructions in a counting build, steps included). */
+	std::uint64_t max_series_entries{};
+	std::uint64_t max_series_instructions{};
 	std::uint64_t verify_nanos{};
 	/* Instructions the engine ran for rewritten code, and the nanoseconds
 	 * that took in all (the engine's side of a step, entry to return). */
@@ -163,8 +167,11 @@ enum class EngineReason : unsigned {
 void note_engine_dispatch(const Binder &binder, unsigned long generation,
 	std::uint64_t pc, EngineReason reason) noexcept;
 void note_engine_run(std::uint64_t instructions) noexcept;
-/* A dispatch ended: how many lookups it made and how many entries it took. */
-void note_dispatch(unsigned finds, unsigned enters) noexcept;
+/* A dispatch ended: how many lookups it made, how many entries it took and
+ * the budget those entries and the engine's steps in it used up (instructions
+ * in a counting build). */
+void note_dispatch(unsigned finds, unsigned enters,
+	std::uint64_t instructions) noexcept;
 /* The reason the last lookup of this thread that found no entry gave. */
 [[nodiscard]] EngineReason find_reason() noexcept;
 

@@ -82,6 +82,12 @@ struct EntryState final {
  * whose entries keep retiring fewer is left to the engine, except for one
  * entry in short_again, which tells whether it has become worth entering. */
 inline constexpr std::uint64_t short_entry = 96;
+/* A series ends after this many entries, whatever they retired. An entry
+ * that lands in a unit's interior and leaves before its first charge point
+ * retires nothing yet moves the PC, so the budget alone would not bound a
+ * series; the cap does, and with the budget it bounds what one dispatch
+ * retires between two polls of the request's stop and interrupt token. */
+inline constexpr unsigned series_entries = 32;
 inline constexpr std::uint8_t short_streak = 2;
 inline constexpr std::uint8_t short_again = 64;
 
@@ -108,13 +114,14 @@ public:
 #if UML_AOT_DIAGNOSTICS
 		namespace diag = diagnostics;
 		auto give_up = diag::EngineReason::no_progress;
-		unsigned finds = 0, entries = 0;
+		unsigned finds = 0;
 #endif
+		unsigned entered = 0;
 		if (cpu.pc == state.retry_pc) {
 #if UML_AOT_DIAGNOSTICS
 			diag::note_engine_dispatch(state.binder, generation, cpu.pc,
 				diag::EngineReason::retry);
-			diag::note_dispatch(0, 0);
+			diag::note_dispatch(0, 0, 0);
 #endif
 			return std::nullopt;
 		}
@@ -184,9 +191,7 @@ public:
 #endif
 				break;
 			}
-#if UML_AOT_DIAGNOSTICS
-			++entries;
-#endif
+			++entered;
 			const auto start = cpu.pc;
 			/* Rewritten code reads and writes the vector registers in
 			 * place. */
@@ -216,7 +221,7 @@ public:
 				cpu.gadget_indirect_miss = nullptr;
 				executed = total + 1;
 #if UML_AOT_DIAGNOSTICS
-				diag::note_dispatch(finds, entries);
+				diag::note_dispatch(finds, entered, total);
 #endif
 				return ::uml::cpu::EngineEvent::system_call;
 			}
@@ -236,7 +241,7 @@ public:
 						state.retry_pc = cpu.pc;
 					executed = total;
 #if UML_AOT_DIAGNOSTICS
-					diag::note_dispatch(finds, entries);
+					diag::note_dispatch(finds, entered, total);
 #endif
 					return stepping.event;
 				}
@@ -251,14 +256,14 @@ public:
 					state.retry_pc = cpu.pc - sizeof(std::uint32_t);
 					executed = total;
 #if UML_AOT_DIAGNOSTICS
-					diag::note_dispatch(finds, entries);
+					diag::note_dispatch(finds, entered, total);
 #endif
 					return ::uml::cpu::EngineEvent::continued;
 				}
 				if (!stepping.series_continues) {
 					executed = total;
 #if UML_AOT_DIAGNOSTICS
-					diag::note_dispatch(finds, entries);
+					diag::note_dispatch(finds, entered, total);
 #endif
 					return ::uml::cpu::EngineEvent::continued;
 				}
@@ -272,7 +277,8 @@ public:
 			 * next entry; any change returns to it. */
 			const auto now = darwin_uml_static_vm_execution_context_sequences(
 				host.execution_context());
-			if (total >= Host::entry_budget() || host.single_step() ||
+			if (total >= Host::entry_budget() || entered >= series_entries ||
+			    host.single_step() ||
 			    now.execution_interrupt != 0U ||
 			    now.code_changes != code_changes ||
 			    now.mapping_changes != mapping_changes ||
@@ -286,7 +292,7 @@ public:
 #if UML_AOT_DIAGNOSTICS
 				diag::note_engine_dispatch(state.binder, generation, first,
 					give_up);
-				diag::note_dispatch(finds, entries);
+				diag::note_dispatch(finds, entered, total);
 #endif
 				return std::nullopt;
 			}
@@ -294,7 +300,7 @@ public:
 		}
 		executed = total;
 #if UML_AOT_DIAGNOSTICS
-		diag::note_dispatch(finds, entries);
+		diag::note_dispatch(finds, entered, total);
 #endif
 		return ::uml::cpu::EngineEvent::continued;
 	}

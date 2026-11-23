@@ -804,8 +804,10 @@ memory only through the executor's TLB and `StaticGuestMemory::fetch`.
   at most `RUN_LIMIT` (32) instructions and two more (the differential test's
   `entry_bound`), and the executor goes on into the next entry only while
   nothing the dispatcher checks has changed (the interrupt, mapping and
-  code-change sequences, SVCR, the FPCR trap enables), so interrupts and
-  shootdowns are noticed as they are in the engine. The limit counts
+  code-change sequences, SVCR, the FPCR trap enables) and the series has made
+  fewer than 32 entries and spent less than its budget, so interrupts and
+  shootdowns are noticed as they are in the engine and an entry that retires
+  nothing cannot hold the vCPU. The limit counts
   instructions, not bytes or time: one memory copy or set is one instruction
   here as it is in the engine.
 - Admission: an address whose entries keep retiring too few instructions to

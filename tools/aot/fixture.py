@@ -806,6 +806,28 @@ def cross_functions() -> tuple[tuple[int, int], ...]:
                  for index in range(len(cross_rows())))
 
 
+# ---- a run of instructions the engine runs ---------------------------------
+# A function of consecutive Advanced SIMD structure loads off the stack
+# pointer, which rewritten code leaves to the engine, and a RET. An entry at
+# a load ends at once and retires nothing; the engine runs the load and the
+# next entry is the next load, so one dispatch makes an entry for each load
+# of the run. The differential test checks that a series of entries is cut
+# off at its cap, not left to run to the end of the function.
+SERIES_AT = TEXT + 0x2200
+SERIES_STEPS = 40
+
+
+def series_code() -> dict[int, int]:
+    word = simd_multi(True, 1, 7, 0, 31, 0)
+    code = {SERIES_AT + 4 * index: word for index in range(SERIES_STEPS)}
+    code[SERIES_AT + 4 * SERIES_STEPS] = RET
+    return code
+
+
+def series_functions() -> tuple[tuple[int, int], ...]:
+    return ((SERIES_AT, 4 * (SERIES_STEPS + 1)),)
+
+
 def eh_frame() -> bytes:
     # CIE: version 1, "zR", code alignment 4, data alignment -8, return
     # address x30, pointers are pc-relative signed 32-bit.
@@ -816,7 +838,8 @@ def eh_frame() -> bytes:
     for start, size in (FUNCTIONS + form_functions() + edge_functions() +
                         hammer_functions() + mops_functions() +
                         simd_functions() + pair_functions() +
-                        reserved_functions() + cross_functions()):
+                        reserved_functions() + cross_functions() +
+                        series_functions()):
         position = len(out)
         field = EH_FRAME + position + 8
         body = struct.pack("<Iii", position + 4, start - field, size)
@@ -860,6 +883,10 @@ def build() -> bytes:
     if CROSS_AT + len(cross_rows()) * CROSS_STEP > TEXT + TEXT_PAGES * PAGE:
         raise ValueError("the page-crossing rows run out of their page")
     for address, word in cross_code().items():
+        struct.pack_into("<I", text, address - TEXT, word)
+    if SERIES_AT + 4 * (SERIES_STEPS + 1) > EDGES["fall"]:
+        raise ValueError("the series of steps runs into the edges")
+    for address, word in series_code().items():
         struct.pack_into("<I", text, address - TEXT, word)
     for index, word in enumerate(PLT_CODE):
         struct.pack_into("<I", text, PLT - TEXT + 4 * index, word)

@@ -325,8 +325,9 @@ std::atomic<std::uint64_t> binds{0}, verifications{0}, pages_hashed{0},
 	refill_failures{0}, cross_hits{0}, cross_misses{0}, cross_done{0},
 	svc_exits{0}, run_leaders{0}, run_crossings{0}, run_members{0},
 	entry_timed{0}, entry_nanos_max{0}, entry_over_50us{0},
-	entry_over_500us{0}, max_retired{0},
-	verify_nanos{0}, step_nanos{0}, steps_run{0}, code_bumps{0},
+	entry_over_500us{0}, max_retired{0}, max_series_entries{0},
+	max_series_instructions{0}, verify_nanos{0}, step_nanos{0},
+	steps_run{0}, code_bumps{0},
 	history_queries{0}, mops_slow{0}, mops_fault{0}, mops_illegal{0},
 	shared_hits{0}, mutable_pages{0}, epoch_rehashes{0}, stamp_queries{0},
 	instances_created{0}, instance_evictions{0}, instance_rebinds{0},
@@ -1499,8 +1500,19 @@ void note_engine_run(std::uint64_t instructions) noexcept
 		instructions, std::memory_order_relaxed);
 }
 
-void note_dispatch(unsigned finds, unsigned enters) noexcept
+void note_dispatch(unsigned finds, unsigned enters,
+	std::uint64_t instructions) noexcept
 {
+	const auto raise = [](std::atomic<std::uint64_t> &most,
+				   std::uint64_t value) {
+		auto seen = most.load(std::memory_order_relaxed);
+		while (seen < value &&
+		       !most.compare_exchange_weak(
+			       seen, value, std::memory_order_relaxed)) {
+		}
+	};
+	raise(counters::max_series_entries, enters);
+	raise(counters::max_series_instructions, instructions);
 	counters::dispatches.fetch_add(1, std::memory_order_relaxed);
 	if (enters != 0)
 		counters::dispatches_entered.fetch_add(1, std::memory_order_relaxed);
@@ -1528,6 +1540,8 @@ Stats stats() noexcept
 	for (std::size_t i = 0; i < result.refusals.size(); ++i)
 		result.refusals[i] = get(counters::refusals[i]);
 	result.max_retired = get(counters::max_retired);
+	result.max_series_entries = get(counters::max_series_entries);
+	result.max_series_instructions = get(counters::max_series_instructions);
 	result.verify_nanos = get(counters::verify_nanos);
 	result.step_nanos = get(counters::step_nanos);
 	result.steps_run = get(counters::steps_run);
@@ -1580,7 +1594,8 @@ void reset_stats() noexcept
 		     &counters::run_crossings, &counters::run_members,
 		     &counters::entry_timed, &counters::entry_nanos_max,
 		     &counters::entry_over_50us, &counters::entry_over_500us,
-		     &counters::max_retired,
+		     &counters::max_retired, &counters::max_series_entries,
+		     &counters::max_series_instructions,
 		     &counters::verify_nanos, &counters::step_nanos,
 		     &counters::steps_run, &counters::code_bumps,
 		     &counters::history_queries, &counters::mops_slow,

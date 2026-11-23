@@ -13,6 +13,7 @@
 #include "static_mmu_test_support.hpp"
 
 #include "cpu/arm64/aot/aot_diagnostics.hpp"
+#include "cpu/arm64/aot/aot_entry_loop.hpp"
 #include "cpu/arm64/aot/aot_runtime.hpp"
 #include "cpu/arm64/code_synchronization.hpp"
 #include "cpu/arm64/engine_adapters.hpp"
@@ -3985,6 +3986,12 @@ constexpr std::size_t simd_warm_rows = 4;
 constexpr std::uint64_t cross_at = 0x5000, cross_step = 8;
 constexpr std::size_t cross_row_count = 68;
 
+/* tools/aot/fixture.py (SERIES_AT, SERIES_STEPS): consecutive structure loads
+ * off the stack pointer, which rewritten code leaves to the engine, and a
+ * RET. */
+constexpr std::uint64_t series_at = 0x3200;
+constexpr std::size_t series_steps = 40;
+
 struct MopsRun final {
 	std::size_t compared{}, faulted{};
 };
@@ -4409,6 +4416,46 @@ void short_entries_are_left_to_the_engine(const LibraryImage &image)
 	require(st.enters >= 2);
 	require(st.enters < 100);
 	require(st.refusals[4] > 100);
+}
+
+/* A series of entries ends after the cap whatever they retired. Each load of
+ * the fixture's run of steps is an entry that retires nothing, the engine runs
+ * the load, and the next entry is the next load: without the cap one dispatch
+ * would make forty entries, so the series' longest must be the cap, and what
+ * it retires within the bound the cap and the budget give (the units, the
+ * unpaid run of each entry and the block that resolves a final step). The
+ * result is the engine's. */
+[[gnu::noinline]]
+void a_series_of_entries_is_cut_off_at_its_cap(const LibraryImage &image)
+{
+	static_assert(series_steps > aot_runtime::series_entries);
+	const auto bias = Fixture::bias;
+	Fixture ref{4741, image}, got{4742, image};
+	SplitMix rng{61};
+	for (const std::size_t from : {std::size_t{0}, std::size_t{3}}) {
+		auto c = make_case_from_seed(rng.next(), bias, series_at + 4 * from,
+			true, true, arena_base(bias));
+		enterable(c);
+		c.kinds.assign(arena_pages + stack_pages, 2);
+		aot::set_enabled(false);
+		const auto want = drive(ref.env, ref.arena, c, max_blocks);
+		require(want.done());
+		aot::set_enabled(true);
+		aot::reset_stats();
+		require(same(want, drive(got.env, got.arena, c, aot_max_blocks), c));
+		aot::set_enabled(false);
+		const auto st = aot::stats();
+		std::fprintf(stderr, "series of entries: from %zu, enters %llu, "
+			"steps %llu, longest series %llu entries %llu instructions\n",
+			from, static_cast<unsigned long long>(st.enters),
+			static_cast<unsigned long long>(st.steps),
+			static_cast<unsigned long long>(st.max_series_entries),
+			static_cast<unsigned long long>(st.max_series_instructions));
+		require(st.max_series_entries == aot_runtime::series_entries);
+		require(st.max_series_instructions <=
+			entry_bound + aot_runtime::series_entries * (entry_bound - entry_budget) +
+			64);
+	}
 }
 
 /* The history the engine keeps for admission (the address a stepped
@@ -6300,6 +6347,7 @@ int main(int argc, char **argv)
 			structure_accesses_over_a_boundary_match_the_engine(image);
 			accesses_over_a_boundary_match_the_engine(image);
 			short_entries_are_left_to_the_engine(image);
+			a_series_of_entries_is_cut_off_at_its_cap(image);
 			admission_history_survives_changes_as_a_hint_only(image);
 			a_stepped_fault_hint_survives_changes_as_a_hint_only(image);
 			rewritten_code_stays_within_a_stack_budget(image);

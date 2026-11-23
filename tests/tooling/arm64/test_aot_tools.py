@@ -1603,6 +1603,44 @@ class CrossRowTests(unittest.TestCase):
             self.assertIsNone(causes.get(base + 4), name)
 
 
+class SeriesRowTests(unittest.TestCase):
+    """The fixture's run of instructions the engine runs, which the
+    differential starts to see a series of entries cut off at its cap."""
+
+    def test_the_tests_constants_are_the_fixtures(self) -> None:
+        root = pathlib.Path(__file__).resolve().parents[3]
+        source = (root / "tests" / "unit" / "arm64" /
+                  "arm64_aot_differential_tests.cpp").read_text()
+        at = re.search(r"constexpr std::uint64_t series_at = (0x[0-9a-f]+);",
+                       source)
+        count = re.search(r"constexpr std::size_t series_steps = (\d+);",
+                          source)
+        self.assertIsNotNone(at)
+        self.assertIsNotNone(count)
+        self.assertEqual(int(at.group(1), 16), fixture.SERIES_AT)
+        self.assertEqual(int(count.group(1)), fixture.SERIES_STEPS)
+        loop = (root / "darwin" / "cpu" / "arm64" / "aot" /
+                "aot_entry_loop.hpp").read_text()
+        cap = re.search(r"series_entries = (\d+);", loop)
+        self.assertIsNotNone(cap)
+        # More steps than the cap, or the row would not reach it.
+        self.assertGreater(fixture.SERIES_STEPS, int(cap.group(1)))
+
+    def test_every_load_is_left_to_the_engine(self) -> None:
+        elf = elf64.Elf(fixture.build())
+        library = rewrite.Library(
+            0, "/aot-test/libaotfixture.so", elf,
+            a64decode.Decoder(a64decode.DEFAULT_TABLE),
+            rewrite.read_layout(rewrite.LAYOUT_HEADER))
+        library.build([1] * ((library.table_end - library.table_base) // 4096))
+        causes = dict(library.step_list)
+        for index in range(fixture.SERIES_STEPS):
+            self.assertIsNotNone(causes.get(fixture.SERIES_AT + 4 * index),
+                                 index)
+        self.assertIsNone(causes.get(fixture.SERIES_AT +
+                                     4 * fixture.SERIES_STEPS))
+
+
 def _stp(rt, rt2, rn, offset):
     return 0xa9000000 | (((offset // 8) & 0x7f) << 15) | (rt2 << 10) | \
         (rn << 5) | rt

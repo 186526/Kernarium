@@ -883,7 +883,9 @@ blocker in every one of them.
   (another release, partition, blob, tool or library list). The differential runs functions of every rewritten library through
   the gadget engine with and without ahead-of-time code and requires the same
   guest state, memory, ending event and exception syndrome, and the same
-  registers, flags, vector registers and memory at every fault. The unhappy
+  registers, flags, vector registers and memory at every fault, and checks
+  that a series of entries stops at its cap of entries and within the
+  instruction bound the cap and the budget give. The unhappy
   paths are part of it:
   single step, the preemption bound, two load biases, other or changed bytes
   (including one changed bit anywhere in a page whose 64-bit digest is made
