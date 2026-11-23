@@ -23,6 +23,12 @@ public struct MediaRunConditions: Equatable, Sendable {
         self.pausedForSpace = pausedForSpace
         self.shuttingDown = shuttingDown
     }
+
+    /// Whether the run allows media to be kept or asked anything: the rule's
+    /// first condition.
+    public var allowsMedia: Bool {
+        normalRun && booted && !stopping && !pausedForSpace && !shuttingDown
+    }
 }
 
 /// Why Android's media does not count, which condition of `MediaRule` failed
@@ -64,7 +70,8 @@ public enum MediaVerdict: Equatable, Sendable {
 /// 3. its playback is local;
 /// 4. its usage is UNKNOWN or MEDIA (`MediaSession.mediaUsages`);
 /// 5. the guest's output stream ran within the last 3 s and has not been
-///    digitally silent for 60 s (`AudioOutput`).
+///    digitally silent for 60 s (`AudioOutput`, which keeps what it has seen
+///    of silence across streams).
 ///
 /// The decision reads the cached state and the host's own audio events and
 /// makes no guest call. A call or a game has no session or declares another
@@ -81,7 +88,7 @@ public enum MediaRule {
         if run.shuttingDown { return .refuse(.shuttingDown) }
         guard let session = state.session else { return .refuse(.noSession) }
         if let refusal = refusal(of: session) { return .refuse(refusal) }
-        if state.output.silent { return .refuse(.silent) }
+        if state.output.isSilent(at: now) { return .refuse(.silent) }
         if !state.output.isSounding(at: now) { return .refuse(.noSound) }
         return .keep
     }

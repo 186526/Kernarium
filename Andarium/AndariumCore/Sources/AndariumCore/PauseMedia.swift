@@ -49,8 +49,9 @@ public protocol MediaBackgroundEffects: AnyObject {
     /// silence. `false` restores what the person's switch says.
     func setMicrophoneClosed(_ closed: Bool)
     func setAudioBackground(_ mode: AudioBackground)
-    /// Asks Android's media session for `op`.
-    func dispatchMedia(_ op: AndroidMediaOp)
+    /// Asks Android's media session of `package` for `op`. The package names
+    /// the session the host chose, so the command reaches it and no other.
+    func dispatchMedia(_ op: AndroidMediaOp, package: String)
 }
 
 /// A timer or an assertion that can be withdrawn.
@@ -126,14 +127,23 @@ public struct MediaBackground {
     }
 }
 
+/// A command of the person's (or the system's) waiting for a guest that cannot
+/// be asked yet. It names the session it was given for and what it asks, and
+/// is resolved against the media the host knows at the time it goes out.
+struct PendingCommand: Equatable {
+    var command: RemoteCommand
+    var package: String
+}
+
 /// The media phase's bookkeeping, owned by `PauseController`.
 @MainActor
 struct MediaPhaseState {
     /// The grace period's timer and the assertion that keeps the process
-    /// scheduled while it runs.
-    var grace: (timer: any PauseTimerHandle, hold: any PauseTimerHandle)?
-    /// Looks at the rule again when the sound window of a stopped stream
-    /// ends.
+    /// scheduled while it runs, and when the media was lost and how long the
+    /// period lasts, so that a change of its length counts from the loss.
+    var grace: Grace?
+    /// Looks at the rule again when the output's verdict next changes by
+    /// itself.
     var recheck: (any PauseTimerHandle)?
     /// A Play, or another command, that resumed a paused guest in the
     /// background and waits for the output to start.
@@ -141,6 +151,9 @@ struct MediaPhaseState {
     /// Bumped each time a remote resume begins or is dropped, so that a late
     /// completion of one that was dropped does nothing.
     var remoteGeneration = 0
+    /// Bumped when a guest run begins, ends or restarts: what was asked of one
+    /// guest is not asked of another.
+    var runGeneration = 0
     /// The vCPU throttle and page-cache trimming are applied.
     var measuresApplied = false
     /// Android's screen was turned off here, so it is turned on at the return.
@@ -148,9 +161,25 @@ struct MediaPhaseState {
     /// The microphone was closed here, so it is restored at the return.
     var microphoneClosed = false
     var audio = AudioBackground.front
-    /// An interruption paused the playing session, so its end may play it
-    /// again.
-    var pausedByInterruption = false
+    /// The playing session that the interruption now under way paused, so
+    /// that its end may play it again.
+    var recovery: Recovery?
+    /// The end of an interruption that waits, in case another one begins at
+    /// once (`PauseController.interruptionSettle`).
+    var recoveryTimer: (any PauseTimerHandle)?
+
+    @MainActor
+    struct Grace {
+        var timer: any PauseTimerHandle
+        var hold: any PauseTimerHandle
+        var lossAt: Double
+        var duration: TimeInterval
+    }
+
+    struct Recovery: Equatable {
+        var package: String
+        var run: Int
+    }
 
     @MainActor
     struct Remote {
@@ -158,8 +187,10 @@ struct MediaPhaseState {
         var hold: any PauseTimerHandle
         /// The guest is back and the commands have been sent.
         var resumed = false
+        /// The output started before the guest's resume finished.
+        var startedEarly = false
         var wait: (any PauseTimerHandle)?
         /// Commands that arrived while the guest was still resuming.
-        var queued: [AndroidMediaOp]
+        var queued: [PendingCommand]
     }
 }

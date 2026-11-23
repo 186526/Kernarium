@@ -46,12 +46,13 @@ struct NowPlayingPlanTests {
     @Test func aPausedSessionKeepsItsCardForTenMinutes() throws {
         var state = MediaState()
         state.update(session: musicSession(), at: 100)
+        state.apply(.outputStarted, at: 100)
         state.update(session: musicSession(state: 2), at: 200)
         let card = try #require(NowPlayingPlan.make(state: state, mode: .media, now: 300))
         #expect(card.playback == .paused)
         #expect(card.rate == 0)
-        #expect(NowPlayingPlan.make(state: state, mode: .media, now: 100 + 600) != nil)
-        #expect(NowPlayingPlan.make(state: state, mode: .media, now: 100 + 601) == nil)
+        #expect(NowPlayingPlan.make(state: state, mode: .media, now: 200 + 600) != nil)
+        #expect(NowPlayingPlan.make(state: state, mode: .media, now: 200 + 601) == nil)
     }
 
     @Test func aPausedSessionThatNeverPlayedHasNoCard() {
@@ -60,10 +61,30 @@ struct NowPlayingPlanTests {
         #expect(NowPlayingPlan.make(state: state, mode: .media, now: 101) == nil)
     }
 
-    @Test func aSessionThatSaysPlayingWithNoSoundShowsPaused() throws {
-        let card = try #require(plan(musicSession(), sounding: false))
+    @Test func aSessionThatSaysPlayingWithNoSoundShowsPausedWhileItsCardLasts() throws {
+        var state = mediaState(musicSession(), at: 100)
+        state.apply(.outputStopped, at: 110)
+        let card = try #require(NowPlayingPlan.make(state: state, mode: .media, now: 200))
         #expect(card.playback == .paused)
         #expect(card.rate == 0)
+        // Twenty minutes on, with the guest still saying PLAYING, no card.
+        #expect(NowPlayingPlan.make(state: state, mode: .media, now: 110 + 1_200) == nil)
+    }
+
+    @Test func aSessionThatSaysPlayingAndWasNeverHeardHasNoCard() {
+        #expect(plan(musicSession(), sounding: false) == nil)
+    }
+
+    @Test func theCardCarriesThePositionByAndroidsClockAndRewindsBackwards() throws {
+        var state = MediaState()
+        let session = musicSession(
+            state: AndroidPlayback.rewinding, positionMs: 400_000, updatedMs: 900_000, speed: -2)
+        state.update(session: session, uptimeMs: 1_000_000, at: 100)
+        state.apply(.outputStarted, at: 100)
+        let card = try #require(NowPlayingPlan.make(state: state, mode: .media, now: 110))
+        #expect(card.rate == -2)
+        // 110 s of Android's clock since the update at -2: 400 s - 220 s.
+        #expect(card.elapsedSeconds == 180)
     }
 
     // MARK: Text
@@ -74,6 +95,13 @@ struct NowPlayingPlanTests {
         #expect(card.title == "evilgpj.exe")
         #expect(card.artist == "Artist")
         #expect(card.album == nil)
+    }
+
+    @Test func aTitleThatDrawsNothingTakesTheAppsLabel() throws {
+        for title in ["\u{FE0F}", "\u{301}", "\u{200D}\u{FE0F}"] {
+            #expect(try #require(plan(musicSession(title: title), appLabel: "Twelve")).title == "Twelve")
+            #expect(try #require(plan(musicSession(title: title))).title == nil)
+        }
     }
 
     @Test func anEmptyTitleTakesTheAppsLabelElseIsLeftOut() throws {
@@ -161,8 +189,8 @@ struct NowPlayingPlanTests {
 
     // MARK: A command and what it asks of Android
 
-    private func op(_ command: RemoteCommand, _ session: MediaSession) -> AndroidMediaOp? {
-        NowPlayingPlan.op(for: command, session: session)
+    private func op(_ command: RemoteCommand, _ session: MediaSession, sounding: Bool = true) -> AndroidMediaOp? {
+        NowPlayingPlan.op(for: command, state: mediaState(session, sounding: sounding, at: 100), now: 100)
     }
 
     @Test func theToggleIsDecidedFromTheStateTheHostKnows() {
@@ -171,6 +199,32 @@ struct NowPlayingPlanTests {
         #expect(op(.togglePlayPause, playing) == .pause)
         #expect(op(.togglePlayPause, paused) == .play)
         #expect(op(.togglePlayPause, musicSession(state: AndroidPlayback.buffering)) == .pause)
+    }
+
+    @Test func theToggleFollowsTheEffectiveStateAndOnlyAsksWhatIsOffered() {
+        // A session that says it plays but no sound reaches the output is paused.
+        let stuck = musicSession(state: 3)
+        #expect(op(.togglePlayPause, stuck, sounding: false) == .play)
+        #expect(op(.togglePlayPause, stuck) == .pause)
+        // A paused session that offers only pause has nothing for the toggle.
+        let pauseOnly = musicSession(state: 2, actions: [.pause])
+        #expect(NowPlayingPlan.commands(for: pauseOnly).contains(.togglePlayPause))
+        #expect(op(.togglePlayPause, pauseOnly) == nil)
+        // A playing session that offers only play has nothing either.
+        #expect(op(.togglePlayPause, musicSession(actions: [.play])) == nil)
+        #expect(op(.togglePlayPause, musicSession(actions: [.play]), sounding: false) == .play)
+    }
+
+    @Test func aRelativeSkipIsResolvedAtTheTimeOfTheCommand() {
+        let session = musicSession(
+            actions: [.seekTo], positionMs: 100_000, updatedMs: 900_000, durationMs: 1_000_000, source: .bridge)
+        var state = MediaState()
+        state.update(session: session, uptimeMs: 1_000_000, at: 100)
+        state.apply(.outputStarted, at: 100)
+        // The position carried to the command: 100 s + 100 s, then 60 s later.
+        #expect(NowPlayingPlan.op(for: .skipForward(seconds: 15), state: state, now: 100) == .seek(positionMs: 215_000))
+        #expect(NowPlayingPlan.op(for: .skipForward(seconds: 15), state: state, now: 160) == .seek(positionMs: 275_000))
+        #expect(NowPlayingPlan.op(for: .skipBackward(seconds: 15), state: state, now: 160) == .seek(positionMs: 245_000))
     }
 
     @Test func aCommandTheSessionDoesNotOfferAsksNothing() {

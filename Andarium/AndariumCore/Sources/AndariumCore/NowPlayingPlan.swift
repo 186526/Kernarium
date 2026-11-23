@@ -18,9 +18,15 @@ import Foundation
 ///    (`Cf`) except the zero-width joiner and non-joiner: the bidirectional
 ///    embeddings, overrides and isolates (U+202A to U+202E, U+2066 to U+2069),
 ///    the marks and the zero-width characters, the tag characters.
-/// 5. A run of more than `markRunLimit` combining marks is cut at that many.
+/// 5. A run of more than `markRunLimit` combining marks (non-spacing, spacing
+///    and enclosing) and joiners is cut at that many; joiners in the run count
+///    and do not end it.
 /// 6. The text is cut to `graphemeLimit` grapheme clusters, then trimmed
 ///    again.
+///
+/// `shown` also refuses a text with no visible content (only marks, joiners
+/// and variation selectors), so that a title that draws nothing falls back to
+/// the app's label.
 public enum MediaText {
     /// The most grapheme clusters a title, artist or album keeps.
     public static let graphemeLimit = 200
@@ -53,8 +59,11 @@ public enum MediaText {
                 // letters of some scripts; they mean nothing before a first
                 // visible character.
                 guard scalar.value == joiner || scalar.value == nonJoiner, !out.isEmpty else { continue }
-                markRun = 0
-            case .nonspacingMark, .enclosingMark:
+                // A joiner extends the cluster it follows, so it counts in the
+                // run of marks and does not end it.
+                markRun += 1
+                if markRun > markRunLimit { continue }
+            case .nonspacingMark, .spacingMark, .enclosingMark:
                 markRun += 1
                 if markRun > markRunLimit { continue }
             default:
@@ -80,11 +89,24 @@ public enum MediaText {
         return String(out)
     }
 
-    /// `sanitized`, or nil when nothing is left of it.
+    /// `sanitized`, or nil when nothing visible is left of it.
     public static func shown(_ text: String?) -> String? {
         guard let text else { return nil }
         let cleaned = sanitized(text)
-        return cleaned.isEmpty ? nil : cleaned
+        return cleaned.unicodeScalars.contains(where: drawsAlone) ? cleaned : nil
+    }
+
+    /// Whether a scalar draws by itself: not a mark, a joiner, a variation
+    /// selector, a space or a control.
+    private static func drawsAlone(_ scalar: Unicode.Scalar) -> Bool {
+        if scalar.properties.isWhitespace || scalar.properties.isVariationSelector { return false }
+        switch scalar.properties.generalCategory {
+        case .nonspacingMark, .spacingMark, .enclosingMark, .format, .control, .unassigned,
+             .surrogate, .lineSeparator, .paragraphSeparator, .spaceSeparator:
+            return false
+        default:
+            return true
+        }
     }
 }
 
@@ -214,18 +236,20 @@ public struct NowPlayingPlan: Equatable, Sendable {
     ) -> NowPlayingPlan? {
         guard mode.passesMediaThrough, let session = state.session else { return nil }
         guard MediaRule.mediaRefusal(of: session) == nil else { return nil }
-        guard session.isPlaying || state.cardIsKept(at: now) else { return nil }
-        // A session that says it plays while no sound reaches the output (a
-        // guest that was paused behind the edge, or one stuck playing) shows
-        // as paused: iOS must not run a clock that nothing drives.
-        let playing = session.isPlaying && state.output.isSounding(at: now)
+        guard state.cardIsKept(at: now) else { return nil }
+        // One effective state for the card, the Toggle and the wake: a
+        // session that says it plays while no sound reaches the output (a
+        // guest paused behind the edge, or one stuck playing) shows as
+        // paused, and iOS must not run a clock that nothing drives.
+        let playing = state.isPlayingNow(at: now)
+        let uptime = uptimeMs ?? state.androidUptimeMs(at: now)
         return NowPlayingPlan(
             package: session.package,
             title: MediaText.shown(session.title) ?? MediaText.shown(appLabel),
             artist: MediaText.shown(session.artist),
             album: MediaText.shown(session.album),
             playback: playing ? .playing : .paused,
-            elapsedSeconds: session.elapsedSeconds(atUptimeMs: playing ? uptimeMs : nil),
+            elapsedSeconds: session.elapsedSeconds(atUptimeMs: playing ? uptime : nil),
             rate: playing ? session.playbackRate : 0,
             durationSeconds: session.durationMs > 0 ? Double(session.durationMs) / 1000 : nil,
             isLiveStream: session.source == .bridge && session.durationMs <= 0,
@@ -264,25 +288,34 @@ public struct NowPlayingPlan: Equatable, Sendable {
         return commands
     }
 
-    /// What to ask Android's session for `command`, or nil when the session
-    /// does not offer it. The toggle is decided from the state the host
-    /// knows: a playing session pauses. A skip becomes the session's fast
-    /// forward or rewind when it has one, else a seek by the interval.
-    public static func op(for command: RemoteCommand, session: MediaSession) -> AndroidMediaOp? {
-        guard commands(for: session).contains(command.kind) else { return nil }
+    /// What to ask Android's session for `command` at `now`, or nil when the
+    /// session does not offer it. It is resolved when the command is given, not
+    /// when it was queued:
+    ///
+    /// - the toggle follows the effective state (`MediaState.isPlayingNow`): a
+    ///   session that plays pauses, one that does not plays, and a session
+    ///   that offers only the other does nothing.
+    /// - a skip becomes the session's fast forward or rewind when it has one,
+    ///   else a seek from the position carried to `now`.
+    public static func op(for command: RemoteCommand, state: MediaState, now: Double) -> AndroidMediaOp? {
+        guard let session = state.session else { return nil }
+        let offered = commands(for: session)
+        guard offered.contains(command.kind) else { return nil }
         switch command {
         case .play: return .play
         case .pause: return .pause
-        case .togglePlayPause: return session.isPlaying ? .pause : .play
+        case .togglePlayPause:
+            if state.isPlayingNow(at: now) { return offered.contains(.pause) ? .pause : nil }
+            return offered.contains(.play) ? .play : nil
         case .nextTrack: return .next
         case .previousTrack: return .previous
         case .stop: return .stop
         case .skipForward(let seconds):
             if session.actions.contains(.fastForward) { return .fastForward }
-            return seek(session, by: interval(seconds))
+            return seek(state, session, now, by: interval(seconds))
         case .skipBackward(let seconds):
             if session.actions.contains(.rewind) { return .rewind }
-            return seek(session, by: -interval(seconds))
+            return seek(state, session, now, by: -interval(seconds))
         case .changePlaybackPosition(let seconds):
             return seek(session, to: seconds)
         }
@@ -292,8 +325,8 @@ public struct NowPlayingPlan: Equatable, Sendable {
         seconds.isFinite ? min(max(seconds, skipBounds.lowerBound), skipBounds.upperBound) : skipInterval
     }
 
-    private static func seek(_ session: MediaSession, by delta: Double) -> AndroidMediaOp? {
-        guard let elapsed = session.elapsedSeconds(atUptimeMs: nil) else { return nil }
+    private static func seek(_ state: MediaState, _ session: MediaSession, _ now: Double, by delta: Double) -> AndroidMediaOp? {
+        guard let elapsed = state.elapsedSeconds(at: now) else { return nil }
         return seek(session, to: elapsed + delta)
     }
 

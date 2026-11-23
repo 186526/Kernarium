@@ -4,9 +4,9 @@ import Foundation
 import Testing
 @testable import AndariumCore
 
-/// Android 17's own output of `dumpsys media_session`, from the accepted
-/// release, with the image's music app: the golden text of the parser
-/// (`tests/unit/andarium/fixtures`).
+/// The golden inputs of the parser (`tests/unit/andarium/fixtures`): texts in
+/// the shape Android 17 writes `dumpsys media_session` for the image's music
+/// app, with synthetic process ids and intent identifiers.
 enum MediaDumpFixture {
     static func text(_ name: String) throws -> String {
         var url = URL(fileURLWithPath: #filePath)
@@ -76,7 +76,7 @@ struct MediaGoldenTests {
         #expect(session.elapsedSeconds(atUptimeMs: dump.elapsedMs) == 29.085)
         // Paused swaps PAUSE for PLAY, and PLAY_PAUSE keeps both on.
         #expect(NowPlayingPlan.commands(for: session).isSuperset(of: [.play, .pause, .togglePlayPause]))
-        #expect(NowPlayingPlan.op(for: .togglePlayPause, session: session) == .play)
+        #expect(NowPlayingPlan.op(for: .togglePlayPause, state: mediaState(session), now: 100) == .play)
     }
 
     @Test func theBufferingSessionGetsTheLongGrace() throws {

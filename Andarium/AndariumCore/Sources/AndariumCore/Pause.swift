@@ -113,7 +113,12 @@ public final class PauseController {
     /// or it runs behind its screen for media and no resume is under way. The
     /// media channel asks it for the media session while the media plays.
     public var guestCanBeAsked: Bool {
-        (phase == .foreground || phase == .media) && resumesInFlight == 0 && !guestPaused
+        (phase == .foreground || phase == .media) && guestReachable
+    }
+    /// A guest is running, is not paused, is not being resumed and the
+    /// application is not exiting.
+    private var guestReachable: Bool {
+        guestRunning && !terminating && resumesInFlight == 0 && !guestPaused
     }
     private let effects: any PauseEffects
     private let marker: PauseMarker
@@ -121,6 +126,8 @@ public final class PauseController {
     /// (the adb operations') do not run out meanwhile.
     private let runClock: GuestRunClock?
     private var guestRunning = false
+    /// The application will exit: nothing more is sent to the guest.
+    private var terminating = false
     private var gpuHeld = false
     private var guestPaused = false
     /// The guest paused for want of space, which only the person ends.
@@ -155,6 +162,8 @@ public final class PauseController {
     /// exists to pause; the runtime itself is only started in the foreground.
     public func guestDidStart() {
         guestRunning = true
+        terminating = false
+        mediaPhase.runGeneration += 1
     }
 
     public func guestDidEnd() {
@@ -267,8 +276,13 @@ public final class PauseController {
             if resumesInFlight == 0 { runClock?.resume() }
             // The application left meanwhile, with the guest running: the edge
             // that would have suspended it did not, for a guest paused for
-            // space.
-            if !inForeground { suspendForBackground(until: nil) }
+            // space. In front, the screen and the microphone a media phase
+            // took come back.
+            if !inForeground {
+                suspendForBackground(until: nil)
+            } else {
+                restoreAfterMedia()
+            }
         }
         return outcome
     }
@@ -295,6 +309,9 @@ public final class PauseController {
     /// whole of the edge budget.
     public func willTerminate() {
         marker.disarm()
+        terminating = true
+        mediaPhase.recoveryTimer?.cancel()
+        mediaPhase.recoveryTimer = nil
         guard guestRunning, !guestPaused else { return }
         // The quiesce is not throttled.
         endMediaRunning()
@@ -337,8 +354,11 @@ extension PauseController {
     nonisolated static let remoteStartWait: TimeInterval = 8
     /// The commands that wait while a paused guest resumes.
     nonisolated static let queuedCommandLimit = 4
-    /// Added to a wait for the sound window to end, so that the look comes
-    /// after it.
+    /// How long the end of an interruption behind the edge waits, in case
+    /// another interruption begins at once, before it wakes the guest.
+    nonisolated static let interruptionSettle: TimeInterval = 0.5
+    /// Added to a wait for the output's verdict to change, so that the look
+    /// comes after it.
     nonisolated static let recheckSlack: TimeInterval = 0.05
 
     /// What the rule says now, over the state the host has read.
@@ -356,10 +376,11 @@ extension PauseController {
     // MARK: Inputs
 
     /// The media session the host reads from Android changed, or went away
-    /// (nil). In the background the grace period follows it.
-    public func mediaSessionDidChange(_ session: MediaSession?) {
+    /// (nil). `uptimeMs` is Android's elapsed real time when it was read. In
+    /// the background the grace period follows it.
+    public func mediaSessionDidChange(_ session: MediaSession?, uptimeMs: Int64? = nil) {
         guard let media else { return }
-        mediaState.update(session: session, at: media.now())
+        mediaState.update(session: session, uptimeMs: uptimeMs, at: media.now())
         reevaluateMedia()
     }
 
@@ -377,8 +398,10 @@ extension PauseController {
             interruptionEnded(media, shouldResume: shouldResume)
         case .routeLost:
             // Headphones gone: the iOS convention is to pause.
-            if sessionPlaysMedia, guestCanBeAsked { media.effects.dispatchMedia(.pause) }
-        case .outputStopped, .outputReleased, .silence:
+            if let session = mediaState.session, mediaState.isPlayingNow(at: media.now()) {
+                send(PendingCommand(command: .pause, package: session.package), media)
+            }
+        case .outputStopped, .outputReleased, .silence, .sound:
             break
         }
         scheduleRecheck()
@@ -391,30 +414,57 @@ extension PauseController {
     /// first (`resumeForRemote`); a pause or a stop to one that is paused
     /// is already done.
     public func remoteCommand(_ command: RemoteCommand) {
-        guard let media, media.mode().passesMediaThrough, let session = mediaState.session,
-              let op = NowPlayingPlan.op(for: command, session: session)
-        else { return }
+        guard let media, media.mode().passesMediaThrough, let session = mediaState.session else { return }
+        let pending = PendingCommand(command: command, package: session.package)
         switch phase {
-        case .foreground:
-            if guestCanBeAsked { media.effects.dispatchMedia(op) }
-        case .media:
-            media.effects.dispatchMedia(op)
+        case .foreground, .media:
+            send(pending, media)
         case .paused:
-            resumeForRemote(media, op: op)
+            resumeForRemote(media, pending)
         }
     }
 
-    /// The guest restarted itself and its new kernel is up. What the policy
-    /// applied to the guest belonged to the old kernel: a guest kept running
-    /// behind its screen gets the page-cache trimming, the throttle and the
-    /// closed microphone again.
+    /// The guest restarted itself and its new kernel is up. Nothing the host
+    /// knew of the old kernel's media holds: its session, its output and what
+    /// waited for it are forgotten, and a guest kept running behind its screen
+    /// needs fresh evidence within the grace period to be kept. What the policy
+    /// applied to the guest belonged to the old kernel too: the page-cache
+    /// trimming, the throttle and the closed microphone are applied again.
     public func guestDidRestart() {
-        guard let media, phase == .media else { return }
+        guard let media else { return }
+        mediaPhase.runGeneration += 1
+        dropRemote()
+        mediaPhase.recoveryTimer?.cancel()
+        mediaPhase.recoveryTimer = nil
+        mediaPhase.recovery = nil
+        mediaState.reset()
+        guard phase == .media else { return }
         if mediaPhase.measuresApplied {
             media.effects.setPageCacheTrimming(true)
             media.effects.setBackgroundThrottle(true)
         }
         if mediaPhase.microphoneClosed { media.effects.setMicrophoneClosed(true) }
+        scheduleRecheck()
+        reevaluateMedia()
+    }
+
+    // MARK: Asking Android
+
+    /// What `pending` asks of Android's session now, or nil when the session it
+    /// was given for is gone or no longer offers it.
+    private func resolve(_ pending: PendingCommand, _ media: MediaBackground) -> AndroidMediaOp? {
+        guard let session = mediaState.session, session.package == pending.package else { return nil }
+        return NowPlayingPlan.op(for: pending.command, state: mediaState, now: media.now())
+    }
+
+    /// Sends `pending` to a guest that can be asked, resolved as of now.
+    @discardableResult
+    private func send(_ pending: PendingCommand, _ media: MediaBackground) -> Bool {
+        guard guestReachable, mediaRunConditions(media).allowsMedia,
+              let op = resolve(pending, media)
+        else { return false }
+        media.effects.dispatchMedia(op, package: pending.package)
+        return true
     }
 
     // MARK: The edge
@@ -473,18 +523,32 @@ extension PauseController {
 
     /// Looks at the rule again and starts or ends the grace period. Only a
     /// guest kept running has one: a verdict that fails starts it, and a
-    /// verdict that holds again ends it.
+    /// verdict that holds again ends it. A period that is running changes
+    /// length when the session's state does (25 s while it waits for
+    /// something), and the new length counts from when the media was lost.
     private func reevaluateMedia() {
         guard let media, phase == .media else { return }
-        if MediaRule.verdict(run: mediaRunConditions(media), state: mediaState, now: media.now()).keeps {
+        let now = media.now()
+        if MediaRule.verdict(run: mediaRunConditions(media), state: mediaState, now: now).keeps {
             cancelGrace()
-        } else if mediaPhase.grace == nil {
-            let hold = media.timers.keepScheduled(named: "media-grace")
-            let timer = media.timers.schedule(after: MediaRule.grace(for: mediaState.session)) { [weak self] in
-                self?.graceDidEnd()
-            }
-            mediaPhase.grace = (timer, hold)
+            return
         }
+        let duration = MediaRule.grace(for: mediaState.session)
+        if var grace = mediaPhase.grace {
+            guard grace.duration != duration else { return }
+            grace.timer.cancel()
+            grace.duration = duration
+            grace.timer = startGraceTimer(media, after: max(grace.lossAt + duration - now, 0))
+            mediaPhase.grace = grace
+        } else {
+            let hold = media.timers.keepScheduled(named: "media-grace")
+            mediaPhase.grace = .init(
+                timer: startGraceTimer(media, after: duration), hold: hold, lossAt: now, duration: duration)
+        }
+    }
+
+    private func startGraceTimer(_ media: MediaBackground, after seconds: TimeInterval) -> any PauseTimerHandle {
+        media.timers.schedule(after: seconds) { [weak self] in self?.graceDidEnd() }
     }
 
     /// Nothing played again in the grace period: the guest pauses exactly as
@@ -511,14 +575,18 @@ extension PauseController {
         phase = .paused
     }
 
+    /// Looks at the rule again when the output's verdict next changes by
+    /// itself: the sound window of a stopped stream ends, or the minute that
+    /// a new stream gets after silence does.
     private func scheduleRecheck() {
         mediaPhase.recheck?.cancel()
         mediaPhase.recheck = nil
-        guard let media, phase == .media, let end = mediaState.output.windowEnd else { return }
-        let wait = max(end - media.now(), 0) + Self.recheckSlack
+        guard let media, phase == .media, let next = mediaState.output.nextChange(at: media.now()) else { return }
+        let wait = max(next - media.now(), 0) + Self.recheckSlack
         mediaPhase.recheck = media.timers.schedule(after: wait) { [weak self] in
             self?.mediaPhase.recheck = nil
             self?.reevaluateMedia()
+            self?.scheduleRecheck()
         }
     }
 
@@ -530,45 +598,76 @@ extension PauseController {
 
     // MARK: Interruptions
 
-    private var sessionPlaysMedia: Bool {
-        mediaState.session.map { MediaRule.refusal(of: $0) == nil } ?? false
+    /// Another app, a call or Siri took the audio session. If Android's media
+    /// played, it is paused: in front by asking Android, and behind the edge
+    /// by pausing the guest at once, under an assertion, because iOS suspends
+    /// an interrupted background audio app and a guest must not freeze
+    /// mid-write. Each beginning decides afresh whether its end may play the
+    /// session again, except one that overtakes an end still waiting, which
+    /// inherits it.
+    private func interruptionBegan(_ media: MediaBackground) {
+        guard guestRunning, !terminating else { return }
+        let overtaken = mediaPhase.recoveryTimer != nil
+        mediaPhase.recoveryTimer?.cancel()
+        mediaPhase.recoveryTimer = nil
+        var paused = false
+        if let session = mediaState.session, mediaState.isPlayingNow(at: media.now()) {
+            switch phase {
+            case .foreground:
+                paused = send(PendingCommand(command: .pause, package: session.package), media)
+            case .media:
+                send(PendingCommand(command: .pause, package: session.package), media)
+                let hold = media.timers.keepScheduled(named: "media-interruption")
+                quiesceFromMedia(reason: "interruption")
+                hold.cancel()
+                paused = true
+            case .paused:
+                break
+            }
+            if paused {
+                mediaPhase.recovery = .init(package: session.package, run: mediaPhase.runGeneration)
+                return
+            }
+        }
+        if !overtaken { mediaPhase.recovery = nil }
     }
 
-    /// Another app, a call or Siri took the audio session while Android's
-    /// media played: the session is paused. Behind the edge the guest is
-    /// paused at once, under an assertion, because iOS suspends an
-    /// interrupted background audio app and a guest must not freeze
-    /// mid-write.
-    private func interruptionBegan(_ media: MediaBackground) {
-        guard sessionPlaysMedia else { return }
+    /// The interruption ended. Media that it paused plays again when iOS says
+    /// it should: at once in front, and behind the edge by waking the guest
+    /// first, as a remote Play does, after a short wait for another
+    /// interruption that may follow at once.
+    private func interruptionEnded(_ media: MediaBackground, shouldResume: Bool) {
+        mediaPhase.recoveryTimer?.cancel()
+        mediaPhase.recoveryTimer = nil
+        guard mediaPhase.recovery != nil else { return }
+        guard shouldResume else {
+            mediaPhase.recovery = nil
+            return
+        }
         switch phase {
-        case .foreground:
-            guard guestCanBeAsked else { return }
-            mediaPhase.pausedByInterruption = true
-            media.effects.dispatchMedia(.pause)
-        case .media:
-            mediaPhase.pausedByInterruption = true
-            media.effects.dispatchMedia(.pause)
-            let hold = media.timers.keepScheduled(named: "media-interruption")
-            quiesceFromMedia(reason: "interruption")
-            hold.cancel()
+        case .foreground, .media:
+            recover(media)
         case .paused:
-            break
+            mediaPhase.recoveryTimer = media.timers.schedule(after: Self.interruptionSettle) { [weak self] in
+                guard let self, let media = self.media else { return }
+                self.mediaPhase.recoveryTimer = nil
+                self.recover(media)
+            }
         }
     }
 
-    /// The interruption ended. Media that the interruption paused plays again
-    /// when iOS says it should: at once in front, and behind the edge by
-    /// waking the guest first, as a remote Play does.
-    private func interruptionEnded(_ media: MediaBackground, shouldResume: Bool) {
-        guard mediaPhase.pausedByInterruption else { return }
-        mediaPhase.pausedByInterruption = false
-        guard shouldResume else { return }
+    /// Plays the session that an interruption paused, if it is still the same
+    /// run and the same session.
+    private func recover(_ media: MediaBackground) {
+        guard let recovery = mediaPhase.recovery else { return }
+        mediaPhase.recovery = nil
+        guard recovery.run == mediaPhase.runGeneration else { return }
+        let pending = PendingCommand(command: .play, package: recovery.package)
         switch phase {
         case .foreground, .media:
-            if guestCanBeAsked { media.effects.dispatchMedia(.play) }
+            send(pending, media)
         case .paused:
-            resumeForRemote(media, op: .play)
+            resumeForRemote(media, pending)
         }
     }
 
@@ -580,24 +679,27 @@ extension PauseController {
     /// an assertion, the command goes out, and the output has
     /// `remoteStartWait` to start. If it starts, the audio mode keeps the
     /// application running and the guest is kept as at the edge; if not, the
-    /// guest is paused again.
-    private func resumeForRemote(_ media: MediaBackground, op: AndroidMediaOp) {
+    /// guest is paused again. A command waits for the guest and is resolved
+    /// again as it goes out, for the session it was given for.
+    private func resumeForRemote(_ media: MediaBackground, _ pending: PendingCommand) {
         if var remote = mediaPhase.remote {
             if remote.resumed {
-                media.effects.dispatchMedia(op)
+                send(pending, media)
             } else if remote.queued.count < Self.queuedCommandLimit {
-                remote.queued.append(op)
+                remote.queued.append(pending)
                 mediaPhase.remote = remote
             }
             return
         }
-        guard op != .pause, op != .stop, !inForeground, guestRunning, guestPaused, !space.isPaused,
-              media.mode() == .media, mediaState.cardIsKept(at: media.now())
+        guard guestRunning, !terminating, guestPaused, !inForeground, !space.isPaused,
+              mediaRunConditions(media).allowsMedia, media.mode() == .media,
+              mediaState.cardIsKept(at: media.now()),
+              let op = resolve(pending, media), op != .pause, op != .stop
         else { return }
         mediaPhase.remoteGeneration += 1
         let generation = mediaPhase.remoteGeneration
         mediaPhase.remote = .init(
-            generation: generation, hold: media.timers.keepScheduled(named: "media-remote"), queued: [op])
+            generation: generation, hold: media.timers.keepScheduled(named: "media-remote"), queued: [pending])
         setAudioBackground(.media)
         closeMicrophone(media)
         guestPaused = false
@@ -608,21 +710,44 @@ extension PauseController {
     private func remoteResumeFinished(_ generation: Int) {
         resumeFinished()
         guard let media, var remote = mediaPhase.remote, remote.generation == generation else {
-            // The return to the foreground dropped it meanwhile.
+            // The return to the foreground, or the end of the run, dropped it
+            // meanwhile.
             restoreAfterMedia()
             return
         }
-        for op in remote.queued { media.effects.dispatchMedia(op) }
+        // Whatever waited goes out now, to the guest and the session it is
+        // asked of today.
+        for pending in remote.queued { send(pending, media) }
         remote.queued = []
         remote.resumed = true
-        remote.wait = media.timers.schedule(after: Self.remoteStartWait) { [weak self] in
-            self?.remoteDidTimeOut(generation)
-        }
         mediaPhase.remote = remote
+        if remote.startedEarly {
+            finishRemote(media)
+            reevaluateMedia()
+        } else {
+            remote.wait = media.timers.schedule(after: Self.remoteStartWait) { [weak self] in
+                self?.remoteDidTimeOut(generation)
+            }
+            mediaPhase.remote = remote
+        }
     }
 
+    /// The output started. If the guest has not finished resuming, what waits
+    /// for it still goes out when it does.
     private func remoteDidStart() {
-        guard let media, let remote = mediaPhase.remote else { return }
+        guard let media, var remote = mediaPhase.remote else { return }
+        guard remote.resumed else {
+            remote.startedEarly = true
+            mediaPhase.remote = remote
+            return
+        }
+        finishRemote(media)
+    }
+
+    /// The woken guest plays: the remote wait ends and the guest is kept as at
+    /// the edge.
+    private func finishRemote(_ media: MediaBackground) {
+        guard let remote = mediaPhase.remote else { return }
         remote.wait?.cancel()
         remote.hold.cancel()
         mediaPhase.remote = nil
@@ -634,12 +759,24 @@ extension PauseController {
 
     private func remoteDidTimeOut(_ generation: Int) {
         guard let remote = mediaPhase.remote, remote.generation == generation, phase == .paused else { return }
-        remote.hold.cancel()
         mediaPhase.remote = nil
         setAudioBackground(.paused)
         effects.quiesceGuest(reason: "media did not start", until: DispatchTime.now() + Self.edgeBudget)
         guestPaused = true
         runClock?.pause()
+        // The assertion stays until the quiesce has run.
+        remote.hold.cancel()
+    }
+
+    /// A remote wake no longer applies: its waits and its assertion end, and
+    /// its late resume does nothing.
+    private func dropRemote() {
+        if let remote = mediaPhase.remote {
+            remote.wait?.cancel()
+            remote.hold.cancel()
+            mediaPhase.remote = nil
+        }
+        mediaPhase.remoteGeneration += 1
     }
 
     // MARK: What the phase applies and takes back
@@ -670,12 +807,7 @@ extension PauseController {
         cancelGrace()
         mediaPhase.recheck?.cancel()
         mediaPhase.recheck = nil
-        if let remote = mediaPhase.remote {
-            remote.wait?.cancel()
-            remote.hold.cancel()
-            mediaPhase.remote = nil
-        }
-        mediaPhase.remoteGeneration += 1
+        dropRemote()
         guard let media, mediaPhase.measuresApplied else { return }
         mediaPhase.measuresApplied = false
         media.effects.setBackgroundThrottle(false)
@@ -690,12 +822,14 @@ extension PauseController {
     }
 
     /// The screen and the microphone come back once the guest runs in the
-    /// foreground: the screen needs the GPU and a running guest.
+    /// foreground: the screen needs the GPU and a running guest. The power key
+    /// is pressed only for a display seen off: a guest that woke the screen
+    /// itself would be turned off by it.
     private func restoreAfterMedia() {
         guard let media, inForeground, resumesInFlight == 0, !guestPaused else { return }
         if mediaPhase.screenTurnedOff {
             mediaPhase.screenTurnedOff = false
-            media.effects.pressPowerKey()
+            if media.effects.guestDisplayActive != true { media.effects.pressPowerKey() }
         }
         if mediaPhase.microphoneClosed {
             mediaPhase.microphoneClosed = false
@@ -703,14 +837,21 @@ extension PauseController {
         }
     }
 
-    /// The run ended: nothing of the media is left.
+    /// The run ended: nothing of the media is left. What the phase did to the
+    /// host is given back before its record of it goes: the microphone opens,
+    /// and the runtime's audio mode returns to the front, because it stays
+    /// with the process and the next guest would start under it.
     func endMediaRun() {
         endMediaRunning()
-        mediaState.reset()
-        mediaPhase.pausedByInterruption = false
-        mediaPhase.screenTurnedOff = false
+        mediaPhase.recoveryTimer?.cancel()
+        mediaPhase.recoveryTimer = nil
+        mediaPhase.recovery = nil
+        mediaPhase.runGeneration += 1
+        if let media, mediaPhase.microphoneClosed { media.effects.setMicrophoneClosed(false) }
         mediaPhase.microphoneClosed = false
-        mediaPhase.audio = .front
+        mediaPhase.screenTurnedOff = false
+        setAudioBackground(.front)
+        mediaState.reset()
         if phase == .media { phase = .paused }
     }
 }

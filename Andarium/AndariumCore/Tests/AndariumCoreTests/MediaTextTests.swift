@@ -84,6 +84,32 @@ struct MediaTextTests {
         #expect(clean(two).unicodeScalars.count == 2 + MediaText.markRunLimit + 3)
     }
 
+    @Test func marksInterleavedWithJoinersAreStillAFloodAndAreCut() {
+        for joiner in ["\u{200D}", "\u{200C}"] {
+            let flood = "a" + String(repeating: "\u{301}" + joiner, count: 5_000)
+            let out = clean(flood)
+            #expect(out.unicodeScalars.count <= 1 + MediaText.markRunLimit, "\(joiner.unicodeScalars.first!.value)")
+        }
+        // A joiner before a base character still builds an emoji sequence.
+        #expect(clean("\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}") == "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}")
+    }
+
+    @Test func spacingMarksCountInTheRun() {
+        let flood = "a" + String(repeating: "\u{903}", count: 5_000)
+        #expect(clean(flood).unicodeScalars.count == 1 + MediaText.markRunLimit)
+        let enclosing = "a" + String(repeating: "\u{20DD}", count: 5_000)
+        #expect(clean(enclosing).unicodeScalars.count == 1 + MediaText.markRunLimit)
+    }
+
+    @Test func aTextWithNoVisibleContentIsNoText() {
+        for text in ["\u{FE0F}", "\u{301}\u{301}", "\u{200D}", "\u{FE0F}\u{200D}\u{FE0F}", "\u{903}", " \u{FE0F} ",
+                     "\u{E0100}"] {
+            #expect(MediaText.shown(text) == nil, "\(text.unicodeScalars.map(\.value))")
+        }
+        #expect(MediaText.shown("a\u{FE0F}") == "a\u{FE0F}")
+        #expect(MediaText.shown("\u{1F600}") == "\u{1F600}")
+    }
+
     @Test func aHugeInputIsReadOnlyToItsBound() {
         let huge = String(repeating: "x", count: 4_000_000)
         #expect(clean(huge) == String(repeating: "x", count: 200))
@@ -106,15 +132,21 @@ struct MediaTextTests {
             var scalars = String.UnicodeScalarView()
             for _ in 0..<Int(generator.next() % 80) {
                 // Mostly the scalars the cleaning acts on, some ordinary text.
-                let pool: [UInt32] = [0x0, 0x7, 0xA, 0x85, 0x9F, 0x20, 0x61, 0x200B, 0x200D, 0x202E, 0x2066, 0x2028,
-                                      0x301, 0xE0041, 0x1F600, 0xFEFF, 0xFFF9]
+                let pool: [UInt32] = [0x0, 0x7, 0xA, 0x85, 0x9F, 0x20, 0x61, 0x200B, 0x200D, 0x200C, 0x202E, 0x2066,
+                                      0x2028, 0x301, 0x903, 0xE0041, 0x1F600, 0xFEFF, 0xFFF9]
                 let value = pool[Int(generator.next() % UInt64(pool.count))]
                 scalars.append(Unicode.Scalar(value)!)
             }
             let out = clean(String(scalars))
             #expect(out.count <= MediaText.graphemeLimit)
             #expect(!out.hasPrefix(" ") && !out.hasSuffix(" ") && !out.contains("  "))
+            var run = 0
             for scalar in out.unicodeScalars {
+                switch scalar.properties.generalCategory {
+                case .nonspacingMark, .spacingMark, .enclosingMark, .format: run += 1
+                default: run = 0
+                }
+                #expect(run <= MediaText.markRunLimit)
                 #expect(scalar.properties.generalCategory != .control)
                 if scalar.properties.generalCategory == .format {
                     #expect(scalar.value == 0x200D || scalar.value == 0x200C)
