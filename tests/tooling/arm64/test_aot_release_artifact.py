@@ -24,7 +24,13 @@ import unittest
 HERE = pathlib.Path(__file__).resolve()
 sys.path.insert(0, str(HERE.parents[3] / "tools" / "aot"))
 
+sys.path.insert(0, str(HERE.parents[1] / "support"))
+
+import asm as A  # noqa: E402
 import release_artifact as R  # noqa: E402
+from aot_blob import (  # noqa: E402
+    ENTER_AT, HASH_AT, HASH_SLOTS, HASHES_AT, RECORD_FIELDS_AT, RECORDS_AT,
+    TABLE_AT, UNIT_BYTES, b_word, layout_blob, unit_at)
 
 RELEASE_ID = "20261201-los24-r99"
 SYSTEM_SHA = "ab" * 32
@@ -58,53 +64,6 @@ def make_release(root: pathlib.Path, *, system_sha: str = SYSTEM_SHA,
         "partitions": [{"name": "boot", "sha256": "00" * 32},
                        {"name": "system", "sha256": system_sha}]}})
     return root
-
-
-ENTER_AT, UNIT_BYTES, HASH_SLOTS = 1024, 16384, 16
-RECORDS_AT = 256
-
-
-def unit_at(library: int) -> int:
-    return ENTER_AT + UNIT_BYTES * (library + 1)
-
-
-HASH_AT = ENTER_AT + 3 * UNIT_BYTES
-RECORD_FIELDS_AT = 152
-
-
-def layout_blob() -> bytearray:
-    """A blob of two libraries of two text pages each, laid out the way
-    tools/aot/rewrite.py lays one out: the header, the library records,
-    ENTER, a unit for each library (its entry table and stored page hashes
-    after its code) and the page-digest hash. A group of each table names
-    two words of native code at the start of its unit."""
-    blob = bytearray(HASH_AT + 16 * HASH_SLOTS)
-    struct.pack_into("<8sIIIIIIII", blob, 0, R.BLOB_MAGIC, 3, 256, 2,
-                     RECORDS_AT, ENTER_AT, HASH_AT, HASH_SLOTS, 0)
-    for library in range(2):
-        unit = unit_at(library)
-        table = unit + 0x100
-        struct.pack_into("<QQIIIIQIIII", blob,
-                         RECORDS_AT + 256 * library + RECORD_FIELDS_AT,
-                         0x1000, 0x3000, table, 0x800, 0, 2, 0x3000, 0, 0,
-                         unit, unit + 0x40)
-        name = b"/lib%d.so" % library
-        blob[RECORDS_AT + 256 * library:
-             RECORDS_AT + 256 * library + len(name)] = name
-        # Group 0: words 0 and 1 at the unit's words 8 and 9 (the anchor is
-        # one word below the lowest), group 5: word 2 at word 20.
-        for group, words in ((0, {0: 8, 1: 9}), (5, {2: 20})):
-            record = table + 20 * group
-            anchor = unit + 4 * (min(words.values()) - 1)
-            struct.pack_into("<i", blob, record + 16, anchor - record)
-            for word, at in words.items():
-                blob[record + word] = at - (min(words.values()) - 1)
-    # Each digest is at the slot its low bits name.
-    for digest, library, page in ((0x1234, 1, 1), (0x5678, 0, 0)):
-        struct.pack_into("<QII", blob,
-                         HASH_AT + 16 * (digest & (HASH_SLOTS - 1)), digest,
-                         library, page)
-    return blob
 
 
 def make_artifact(directory: pathlib.Path, tree: pathlib.Path,
@@ -219,6 +178,168 @@ class BlobLayoutTests(unittest.TestCase):
             struct.pack_into("<i", b, record + 16, UNIT_BYTES - 0x100 - 120
                              - 4 * 100)
         self.refuses(entry, "outside the unit")
+
+    def test_native_code_reads_the_table_the_record_names(self) -> None:
+        def word(library, at, value):
+            return lambda b: struct.pack_into(
+                "<I", b, unit_at(library) + 4 * at, value)
+
+        # The lookup's ADD forms another address than the record's.
+        self.refuses(word(0, 1, A.add_imm(R.NATIVE_T0, R.NATIVE_T0,
+                                          (unit_at(0) + 0x104) & 0xfff)),
+                     "reads the table at")
+        # Its ADRP names another page.
+        self.refuses(word(1, 0, A.adrp_word(
+            R.NATIVE_T0, (unit_at(1) + 0x100 >> 12) - (unit_at(1) >> 12) + 1)),
+            "reads the table at")
+        # No lookup at all: the ADRP that heads it is gone.
+        self.refuses(word(0, 0, 0), "reads no entry table")
+        # A table address formed in T0 that heads no lookup: the shift that
+        # follows is gone, or the ADD is shifted (its page is then another
+        # than the record's, and no other lookup of the unit vouches for it).
+        self.refuses(word(0, 2, 0), "not the head of a lookup")
+        shifted = A.add_imm(R.NATIVE_T0, R.NATIVE_T0, 1, shift12=True)
+        self.refuses(word(1, 1, shifted), "not the head of a lookup")
+
+        def second_lookup(blob):
+            # A second lookup of the unit, correct, and then the shifted one.
+            unit = unit_at(0)
+            table = unit + 0x100
+            for at, add in ((16, A.add_imm(R.NATIVE_T0, R.NATIVE_T0,
+                                           table & 0xfff)),
+                            (20, shifted)):
+                struct.pack_into("<I", blob, unit + 4 * at, A.adrp_word(
+                    R.NATIVE_T0, (table >> 12) - ((unit + 4 * at) >> 12)))
+                struct.pack_into("<I", blob, unit + 4 * (at + 1), add)
+                struct.pack_into("<I", blob, unit + 4 * (at + 2),
+                                 R.NATIVE_LSR_T2_T1_6)
+        self.refuses(second_lookup, "not the head of a lookup")
+
+    def test_a_refill_restarts_only_words_with_an_entry(self) -> None:
+        def entry(library, group, word, value):
+            return lambda b: b.__setitem__(
+                unit_at(library) + 0x100 + 20 * group + word, value)
+
+        def stub(library, at, value):
+            return lambda b: struct.pack_into(
+                "<I", b, unit_at(library) + 4 * at, value)
+
+        # The stub of word 1 restarts through a byte that is zero; so does
+        # the stub of word 82 of the second library.
+        self.refuses(entry(0, 0, 1, 0), "restarts word 1, which has no entry")
+        self.refuses(entry(1, 5, 2, 0), "restarts word 82")
+        # A slot that is not a word of the table, or past its span.
+        self.refuses(stub(0, 6, A.movz(R.NATIVE_T1, 6)), "outside the table")
+        self.refuses(stub(0, 6, A.movz(R.NATIVE_T1, 0x2000)),
+                     "outside the table")
+
+        def later_chunk(chunk):
+            # The stub of word 82 branches through a routine of a later
+            # 64 KiB of the table that supplies the rest of its slot.
+            def edit(b):
+                unit = unit_at(0)
+                struct.pack_into("<I", b, unit + 4 * 15,
+                                 b_word(unit + 60, unit + 4 * 16))
+                struct.pack_into("<I", b, unit + 4 * 16,
+                                 A.movk(R.NATIVE_T1, chunk, 1))
+                struct.pack_into("<I", b, unit + 4 * 17,
+                                 b_word(unit + 68, unit + 4 * 12))
+            return edit
+
+        self.refuses(later_chunk(1), "outside the table")
+        blob = layout_blob()
+        later_chunk(0)(blob)
+        R.check_blob_layout(bytes(blob))
+
+    def test_other_code_that_moves_a_constant_into_t1_is_not_a_refill(
+            self) -> None:
+        # The exit routines load T1 with a reason and branch: nothing a
+        # restart goes through.
+        blob = layout_blob()
+        unit = unit_at(0)
+        struct.pack_into("<I", blob, unit + 4 * 24, A.movz(R.NATIVE_T1, 6))
+        struct.pack_into("<I", blob, unit + 4 * 25,
+                         b_word(unit + 100, unit + 4 * 30))
+        R.check_blob_layout(bytes(blob))
+
+    def test_the_native_constants_are_the_generators(self) -> None:
+        import rewrite as W
+        self.assertEqual((R.NATIVE_T0, R.NATIVE_T1, R.NATIVE_T2),
+                         (W.T0, W.T1, W.T2))
+        self.assertEqual(R.NATIVE_REFILL_TOTALS, W.REFILL_TOTALS)
+        self.assertEqual(R.NATIVE_LSR_T2_T1_6, A.lsr_imm(W.T2, W.T1, 6))
+
+    def test_a_group_naming_the_tables_own_bytes_is_refused(self) -> None:
+        def anchor(library, group, relative):
+            def edit(b):
+                record = unit_at(library) + 0x100 + 20 * group
+                struct.pack_into("<i", b, record + 16, relative)
+            return edit
+
+        # Inside the unit, but the table's own record (group 0's entries are
+        # then words 1 and 2 of it).
+        self.refuses(anchor(0, 0, 0), "outside the unit's code and rows")
+
+        def into_the_hashes(b):
+            # The generator stores the page hashes after the table; a group
+            # whose entries are in them is no more code than the table is.
+            unit = unit_at(0)
+            record = unit + TABLE_AT
+            struct.pack_into("<i", b, record + 16, unit + HASHES_AT - record)
+
+        self.refuses(into_the_hashes, "outside the unit's code and rows")
+
+    def test_page_hashes_before_the_entry_table_are_refused(self) -> None:
+        # The generator lays the page hashes out after the table, and a
+        # group's entries are code or rows, never hashes: hashes before the
+        # table (or over its last group) are no row, and code a group names
+        # there is bytes of a hash.
+        def hashes(at):
+            return lambda b: struct.pack_into(
+                "<I", b, RECORDS_AT + RECORD_FIELDS_AT + 52, unit_at(0) + at)
+
+        self.refuses(hashes(0x40), "do not follow the entry table")
+        self.refuses(hashes(HASHES_AT - 32), "do not follow the entry table")
+        # Where the generator puts them, and past them, they are accepted.
+        for at in (HASHES_AT, HASHES_AT + 0x100):
+            blob = layout_blob()
+            hashes(at)(blob)
+            R.check_blob_layout(bytes(blob))
+
+    def test_a_lookup_head_cut_short_by_the_table_is_refused(self) -> None:
+        # An ADRP into T0 in either of the last two words before the table
+        # has no room for the ADD and the shift after it.
+        def adrp_at(word):
+            def edit(blob):
+                unit = unit_at(0)
+                here = unit + 4 * word
+                struct.pack_into("<I", blob, here, A.adrp_word(
+                    R.NATIVE_T0, ((unit + TABLE_AT) >> 12) - (here >> 12)))
+            return edit
+
+        for word in (TABLE_AT // 4 - 2, TABLE_AT // 4 - 1):
+            self.refuses(adrp_at(word), "not the head of a lookup")
+
+    def test_a_group_naming_a_row_of_branches_is_accepted(self) -> None:
+        # The generator puts the rows after the table and the page hashes,
+        # and a group whose entries lie far apart names one (its anchor is
+        # the row's address less a word, its entries the word's place in it).
+        def to_row(blob):
+            unit = unit_at(0)
+            record = unit + 0x100 + 20 * 5
+            row = unit + UNIT_BYTES - 64
+            struct.pack_into("<i", blob, record + 16, row - 4 - record)
+            blob[record + 2] = 3
+
+        blob = layout_blob()
+        to_row(blob)
+        R.check_blob_layout(bytes(blob))
+        # A group whose entries are in the code and in a row names neither.
+        unit = unit_at(0)
+        record = unit + 0x100
+        blob[record + 1] = 0xf0
+        with self.assertRaises(R.ArtifactError):
+            R.check_blob_layout(bytes(blob))
 
     def test_a_hash_the_runtime_cannot_read_is_refused(self) -> None:
         def slot(index, digest, library, page):

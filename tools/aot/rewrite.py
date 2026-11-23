@@ -1047,6 +1047,8 @@ class Library:
                 self.stats.words["count"] += 4
             if self.count_runs and offset in self.runs:
                 self._count_run(self.runs[offset])
+            elif self.count_runs and offset in self.run_follower:
+                self._count_member()
             self.entry_labels.append(offset)
             self.stats.instructions += 1
             last_falls_through = self._emit_instruction(offset, word)
@@ -1090,13 +1092,30 @@ class Library:
         self.tag("count", before)
         self.stats.words["count"] += len(asm._w) - before
 
+    def _count_member(self) -> None:
+        """Diagnostics: at a run's member that is not its first, count the
+        member (bits 48 to 63 of the count word). Each member counts itself
+        where the retired count counts the instruction, so an instruction
+        that the engine runs, or that starts again after a refill, gives it
+        back with the rest of what it counted (the saved count). The flags
+        are the guest's and stay untouched."""
+        asm = self.asm
+        before = len(asm._w)
+        asm.word(A.ldr_x(T2, 31, SLOT_COUNT))
+        asm.word(A.movz(T0, 1, 3))
+        asm.word(A.add_reg(T2, T2, T0))
+        asm.word(A.str_x(T2, 31, SLOT_COUNT))
+        self.tag("count", before)
+        self.stats.words["count"] += len(asm._w) - before
+
     def _count_run(self, run: Run) -> None:
         """Diagnostics: at a run's first instruction, count the run (bits
-        16 to 31 of the count word), its members (bits 48 to 63) and, when
-        its bytes from the lowest offset to the end of the highest lie on
-        two pages, the crossing (bits 32 to 47). An entry starts at most
-        a few thousand instructions, so no field overflows into the next.
-        The flags are the guest's and stay untouched."""
+        16 to 31 of the count word), its first member (bits 48 to 63; the
+        others count themselves, _count_member) and, when its bytes from the
+        lowest offset to the end of the highest lie on two pages, the
+        crossing (bits 32 to 47). An entry starts at most a few thousand
+        instructions, so no field overflows into the next. The flags are the
+        guest's and stay untouched."""
         asm = self.asm
         before = len(asm._w)
         base_g = self._resolve(run.base, True)
@@ -1117,7 +1136,7 @@ class Library:
         asm.word(A.ldr_x(T2, 31, SLOT_COUNT))
         asm.word(A.movz(T0, 1, 1))
         asm.word(A.add_reg(T2, T2, T0))
-        asm.word(A.movz(T0, len(run.members), 3))
+        asm.word(A.movz(T0, 1, 3))
         asm.word(A.add_reg(T2, T2, T0))
         skip = f"L{self.index}RC{run.leader:x}"
         asm.cbz(T1, skip, sf=1)

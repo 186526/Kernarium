@@ -835,22 +835,49 @@ TLB and `StaticGuestMemory::fetch`.
   instruction, and the executor reports the system call as the engine's
   gadget does. When such an instruction faults,
   the engine also runs it again where the guest resumes, without entering
-  rewritten code for it. An entry runs at most its host's budget of
-  instructions: the gadget executor's is 16384 (four times the engine's
-  chaining limit of 4096) and the JIT's is that chaining limit, 4096. An entry
-  started below the budget may end up to one unpaid run of at most `RUN_LIMIT`
-  (32) instructions and two more past it: 16418 on the gadget engine and 4130
-  on the JIT (the differential test's `entry_bound`, the host's budget plus
-  34). The executor goes on into the next entry only while nothing the
-  dispatcher checks has changed (the interrupt, mapping and code-change
-  sequences, SVCR, the FPCR trap enables) and the series has made fewer than
-  32 entries and spent less than its budget, so interrupts and shootdowns are
-  noticed as they are in the engine and an entry that retires nothing cannot
-  hold the vCPU. What waits for the vCPU to return to its dispatcher
-  therefore waits up to that many instructions: interrupt and signal
-  delivery, the quiesce a mapping change or shootdown runs, and the stop
-  token. The limit counts instructions, not bytes or time: one memory copy or
-  set is one instruction here as it is in the engine.
+  rewritten code for it. The entries of one dispatch run at most their host's
+  budget of instructions in all: the gadget executor's is 16384 (four times
+  the engine's chaining limit of 4096) and the JIT's is that chaining limit,
+  4096. The budget is charged as what the entries paid plus, for each entry,
+  the unpaid run of at most `RUN_LIMIT` (32) instructions it may have started
+  with, and the instructions the engine stepped; the last entry then runs its
+  own unpaid run and two more: 16418 on the gadget engine and 4130 on the JIT,
+  the differential test's `entry_bound` (the host's budget plus 34), which
+  runs the worst shape (two unpaid prefixes in separate mappings, then a loop)
+  on both hosts and holds the instructions that ran to it. A call that ran
+  any entry returns to the dispatcher for its poll, whatever it reported, and
+  does not go on into the engine's own block: on the gadget engine that block
+  runs up to the chaining limit before anything is read, and on the JIT it is
+  the block the JIT would compile and run, links included. The executor goes
+  on into the next entry only while nothing the dispatcher checks has changed
+  (the interrupt, mapping and code-change sequences, SVCR, the FPCR trap
+  enables) and the series has made fewer than 32 entries and spent less than
+  its budget, so interrupts and shootdowns are noticed as they are in the
+  engine and an entry that retires nothing cannot hold the vCPU. What waits
+  for the vCPU to return to its dispatcher therefore waits up to that many
+  instructions: interrupt and signal delivery, the quiesce a mapping change or
+  shootdown runs, and the stop token. The limit counts instructions, not
+  bytes or time: one memory copy or set is one instruction here as it is in
+  the engine.
+- Count: the instructions an entry reports are the budget it spent, exact only
+  in the diagnostic layouts that count each instruction. A charge point pays
+  for the run that follows it before the run executes, so an entry that
+  leaves early (a system call, a fault, an instruction the engine steps)
+  reports the paid rest of the run as retired, up to `RUN_LIMIT` for each
+  charge point on its path (a guest `ret` pays 33), and an instruction the
+  engine then steps is counted again by the step. A landing at a word that
+  is not a charge point pays nothing, which leaves the instructions of its
+  run (at most `RUN_LIMIT`) out of the count. An entry that ran reports at
+  least one, except one that ends at a stepped instruction that does not
+  retire (a fault, an illegal instruction), which reports what it paid: 0
+  after an unpaid prefix. A call retried after its step could not be built
+  (the JIT's compilation of the block failed) may charge the charge point it
+  paid before again. One dispatch never reports more than the entry bound.
+  The count ends the dispatch slice (the bound above charges the unpaid runs
+  the count leaves out); single step, signal frames, the exclusive monitor and
+  the guest's timers do not read it, so a difference from the engine's count
+  moves only when the vCPU returns to the dispatcher. The differential test
+  pins the number of each path on which they differ.
 - Admission: an address whose entries keep retiring too few instructions to
   repay the cost of entering and leaving is left to the engine, and is
   entered again from time to time to find out whether it has become worth

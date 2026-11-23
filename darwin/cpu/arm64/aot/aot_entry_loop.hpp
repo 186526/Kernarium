@@ -40,7 +40,24 @@
  *       at it, and says how the series goes on.
  *
  * The component includes no engine: the host is the one place that names
- * one. */
+ * one.
+ *
+ * How long a series runs without returning to the dispatcher, which is how
+ * long a vCPU goes without polling for an interrupt, a signal, a mapping
+ * change or the stop token, is bounded as the host's budget plus one unpaid
+ * run and two instructions: the budget is charged for what each entry
+ * reports and, for each entry, the unpaid run it may have started with
+ * (aot_unpaid_run), and for the instructions the engine stepped, so the last
+ * entry is given what is left and may run one unpaid run and two instructions
+ * (the charge point's own word and the entry's last one) past it. That is
+ * 16384 + 32 + 2 on the gadget host and 4096 + 32 + 2 on the JIT host, which
+ * the differential test holds on both. A call that ran any entry returns to
+ * the dispatcher, whatever it reported; only a call that ran nothing leaves
+ * the instruction to the engine's own block, which on the gadget host runs up
+ * to the engine's chain limit before it polls, and on the JIT host is the
+ * block the JIT compiles and runs (also up to its chain limit, with links).
+ * The count the series reports is the entries' own, which a build that counts
+ * each instruction makes exact (executor.cpp states what the others report). */
 namespace uml::cpu::arm64::aot {
 
 /* How a host's step ended: the event of the instruction it ran, and whether
@@ -92,6 +109,10 @@ inline constexpr std::uint64_t short_entry = 96;
  * series; the cap does, and with the budget it bounds what one dispatch
  * retires between two polls of the request's stop and interrupt token. */
 inline constexpr unsigned series_entries = 32;
+/* The unpaid run an entry may start with: an entry that lands at a word that
+ * is not a charge point pays nothing for the instructions up to the next one,
+ * at most tools/aot/rewrite.py's RUN_LIMIT. */
+inline constexpr std::uint64_t aot_unpaid_run = 32;
 inline constexpr std::uint8_t short_streak = 2;
 inline constexpr std::uint8_t short_again = 64;
 
@@ -131,7 +152,15 @@ public:
 		}
 		state.retry_pc = 1;
 		note_run_start();
+		/* What the entries reported, and what they are charged against the
+		 * host's budget: that and, for each entry, the unpaid run it may
+		 * have started with, and the instructions the engine stepped. */
 		std::size_t total = 0;
+		std::size_t spent = 0;
+		/* Whether an entry ran an instruction (or the engine stepped one) in
+		 * this call; an entry that ends where it began having reported
+		 * nothing did not. */
+		bool advanced = false;
 		const auto first = cpu.pc;
 		for (;;) {
 			/* An open exclusive monitor (the JIT records it in
@@ -201,7 +230,7 @@ public:
 			cpu.access_fp_state();
 			cpu.gadget_indirect_miss = nullptr;
 			const auto entering = host.enter(cpu, hit,
-				Host::entry_budget() - total,
+				Host::entry_budget() - spent,
 				state.binder.cross(generation, code_changes));
 			if (!entering) {
 				note_refusal(Refusal::store_tracking);
@@ -213,6 +242,7 @@ public:
 			++entered;
 			const auto result = *entering;
 			total += static_cast<std::size_t>(result.retired);
+			spent += static_cast<std::size_t>(result.retired) + aot_unpaid_run;
 			/* The entry has changed the guest: whatever unwinds from here
 			 * (the engine's catch adds `executed` to the request's count)
 			 * must carry what the entries retired. */
@@ -269,6 +299,8 @@ public:
 				}
 				step_end(began);
 				total += stepped;
+				spent += stepped;
+				advanced = true;
 				if (stepping.event != ::uml::cpu::EngineEvent::continued) {
 					if (stepping.event ==
 					    ::uml::cpu::EngineEvent::memory_fault)
@@ -306,12 +338,14 @@ public:
 				give_up = diag::EngineReason::no_progress;
 #endif
 				break;
+			} else {
+				advanced = true;
 			}
 			/* What run_block checks on entry is rechecked here before the
 			 * next entry; any change returns to it. */
 			const auto now = darwin_uml_static_vm_execution_context_sequences(
 				host.execution_context());
-			if (total >= Host::entry_budget() || entered >= series_entries ||
+			if (spent >= Host::entry_budget() || entered >= series_entries ||
 			    host.single_step() ||
 			    now.execution_interrupt != 0U ||
 			    now.code_changes != code_changes ||
@@ -322,7 +356,12 @@ public:
 				break;
 		}
 		if (total == 0) {
-			if (cpu.pc == first) {
+			/* A call that ran nothing leaves the instruction to the engine.
+			 * One that ran unpaid entries (a cycle of them can come back to
+			 * where it began with nothing reported) returns for the
+			 * dispatcher's poll instead: the engine block that would follow
+			 * runs up to its own chain limit more before anything is read. */
+			if (cpu.pc == first && !advanced) {
 #if UML_AOT_DIAGNOSTICS
 				diag::note_engine_dispatch(state.binder, generation, first,
 					give_up);

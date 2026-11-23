@@ -3426,16 +3426,42 @@ GadgetExecutor::run_block_body(
 
 #if UML_AOT
 /* The instructions the entry loop runs before it returns to the dispatcher:
- * four times the engine's chaining limit (4096). An entry started below it
- * may end up to one unpaid run (RUN_LIMIT, 32) and two instructions past it,
- * so 16384 + 32 + 2 bounds how long a vCPU goes without polling. Whatever
- * waits for that return waits this long: interrupt and signal delivery, the
- * quiesce of a mapping change or shootdown, and the stop token. 16418
- * instructions are tens of microseconds, against the milliseconds of a timer
- * tick or an audio period. The JIT's host takes its own chaining limit
- * (4096) as its budget, so its bound is 4096 + 32 + 2 = 4130
- * (jit_executor_execution.cpp). */
+ * four times the engine's chaining limit (4096), counted as the budget the
+ * entries paid plus, for each entry, the unpaid run it may have started with
+ * (RUN_LIMIT, 32: an entry that lands at a word that is not a charge point
+ * pays nothing for the instructions up to the next one) and the instructions
+ * the engine stepped. The last entry may run to the end of what it was given,
+ * one unpaid run and two instructions more, so 16384 + 32 + 2 bounds how long
+ * a vCPU goes without polling, however many entries the loop makes: a call
+ * that ran any of them returns to the dispatcher, whatever it reported, and
+ * does not fall through to the engine's own block. Whatever waits for that
+ * return waits this long: interrupt and signal delivery, the quiesce of a
+ * mapping change or shootdown, and the stop token. 16418 instructions are
+ * tens of microseconds, against the milliseconds of a timer tick or an audio
+ * period. The loop is shared with the JIT's host (aot_entry_loop.hpp), which
+ * takes its own chaining limit (4096) as its budget, so its bound is
+ * 4096 + 32 + 2 = 4130 (jit_executor_execution.cpp).
+ *
+ * The count an entry reports, and so `total` and what the dispatcher sums, is
+ * the budget the entry spent, exact only in the layouts that count each
+ * instruction (UML_AOT_COUNT_RETIRED). A charge point pays for the run that
+ * follows it before the run executes, so an entry that leaves early (a system
+ * call, a fault, an instruction the engine steps) reports the paid rest of
+ * the run as retired, up to RUN_LIMIT for each charge point on its path (a
+ * guest RET pays 33), and an instruction the engine then steps is counted
+ * again by the step. A landing at a word that is not a charge point pays
+ * nothing, which leaves the instructions of its run (at most RUN_LIMIT) out
+ * of the count. An entry that ran reports at least one, except one that ends
+ * at a stepped instruction that does not retire (a fault, an illegal
+ * instruction), which reports what it paid: 0 after an unpaid prefix. A call
+ * that is retried after its step could not be built (the JIT's compilation of
+ * the block failed) may charge the charge point it paid before again. The
+ * count ends the dispatch slice, and nothing the guest can observe reads it,
+ * so a difference from the engine's count moves only the point at which the
+ * vCPU returns to the dispatcher. The differential test pins the number of
+ * each such path. */
 constexpr std::uint64_t aot_entry_budget = 16384;
+
 ::uml::cpu::EngineEvent GadgetExecutor::step_aot(
 	arm64::CpuState &cpu, StaticGuestMemory &memory, std::size_t &executed)
 {

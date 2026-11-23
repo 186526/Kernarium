@@ -1203,6 +1203,21 @@ class EntryTableTests(unittest.TestCase):
         return rewrite.build_unit(
             (0, "/aot-test/libaotfixture.so", str(self.path), False))
 
+    def test_a_generated_blob_passes_the_artifact_checks_of_its_table(
+            self) -> None:
+        # The native code forms the table's address itself and restarts a
+        # missed access through the table at its own word: the checks that
+        # hold a blob to both read the code the rewriter generates, in the
+        # product layout and the counting ones.
+        import release_artifact
+        for count, runs in ((False, False), (True, False), (True, True)):
+            unit = rewrite.build_unit(
+                (0, "/aot-test/libaotfixture.so", str(self.path), count,
+                 runs))
+            blob, _ = rewrite.build_blob([unit], self.layout, "native-table",
+                                         count, **RELEASE)
+            release_artifact.check_blob_layout(blob)
+
     @staticmethod
     def entries(unit: dict) -> dict[int, int]:
         at, words = unit["table_at"], unit["table_words"]
@@ -1639,6 +1654,14 @@ class CountingLayoutTests(unittest.TestCase):
         self.assertIsNotNone(jit_budget)
         self.assertIsNotNone(chain)
         self.assertEqual(int(jit_budget.group(1)), int(chain.group(1)))
+        # The shared entry loop charges each entry the unpaid run the rewriter
+        # allows.
+        loop = (pathlib.Path(__file__).resolve().parents[3] / "darwin" /
+                "cpu" / "arm64" / "aot" / "aot_entry_loop.hpp").read_text()
+        unpaid = re.search(
+            r"constexpr std::uint64_t aot_unpaid_run = (\d+);", loop)
+        self.assertIsNotNone(unpaid)
+        self.assertEqual(int(unpaid.group(1)), rewrite.RUN_LIMIT)
 
 
 class CrossRowTests(unittest.TestCase):
@@ -1938,8 +1961,11 @@ class RunPlanTests(unittest.TestCase):
             [(0, 12)], count_retired=True)
         counting = unit_words(library)
         self.assertGreater(len(counting), len(unit_words(plain)))
-        self.assertIn(A.movz(rewrite.T0, 2, 3), counting)
-        self.assertNotIn(A.movz(rewrite.T0, 2, 3), unit_words(plain))
+        # Each member counts itself where the retired count counts the
+        # instruction: the first with the run, the second on its own.
+        member = A.movz(rewrite.T0, 1, 3)
+        self.assertEqual(counting.count(member), 2)
+        self.assertNotIn(member, unit_words(plain))
 
 
 class CountTagsTests(unittest.TestCase):

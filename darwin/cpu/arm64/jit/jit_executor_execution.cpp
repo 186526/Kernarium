@@ -748,11 +748,21 @@ namespace {
 
 /* What one series of entries may charge before it returns to the dispatcher:
  * the JIT's own chain limit, so that rewritten code leaves a vCPU as quick to
- * stop and to interrupt as the JIT alone. An entry started below it may end
- * up to one unpaid run (RUN_LIMIT, 32) and two instructions past it, so
+ * stop and to interrupt as the JIT alone. The series charges each entry what
+ * it reported and the unpaid run (RUN_LIMIT, 32) it may have started with,
+ * and the last entry may end two instructions past what it was given, so
  * 4096 + 32 + 2 = 4130 instructions bound how long a vCPU goes without
- * polling (the gadget executor's bound, 16418, is four times the budget
- * and the same slack). */
+ * polling (the gadget executor's bound, 16418, is four times the budget and
+ * the same slack). The differential test holds both. A call that ran an
+ * entry returns to the dispatcher for the poll, whatever it reported. What
+ * the gadget executor's "fall through to the engine's block" is here is the
+ * block run_translated_block runs at the PC with its links, up to the same
+ * chain limit before anything is read: only a call that ran nothing goes on
+ * into it. A step is that block run alone (one_block, no links) in the call
+ * that found it, and the series ends after it. The count is the entries' and
+ * the step's own (executor.cpp states the contract): a call retried after its
+ * step could not be built may charge the charge point it paid before
+ * again. */
 inline constexpr std::uint64_t aot_entry_budget = maximum_chain_instructions;
 
 } // namespace

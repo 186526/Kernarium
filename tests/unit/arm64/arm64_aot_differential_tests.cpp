@@ -4611,33 +4611,62 @@ void a_crossing_on_a_pages_last_word_is_the_engines(const LibraryImage &image)
 	}
 }
 
-/* A system call inside rewritten code retires the instructions the engine
- * retires, the call among them: a paid run's count includes it and the
- * executor adds none. An entry that starts at a word no branch reaches is not
- * paid for and reports nothing, so the call itself is the one instruction
- * that retired. The fixture's SVC_ONE is a function of the one instruction;
- * SVC_PATH runs four to the call (bl, the callee's add and ret, the svc),
- * and its svc is also entered alone; SVC_TWICE is two calls in a row, the
- * second entered where the first left the PC. A layout that counts each
- * instruction (UML_AOT_COUNT_RETIRED) reports the engine's number; the
- * product's reports the budget the entry spent, which pays for a run in
- * advance and is never less. */
+/* The count of retired instructions an entry of rewritten code reports. A
+ * layout that counts each instruction (UML_AOT_COUNT_RETIRED) reports the
+ * engine's number, and so does every row here. The product's is the budget
+ * the entry spent (rewrite.py, _plan_charges): a charge point pays for the
+ * run that follows it before the run executes, and a landing at a word that
+ * is not a charge point pays nothing. An entry that leaves early reports the
+ * prepaid remainder as retired, the instruction the engine then steps is
+ * counted again by the step, and the instructions of an unpaid run are not
+ * in the count at all, though an entry that ran reports at least one, unless
+ * it ends at a stepped instruction that does not retire (the next test). No
+ * guest-visible state reads the count (it ends the dispatch slice), so each
+ * row pins the number the product reports, for the day it changes, and the
+ * whole is bounded by the entry bound.
+ *
+ * The rows are the paths on which the two differ and the ones on which they
+ * do not: SVC_ONE is a function of the one instruction; SVC_PATH runs four to
+ * the call (bl, the callee's add and ret, the svc), of which the return pays
+ * for 33; the svc of SVC_PATH entered alone and the second call of SVC_TWICE
+ * are runs no charge point pays for, so the system call is floored at one;
+ * SVC_HOP is entered at its unpaid call into a function of one call, which
+ * the call itself is not counted in; SVC_EDGE is a covered load that crosses
+ * two data pages on the last word of its page, which the engine steps after
+ * the entry paid for it, ending at a call no function covers; SVC_DOT is a
+ * reserved DOT, the engine's illegal instruction, after which the entry had
+ * paid for its call. */
 [[gnu::noinline]]
 void a_system_call_retires_once(const LibraryImage &image)
 {
 	struct Row final {
 		const char *what;
 		std::uint64_t at;
-		std::size_t retired;
+		/* x1 is the address of a load of eight bytes that crosses a page. */
+		bool crossing;
+		/* The row ends in a system call (the harness's finish), or at
+		 * the engine's illegal instruction. */
+		bool finishes;
+		std::size_t engine;
+		/* What the product layout reports. */
+		std::size_t product;
 		std::uint64_t pc_after;
 		std::uint64_t x0_after;
-		bool exact_in_product;
+		/* System calls the rewritten code leaves by (the engine runs the
+		 * others). */
+		std::uint64_t svc_exits;
 	};
 	const Row rows[] = {
-		{"a function of one svc", 0x6100, 1, 0x6104, 41, true},
-		{"call, add, ret, svc", 0x6110, 4, 0x6118, 42, false},
-		{"an entry at that svc, which no branch reaches", 0x6114, 1, 0x6118,
-			41, true},
+		{"a function of one svc", 0x6100, false, true, 1, 1, 0x6104, 41, 1},
+		{"call, add, ret, svc", 0x6110, false, true, 4, 36, 0x6118, 42, 1},
+		{"an entry at that svc, which no branch reaches", 0x6114, false, true,
+			1, 1, 0x6118, 41, 1},
+		{"an entry at an unpaid call into a function of one svc", 0x6144,
+			false, true, 2, 1, 0x6104, 41, 1},
+		{"a crossing load the engine steps, then an uncovered svc", 0x5ffc,
+			true, true, 2, 3, 0x6004, 41, 0},
+		{"a reserved DOT, then a svc", 0x6150, false, false, 0, 2, 0x6150, 41,
+			0},
 	};
 	const auto bias = Fixture::bias;
 	const auto base = arena_base(bias);
@@ -4647,6 +4676,10 @@ void a_system_call_retires_once(const LibraryImage &image)
 		auto c = make_case(rng, bias, row.at, false, true, base);
 		enterable(c);
 		c.cpu.registers[0] = 41;
+		if (row.crossing) {
+			c.kinds.assign(arena_pages + stack_pages, 2);
+			c.cpu.registers[1] = base + 3 * page_bytes - 4;
+		}
 		Environment ref_env{id, bias, image, SIZE_MAX};
 		Arena ref_arena{id, base};
 		Environment aot_env{id + 1, bias, image, SIZE_MAX};
@@ -4661,19 +4694,22 @@ void a_system_call_retires_once(const LibraryImage &image)
 		const auto st = aot::stats();
 		std::fprintf(stderr, "  %s: engine %zu, aot %zu retired\n", row.what,
 			want.retired, have.retired);
-		require(want.finished && have.finished);
+		require(want.finished == row.finishes &&
+			have.finished == row.finishes);
 		require(same(want, have, c));
 		require(want.cpu.pc == bias + row.pc_after);
 		require(want.cpu.registers[0] == row.x0_after);
-		require(want.retired == row.retired);
+		require(want.retired == row.engine);
 		/* It ran in rewritten code and left by the system call's exit. */
-		require(st.svc_exits == 1);
+		require(st.svc_exits == row.svc_exits);
 		require(st.poisoned == 0);
-		if (AOT_TEST_COUNT_RETIRED != 0 || row.exact_in_product)
+		/* The product layout reports the budget the entry spent, pinned per
+		 * row; the JIT host's entries report the same numbers. */
+		if (AOT_TEST_COUNT_RETIRED != 0)
 			require(have.retired == want.retired);
 		else
-			require(have.retired >= want.retired &&
-				have.retired <= entry_bound());
+			require(have.retired == row.product);
+		require(have.retired <= entry_bound());
 	}
 	/* Two calls in a row. The first entry is a function's and pays for both
 	 * words; the second starts where the first left the PC, at a word that
@@ -4695,11 +4731,9 @@ void a_system_call_retires_once(const LibraryImage &image)
 	require(same(want_first, have_first, c));
 	require(want_first.cpu.pc == bias + 0x6134);
 	require(want_first.retired == 1);
-	if (AOT_TEST_COUNT_RETIRED != 0)
-		require(have_first.retired == 1);
-	else
-		require(have_first.retired >= 1 &&
-			have_first.retired <= entry_bound());
+	/* The first call is the paid run's: the entry reports the budget of both
+	 * words. */
+	require(have_first.retired == (AOT_TEST_COUNT_RETIRED != 0 ? 1U : 2U));
 	const auto want = run_from(ref_env.executor, ref_env.memory,
 		ref_env.generation, ref_arena, want_first.cpu, max_blocks);
 	aot::set_enabled(true);
@@ -4716,6 +4750,164 @@ void a_system_call_retires_once(const LibraryImage &image)
 	require(have.retired == want.retired);
 	require(st.svc_exits == 2);
 	require(st.poisoned == 0);
+}
+
+/* An entry that lands at a word that is not a charge point (COUNT_ALTERNATING
+ * + 4, a load off x4) pays for nothing, and when the load after it (off x1,
+ * at a page nothing maps) faults in the engine's step, the entry reports
+ * what it paid, which is 0, where the engine retired the one load. The PC
+ * has moved, so the entry made progress and the loop does not hand it to the
+ * engine as one that did not (the no-progress test). */
+[[gnu::noinline]]
+void an_unpaid_run_before_a_stepped_fault_reports_what_was_paid(
+	const LibraryImage &image)
+{
+	const auto bias = Fixture::bias;
+	const auto base = arena_base(bias);
+	SplitMix rng{67};
+	auto c = make_case(rng, bias, 0x6214, false, true, base);
+	enterable(c);
+	c.kinds.assign(arena_pages + stack_pages, 2);
+	c.kinds[3] = 0;
+	c.cpu.registers[1] = base + 3 * page_bytes + 0x100;
+	c.cpu.registers[4] = base + 2 * page_bytes + 0x200;
+	Environment ref_env{4971, bias, image};
+	Arena ref_arena{4971, base};
+	Environment aot_env{4972, bias, image};
+	Arena aot_arena{4972, base};
+	aot::set_enabled(false);
+	const auto want = drive_on(ref_env.executor, ref_env.memory,
+		ref_env.generation, bias, ref_arena, c, max_blocks, {}, true);
+	aot::reset_stats();
+	aot::set_enabled(true);
+	const auto have = drive_on(aot_env.executor, aot_env.memory,
+		aot_env.generation, bias, aot_arena, c, aot_max_blocks, {}, true);
+	aot::set_enabled(false);
+	const auto st = aot::stats();
+	std::fprintf(stderr, "  an unpaid load, then a load that faults: engine "
+		"%zu, aot %zu retired\n", want.retired, have.retired);
+	require(!want.finished && !have.finished);
+	require(want.faults.size() == 1 && have.faults.size() == 1);
+	require(same(want, have, c));
+	require(want.cpu.pc == bias + 0x6218);
+	require(want.retired == 1);
+	require(st.enters == 1 && st.steps == 1);
+	require(have.retired == (AOT_TEST_COUNT_RETIRED != 0 ? 1U : 0U));
+}
+
+/* What a vCPU runs between two polls of the stop token is one call of
+ * run_block: the entries it makes one after another until the budget is
+ * spent. An entry that lands at a word that is not a charge point runs up to
+ * RUN_LIMIT instructions that nothing paid for, and a direct branch out of
+ * its library ends it, so the next entry is such a landing again. The
+ * fixture's BOUND_A is entered at its second word (23 adds to x3 and the
+ * branch), and the branch lands at the second word of BOUND_B in the image
+ * mapped again 1 MiB above (24 adds, then a loop of four instructions that
+ * counts x2 down x0). The loop is paid for and the two prefixes are not, so a
+ * loop that charged an entry only what it reported would run 16384 + 48
+ * instructions here, 14 over the bound. The registers count what ran. */
+[[gnu::noinline]]
+void a_series_of_unpaid_entries_stays_within_the_bound(
+	const LibraryImage &image)
+{
+	constexpr std::uint64_t other_offset = 0x10'0000; /* BOUND_OFFSET */
+	const auto bias = Fixture::bias;
+	const auto base = arena_base(bias);
+	SplitMix rng{83};
+	auto c = make_case(rng, bias, 0x6404, false, true, base);
+	enterable(c);
+	c.cpu.registers[0] = 1'000'000;
+	c.cpu.registers[2] = 0;
+	c.cpu.registers[3] = 0;
+	c.cpu.registers[30] = bias + stub_offset;
+	Environment env{4961, bias, image};
+	env.add_library(bias + other_offset, image);
+	Arena arena{4961, base};
+	aot::reset_stats();
+	aot::set_enabled(true);
+	const auto have = drive_on(env.executor, env.memory, env.generation, bias,
+		arena, c, 1);
+	aot::set_enabled(false);
+	const auto st = aot::stats();
+	const auto &registers = have.cpu.registers;
+	/* The adds of both prefixes, the branch, and each pass of the loop. */
+	const std::uint64_t ran = registers[3] + 1 + 4 * registers[2];
+	std::fprintf(stderr, "  a series of two unpaid entries and a loop: %llu "
+		"instructions ran, %zu reported, %llu entries (bound %llu)\n",
+		static_cast<unsigned long long>(ran), have.retired,
+		static_cast<unsigned long long>(st.enters),
+		static_cast<unsigned long long>(entry_bound()));
+	require(!have.finished && have.blocks == 1);
+	require(st.enters == 2 && st.poisoned == 0);
+	require(registers[3] == 47);
+	/* The series used its host's budget (a loop pass is four) and no more. */
+	require(ran + 256 > host_entry_budget());
+	require(ran <= entry_bound());
+	require(have.retired <= entry_bound());
+}
+
+/* A series of unpaid entries that comes back to where it began, with
+ * nothing reported, is still a series that ran: the call returns for the
+ * dispatcher's poll and does not hand the instruction at its start to the
+ * engine, whose block would run its own chain (thousands of instructions
+ * through cached code) before anything is read. The fixture's CYCLE_A and
+ * CYCLE_B are two unpaid paths of 32 instructions that branch to each other
+ * across two mappings 0xff000 apart, which puts their entries in one
+ * short-entry slot (neither is skipped as short); a product layout reports
+ * 0 for each, so 512 entries spend the budget and the PC is back at the
+ * first one with a total of 0. The engine's cache is warm for the cycle, so
+ * that a call that fell through would run on. The registers count what ran:
+ * 16384, within the bound of 16418, and one call. */
+[[gnu::noinline]]
+void a_cycle_of_unpaid_entries_returns_for_the_poll(const LibraryImage &image)
+{
+	constexpr std::uint64_t other_offset = 0xf'f000; /* CYCLE_OFFSET */
+	constexpr std::uint64_t cycle_a = 0x6600;         /* CYCLE_A */
+	const auto bias = Fixture::bias;
+	const auto base = arena_base(bias);
+	SplitMix rng{89};
+	auto c = make_case(rng, bias, cycle_a + 4, false, true, base);
+	enterable(c);
+	c.cpu.registers[2] = 0;
+	c.cpu.registers[3] = 0;
+	c.cpu.registers[30] = bias + stub_offset;
+	Environment env{4963, bias, image};
+	env.add_library(bias + other_offset, image);
+	Arena arena{4963, base};
+	/* The engine runs the cycle first, so that its blocks are cached. */
+	aot::set_enabled(false);
+	const auto warm = drive_on(env.executor, env.memory, env.generation,
+		bias, arena, c, 8);
+	require(!warm.finished && warm.blocks == 8);
+	aot::reset_stats();
+	aot::set_enabled(true);
+	const auto have = drive_on(env.executor, env.memory, env.generation, bias,
+		arena, c, 1);
+	aot::set_enabled(false);
+	const auto st = aot::stats();
+	const auto &registers = have.cpu.registers;
+	/* 31 adds and the branch of each path that completed. */
+	const std::uint64_t ran = registers[3] + registers[2] +
+		(registers[3] + registers[2]) / 31;
+	/* A layout that counts reports each entry's 32, and each entry is
+	 * charged those and the unpaid run of 32 besides. A series ends at the
+	 * entries its budget pays for or at its cap of entries, whichever comes
+	 * first (the cap, at either host's budget). */
+	const std::uint64_t per_entry = AOT_TEST_COUNT_RETIRED != 0 ? 64 : 32;
+	const std::uint64_t entries = std::min<std::uint64_t>(
+		host_entry_budget() / per_entry, aot_runtime::series_entries);
+	std::fprintf(stderr, "  a cycle of two unpaid entries: %llu instructions "
+		"ran, %zu reported, %llu entries (bound %llu)\n",
+		static_cast<unsigned long long>(ran), have.retired,
+		static_cast<unsigned long long>(st.enters),
+		static_cast<unsigned long long>(entry_bound()));
+	require(!have.finished && have.blocks == 1);
+	require(st.poisoned == 0);
+	require(ran <= entry_bound());
+	require(st.enters == entries);
+	require(ran == 32 * entries);
+	require(have.cpu.pc == bias + cycle_a + 4);
+	require(have.retired == (AOT_TEST_COUNT_RETIRED != 0 ? ran : 1U));
 }
 
 /* The layouts that count runs of accesses (UML_AOT_COUNT_RUNS) and tagged
@@ -4741,11 +4933,19 @@ void a_counted_access_is_counted_once(const LibraryImage &image)
 		 * point. */
 		std::array<long, 3> tags;
 		std::array<long, 3> runs;
+		/* The second load of the pair is at the first byte of a page nothing
+		 * maps: the engine runs it and faults, and the entry has not counted
+		 * it as a member of its run. What the entries counted is the first
+		 * load; the second and the call after the page is repaired are the
+		 * engine's. */
+		bool faults{};
 	};
 	const Row rows[] = {
 		{"two loads off one tagged base", 0x6200, 3, {2, 2, 0}, {1, 0, 2}},
 		{"tagged, untagged, tagged", 0x6210, 4, {3, 2, 2}, {-1, -1, -1}},
 		{"untagged, then tagged", 0x6230, 3, {2, 1, 1}, {-1, -1, -1}},
+		{"two loads, the second at an unmapped page", 0x6200, 3,
+			{-1, -1, -1}, {1, 1, 1}, true},
 	};
 	const auto bias = Fixture::bias;
 	const auto base = arena_base(bias);
@@ -4758,6 +4958,10 @@ void a_counted_access_is_counted_once(const LibraryImage &image)
 		c.cpu.registers[1] = (std::uint64_t{0x2a} << 56) |
 			(base + 2 * page_bytes + 0x100);
 		c.cpu.registers[4] = base + 3 * page_bytes + 0x200;
+		if (row.faults) {
+			c.cpu.registers[1] = base + 3 * page_bytes - 8;
+			c.kinds[3] = 0;
+		}
 		Environment env{id, bias, image, SIZE_MAX};
 		Arena arena{id, base};
 		id += 1;
@@ -4776,10 +4980,10 @@ void a_counted_access_is_counted_once(const LibraryImage &image)
 				static_cast<unsigned long long>(st.run_crossings),
 				static_cast<unsigned long long>(st.run_members));
 			require(have.finished);
-			require(st.svc_exits == 1);
+			require(st.svc_exits == (row.faults ? 0U : 1U));
 			if (!warm)
 				require(st.refills > 0);
-			require(st.retired == row.instructions);
+			require(st.retired == row.instructions - (row.faults ? 2 : 0));
 			require(have.retired == row.instructions);
 			const auto &want = AOT_TEST_COUNT_TAGS != 0 ? row.tags : row.runs;
 			if (want[0] >= 0) {
@@ -7629,6 +7833,10 @@ int main(int argc, char **argv)
 		AOT_ROW(accesses_over_a_boundary_match_the_engine(image));
 		AOT_ROW(a_crossing_on_a_pages_last_word_is_the_engines(image));
 		AOT_ROW(a_system_call_retires_once(image));
+		AOT_ROW(an_unpaid_run_before_a_stepped_fault_reports_what_was_paid(
+			image));
+		AOT_ROW(a_series_of_unpaid_entries_stays_within_the_bound(image));
+		AOT_ROW(a_cycle_of_unpaid_entries_returns_for_the_poll(image));
 		AOT_ROW(a_counted_access_is_counted_once(image));
 		AOT_ROW(short_entries_are_left_to_the_engine(image));
 		AOT_ROW(a_series_of_entries_is_cut_off_at_its_cap(image));
