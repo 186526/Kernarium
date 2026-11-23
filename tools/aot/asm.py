@@ -273,6 +273,10 @@ def br(rn: int) -> int:
     return 0xd61f0000 | (rn << 5)
 
 
+def ret(rn: int) -> int:
+    return 0xd65f0000 | (rn << 5)
+
+
 def ldrb_zero_ext(rt: int, rn: int, imm: int) -> int:
     return ldrb_w(rt, rn, imm)
 
@@ -294,6 +298,10 @@ def _branch_reach(delta_words: int) -> int:
 
 def b_word(delta_words: int) -> int:
     return (0b000101 << 26) | _branch_reach(delta_words)
+
+
+def bl_word(delta_words: int) -> int:
+    return (0b100101 << 26) | _branch_reach(delta_words)
 
 
 def bcond_word(cond: int, delta_words: int) -> int:
@@ -377,7 +385,11 @@ class Assembler:
         self._w.frombytes(blob)
 
     def b(self, target: str) -> None:
-        self._sp[self._here()] = (_B, target)
+        self._sp[self._here()] = (_B, target, False)
+        self._w.append(0)
+
+    def bl(self, target: str) -> None:
+        self._sp[self._here()] = (_B, target, True)
         self._w.append(0)
 
     def bcond(self, cond: int, target: str) -> None:
@@ -445,7 +457,7 @@ class Assembler:
             here = 4 * len(out)
             if kind == _B:
                 delta = self._address(self._label_index(item[1])) - here
-                out.append(b_word(delta // 4))
+                out.append((bl_word if item[2] else b_word)(delta // 4))
                 last = position + 1
             elif kind == _ADRP:
                 rd, target = item[1], item[2]
