@@ -29,8 +29,8 @@ sys.path.insert(0, str(HERE.parents[1] / "support"))
 import asm as A  # noqa: E402
 import release_artifact as R  # noqa: E402
 from aot_blob import (  # noqa: E402
-    ENTER_AT, HASH_AT, HASH_SLOTS, HASHES_AT, RECORDS_AT, TABLE_AT,
-    UNIT_BYTES, b_word, layout_blob, unit_at)
+    ENTER_AT, HASH_AT, HASH_SLOTS, HASHES_AT, RECORD_FIELDS_AT, RECORDS_AT,
+    TABLE_AT, UNIT_BYTES, b_word, layout_blob, unit_at)
 
 RELEASE_ID = "20261201-los24-r99"
 SYSTEM_SHA = "ab" * 32
@@ -288,6 +288,37 @@ class BlobLayoutTests(unittest.TestCase):
             struct.pack_into("<i", b, record + 16, unit + HASHES_AT - record)
 
         self.refuses(into_the_hashes, "outside the unit's code and rows")
+
+    def test_page_hashes_before_the_entry_table_are_refused(self) -> None:
+        # The generator lays the page hashes out after the table, and a
+        # group's entries are code or rows, never hashes: hashes before the
+        # table (or over its last group) are no row, and code a group names
+        # there is bytes of a hash.
+        def hashes(at):
+            return lambda b: struct.pack_into(
+                "<I", b, RECORDS_AT + RECORD_FIELDS_AT + 52, unit_at(0) + at)
+
+        self.refuses(hashes(0x40), "do not follow the entry table")
+        self.refuses(hashes(HASHES_AT - 32), "do not follow the entry table")
+        # Where the generator puts them, and past them, they are accepted.
+        for at in (HASHES_AT, HASHES_AT + 0x100):
+            blob = layout_blob()
+            hashes(at)(blob)
+            R.check_blob_layout(bytes(blob))
+
+    def test_a_lookup_head_cut_short_by_the_table_is_refused(self) -> None:
+        # An ADRP into T0 in either of the last two words before the table
+        # has no room for the ADD and the shift after it.
+        def adrp_at(word):
+            def edit(blob):
+                unit = unit_at(0)
+                here = unit + 4 * word
+                struct.pack_into("<I", blob, here, A.adrp_word(
+                    R.NATIVE_T0, ((unit + TABLE_AT) >> 12) - (here >> 12)))
+            return edit
+
+        for word in (TABLE_AT // 4 - 2, TABLE_AT // 4 - 1):
+            self.refuses(adrp_at(word), "not the head of a lookup")
 
     def test_a_group_naming_a_row_of_branches_is_accepted(self) -> None:
         # The generator puts the rows after the table and the page hashes,

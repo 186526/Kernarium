@@ -304,13 +304,14 @@ def check_blob_layout(blob) -> None:
         if hashes < start or \
                 hashes + BLOB_PAGE_HASH_BYTES * pages > stop:
             broken("the stored page hashes are not inside the unit")
+        if hashes < table_at + BLOB_GROUP_RECORD * groups:
+            broken("the stored page hashes do not follow the entry table")
         table = bytes(blob[table_at:table_at + BLOB_GROUP_RECORD * groups])
         # An entry names code (before the table) or a row of branches (after
-        # the table and the page hashes, which the generator lays out last):
-        # never the table, the hashes or the gap between, and a group's
+        # the table and the page hashes, which the generator lays out in that
+        # order, rows last): never the table or the hashes, and a group's
         # entries lie in one of the two.
-        rows_from = max(hashes + BLOB_PAGE_HASH_BYTES * pages,
-                        table_at + BLOB_GROUP_RECORD * groups)
+        rows_from = hashes + BLOB_PAGE_HASH_BYTES * pages
         group = 0
         for *entries, relative in struct.iter_unpack("<16Bi", table):
             top = max(entries)
@@ -403,13 +404,15 @@ def _check_native_table(blob, start: int, table_at: int, words: int,
         broken("the unit has no native code before its entry table")
     code = memoryview(bytes(blob[start:start + 4 * count])).cast("I")
     lookups = 0
-    for index in range(count - 2):
+    for index in range(count):
         word = code[index]
         if (word & 0x9f00001f) == 0x90000000 | NATIVE_T0:
             # Nothing else forms an address in T0 by ADRP: one that does not
-            # head a lookup (a shifted ADD, another instruction after it)
-            # would read a table nothing checked.
-            if (code[index + 1] & 0xffc003ff) != \
+            # head a lookup (a shifted ADD, another instruction after it, or
+            # the end of the code before them) would read a table nothing
+            # checked.
+            if index + 2 >= count or \
+                    (code[index + 1] & 0xffc003ff) != \
                     0x91000000 | NATIVE_T0 << 5 | NATIVE_T0 or \
                     code[index + 2] != NATIVE_LSR_T2_T1_6:
                 broken(f"word {index} forms an address in T0 that is not "
