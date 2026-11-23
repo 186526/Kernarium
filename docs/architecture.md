@@ -810,7 +810,9 @@ through the executor's TLB and `StaticGuestMemory::fetch`.
   most `RUN_LIMIT` (32) instructions it may have started with, and then the
   last entry's own unpaid run and two more: 16418, the differential test's
   `entry_bound`, which runs the worst shape (two unpaid prefixes in separate
-  mappings, then a loop) and holds the instructions that ran to it. The
+  mappings, then a loop) and holds the instructions that ran to it. A call
+  that ran any entry returns to the dispatcher for its poll, whatever it
+  reported, and does not go on into the engine's own block. The
   executor goes on into the next entry only while nothing
   the dispatcher checks has changed (the interrupt, mapping and code-change
   sequences, SVCR, the FPCR trap enables). What waits for the vCPU to return

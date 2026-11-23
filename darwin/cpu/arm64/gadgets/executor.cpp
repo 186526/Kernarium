@@ -3447,7 +3447,9 @@ GadgetExecutor::run_block_body(
  * pays nothing for the instructions up to the next one). The last entry may
  * run to the end of what it was given, one unpaid run and two instructions
  * more, so 16384 + 32 + 2 bounds how long a vCPU goes without polling,
- * however many entries the loop makes. Whatever waits for that return waits
+ * however many entries the loop makes: a call that ran any of them returns
+ * to the dispatcher, whatever it reported, and does not fall through to the
+ * engine's own block. Whatever waits for that return waits
  * this long: interrupt and signal delivery, the quiesce of a mapping change
  * or shootdown, and the stop token. 16418 instructions are tens of
  * microseconds, against the milliseconds of a timer tick or an audio
@@ -3559,6 +3561,10 @@ std::optional<::uml::cpu::EngineEvent> GadgetExecutor::run_aot(
 	 * may have started with, and the instructions the engine stepped. */
 	std::size_t total = 0;
 	std::size_t spent = 0;
+	/* Whether an entry ran an instruction (or the engine stepped one) in
+	 * this call; an entry that ends where it began having reported nothing
+	 * did not. */
+	bool advanced = false;
 	const auto first = cpu.pc;
 	for (;;) {
 		/* An open exclusive monitor (the JIT records it in
@@ -3672,6 +3678,7 @@ std::optional<::uml::cpu::EngineEvent> GadgetExecutor::run_aot(
 			arm64::aot::step_end(began);
 			total += stepped;
 			spent += stepped;
+			advanced = true;
 			if (event != ::uml::cpu::EngineEvent::continued) {
 				if (event == ::uml::cpu::EngineEvent::memory_fault)
 					aot_->retry_pc = cpu.pc;
@@ -3701,6 +3708,8 @@ std::optional<::uml::cpu::EngineEvent> GadgetExecutor::run_aot(
 			give_up = diag::EngineReason::no_progress;
 #endif
 			break;
+		} else {
+			advanced = true;
 		}
 		/* What run_block checks on entry is rechecked here before the
 		 * next entry; any change returns to it. */
@@ -3716,7 +3725,12 @@ std::optional<::uml::cpu::EngineEvent> GadgetExecutor::run_aot(
 			break;
 	}
 	if (total == 0) {
-		if (cpu.pc == first) {
+		/* A call that ran nothing leaves the instruction to the engine. One
+		 * that ran unpaid entries (a cycle of them can come back to where
+		 * it began with nothing reported) returns for the dispatcher's poll
+		 * instead: the engine block that would follow runs up to its own
+		 * chain limit more before anything is read. */
+		if (cpu.pc == first && !advanced) {
 #if UML_AOT_DIAGNOSTICS
 			diag::note_engine_dispatch(aot_->binder, generation, first,
 				give_up);

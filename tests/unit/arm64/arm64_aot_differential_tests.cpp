@@ -4697,6 +4697,67 @@ void a_series_of_unpaid_entries_stays_within_the_bound(
 	require(have.retired <= entry_bound);
 }
 
+/* A series of unpaid entries that comes back to where it began, with
+ * nothing reported, is still a series that ran: the call returns for the
+ * dispatcher's poll and does not hand the instruction at its start to the
+ * engine, whose block would run its own chain (thousands of instructions
+ * through cached code) before anything is read. The fixture's CYCLE_A and
+ * CYCLE_B are two unpaid paths of 32 instructions that branch to each other
+ * across two mappings 0xff000 apart, which puts their entries in one
+ * short-entry slot (neither is skipped as short); a product layout reports
+ * 0 for each, so 512 entries spend the budget and the PC is back at the
+ * first one with a total of 0. The engine's cache is warm for the cycle, so
+ * that a call that fell through would run on. The registers count what ran:
+ * 16384, within the bound of 16418, and one call. */
+[[gnu::noinline]]
+void a_cycle_of_unpaid_entries_returns_for_the_poll(const LibraryImage &image)
+{
+	constexpr std::uint64_t other_offset = 0xf'f000; /* CYCLE_OFFSET */
+	constexpr std::uint64_t cycle_a = 0x6600;         /* CYCLE_A */
+	const auto bias = Fixture::bias;
+	const auto base = arena_base(bias);
+	SplitMix rng{89};
+	auto c = make_case(rng, bias, cycle_a + 4, false, true, base);
+	enterable(c);
+	c.cpu.registers[2] = 0;
+	c.cpu.registers[3] = 0;
+	c.cpu.registers[30] = bias + stub_offset;
+	Environment env{4963, bias, image};
+	env.add_library(bias + other_offset, image);
+	Arena arena{4963, base};
+	/* The engine runs the cycle first, so that its blocks are cached. */
+	aot::set_enabled(false);
+	const auto warm = drive_on(env.executor, env.memory, env.generation,
+		bias, arena, c, 8);
+	require(!warm.finished && warm.blocks == 8);
+	aot::reset_stats();
+	aot::set_enabled(true);
+	const auto have = drive_on(env.executor, env.memory, env.generation, bias,
+		arena, c, 1);
+	aot::set_enabled(false);
+	const auto st = aot::stats();
+	const auto &registers = have.cpu.registers;
+	/* 31 adds and the branch of each path that completed. */
+	const std::uint64_t ran = registers[3] + registers[2] +
+		(registers[3] + registers[2]) / 31;
+	/* A layout that counts reports each entry's 32, and each entry is
+	 * charged those and the unpaid run of 32 besides. */
+	const std::uint64_t per_entry = AOT_TEST_COUNT_RETIRED != 0 ? 64 : 32;
+	const std::uint64_t entries = entry_budget / per_entry;
+	std::fprintf(stderr, "  a cycle of two unpaid entries: %llu instructions "
+		"ran, %zu reported, %llu entries (bound %llu)\n",
+		static_cast<unsigned long long>(ran), have.retired,
+		static_cast<unsigned long long>(st.enters),
+		static_cast<unsigned long long>(entry_bound));
+	require(!have.finished && have.blocks == 1);
+	require(st.poisoned == 0);
+	require(ran <= entry_bound);
+	require(st.enters == entries);
+	require(ran == 32 * entries);
+	require(have.cpu.pc == bias + cycle_a + 4);
+	require(have.retired == (AOT_TEST_COUNT_RETIRED != 0 ? ran : 1U));
+}
+
 /* The layouts that count runs of accesses (UML_AOT_COUNT_RUNS) and tagged
  * accesses (UML_AOT_COUNT_TAGS) count each access once, where it completes,
  * however the TLB answers it: a miss that the refill thunk fills sends the
@@ -6712,6 +6773,7 @@ int main(int argc, char **argv)
 			an_unpaid_run_before_a_stepped_fault_reports_what_was_paid(
 				image);
 			a_series_of_unpaid_entries_stays_within_the_bound(image);
+			a_cycle_of_unpaid_entries_returns_for_the_poll(image);
 			a_counted_access_is_counted_once(image);
 			short_entries_are_left_to_the_engine(image);
 			admission_history_survives_changes_as_a_hint_only(image);

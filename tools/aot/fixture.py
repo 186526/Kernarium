@@ -879,6 +879,30 @@ for _at in range(1, 25):
     BOUND_CODE[BOUND_B + 4 * _at] = BOUND_ADD
 BOUND_FUNCTIONS = ((BOUND_A, 4 * 25), (BOUND_B, 4 * 30))
 
+# Two unpaid paths of 32 instructions that branch to each other, for a series
+# of entries that comes back to where it began with nothing reported.
+# CYCLE_A (entered at its second word) adds 31 times to x3 and branches into
+# CYCLE_B's second word, CYCLE_OFFSET away; CYCLE_B adds to x2 and branches
+# back to CYCLE_A's second word in the first mapping, so that the image mapped
+# at CYCLE_OFFSET above is the other half of the cycle. The offset puts the
+# two entries a multiple of 16 KiB apart, where they share a short-entry slot
+# (the slot is the word address modulo 4096) and neither is skipped as short.
+CYCLE_A = TEXT + 5 * PAGE + 0x600
+CYCLE_B = TEXT + 6 * PAGE + 0x600
+CYCLE_OFFSET = 0xff000
+CYCLE_ADD = 0x91000463                          # add x3, x3, #1
+CYCLE_ADD_B = 0x91000442                        # add x2, x2, #1
+CYCLE_CODE = {CYCLE_A: NOP,
+              CYCLE_A + 4 * 32: b(CYCLE_A + 4 * 32,
+                                  CYCLE_B + 4 + CYCLE_OFFSET),
+              CYCLE_B: NOP,
+              CYCLE_B + 4 * 32: b(CYCLE_B + 4 * 32,
+                                  CYCLE_A + 4 - CYCLE_OFFSET)}
+for _at in range(1, 32):
+    CYCLE_CODE[CYCLE_A + 4 * _at] = CYCLE_ADD
+    CYCLE_CODE[CYCLE_B + 4 * _at] = CYCLE_ADD_B
+CYCLE_FUNCTIONS = ((CYCLE_A, 4 * 33), (CYCLE_B, 4 * 33))
+
 # Loads off x1 (a tagged pointer) and x4 (an untagged one), then a system
 # call, for the layouts that count runs and tagged accesses: each access is
 # counted once, however the TLB answers it.
@@ -913,7 +937,8 @@ def eh_frame() -> bytes:
                         simd_functions() + pair_functions() +
                         reserved_functions() + cross_functions() +
                         ((LASTWORD_AT, 16),) + SVC_FUNCTIONS +
-                        COUNT_FUNCTIONS + BOUND_FUNCTIONS):
+                        COUNT_FUNCTIONS + BOUND_FUNCTIONS +
+                        CYCLE_FUNCTIONS):
         position = len(out)
         field = EH_FRAME + position + 8
         body = struct.pack("<Iii", position + 4, start - field, size)
@@ -962,7 +987,8 @@ def build() -> bytes:
         struct.pack_into("<I", text, address - TEXT, word)
     if CROSS_AT + len(cross_rows()) * CROSS_STEP > SVC_EDGE:
         raise ValueError("the page-crossing rows run into the system calls")
-    for address, word in {**SVC_CODE, **COUNT_CODE, **BOUND_CODE}.items():
+    for address, word in {**SVC_CODE, **COUNT_CODE, **BOUND_CODE,
+                          **CYCLE_CODE}.items():
         struct.pack_into("<I", text, address - TEXT, word)
     for index, word in enumerate(PLT_CODE):
         struct.pack_into("<I", text, PLT - TEXT + 4 * index, word)
