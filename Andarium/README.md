@@ -289,9 +289,11 @@ the iPad harness reads, as Debug does. A launch that sets no `ANDARIUM_` or
   [`scripts/check-release-archive.py`](scripts/check-release-archive.py), which
   refuses a handle that is not a handle of X and the placeholder of
   `Developer.local.xcconfig.example` in any letter case (no handle is no link);
-  a Send feedback receiver the mail cannot go to and the example receiver of
-  `Feedback.local.xcconfig.example` in any letter case (no receiver is no Send
-  feedback); a home, volume or temporary-directory path in the host code of the
+  a Send feedback receiver the mail cannot go to, the example receiver of
+  `Feedback.local.xcconfig.example` and any receiver at a domain RFC 2606 or
+  RFC 6761 reserves (example.com, .org and .net; the .example, .invalid,
+  .localhost and .test top-level domains) in any letter case (no receiver is
+  no Send feedback); a home, volume or temporary-directory path in the host code of the
   executable or of an embedded framework (the guest's sections are not host
   code); the linker's debug map in an embedded framework; a test bundle or the
   frameworks that run tests (XCTest, XCUIAutomation, Swift Testing and the
