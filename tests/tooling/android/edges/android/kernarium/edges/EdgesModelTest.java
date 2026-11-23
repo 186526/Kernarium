@@ -41,7 +41,7 @@ public final class EdgesModelTest {
         return "top=" + (i % 60) + ",28,189,73 bottom=322,68 rt=" + (100 + i / 60) + " rb=124 pad=37";
     }
 
-    private static final String[] BODIES = {Rig.ISLAND, Rig.ISLAND_RIGHT, Rig.CORNERS, body(7), body(61)};
+    private static final String[] BODIES = {Rig.ISLAND, Rig.ISLAND_RIGHT, Rig.CORNERS, Rig.FLAT, body(7), body(61)};
 
     private static final long[] TIMES = {1000, 5000, 6000, 120000, WINDOW - 1, WINDOW + 1, 12 * 60000};
 

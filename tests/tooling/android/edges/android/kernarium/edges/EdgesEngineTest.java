@@ -988,6 +988,68 @@ public final class EdgesEngineTest {
         same("v=1 n=boot g=- d=" + EdgesRequest.digest(canonical(ISLAND)) + " s=applied", close.ports.answer, "a read that ends in time is the shape");
     }
 
+    /**
+     * Review M3: the flat body (no cutout, no radius, no padding) is what a display shows with no overlay at all. A hard stop that
+     * empties the files of its slot leaves the slot enabled and the display as it was, so the boot says applied, which is true of
+     * the display; the invariant compares the display with the shape of the body the answer names, not the files. The empty slot
+     * left enabled cannot show a wrong shape later: it adds nothing to the display, a request for another body goes to the other
+     * slot and disables it, and a rollback onto it is the flat shape the record says.
+     */
+    private static void flatBodyOverEmptyFiles() {
+        String flatDigest = EdgesRequest.digest(canonical(Rig.FLAT));
+        Rig rig = new Rig();
+        same("applied", rig.apply(Rig.FLAT), "the flat body is applied");
+        String held = rig.durable.goodSlot();
+        rig.hardStop(held);
+        check(rig.ports.slots().enabled(held) && rig.ports.slots.get(held).empty, "the slot is enabled and its files are empty");
+        rig.engine.onBoot();
+        same("v=1 n=boot g=- d=" + flatDigest + " s=applied", rig.ports.answer, "the boot answers applied, which is true of the display");
+        rig.bootAnswerIsHonest("the flat body over empty files");
+        // The invariant passes for the right reason: it looks at the display. The same answer over a display that shows a corner fails it.
+        rig.ports.perturb = observed -> {
+            observed.radius[0] = 40;
+            observed.center[0] = new int[] {40, 40};
+        };
+        boolean caught = false;
+        try {
+            rig.bootAnswerIsHonest("a stray corner");
+        } catch (AssertionError expected) {
+            caught = true;
+        }
+        check(caught, "an applied answer for the flat body fails the oracle when the display shows a corner");
+        rig.ports.perturb = null;
+        // The boot read throws: lost. Two requests for the same body then answer applied and commit nothing, the empty slot stays
+        // enabled, and the display is the flat shape.
+        Rig thrown = new Rig();
+        thrown.apply(Rig.FLAT);
+        String slot = thrown.durable.goodSlot();
+        thrown.hardStop(slot);
+        thrown.ports.checkFails = new IllegalStateException("the display is not ready");
+        thrown.engine.onBoot();
+        same(LOST_AT_BOOT, thrown.ports.answer, "a boot read that throws says lost");
+        thrown.ports.checkFails = null;
+        int commits = thrown.ports.commitTimes.size();
+        same("applied", thrown.apply(Rig.FLAT), "the first request for the flat body");
+        same("applied", thrown.apply(Rig.FLAT), "and the second");
+        same(commits, thrown.ports.commitTimes.size(), "neither commits");
+        check(thrown.ports.slots().enabled(slot) && thrown.ports.slots.get(slot).empty, "the slot with the empty files is still enabled");
+        check(EdgesVerifier.mismatch(thrown.shapeOf(Rig.FLAT), thrown.ports.displayNow()) == null, "and the display shows the flat shape");
+        // A failed verification of another body rolls back onto the empty slot: the display is still the flat shape the record says.
+        thrown.ports.forcedMismatch = "no";
+        thrown.later(6000);
+        same("error:verify", thrown.apply(Rig.ISLAND), "another body that does not verify");
+        check(thrown.ports.enabledSlot().equals(slot), "the rollback is onto the slot with the empty files");
+        check(EdgesVerifier.mismatch(thrown.shapeOf(Rig.FLAT), thrown.ports.displayNow()) == null, "which shows the flat shape");
+        same(canonical(Rig.FLAT), thrown.durable.goodBody(), "and the record says the flat body");
+        // A body that verifies goes to the other slot and the empty one is disabled: the display is that body's shape.
+        thrown.ports.forcedMismatch = null;
+        thrown.later(6000);
+        same("applied", thrown.apply(Rig.ISLAND_RIGHT), "another body that verifies");
+        check(!thrown.ports.slots().enabled(slot) && !slot.equals(thrown.ports.enabledSlot()), "it is in the other slot, and the empty one is disabled");
+        check(EdgesVerifier.mismatch(thrown.shapeOf(Rig.ISLAND_RIGHT), thrown.ports.displayNow()) == null, "the display shows its shape");
+        thrown.invariants("a flat body over empty files", true);
+    }
+
     /** The same disagreements by the other ways a display can differ from the record. */
     private static void bootDisagreements() {
         // The shape of the other body: the slot in force carries a body that is not the recorded one.
@@ -1132,6 +1194,7 @@ public final class EdgesEngineTest {
         boot();
         bootAfterAHardStop();
         bootDisagreements();
+        flatBodyOverEmptyFiles();
         bootReadsOncePerBoot();
         bootReadIsBounded();
         repairAfterAHardStop();

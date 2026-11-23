@@ -17,6 +17,8 @@ final class Rig {
     static final String ISLAND = "top=0,28,189,73 bottom=322,68 rt=124 rb=124 pad=37";
     static final String ISLAND_RIGHT = "top=3,28,189,73 bottom=322,68 rt=124 rb=124 pad=37";
     static final String CORNERS = "top=- bottom=- rt=64 rb=64 pad=19";
+    /** No cutout, no radius, no padding: what the display shows when no overlay says anything. */
+    static final String FLAT = "top=- bottom=- rt=0 rb=0 pad=0";
 
     final FakePorts ports = new FakePorts();
     final MemoryStore store = new MemoryStore();
