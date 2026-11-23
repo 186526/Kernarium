@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-#if FEEDBACK_MAIL && !APP_STORE
+#if FEEDBACK_MAIL
 
 import AndariumCore
 import CoreGraphics
@@ -11,7 +11,7 @@ import ImageIO
 /// shape of Android's (a long log, short files, folders that hold one folder, a picture named
 /// `screenshot.png`, a file that is not text, a stored archive inside) with the record Andarium appends, every
 /// line invented. It is a real zip, written the way the app writes its own entries, so the viewer reads it as
-/// it reads a real report. The App Store product has none of it.
+/// it reads a real report.
 nonisolated enum SendFeedbackSampleReport {
     /// The name of the log, the longest text of the report.
     static let logName = "bugreport-lineage-2026-11-17-15-00-00.txt"

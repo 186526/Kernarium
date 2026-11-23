@@ -38,7 +38,6 @@ extension View {
                 .environment(app)
                 .statusBarHidden(app.virtualMachineRuns)
         }
-        #if !APP_STORE
         .task {
             // The Simulator preview opens it once Home or Settings has
             // settled, as a tap would; a sheet presented while its presenter
@@ -47,7 +46,6 @@ extension View {
             try? await Task.sleep(for: .milliseconds(1600))
             app.feedbackSheetOpen = true
         }
-        #endif
     }
 
     /// Presents the Send feedback sheet the boot screen's notice opens, from
@@ -60,7 +58,6 @@ extension View {
                 .environment(app)
                 .statusBarHidden(app.virtualMachineRuns)
         }
-        #if !APP_STORE
         .task {
             // The Simulator preview opens it over the boot screen once that has
             // settled; only `feedback-boot…` shots ask.
@@ -68,7 +65,6 @@ extension View {
             try? await Task.sleep(for: .milliseconds(1600))
             app.feedbackFromBoot = true
         }
-        #endif
     }
 }
 

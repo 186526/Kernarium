@@ -40,9 +40,7 @@ struct SendFeedbackServices {
     var runningSeconds: @MainActor (AppModel) -> Int? = { $0.driver?.runningSeconds() }
     /// The moment a file the sheet makes by itself is named for.
     var now: @MainActor () -> Date = { Date() }
-    #if !APP_STORE
-    // The Simulator preview's hooks. The App Store product has neither the
-    // properties nor the code that reads them.
+    // The Simulator preview's hooks.
     /// Opens the sheet once Home or Settings has settled, as a launch of the
     /// Simulator preview asks; never in the application.
     var previewOpensAtLaunch = false
@@ -51,7 +49,6 @@ struct SendFeedbackServices {
     var previewOpensOverBoot = false
     /// Runs when the sheet appears: the Simulator preview fills a draft with it.
     var previewPrepare: @MainActor (SendFeedbackModel) async -> Void = { _ in }
-    #endif
 }
 
 /// Where the receiver's address is read from.

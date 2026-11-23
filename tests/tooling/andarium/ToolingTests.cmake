@@ -65,6 +65,17 @@ uml_add_tooling_test(
     LABELS andarium
     TIMEOUT 60)
 
+# Send feedback is compiled in exactly when the build names a receiver, in Debug
+# and Release alike, and the preview never takes it: the resolved build settings
+# of the tracked project with and without a receiver.
+uml_add_tooling_test(
+    NAME andarium-feedback-receiver-setting
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/andarium/test_feedback_receiver_setting.py
+        --root ${PROJECT_SOURCE_DIR}
+    LABELS andarium
+    TIMEOUT 240)
+
 # The release build refuses an embedded artifact that is behind the commit it
 # archives; the fixtures build a repository, a staged system and an application
 # with a kernel carrying a banner and a configuration, and change one thing each.

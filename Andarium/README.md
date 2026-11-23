@@ -293,6 +293,9 @@ the iPad harness reads, as Debug does. A launch that sets no `ANDARIUM_` or
   a linked test-support library (`AndariumCoreTestSupport`). It refuses an
   update address the notice cannot read and the example host of
   `Update.local.xcconfig.example` (see [Update notice](#update-notice)).
+- [Send feedback](#send-feedback) is carried by Release and Debug alike when
+  the receiver is in the ignored `Config/Feedback.local.xcconfig`; an archive
+  made without it has none, and its Info is the plain button.
 
 An archive is made after the steps of [Build](#build), with
 `xcodebuild -project Andarium/Andarium.xcodeproj -scheme Andarium archive`.
@@ -307,20 +310,18 @@ uptime for its thermal report, which its manifest does not declare.
 
 Home's toolbar menu and a running session's Settings open a sheet that writes
 an email to the developer (`Shared/Feedback/`, the system's Mail composer sends
-it). It is compiled in, under the `FEEDBACK_MAIL` condition, only in an AppStore
-or TestFlight build whose ignored `Config/Feedback.local.xcconfig` (from
-`Feedback.local.xcconfig.example`) names the receiver, so a fork, a sideload or
-a Debug or Release build holds none of it, and every configuration's bundle
-check says whether it does: it also fails on the local receiver's bytes in any
-file of a bundle that does not name it (never printing it), and on an
-`Info.plist` whose values differ from `Config/Info.plist` (the preprocessing
-changes the keys of these features alone).
-Tests and captures turn it on in a Debug build with
-`FEEDBACK_ADDRESS=feedback@example.com` on the `xcodebuild` line, which the
-bundle check accepts in Debug alone; `AndariumPreview` takes that arrangement
-only, never the local receiver, and its hooks into the sheet are not in the
-AppStore product. Its logic (`Shared/Feedback/Logic`) is also built, and
-tested, by AndariumCore's tests through a symlinked target no product links.
+it). It is compiled in, under the `FEEDBACK_MAIL` condition, exactly when the
+build names a receiver: the ignored `Config/Feedback.local.xcconfig` (from
+`Feedback.local.xcconfig.example`) sets `FEEDBACK_RECEIVER`, and
+`FEEDBACK_ADDRESS` takes it in Debug and Release alike, so a sideload build
+made by a maker who names one has the sheet, and a fork or a clone holds none
+of it and no address (Info is then the plain button). The address reaches the
+build in `Info.plist` alone. Tests and captures state
+`FEEDBACK_ADDRESS=feedback@example.com` on the `xcodebuild` line, which wins
+over the local file, so none of them carries the maker's receiver;
+`AndariumPreview` takes that arrangement only, never the local receiver. Its
+logic (`Shared/Feedback/Logic`) is also built, and tested, by AndariumCore's
+tests through a symlinked target no product links.
 The feature's words are looked up in the `Feedback` string table (zh-Hans,
 zh-Hant and ja are in [Languages](#languages)); the mail's subject prefix and
 its information block are English whatever the interface language, and the bug

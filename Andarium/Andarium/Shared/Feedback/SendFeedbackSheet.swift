@@ -206,9 +206,7 @@ struct SendFeedbackSheet: View {
             // task runs again if the view is rebuilt, and the model remembers.
             model.offerStartLog()
             model.refuseAndroidPackagesInDraft()
-            #if !APP_STORE
             await model.app.feedbackServices.previewPrepare(model)
-            #endif
         }
         .onDisappear { model.close() }
         .presentationSizing(.page)

@@ -12,7 +12,6 @@ import SwiftUI
 // Everything in it was written by the virtual machine, so it is shown as plain text and as a thumbnail, read
 // on demand by the bounded reader of `Logic/`.
 
-#if !APP_STORE
 /// Where the Simulator preview takes the pages: the entry it opens (the name the archive gives it), and the
 /// place the text's thumb is held at (`FeedbackPreview`).
 @MainActor
@@ -20,7 +19,6 @@ enum SendFeedbackViewerPreview {
     static var target: String?
     static var thumb: Double?
 }
-#endif
 
 /// The words of the counts, which agree with the number in English.
 enum SendFeedbackViewerWords {
@@ -134,10 +132,8 @@ struct SendFeedbackFolderPage: View {
         case entry(SendFeedbackArchiveTree.File)
     }
 
-    #if !APP_STORE
     @State private var auto: Route?
     @State private var hopped = false
-    #endif
 
     var body: some View {
         let level = reader.tree.level(at: path)
@@ -168,7 +164,6 @@ struct SendFeedbackFolderPage: View {
         }
         .navigationTitle(Text(verbatim: title))
         .navigationBarTitleDisplayMode(.inline)
-        #if !APP_STORE
         .navigationDestination(item: $auto) { destination($0) }
         .task {
             // The Simulator preview opens the pages down to the entry it names.
@@ -181,7 +176,6 @@ struct SendFeedbackFolderPage: View {
                 auto = .entry(file)
             }
         }
-        #endif
     }
 
     @ViewBuilder

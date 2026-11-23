@@ -75,11 +75,7 @@ extension AppModel {
     }
 
     private static var buildConfiguration: String {
-        #if TESTFLIGHT
-        "TestFlight"
-        #elseif APP_STORE
-        "AppStore"
-        #elseif DEBUG
+        #if DEBUG
         "Debug"
         #else
         "Release"

@@ -1659,7 +1659,7 @@ final class AppModel {
         }
         try FileManager.default.createDirectory(at: BugReportStaging.directory, withIntermediateDirectories: true)
         let file = BugReportStaging.directory.appendingPathComponent("bugreport-preview.zip")
-        #if FEEDBACK_MAIL && !APP_STORE
+        #if FEEDBACK_MAIL
         // A small made-up report the Send feedback viewer can read.
         try SendFeedbackSampleReport.write(to: file)
         #else

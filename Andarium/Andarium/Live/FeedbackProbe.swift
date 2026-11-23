@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-#if FEEDBACK_MAIL && !APP_STORE
+#if FEEDBACK_MAIL
 
 import UIKit
 
@@ -8,8 +8,7 @@ import UIKit
 /// feedback in the Simulator, which has no mail account, no guest to make a bug report and no composer:
 /// mail that can be sent, a stand-in composer (an alert that names the mail and ends it), and the
 /// preview's report in place of the guest's. The receiver is the example address of the arrangement
-/// (`FEEDBACK_ADDRESS=feedback@example.com` on the build line), never a local file's. An App Store build
-/// has none of it.
+/// (`FEEDBACK_ADDRESS=feedback@example.com` on the build line), never a local file's.
 @MainActor
 enum FeedbackProbe {
     static let environmentName = "ANDARIUM_FEEDBACK_PROBE"

@@ -602,11 +602,9 @@ struct SlowStartScreenTests {
         fixture.model.preparingDisk = true
         #expect(fixture.model.feedbackInformation().boot?.step == "System image")
         fixture.model.preparingDisk = false
-        #if !APP_STORE
         fixture.model.preparingJit = true
         #expect(fixture.model.feedbackInformation().boot?.step == "System image")
         fixture.model.preparingJit = false
-        #endif
     }
 
     @Test func withoutAReceiverTheNoticeHasStopAlone() async throws {

@@ -251,7 +251,6 @@ struct SendFeedbackTextFlowPage: View {
                     jumping = Task { await go(to: fraction) }
                 })
         }
-        #if !APP_STORE
         .task {
             // The Simulator preview shows the thumb held at a place.
             guard let thumb = SendFeedbackViewerPreview.thumb else { return }
@@ -259,7 +258,6 @@ struct SendFeedbackTextFlowPage: View {
             await go(to: thumb)
             held = thumb
         }
-        #endif
     }
 }
 

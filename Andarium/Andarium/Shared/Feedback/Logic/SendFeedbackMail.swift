@@ -30,10 +30,8 @@ nonisolated enum SendFeedbackMail {
         return head + separator + "\n" + information.text + "\n"
     }
 
-    /// Whether `address` can be a receiver. One strict shape, the one the
-    /// App Store bundle check holds the build's address to
-    /// (`Andarium/scripts/check-app-store-bundle.py`): a local part of 1 to 64
-    /// letters, digits and `. _ % + -` that starts and ends with a letter or
+    /// Whether `address` can be a receiver. One strict shape: a local part of
+    /// 1 to 64 letters, digits and `. _ % + -` that starts and ends with a letter or
     /// digit and has no two dots in a row, then `@`, then at least two
     /// dot-separated labels of letters, digits and hyphens (none starts or
     /// ends with a hyphen) whose last is two or more letters. Quotes, angle

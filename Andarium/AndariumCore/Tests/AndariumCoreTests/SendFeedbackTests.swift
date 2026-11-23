@@ -16,7 +16,7 @@ struct SendFeedbackTests {
         running: Int? = 2520
     ) -> SendFeedbackInformation {
         SendFeedbackInformation(
-            appVersion: "1.0", build: "9", configuration: "AppStore", deviceModel: "iPhone18,1",
+            appVersion: "1.0", build: "9", configuration: "Release", deviceModel: "iPhone18,1",
             systemVersion: "27.2", language: "en-US", virtualMachine: machine, androidRelease: "r20",
             runningSeconds: running, freeSpaceBytes: 44_700_000_000, thermalState: "nominal")
     }
@@ -48,7 +48,7 @@ struct SendFeedbackTests {
 
     @Test func theBodyIsTheDetailsASeparatorAndTheInformation() {
         let body = SendFeedbackMail.body(details: "  It stops.\nEvery time.  \n", information: information())
-        #expect(body.hasPrefix("It stops.\nEvery time.\n\n--\nApp: Andarium 1.0 (9), AppStore\n"))
+        #expect(body.hasPrefix("It stops.\nEvery time.\n\n--\nApp: Andarium 1.0 (9), Release\n"))
         #expect(body.hasSuffix("Thermal state: nominal\nFrame rate limit when hot: on\n"))
     }
 
@@ -66,8 +66,7 @@ struct SendFeedbackTests {
         }
     }
 
-    /// The same rules as the App Store bundle check's pattern
-    /// (tests/tooling/andarium/test_check_app_store_bundle.py holds the other half).
+    /// One strict shape, whatever the build's address says.
     @Test func anAddressIsOneStrictShape() {
         let longLocal = String(repeating: "a", count: 65) + "@example.com"
         let longLabel = "a@" + String(repeating: "b", count: 64) + ".com"
@@ -91,7 +90,7 @@ struct SendFeedbackTests {
 
     @Test func theInformationBlockNamesTheAppTheDeviceAndTheVirtualMachine() {
         #expect(information().lines == [
-            "App: Andarium 1.0 (9), AppStore",
+            "App: Andarium 1.0 (9), Release",
             "Device: iPhone18,1",
             "iOS: 27.2",
             "Language: en-US",
