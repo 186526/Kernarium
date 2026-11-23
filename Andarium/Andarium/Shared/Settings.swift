@@ -16,7 +16,9 @@ struct SessionSettingsSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @State private var importing = false
-    @State private var copied = false
+    /// The command whose copy button was pressed last, until its feedback ends.
+    @State private var copied: String?
+    @State private var copyReset: Task<Void, Never>?
     @State private var confirmingStop = false
     @State private var filesBarInset: CGFloat = 0
     @State private var filesBarHeight: CGFloat = 0
@@ -399,19 +401,24 @@ struct SessionSettingsSheet: View {
                 Spacer(minLength: 0)
                 Button {
                     UIPasteboard.general.string = command
-                    withAnimation(.snappy) { copied = true }
-                    Task {
+                    withAnimation(.snappy) { copied = command }
+                    // The feedback of an earlier press does not end this one's.
+                    copyReset?.cancel()
+                    copyReset = Task {
                         try? await Task.sleep(for: .seconds(1.6))
-                        withAnimation(.snappy) { copied = false }
+                        guard !Task.isCancelled else { return }
+                        withAnimation(.snappy) { copied = nil }
                     }
                 } label: {
-                    Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                    Image(systemName: copied == command ? "checkmark" : "doc.on.doc")
                         .font(.system(size: 15, weight: .semibold))
                         .contentTransition(.symbolEffect(.replace))
                         .frame(width: 36, height: 36)
                 }
                 .buttonStyle(.borderless)
-                .accessibilityLabel(copied ? "Copied" : "Copy command")
+                .accessibilityLabel(copied == command ? "Copied" : "Copy command")
+                // Two rows have this button: the command tells them apart.
+                .accessibilityValue(command)
             }
             .padding(.leading, 14)
             .padding(.trailing, 4)
