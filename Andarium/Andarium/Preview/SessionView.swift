@@ -106,7 +106,6 @@ struct SessionView: View {
                 // The study screens draw the notices themselves (`NoticeStudy.swift`).
                 switch NoticeStudy.current {
                 case .notices: NoticeStudyColumn()
-                case .buttons: NoticeButtonColumn()
                 case nil: SessionNoticesOverlay()
                 }
             }

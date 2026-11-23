@@ -408,7 +408,7 @@ struct AppEntry {
              "session-power", "session-setup", "session-off", "session-left", "session-volume",
              "session-graphics-notice", "session-thermal-notice", "session-network-cellular", "session-network-wifi",
              "session-camera-notice", "session-camera-off-notice", "session-thermal-alert", "session-thermal-off",
-             "session-notices", "session-notice-buttons":
+             "session-notices":
             model.session.showStats = screen == "session-stats"
             model.session.sideKeysOpen = ["session-open", "session-off", "session-left", "session-volume"].contains(screen)
             model.sessionPreset = SessionPreset(
@@ -498,6 +498,8 @@ struct AppEntry {
             case "space-pause-running": SpacePause(freeBytes: 820 * Limits.bytesPerMiB, stage: .notPaused)
             default: SpacePause(freeBytes: 820 * Limits.bytesPerMiB)
             }
+            // A measuring run reads the card's words from the frames this writes.
+            Task { await NoticeReport.write(after: .seconds(1.5)) }
         case let name where name.hasPrefix("files"):
             MockGuestFiles.present(name, browser: browser, files: files, model: model)
         case "recovery", "recovery-open":
