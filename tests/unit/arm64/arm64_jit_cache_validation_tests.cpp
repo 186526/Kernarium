@@ -538,6 +538,7 @@ void arena_reset_discards_saved_validation_words()
 		JitExecutorDiagnosticsOptions{
 			.reuse_validated_stale_blocks = true,
 			.code_arena_size = 16U * 1024U,
+			.saved_word_capacity = 4,
 		}};
 	StaticGuestMemory memory;
 	arm64::CpuState cpu{};
@@ -555,16 +556,24 @@ void arena_reset_discards_saved_validation_words()
 	require(diagnostics.arena_resets == 1);
 	const auto translations = diagnostics.translations;
 	const auto attempts = diagnostics.validation_attempts;
+	/* The arena held four words, so the blocks before the reset ran out of
+	 * them; the block that triggered the reset is the first after it. */
+	const auto shortfalls = diagnostics.saved_word_shortfalls;
+	require(shortfalls > 0);
 
-	cpu.pc = base;
-	require(run_once(executor, memory, generation, cpu).event ==
-		::uml::cpu::EngineEvent::system_call);
+	for (std::size_t block = 0; block < 3; ++block) {
+		cpu.pc = base + block * sizeof(std::uint32_t);
+		require(run_once(executor, memory, generation, cpu).event ==
+			::uml::cpu::EngineEvent::system_call);
+	}
 	diagnostics = executor.cache_validation_diagnostics();
-	require(diagnostics.translations == translations + 1U);
+	require(diagnostics.translations == translations + 3U);
 	require(diagnostics.validation_attempts == attempts);
-	/* The saved words of the discarded blocks went with them: thousands of
-	 * blocks, then a reset, never ran out of words. */
-	require(diagnostics.saved_word_shortfalls == 0);
+	/* The saved words of the discarded blocks went with them: the four
+	 * blocks since the reset fill the arena exactly, so none of them ran
+	 * out of words. An arena that kept its words across the reset would
+	 * refuse them all. */
+	require(diagnostics.saved_word_shortfalls == shortfalls);
 }
 
 void full_saved_word_arena_runs_blocks_unvalidated()
