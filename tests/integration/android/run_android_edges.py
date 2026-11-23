@@ -38,7 +38,8 @@ the macOS launcher (tools/boot_android.py) at the display the fixture names (--d
   HARD_STOP_TOLERANCE_SECONDS, and the delay of each stop is reported), --hard-stops times: the files of the overlay may
   be empty at the next start while the overlay manager lists it enabled, so every boot answer of the start (the helper
   answers at both boot broadcasts) and the display as it was when that answer appeared must agree (`applied` with the
-  whole shape, its cutout, corners, centres and padding, or `lost` without it), a check after a `lost` answers `lost`,
+  whole shape, its cutout, corners, centres and padding, or `lost` without it; an answer whose display was not read as it
+  appeared is unverified and fails the run, and no later dump stands in for it), a check after a `lost` answers `lost`,
   and the request that follows puts the shape in force; a display with one body in the golden file starts from off;
 - the first request: a request written the moment `sys.boot_completed` shows, with no wait for the helper, is
   answered;
@@ -699,7 +700,8 @@ def settle_rotation(guest: "base.Guest", rotation: int, seconds: float = 10.0) -
 @dataclasses.dataclass
 class BootLine:
     """One `n=boot` answer of the helper's start: its text, and the display as it was read just after the line was first seen
-    (None for a line that was not seen as it appeared, which the judgement then compares with the display after the start)."""
+    (None for a line that was not seen as it appeared or whose display read failed: the line is unverified, and no later
+    reading stands in for it)."""
     text: str
     observed: Observed | None
 
@@ -1322,9 +1324,10 @@ def boot_hints(run: Run) -> list[BootLine]:
     return lines
 
 
-def judge_boot_lines(lines: list[BootLine], after: Observed, expected: Expected, digest: str) -> list[str]:
+def judge_boot_lines(lines: list[BootLine], expected: Expected, digest: str) -> list[str]:
     """What is wrong with the boot answers of one start: each is judged against the display as it was when the answer was
-    first seen, or against the display after the start where it was not seen then. An answer that said `applied` for an empty
+    first seen. An answer with no such observation (the watch missed it, or the read of the display failed) is unverified and
+    a failure: the display after the start is not what the answer was about. An answer that said `applied` for an empty
     display and was replaced by a truthful `lost` is a failure all the same."""
     problems = []
     for number, line in enumerate(lines, 1):
@@ -1332,11 +1335,12 @@ def judge_boot_lines(lines: list[BootLine], after: Observed, expected: Expected,
         if answer is None or answer["id"] != "boot":
             problems.append(f"boot answer {number} is not an n=boot line: {line.text!r}")
             continue
-        observed = line.observed if line.observed is not None else after
-        problem = boot_agreement_problem(answer, digest, mismatch(expected, observed) is None)
+        if line.observed is None:
+            problems.append(f"boot answer {number} ({line.text!r}): unverified, the display was not read as the answer appeared")
+            continue
+        problem = boot_agreement_problem(answer, digest, mismatch(expected, line.observed) is None)
         if problem is not None:
-            when = "as it was when the answer appeared" if line.observed is not None else "after the start"
-            problems.append(f"boot answer {number} ({line.text!r}): {problem} (the display {when})")
+            problems.append(f"boot answer {number} ({line.text!r}): {problem} (the display as it was when the answer appeared)")
     return problems
 
 
@@ -1356,7 +1360,8 @@ def check_boot_after_hard_stop(run: Run) -> None:
     time is counted from the answer, not from what the runner did after it), which can leave the overlay's files empty at the
     next start with the overlay manager still listing it enabled. Every boot answer of the start (the helper answers at
     both boot broadcasts, and the property keeps the last) is judged against the display as it was when that answer
-    appeared: `applied` for the shape the display shows, `lost` for a display that does not. A check after a `lost` answers
+    appeared: `applied` for the shape the display shows, `lost` for a display that does not; an answer whose display was not
+    read then is unverified and fails the check. A check after a `lost` answers
     `lost`, and the request that follows puts the shape in force again. Whether the files are lost is up to the writeback,
     so each stop is judged by what it left, and the run does not fail for a stop that left everything intact; it fails for a
     stop signal that came more than HARD_STOP_TOLERANCE_SECONDS later than it was timed to, which no longer tests the window."""
@@ -1387,7 +1392,7 @@ def check_boot_after_hard_stop(run: Run) -> None:
                           f"not {HARD_STOP_SECONDS:g} s to {HARD_STOP_SECONDS + HARD_STOP_TOLERANCE_SECONDS:g} s")
         answer = boot_answer_at_start(run)
         expected = expected_for(shape.body, run.display)
-        problems = judge_boot_lines(boot_hints(run), display_state(run.guest), expected, shape.digest)
+        problems = judge_boot_lines(boot_hints(run), expected, shape.digest)
         if problems:
             raise Failure(f"after a hard stop {delay:.2f} s after {shape.name}: " + "; ".join(problems)
                           + f" ({run.edges.property()!r})")

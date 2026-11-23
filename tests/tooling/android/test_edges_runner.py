@@ -870,7 +870,11 @@ class HardStopCheckHarness(unittest.TestCase):
                 events.append(f"stopped without a time {clock.now - seen:.2f} s after the answer")
             restarts.append((stop_at, seen, signalled if signalled is not None else clock.now))
             state["stop"] += 1
-            r.boot_watch = types.SimpleNamespace(lines=list(watch_lines[state["stop"]]) if watch_lines else [])
+            if watch_lines is None:
+                seen_lines = [runner.BootLine(boot_lines[state["stop"]], shown(captures[state["stop"]]))]
+            else:
+                seen_lines = list(watch_lines[state["stop"]])
+            r.boot_watch = types.SimpleNamespace(lines=seen_lines)
             events.append("restart")
             return signalled
 
@@ -956,13 +960,37 @@ class HardStopCheckTests(HardStopCheckHarness):
         self.assertIn("applied but the display shows nothing of the shape", str(raised.exception))
         self.assertIn("as it was when the answer appeared", str(raised.exception))
 
-    def test_a_boot_answer_the_watch_missed_is_taken_from_the_helpers_log_and_judged_after_the_start(self) -> None:
+    # A: an answer with no observation as it appeared is unverified, and no later dump stands in for it.
+    def test_a_boot_answer_the_watch_missed_is_unverified_and_fails_the_run(self) -> None:
         logged = (f"11-24 05:00:01.000   500   500 I KernariumEdges: v=1 n=boot g=- d={self.DIGEST} s=applied\n"
                   "11-24 05:00:02.000   500   500 I KernariumEdges: v=1 n=boot g=- d=- s=lost\n")
         with self.assertRaises(runner.Failure) as raised:
-            self.run_the_check(["v=1 n=boot g=- d=- s=lost"], ["dumpsys-display-no-cutout.txt"], logcat=logged)
+            self.run_the_check(["v=1 n=boot g=- d=- s=lost"], ["dumpsys-display-no-cutout.txt"], logcat=logged, watch_lines=[[]])
         self.assertIn("boot answer 1", str(raised.exception))
-        self.assertIn("after the start", str(raised.exception))
+        self.assertIn("unverified", str(raised.exception))
+        self.assertNotIn("after the start", str(raised.exception))
+
+    def test_a_boot_line_whose_display_read_failed_is_unverified_whatever_a_later_dump_shows(self) -> None:
+        # The line is truthful against the display after the start; it is still not judged by it.
+        for line, capture_name in ((f"v=1 n=boot g=- d={self.DIGEST} s=applied", "dumpsys-display.txt"),
+                                   ("v=1 n=boot g=- d=- s=lost", "dumpsys-display-no-cutout.txt")):
+            with self.assertRaises(runner.Failure) as raised:
+                self.run_the_check([line], [capture_name], watch_lines=[[runner.BootLine(line, None)]])
+            self.assertIn("unverified", str(raised.exception), line)
+
+    def test_one_unverified_line_among_verified_ones_fails_the_run(self) -> None:
+        verified = runner.BootLine("v=1 n=boot g=- d=- s=lost", display_of("dumpsys-display-no-cutout.txt"))
+        unread = runner.BootLine(f"v=1 n=boot g=- d={self.DIGEST} s=applied", None)
+        with self.assertRaises(runner.Failure) as raised:
+            self.run_the_check([f"v=1 n=boot g=- d={self.DIGEST} s=applied"], ["dumpsys-display.txt"], watch_lines=[[verified, unread]])
+        self.assertIn("boot answer 2", str(raised.exception))
+        self.assertIn("unverified", str(raised.exception))
+
+    def test_the_judgement_of_boot_lines_needs_the_observation_of_each(self) -> None:
+        expected = runner.expected_for(ISLAND, PHONE)
+        problems = runner.judge_boot_lines([runner.BootLine("v=1 n=boot g=- d=- s=lost", None)], expected, self.DIGEST)
+        self.assertEqual(len(problems), 1)
+        self.assertIn("unverified", problems[0])
 
     def test_two_truthful_answers_pass_and_a_changing_display_is_judged_at_each_time(self) -> None:
         # The first answer came while the display did not yet show the shape (lost, truthful then); the second after it did.
@@ -972,9 +1000,9 @@ class HardStopCheckTests(HardStopCheckHarness):
                                           watch_lines=[[first, second]])
         self.assertIn("restart", events)
         # Judged against the display after the start alone, the first would be a lie.
+        lie = runner.BootLine("v=1 n=boot g=- d=- s=lost", display_of("dumpsys-display.txt"))
         with self.assertRaises(runner.Failure):
-            self.run_the_check([f"v=1 n=boot g=- d={self.DIGEST} s=applied"], ["dumpsys-display.txt"],
-                               logcat="I KernariumEdges: v=1 n=boot g=- d=- s=lost\n")
+            self.run_the_check([f"v=1 n=boot g=- d={self.DIGEST} s=applied"], ["dumpsys-display.txt"], watch_lines=[[lie, second]])
 
     # R2 at the check: a boot that says applied for a display with the shape's cutout and radii but not its corners' centres or
     # its padding is judged as the lie it is.
