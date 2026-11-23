@@ -25,7 +25,11 @@ digest `artifact.json` records, so the generator verifies the artifact, takes
 each distinct notice once and lists them as the texts of one project that is
 shown only on the page of Android Open Source Project and only when the
 application embeds the framework (`parent`, `requires_framework`). The
-paragraph above the row is the application's own text.
+paragraph above the row is the application's own text. The resource records
+that digest as `generated_from.aot_licences_sha256`, so the archive check
+(scripts/check-embedded-artifacts.py --acknowledgements) refuses a list made
+from the notices of another artifact than the accepted one, and says to run
+this script again.
 
 Magisk and BusyBox: the Android release may carry Magisk's files (root) and,
 with them, BusyBox. Their projects are shown only where the release carries
@@ -70,6 +74,11 @@ DEVICE_CONTRACTS = (
     "ios-device-compression-arm64.tsv",
 )
 SCHEMA = 1
+# What the resource records of the release it was generated from: the SHA-256
+# of the AOT artifact's licences.json. scripts/check-embedded-artifacts.py
+# reads the same key.
+GENERATED_FROM = "generated_from"
+AOT_LICENCES_KEY = "aot_licences_sha256"
 AOT_FRAMEWORK = "UmlArm64Aot"
 TRANSLATED_ID = "aot-libraries"
 ACCEPTED_RELEASE = "android/lineage-24/metadata/accepted-release.env"
@@ -265,11 +274,13 @@ def notice_title(text: str) -> str:
     raise Problem("a translated library's notice has no text")
 
 
-def translated_notices(artifact: Path) -> list[dict[str, str]]:
+def translated_notices(artifact: Path) -> tuple[list[dict[str, str]], str]:
     """The distinct notices the artifact's libraries state, each once, in a
-    fixed order. A notice appears under the identifier the image's NOTICE
-    gives it; where one identifier has texts that differ only in white space
-    (a partition's NOTICE and an APEX's), the first in sorted order stands."""
+    fixed order, and the SHA-256 of the licences.json they were read from
+    (the one artifact.json records, which the verification has checked). A
+    notice appears under the identifier the image's NOTICE gives it; where one
+    identifier has texts that differ only in white space (a partition's NOTICE
+    and an APEX's), the first in sorted order stands."""
     try:
         release_artifact.verify(artifact, repo=ROOT, generator=False)
         licences = json.loads((artifact / "licences.json").read_text(encoding="utf-8"))
@@ -287,7 +298,8 @@ def translated_notices(artifact: Path) -> list[dict[str, str]]:
         text = original.replace("\r\n", "\n").replace("\r", "\n").expandtabs(8).strip("\n")
         notices.append({"title": notice_title(text), "text": clean(text, text), "id": identifier})
     notices.sort(key=lambda notice: (notice["title"].lower(), notice["id"]))
-    return [{"title": notice["title"], "text": notice["text"]} for notice in notices]
+    digest = release_artifact.sha256_file(artifact / "licences.json")
+    return [{"title": notice["title"], "text": notice["text"]} for notice in notices], digest
 
 
 # --- the table --------------------------------------------------------------
@@ -542,13 +554,19 @@ def projects(texts: Texts, notices: list[dict[str, str]]) -> list[dict]:
     ]
 
 
-def build(texts: Texts, notices: list[dict[str, str]]) -> dict:
+def build(texts: Texts, notices: list[dict[str, str]], licences_sha256: str) -> dict:
     shared = shared_licenses(texts)
     table = projects(texts, notices)
     used = {name for project in table for name in project["licenses"]}
     if used != set(shared):
         raise Problem(f"shared licenses {sorted(set(shared) ^ used)} are unused or missing")
-    return {"schema": SCHEMA, "groups": GROUPS, "licenses": shared, "projects": table}
+    return {
+        "schema": SCHEMA,
+        GENERATED_FROM: {AOT_LICENCES_KEY: licences_sha256},
+        "groups": GROUPS,
+        "licenses": shared,
+        "projects": table,
+    }
 
 
 def render(document: dict) -> str:
@@ -579,6 +597,10 @@ def check_document(document: dict, frameworks: set[str], components: set[str]) -
     problems: list[str] = []
     if document.get("schema") != SCHEMA:
         problems.append(f"schema is {document.get('schema')!r}, expected {SCHEMA}")
+    generated = document.get(GENERATED_FROM)
+    digest = generated.get(AOT_LICENCES_KEY) if isinstance(generated, dict) else None
+    if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+        problems.append(f"{GENERATED_FROM}.{AOT_LICENCES_KEY} is not the SHA-256 of an AOT artifact's licences.json")
     groups = {group["id"] for group in document.get("groups", [])}
     licenses = document.get("licenses", {})
     seen: set[str] = set()
@@ -673,7 +695,8 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"acknowledgements.py: {problem}", file=sys.stderr)
             return 1 if problems else 0
         texts = Texts(args.source_root, args.kernel_source or kernel_source_from(ROOT))
-        document = build(texts, translated_notices(aot_artifact_directory(ROOT, args.aot_artifact)))
+        notices, licences_sha256 = translated_notices(aot_artifact_directory(ROOT, args.aot_artifact))
+        document = build(texts, notices, licences_sha256)
         problems = check_document(document, embedded_frameworks(), device_components())
         if problems:
             for problem in problems:

@@ -245,10 +245,14 @@ the iPad harness reads, as Debug does. A launch that sets no `ANDARIUM_` or
   artifact: an archive embeds `UmlArm64Aot.framework` (made by the packaging
   step when the runtime links it, and embedded only then) only when
   `android/lineage-24/metadata/accepted-aot.env` accepts it for archives, and
-  the framework's blob is the accepted one. A release that records no input trees, a
-  dirty input, or a staged or packaged artifact that is not the accepted one
-  (an unsigned proof image included) stops the archive; only the user decides to
-  ship pending changes, by naming the release ID in `PENDING_INPUTS_DECISION`.
+  the framework's blob is the accepted one. With `--acknowledgements` it also
+  refuses an Acknowledgements list that was not generated from the notices of
+  the accepted AOT artifact ([Acknowledgements](#acknowledgements)), whatever
+  the user decides about pending changes. A release that records no input
+  trees, a dirty input, or a staged or packaged artifact that is not the
+  accepted one (an unsigned proof image included) stops the archive; only the
+  user decides to ship pending changes, by naming the release ID in
+  `PENDING_INPUTS_DECISION`.
 - [Follow developer on X](#follow-developer-on-x) is carried by Release when
   the handle is in the ignored `Config/Developer.local.xcconfig` and the logo
   in the ignored `Config/Local/`. The same build phase runs
@@ -1303,7 +1307,11 @@ release the application carries has root (`requires_root`, answered from
 `AppModel.rootAvailable`): Magisk's page holds the GPL-3.0 text, which the
 generator takes from two upstream projects' own copies and refuses unless they
 agree, and each page says where the source of both is available (the Magisk
-project, at the tag of the version the release carries). The machine code
+project, at the tag of the version the release carries). The resource records
+the digest of the `licences.json` it was generated from
+(`generated_from.aot_licences_sha256`), and an archive build refuses a list
+whose digest is not the accepted AOT artifact's: run `scripts/acknowledgements.py`
+again. The machine code
 translated from the Android libraries (`UmlArm64Aot.framework`) carries its own
 notices: the generator reads the AOT artifact's `licences.json`
 (`--aot-artifact`, else the accepted artifact installed below

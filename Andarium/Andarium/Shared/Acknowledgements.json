@@ -1,5 +1,8 @@
 {
  "schema": 1,
+ "generated_from": {
+  "aot_licences_sha256": "8ddb1bc2b7be63e819c508126eda0ab6dd5aa147a26036990ef4071a3ed8ebb2"
+ },
  "groups": [
   {
    "id": "system",

@@ -887,6 +887,8 @@ class CheckTests(unittest.TestCase):
 AOT_DESCRIPTOR = release_artifact.ACCEPTED_DESCRIPTOR
 AOT_DIRECTORY = f"lineage24-mainline6.18-4k-{RELEASE_ID}"
 AOT_FRAMEWORK = "UmlArm64Aot"
+ACKNOWLEDGEMENTS = "Andarium/Andarium/Shared/Acknowledgements.json"
+GENERATOR = "Andarium/scripts/acknowledgements.py"
 
 
 def aot_blob(
@@ -1153,6 +1155,130 @@ class AotTests(unittest.TestCase):
         self.passes(result)
 
 
+    # --acknowledgements: the list the application shows was generated from
+    # the notices of the accepted AOT artifact.
+
+    def run_acknowledgements(self, *arguments: str, decision: str | None = None, app: bool = True):
+        return self.fixture.run("--aot", "--acknowledgements", *arguments, decision=decision, app=app)
+
+    def installed_digest(self) -> str:
+        return release_artifact.sha256_file(self.repo / ".build/android/aot" / AOT_DIRECTORY / "licences.json")
+
+    def acknowledge(self, digest: str | None = None, *, tree: bool = True, bundle: bool = True,
+                    document: dict | None = None) -> str:
+        """The list generated from the notices of the installed artifact, or of
+        one whose licences.json has `digest`, in the work tree (committed) and
+        in the application."""
+        digest = digest or self.installed_digest()
+        text = json.dumps(document if document is not None else {
+            "schema": 1, "generated_from": {"aot_licences_sha256": digest},
+            "groups": [], "licenses": {}, "projects": []})
+        if tree:
+            write(self.repo, ACKNOWLEDGEMENTS, text)
+            commit(self.repo, "regenerate the acknowledgements")
+        if bundle:
+            (self.fixture.app / "Acknowledgements.json").write_text(text, encoding="utf-8")
+        return digest
+
+    def test_a_list_generated_from_the_accepted_notices_passes(self) -> None:
+        self.accept("yes")
+        self.package_aot()
+        self.acknowledge()
+        result = self.run_acknowledgements()
+        self.passes(result)
+        self.assertIn("the Acknowledgements list the notices of the AOT artifact of", result.stdout)
+
+    def test_a_list_generated_from_other_notices_fails_naming_the_generator_and_no_decision_covers_it(self) -> None:
+        self.accept("yes")
+        self.package_aot()
+        stale = self.acknowledge("ab" * 32)
+        for decision in (None, f"aot-{RELEASE_ID}", RELEASE_ID):
+            with self.subTest(decision=decision):
+                result = self.run_acknowledgements(decision=decision)
+                self.fails(
+                    result, "the Acknowledgements list the notices of another AOT artifact",
+                    f"generated from licences.json {stale[:10]}", f"the accepted artifact's is {self.installed_digest()[:10]}",
+                    f"regenerate the list with {GENERATOR}", "then commit it")
+
+    def test_a_new_accepted_artifact_with_other_notices_makes_the_list_stale(self) -> None:
+        self.accept("yes")
+        self.package_aot()
+        self.acknowledge()
+        self.passes(self.run_acknowledgements())
+        # The next release's artifact states another notice; the list of the last one does not.
+        directory = self.repo / ".build/android/aot" / AOT_DIRECTORY
+        write(directory, "licences.json", json.dumps({
+            "release_id": RELEASE_ID,
+            "libraries": {"extra": "a notice that was not there"}}))
+        libraries, boot = release_artifact.library_list(self.repo)
+        description = release_artifact.write_description(directory, self.bound, libraries, boot, self.repo)
+        write(self.repo, AOT_DESCRIPTOR, release_artifact.render_accepted(
+            description, release_artifact.sha256_file(directory / "artifact.json"), "yes"))
+        commit(self.repo, "accept the next AOT artifact")
+        self.fails(self.run_acknowledgements(), "the Acknowledgements list the notices of another AOT artifact")
+        self.acknowledge()
+        self.passes(self.run_acknowledgements())
+
+    def test_the_applications_own_copy_is_the_one_compared(self) -> None:
+        self.accept("yes")
+        self.package_aot()
+        self.acknowledge(tree=True, bundle=False)
+        self.acknowledge("ab" * 32, tree=False)
+        self.fails(self.run_acknowledgements(), "another AOT artifact")
+        # With no application, the work tree's copy is read.
+        self.passes(self.run_acknowledgements(app=False))
+        self.acknowledge("cd" * 32, tree=True, bundle=False)
+        self.fails(self.run_acknowledgements(app=False), "another AOT artifact")
+
+    def test_a_list_that_records_no_digest_fails(self) -> None:
+        self.accept("yes")
+        self.package_aot()
+        for document in ({"schema": 1}, {"schema": 1, "generated_from": []},
+                         {"schema": 1, "generated_from": {"aot_licences_sha256": 7}}):
+            with self.subTest(document=document):
+                self.acknowledge(document=document)
+                self.fails(self.run_acknowledgements(), "record no digest of the AOT notices",
+                           "generated_from.aot_licences_sha256", f"regenerate the list with {GENERATOR}")
+
+    def test_an_application_without_a_list_fails(self) -> None:
+        self.accept("yes")
+        self.package_aot()
+        self.acknowledge(bundle=False)
+        self.fails(self.run_acknowledgements(), "cannot be compared", "Acknowledgements.json is unreadable")
+
+    def test_without_the_option_the_list_is_not_read(self) -> None:
+        self.accept("yes")
+        self.package_aot()
+        self.passes(self.run_check())
+
+    def test_the_option_needs_the_aot_artifact_named(self) -> None:
+        result = self.fixture.run("--acknowledgements")
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("name --aot too", result.stderr)
+
+    def test_an_application_that_may_not_carry_the_component_is_not_compared(self) -> None:
+        # The notices page is shown only where the framework is: with the
+        # switch at no and no framework, a list of other notices is no fault.
+        self.accept("no")
+        self.acknowledge("ab" * 32)
+        self.passes(self.run_acknowledgements())
+
+    def test_an_artifact_that_is_not_installed_cannot_be_compared_and_is_pending(self) -> None:
+        self.accept("yes", install=False)
+        self.package_aot()
+        self.acknowledge("ab" * 32)
+        result = self.run_acknowledgements()
+        self.fails(result, "is not installed")
+        self.assertIn("the Acknowledgements were not compared", result.stdout)
+
+    def test_an_uncommitted_list_fails(self) -> None:
+        self.accept("yes")
+        self.package_aot()
+        self.acknowledge()
+        write(self.repo, ACKNOWLEDGEMENTS, "{}\n")
+        self.fails(self.run_acknowledgements(), "uncommitted changes", ACKNOWLEDGEMENTS)
+
+
 class ConfigParityTests(unittest.TestCase):
     """The symbol check agrees with the kernel build's own (config-fragments.sh)."""
 
@@ -1247,6 +1373,8 @@ class BuildPhaseTests(unittest.TestCase):
         self.assertIn("--android-release", self.script)
         self.assertIn("--kernel android", self.script)
         self.assertIn("--aot", self.script)
+        # And that its Acknowledgements are those of the accepted AOT artifact.
+        self.assertIn("--aot --acknowledgements", self.script)
         # And that the application carries no AOT diagnostics build.
         self.assertIn("check-no-aot-diagnostics.py", self.script)
 
