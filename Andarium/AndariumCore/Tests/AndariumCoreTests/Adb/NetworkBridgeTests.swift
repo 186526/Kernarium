@@ -108,7 +108,9 @@ final class LoopbackGuest: GuestStreamOpener, @unchecked Sendable {
     }
 }
 
-/// A computer on the network: a TCP client of the bridge.
+/// A client of the bridge: a TCP connection from this machine's loopback (or,
+/// given an address, from its own LAN address), which is how a process of the
+/// device itself reaches the listener.
 final class Computer: @unchecked Sendable {
     let fd: Int32
     private var closed = false
@@ -282,33 +284,17 @@ struct FileIdentity: Equatable {
     }
 }
 
-/// The addresses of a device that is not the machine the tests run on: a
-/// computer that connects from this machine's loopback is another computer.
-let anotherDevice: @Sendable () -> [InterfaceAddress] = {
-    [InterfaceAddress(name: "en0", isActive: true, isLoopback: false, octets: [192, 0, 2, 10])]
-}
-
-/// A device table a test changes while a bridge reads it.
-final class DeviceTable: @unchecked Sendable {
-    private let lock = NSLock()
-    private var addresses: [InterfaceAddress]
-
-    init(_ addresses: [InterfaceAddress]) { self.addresses = addresses }
-
-    func set(_ addresses: [InterfaceAddress]) { lock.withLock { self.addresses = addresses } }
-    func read() -> [InterfaceAddress] { lock.withLock { addresses } }
-}
-
-/// The listener of ADB over network on loopback against a fake guest: bytes
-/// both ways, backpressure each way, half close, a failed stream, the limit of
-/// computers, stopping and a port in use.
+/// The listener of ADB over network against a fake guest: bytes both ways,
+/// backpressure each way, half close, a failed stream, the limit of clients,
+/// stopping and a port in use. Every client connects from the machine's own
+/// loopback, which is a client on the device itself, so each test also shows
+/// that such a client is served.
 @Suite(.timeLimit(.minutes(1)))
 struct AdbNetworkBridgeTests {
     private func started(
-        _ guest: LoopbackGuest, maxPeers: Int = 8
+        _ guest: LoopbackGuest, maxPeers: Int = AdbNetworkBridge.defaultMaxPeers
     ) throws -> (AdbNetworkBridge, UInt16) {
-        let bridge = AdbNetworkBridge(
-            port: 0, maxPeers: maxPeers, deviceAddresses: anotherDevice, opener: guest)
+        let bridge = AdbNetworkBridge(port: 0, maxPeers: maxPeers, opener: guest)
         return (bridge, try bridge.start())
     }
 
@@ -498,7 +484,7 @@ struct AdbNetworkBridgeTests {
         #expect(!bridge.isRunning && bridge.peerCount == 0)
         #expect(throws: AdbError.io(ECONNREFUSED)) { try Computer(port: port) }
         // The same port starts again.
-        let again = AdbNetworkBridge(port: port, deviceAddresses: anotherDevice, opener: guest)
+        let again = AdbNetworkBridge(port: port, opener: guest)
         #expect(try again.start() == port)
         again.stop()
     }
@@ -544,8 +530,8 @@ struct AdbNetworkBridgeTests {
             _ = release.wait(timeout: .now() + 60)
         }
         let (bridge, port) = try started(guest)
-        let computers = try (0..<3).map { _ in try Computer(port: port) }
-        let writers = computers.map { computer in
+        let clients = try (0..<3).map { _ in try Computer(port: port) }
+        let writers = clients.map { computer in
             Thread {
                 let block = patternData(64 * 1024, seed: 9)
                 while computer.send(block) {}
@@ -561,7 +547,7 @@ struct AdbNetworkBridgeTests {
         #expect(Date().timeIntervalSince(began) < 5)
         #expect(bridge.peerCount == 0)
         for _ in 0..<3 { #expect(guestEnded.wait(timeout: .now() + 10) == .success) }
-        for computer in computers {
+        for computer in clients {
             // What was in flight may be read; then the stream ends.
             var buffer = [UInt8](repeating: 0, count: 64 * 1024)
             var got = 1
@@ -606,55 +592,36 @@ struct AdbNetworkBridgeTests {
         let guest = LoopbackGuest(handler: LoopbackGuest.echo)
         let (first, port) = try started(guest)
         defer { first.stop() }
-        let second = AdbNetworkBridge(port: port, deviceAddresses: anotherDevice, opener: guest)
+        let second = AdbNetworkBridge(port: port, opener: guest)
         #expect(throws: AdbError.io(EADDRINUSE)) { try second.start() }
         #expect(!second.isRunning)
     }
 
-    // MARK: The device's own processes
+    // MARK: Clients on the device itself
 
-    private let loopbackInterface = InterfaceAddress(
-        name: "lo0", isActive: true, isLoopback: true, octets: [127, 0, 0, 1])
-
-    /// A connection from the device itself is closed at once and no stream to
-    /// the guest is opened for it.
-    private func expectRefused(table: @escaping @Sendable () -> [InterfaceAddress]) throws {
+    /// A process of the device, another application or the Mac's own adb for
+    /// the iPad build on a Mac, connects through the loopback address and
+    /// is carried to the guest like a computer on the network.
+    @Test func aClientOnTheDevicesLoopbackIsCarried() throws {
         let guest = LoopbackGuest(handler: LoopbackGuest.echo)
-        let bridge = AdbNetworkBridge(port: 0, deviceAddresses: table, opener: guest)
+        let bridge = AdbNetworkBridge(port: 0, opener: guest)
         let port = try bridge.start()
         defer { bridge.stop() }
-        let computer = try Computer(port: port)
-        // The computer may have written before it learns of the refusal.
-        _ = computer.send(Data("hello".utf8))
-        #expect(computer.sawEnd())
-        #expect(bridge.peerCount == 0)
-        #expect(guest.streamsOpened == 0)
+        let client = try Computer(port: port, address: 0x7F00_0001)
+        #expect(client.send(Data("ask".utf8)))
+        #expect(client.receive(count: 3) == Data("ask".utf8))
+        #expect(guest.streamsOpened == 1)
+        #expect(bridge.peerCount == 1)
+        client.finishSending()
+        #expect(client.sawEnd())
+        #expect(eventually { bridge.peerCount == 0 })
     }
 
-    @Test func aProcessOnTheDevicesLoopbackIsRefused() throws {
-        let loopback = loopbackInterface
-        try expectRefused { [loopback] }
-    }
-
-    @Test func aProcessThatConnectsFromTheDevicesOwnLanAddressIsRefused() throws {
-        // The peer address is what a process of the device shows when it
-        // connects to the Wi-Fi address: the Wi-Fi address itself.
-        let wifi = InterfaceAddress(name: "en0", isActive: true, isLoopback: false, octets: [127, 0, 0, 1])
-        try expectRefused { [wifi] }
-    }
-
-    @Test func aTableThatCannotBeReadRefusesEveryComputer() throws {
-        try expectRefused { [] }
-    }
-
-    @Test func theSystemsOwnTableRefusesTheLoopback() throws {
-        try expectRefused(table: LanAddress.interfaceAddresses)
-    }
-
-    @Test func theSystemsOwnLanAddressRefusesTheDevicesOwnConnection() throws {
-        // A computer that connects to the Wi-Fi address from this machine
-        // arrives from that address.
-        guard let text = LanAddress.current() else { return }
+    @Test(.enabled(if: LanAddress.current() != nil, "the machine has no local network address"))
+    func aClientThatConnectsToTheDevicesOwnLanAddressIsCarried() throws {
+        // A process of the device that connects to the Wi-Fi address arrives
+        // from that address itself.
+        let text = try #require(LanAddress.current())
         let parts = text.split(separator: ".").compactMap { UInt32($0) }
         guard parts.count == 4 else { return }
         let address = parts[0] << 24 | parts[1] << 16 | parts[2] << 8 | parts[3]
@@ -662,29 +629,37 @@ struct AdbNetworkBridgeTests {
         let bridge = AdbNetworkBridge(port: 0, opener: guest)
         let port = try bridge.start()
         defer { bridge.stop() }
-        let computer = try Computer(port: port, address: address)
-        #expect(computer.sawEnd())
-        #expect(guest.streamsOpened == 0)
-    }
-
-    @Test func aComputerElsewhereIsCarriedAndTheTableIsReadForEachConnection() throws {
-        let table = DeviceTable([loopbackInterface])
-        let guest = LoopbackGuest(handler: LoopbackGuest.echo)
-        let bridge = AdbNetworkBridge(port: 0, deviceAddresses: table.read, opener: guest)
-        let port = try bridge.start()
-        defer { bridge.stop() }
-        // The loopback is the device's own: refused, and the listener goes on.
-        let refused = try Computer(port: port)
-        #expect(refused.sawEnd())
-        #expect(guest.streamsOpened == 0)
-        // The device's addresses change; the same peer address is now another
-        // computer's.
-        table.set(anotherDevice())
-        let carried = try Computer(port: port)
-        #expect(carried.send(Data("ask".utf8)))
-        #expect(carried.receive(count: 3) == Data("ask".utf8))
+        let client = try Computer(port: port, address: address)
+        #expect(client.send(Data("ask".utf8)))
+        #expect(client.receive(count: 3) == Data("ask".utf8))
         #expect(guest.streamsOpened == 1)
         #expect(bridge.peerCount == 1)
+    }
+
+    @Test func clientsOnTheDeviceFillTheLimitOfEightAndNoMore() throws {
+        let guest = LoopbackGuest(handler: LoopbackGuest.echo)
+        let bridge = AdbNetworkBridge(port: 0, opener: guest)
+        let port = try bridge.start()
+        defer { bridge.stop() }
+        #expect(AdbNetworkBridge.defaultMaxPeers == 8)
+        var clients: [Computer] = []
+        for index in 0..<8 {
+            let client = try Computer(port: port)
+            let byte = Data([UInt8(index)])
+            #expect(client.send(byte) && client.receive(count: 1) == byte)
+            clients.append(client)
+        }
+        #expect(bridge.peerCount == 8)
+        // The ninth is closed at once, with no stream to the guest.
+        let ninth = try Computer(port: port)
+        #expect(ninth.sawEnd())
+        #expect(bridge.peerCount == 8 && guest.streamsOpened == 8)
+        // A place is free again when one of them leaves.
+        clients[3].close()
+        #expect(eventually { bridge.peerCount == 7 })
+        let tenth = try Computer(port: port)
+        #expect(tenth.send(Data("t".utf8)) && tenth.receive(count: 1) == Data("t".utf8))
+        #expect(guest.streamsOpened == 9)
     }
 }
 
@@ -737,42 +712,6 @@ struct LanAddressTests {
         ])
         #expect(found == nil)
         #expect(LanAddress.choose(from: []) == nil)
-    }
-
-    @Test func aPeerIsTheDevicesOwnWhenAnInterfaceHoldsItsAddress() {
-        let table = [
-            address("lo0", [127, 0, 0, 1], loopback: true),
-            address("en0", [192, 0, 2, 23]),
-            address("en1", [198, 51, 100, 8], active: false),
-            address("pdp_ip0", [10, 77, 3, 9]),
-        ]
-        #expect(LanAddress.isOwn([192, 0, 2, 23], among: table))
-        #expect(LanAddress.isOwn([198, 51, 100, 8], among: table))
-        #expect(LanAddress.isOwn([10, 77, 3, 9], among: table))
-        // The whole loopback block is the device's, not only the address the
-        // loopback interface holds.
-        #expect(LanAddress.isOwn([127, 0, 0, 1], among: table))
-        #expect(LanAddress.isOwn([127, 5, 6, 7], among: table))
-    }
-
-    @Test func aPeerElsewhereIsNotTheDevicesOwn() {
-        let table = [
-            address("lo0", [127, 0, 0, 1], loopback: true),
-            address("en0", [192, 0, 2, 23]),
-        ]
-        #expect(!LanAddress.isOwn([192, 0, 2, 24], among: table))
-        #expect(!LanAddress.isOwn([198, 51, 100, 8], among: table))
-        #expect(!LanAddress.isOwn([10, 0, 0, 1], among: table))
-        // Without a loopback interface in the table, loopback is not assumed.
-        #expect(!LanAddress.isOwn([127, 0, 0, 1], among: [address("en0", [192, 0, 2, 23])]))
-        #expect(!LanAddress.isOwn([192, 0, 2, 23], among: []))
-    }
-
-    @Test func anAddressThatIsNotFourOctetsCannotBeJudgedAndCountsAsOwn() {
-        let table = [address("en0", [192, 0, 2, 23])]
-        #expect(LanAddress.isOwn([], among: table))
-        #expect(LanAddress.isOwn([192, 0, 2], among: table))
-        #expect(LanAddress.isOwn([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 192, 0, 2, 23], among: table))
     }
 
     @Test func theDevicesOwnAddressesAreReadable() {

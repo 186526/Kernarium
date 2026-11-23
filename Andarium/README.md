@@ -1355,15 +1355,16 @@ is on. `AndariumCore/Adb` speaks the protocol.
   then.
 - **ADB over network** is off at every run and never persisted, and is
   available only while the guest's USB debugging is on. `AdbNetworkBridge`
-  listens on TCP 5555 and relays each computer to a fresh vsock stream, serving
-  at most 8 at once; it understands no byte of adb, so the guest's adbd
-  authenticates the computer. A connection whose peer address is one of the
-  device's own, loopback included, is closed at once, so no process of the
-  device (another application, or adb on the same Mac when Andarium runs on
-  that Mac) reaches the guest's adbd through the bridge; a computer on the
-  network, another Mac included, is served. iOS asks for Local Network access
-  once, through `NSLocalNetworkUsageDescription`. Nothing listens before the
-  toggle.
+  listens on IPv4 TCP 5555 and relays each client to a fresh vsock stream,
+  serving at most 8 at once; it understands no byte of adb, so the guest's adbd
+  authenticates the client and Android asks to allow each new key. Every
+  client is served alike wherever it connects from: a computer on the network,
+  and a process of the device itself (another application, or adb on the same
+  Mac when Andarium runs on that Mac) through 127.0.0.1 or the device's own
+  address; `::1` is not served. A client is answered only while Android runs,
+  which is while Andarium is in the foreground. iOS asks for Local Network
+  access once, through `NSLocalNetworkUsageDescription`. Nothing listens
+  before the toggle.
 - **Privacy.** The adb features add no required-reason API beyond the
   disk-space API with reason E174.1 (the start's own space check already uses
   it) and, for the file browser, the file-timestamp API: an import reads the

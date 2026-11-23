@@ -3,7 +3,7 @@
 import Darwin
 import Foundation
 
-/// Opens a stream to the guest's adbd for a computer that reached the
+/// Opens a stream to the guest's adbd for a client that reached the
 /// listener. The call blocks; the descriptor it returns is a connected
 /// `SOCK_STREAM` socket the caller owns.
 public protocol GuestStreamOpener: Sendable {
@@ -13,7 +13,7 @@ public protocol GuestStreamOpener: Sendable {
 /// ADB over the network: a listener on the device's network addresses whose
 /// every accepted connection is joined to a fresh stream to the guest's adbd.
 /// The bridge copies bytes both ways and understands none of them, so the
-/// guest's adbd does the authentication, and a computer whose key the guest
+/// guest's adbd does the authentication, and a client whose key the guest
 /// does not know gets the guest's own prompt.
 ///
 /// Every connection has two threads, one for each direction. A thread waits
@@ -26,25 +26,22 @@ public protocol GuestStreamOpener: Sendable {
 /// nothing to a TCP socket whose peer has already closed its end, so it
 /// cannot be what wakes a thread blocked in a write. When one side ends, the
 /// end passes on as a half close, and the connection goes when both
-/// directions are done. A computer that vanishes is found by TCP keepalive.
+/// directions are done. A client that vanishes is found by TCP keepalive.
 ///
-/// The bridge serves other computers. A connection whose peer address is one
-/// of the device's own (loopback included, and the Wi-Fi address reached from
-/// the device itself) comes from a process of the device, another application
-/// or, for the iPad build on a Mac, the Mac's own adb, and is closed at once
-/// without a stream to the guest. `deviceAddresses` supplies the addresses the
-/// device holds; an empty list is a table that could not be read and refuses
-/// every connection.
+/// Every peer is served alike, wherever it connects from: a computer on the
+/// network, and a process of the device itself, another application or, for
+/// the iPad build on a Mac, the Mac's own adb, reaching the listener through
+/// 127.0.0.1 or the device's own address. The listener is IPv4 only, so `::1`
+/// is not served.
 public final class AdbNetworkBridge: @unchecked Sendable {
     public static let defaultPort: UInt16 = 5555
-    /// The most computers connected at once. The runtime allows 32 open
+    /// The most clients connected at once. The runtime allows 32 open
     /// streams to the guest in all; the rest are for the app's own use.
     public static let defaultMaxPeers = 8
 
     private let port: UInt16
     private let maxPeers: Int
     private let opener: any GuestStreamOpener
-    private let deviceAddresses: @Sendable () -> [InterfaceAddress]
 
     private let lock = NSLock()
     private var running = false
@@ -56,21 +53,17 @@ public final class AdbNetworkBridge: @unchecked Sendable {
     private let threadsIdle = NSCondition()
     private var threads = 0
 
-    /// `port` 0 asks for any free port, which tests use. `deviceAddresses` is
-    /// read for each connection; the default lists the interfaces of the
-    /// device, and a test names the device's addresses itself.
+    /// `port` 0 asks for any free port, which tests use.
     public init(
         port: UInt16 = AdbNetworkBridge.defaultPort, maxPeers: Int = AdbNetworkBridge.defaultMaxPeers,
-        deviceAddresses: @escaping @Sendable () -> [InterfaceAddress] = LanAddress.interfaceAddresses,
         opener: any GuestStreamOpener
     ) {
         self.port = port
         self.maxPeers = maxPeers
-        self.deviceAddresses = deviceAddresses
         self.opener = opener
     }
 
-    /// The number of computers connected now.
+    /// The number of clients connected now.
     public var peerCount: Int { lock.withLock { links.count } }
 
     public var isRunning: Bool { lock.withLock { running } }
@@ -205,13 +198,7 @@ public final class AdbNetworkBridge: @unchecked Sendable {
                 if fds[0].revents != 0 { return }
                 continue
             }
-            var from = sockaddr_in()
-            var fromLength = socklen_t(MemoryLayout<sockaddr_in>.size)
-            let peer = withUnsafeMutablePointer(to: &from) { pointer in
-                pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                    accept(listener, $0, &fromLength)
-                }
-            }
+            let peer = accept(listener, nil, nil)
             if peer < 0 {
                 switch errno {
                 case EINTR, EAGAIN, ECONNABORTED, EPROTO:
@@ -224,27 +211,8 @@ public final class AdbNetworkBridge: @unchecked Sendable {
                     return
                 }
             }
-            guard isAnotherComputer(from, length: fromLength) else {
-                Darwin.close(peer)
-                continue
-            }
             admit(peer)
         }
-    }
-
-    /// Whether a connection came from a computer that is not the device
-    /// itself. Whatever cannot be told refuses.
-    private func isAnotherComputer(_ from: sockaddr_in, length: socklen_t) -> Bool {
-        guard length >= socklen_t(MemoryLayout<sockaddr_in>.size), from.sin_family == sa_family_t(AF_INET) else {
-            return false
-        }
-        let value = UInt32(bigEndian: from.sin_addr.s_addr)
-        let octets = [
-            UInt8(truncatingIfNeeded: value >> 24), UInt8(truncatingIfNeeded: value >> 16),
-            UInt8(truncatingIfNeeded: value >> 8), UInt8(truncatingIfNeeded: value),
-        ]
-        let own = deviceAddresses()
-        return !own.isEmpty && !LanAddress.isOwn(octets, among: own)
     }
 
     // MARK: Connections
@@ -273,7 +241,7 @@ public final class AdbNetworkBridge: @unchecked Sendable {
         let size = socklen_t(MemoryLayout<Int32>.size)
         _ = setsockopt(peer, SOL_SOCKET, SO_NOSIGPIPE, &on, size)
         _ = setsockopt(peer, IPPROTO_TCP, TCP_NODELAY, &on, size)
-        // A computer that went away without a word is found in about a minute.
+        // A client that went away without a word is found in about a minute.
         _ = setsockopt(peer, SOL_SOCKET, SO_KEEPALIVE, &on, size)
         var idle: Int32 = 30
         var interval: Int32 = 10
@@ -283,9 +251,9 @@ public final class AdbNetworkBridge: @unchecked Sendable {
         _ = setsockopt(peer, IPPROTO_TCP, TCP_KEEPCNT, &count, size)
     }
 
-    /// One computer's connection, on its own thread: open the guest's stream,
-    /// then carry bytes from the computer to the guest here and from the
-    /// guest to the computer on another.
+    /// One client's connection, on its own thread: open the guest's stream,
+    /// then carry bytes from the client to the guest here and from the guest
+    /// to the client on another.
     private func serve(_ link: Link) {
         let guest: Int32
         do {
