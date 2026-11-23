@@ -170,8 +170,14 @@ final class SideKeysIdleUITests: XCTestCase {
         let title = "Side keys opacity when idle"
         XCTAssertEqual(slider.label, title, "the slider carries the row's title")
         XCTAssertEqual(slider.value as? String, "60%", "the value the launch stated")
+        // A position between two steps snaps to one of them. (Where the drag
+        // lands differs a little between an iPhone and an iPad, so the test
+        // asks for a step, not for the nearest one.)
         slider.adjust(toNormalizedSliderPosition: 0.33)
-        XCTAssertEqual(slider.value as? String, "50%", "a position between steps snaps to one")
+        let snapped = (slider.value as? String).flatMap { Int($0.dropLast()) }
+        XCTAssertNotNil(snapped, "the slider's value is no percentage")
+        XCTAssertEqual((snapped ?? 1) % 10, 0, "a position between steps did not snap to one: \(snapped ?? -1)%")
+        XCTAssertTrue((30...60).contains(snapped ?? 0), "the slider went to \(snapped ?? -1)%, far from where it was set")
         slider.adjust(toNormalizedSliderPosition: 0)
         XCTAssertEqual(slider.value as? String, "20%", "the slider's floor")
         slider.adjust(toNormalizedSliderPosition: 1)
