@@ -7,13 +7,13 @@ import Testing
 import UIKit
 @testable import Andarium
 
-/// Home's "Use the whole inner screen" on a folding iPhone: the row is there only where the display folds, beside
+/// Home's "Whole screen" on a folding iPhone: the row is there only where the display folds, beside
 /// Resolution, and VoiceOver reaches it as one element, its switch, which carries the title
 /// (`FoldSessionHostingTests` has the layout in every pose and Home's resolution following the switch).
 @MainActor
 @Suite(.serialized)
 struct WholeInnerScreenSwitchTests {
-    private static let title = "Use the whole inner screen"
+    private static let title = "Whole screen"
 
     private let host = HostDevice(
         name: "iPhone", processorCount: 6, memory: MemoryPolicy(maximumsMiB: [4096]), freeStorageBytes: 40_000_000_000

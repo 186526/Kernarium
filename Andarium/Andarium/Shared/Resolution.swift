@@ -108,8 +108,8 @@ struct WholeInnerDisplayRow: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        OptionRow(title: String(localized: "Use the whole inner screen"), symbol: Self.symbol) {
-            Toggle("Use the whole inner screen", isOn: Binding(
+        OptionRow(title: String(localized: "Whole screen"), symbol: Self.symbol) {
+            Toggle("Whole screen", isOn: Binding(
                 get: { model.wholeInnerDisplay },
                 set: { model.setWholeInnerDisplay($0) }
             ))

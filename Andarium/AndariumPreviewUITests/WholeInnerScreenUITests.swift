@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import XCTest
 
-/// Home's "Use the whole inner screen" in the Simulator preview, in the Virtual machine group beside Resolution.
+/// Home's "Whole screen" in the Simulator preview, in the Virtual machine group beside Resolution.
 /// The row is one element as VoiceOver reaches it, its switch, which carries the title (the application's own
 /// target checks the accessibility tree too, in `WholeInnerScreenSwitchTests`). It is there only where the
 /// display folds, so the iPhone Duo Simulator runs the tests of the row and every other device runs the one that
 /// finds no row.
 final class WholeInnerScreenUITests: XCTestCase {
-    private static let title = "Use the whole inner screen"
+    private static let title = "Whole screen"
     private static let theDuo = "iPhone19,4"
 
     override func setUp() {

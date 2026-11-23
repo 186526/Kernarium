@@ -162,7 +162,7 @@ struct FoldPoseTests {
 }
 
 struct SessionPlanTests {
-    /// The plan with "Use the whole inner screen" on: the tests of this suite state the switch they run with,
+    /// The plan with "Whole screen" on: the tests of this suite state the switch they run with,
     /// so that the default (`WholeInnerDisplayPreference.defaultIsOn`) is one line to change.
     private func plan(_ pose: Pose, statusBarHidden: Bool = true) throws -> SessionPlan {
         try #require(SessionPlan(reading(pose, statusBarHidden: statusBarHidden), wholeInnerDisplay: true))
@@ -352,7 +352,7 @@ struct SessionPlanTests {
     }
 
     @Test func withoutTheWholeInnerScreenTheGuestStaysAboveTheHomeIndicator() throws {
-        // Home's "Use the whole inner screen" off: the layout before it.
+        // Home's "Whole screen" off: the layout before it.
         func plan(_ pose: Pose) throws -> SessionPlan {
             try #require(SessionPlan(reading(pose), wholeInnerDisplay: false))
         }

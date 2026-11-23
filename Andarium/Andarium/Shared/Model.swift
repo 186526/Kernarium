@@ -257,7 +257,7 @@ final class AppModel {
     var sessionPlan: SessionPlan? {
         fold.flatMap { SessionPlan($0, wholeInnerDisplay: wholeInnerDisplay && sessionDefersBottomEdge) }
     }
-    /// Home's "Use the whole inner screen" on a folding iPhone: the guest
+    /// Home's "Whole screen" on a folding iPhone: the guest
     /// takes the strip the home indicator keeps too, where the session defers
     /// the bottom edge (`sessionDefersBottomEdge`). Kept for the install
     /// (`WholeInnerDisplayPreference`).
@@ -273,7 +273,7 @@ final class AppModel {
     /// then does the guest take the strip the home indicator keeps. True until
     /// the root says otherwise.
     var sessionDefersBottomEdge = true
-    /// Home's "Use the whole inner screen", which can only change between
+    /// Home's "Whole screen", which can only change between
     /// runs (Home shows only while no guest runs). The plan reads the value
     /// live, so a change during a run would resize the guest: the change is
     /// not animated, since an animation would take the guest's display through

@@ -630,7 +630,7 @@ The folding iPhone's layout ([devices](../Andarium/README.md#devices)) is
 `andarium-core`'s `FoldLayoutTests`, one test per pose of the iPhone Duo.
 `FoldSessionHostingTests` puts the real scene root in a window of each pose's
 size through the reader's stub, so it runs on every Simulator: the guest's
-frame with Home's "Use the whole inner screen" on and off, nothing of
+frame with Home's "Whole screen" on and off, nothing of
 Andarium's on the fold, the keys (dragged as low as they go), the statistics
 and a notice inside the safe area whatever the guest takes, the guest above the
 strip in Recovery and in a window, the guest kept and resized once where its

@@ -5,7 +5,7 @@ import Foundation
 // Where Andarium puts its pieces on a display that folds (the iPhone Duo).
 // Every decision here is a pure function of what the system reports: the
 // window, its safe area, the hinge and the regions the system reserves; the
-// session's plan also takes the person's "Use the whole inner screen" and
+// session's plan also takes the person's "Whole screen" and
 // whether the session defers the bottom edge's system gesture
 // (`SessionPlan`). The application only reads those and draws the answers; a
 // display that does not fold reports no hinge, has no pose here, and keeps the

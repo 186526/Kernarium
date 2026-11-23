@@ -125,7 +125,7 @@ every screen is laid out as on an iPad of the same size and shape.
   swipe from the bottom then reaches Android. Recovery, and a scene that does
   not fill its screen, defer nothing, so the guest stays above the strip
   there. The side keys, the statistics, the notices and the deck stay in the
-  safe area (`SessionPlan.controls`). Home's "Use the whole inner screen"
+  safe area (`SessionPlan.controls`). Home's "Whole screen"
   (`WholeInnerDisplayRow`, in the Virtual machine group after Resolution, on a
   folding iPhone only) turns it off, and the guest then stays above the strip
   as on an iPhone. Its default is `WholeInnerDisplayPreference.defaultIsOn`

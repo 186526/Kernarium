@@ -14184,29 +14184,6 @@
         }
       }
     },
-    "Use the whole inner screen" : {
-      "comment" : "Switch on a folding iPhone: the virtual machine's screen also covers the strip at the bottom of the inner display, where the home indicator is.",
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "内側の画面全体を使用"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "使用整个内屏"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "使用整個內螢幕"
-          }
-        }
-      }
-    },
     "Version %@" : {
       "localizations" : {
         "ja" : {
@@ -14471,6 +14448,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "裝置溫度較高時，遊戲會以較低的影格速率執行，讓裝置冷卻。"
+          }
+        }
+      }
+    },
+    "Whole screen" : {
+      "comment" : "Title of the switch on Home, beside Resolution, on a folding iPhone, on either display: the virtual machine's screen takes the whole display, the strip at the bottom where the home indicator is included. Applies at the next start.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "画面全体"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "整个屏幕"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "整個螢幕"
           }
         }
       }

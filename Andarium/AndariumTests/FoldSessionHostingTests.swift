@@ -260,7 +260,7 @@ struct FoldSessionHostingTests {
         var guestFrame: CGRect { guest.convert(guest.bounds, to: holder) }
 
         /// The guest's rectangle in the pose's window, from the design's table, for the model's
-        /// "Use the whole inner screen".
+        /// "Whole screen".
         var guestRect: CGRect { pose.guest(whole: model.wholeInnerDisplay) }
 
         func hit(_ point: CGPoint) -> UIView? { holder.hitTest(point, with: nil) }
@@ -603,7 +603,7 @@ struct FoldSessionHostingTests {
         #expect(rig.model.wholeInnerDisplay && !rig.model.sessionDefersBottomEdge, "\(pose)")
     }
 
-    /// A change of "Use the whole inner screen" during a run resizes the guest once, to the size the switch's
+    /// A change of "Whole screen" during a run resizes the guest once, to the size the switch's
     /// state gives, through the same view-driven resize as a turn of the display: the guest's display is the one
     /// view throughout and takes no size in between, whatever the animation of the change does. Home's row, the
     /// only place the person sets it, shows while no guest runs; the plan reads the model's value live all the
@@ -653,7 +653,7 @@ struct FoldSessionHostingTests {
         }
         func theSwitch() -> NSObject? {
             rig.controller.view.layoutIfNeeded()
-            return Self.labelledNodes(in: rig.controller.view).first { $0.accessibilityLabel == "Use the whole inner screen" }
+            return Self.labelledNodes(in: rig.controller.view).first { $0.accessibilityLabel == "Whole screen" }
         }
         #expect(await eventually { theSwitch() != nil }, "\(pose): Home has no switch for the whole inner screen")
         for whole in [true, false, true] {

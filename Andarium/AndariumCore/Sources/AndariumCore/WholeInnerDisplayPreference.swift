@@ -2,7 +2,7 @@
 
 import Foundation
 
-/// Home's "Use the whole inner screen" on a folding iPhone (`SessionPlan`),
+/// Home's "Whole screen" on a folding iPhone (`SessionPlan`),
 /// kept for the install across launches.
 ///
 /// It is a stored value of its own, so it never rewrites the stored display
