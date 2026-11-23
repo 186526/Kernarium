@@ -39,6 +39,8 @@ import release_inputs  # noqa: E402
 
 sys.path.insert(0, str(REPOSITORY / "tools/aot"))
 import release_artifact  # noqa: E402
+sys.path.insert(0, str(REPOSITORY / "Andarium/scripts"))
+import acknowledgements as generator  # noqa: E402
 
 
 RELEASE_ID = "20261201-los24-r99"
@@ -889,6 +891,13 @@ AOT_DIRECTORY = f"lineage24-mainline6.18-4k-{RELEASE_ID}"
 AOT_FRAMEWORK = "UmlArm64Aot"
 ACKNOWLEDGEMENTS = "Andarium/Andarium/Shared/Acknowledgements.json"
 GENERATOR = "Andarium/scripts/acknowledgements.py"
+NOTICE = "Copyright (c) 2020 The Authors\n\nPermission is granted to anyone to use this library.\n"
+
+
+def licences_of(notice: str) -> dict:
+    """The licences.json of an artifact whose one library states `notice`."""
+    return {"release_id": RELEASE_ID, "libraries": [
+        {"path": "/system/lib64/libz.so", "labels": [], "notices": [{"id": "n1", "text": notice}]}]}
 
 
 def aot_blob(
@@ -933,7 +942,7 @@ class AotTests(unittest.TestCase):
         directory.mkdir(parents=True)
         (directory / "blob.bin").write_bytes(self.blob)
         write(directory, "manifest.json", json.dumps({"release_id": RELEASE_ID, "blob_bytes": len(self.blob)}))
-        write(directory, "licences.json", json.dumps({"release_id": RELEASE_ID, "libraries": {}}))
+        write(directory, "licences.json", json.dumps(licences_of(NOTICE)))
         libraries, boot = release_artifact.library_list(self.repo)
         description = release_artifact.write_description(directory, self.bound, libraries, boot, self.repo)
         text = release_artifact.render_accepted(
@@ -1164,15 +1173,24 @@ class AotTests(unittest.TestCase):
     def installed_digest(self) -> str:
         return release_artifact.sha256_file(self.repo / ".build/android/aot" / AOT_DIRECTORY / "licences.json")
 
+    def listing(self, digest: str | None = None) -> dict:
+        """The list the generator writes for the installed artifact (its
+        digest replaced by `digest`): the translated libraries' entry among
+        the other projects, which this fixture leaves out."""
+        directory = self.repo / ".build/android/aot" / AOT_DIRECTORY
+        licences = json.loads((directory / "licences.json").read_text(encoding="utf-8"))
+        return {
+            "schema": 1, "generated_from": {"aot_licences_sha256": digest or self.installed_digest()},
+            "groups": [], "licenses": {},
+            "projects": [generator.translated_project(generator.notices_of(licences))]}
+
     def acknowledge(self, digest: str | None = None, *, tree: bool = True, bundle: bool = True,
                     document: dict | None = None) -> str:
         """The list generated from the notices of the installed artifact, or of
         one whose licences.json has `digest`, in the work tree (committed) and
         in the application."""
         digest = digest or self.installed_digest()
-        text = json.dumps(document if document is not None else {
-            "schema": 1, "generated_from": {"aot_licences_sha256": digest},
-            "groups": [], "licenses": {}, "projects": []})
+        text = json.dumps(document if document is not None else self.listing(digest))
         if tree:
             write(self.repo, ACKNOWLEDGEMENTS, text)
             commit(self.repo, "regenerate the acknowledgements")
@@ -1183,6 +1201,7 @@ class AotTests(unittest.TestCase):
     def test_a_list_generated_from_the_accepted_notices_passes(self) -> None:
         self.accept("yes")
         self.package_aot()
+        self.assertTrue(self.listing()["projects"][0]["texts"])
         self.acknowledge()
         result = self.run_acknowledgements()
         self.passes(result)
@@ -1207,9 +1226,7 @@ class AotTests(unittest.TestCase):
         self.passes(self.run_acknowledgements())
         # The next release's artifact states another notice; the list of the last one does not.
         directory = self.repo / ".build/android/aot" / AOT_DIRECTORY
-        write(directory, "licences.json", json.dumps({
-            "release_id": RELEASE_ID,
-            "libraries": {"extra": "a notice that was not there"}}))
+        write(directory, "licences.json", json.dumps(licences_of("a notice that was not there\n")))
         libraries, boot = release_artifact.library_list(self.repo)
         description = release_artifact.write_description(directory, self.bound, libraries, boot, self.repo)
         write(self.repo, AOT_DESCRIPTOR, release_artifact.render_accepted(
@@ -1263,13 +1280,107 @@ class AotTests(unittest.TestCase):
         self.acknowledge("ab" * 32)
         self.passes(self.run_acknowledgements())
 
-    def test_an_artifact_that_is_not_installed_cannot_be_compared_and_is_pending(self) -> None:
+    def test_a_list_with_the_digest_kept_and_the_text_changed_fails(self) -> None:
+        # The digest says which artifact the list came from; the entry the
+        # application shows is compared with what the generator renders.
+        self.accept("yes")
+        self.package_aot()
+
+        def edited(change) -> dict:
+            document = self.listing()
+            change(document["projects"][0], document)
+            return document
+
+        cases = {
+            "a notice text": (lambda project, _: project["texts"][0].update(
+                text=project["texts"][0]["text"] + "\nAn added condition.\n"), "texts"),
+            "a notice title": (lambda project, _: project["texts"][0].update(title="Another"), "texts"),
+            "a notice dropped": (lambda project, _: project.update(texts=[]), "texts"),
+            "the framework it needs": (lambda project, _: project.update(requires_framework="Other"),
+                                       "requires_framework"),
+            "the framework it needs removed": (lambda project, _: project.pop("requires_framework"),
+                                               "requires_framework"),
+            "its parent": (lambda project, _: project.update(parent="linux"), "parent"),
+            "its group": (lambda project, _: project.update(group="libraries"), "group"),
+        }
+        for name, (change, field) in cases.items():
+            with self.subTest(change=name):
+                self.acknowledge(document=edited(change))
+                self.fails(
+                    self.run_acknowledgements(),
+                    "entry is not the one the notices of the AOT artifact of", f"in: {field}",
+                    f"regenerate the list with {GENERATOR}")
+        # No decision covers it.
+        self.acknowledge(document=edited(cases["a notice text"][0]))
+        self.fails(self.run_acknowledgements(decision=f"aot-{RELEASE_ID}"),
+                   "entry is not the one the notices of the AOT artifact of")
+        # The list as generated passes again.
+        self.acknowledge()
+        self.passes(self.run_acknowledgements())
+
+    def test_a_list_without_or_with_two_translated_entries_fails(self) -> None:
+        self.accept("yes")
+        self.package_aot()
+        entry = self.listing()["projects"][0]
+        cases = {
+            "no": ([], "have no aot-libraries entry"),
+            "two": ([entry, dict(entry)], "have more than one aot-libraries entry"),
+            "projects that is no list": ("aot-libraries", "have no aot-libraries entry"),
+        }
+        for name, (projects, title) in cases.items():
+            with self.subTest(projects=name):
+                document = self.listing()
+                document["projects"] = projects
+                self.acknowledge(document=document)
+                self.fails(self.run_acknowledgements(), title)
+
+    def test_notices_that_cannot_be_listed_fail(self) -> None:
+        self.accept("yes")
+        directory = self.repo / ".build/android/aot" / AOT_DIRECTORY
+        for licences in ({"release_id": RELEASE_ID, "libraries": []},
+                         {"release_id": RELEASE_ID, "libraries": [{"path": "/p"}]}):
+            with self.subTest(licences=licences):
+                write(directory, "licences.json", json.dumps(licences))
+                libraries, boot = release_artifact.library_list(self.repo)
+                description = release_artifact.write_description(directory, self.bound, libraries, boot, self.repo)
+                write(self.repo, AOT_DESCRIPTOR, release_artifact.render_accepted(
+                    description, release_artifact.sha256_file(directory / "artifact.json"), "yes"))
+                commit(self.repo, "accept an artifact without notices")
+                self.package_aot()
+                self.acknowledge(self.installed_digest(), document={
+                    "schema": 1, "generated_from": {"aot_licences_sha256": self.installed_digest()},
+                    "projects": []})
+                self.fails(self.run_acknowledgements(), "cannot be listed in the Acknowledgements")
+
+    def test_an_artifact_that_is_not_installed_cannot_be_compared_and_fails_whatever_is_decided(self) -> None:
         self.accept("yes", install=False)
         self.package_aot()
-        self.acknowledge("ab" * 32)
-        result = self.run_acknowledgements()
-        self.fails(result, "is not installed")
-        self.assertIn("the Acknowledgements were not compared", result.stdout)
+        self.acknowledge("ab" * 32, document={
+            "schema": 1, "generated_from": {"aot_licences_sha256": "ab" * 32}, "projects": []})
+        for decision in (None, f"aot-{RELEASE_ID}"):
+            with self.subTest(decision=decision):
+                result = self.run_acknowledgements(decision=decision)
+                self.fails(
+                    result, "the Acknowledgements cannot be compared with the notices of the AOT artifact of",
+                    "is not installed", "install-release.py --aot-artifact")
+                if decision is not None:
+                    # The decision covers the tools that cannot be compared, not the list.
+                    self.assertIn("the archive will not carry it", result.stderr)
+
+    def test_an_artifact_that_is_not_installed_fails_with_the_list_missing_too(self) -> None:
+        self.accept("yes", install=False)
+        self.package_aot()
+        self.fails(
+            self.run_acknowledgements(decision=f"aot-{RELEASE_ID}"),
+            "the Acknowledgements cannot be compared with the notices of the AOT artifact of")
+
+    def test_an_artifact_that_is_not_installed_is_only_pending_without_the_list_check(self) -> None:
+        # The option asks for the list; without it the tools finding alone stays
+        # one a decision covers, as before.
+        self.accept("yes", install=False)
+        self.package_aot()
+        self.fails(self.run_check(), "is not installed")
+        self.passes(self.run_check(decision=f"aot-{RELEASE_ID}"))
 
     def test_an_uncommitted_list_fails(self) -> None:
         self.accept("yes")

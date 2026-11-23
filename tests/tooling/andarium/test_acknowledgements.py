@@ -204,6 +204,17 @@ class TranslatedLibrariesTests(unittest.TestCase):
             with self.assertRaises(ack.Problem):
                 ack.translated_notices(self.artifact([{"path": "/p", "labels": [], "notices": []}]))
 
+    def test_licences_that_do_not_list_notices_are_refused(self) -> None:
+        for licences in ({}, {"libraries": None}, {"libraries": [{"path": "/p"}]},
+                         {"libraries": [{"notices": [{"id": "a"}]}]}, {"libraries": []}):
+            with self.subTest(licences=licences), self.assertRaises(ack.Problem):
+                ack.notices_of(licences)
+
+    def test_the_entry_the_archive_check_derives_is_the_one_the_resource_carries(self) -> None:
+        # scripts/check-embedded-artifacts.py renders the entry it expects with
+        # this function; the resource is written with it.
+        self.assertEqual(self.project, ack.translated_project(self.project["texts"]))
+
     def test_without_an_accepted_artifact_one_must_be_named(self) -> None:
         root = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
         with self.assertRaises(ack.Problem) as raised:

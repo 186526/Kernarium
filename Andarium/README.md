@@ -247,7 +247,8 @@ the iPad harness reads, as Debug does. A launch that sets no `ANDARIUM_` or
   `android/lineage-24/metadata/accepted-aot.env` accepts it for archives, and
   the framework's blob is the accepted one. With `--acknowledgements` it also
   refuses an Acknowledgements list that was not generated from the notices of
-  the accepted AOT artifact ([Acknowledgements](#acknowledgements)), whatever
+  the accepted AOT artifact, or that cannot be compared with them because the
+  artifact is not installed ([Acknowledgements](#acknowledgements)), whatever
   the user decides about pending changes. A release that records no input
   trees, a dirty input, or a staged or packaged artifact that is not the
   accepted one (an unsigned proof image included) stops the archive; only the
@@ -1325,10 +1326,11 @@ agree, and each page says where the source of both is available (the Magisk
 project, at the tag of the version the release carries). The resource records
 the digest of the `licences.json` it was generated from
 (`generated_from.aot_licences_sha256`), and an archive build refuses a list
-whose digest is not the accepted AOT artifact's: run `scripts/acknowledgements.py`
-again. The machine code
-translated from the Android libraries (`UmlArm64Aot.framework`) carries its own
-notices: the generator reads the AOT artifact's `licences.json`
+whose digest is not the accepted AOT artifact's, or whose Translated system
+libraries entry (text, parent and required framework) is not the one that
+artifact's notices produce: run `scripts/acknowledgements.py` again. The
+machine code translated from the Android libraries (`UmlArm64Aot.framework`)
+carries its own notices: the generator reads the AOT artifact's `licences.json`
 (`--aot-artifact`, else the accepted artifact installed below
 `.build/android/aot`) and lists each distinct notice once as "Translated system
 libraries", a page opened from the page of Android Open Source Project, with the
