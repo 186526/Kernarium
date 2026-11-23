@@ -527,7 +527,7 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
                 --executor jit --fixture 1)
         uml_add_unit_test(NAME arm64-aot-jit-boundary
             COMMAND uml_arm64_aot_differential_tests --executor jit
-                --rows a_system_call_retires,a_step_is_resolved,a_step_that_cannot_be_built,a_step_runs_one_block,an_fpcr_write,an_entry_is_refused,an_aarch32_key,a_pooled_executor,a_guest_in_an_sme_mode,a_stepped_fault_hint,a_series_of_entries)
+                --rows a_system_call_retires,a_step_is_resolved,a_step_that_cannot_be_built,a_step_runs_one_block,an_fpcr_write,an_entry_is_refused,an_aarch32_key,a_pooled_executor,a_guest_in_an_sme_mode,a_stepped_fault_hint,a_series_of_entries,a_late_step)
         uml_add_unit_test(NAME arm64-aot-jit-exclusive
             COMMAND uml_arm64_aot_differential_tests --executor jit
                 --rows an_unfused_reservation,a_reservation_and_a_long_copy,atomics_are_shared)

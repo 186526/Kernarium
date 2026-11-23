@@ -914,6 +914,34 @@ EXCL_CODE = {EXCL_UNFUSED: 0x885f7c43,          # ldxr w3, [x2]
 EXCL_FUNCTIONS = ((EXCL_UNFUSED, 16), (EXCL_STORE, 8))
 
 
+# A counted loop (x0 iterations of `sub; cbz; b`, 3 * x0 - 1 instructions) that
+# ends at a structure load off the stack pointer, which rewritten code leaves
+# to the engine, followed by a nop and 63 additions to x1 and a return. The
+# loop, the load and the additions are three functions with a word between
+# each (functions whose unwind ranges touch are one), so that each pass of the
+# loop pays 3 and the load pays 1: a charge point pays the run up to the next
+# one, and a branch to a charge point does not pay what follows it. With x0
+# set so that the loop uses up an entry's budget, the JIT host's step is the
+# block at the load: the load and the 63 instructions after it are the longest
+# block the JIT builds (64), and they run after the budget is spent. The
+# differential test counts what one dispatch ran against the stated bound.
+LATE_AT = TEXT + 0x2800
+LATE_LOAD = LATE_AT + 16
+LATE_ADDS = 63
+LATE_AFTER = LATE_LOAD + 8
+LATE_CODE = {LATE_AT: 0xd1000400,                  # sub x0, x0, #1
+             LATE_AT + 4: 0xb4000060,              # cbz x0, LATE_LOAD
+             LATE_AT + 8: b(LATE_AT + 8, LATE_AT),
+             LATE_AT + 12: NOP,
+             LATE_LOAD: simd_multi(True, 1, 7, 0, 31, 0),
+             LATE_LOAD + 4: NOP}
+for _index in range(LATE_ADDS):
+    LATE_CODE[LATE_AFTER + 4 * _index] = 0x91000421    # add x1, x1, #1
+LATE_CODE[LATE_AFTER + 4 * LATE_ADDS] = RET
+LATE_FUNCTIONS = ((LATE_AT, 12), (LATE_LOAD, 4),
+                  (LATE_AFTER, 4 * (LATE_ADDS + 1)))
+
+
 # A crossing load on the last word of a text page, whose next instruction is
 # the first word of the next page: the host refuses to perform it, so that
 # page's own state is seen (the differential maps that page with other bytes
@@ -1046,6 +1074,7 @@ def eh_frame() -> bytes:
                         reserved_functions() + cross_functions() +
                         series_functions() + boundary_functions() +
                         stepfail_functions() + EXCL_FUNCTIONS + LINK_FUNCTIONS +
+                        LATE_FUNCTIONS +
                         ((LASTWORD_AT, 16),) + SVC_FUNCTIONS +
                         COUNT_FUNCTIONS + BOUND_FUNCTIONS +
                         CYCLE_FUNCTIONS):
@@ -1099,7 +1128,7 @@ def build() -> bytes:
         struct.pack_into("<I", text, address - TEXT, word)
     for address, word in boundary_code().items():
         struct.pack_into("<I", text, address - TEXT, word)
-    for address, word in {**stepfail_code(), **EXCL_CODE, **LINK_CODE}.items():
+    for address, word in {**stepfail_code(), **EXCL_CODE, **LINK_CODE, **LATE_CODE}.items():
         struct.pack_into("<I", text, address - TEXT, word)
     for address, word in LASTWORD_CODE.items():
         struct.pack_into("<I", text, address - TEXT, word)

@@ -841,10 +841,18 @@ TLB and `StaticGuestMemory::fetch`.
   4096. The budget is charged as what the entries paid plus, for each entry,
   the unpaid run of at most `RUN_LIMIT` (32) instructions it may have started
   with, and the instructions the engine stepped; the last entry then runs its
-  own unpaid run and two more: 16418 on the gadget engine and 4130 on the JIT,
-  the differential test's `entry_bound` (the host's budget plus 34), which
-  runs the worst shape (two unpaid prefixes in separate mappings, then a loop)
-  on both hosts and holds the instructions that ran to it. A call that ran
+  own unpaid run and two more. A dispatch that ends in an entry therefore
+  runs at most 16418 instructions on the gadget engine and 4130 on the JIT
+  (the differential test's `entry_bound`, the host's budget plus 34), which
+  its worst shape (two unpaid prefixes in separate mappings, then a loop)
+  runs to on both hosts. One that ends in a step follows entries that stopped
+  inside the budget, so it runs at most the budget and one unpaid run and
+  then the step: one instruction on the gadget engine, inside 16418, and on
+  the JIT the translated block at the instruction, which holds up to 64
+  (`maximum_block_instructions`): 4096 + 32 + 64 = 4192, the test's
+  `dispatch_bound`. Its late-step row sweeps a counted loop that ends at a
+  vector load the engine runs, followed by 63 instructions, and a JIT
+  dispatch runs 4158 of them. A call that ran
   any entry returns to the dispatcher for its poll, whatever it reported, and
   does not go on into the engine's own block: on the gadget engine that block
   runs up to the chaining limit before anything is read, and on the JIT it is

@@ -1654,6 +1654,14 @@ class CountingLayoutTests(unittest.TestCase):
         self.assertIsNotNone(jit_budget)
         self.assertIsNotNone(chain)
         self.assertEqual(int(jit_budget.group(1)), int(chain.group(1)))
+        # The JIT host's step is one translated block, at most the contract's.
+        step_block = re.search(
+            r"constexpr std::uint64_t jit_step_block = (\d+);", source)
+        block = re.search(
+            r"maximum_block_instructions = (\d+);", contract)
+        self.assertIsNotNone(step_block)
+        self.assertIsNotNone(block)
+        self.assertEqual(int(step_block.group(1)), int(block.group(1)))
         # The shared entry loop charges each entry the unpaid run the rewriter
         # allows.
         loop = (pathlib.Path(__file__).resolve().parents[3] / "darwin" /
@@ -1843,6 +1851,45 @@ class LinkedStepFunctionTests(unittest.TestCase):
     def test_the_functions_stay_apart(self) -> None:
         self.assertTrue(_stay_apart(fixture.LINK_FUNCTIONS +
                                     fixture.boundary_functions()))
+
+
+class LateStepFunctionTests(unittest.TestCase):
+    """The fixture's counted loop that ends at a load the engine runs, and the
+    63 instructions after it: with the load, the longest block the JIT builds
+    (the late_at constant)."""
+
+    def test_the_tests_constant_is_the_fixtures(self) -> None:
+        self.assertEqual(_differential_constants(
+            r"constexpr std::uint64_t late_at = (0x[0-9a-f]+);"),
+            (fixture.LATE_AT,))
+
+    def test_the_loop_counts_down_and_reaches_the_load(self) -> None:
+        code = fixture.LATE_CODE
+        self.assertEqual(code[fixture.LATE_AT], 0xd1000400)
+        # cbz x0 to the load, then the branch back to the loop's start.
+        self.assertEqual(code[fixture.LATE_AT + 4], 0xb4000060)
+        self.assertEqual(code[fixture.LATE_AT + 8],
+                         fixture.b(fixture.LATE_AT + 8, fixture.LATE_AT))
+        self.assertEqual(fixture.LATE_LOAD, fixture.LATE_AT + 16)
+
+    def test_the_block_at_the_load_is_as_long_as_a_block_can_be(self) -> None:
+        code = fixture.LATE_CODE
+        adds = [code[fixture.LATE_AFTER + 4 * index]
+                for index in range(fixture.LATE_ADDS)]
+        self.assertEqual(set(adds), {0x91000421})
+        self.assertEqual(code[fixture.LATE_AFTER + 4 * fixture.LATE_ADDS],
+                         fixture.RET)
+        # The load, the nop and 62 of the additions are the 64 instructions of
+        # a block.
+        self.assertEqual(code[fixture.LATE_LOAD + 4], fixture.NOP)
+        self.assertEqual(2 + (fixture.LATE_ADDS - 1), 64)
+
+    def test_the_function_stays_apart(self) -> None:
+        self.assertTrue(_stay_apart(fixture.LATE_FUNCTIONS +
+                                    fixture.boundary_functions() +
+                                    fixture.LINK_FUNCTIONS +
+                                    fixture.EXCL_FUNCTIONS +
+                                    fixture.stepfail_functions()))
 
 
 def _stp(rt, rt2, rn, offset):

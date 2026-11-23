@@ -44,14 +44,21 @@
  *
  * How long a series runs without returning to the dispatcher, which is how
  * long a vCPU goes without polling for an interrupt, a signal, a mapping
- * change or the stop token, is bounded as the host's budget plus one unpaid
- * run and two instructions: the budget is charged for what each entry
- * reports and, for each entry, the unpaid run it may have started with
- * (aot_unpaid_run), and for the instructions the engine stepped, so the last
- * entry is given what is left and may run one unpaid run and two instructions
- * (the charge point's own word and the entry's last one) past it. That is
- * 16384 + 32 + 2 on the gadget host and 4096 + 32 + 2 on the JIT host, which
- * the differential test holds on both. A call that ran any entry returns to
+ * change or the stop token, is bounded by the host's budget: it is charged
+ * for what each entry reports and, for each entry, the unpaid run it may
+ * have started with (aot_unpaid_run), and for the instructions the engine
+ * stepped, so the last entry is given what is left and may run one unpaid
+ * run and two instructions (the charge point's own word and the entry's last
+ * one) past it. A series that ends in an entry therefore runs at most
+ * 16384 + 32 + 2 = 16418 instructions on the gadget host and
+ * 4096 + 32 + 2 = 4130 on the JIT host. One that ends in a step follows
+ * entries that stopped inside the budget (an entry that used it up does not
+ * end in a step), which ran at most the budget and one unpaid run, and then
+ * runs the step: one instruction on the gadget host, inside the 16418, and on
+ * the JIT host the translated block at the PC, up to 64 instructions
+ * (maximum_block_instructions), so a JIT series runs at most
+ * 4096 + 32 + 64 = 4192. The differential test holds both numbers on both
+ * hosts (dispatch_bound()). A call that ran any entry returns to
  * the dispatcher, whatever it reported; only a call that ran nothing leaves
  * the instruction to the engine's own block, which on the gadget host runs up
  * to the engine's chain limit before it polls, and on the JIT host is the

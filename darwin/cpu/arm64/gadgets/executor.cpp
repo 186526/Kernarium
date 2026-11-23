@@ -3438,9 +3438,11 @@ GadgetExecutor::run_block_body(
  * return waits this long: interrupt and signal delivery, the quiesce of a
  * mapping change or shootdown, and the stop token. 16418 instructions are
  * tens of microseconds, against the milliseconds of a timer tick or an audio
- * period. The loop is shared with the JIT's host (aot_entry_loop.hpp), which
- * takes its own chaining limit (4096) as its budget, so its bound is
- * 4096 + 32 + 2 = 4130 (jit_executor_execution.cpp).
+ * period. The step the loop leaves to the engine is one instruction here,
+ * inside that bound. The loop is shared with the JIT's host
+ * (aot_entry_loop.hpp), which takes its own chaining limit (4096) as its
+ * budget and whose step is a translated block of up to 64 instructions, so
+ * its bound is 4096 + 32 + 64 = 4192 (jit_executor_execution.cpp).
  *
  * The count an entry reports, and so `total` and what the dispatcher sums, is
  * the budget the entry spent, exact only in the layouts that count each

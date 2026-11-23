@@ -2802,6 +2802,25 @@ void loop_through_another_range(const LibraryImage &image,
 	return host_entry_budget() + 32 + 2;
 }
 
+/* The longest block the JIT builds: maximum_block_instructions of
+ * jit_runtime_contract.hpp (the tooling test holds the two equal). The JIT
+ * host's step is the block at the instruction, so a dispatch that ends in a
+ * step runs it after entries that stopped inside their budget. */
+constexpr std::uint64_t jit_step_block = 64;
+/* What one dispatch runs at most between two polls. A series that ends in an
+ * entry is within entry_bound(): the host's budget, one unpaid run and the
+ * two instructions of the entry's last charge. One that ends in a step
+ * follows entries that stopped inside their budget (an entry that ran it out
+ * does not end in a step), which ran at most the budget and one unpaid run;
+ * the gadget host's step is one instruction, inside entry_bound(), and the
+ * JIT host's is a block of up to jit_step_block: 4096 + 32 + 64 = 4192. */
+[[nodiscard]] std::uint64_t dispatch_bound() noexcept
+{
+	return g_jit_executor ?
+		std::max(entry_bound(), host_entry_budget() + 32 + jit_step_block) :
+		entry_bound();
+}
+
 /* A state rewritten code may be entered with: SP aligned and none of the
  * FPCR controls the entry refuses. */
 void enterable(Case &c)
@@ -4155,6 +4174,10 @@ constexpr std::uint64_t excl_unfused = 0x3620, excl_store = 0x3640;
 /* tools/aot/fixture.py (LINK_AT, LINK_NEXT): `add x0, x0, #1; ld1 {v0.16b},
  * [sp]; b next`, and `add x0, x0, #2; ld1 {v0.16b}, [sp]; ret`. */
 constexpr std::uint64_t link_at = 0x3700, link_next = 0x3720;
+/* tools/aot/fixture.py (LATE_AT): `sub x0, x0, #1; cbz x0, load; b loop`, the
+ * load `ld1 {v0.16b}, [sp]` that rewritten code leaves to the engine, a nop,
+ * 63 additions to x1 and a return. */
+constexpr std::uint64_t late_at = 0x3800;
 
 struct MopsRun final {
 	std::size_t compared{}, faulted{};
@@ -4908,6 +4931,96 @@ void a_cycle_of_unpaid_entries_returns_for_the_poll(const LibraryImage &image)
 	require(ran == 32 * entries);
 	require(have.cpu.pc == bias + cycle_a + 4);
 	require(have.retired == (AOT_TEST_COUNT_RETIRED != 0 ? ran : 1U));
+}
+
+/* The step of the JIT host is the block at the instruction, which holds up to
+ * 64 instructions, so a dispatch that ends in a step runs the entries that
+ * stopped inside the budget and then that block. The fixture's LATE function
+ * counts x0 down in a loop that runs 3 * x0 - 1 instructions and then
+ * reaches a vector load off the stack pointer that rewritten code leaves to
+ * the engine, followed by 63 instructions (a nop and additions to x1). The row sweeps x0 over the
+ * counts around a third of the host's budget, so that the loop ends the
+ * entries just inside the budget (the layouts differ in how much of it they
+ * charge ahead), and holds each dispatch to dispatch_bound(). The JIT's step
+ * runs the load and all 63 additions in one block, 64 instructions past the
+ * entries (4158 where the entries' bound is 4130 in a layout that counts
+ * exactly); the gadget host's step is the load alone. The whole run ends as
+ * the engine's does. */
+[[gnu::noinline]]
+void a_late_step_stays_within_the_dispatch_bound(const LibraryImage &image)
+{
+	const auto bias = Fixture::bias;
+	const auto base = arena_base(bias);
+	const std::uint64_t third = host_entry_budget() / 3;
+	SplitMix rng{97};
+	auto c = make_case(rng, bias, late_at, false, true, base);
+	enterable(c);
+	c.kinds.assign(arena_pages + stack_pages, 2);
+	c.cpu.registers[0] = third;
+	c.cpu.registers[1] = 0;
+	c.cpu.registers[30] = bias + stub_offset;
+	Environment ref_env{4991, bias, image};
+	Arena ref_arena{4991, base};
+	Environment whole_env{4992, bias, image};
+	Arena whole_arena{4992, base};
+	Environment env{4993, bias, image};
+	Arena arena{4993, base};
+	/* The whole run, with and without rewritten code. */
+	aot::set_enabled(false);
+	const auto want = drive_on(ref_env.executor, ref_env.memory,
+		ref_env.generation, bias, ref_arena, c, max_blocks);
+	aot::set_enabled(true);
+	const auto whole = drive_on(whole_env.executor, whole_env.memory,
+		whole_env.generation, bias, whole_arena, c, aot_max_blocks);
+	aot::set_enabled(false);
+	require(want.finished && whole.finished);
+	require(same(want, whole, c));
+	require(want.cpu.registers[1] == 63);
+	/* What a dispatch ran, from where it stopped: the iterations of the loop
+	 * it completed and the part of the one it was in, or the loop, the load
+	 * and the additions that ran after it. */
+	const auto ran_of = [&](const arm64::CpuState &cpu, std::uint64_t count) {
+		const auto &registers = cpu.registers;
+		if (cpu.pc == bias + stub_offset)
+			return 3 * count + 65;
+		const std::uint64_t at = cpu.pc - (bias + late_at);
+		if (at >= 16)
+			return 3 * count - 1 + (at - 16) / 4;
+		const std::uint64_t completed = count - registers[0] - (at != 0);
+		return 3 * completed + at / 4;
+	};
+	std::uint64_t most = 0;
+	std::size_t with_a_step = 0;
+	for (std::uint64_t count = third - 40; count <= third + 4; ++count) {
+		auto start = c;
+		start.cpu.registers[0] = count;
+		aot::reset_stats();
+		aot::set_enabled(true);
+		const auto have = drive_on(env.executor, env.memory, env.generation,
+			bias, arena, start, 1);
+		aot::set_enabled(false);
+		const auto st = aot::stats();
+		const auto ran = ran_of(have.cpu, count);
+		require(!have.finished && have.blocks == 1);
+		require(st.poisoned == 0 && st.enters >= 1);
+		require(ran <= dispatch_bound());
+		require(have.retired <= dispatch_bound());
+		if (st.steps != 0) {
+			++with_a_step;
+			most = std::max(most, ran);
+		}
+	}
+	std::fprintf(stderr, "  a late step: %zu of the dispatches ended in a "
+		"step, the longest ran %llu instructions (entries' bound %llu, "
+		"dispatch bound %llu)\n", with_a_step,
+		static_cast<unsigned long long>(most),
+		static_cast<unsigned long long>(entry_bound()),
+		static_cast<unsigned long long>(dispatch_bound()));
+	require(with_a_step != 0);
+	/* The row reaches the step after the budget: on the JIT host a dispatch
+	 * runs past the entries' bound, as the dispatch bound says it may. */
+	if (g_jit_executor)
+		require(most > entry_bound());
 }
 
 /* The layouts that count runs of accesses (UML_AOT_COUNT_RUNS) and tagged
@@ -7837,6 +7950,7 @@ int main(int argc, char **argv)
 			image));
 		AOT_ROW(a_series_of_unpaid_entries_stays_within_the_bound(image));
 		AOT_ROW(a_cycle_of_unpaid_entries_returns_for_the_poll(image));
+		AOT_ROW(a_late_step_stays_within_the_dispatch_bound(image));
 		AOT_ROW(a_counted_access_is_counted_once(image));
 		AOT_ROW(short_entries_are_left_to_the_engine(image));
 		AOT_ROW(a_series_of_entries_is_cut_off_at_its_cap(image));

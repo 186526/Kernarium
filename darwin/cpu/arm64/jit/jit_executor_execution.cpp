@@ -750,10 +750,14 @@ namespace {
  * the JIT's own chain limit, so that rewritten code leaves a vCPU as quick to
  * stop and to interrupt as the JIT alone. The series charges each entry what
  * it reported and the unpaid run (RUN_LIMIT, 32) it may have started with,
- * and the last entry may end two instructions past what it was given, so
- * 4096 + 32 + 2 = 4130 instructions bound how long a vCPU goes without
- * polling (the gadget executor's bound, 16418, is four times the budget and
- * the same slack). The differential test holds both. A call that ran an
+ * and the last entry may end two instructions past what it was given: a
+ * series that ends in an entry runs at most 4096 + 32 + 2 = 4130
+ * instructions (the gadget executor's bound, 16418, is four times the budget
+ * and the same slack). A series that ends in a step runs the entries that
+ * stopped inside the budget (4096 + 32) and then the step, which is a
+ * translated block of up to maximum_block_instructions (64): the bound of
+ * how long a vCPU goes without polling is 4096 + 32 + 64 = 4192. The
+ * differential test holds both (dispatch_bound()). A call that ran an
  * entry returns to the dispatcher for the poll, whatever it reported. What
  * the gadget executor's "fall through to the engine's block" is here is the
  * block run_translated_block runs at the PC with its links, up to the same
