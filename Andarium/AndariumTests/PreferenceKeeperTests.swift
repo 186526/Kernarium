@@ -257,6 +257,60 @@ struct PreferenceKeeperTests {
         }
     }
 
+    /// The opacity is written only once the person has chosen: a fresh model
+    /// writes nothing, whatever else changes, so a later change of the default
+    /// reaches whoever never chose. A choice is written clamped, and the write
+    /// re-arms the observation.
+    @Test func theSideKeysOpacityIsWrittenWhenChosenAndAFreshModelWritesNone() async throws {
+        let key = SideKeysPreference.key
+        try await withDefaults { defaults in
+            let model = model()
+            #expect(model.sideKeysIdleOpacity == SideKeysPreference.defaultIdleOpacity)
+            let keeper = PreferenceKeeper(model: model, defaults: defaults)
+            keeper.start()
+
+            keeper.keep()
+            #expect(defaults.object(forKey: key) == nil, "a fresh model wrote the opacity")
+            model.session.showStats = true
+            try await written(by: keeper)
+            #expect(StatsPreference(defaults: defaults).isOn)
+            #expect(defaults.object(forKey: key) == nil, "another setting's change wrote the opacity")
+
+            model.sideKeysIdleOpacity = 0.4
+            try await written(by: keeper)
+            #expect(SideKeysPreference(defaults: defaults).idleOpacity == 0.4)
+            // The write re-armed the observation.
+            model.sideKeysIdleOpacity = 0.3
+            try await written(by: keeper)
+            #expect(SideKeysPreference(defaults: defaults).idleOpacity == 0.3)
+            // What is written stays within what the setting allows.
+            model.sideKeysIdleOpacity = SideKeysPreference.minimumIdleOpacity - 3
+            try await written(by: keeper)
+            #expect(defaults.object(forKey: key) as? Double == SideKeysPreference.minimumIdleOpacity)
+            model.sideKeysIdleOpacity = 9
+            try await written(by: keeper)
+            #expect(defaults.object(forKey: key) as? Double == 1)
+        }
+    }
+
+    @Test func aLaunchThatDecidedTheSideKeysOpacityLeavesTheStoredChoice() async {
+        await withDefaults { defaults in
+            SideKeysPreference(defaults: defaults).keep(0.3)
+            let model = model()
+            model.sideKeysIdleOpacity = 1
+            model.sideKeysIdleOpacityDecidedByLaunch = true
+            #expect(model.sideKeysIdleOpacityToKeep == nil)
+            let keeper = PreferenceKeeper(model: model, defaults: defaults)
+            keeper.start()
+
+            model.sideKeysIdleOpacity = 0.8
+            model.session.showStats = true
+            await keeper.pending?.value
+            keeper.keep()
+            #expect(SideKeysPreference(defaults: defaults).idleOpacity == 0.3, "a harness launch replaced the person's choice")
+        }
+    }
+
     @Test func theJitChoiceIsWrittenWhenMade() async throws {
         try await withDefaults { defaults in
             let model = model()
