@@ -335,6 +335,11 @@ zh-Hant and ja are in [Languages](#languages)); the mail's subject prefix and
 its information block are English whatever the interface language, and the bug
 report's overlay text is the app's own.
 
+The sheet's installation picker is optional and Send never waits for it. The
+choice is kept on the device (`andarium.feedbackInstallMethod`) until the
+neutral row is chosen again, and the information block names it on its second
+line, `Installed with: <tool>` or `Installed with: not stated`.
+
 Send needs both a problem (the mail's subject) and details (its body); white
 space counts as empty, and a file or the start log is neither. Send stays
 enabled while one is empty: its tap opens no composer and shows one alert that

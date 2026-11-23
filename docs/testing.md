@@ -492,7 +492,8 @@ fail on it. `SnapshotsModelTests` and `SnapshotWordsTests` check the snapshot
 screens' flows, refusals and words on a fake driver. `SendFeedbackScreenTests`,
 `SendFeedbackStartLogTests` (the sheet's tip and start log during a start),
 `SendFeedbackAskScreenTests` (Send's question about a bug report and the
-pages of its row) and
+pages of its row), `SendFeedbackInstallMethodScreenTests` (the installation
+picker, its mail line and its kept choice) and
 `SendFeedbackFilesScreenTests` (files from Files: the copy-mode picker and its
 copies, kept until their row goes or the sheet closes, the copy of a file that
 cannot be mapped, the access held and stopped once) exist only in a

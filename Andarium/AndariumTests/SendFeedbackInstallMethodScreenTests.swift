@@ -167,7 +167,7 @@ struct SendFeedbackInstallMethodScreenTests {
         defer { fixture.tearDown() }
         let sheet = fixture.sheet()
         sheet.chooseInstallMethod(.plumeImpactor)
-        // The application's own information (what the bug report's own header is made from) is untouched.
+        // The application's own information is untouched.
         #expect(fixture.app.feedbackInformation().installMethod == nil)
         #expect(fixture.defaults.dictionaryRepresentation().filter { $0.key.hasPrefix("andarium.") }.count == 1)
         sheet.close()

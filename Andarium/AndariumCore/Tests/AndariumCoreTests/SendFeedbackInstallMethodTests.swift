@@ -34,7 +34,7 @@ struct SendFeedbackInstallMethodTests {
 
     // MARK: The tools
 
-    @Test func theToolsAreOfferedInTheOrderTheOwnerListsThem() {
+    @Test func theToolsAreOfferedInAFixedOrder() {
         #expect(SendFeedbackInstallMethod.allCases == Self.offered.map(\.0))
         #expect(SendFeedbackInstallMethod.allCases.map(\.name) == Self.offered.map(\.1))
     }
