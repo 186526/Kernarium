@@ -35,6 +35,7 @@ __import__("sys").dont_write_bytecode = True
 import argparse
 import hashlib
 import json
+import mmap
 import os
 import re
 import shutil
@@ -56,6 +57,22 @@ BLOB_RELEASE_ID_BYTES = 96
 BLOB_MANIFEST_SHA256_OFFSET = BLOB_RELEASE_ID_OFFSET + BLOB_RELEASE_ID_BYTES
 BLOB_SYSTEM_SHA256_OFFSET = BLOB_MANIFEST_SHA256_OFFSET + 32
 BLOB_HEADER_BYTES = BLOB_SYSTEM_SHA256_OFFSET + 32
+# The layout the runtime reads (tools/aot/rewrite.py: build_blob and
+# Library.fill_entries; darwin/cpu/arm64/aot/aot_runtime.cpp): a header, one
+# record for each library, the ENTER routine, the units in library order and
+# the page-digest hash. A unit holds a library's native code, its entry table
+# (one record of GROUP_RECORD bytes for each GROUP_WORDS source words: a byte
+# for each word, then the signed anchor, relative to the record) and the
+# stored hash of each of its text pages.
+BLOB_HEADER = struct.Struct("<8sIIIIIIII")
+BLOB_LIBRARY_RECORD = 256
+BLOB_LIBRARY_FIELDS = struct.Struct("<QQIIIIQIIII")
+BLOB_LIBRARY_FIELDS_AT = 152
+BLOB_PAGE = 4096
+BLOB_PAGE_HASH_BYTES = 32
+BLOB_GROUP_WORDS = 16
+BLOB_GROUP_RECORD = BLOB_GROUP_WORDS + 4
+BLOB_HASH_SLOT = struct.Struct("<QII")
 # Every file the blob is a function of, relative to the repository root.
 GENERATOR_INPUTS = (
     "tools/aot/a64decode.py",
@@ -218,6 +235,109 @@ def parse_blob_header(header: bytes) -> tuple[bytes, int, dict]:
     }
 
 
+def check_blob_layout(blob) -> None:
+    """Refuse a blob whose offsets, counts and entries do not lie where the
+    runtime reads them (`blob` is its bytes or a map of them).
+
+    The runtime checks the header, the records and the page-digest hash once,
+    when it admits the directory; this check does that and also reads the
+    entry table of every library, which the runtime does not read through
+    before the guest runs: a group's anchor and entries must name native code
+    inside the library's unit, and a table must not run past it."""
+    size = len(blob)
+    if size < BLOB_HEADER_BYTES:
+        fail("blob.bin is shorter than its header")
+    (_, _, header_bytes, libraries, records, enter, hash_at,
+     slots, _) = BLOB_HEADER.unpack_from(blob, 0)
+    if libraries == 0:
+        fail("blob.bin holds no library")
+    if records < BLOB_HEADER_BYTES or \
+            records + BLOB_LIBRARY_RECORD * libraries > enter or \
+            enter >= size:
+        fail("blob.bin: the library records do not lie between the header "
+             "and ENTER")
+    if slots == 0 or slots & (slots - 1):
+        fail(f"blob.bin: the page-digest hash has {slots} slots, not a "
+             "power of two")
+    if hash_at > size or BLOB_HASH_SLOT.size * slots > size - hash_at:
+        fail("blob.bin: the page-digest hash runs past the end of the blob")
+
+    units = []
+    for index in range(libraries):
+        at = records + BLOB_LIBRARY_RECORD * index
+        name = bytes(blob[at:at + 96]).split(b"\0", 1)[0].decode(
+            "ascii", "replace")
+        (table_base, table_end, table_offset, table_words, _, pages, _, _, _,
+         unit_offset, page_hashes) = BLOB_LIBRARY_FIELDS.unpack_from(
+            blob, at + BLOB_LIBRARY_FIELDS_AT)
+        units.append((name, table_base, table_end, table_offset, table_words,
+                      pages, unit_offset, page_hashes))
+    starts = [unit[6] for unit in units]
+    if starts[0] <= enter or any(a >= b for a, b in zip(starts, starts[1:])) \
+            or starts[-1] >= hash_at:
+        fail("blob.bin: the units are not in order between ENTER and the "
+             "page-digest hash")
+
+    for index, (name, base, end, table_at, words, pages, start,
+                hashes) in enumerate(units):
+        stop = starts[index + 1] if index + 1 < libraries else hash_at
+
+        def broken(what: str) -> None:
+            fail(f"blob.bin: library {index} ({name}): {what}")
+
+        if base > end or (end - base) % 4 or words != (end - base) // 4:
+            broken("the table's span is not the words it names")
+        groups = (words + BLOB_GROUP_WORDS - 1) // BLOB_GROUP_WORDS
+        if table_at < start or \
+                table_at + BLOB_GROUP_RECORD * groups > stop:
+            broken("the entry table is not inside the unit")
+        if pages * BLOB_PAGE < end - base:
+            broken("the stored page hashes do not cover the table's span")
+        if hashes < start or \
+                hashes + BLOB_PAGE_HASH_BYTES * pages > stop:
+            broken("the stored page hashes are not inside the unit")
+        table = bytes(blob[table_at:table_at + BLOB_GROUP_RECORD * groups])
+        group = 0
+        for *entries, relative in struct.iter_unpack("<16Bi", table):
+            top = max(entries)
+            if top:
+                record = table_at + BLOB_GROUP_RECORD * group
+                low = record + relative + 4 * min(filter(None, entries))
+                if (record + relative) % 4 or low < start or \
+                        record + relative + 4 * top >= stop:
+                    broken(f"group {group}'s anchor and entries name "
+                           "native code outside the unit")
+            group += 1
+
+    occupied = 0
+    digests = bytes(blob[hash_at:hash_at + BLOB_HASH_SLOT.size * slots])
+    for slot, (digest, library, page) in enumerate(
+            BLOB_HASH_SLOT.iter_unpack(digests)):
+        if digest == 0:
+            continue
+        occupied += 1
+        if library >= libraries or page >= units[library][5]:
+            fail(f"blob.bin: the page-digest hash names library {library} "
+                 f"page {page}, which the blob does not hold")
+        # A lookup probes from the digest's own slot to an empty one, so
+        # every slot in between must be occupied.
+        probe = digest & (slots - 1)
+        while probe != slot:
+            if not digests[BLOB_HASH_SLOT.size * probe:
+                           BLOB_HASH_SLOT.size * probe + 8].strip(b"\0"):
+                fail("blob.bin: the page-digest hash has an entry a lookup "
+                     "cannot reach")
+            probe = (probe + 1) & (slots - 1)
+    if occupied >= slots:
+        fail("blob.bin: the page-digest hash has no empty slot")
+
+
+def _check_blob_file(path: Path) -> None:
+    with open(path, "rb") as handle:
+        with mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ) as blob:
+            check_blob_layout(blob)
+
+
 def _check_regular_files(artifact: Path) -> None:
     if artifact.is_symlink() or not artifact.is_dir():
         fail(f"{artifact}: not a regular directory")
@@ -301,6 +421,7 @@ def verify(artifact: Path, *, repo: Path | None = None,
     for key in RELEASE_KEYS:
         if header_release[key] != bound[key]:
             fail(f"blob.bin names another release than artifact.json ({key})")
+    _check_blob_file(blob_path)
     manifest = load_json(artifact / "manifest.json")
     if manifest.get("release_id") != bound["release_id"] or \
             manifest.get("blob_bytes") != blob["bytes"]:

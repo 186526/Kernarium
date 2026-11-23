@@ -688,6 +688,12 @@ one has no AOT target, and the gadget executor compiles none of its hooks. The
 framework is text and read-only tables only:
 no data segment, no relocation, no executable allocation, so its pages are
 clean and file-backed and one copy serves every process at any load bias.
+The blob's layout is checked twice: the runtime admits its directory once, and
+only for a header, library records and page-digest hash that lie in order
+inside the blob, name only libraries and pages it holds and leave the hash a
+free slot; the artifact check (`verify`) also reads every library's entry
+table, so that no group names code outside its unit. The runtime does not read
+the tables before the guest runs.
 `darwin/cpu/arm64/aot` is a gadget-kind CPU component whose only caller is
 `GadgetExecutor::run_aot`; it includes no engine and reaches memory only
 through the executor's TLB and `StaticGuestMemory::fetch`.

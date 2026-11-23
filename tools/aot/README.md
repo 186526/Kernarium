@@ -20,7 +20,9 @@ blob and the framework are generated and never committed.
   (`install-release.py --aot-artifact` does the same with the release). A
   product build wraps the accepted artifact, or the one `UML_AOT_ARTIFACT`
   names, and checks it again at build time; a tree whose tools differ from the
-  artifact's fails the check.
+  artifact's fails the check. The check reads the blob's layout as well: the
+  library records, the units, every entry table group and the digest hash
+  must lie where the runtime follows them.
 
 - `elf64.py` reads program headers and function ranges (`.eh_frame`, `.plt`
   and `.iplt`, and for a library that has unwind tables the sized function
