@@ -66,6 +66,9 @@ namespace {
  * executor and an address space each) would share one frame of main, which
  * then takes most of the thread's stack. */
 constexpr std::uint64_t page_bytes = 4096;
+/* The instructions one entry may run: aot_entry_budget in executor.cpp (the
+ * tooling test holds the two equal). */
+constexpr std::uint64_t entry_budget = 16384;
 constexpr std::uint64_t stub_offset = 0x4000'0000ULL;
 /* Beyond the text of the largest library under test. */
 constexpr std::uint64_t arena_offset = 0x1000'0000ULL;
@@ -1414,9 +1417,9 @@ void preemption_is_bounded(const LibraryImage &image,
 		entries += aot::stats().enters;
 	}
 	require(entries > 0);
-	/* One entry's budget is 4096 instructions; a check at a loop header
-	 * or function entry lets a few more through. */
-	require(longest <= 4096 + 1024);
+	/* One entry's budget is entry_budget instructions; a check at a loop
+	 * header or function entry lets a few more through. */
+	require(longest <= entry_budget + 1024);
 }
 
 [[gnu::noinline]]
@@ -2621,8 +2624,8 @@ void words_the_engine_rejects_are_left_to_it(const LibraryImage &image,
 
 /* A loop whose backward branch lands inside another unwind range
  * (tools/aot/fixture.py): every pass through it is charged against the
- * entry's budget, so a long run comes back to the engine about every 4096
- * instructions and ends where the engine's run ends. */
+ * entry's budget, so a long run comes back to the engine about every
+ * entry_budget instructions and ends where the engine's run ends. */
 [[gnu::noinline]]
 void loop_through_another_range(const LibraryImage &image,
 	const std::vector<Function> &functions)
@@ -2653,15 +2656,15 @@ void loop_through_another_range(const LibraryImage &image,
 		"block %zu instructions, %zu blocks\n",
 		static_cast<unsigned long long>(st.enters), have.max_block,
 		have.blocks);
-	require(st.enters >= 40);
-	require(have.max_block <= 4096 + 64);
+	require(st.enters >= 10);
+	require(have.max_block <= entry_budget + 64);
 }
 
 /* The instructions between two polls are the instructions that ran. A
  * framework made with UML_AOT_COUNT_RETIRED counts each one it starts; the
  * product's layout reports the budget the entry spent, which the same bound
  * covers. */
-constexpr std::uint64_t entry_bound = 4096 + 32 + 2; /* RUN_LIMIT, rewrite.py */
+constexpr std::uint64_t entry_bound = entry_budget + 32 + 2; /* RUN_LIMIT, rewrite.py */
 
 /* A state rewritten code may be entered with: SP aligned and none of the
  * FPCR controls the entry refuses. */

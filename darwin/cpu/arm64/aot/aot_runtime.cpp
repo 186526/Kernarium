@@ -320,7 +320,8 @@ std::atomic<std::uint64_t> binds{0}, verifications{0}, pages_hashed{0},
 	unreadable{0}, poisoned{0}, enters{0}, steps{0}, retired{0}, refills{0},
 	refill_failures{0}, cross_hits{0}, cross_misses{0}, cross_done{0},
 	svc_exits{0}, run_leaders{0}, run_crossings{0}, run_members{0},
-	max_retired{0},
+	entry_timed{0}, entry_nanos_max{0}, entry_over_50us{0},
+	entry_over_500us{0}, max_retired{0},
 	verify_nanos{0}, step_nanos{0}, steps_run{0}, code_bumps{0},
 	history_queries{0}, mops_slow{0}, mops_fault{0}, mops_illegal{0},
 	shared_hits{0}, mutable_pages{0}, epoch_rehashes{0}, stamp_queries{0},
@@ -771,7 +772,9 @@ void write_report() noexcept
 		"epoch_rehashes %llu stamp_queries %llu instances_created %llu "
 		"instance_evictions %llu instance_rebinds %llu "
 		"instance_page_bytes_peak %llu binder_bytes %llu cross_done %llu svc_exits %llu "
-		"run_leaders %llu run_crossings %llu run_members %llu\n",
+		"run_leaders %llu run_crossings %llu run_members %llu "
+		"entry_timed %llu entry_nanos_max %llu entry_over_50us %llu "
+		"entry_over_500us %llu\n",
 		get(counters::max_retired), get(counters::verify_nanos),
 		get(counters::step_nanos), get(counters::steps_run),
 		get(counters::code_bumps), get(counters::history_queries),
@@ -783,7 +786,9 @@ void write_report() noexcept
 		get(counters::instance_page_bytes_peak), get(counters::binder_bytes),
 		get(counters::cross_done), get(counters::svc_exits),
 		get(counters::run_leaders), get(counters::run_crossings),
-		get(counters::run_members));
+		get(counters::run_members), get(counters::entry_timed),
+		get(counters::entry_nanos_max), get(counters::entry_over_50us),
+		get(counters::entry_over_500us));
 	{
 		/* The binders' tables, reserved and in memory, the page states the
 		 * live instances hold now, and how the page slots were used:
@@ -1532,6 +1537,10 @@ Stats stats() noexcept
 	result.run_leaders = get(counters::run_leaders);
 	result.run_crossings = get(counters::run_crossings);
 	result.run_members = get(counters::run_members);
+	result.entry_timed = get(counters::entry_timed);
+	result.entry_nanos_max = get(counters::entry_nanos_max);
+	result.entry_over_50us = get(counters::entry_over_50us);
+	result.entry_over_500us = get(counters::entry_over_500us);
 	for (std::size_t i = 0; i < result.finds.size(); ++i)
 		result.finds[i] = get(counters::find_results[i]);
 	result.shared_hits = get(counters::shared_hits);
@@ -1565,6 +1574,8 @@ void reset_stats() noexcept
 		     &counters::cross_misses, &counters::cross_done,
 		     &counters::svc_exits, &counters::run_leaders,
 		     &counters::run_crossings, &counters::run_members,
+		     &counters::entry_timed, &counters::entry_nanos_max,
+		     &counters::entry_over_50us, &counters::entry_over_500us,
 		     &counters::max_retired,
 		     &counters::verify_nanos, &counters::step_nanos,
 		     &counters::steps_run, &counters::code_bumps,
@@ -2252,8 +2263,34 @@ EnterResult enter(CpuState &cpu, ::uml::memory::Tlb &tlb, const Hit &hit,
 		counters::library_enters[hit.library].fetch_add(
 			1, std::memory_order_relaxed);
 #endif
+#if UML_AOT_DIAGNOSTICS
+	/* One entry in sixteen is timed by the thread's CPU time, which a
+	 * preempted host thread does not inflate: the longest stretch a vCPU
+	 * runs rewritten code without polling for an interrupt. */
+	thread_local std::uint32_t timing = 0;
+	const bool timed = (++timing & 15U) == 0;
+	const auto began = timed ?
+		clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) : 0;
+#endif
 	auto result = function(&cpu, &tlb, hit.bias, hit.native, budget,
 		&table, hit.pages);
+#if UML_AOT_DIAGNOSTICS
+	if (timed) {
+		const auto spent =
+			clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - began;
+		counters::entry_timed.fetch_add(1, std::memory_order_relaxed);
+		if (spent > 50000)
+			counters::entry_over_50us.fetch_add(1, std::memory_order_relaxed);
+		if (spent > 500000)
+			counters::entry_over_500us.fetch_add(1,
+				std::memory_order_relaxed);
+		auto longest = counters::entry_nanos_max.load(std::memory_order_relaxed);
+		while (longest < spent &&
+		       !counters::entry_nanos_max.compare_exchange_weak(
+			       longest, spent, std::memory_order_relaxed)) {
+		}
+	}
+#endif
 #if UML_AOT_DIAGNOSTICS
 	/* A layout that counts runs of accesses (tools/aot/rewrite.py
 	 * --count-runs) keeps them in the count word above the 16 bits of

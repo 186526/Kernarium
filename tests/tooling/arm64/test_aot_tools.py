@@ -1375,12 +1375,22 @@ class CountingLayoutTests(unittest.TestCase):
                   "unit" / "arm64" /
                   "arm64_aot_differential_tests.cpp").read_text()
         match = re.search(
-            r"constexpr std::uint64_t entry_bound = 4096 \+ (\d+) \+ (\d+);",
-            source)
+            r"constexpr std::uint64_t entry_bound = entry_budget \+ (\d+) "
+            r"\+ (\d+);", source)
         self.assertIsNotNone(match)
         self.assertEqual(int(match.group(1)), rewrite.RUN_LIMIT)
         # The charge point's own word and the entry's last instruction.
         self.assertGreaterEqual(int(match.group(2)), 2)
+        # The test's budget is the executor's.
+        budget = re.search(r"constexpr std::uint64_t entry_budget = (\d+);",
+                           source)
+        executor = (pathlib.Path(__file__).resolve().parents[3] / "darwin" /
+                    "cpu" / "arm64" / "gadgets" / "executor.cpp").read_text()
+        engine = re.search(
+            r"constexpr std::uint64_t aot_entry_budget = (\d+);", executor)
+        self.assertIsNotNone(budget)
+        self.assertIsNotNone(engine)
+        self.assertEqual(int(budget.group(1)), int(engine.group(1)))
 
 
 class CrossRowTests(unittest.TestCase):
