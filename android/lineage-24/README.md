@@ -388,9 +388,9 @@ in a window), and only the system user's process acts: the host checks that no
 other user runs before it grows its screen.
 
 The framework reads a cutout string that its path parser rejects as no cutout
-and logs it once (a topic of route `p0007`, `CutoutSpecification`), instead of
-stopping the system server: a bad overlay that persists cannot leave the guest
-unable to boot.
+and logs it a few times (a topic of route `p0007`, `CutoutSpecification`; any
+other failure still propagates), instead of stopping the system server: a bad
+overlay that persists cannot leave the guest unable to boot.
 
 `tests/tooling/android/test_edges_helper.py` holds the package contract and runs
 the helper's logic on a JVM (`android17-edges-helper`); the guest test is
