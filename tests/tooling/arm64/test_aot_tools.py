@@ -410,6 +410,33 @@ class DotProductTests(unittest.TestCase):
                 self.assertEqual(library.step_list, [])
                 self.assertIn(word, built)
 
+    def test_only_the_size_10_forms_are_inlined(self) -> None:
+        # The decoder's rows leave the size field open; the other sizes of
+        # both forms are unallocated, the engine raises an illegal
+        # instruction at each and the host would raise it too.
+        for name, word in self.NATIVE.items():
+            if name == "udot_2s_register_operands":
+                continue
+            for size in (0, 1, 3):
+                changed = (word & ~(3 << 22)) | (size << 22)
+                with self.subTest(name=name, size=size):
+                    library = library_of([changed, RET], [(0, 8)])
+                    built = unit_words(library)
+                    self.assertEqual([offset for offset, _ in
+                                      library.step_list], [0x1000])
+                    self.assertNotIn(changed, built)
+
+    def test_the_corpus_words_of_the_review_are_steps(self) -> None:
+        # Two of the sixteen words the instruction corpus expects to exit as
+        # illegal instructions: a vector form of size 00 and an indexed form
+        # of size 01.
+        for word in (0x0e1e97bc, 0x0f7eebbc):
+            with self.subTest(word=hex(word)):
+                library = library_of([word, RET], [(0, 8)])
+                unit_words(library)
+                self.assertEqual([offset for offset, _ in library.step_list],
+                                 [0x1000])
+
     def test_usdot_and_sudot_are_left_to_the_engine(self) -> None:
         for name, word in self.ENGINE.items():
             with self.subTest(name):

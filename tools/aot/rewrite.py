@@ -1237,9 +1237,12 @@ class Library:
             return [(5, False)] if (word >> 16) & 7 in (2, 3) else \
                 [(0, False)]
         if cls in DOT_CLASSES and feature == "FEAT_DotProd" and \
-                mnemonic in ("SDOT", "UDOT"):
+                mnemonic in ("SDOT", "UDOT") and (word >> 22) & 3 == 2:
             # Integer dot products name vector registers only. The runtime
-            # refuses a host without FEAT_DotProd (host_runs_blob).
+            # refuses a host without FEAT_DotProd (host_runs_blob). Only the
+            # size 10 forms are allocated: the decoder's rows leave the size
+            # open, the engine raises an illegal instruction at the others
+            # and the host would raise it, so they stay with the engine.
             return []
         if cls in SIMD_CLASSES and feature in SIMD_FEATURES:
             if cls == "asimdins" and not (word >> 29) & 1:
