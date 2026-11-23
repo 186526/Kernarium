@@ -1,0 +1,24 @@
+android
+[x] android.cuttlefish.overlay
+[x] android.cuttlefish.phone.overlay
+[x] android.kernarium.overlay.pinner
+[x] org.lineageos.aperture.frameworksbaseoverlay
+[x] org.lineageos.glimpse.frameworksbaseoverlay
+[x] org.lineageos.overlay.font.googlesansflex
+[x] android.auto_generated_rro_product__
+[ ] com.android.internal.display.cutout.emulation.corner
+[ ] org.lineageos.overlay.customization.blacktheme
+[ ] com.android.internal.display.cutout.emulation.double
+[ ] com.android.internal.display.cutout.emulation.hole
+[ ] com.android.internal.display.cutout.emulation.tall
+[ ] com.android.internal.systemui.navbar.threebutton
+[ ] com.android.theme.font.notoserifsource
+[ ] com.android.internal.display.cutout.emulation.waterfall
+[ ] com.android.internal.systemui.navbar.transparent
+[ ] com.android.role.notes.enabled
+[ ] com.android.internal.systemui.navbar.gestural
+[x] com.android.systemui:neutral
+[x] com.android.systemui:accent
+[x] com.android.systemui:dynamic
+[ ] android.kernarium.edges:edges_b
+[x] android.kernarium.edges:edges_a

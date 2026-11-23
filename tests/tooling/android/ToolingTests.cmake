@@ -342,9 +342,10 @@ set_tests_properties(android17-edges-helper PROPERTIES
 
 # The display edges runner without a guest: the golden file's reading, its model
 # of what a body requires against the cutout strings of the file, its comparison
-# (containment at every rotation), its readers of the guest's dumps, the request
-# and answer protocol over a scripted guest, the catalogue of checks, and the
-# parser probe's DEX read back with an independent reader.
+# (containment), its readers of the guest's dumps against dumps captured from an
+# Android 17 guest, the request and answer protocol over a scripted guest, the
+# catalogue of checks and the checks that a failure of an earlier one must not
+# break, and the parser probe's DEX read back with an independent reader.
 uml_add_tooling_test(
     NAME android17-edges-runner
     COMMAND ${Python3_EXECUTABLE} -B

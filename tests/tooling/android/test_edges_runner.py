@@ -6,9 +6,12 @@ run_android_edges.py plays the host against a booted release: it reads the golde
 answers and judges what `dumpsys display` shows. The tests here run those parts: the golden file's reading, the
 runner's own model of what a body requires (checked against the cutout strings of the golden file through a path
 reader of this test's, so that the model and the strings, which the helper's JVM test checks against the Java
-builder, agree three ways), its comparison (containment, never short, up to two pixels beyond) at every rotation,
-its readers of the dumps in the layout of the framework's toString methods, the request and answer protocol over a
-scripted guest, and the parser probe's DEX (read back with an independent reader, as the property probe's is).
+builder, agree three ways), its comparison (containment, never short, up to two pixels beyond), its readers of the
+guest's dumps against text captured from an Android 17 guest (`edges_android17/`: `dumpsys display`, `dumpsys
+jobscheduler` and `cmd overlay list`; the capture of a display with no cutout is that of a display with one, the
+cutout field replaced by the null it prints), the request and answer protocol over a scripted guest, the checks that
+a failure of an earlier one must not turn into an exception of the next, and the parser probe's DEX (read back with an
+independent reader, as the property probe's is).
 """
 
 from __future__ import annotations
@@ -27,6 +30,7 @@ import unittest
 import zlib
 
 TESTS = Path(__file__).resolve().parents[2]
+CAPTURES = Path(__file__).resolve().parent / "edges_android17"
 sys.path.insert(0, str(TESTS / "integration/android"))
 SPEC = importlib.util.spec_from_file_location("run_android_edges", TESTS / "integration/android/run_android_edges.py")
 assert SPEC is not None and SPEC.loader is not None
@@ -131,26 +135,13 @@ class ComparisonTests(unittest.TestCase):
     DISPLAY = runner.Display("phone", 804, 1748, 320)
     BODY = "top=0,28,189,73 bottom=322,68 rt=124 rb=124 pad=37"
 
-    def observed(self, expected: "runner.Expected", rotation: int = 0) -> "runner.Observed":
-        turned = runner.turned(expected, self.DISPLAY, rotation)
-        return runner.Observed([None if b is None else tuple(b) for b in turned.bounds], list(turned.insets),
-                               list(turned.radii), rotation, "")
+    def observed(self, expected: "runner.Expected") -> "runner.Observed":
+        return runner.Observed([None if b is None else tuple(b) for b in expected.bounds], list(expected.insets),
+                               list(expected.radii), "")
 
-    def test_the_exact_shape_matches_at_every_rotation(self) -> None:
+    def test_the_exact_shape_matches(self) -> None:
         expected = runner.expected_for(self.BODY, self.DISPLAY)
-        for rotation in range(4):
-            self.assertIsNone(runner.mismatch(runner.turned(expected, self.DISPLAY, rotation),
-                                              self.observed(expected, rotation)), rotation)
-
-    def test_rotation_moves_the_pieces_to_the_edges_they_are_on_after_the_turn(self) -> None:
-        expected = runner.expected_for(self.BODY, self.DISPLAY)
-        turned = runner.turned(expected, self.DISPLAY, 1)
-        # The top piece, turned a quarter, is on the left edge of the landscape display; the bottom band on the right.
-        self.assertIsNotNone(turned.bounds[0])
-        self.assertIsNotNone(turned.bounds[2])
-        self.assertIsNone(turned.bounds[1])
-        self.assertIsNone(turned.bounds[3])
-        self.assertEqual(turned.bounds[0], runner.rotate_rect(expected.bounds[1], 804, 1748, 1))
+        self.assertIsNone(runner.mismatch(expected, self.observed(expected)))
 
     def test_containment_not_size(self) -> None:
         expected = runner.expected_for(self.BODY, self.DISPLAY)
@@ -186,36 +177,56 @@ class ComparisonTests(unittest.TestCase):
         self.assertIn("where none is required", runner.mismatch(expected, observed) or "")
 
 
-DISPLAY_LINE = (
-    'mOverrideDisplayInfo=DisplayInfo{"Built-in Screen", displayId 0, uniqueId "local:0", app 804 x 1748, '
-    'real 804 x 1748, largest app 804 x 1748, smallest app 804 x 1748, rotation 0, density 320 (320.0 x 320.0) dpi, '
-    'cutout DisplayCutout{insets=Rect(0, 101 - 0, 68) waterfall=Insets{left=0, top=0, right=0, bottom=0} '
-    'boundingRect={Bounds=[Rect(0, 0 - 0, 0), Rect(307, 28 - 497, 101), Rect(0, 0 - 0, 0), Rect(241, 1680 - 563, 1748)]} '
-    'cutoutPathParserInfo={CutoutPathParserInfo{displayWidth=804 displayHeight=1748 physicalDisplayWidth=804 '
-    'physicalDisplayHeight=1748 density={2.0} cutoutSpec={M -58.5,28 H 58.5 Z @bottom M -161,-68 H 161 V 0 H -161 Z} '
-    'rotation={0} scale={1.0} physicalPixelDisplaySizeRatio={1.0}}} sideOverrides=null}, '
-    'roundedCorners RoundedCorners{[RoundedCorner{position=TopLeft, radius=124, center=Point(124, 124)}, '
-    'RoundedCorner{position=TopRight, radius=124, center=Point(680, 124)}, '
-    'RoundedCorner{position=BottomRight, radius=124, center=Point(680, 1624)}, '
-    'RoundedCorner{position=BottomLeft, radius=124, center=Point(124, 1624)}]}, mode 1}'
-)
+def capture(name: str) -> str:
+    return (CAPTURES / name).read_text(encoding="utf-8")
 
 
 class DumpTests(unittest.TestCase):
-    def test_the_display_dump_gives_bounds_insets_corners_rotation_and_spec(self) -> None:
-        observed = runner.parse_display_dump("Logical Displays:\n  Display 0:\n    " + DISPLAY_LINE + "\n")
+    def test_the_display_dump_gives_bounds_insets_corners_and_spec(self) -> None:
+        observed = runner.parse_display_dump(capture("dumpsys-display.txt"))
         self.assertEqual(observed.bounds, [None, (307, 28, 497, 101), None, (241, 1680, 563, 1748)])
         self.assertEqual(observed.insets, [0, 101, 0, 68])
         self.assertEqual(observed.radii, [124, 124, 124, 124])
-        self.assertEqual(observed.rotation, 0)
         self.assertTrue(observed.spec.startswith("M -58.5,28"))
         expected = runner.expected_for("top=0,28,189,73 bottom=322,68 rt=124 rb=124 pad=37",
                                        runner.Display("phone", 804, 1748, 320))
         self.assertIsNone(runner.mismatch(expected, observed))
 
-    def test_a_dump_without_a_cutout_fails_loudly(self) -> None:
+    def test_a_display_with_no_cutout_reads_as_none_and_keeps_its_corners(self) -> None:
+        observed = runner.parse_display_dump(capture("dumpsys-display-no-cutout.txt"))
+        self.assertEqual(observed.bounds, [None] * 4)
+        self.assertEqual(observed.insets, [0] * 4)
+        self.assertEqual(observed.spec, "")
+        self.assertEqual(observed.radii, [124, 124, 124, 124])
+        corners = runner.expected_for("top=- bottom=- rt=124 rb=124 pad=37", runner.Display("phone", 804, 1748, 320))
+        self.assertIsNone(runner.mismatch(corners, observed))
+
+    def test_the_logical_displays_lines_are_not_where_the_cutout_is_read_from(self) -> None:
+        # Android 17's DisplayInfo lines carry no cutout; only the DisplayDeviceInfo line does.
+        lines = [line for line in capture("dumpsys-display.txt").splitlines() if "DisplayDeviceInfo{" not in line]
+        with self.assertRaises(runner.Failure):
+            runner.parse_display_dump("\n".join(lines))
+
+    def test_a_dump_without_a_display_device_fails_loudly(self) -> None:
         with self.assertRaises(runner.Failure):
             runner.parse_display_dump("Logical Displays:\n  nothing here\n")
+        with self.assertRaises(runner.Failure):
+            runner.parse_display_dump('  DisplayDeviceInfo{"Built-in Screen": 804 x 1748, cutout surprise, touch INTERNAL}\n')
+
+    def test_the_supported_modes_of_the_capture_are_the_one_mode(self) -> None:
+        self.assertEqual(runner.parse_mode_sizes(capture("dumpsys-display.txt")), {(804, 1748)})
+
+    def test_the_window_manager_rotation_is_read_from_its_own_line(self) -> None:
+        zero = ("    mCurrentAppOrientation=SCREEN_ORIENTATION_NOSENSOR\n    mLastOrientation=5\n"
+                "    mRotation=0 mDeferredRotationPauseCount=0\n"
+                "    mLandscapeRotation=ROTATION_90 mSeascapeRotation=ROTATION_270\n")
+        turned = ("    mOriginalRotation=0\n    mRotation=1 mDeferredRotationPauseCount=0\n"
+                  "    mLandscapeRotation=ROTATION_90 mSeascapeRotation=ROTATION_270\n")
+        self.assertEqual(runner.parse_window_rotation(zero), 0)
+        self.assertEqual(runner.parse_window_rotation(turned), 1)
+        self.assertEqual(runner.parse_window_rotation(turned.replace("mRotation=1", "mRotation=3")), 3)
+        with self.assertRaises(runner.Failure):
+            runner.parse_window_rotation("nothing here\n")
 
     def test_insets_frames(self) -> None:
         frames = runner.parse_insets_frames(
@@ -225,11 +236,12 @@ class DumpTests(unittest.TestCase):
         self.assertEqual(frames["navigationBars"], (0, 1680, 804, 1748))
 
     def test_the_supported_modes_are_read_from_the_first_line_that_lists_them(self) -> None:
-        line = ('mBaseDisplayInfo=DisplayInfo{real 804 x 1748, supportedModes [{id=1, width=804, height=1748, fps=60.0, '
-                'alternativeRefreshRates=[]}, {id=2, width=804, height=1748, fps=120.0, alternativeRefreshRates=[]}], '
-                'defaultModeId 1}')
+        line = ('mBaseDisplayInfo=DisplayInfo{real 804 x 1748, supportedModes [{id=1, parentModeId=-1, sfModeId=0, flags=, '
+                'width=804, height=1748, fps=60.0, vsync=60.0, alternativeRefreshRates=[], supportedHdrTypes=[]}, '
+                '{id=2, parentModeId=-1, sfModeId=1, flags=, width=804, height=1748, fps=120.0, vsync=120.0, '
+                'alternativeRefreshRates=[], supportedHdrTypes=[]}], defaultModeId 1}')
         self.assertEqual(runner.parse_mode_sizes("x\n" + line), {(804, 1748)})
-        two = line.replace("{id=2, width=804", "{id=2, width=402")
+        two = line.replace("{id=2, parentModeId=-1, sfModeId=1, flags=, width=804", "{id=2, parentModeId=-1, sfModeId=1, flags=, width=402")
         self.assertEqual(runner.parse_mode_sizes(two), {(804, 1748), (402, 1748)})
         with self.assertRaises(runner.Failure):
             runner.parse_mode_sizes("nothing")
@@ -379,14 +391,20 @@ class ProtocolTests(unittest.TestCase):
         self.assertIsNotNone(runner.judge_churn(applied + ["refused:busy"], runner.CHURN_CHANGES - 1))
         self.assertIsNotNone(runner.judge_churn(["applied"] * 5 + ["refused:busy"], 5))
 
-    def test_the_malformed_strings_need_one_row_each(self) -> None:
-        specs = runner.MALFORMED_SPECS
+    def test_the_strings_that_read_as_no_cutout_need_one_row_each(self) -> None:
+        specs = runner.NO_CUTOUT_SPECS
         nothing = {"L": None, "T": None, "R": None, "B": None, "S": "Rect(0, 0 - 0, 0)"}
         self.assertIsNone(runner.malformed_problems(specs, [dict(nothing) for _ in specs]))
         self.assertIn("answered 0 lines", runner.malformed_problems(specs, []) or "")
-        self.assertIn("answered 5 lines", runner.malformed_problems(specs, [dict(nothing) for _ in specs[:-1]]) or "")
+        self.assertIn(f"answered {len(specs) - 1} lines", runner.malformed_problems(specs, [dict(nothing) for _ in specs[:-1]]) or "")
         parsed = dict(nothing, T="Rect(0, 0 - 10, 10)")
         self.assertIn("did not read as no cutout", runner.malformed_problems(specs, [parsed] + [dict(nothing)] * (len(specs) - 1)) or "")
+
+    def test_a_string_whose_second_piece_is_rejected_reads_as_no_cutout_at_all(self) -> None:
+        # The first piece is complete and the second has a command the path parser does not know: p0007 reads the whole
+        # string as no cutout, so the complete first piece must not show.
+        rejected = [spec for spec in runner.NO_CUTOUT_SPECS if "@bottom" in spec and spec.startswith("M -10,0 H 10 V 30 H -10 Z")]
+        self.assertEqual(rejected, ["M -10,0 H 10 V 30 H -10 Z @bottom X 5"])
 
     def test_the_request_at_boot_is_a_shape_of_the_display_it_boots(self) -> None:
         fixture = runner.Fixture.load()
@@ -447,8 +465,316 @@ class ProtocolTests(unittest.TestCase):
         for needed in ("boot answer", "one mode", "parser", "shapes", "negative", "duplicates and checks", "kill in a trial",
                        "churn", "persistence", "first request", "users", "helper", "process", "job"):
             self.assertIn(needed, names)
-        # A string whose first part parses and whose second does not must read as no cutout at all.
-        self.assertTrue(any("@bottom" in spec and spec.startswith("M -10,0 H 10 V 30 H -10 Z") for spec in runner.MALFORMED_SPECS))
+        # The first piece of each string that has a bare command letter is complete, and the framework keeps it.
+        self.assertTrue(all("@bottom" in spec and spec.startswith("M -10,0 H 10 V 30 H -10 Z") for spec in runner.BARE_COMMAND_SPECS))
+
+
+class CapturedDumpTests(unittest.TestCase):
+    """The readers against what an Android 17 guest printed (`edges_android17/`)."""
+
+    def test_the_overlay_list_of_the_guest_gives_the_helpers_slots(self) -> None:
+        slots = runner.helper_slots(runner.parse_overlay_list(capture("cmd-overlay-list.txt")))
+        self.assertEqual(slots, {"edges_a": True, "edges_b": False})
+
+    def test_the_helpers_content_job_is_found_among_the_jobs_and_not_in_the_tables_above_them(self) -> None:
+        jobs = runner.helper_jobs(capture("dumpsys-jobscheduler.txt"))
+        self.assertEqual(sorted(jobs), ["7301", "7303"])
+        self.assertIn("kernarium_display_edges", jobs["7301"])
+        self.assertNotIn("kernarium_display_edges", jobs["7303"])
+        self.assertTrue(jobs["7301"].lstrip().startswith("JOB #u0a89/7301"))
+
+    def run_with(self, dump: str):
+        notes: list[str] = []
+        guest = types.SimpleNamespace(shell=lambda command, timeout=0: dump)
+        return types.SimpleNamespace(guest=guest, note=notes.append), notes
+
+    def test_the_job_check_passes_on_the_capture_and_names_the_content_job(self) -> None:
+        run, notes = self.run_with(capture("dumpsys-jobscheduler.txt"))
+        runner.check_job(run)
+        self.assertEqual(len(notes), 1)
+        self.assertIn("7301", notes[0])
+
+    def test_the_job_check_fails_without_a_helper_job_or_a_trigger_or_with_two_watches(self) -> None:
+        dump = capture("dumpsys-jobscheduler.txt")
+        before_helper = dump[:dump.index("  JOB #u0a89/7301")]
+        run, _ = self.run_with(before_helper)
+        with self.assertRaises(runner.Failure) as raised:
+            runner.check_job(run)
+        self.assertIn("no job of the helper", str(raised.exception))
+        # The helper's name in the quota tables above the jobs is no job: the header and the tables alone pass nothing.
+        self.assertIn("android.kernarium.edges::", before_helper)
+        run, _ = self.run_with(dump.replace("content://settings/global/kernarium_display_edges", "content://settings/global/other"))
+        with self.assertRaises(runner.Failure) as raised:
+            runner.check_job(run)
+        self.assertIn("no content trigger", str(raised.exception))
+        both = dump.replace("JOB #u0a89/7303", "JOB #u0a89/7302")
+        run, _ = self.run_with(both)
+        with self.assertRaises(runner.Failure) as raised:
+            runner.check_job(run)
+        self.assertIn("exactly one", str(raised.exception))
+
+    def test_a_persisted_content_job_fails(self) -> None:
+        dump = capture("dumpsys-jobscheduler.txt").replace("      Trigger update delay:", "      PERSISTED\n      Trigger update delay:", 1)
+        run, _ = self.run_with(dump)
+        with self.assertRaises(runner.Failure) as raised:
+            runner.check_job(run)
+        self.assertIn("persisted", str(raised.exception))
+
+
+class RangeVectorTests(unittest.TestCase):
+    def test_the_fixtures_range_rows_carry_the_digest_and_the_state(self) -> None:
+        fixture = runner.Fixture.load()
+        phone = [item for item in fixture.ranges if item[1] == "phone"]
+        self.assertGreaterEqual(len(phone), 12)
+        for name, _display, _body, digest, state in phone:
+            self.assertEqual(state, "refused:range", name)
+            self.assertRegex(digest, r"^[0-9a-f]{8}$", name)
+        first = phone[0]
+        self.assertEqual(first[0], "phone-x-below")
+        self.assertEqual(first[3], "fed1d794")
+
+    def test_the_negative_check_judges_the_answers_state_and_digest(self) -> None:
+        fixture = runner.Fixture.load()
+        name, _display, body, digest, state = [item for item in fixture.ranges if item[1] == "phone"][0]
+        display = fixture.displays["phone"]
+        shape = runner.display_shapes(types.SimpleNamespace(fixture=fixture, display=display))[0]
+
+        def run_with(answer_lines: list[str]):
+            sent: list[str] = []
+
+            class Edges:
+                def check(self, text):
+                    return runner.Answered("x", 1, None, 0.1, f"v=1 n=x g=1 d={shape.digest} s=applied")
+
+                def send_line(self, line, request_id, generation, seconds=0):
+                    return runner.Answered(request_id or "-", generation or 0, None, 0.1, "")
+
+                def apply(self, text):
+                    sent.append(text)
+                    return runner.Answered("x", 1, None, 0.1, answer_lines.pop(0))
+
+            fixture_no_syntax = runner.Fixture(fixture.displays, fixture.shapes, fixture.ranges[:1], [])
+            run = types.SimpleNamespace(guest=types.SimpleNamespace(shell=lambda *a, **k: "", adb_run=None), edges=Edges(),
+                                        fixture=fixture_no_syntax, display=display, shape_in_force=shape,
+                                        note=lambda text: None)
+            return run, sent
+
+        original = (runner.ensure_in_force, runner.overlays, runner.display_state)
+        runner.ensure_in_force = lambda run: shape
+        runner.overlays = lambda guest: {}
+        runner.display_state = lambda guest: None
+        try:
+            run, _ = run_with([f"v=1 n=x g=1 d={digest} s={state}"])
+            run.guest.adb_run = lambda *a, **k: types.SimpleNamespace(returncode=1, stdout=b"Non-root users cannot fabricate")
+            runner.check_negative(run)
+            run, _ = run_with([f"v=1 n=x g=1 d={digest} s=applied"])
+            with self.assertRaises(runner.Failure) as raised:
+                runner.check_negative(run)
+            self.assertIn(f"not {state} with digest {digest}", str(raised.exception))
+            run, _ = run_with(["v=1 n=x g=1 d=00000000 s=refused:range"])
+            with self.assertRaises(runner.Failure):
+                runner.check_negative(run)
+        finally:
+            runner.ensure_in_force, runner.overlays, runner.display_state = original
+
+
+class CascadeTests(unittest.TestCase):
+    """A check that fails must not make the next one raise or fail for its own reasons."""
+
+    SHAPE = runner.Shape("island", "phone", "top=0,28,189,73 bottom=322,68 rt=124 rb=124 pad=37", "", "0a829a34", "", None)
+
+    def run_for(self, answers: list[str], shape_in_force=None):
+        calls: list[str] = []
+
+        class Edges:
+            commit_times: list[float] = []
+
+            def apply(self, body):
+                calls.append("apply")
+                return runner.Answered("x", 1, None, 0.1, answers.pop(0))
+
+        fixture = runner.Fixture({"phone": runner.Display("phone", 804, 1748, 320)}, [self.SHAPE], [], [])
+        run = types.SimpleNamespace(edges=Edges(), fixture=fixture, display=fixture.displays["phone"],
+                                    shape_in_force=shape_in_force, note=lambda text: None)
+        return run, calls
+
+    def test_the_shape_is_put_in_force_when_no_earlier_check_did(self) -> None:
+        run, calls = self.run_for(["v=1 n=x g=1 d=0a829a34 s=applied"])
+        self.assertIsNone(run.shape_in_force)
+        shape = runner.ensure_in_force(run)
+        self.assertEqual(shape, self.SHAPE)
+        self.assertIs(run.shape_in_force, self.SHAPE)
+        self.assertEqual(calls, ["apply"])
+
+    def test_a_shape_that_cannot_be_put_in_force_is_a_failure_not_a_pass(self) -> None:
+        run, _ = self.run_for(["v=1 n=x g=1 d=0a829a34 s=error:verify"])
+        with self.assertRaises(runner.Failure):
+            runner.ensure_in_force(run)
+        run, _ = self.run_for(["v=1 n=x g=1 d=ffffffff s=applied"])
+        with self.assertRaises(runner.Failure):
+            runner.ensure_in_force(run)
+
+    def test_the_duplicates_check_puts_its_shape_in_force_after_the_budget_and_before_it_looks(self) -> None:
+        class Stop(Exception):
+            pass
+
+        order: list[str] = []
+        original = (runner.budget, runner.ensure_in_force, runner.overlays)
+        runner.budget = lambda run, count: order.append(f"budget {count}")
+        runner.ensure_in_force = lambda run: (order.append("ensure"), self.SHAPE)[1]
+        runner.overlays = lambda guest: (order.append("look"), (_ for _ in ()).throw(Stop()))[1]
+        try:
+            with self.assertRaises(Stop):
+                runner.check_duplicates_and_check(types.SimpleNamespace(guest=None, edges=None))
+            self.assertEqual(order, ["budget 2", "ensure", "look"])
+            order.clear()
+            with self.assertRaises(Stop):
+                runner.check_disable_by_shell(types.SimpleNamespace(guest=None, edges=None))
+            self.assertEqual(order[:2], ["budget 2", "ensure"])
+        finally:
+            runner.budget, runner.ensure_in_force, runner.overlays = original
+
+    def test_the_persistence_check_takes_the_displays_first_shape_when_none_is_in_force(self) -> None:
+        class Stop(Exception):
+            pass
+
+        bodies: list[str] = []
+        run, _ = self.run_for([])
+        run.edges.apply = lambda body: (bodies.append(body), runner.Answered("x", 1, None, 0.1, "v=1 n=x g=1 d=0a829a34 s=applied"))[1]
+        original = (runner.budget, runner.restart)
+        runner.budget = lambda r, count: None
+        runner.restart = lambda r, settle=True: (_ for _ in ()).throw(Stop())
+        try:
+            with self.assertRaises(Stop):
+                runner.check_persistence(run)
+        finally:
+            runner.budget, runner.restart = original
+        self.assertEqual(bodies, [self.SHAPE.body])
+
+
+class KillInATrialTests(unittest.TestCase):
+    def test_the_killer_is_a_kill_as_root_and_the_activity_managers_crash_as_the_shell(self) -> None:
+        root = runner.killer_command(True, 0.25)
+        self.assertTrue(root.startswith("su 0 timeout 30 sh -c "))
+        self.assertIn("kill -9 $(pidof android.kernarium.edges)", root)
+        shell = runner.killer_command(False, 0.4)
+        self.assertTrue(shell.startswith("timeout 30 sh -c "))
+        self.assertNotIn("su 0", shell)
+        self.assertIn("cmd activity crash android.kernarium.edges", shell)
+        self.assertNotIn("force-stop", shell)
+        for command in (root, shell):
+            self.assertIn("grep -q pending", command)
+        self.assertIn("sleep 0.4", shell)
+
+    def test_su_is_present_only_when_it_answers_as_root(self) -> None:
+        def guest(code: int, out: bytes):
+            return types.SimpleNamespace(adb_run=lambda *a, **k: types.SimpleNamespace(returncode=code, stdout=out))
+
+        self.assertTrue(runner.has_su(guest(0, b"0\n")))
+        self.assertFalse(runner.has_su(guest(127, b"/system/bin/sh: su: inaccessible or not found\n")))
+        self.assertFalse(runner.has_su(guest(0, b"2000\n")))
+
+    def test_the_check_says_how_it_kills_and_ends_at_the_quarantine(self) -> None:
+        notes: list[str] = []
+        commands: list[str] = []
+        display = runner.Display("phone", 804, 1748, 320)
+
+        class Edges:
+            generation = 0
+            counter = 0
+
+            def next_id(self):
+                self.counter += 1
+                return f"{self.counter:08x}"
+
+            def write(self, line):
+                commands.append(line)
+
+            def apply(self, body):
+                return runner.Answered("x", 1, None, 0.1, "v=1 n=x g=1 d=0a829a34 s=applied")
+
+            def send(self, mode, body, seconds=0):
+                return runner.Answered("x", 1, None, 0.1, "v=1 n=x g=2 d=0a829a34 s=refused:quarantined")
+
+        guest = types.SimpleNamespace(
+            adb_run=lambda *a, **k: (commands.append(a[-1]), types.SimpleNamespace(returncode=127, stdout=b""))[1])
+        run = types.SimpleNamespace(display=display, guest=guest, edges=Edges(), note=notes.append)
+        original = (runner.restart, runner.settles_to, runner.overlays, runner.time.sleep)
+        runner.restart = lambda r, settle=True: None
+        runner.settles_to = lambda *a, **k: None
+        runner.overlays = lambda g: {"edges_a": True}
+        runner.time.sleep = lambda seconds: None
+        try:
+            runner.check_kill_in_trial(run)
+        finally:
+            runner.restart, runner.settles_to, runner.overlays, runner.time.sleep = original
+        self.assertIn("no su", notes[0])
+        self.assertIn("cmd activity crash", notes[0])
+        self.assertIn("quarantined, the previous shape is back", notes[-1])
+        self.assertTrue(any("cmd activity crash android.kernarium.edges" in command for command in commands))
+        self.assertFalse(any("su 0 timeout" in command for command in commands))
+
+
+class RotationTests(unittest.TestCase):
+    SHAPE = runner.Shape("island", "phone", "top=0,28,189,73 bottom=322,68 rt=124 rb=124 pad=37", "", "0a829a34", "", None)
+
+    def guest_and_run(self, turns: bool, state: str):
+        shells: list[str] = []
+        rotation = {"now": 0}
+
+        def shell(command, timeout=0):
+            shells.append(command)
+            if command.startswith("wm user-rotation lock") and turns:
+                rotation["now"] = int(command.rsplit(" ", 1)[1])
+            if command == "dumpsys window displays":
+                return f"    mRotation={rotation['now']} mDeferredRotationPauseCount=0\n"
+            return ""
+
+        checks: list[str] = []
+
+        class Edges:
+            def check(self, body):
+                checks.append(f"{body} at {rotation['now']}")
+                return runner.Answered("x", 1, None, 0.1, f"v=1 n=x g=1 d=0a829a34 s={state}")
+
+        notes: list[str] = []
+        run = types.SimpleNamespace(guest=types.SimpleNamespace(shell=shell), edges=Edges(), note=notes.append)
+        return run, shells, checks, notes
+
+    def run_check(self, run) -> None:
+        original = runner.time.sleep
+        runner.time.sleep = lambda seconds: None
+        try:
+            runner.check_rotations(run, self.SHAPE)
+        finally:
+            runner.time.sleep = original
+
+    def test_each_turn_is_followed_by_the_helpers_check_of_the_shape_in_force(self) -> None:
+        run, shells, checks, notes = self.guest_and_run(True, "applied")
+        self.run_check(run)
+        self.assertEqual(checks, [f"{self.SHAPE.body} at 1", f"{self.SHAPE.body} at 3"])
+        self.assertEqual(len(notes), 2)
+        self.assertLess(shells.index("wm user-rotation lock 0"), shells.index("wm user-rotation free"))
+
+    def test_a_check_that_is_not_applied_at_a_rotation_fails_and_the_display_is_turned_back(self) -> None:
+        run, shells, _checks, _notes = self.guest_and_run(True, "lost")
+        with self.assertRaises(runner.Failure) as raised:
+            self.run_check(run)
+        self.assertIn("answered", str(raised.exception))
+        self.assertLess(shells.index("wm user-rotation lock 0"), shells.index("wm user-rotation free"))
+
+    def test_a_display_that_does_not_turn_fails_and_names_what_the_window_manager_has(self) -> None:
+        run, shells, _checks, _notes = self.guest_and_run(False, "applied")
+        original = runner.time.monotonic
+        clock = iter(x * 20.0 for x in range(1000))
+        runner.time.monotonic = lambda: next(clock)
+        try:
+            with self.assertRaises(runner.Failure) as raised:
+                self.run_check(run)
+        finally:
+            runner.time.monotonic = original
+        self.assertIn("did not take", str(raised.exception))
+        self.assertIn("wm user-rotation free", shells)
 
 
 def uleb128(data: bytes, offset: int) -> tuple[int, int]:

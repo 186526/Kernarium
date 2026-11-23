@@ -1448,7 +1448,9 @@ record what they are asked (their order, their user guard and the timer for work
 that is owed).
 `android17-edges-runner` (tooling) runs the guest runner's golden-file reading, its
 model of a body (checked against the file's cutout strings), its comparison, its dump
-readers, its protocol over a scripted guest and its parser probe's DEX without a guest.
+readers against dumps captured from an Android 17 guest (`tests/tooling/android/edges_android17/`),
+its protocol over a scripted guest, the checks that must not turn one failure into the
+next one's and its parser probe's DEX without a guest.
 `android17-sms-holder` (tooling; skipped without `clang++`) compiles the holder
 daemon (`overlay/sms/listener/main.cpp`) as it is, with the flags of the image
 build, against stand-ins for the bionic pieces macOS lacks, and runs it on the
@@ -1485,12 +1487,15 @@ built with the host's `clang++` and `ld.lld`.
 file, when `UML_ANDROID_EDGES_RELEASE` names a release built with the display edges
 helper ([README](../android/lineage-24/README.md#display-edges)): the runner plays
 the host against a guest booted at that display's size, applies the display's shapes
-and compares what `dumpsys display` shows with an independent model (and again after
-the display turns), checks the helper's identity, process domain and job, runs the
-refusals, the duplicate and check paths (a notification that keeps the answered id,
-also after a restart, writes nothing), the commit budget, a kill during a trial, a
-restart, and a first request written the moment boot completes, and passes every
-cutout string of the golden file to the framework's parser through `app_process`. An
+and compares what `dumpsys display` shows with an independent model (the helper's own
+check judges the shape again after the display turns), checks the helper's identity,
+process domain and job, runs the refusals, the duplicate and check paths (a notification
+that keeps the answered id, also after a restart, writes nothing), the commit budget, a
+kill during a trial (with `su`, or as the shell with the activity manager's crash on a
+build without it), a restart, and a first request written the moment boot completes, and
+passes every cutout string of the golden file to the framework's parser through
+`app_process`. A failed check does not stop the later ones, and any failure ends the run
+non-zero. An
 unsigned proof image qualifies the helper before a release carries it; the update
 case (the runner restarts one release over its own data) and the application-level
 readings are not in it.
