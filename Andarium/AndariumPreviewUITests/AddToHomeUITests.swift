@@ -134,15 +134,18 @@ final class AddToHomeUITests: XCTestCase {
         try requireShortcutTiles()
         let app = launch("add-home-page")
         let toggle = element(app, "android-apps-search-switch")
+        let note = app.staticTexts["Android apps appear in Search while this is on. They stay available in Shortcuts and Siri when it’s off."]
+        // The note is the foot of the list, under the switch: a display shorter than the list shows the
+        // switch first, and the list draws the note once it is scrolled to.
         var swipes = 0
-        while !(toggle.waitForExistence(timeout: 1) && toggle.isHittable), swipes < 8 {
+        while !(toggle.waitForExistence(timeout: 1) && toggle.isHittable && note.exists), swipes < 8 {
             app.swipeUp()
             swipes += 1
         }
         XCTAssertTrue(toggle.exists, "the chooser has no Search switch")
         XCTAssertEqual(toggle.label, "Show in Search")
         XCTAssertEqual(toggle.value as? String, "1", "Search is on by default")
-        XCTAssertTrue(app.staticTexts["Android apps appear in Search while this is on. They stay available in Shortcuts and Siri when it’s off."].exists)
+        XCTAssertTrue(note.exists, "the chooser has no note under the Search switch")
     }
 
     @MainActor
