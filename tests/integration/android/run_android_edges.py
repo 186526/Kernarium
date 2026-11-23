@@ -366,9 +366,8 @@ def mismatch(expected: Expected, observed: "Observed") -> str | None:
             if observed.centers[corner] != centre:
                 return f"corner {corner} centre {observed.centers[corner]} is not {centre}"
     if observed.padding is None:
-        if expected.padding > 0:
-            return f"no padding of the corners is in force, required {expected.padding}"
-    elif not expected.padding <= observed.padding <= expected.padding + TOLERANCE:
+        return "padding was not read (the value the framework resolves for the corners): unverified"
+    if not expected.padding <= observed.padding <= expected.padding + TOLERANCE:
         return f"padding {observed.padding} is not {expected.padding}"
     return None
 
@@ -378,8 +377,9 @@ def mismatch(expected: Expected, observed: "Observed") -> str | None:
 @dataclasses.dataclass
 class Observed:
     """What `dumpsys display` shows for the display device, in the panel's own orientation, and the padding of the corners that
-    `dumpsys overlay` shows for the overlay in force (the display prints no padding: it is the helper's overlay of the dimension
-    the status bar's content keeps from the corners; None where no overlay of the helper carries one)."""
+    the framework resolves (`cmd overlay lookup` of the framework's `rounded_corner_content_padding`: the display prints no
+    padding, and it is the helper's overlay of the dimension the status bar's content keeps from the corners that the lookup
+    resolves; None where it was not read, which is unverified, not zero)."""
     bounds: list[Rect | None]
     insets: list[int]
     radii: list[int]
@@ -438,53 +438,23 @@ def parse_display_dump(text: str) -> Observed:
                     waterfall=[int(waterfall[name]) for name in ("left", "top", "right", "bottom")])
 
 
-OVERLAY_ENTRY = re.compile(r"^" + re.escape(PACKAGE) + r":(\w+):\d+ \{$")
-IDMAP_HEAD = re.compile(r"^IDMAP OF " + re.escape(PACKAGE) + r":(\w+)$")
-PADDING_MAPPING = re.compile(r"^\s+0x[0-9a-f]+ -> dimension (0x[0-9a-f]+) \(dimen/rounded_corner_content_padding\)$")
-RADIX_MULTIPLIERS = (1 / 256, 1 / 32768, 1 / 8388608, 1 / 2147483648)
+PADDING_RESOURCE = "android:dimen/rounded_corner_content_padding"
+PADDING_LOOKUP = f"cmd overlay lookup --user 0 android {PADDING_RESOURCE}"
+RESOLVED_DIMENSION = re.compile(r"(-?\d+(?:\.\d+)?)(px|dip)")
 
 
-def dimension_pixels(data: int) -> int | None:
-    """A dimension of the resource table (`TypedValue.complexToFloat`) in pixels; None for a unit that is not the pixel."""
-    if data & 0xF != 0:
+def parse_resolved_padding(text: str) -> int | None:
+    """The padding of the corners the framework resolves, from `cmd overlay lookup`: it loads the package as the system does,
+    with the overlays in force, and prints the value (`37.0px`, after `<reference> -> ` where the resource is a reference).
+    The framework's own value is 0dp, and the helper's overlays give pixels, so a dimension in pixels, or a zero in dp, is
+    a reading; anything else (an error, another unit, several lines) is None."""
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if len(lines) != 1:
         return None
-    mantissa = data & 0xFFFFFF00
-    if mantissa & 0x80000000:
-        mantissa -= 1 << 32
-    return round(mantissa * RADIX_MULTIPLIERS[(data >> 4) & 3])
-
-
-def parse_helper_padding(text: str) -> int | None:
-    """The padding of the corners the helper's overlay in force gives, from `dumpsys overlay`: the entry of each slot says
-    whether it is enabled, and its idmap (the dump of the file the overlay manager loads) maps the framework's
-    `rounded_corner_content_padding` to a dimension. None where no slot is enabled, two are (a trial: which one wins is
-    for the display to say, and the shape settles to one), or the enabled one maps no padding, as an overlay whose files
-    were lost at a hard stop does not."""
-    enabled: dict[str, bool] = {}
-    slot: str | None = None
-    for line in text.splitlines():
-        entry = OVERLAY_ENTRY.match(line)
-        if entry:
-            slot = entry.group(1)
-        elif line == "}":
-            slot = None
-        elif slot is not None and line.lstrip().startswith("mIsEnabled"):
-            enabled[slot] = line.rstrip().endswith("true")
-    on = [name for name, value in enabled.items() if value]
-    if len(on) != 1:
+    found = RESOLVED_DIMENSION.fullmatch(lines[0].rsplit("->", 1)[-1].strip())
+    if found is None or (found.group(2) == "dip" and float(found.group(1)) != 0):
         return None
-    mapped: str | None = None
-    for line in text.splitlines():
-        head = IDMAP_HEAD.match(line)
-        if head:
-            mapped = head.group(1)
-        elif line.startswith("IDMAP OF "):
-            mapped = None
-        elif mapped == on[0]:
-            found = PADDING_MAPPING.match(line)
-            if found:
-                return dimension_pixels(int(found.group(1), 16))
-    return None
+    return round(float(found.group(1)))
 
 
 WINDOW_ROTATION = re.compile(r"^\s+mRotation=(\d) mDeferredRotationPauseCount=", re.M)
@@ -681,11 +651,11 @@ def pending_lines(guest: "base.Guest") -> int:
 
 
 def display_state(guest: "base.Guest") -> Observed:
-    """The shape the display shows: its cutout and corners from `dumpsys display`, the padding of the corners from the idmap of
-    the helper's overlay in force in `dumpsys overlay`, so that a display which shows the shape's cutout and radii with
-    another padding, or none, is not taken for the shape."""
+    """The shape the display shows: its cutout and corners from `dumpsys display`, the padding of the corners as the framework
+    resolves it (`cmd overlay lookup`; the overlay's own mapping is not the resolved value), so that a display which shows the
+    shape's cutout and radii with another padding, or none read, is not taken for the shape."""
     observed = parse_display_dump(guest.shell("dumpsys display", timeout=60))
-    observed.padding = parse_helper_padding(guest.shell("dumpsys overlay", timeout=60))
+    observed.padding = parse_resolved_padding(guest.shell(PADDING_LOOKUP, timeout=60))
     return observed
 
 

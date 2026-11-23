@@ -8,7 +8,7 @@ runner's own model of what a body requires (checked against the cutout strings o
 reader of this test's, so that the model and the strings, which the helper's JVM test checks against the Java
 builder, agree three ways), its comparison (containment, never short, up to two pixels beyond), its readers of the
 guest's dumps against text captured from an Android 17 guest (`edges_android17/`: `dumpsys display`, `dumpsys
-jobscheduler`, `dumpsys overlay` and `cmd overlay list`), the hard-stop check on a scripted clock (the stop is timed from the
+jobscheduler` and `cmd overlay list`), the padding the framework resolves (`cmd overlay lookup`), the hard-stop check on a scripted clock (the stop is timed from the
 answer, every boot answer is judged, a display with one body starts from off), the request and answer protocol over a scripted guest, the checks that
 a failure of an earlier one must not turn into an exception of the next, and the parser probe's DEX (read back with an
 independent reader, as the property probe's is).
@@ -224,8 +224,9 @@ class DumpTests(unittest.TestCase):
         self.assertEqual(observed.centers, [(124, 124), (680, 124), (680, 1624), (124, 1624)])
         expected = runner.expected_for("top=0,28,189,73 bottom=322,68 rt=124 rb=124 pad=37",
                                        runner.Display("phone", 804, 1748, 320))
-        # The display prints no padding: it comes from the overlay's idmap (display_state attaches it).
-        self.assertIn("no padding", runner.mismatch(expected, observed) or "")
+        # The display prints no padding: it is the value the framework resolves (display_state attaches it), and a dump
+        # without one is unverified.
+        self.assertIn("padding was not read", runner.mismatch(expected, observed) or "")
         observed.padding = 37
         self.assertIsNone(runner.mismatch(expected, observed))
 
@@ -239,6 +240,8 @@ class DumpTests(unittest.TestCase):
         self.assertEqual(observed.insets, [0] * 4)
         self.assertEqual(observed.spec, "")
         self.assertEqual(observed.radii, [0] * 4)
+        observed.padding = resolved_padding("dumpsys-display-no-cutout.txt")
+        self.assertEqual(observed.padding, 0)
         self.assertIsNone(runner.mismatch(runner.expected_for("off", runner.Display("phone", 804, 1748, 320)), observed))
         shape = runner.expected_for("top=0,28,189,73 bottom=322,68 rt=124 rb=124 pad=37", runner.Display("phone", 804, 1748, 320))
         self.assertIn("bounds are empty", runner.mismatch(shape, observed) or "")
@@ -619,8 +622,7 @@ class CapturedDumpTests(unittest.TestCase):
     parses, and the neighbours that show what the reader must skip, verbatim from the command's output: `dumpsys display` (the
     built-in display device's line, with the logical display's two info lines beside it; the no-cutout file is that line from a
     guest that showed nothing of the shape after a hard stop; the corners-only file is the shape capture's device line with its
-    cutout field cut out), `cmd overlay list` (the framework's overlays: the header, two other lines and the helper's two), `dumpsys overlay` (the
-    entries of the helper's two overlays and another, and the idmap blocks the corner padding is read from) and
+    cutout field cut out), `cmd overlay list` (the framework's overlays: the header, two other lines and the helper's two) and
     `dumpsys jobscheduler` (a setting header, the helper's entry of the quota table, one other job and the helper's two jobs)."""
 
     def test_the_overlay_list_of_the_guest_gives_the_helpers_slots(self) -> None:
@@ -830,15 +832,16 @@ PHONE = runner.Display("phone", 804, 1748, 320)
 ISLAND = "top=0,28,189,73 bottom=322,68 rt=124 rb=124 pad=37"
 
 
-def overlay_padding(name: str) -> int | None:
-    """What `dumpsys overlay` says of the padding while the display shows the capture: the shape's own for the capture of a display
-    that shows it, nothing for the captures of a display whose overlay files were empty."""
-    return runner.parse_helper_padding(capture("dumpsys-overlay.txt")) if name == "dumpsys-display.txt" else None
+def resolved_padding(name: str) -> int | None:
+    """What the framework resolves for the padding of the corners while the display shows the capture: the shape's own for the
+    capture of a display that shows it, the framework's default (0dp) for the captures of a display whose overlay files
+    were empty."""
+    return runner.parse_resolved_padding("37.0px\n" if name == "dumpsys-display.txt" else "0.0dip\n")
 
 
 def display_of(name: str) -> "runner.Observed":
     observed = runner.parse_display_dump(capture(name))
-    observed.padding = overlay_padding(name)
+    observed.padding = resolved_padding(name)
     return observed
 
 
@@ -1234,50 +1237,62 @@ class BootWatchTests(unittest.TestCase):
         self.assertEqual([(line.text, line.observed) for line in watch.lines], [("v=1 n=boot g=- d=- s=lost", None)])
 
 
-class HelperPaddingTests(unittest.TestCase):
-    """The padding of the corners, read from `dumpsys overlay`: the idmap of the helper's overlay in force."""
+class ResolvedPaddingTests(unittest.TestCase):
+    """The padding of the corners is the value the framework resolves (`cmd overlay lookup`, which loads the package with the
+    overlays in force), not a value in the overlay's mapping."""
 
-    def test_the_capture_gives_the_enabled_slots_padding(self) -> None:
-        self.assertEqual(runner.parse_helper_padding(capture("dumpsys-overlay.txt")), 37)
+    def test_the_lookup_of_a_dimension_gives_pixels(self) -> None:
+        self.assertEqual(runner.parse_resolved_padding("37.0px\n"), 37)
+        self.assertEqual(runner.parse_resolved_padding("@dimen/rounded_corner_content_padding -> 19.0px\n"), 19)
+        # The framework's own value is 0dp: nothing in force.
+        self.assertEqual(runner.parse_resolved_padding("0.0dip\n"), 0)
+        self.assertEqual(runner.parse_resolved_padding("0.0px"), 0)
 
-    def test_the_padding_is_the_one_of_the_slot_that_is_enabled(self) -> None:
-        text = capture("dumpsys-overlay.txt")
-        a, b = text.index("IDMAP OF android.kernarium.edges:edges_a"), text.index("IDMAP OF android.kernarium.edges:edges_b")
-        other = text[:a] + text[a:b].replace("0x00002500", "0x00001300") + text[b:]
-        self.assertEqual(runner.parse_helper_padding(other), 37)
-        swapped = other.replace("edges_a:0 {\n  mOverlayName...........: edges_a\n  mState.................: STATE_DISABLED\n  mIsEnabled.............: false",
-                                "edges_a:0 {\n  mOverlayName...........: edges_a\n  mState.................: STATE_ENABLED\n  mIsEnabled.............: true")
-        swapped = swapped.replace("mIsEnabled.............: true\n}\nIDMAP", "mIsEnabled.............: false\n}\nIDMAP")
-        self.assertNotEqual(swapped, other)
-        # edges_b is disabled in the second replacement only where it precedes the idmaps: both edits leave edges_a alone enabled.
-        self.assertIn(runner.parse_helper_padding(swapped), (19, None))
+    def test_anything_but_one_dimension_in_pixels_is_not_a_reading(self) -> None:
+        for text in ("", "\n", "13.5dip\n", "37.0sp\n", "37\n", "Error: failed to get the resource android:dimen/x\n",
+                     "37.0px\n19.0px\n", "cmd: Can't find service: overlay\n"):
+            self.assertIsNone(runner.parse_resolved_padding(text), text)
 
-    def test_no_slot_enabled_two_enabled_or_an_enabled_slot_that_maps_no_padding_read_as_none(self) -> None:
-        text = capture("dumpsys-overlay.txt")
-        none_on = text.replace("mIsEnabled.............: true\n}\nIDMAP", "mIsEnabled.............: false\n}\nIDMAP")
-        self.assertIsNone(runner.parse_helper_padding(none_on))
-        both = text.replace("mIsEnabled.............: false", "mIsEnabled.............: true")
-        self.assertIsNone(runner.parse_helper_padding(both))
-        emptied = "\n".join(line for line in text.splitlines() if "rounded_corner_content_padding" not in line)
-        self.assertIsNone(runner.parse_helper_padding(emptied))
-        self.assertIsNone(runner.parse_helper_padding(""))
-
-    def test_a_dimension_of_the_resource_table_in_pixels(self) -> None:
-        self.assertEqual(runner.dimension_pixels(0x00002500), 37)
-        self.assertEqual(runner.dimension_pixels(0x00007C00), 124)
-        self.assertEqual(runner.dimension_pixels(0), 0)
-        self.assertIsNone(runner.dimension_pixels(0x00002501))  # a dp value is not a pixel count
-
-    def test_a_padding_that_differs_or_is_missing_fails_the_comparison(self) -> None:
+    def test_a_padding_that_differs_or_was_not_read_fails_the_comparison(self) -> None:
         expected = runner.expected_for(ISLAND, PHONE)
         observed = runner.parse_display_dump(capture("dumpsys-display.txt"))
         for padding, problem in ((37, None), (39, None), (40, "padding 40 is not 37"), (19, "padding 19 is not 37"),
-                                 (None, "no padding of the corners is in force, required 37")):
+                                 (0, "padding 0 is not 37")):
             observed.padding = padding
             self.assertEqual(runner.mismatch(expected, observed), problem, padding)
-        # Nothing required, nothing shown: a flat shape.
+        observed.padding = None
+        self.assertIn("padding was not read", runner.mismatch(expected, observed) or "")
+        self.assertIn("unverified", runner.mismatch(expected, observed) or "")
+        # Nothing required, nothing shown: a flat shape; its padding of 0 is read too, and an unread one is unverified.
         flat = runner.expected_for("top=- bottom=- rt=0 rb=0 pad=0", PHONE)
-        self.assertIsNone(runner.mismatch(flat, runner.parse_display_dump(capture("dumpsys-display-no-cutout.txt"))))
+        none_shown = runner.parse_display_dump(capture("dumpsys-display-no-cutout.txt"))
+        none_shown.padding = 0
+        self.assertIsNone(runner.mismatch(flat, none_shown))
+        none_shown.padding = None
+        self.assertIn("unverified", runner.mismatch(flat, none_shown) or "")
+
+    def test_the_display_state_reads_the_resolved_value_and_not_the_overlays_mapping(self) -> None:
+        # The overlay's mapping names 37 px, the framework resolves 19: bounds and centres match, the padding is another.
+        commands: list[str] = []
+
+        def shell(command: str, timeout: float = 0) -> str:
+            commands.append(command)
+            if command == "dumpsys display":
+                return capture("dumpsys-display.txt")
+            if command.startswith("cmd overlay lookup"):
+                return "19.0px\n"
+            raise AssertionError(f"the display state read {command!r}")
+
+        observed = runner.display_state(types.SimpleNamespace(shell=shell))
+        self.assertEqual(observed.padding, 19)
+        self.assertIn("padding 19 is not 37", runner.mismatch(runner.expected_for(ISLAND, PHONE), observed) or "")
+        self.assertNotIn("dumpsys overlay", commands)
+        self.assertIn("cmd overlay lookup --user 0 android android:dimen/rounded_corner_content_padding", commands)
+
+    def test_a_lookup_that_answers_nothing_leaves_the_padding_unread(self) -> None:
+        guest = types.SimpleNamespace(shell=lambda command, timeout=0: capture("dumpsys-display.txt")
+                                      if command == "dumpsys display" else "Error: failed to get the resource\n")
+        self.assertIsNone(runner.display_state(guest).padding)
 
 
 class CentreTests(unittest.TestCase):
