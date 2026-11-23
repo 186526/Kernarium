@@ -33,7 +33,15 @@ public final class EdgesRequestTest {
         return "v=1 n=00000000 g=1 m=a " + body;
     }
 
-    /** The bounds the framework's parser finds in a string: the top piece and the band, rounded as RectF.round does. */
+    private static boolean isCommand(String token) {
+        return token.length() == 1 && "MHVAZ".indexOf(token.charAt(0)) >= 0;
+    }
+
+    /**
+     * The bounds the framework's parser finds in a string: the top piece and the band, rounded as RectF.round does. As
+     * the Android 17 parser does, it reads a command with no numbers (a letter at the end of a piece or before the next
+     * letter) as an empty command, and a piece that encloses no area has no bounds, so it is no piece.
+     */
     static Map<String, int[]> readBack(String text, int width, int height) {
         Map<String, int[]> result = new HashMap<>();
         if (text.isEmpty()) {
@@ -72,6 +80,9 @@ public final class EdgesRequestTest {
             int i = 0;
             while (i < tokens.size()) {
                 String command = tokens.get(i++);
+                if (!command.equals("Z") && (i >= tokens.size() || isCommand(tokens.get(i)))) {
+                    continue;
+                }
                 if (command.equals("M")) {
                     String[] p = tokens.get(i++).split(",");
                     x = Double.parseDouble(p[0]);
@@ -108,9 +119,11 @@ public final class EdgesRequestTest {
             String where = (String) segment[1];
             double originX = isBottom || where.equals("c") ? width / 2.0 : where.equals("l") ? 0 : width;
             double originY = isBottom ? height : 0;
-            result.put(isBottom ? "bottom" : "top", new int[] {(int) Math.floor(originX + minX + 0.5),
-                (int) Math.floor(originY + minY + 0.5), (int) Math.floor(originX + maxX + 0.5),
-                (int) Math.floor(originY + maxY + 0.5)});
+            int[] rect = {(int) Math.floor(originX + minX + 0.5), (int) Math.floor(originY + minY + 0.5),
+                (int) Math.floor(originX + maxX + 0.5), (int) Math.floor(originY + maxY + 0.5)};
+            if (minX <= maxX && minY <= maxY && rect[2] > rect[0] && rect[3] > rect[1]) {
+                result.put(isBottom ? "bottom" : "top", rect);
+            }
         }
         return result;
     }
@@ -313,8 +326,25 @@ public final class EdgesRequestTest {
         same(393 - 3, exact.top[2], "its right edge is 3 from the display's");
     }
 
+    private static void bareCommands() {
+        // What an Android 17 guest answered for these strings (the parser probe's rows of the guest run): a command
+        // letter with no numbers is an empty command, so the complete top piece stays and the band is a point. The
+        // helper never writes one: every command of its one template carries its numbers, Z apart.
+        String half = "M -10,0 H 10 V 30 H -10 Z @bottom M 1,1 H";
+        Map<String, int[]> read = readBack(half, 804, 1748);
+        same("[392, 0, 412, 30]", Arrays.toString(read.get("top")), "the complete piece before a bare letter stays");
+        check(!read.containsKey("bottom"), "a piece that is one point has no bounds");
+        same(Arrays.toString(read.get("top")), Arrays.toString(readBack("M -10,0 H 10 V 30 H -10 Z @bottom M 1,1", 804, 1748).get("top")),
+                "the string reads as it does without the letter");
+        Map<String, int[]> left = readBack("M -10,0 H 10 V 30 H -10 Z @left @bottom M 4,4 V", 804, 1748);
+        check(left.containsKey("top") && !left.containsKey("bottom"), "a bare V after the band's point changes nothing");
+        check(readBack("M 0,0 H 10 V", 804, 1748).isEmpty(), "a piece with no area is no piece");
+        check(readBack("Q", 804, 1748).isEmpty(), "a lone letter is no piece and no failure");
+    }
+
     public static void main(String[] args) throws IOException {
         fixture(System.getProperty("edges.golden"));
+        bareCommands();
         grammar();
         rooms();
         scaling();

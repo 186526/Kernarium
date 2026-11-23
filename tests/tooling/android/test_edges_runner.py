@@ -81,8 +81,12 @@ def path_bounds(spec: str, width: int, height: int) -> dict[str, tuple[int, int,
                 x, y = end_x, end_y
             xs.append(x)
             ys.append(y)
-        result[name] = (math.floor(origin_x + min(xs)), math.floor(origin_y + min(ys)),
-                        math.ceil(origin_x + max(xs)), math.ceil(origin_y + max(ys)))
+        rect = (math.floor(origin_x + min(xs)), math.floor(origin_y + min(ys)),
+                math.ceil(origin_x + max(xs)), math.ceil(origin_y + max(ys)))
+        # A command letter with no numbers is an empty command to the framework's path parser, and a piece that
+        # encloses no area has no bounds: it is no piece.
+        if rect[2] > rect[0] and rect[3] > rect[1]:
+            result[name] = rect
     return result
 
 
@@ -405,6 +409,30 @@ class ProtocolTests(unittest.TestCase):
         # string as no cutout, so the complete first piece must not show.
         rejected = [spec for spec in runner.NO_CUTOUT_SPECS if "@bottom" in spec and spec.startswith("M -10,0 H 10 V 30 H -10 Z")]
         self.assertEqual(rejected, ["M -10,0 H 10 V 30 H -10 Z @bottom X 5"])
+
+    def test_a_bare_command_letter_is_an_empty_command_and_the_complete_piece_stays(self) -> None:
+        # The row the Android 17 guest answered for the first of these (the parser probe's own output line).
+        row = runner.parse_probe_output("L=null T=Rect(392, 0 - 412, 30) R=null B=null S=Rect(0, 30 - 0, 0)\n")[0]
+        specs = runner.BARE_COMMAND_SPECS
+        self.assertEqual(specs[0], "M -10,0 H 10 V 30 H -10 Z @bottom M 1,1 H")
+        self.assertEqual(runner.without_bare_command(specs[0]), "M -10,0 H 10 V 30 H -10 Z @bottom M 1,1")
+        self.assertEqual(runner.without_bare_command(specs[1]), "M -10,0 H 10 V 30 H -10 Z @left @bottom M 4,4")
+        # The reader of this test, which stands in for the framework's path parser, reads the same bounds from the
+        # string and from the string without the letter: the top piece, and no bottom piece (a point has no area).
+        top = path_bounds(specs[0], 804, 1748)
+        self.assertEqual(top, {"top": (392, 0, 412, 30)})
+        self.assertEqual(path_bounds(runner.without_bare_command(specs[0]), 804, 1748), top)
+        self.assertEqual(runner.rect_of(row["T"]), top["top"])
+        self.assertEqual(row["B"], None)
+        self.assertEqual(path_bounds(runner.without_bare_command(specs[1]), 804, 1748).keys(), {"top"})
+        # The judge: equal rows that keep a piece pass; a piece lost, or a row that differs from the trimmed string's,
+        # does not.
+        rows = [dict(row), dict(row)]
+        self.assertIsNone(runner.bare_command_problems(specs, rows, [dict(row), dict(row)]))
+        nothing = {"L": None, "T": None, "R": None, "B": None, "S": "Rect(0, 0 - 0, 0)"}
+        self.assertIn("lost the piece", runner.bare_command_problems(specs, [dict(nothing)] * 2, [dict(nothing)] * 2) or "")
+        self.assertIn("not as it does without", runner.bare_command_problems(specs, rows, [dict(row), dict(nothing)]) or "")
+        self.assertIn("answered 1", runner.bare_command_problems(specs, rows[:1], rows[:1]) or "")
 
     def test_the_request_at_boot_is_a_shape_of_the_display_it_boots(self) -> None:
         fixture = runner.Fixture.load()
