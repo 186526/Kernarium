@@ -187,6 +187,9 @@ public final class PauseController {
 
     public func didEnterBackground() {
         inForeground = false
+        // A Play that an interruption's end left waiting for the guest's resume
+        // belongs to that foreground: it does not outlive the edge.
+        if mediaPhase.recovery?.ended == true { mediaPhase.recovery = nil }
         guard guestRunning, phase == .foreground else { return }
         let deadline = DispatchTime.now() + Self.edgeBudget
         if let media, !space.isPaused, let stay = mediaStay(media) {
@@ -415,7 +418,11 @@ extension PauseController {
     /// first (`resumeForRemote`); a pause or a stop to one that is paused
     /// is already done.
     public func remoteCommand(_ command: RemoteCommand) {
-        guard let media, media.mode().passesMediaThrough, let session = mediaState.session else { return }
+        guard let media else { return }
+        // Whoever pauses or stops the media has said it stays so: the Play that
+        // an interruption's end has waiting is not sent after it.
+        if command == .pause || command == .stop { cancelPendingPlay() }
+        guard media.mode().passesMediaThrough, let session = mediaState.session else { return }
         let pending = PendingCommand(command: command, package: session.package)
         switch phase {
         case .foreground, .media:
@@ -473,8 +480,16 @@ extension PauseController {
         guard guestReachable, mediaRunConditions(media).allowsMedia,
               let op = resolve(pending, media)
         else { return false }
+        if op == .pause || op == .stop { cancelPendingPlay() }
         media.effects.dispatchMedia(op, package: pending.package)
         return true
+    }
+
+    /// Forgets the Play that an interruption's end has waiting, and its wait.
+    private func cancelPendingPlay() {
+        mediaPhase.recoveryTimer?.cancel()
+        mediaPhase.recoveryTimer = nil
+        mediaPhase.recovery = nil
     }
 
     // MARK: The edge
@@ -701,12 +716,15 @@ extension PauseController {
         }
     }
 
-    /// A resume finished: the Play that an interruption's end waited for goes
-    /// out now, if the guest can be asked.
+    /// The last resume finished: the Play that an interruption's end waited
+    /// for goes out now, if the guest can be asked, and is spent either way,
+    /// so no later resume sends it.
     private func playAfterInterruptionOnceAwake() {
-        guard let media, mediaPhase.recovery?.ended == true, resumesInFlight == 0,
-              phase == .foreground || phase == .media
-        else { return }
+        guard resumesInFlight == 0, mediaPhase.recovery?.ended == true else { return }
+        guard let media, phase == .foreground || phase == .media else {
+            mediaPhase.recovery = nil
+            return
+        }
         recover(media)
     }
 

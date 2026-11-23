@@ -921,6 +921,102 @@ struct PauseMediaGraceTests {
         #expect(rig.calls.filter { $0 == "dispatch(play)" }.count == 1)
     }
 
+    @Test func aPauseOrStopAfterTheEndCancelsThePlayWaitingForTheResume() throws {
+        for command in [RemoteCommand.pause, .stop] {
+            let rig = try Rig()
+            rig.play(musicSession(actions: [.play, .pause, .stop]))
+            rig.controller.didEnterBackground()
+            rig.controller.audioEvent(.interruptionBegan)
+            rig.controller.willEnterForeground()
+            rig.controller.audioEvent(.interruptionEnded(shouldResume: true))
+            // The person asks for it to stay paused before the guest is back.
+            rig.controller.remoteCommand(command)
+            rig.clearCalls()
+            rig.effects.pendingResume?()
+            #expect(!rig.calls.contains("dispatch(play)"), "\(command)")
+        }
+    }
+
+    @Test func aPauseAfterTheEndCancelsTheWaitBehindTheEdgeToo() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.controller.audioEvent(.interruptionBegan)
+        rig.controller.audioEvent(.interruptionEnded(shouldResume: true))
+        rig.controller.remoteCommand(.pause)
+        rig.clearCalls()
+        rig.timers.advance(by: 5)
+        #expect(rig.calls.isEmpty)
+        #expect(rig.timers.pending == 0)
+    }
+
+    @Test func aRouteLostAfterTheEndCancelsThePlayToo() throws {
+        let rig = try Rig()
+        rig.play()
+        rig.controller.audioEvent(.interruptionBegan)
+        rig.controller.willEnterForeground()
+        rig.controller.didEnterBackground()
+        rig.controller.willEnterForeground()
+        rig.controller.audioEvent(.interruptionEnded(shouldResume: true))
+        // Headphones unplugged: nothing plays by itself afterwards.
+        rig.controller.audioEvent(.outputStarted)
+        rig.controller.audioEvent(.routeLost)
+        rig.clearCalls()
+        rig.effects.pendingResume?()
+        #expect(!rig.calls.contains("dispatch(play)"))
+    }
+
+    @Test func aPlayLeftWaitingForTheResumeIsDroppedAtTheNextBackgroundEdge() throws {
+        // The person returns and leaves again before the resume finishes, with
+        // the session paused: the resume that finishes in the paused phase must
+        // not leave the Play for an unrelated return an hour later.
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.controller.audioEvent(.interruptionBegan)
+        rig.controller.willEnterForeground()
+        rig.controller.audioEvent(.interruptionEnded(shouldResume: true))
+        rig.controller.mediaSessionDidChange(musicSession(state: 2))
+        rig.controller.didEnterBackground()
+        rig.effects.pendingResume?()
+        rig.timers.advance(by: 3_600)
+        rig.clearCalls()
+        rig.controller.willEnterForeground()
+        rig.effects.pendingResume?()
+        #expect(!rig.calls.contains("dispatch(play)"))
+        #expect(rig.media.ops.filter { $0 == .play }.isEmpty)
+    }
+
+    @Test func aPlayWaitingForTheResumeIsDroppedAtAnEdgeEvenIfTheGuestIsBackSoon() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.controller.audioEvent(.interruptionBegan)
+        rig.controller.willEnterForeground()
+        rig.controller.audioEvent(.interruptionEnded(shouldResume: true))
+        // Out and back again inside the resume window.
+        rig.controller.didEnterBackground()
+        rig.controller.willEnterForeground()
+        rig.clearCalls()
+        rig.effects.pendingResume?()
+        #expect(!rig.calls.contains("dispatch(play)"))
+    }
+
+    @Test func aWaitingPlayIsSpentByTheResumeItWaitedFor() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.controller.audioEvent(.interruptionBegan)
+        rig.controller.willEnterForeground()
+        rig.controller.audioEvent(.interruptionEnded(shouldResume: true))
+        rig.effects.pendingResume?()
+        #expect(rig.media.ops.filter { $0 == .play }.count == 1)
+        // A later interruption that is pausing nothing, and a later resume,
+        // play nothing by that end.
+        rig.controller.mediaSessionDidChange(musicSession(state: 2))
+        rig.controller.audioEvent(.outputStopped)
+        rig.timers.now += 60
+        rig.controller.audioEvent(.interruptionBegan)
+        rig.controller.audioEvent(.interruptionEnded(shouldResume: true))
+        #expect(rig.media.ops.filter { $0 == .play }.count == 1)
+    }
+
     @Test func anInterruptionRightAfterTheStreamReleasedStillQuiescesTheGuest() throws {
         let rig = try Rig()
         rig.leaveWhilePlaying()
