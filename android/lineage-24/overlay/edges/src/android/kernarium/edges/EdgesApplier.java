@@ -42,6 +42,8 @@ final class EdgesApplier implements EdgesPorts {
     static final String PACKAGE = "android.kernarium.edges";
     private static final String TARGET = "android";
     private static final String STORE = "edges";
+    /** The framework's corner padding resource, which it keeps out of its generated R. */
+    private static final String PADDING_RESOURCE = "rounded_corner_content_padding";
     /** How often a verification reads the display when no display event wakes it: the helper's own resources lag. */
     private static final long POLL_MILLIS = 100;
 
@@ -276,10 +278,19 @@ final class EdgesApplier implements EdgesPorts {
                 out.center[corner] = new int[] {rounded.getCenter().x, rounded.getCenter().y};
             }
         }
-        // The helper's own resources follow an overlay of the framework a moment after the display does.
-        out.padding = context.getResources().getDimensionPixelSize(
-                com.android.internal.R.dimen.rounded_corner_content_padding);
+        out.padding = cornerPadding();
         return out;
+    }
+
+    /**
+     * The framework's corner padding as the helper's own resources show it, which follow an overlay of the framework a
+     * moment after the display does. The resource is private to the framework (no symbol of its generated R), so it is
+     * found by name; a resource that is not found reads as -1, which no shape accepts.
+     */
+    private int cornerPadding() {
+        android.content.res.Resources resources = context.getResources();
+        int id = resources.getIdentifier(PADDING_RESOURCE, "dimen", TARGET);
+        return id == 0 ? -1 : resources.getDimensionPixelSize(id);
     }
 
     private static int[] bounds(android.graphics.Rect rect) {

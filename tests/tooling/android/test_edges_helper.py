@@ -83,6 +83,7 @@ FORBIDDEN = {
     "baseCodePath": "reads the registered overlay's file",
     "WRITE_SECURE_SETTINGS": "writes a secure setting",
     "Socket": "opens a socket",
+    "com.android.internal": "names a class of the framework's generated R or its internals, which no stand-in can prove",
 }
 
 

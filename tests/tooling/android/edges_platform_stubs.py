@@ -9,6 +9,11 @@ reject a call to a method that does not exist, a wrong argument or an unhandled 
 proves the glue's names and types, not its behaviour: behaviour is the guest test's. Every method returns a
 neutral value.
 
+A stand-in names only what the platform declares. A class of the framework's own generated R is not one of them: its
+symbols are the ones its symbols.xml and public.xml list, which a stand-in cannot know, and an invented one (the corner
+padding once was) lets javac accept a name the real framework lacks. The glue names no com.android.internal class
+(test_edges_helper.py checks it) and reads a private framework resource by name.
+
 BEHAVIOUR replaces the few classes whose behaviour the glue test (edges_glue/GlueTest) drives: the job and boot
 callbacks run against a job scheduler that records what it is asked, a user that the test sets, a request setting and a
 property that are plain fields. They are stand-ins for the callbacks' ordering and user guard, nothing more.
@@ -51,7 +56,7 @@ STUBS = {
     'android/content/om/OverlayManagerTransaction.java':
         'package android.content.om; public class OverlayManagerTransaction { public static class Builder { public Builder registerFabricatedOverlay(FabricatedOverlay o){return this;} public Builder unregisterFabricatedOverlay(OverlayIdentifier i){return this;} public Builder setEnabled(OverlayIdentifier i, boolean e, int u){return this;} public OverlayManagerTransaction build(){return null;} } }',
     'android/content/res/Resources.java':
-        'package android.content.res; public class Resources { public int getDimensionPixelSize(int id){return 0;} }',
+        'package android.content.res; public class Resources { public int getIdentifier(String n, String t, String p){return 0;} public int getDimensionPixelSize(int id){return 0;} }',
     'android/graphics/Point.java':
         'package android.graphics; public class Point { public int x, y; }',
     'android/graphics/Rect.java':
@@ -86,8 +91,6 @@ STUBS = {
         'package android.view; import android.graphics.Rect; public class DisplayCutout { public Rect getBoundingRectLeft(){return null;} public Rect getBoundingRectTop(){return null;} public Rect getBoundingRectRight(){return null;} public Rect getBoundingRectBottom(){return null;} public int getSafeInsetLeft(){return 0;} public int getSafeInsetTop(){return 0;} public int getSafeInsetRight(){return 0;} public int getSafeInsetBottom(){return 0;} }',
     'android/view/RoundedCorner.java':
         'package android.view; public class RoundedCorner { public boolean isEmpty(){return false;} public int getRadius(){return 0;} public android.graphics.Point getCenter(){return null;} }',
-    'com/android/internal/R.java':
-        'package com.android.internal; public class R { public static class dimen { public static final int rounded_corner_content_padding=1; } }',
 }
 
 
