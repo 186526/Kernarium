@@ -499,8 +499,10 @@ fake driver: every state, the durable notice at each point where a session can e
 and what VoiceOver has been told, and the keyboard notifications of a floating
 keyboard over Send. `TextBarKeyboardTests` (`AndariumCoreTests`) hold where the bar
 goes for each keyboard frame, and `TextBarKeyboardUITests` (`AndariumPreviewUITests`)
-float and dock the iPad Simulator's own keyboard and check that nothing of the bar
-is under it.
+float and dock the iPad Simulator's own keyboard and check that no control of the bar
+is under what shows of it, keys, suggestions and handle, in portrait and landscape at
+its default place, the middle and the top, and after the screen turns with it parked
+high.
 `RootAppStepTests` and `MagiskAppOpeningTests` (`AndariumCoreTests`) play the
 Magisk app step on a scripted guest: the install rule, and the opening of the app
 after it (the commands, the bounded wait for user 0's unlock, the retries, and an
