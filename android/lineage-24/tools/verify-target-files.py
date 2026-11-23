@@ -329,6 +329,9 @@ REQUIRED_ENTRIES = {
     "SYSTEM_EXT/etc/init/kernarium_sms_listener.rc",
     # The application that draws the launcher applications' icons for kernarium_apps (overlay/app_icons).
     "SYSTEM_EXT/app/KernariumIcons/KernariumIcons.apk",
+    # The display edges helper (overlay/edges) and the allowlist that grants it its one privileged permission.
+    "SYSTEM_EXT/priv-app/KernariumEdges/KernariumEdges.apk",
+    "SYSTEM_EXT/etc/permissions/privapp-permissions-android.kernarium.edges.xml",
     *ABI_LIST_PROPERTY_FILES,
     *MESA_ELF_ENTRIES,
     *MESA_HAL_ENTRIES,

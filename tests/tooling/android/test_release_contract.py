@@ -49,20 +49,31 @@ def check_display_edges_property(android_root: Path) -> None:
                 target.writestr(name, text)
         return zipfile.ZipFile(io.BytesIO(stream.getvalue()))
 
+    # The build installs the system_ext properties at system_ext/etc/build.prop, which the target files carry as
+    # SYSTEM_EXT/etc/build.prop (the pinned build's sysprop.mk); a file at any other name is not read.
+    properties = "SYSTEM_EXT/etc/build.prop"
+    helper = "SYSTEM_EXT/priv-app/KernariumEdges/KernariumEdges.apk"
     if module.display_edges_version(archive({"SYSTEM/build.prop": "ro.build.id=X\n"})) is not None:
         fail("an image with no system_ext properties records a display edges version")
-    if module.display_edges_version(archive({"SYSTEM_EXT/build.prop": "ro.other=1\n"})) is not None:
+    if module.display_edges_version(archive({properties: "ro.other=1\n"})) is not None:
         fail("an image whose system_ext properties omit the helper's records a display edges version")
+    if module.display_edges_version(archive({"SYSTEM_EXT/build.prop": "ro.kernarium.display_edges=1\n"})) is not None:
+        fail("the publisher reads a system_ext property file that the build does not install")
     for text, version in (("1", 1), ("9", 9)):
         found = module.display_edges_version(
-            archive({"SYSTEM_EXT/build.prop": f"ro.other=1\nro.kernarium.display_edges={text}\n"}))
+            archive({properties: f"ro.other=1\nro.kernarium.display_edges={text}\n", helper: "apk"}))
         if found != version:
             fail(f"display edges version {text} was read as {found}")
     for text in ("0", "10", "", "x", "1 ", "01", "-1"):
         expect_failure(
             lambda text=text: module.display_edges_version(
-                archive({"SYSTEM_EXT/build.prop": f"ro.kernarium.display_edges={text}\n"})),
+                archive({properties: f"ro.kernarium.display_edges={text}\n"})),
             f"the image property {text!r}")
+    # An image that carries the helper and names no version is not published without one.
+    expect_failure(lambda: module.display_edges_version(archive({helper: "apk"})),
+                   "an image with the helper and no system_ext properties")
+    expect_failure(lambda: module.display_edges_version(archive({helper: "apk", properties: "ro.other=1\n"})),
+                   "an image with the helper and properties that omit its version")
 
 
 def embedded_artifact_check(root: Path):

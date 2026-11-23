@@ -982,6 +982,9 @@ def icons_fixture(verifier: Path, variant: str | None) -> dict:
 
 
 SMS_APK_ENTRY = "SYSTEM_EXT/app/KernariumSms/KernariumSms.apk"
+# The display edges helper (overlay/edges): its privileged application and the allowlist of its one privileged permission.
+EDGES_APK_ENTRY = "SYSTEM_EXT/priv-app/KernariumEdges/KernariumEdges.apk"
+EDGES_ALLOWLIST_ENTRY = "SYSTEM_EXT/etc/permissions/privapp-permissions-android.kernarium.edges.xml"
 SMS_ATTRIBUTE_IDS = {
     "allowBackup": 0x01010280, "persistent": 0x0101000D, "sharedUserId": 0x0101000B, "enabled": 0x0101000E,
     "permission": 0x01010006, "isolatedProcess": 0x010103A9, "directBootAware": 0x01010505,
@@ -3448,6 +3451,10 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                             archive.writestr(f"{artifact}.vdex", b"vdex")
                 for apk in plain_apks:
                     archive.writestr(apk, application_payload(apk))
+                # The display edges helper's allowlist is the tracked file.
+                archive.writestr(
+                    EDGES_ALLOWLIST_ENTRY,
+                    (verifier.parents[1] / "overlay/edges/privapp-permissions-android.kernarium.edges.xml").read_bytes())
                 # The text message service: the holder, the init script, the waker's script and the application.
                 for entry, payload in sms_service_fixture(verifier, sms_service_variant).items():
                     if payload is not None:
@@ -7140,6 +7147,10 @@ def verify_target_files_fixtures(verifier: Path) -> None:
              "holds code without the class com.kernarium.apps.Main"),
             ("apps-command-jar-stripped", {"appshell_variant": "jar-stripped"},
              "kernarium_apps.jar has no classes.dex and no preoptimized odex and vdex"),
+            ("edges-helper-missing", {"entries": {EDGES_APK_ENTRY: None}},
+             "required entries are missing: .*SYSTEM_EXT/priv-app/KernariumEdges/KernariumEdges.apk"),
+            ("edges-allowlist-missing", {"entries": {EDGES_ALLOWLIST_ENTRY: None}},
+             "required entries are missing: .*SYSTEM_EXT/etc/permissions/privapp-permissions-android.kernarium.edges.xml"),
             ("icons-app-missing", {"icons_variant": "missing"},
              "required entries are missing: .*SYSTEM_EXT/app/KernariumIcons/KernariumIcons.apk"),
             ("icons-app-privileged-copy", {"icons_variant": "privileged-copy"},

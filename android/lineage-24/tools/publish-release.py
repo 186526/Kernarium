@@ -115,14 +115,24 @@ def read_properties(archive: zipfile.ZipFile, member: str) -> dict[str, str]:
     return values
 
 
+# Where the build installs the helper and the file that holds the property the product sets for it: the system_ext
+# partition's own build.prop, which the build writes beside the partition's etc files.
+DISPLAY_EDGES_APK = "SYSTEM_EXT/priv-app/KernariumEdges/KernariumEdges.apk"
+SYSTEM_EXT_PROPERTIES = "SYSTEM_EXT/etc/build.prop"
+
+
 def display_edges_version(archive: zipfile.ZipFile) -> int | None:
     """The display edges protocol version of the image's helper, from the system_ext
     properties the product sets (ro.kernarium.display_edges); None for an image
-    without the helper, whose manifest then records none."""
-    if "SYSTEM_EXT/build.prop" not in archive.namelist():
-        return None
-    text = read_properties(archive, "SYSTEM_EXT/build.prop").get("ro.kernarium.display_edges")
+    without the helper, whose manifest then records none. An image that carries the
+    helper and names no version is refused: the host would hide the option on it."""
+    names = archive.namelist()
+    text = None
+    if SYSTEM_EXT_PROPERTIES in names:
+        text = read_properties(archive, SYSTEM_EXT_PROPERTIES).get("ro.kernarium.display_edges")
     if text is None:
+        if DISPLAY_EDGES_APK in names:
+            fail(f"the image carries {DISPLAY_EDGES_APK} but {SYSTEM_EXT_PROPERTIES} sets no ro.kernarium.display_edges")
         return None
     if re.fullmatch(r"[1-9]", text) is None:
         fail(f"the image's ro.kernarium.display_edges is not a protocol version from 1 to 9: {text}")
