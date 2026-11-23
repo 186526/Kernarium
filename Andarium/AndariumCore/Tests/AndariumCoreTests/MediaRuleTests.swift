@@ -593,6 +593,35 @@ struct MediaStateTests {
         #expect(!mediaState(musicSession(playbackType: 2), at: 100).isActive(at: 100))
     }
 
+    @Test func aSilenceMasksTheEvidenceOfAFrameAndTheSoundReturnsIt() {
+        // Silence is a level: a silence gone before anyone looks changes nothing.
+        var state = mediaState(musicSession(), sounding: false, at: 100)
+        state.apply(.silence, at: 101)
+        #expect(!state.isActive(at: 101))
+        state.apply(.sound, at: 102)
+        #expect(state.isActive(at: 102))
+        #expect(!state.isActive(at: 111))
+    }
+
+    @Test func aWaitingSessionStaysActiveThroughASilenceWhileNoStreamRuns() {
+        var state = mediaState(musicSession(state: 6), sounding: false, at: 100)
+        state.apply(.silence, at: 101)
+        #expect(state.isActive(at: 101))
+        #expect(state.isActive(at: 125))
+        #expect(!state.isActive(at: 125.1))
+        // Once a stream runs, its silence is silence.
+        var running = mediaState(musicSession(state: 6), at: 100)
+        running.apply(.silence, at: 101)
+        #expect(!running.isActive(at: 101))
+    }
+
+    @Test func aWaitingFrameThatRepeatsAfterItsBoundRenewsNothing() {
+        var state = mediaState(musicSession(state: 6), sounding: false, at: 100)
+        #expect(state.isActive(at: 120))
+        state.update(session: musicSession(state: 6), at: 140)
+        #expect(!state.isActive(at: 140))
+    }
+
     @Test func castingAndGameUsageNeverEarnACard() {
         var state = MediaState()
         state.update(session: musicSession(playbackType: 2), at: 100)

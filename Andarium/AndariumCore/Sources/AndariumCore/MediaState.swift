@@ -406,7 +406,16 @@ public struct MediaState: Equatable, Sendable {
     }
 
     /// Whether the host has current reason to believe the media plays.
-    public func isActive(at now: Double) -> Bool { evidence.isActive(at: now) }
+    /// A silent output masks it, except for a session that waits with no
+    /// stream running: it is silent as a matter of course, and its wait is
+    /// the evidence.
+    public func isActive(at now: Double) -> Bool {
+        if output.silent {
+            guard let session, AndroidPlayback.isWaiting(session.state), output.stream != .running,
+                  case .fresh = evidence else { return false }
+        }
+        return evidence.isActive(at: now)
+    }
 
     /// Android's elapsed real time at `now` on the host's clock, from the
     /// reading that told it; nil when nothing did.
@@ -448,7 +457,7 @@ public struct MediaState: Equatable, Sendable {
             // A start that reaches a guest already quiesced says nothing.
             guard guestLive else { break }
             output.stream = .running
-            evidence = output.silent ? .none : (playsMedia ? .sounding : evidence)
+            evidence = playsMedia ? .sounding : evidence
         case .outputStopped:
             guard output.stream == .running else { break }
             output.stream = .stopped(at: now)
@@ -458,8 +467,10 @@ public struct MediaState: Equatable, Sendable {
             output.stream = .idle
             if wasRunning, evidence == .sounding { evidence = .fresh(originAt: now, bound: MediaRule.grace(for: session)) }
         case .silence:
+            // The output is silent as a level: it masks the evidence (see
+            // `isActive`) and does not end it, so a silence that a slow
+            // receiver merged with the sound after it changes nothing.
             output.silent = true
-            evidence = .none
         case .sound:
             output.silent = false
             if guestLive, output.stream == .running, playsMedia { evidence = .sounding }
@@ -547,22 +558,19 @@ public struct MediaState: Equatable, Sendable {
             return
         }
         if output.stream == .running {
-            evidence = output.silent ? .none : .sounding
+            evidence = .sounding
             return
         }
         let bound = MediaRule.grace(for: new)
-        guard !output.silent || AndroidPlayback.isWaiting(new.state) else {
-            evidence = .none
-            return
-        }
         switch evidence {
         case .fresh(let originAt, _):
             evidence = .fresh(originAt: old?.package == new.package ? originAt : now, bound: bound)
         case .sounding:
             evidence = .fresh(originAt: now, bound: bound)
         case .none:
-            let fresh = old == nil || old?.package != new.package || old?.isPlaying == false
-                || AndroidPlayback.isWaiting(new.state)
+            let becameWaiting = AndroidPlayback.isWaiting(new.state)
+                && !(old.map { AndroidPlayback.isWaiting($0.state) } ?? false)
+            let fresh = old == nil || old?.package != new.package || old?.isPlaying == false || becameWaiting
             if fresh { evidence = .fresh(originAt: now, bound: bound) }
         }
     }
