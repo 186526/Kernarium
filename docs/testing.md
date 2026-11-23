@@ -1173,13 +1173,20 @@ its patch series and the target-files verifier's constants name the same
 settings and values; what the application then does is the image's to show.
 `guest-android-disks` (integration) boots the Linux test guest on a release
 and a data disk the library created. `gnss-hal-nmea`, `gnss-hal-policy`,
-`gnss-hal-engine`, `gnss-hal-entry` and `gnss-hal-callbacks` (unit) compile the
+`gnss-hal-engine`, `gnss-hal-entry`, `gnss-hal-callbacks` and `gnss-hal-device`
+(unit) compile the
 guest GNSS HAL's headers
 ([Location](../android/lineage-24/README.md#location)) against the host
 writer's own epochs: the reading of the stream, the reporting rules, the
 session and the AIDL entry points, with a pipe for the receiver and a counting
 wakelock, and with a framework callback that does not answer, so that no entry
 point waits for one and what the framework hears is the delivery contract's.
+`gnss-hal-device` reads the host device's own bytes in the driver's 256-byte
+buffers through the parser and the report pacer, while the host withdraws a
+position or steps its clock. `guest-gnss-holds-fix` runs the test-only launcher
+`uml-darwin-gnss-test`, the only one that takes `--location=silent:`
+(`launcher-gnss-test-location`; `launcher-host-device-refusals` shows the
+product launcher refuses it).
 
 A release candidate is qualified on its image, opt-in, on every engine that
 runs Android (the Mac gadgets and JIT engines, the iPad gadgets). A `SIGILL`
