@@ -1441,8 +1441,10 @@ one property type and the line that selects the domain), compiles its platform-f
 logic and runs it on a plain JVM against the golden file the host's tests read too
 (`tests/unit/andarium/fixtures/edges-golden.txt`) and a fake overlay manager,
 display, clock and state file, with the engine killed after each effect of each
-operation and driven through fixed-seed random traces of requests, faults, kills,
-reboots and time, and compiles its Android glue against stand-ins shaped after the
+operation (also as a stop of the whole machine that loses the files of the listed
+overlays, after which a boot never answers `applied` for a shape the display does not
+show) and driven through fixed-seed random traces of requests, faults, kills,
+reboots, hard stops and time, and compiles its Android glue against stand-ins shaped after the
 platform's declarations; the job and boot callbacks also run against stand-ins that
 record what they are asked (their order, their user guard and the timer for work
 that is owed).

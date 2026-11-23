@@ -33,6 +33,11 @@ final class FakePorts implements EdgesPorts {
         boolean enabled;
         /** Whether it was ever enabled: enabling one that never was puts a new shape in force. */
         boolean everEnabled;
+        /**
+         * The overlay's files are empty, as after a hard stop of the machine before they were written back: the overlay
+         * manager still lists the slot, enabled or not, and the display shows nothing of it.
+         */
+        boolean empty;
     }
 
     String request;
@@ -97,6 +102,8 @@ final class FakePorts implements EdgesPorts {
     String forcedMismatch;
     /** Called as a verification or a check starts to read the display: a mode change that lands during it. */
     Runnable onRead;
+    /** Thrown by a check of the display, as a display that cannot be read throws; null for none. */
+    RuntimeException checkFails;
 
     FakePorts() {
         this.slots.clear();
@@ -170,7 +177,7 @@ final class FakePorts implements EdgesPorts {
         EdgesVerifier.Observed out;
         FakeSlot enabled = null;
         for (FakeSlot slot : slots.values()) {
-            if (slot.enabled) {
+            if (slot.enabled && !slot.empty) {
                 enabled = slot;
             }
         }
@@ -394,6 +401,17 @@ final class FakePorts implements EdgesPorts {
         }
     }
 
+    /**
+     * The machine was stopped hard before the overlay's files were written back: the slot stays registered, and
+     * enabled if it was, with empty files. A slot that does not exist loses nothing.
+     */
+    void loseFiles(String slot) {
+        FakeSlot existing = slots.get(slot);
+        if (existing != null) {
+            existing.empty = true;
+        }
+    }
+
     /** A slot registered from outside, enabled or not. */
     void outsideRegister(String slot, EdgesShape.Shape shape, boolean enabled) {
         outside = true;
@@ -439,6 +457,9 @@ final class FakePorts implements EdgesPorts {
     @Override
     public EdgesVerifier.Result check(EdgesVerifier.Target target, long timeoutMillis) {
         log.add("check");
+        if (checkFails != null) {
+            throw checkFails;
+        }
         return judge(target, timeoutMillis);
     }
 }

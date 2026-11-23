@@ -169,6 +169,14 @@ final class EdgesEngine {
         }
     }
 
+    /**
+     * The boot answer says {@code applied} only for a shape that the display shows now, read as a check reads it. The
+     * overlay manager keeps its list and the helper its record across a stop of the machine, but the files of an
+     * overlay that was written just before it may be empty at the next start, and the overlay manager still lists the
+     * overlay enabled: the record and the slots then say a shape is in force that nothing shows. Anything but a display
+     * that shows it (another shape, a part of it, a mode it cannot be built for, a read that fails or cannot tell) is
+     * {@code lost}, and nothing is repaired here: the next request does that.
+     */
     private void answerBoot() {
         String current = ports.readAnswer();
         if (current != null && !current.isEmpty() && !current.startsWith("v=1 n=boot ")) {
@@ -181,13 +189,27 @@ final class EdgesEngine {
         if (!any(slots)) {
             line = EdgesRequest.answer("boot", -1, "off", "off");
         } else if (state.phase() == ACTIVE && good != null && body != null && slots.enabled(good)
-                && !slots.enabled(other(good))) {
+                && !slots.enabled(other(good)) && displayShows(body)) {
             line = EdgesRequest.answer("boot", -1, EdgesRequest.digest(body), "applied");
         } else {
             line = EdgesRequest.answer("boot", -1, null, "lost");
         }
         if (!line.equals(current)) {
             ports.writeAnswer(line);
+        }
+    }
+
+    /**
+     * Whether the display shows the recorded body now, for the display's present mode: a check's read, with a check's
+     * bound. It costs one read when the shape is shown, and at most {@link #CHECK_MILLIS} when it is not.
+     */
+    private boolean displayShows(String body) {
+        try {
+            EdgesRequest.Body parsed = EdgesRequest.parseBody(body.split(" ", -1), 0);
+            EdgesVerifier.Target target = parsed == null ? null : target(parsed, ports.display());
+            return target != null && ports.check(target, CHECK_MILLIS).shown();
+        } catch (RuntimeException e) {
+            return false;
         }
     }
 

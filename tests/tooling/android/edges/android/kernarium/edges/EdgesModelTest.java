@@ -11,7 +11,8 @@ import java.util.Random;
  * mode, changes density or flips the parity of the width, an overlay manager that refuses a commit, a registration or a
  * removal once, a process killed after any of its effects, a write of the state that fails (once, for good, or with the
  * file already replaced), time passing, a reboot, a notification with nothing new, a notification with the request or
- * the answer cleared, another client changing the slots, and a new image. A commit takes 150 ms.
+ * the answer cleared, another client changing the slots, and a new image. A reboot can follow a hard stop of the
+ * machine that lost the files of the overlays the overlay manager still lists. A commit takes 150 ms.
  *
  * <p>After the last event the faults are healed, the process restarted and the clock moved past the window as often as
  * the helper asks to be woken; then nothing is owed and no unverified shape is left enabled.
@@ -32,6 +33,8 @@ public final class EdgesModelTest {
     private static long events;
     private static long kills;
     private static long reboots;
+    private static long hardStops;
+    private static long lostAtBoot;
 
     private static String body(int i) {
         return "top=" + (i % 60) + ",28,189,73 bottom=322,68 rt=" + (100 + i / 60) + " rb=124 pad=37";
@@ -45,6 +48,8 @@ public final class EdgesModelTest {
     private static final class Trace {
         final Rig rig = new Rig();
         final Random random;
+        /** Decides the hard stops alone, so that the events of the other traces are the same with or without them. */
+        final Random stops;
         final Killer killer;
         final List<String> history = new ArrayList<>();
         final String name;
@@ -61,6 +66,7 @@ public final class EdgesModelTest {
         Trace(int index) {
             this.name = "trace " + index;
             this.random = new Random(SEED + index * 7919L);
+            this.stops = new Random(SEED ^ (index * 104729L + 1));
             rig.ports.commitLatency = 150;
             killer = rig.killer();
         }
@@ -304,8 +310,19 @@ public final class EdgesModelTest {
             if (image) {
                 rig.ports.fingerprint = "fingerprint-" + (++imageNumber);
             }
-            say("reboot" + (image ? " into a new image" : ""));
+            // A hard stop: the overlays that are listed lose their files, each or both.
+            List<String> lost = new ArrayList<>();
+            if (stops.nextInt(3) == 0) {
+                for (String name : new String[] {EdgesEngine.SLOT_A, EdgesEngine.SLOT_B}) {
+                    if (rig.ports.slots.containsKey(name) && stops.nextBoolean()) {
+                        rig.ports.loseFiles(name);
+                        lost.add(name);
+                    }
+                }
+            }
+            say("reboot" + (image ? " into a new image" : "") + (lost.isEmpty() ? "" : " after a hard stop that lost " + lost));
             reboots++;
+            hardStops += lost.isEmpty() ? 0 : 1;
             failureSeen = rig.store.failFromCommit != 0;
             rig.restart();
             rig.ports.clock += random.nextInt(1000);
@@ -316,6 +333,11 @@ public final class EdgesModelTest {
                 operation(() -> rig.engine.onBootCompleted());
             }
             bootAnswerIsTrue();
+            rig.bootAnswerIsHonest(when());
+            if (rig.ports.answer.startsWith("v=1 n=boot ") && rig.ports.answer.endsWith("s=lost") && !lost.isEmpty()
+                    && rig.ports.slots.values().stream().anyMatch(slot -> slot.enabled && slot.empty)) {
+                lostAtBoot++;
+            }
         }
 
         /** I11: a boot answer of "applied" names the shape that is in force and enabled alone; one of "off" has nothing enabled. */
@@ -514,9 +536,11 @@ public final class EdgesModelTest {
         for (int index = 0; index < TRACES; index++) {
             run(index, false);
         }
-        System.out.println(checks + " checks, " + TRACES + " traces, " + events + " events, " + kills + " kills, " + reboots + " reboots");
-        if (events < (long) TRACES * STEPS || kills < 1000 || reboots < 1000) {
-            throw new AssertionError("the traces reach what they are meant to: " + events + " events, " + kills + " kills, " + reboots + " reboots");
+        System.out.println(checks + " checks, " + TRACES + " traces, " + events + " events, " + kills + " kills, " + reboots + " reboots, "
+                + hardStops + " hard stops, " + lostAtBoot + " boots of a lost shape");
+        if (events < (long) TRACES * STEPS || kills < 1000 || reboots < 1000 || hardStops < 300 || lostAtBoot < 100) {
+            throw new AssertionError("the traces reach what they are meant to: " + events + " events, " + kills + " kills, " + reboots
+                    + " reboots, " + hardStops + " hard stops, " + lostAtBoot + " boots of a lost shape");
         }
         System.out.println("PASS");
     }

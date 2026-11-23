@@ -804,6 +804,150 @@ public final class EdgesEngineTest {
         check(asked.ports.enabledSlot() == null && asked.ports.count("commit") == 0, "a boot broadcast starts no apply");
     }
 
+
+    // ---- a boot after the machine was stopped hard
+
+    private static final String LOST_AT_BOOT = "v=1 n=boot g=- d=- s=lost";
+
+    /** A device with the shape in force and the machine stopped hard that lost the files of the named overlays. */
+    private static Rig stopped(String... lostSlots) {
+        Rig rig = new Rig();
+        rig.apply(ISLAND);
+        rig.hardStop(lostSlots);
+        return rig;
+    }
+
+    /**
+     * The overlay manager lists the shape enabled, and the record says it is in force, but the display shows none of it
+     * (the overlay's files were not written back before the stop): a boot never says applied.
+     */
+    private static void bootAfterAHardStop() {
+        Rig rig = stopped(EdgesEngine.SLOT_A);
+        EdgesPorts.Slots listed = rig.ports.slots();
+        check(listed.enabled(EdgesEngine.SLOT_A) && !listed.enabled(EdgesEngine.SLOT_B), "the overlay manager still lists the slot in force enabled");
+        int before = rig.ports.log.size();
+        long clock = rig.ports.clock;
+        rig.engine.onBoot();
+        same(LOST_AT_BOOT, rig.ports.answer, "a shape that the display does not show is lost at boot");
+        rig.bootAnswerIsHonest("a lost shape");
+        check(rig.noTransaction(before), "a boot repairs nothing: it registers, removes and commits nothing");
+        same("edges_a", rig.durable.goodSlot(), "and the record is left as it was");
+        // What the answer costs: the display is read once, and for no longer than a check waits.
+        check(rig.ports.log.subList(before, rig.ports.log.size()).contains("check"), "the boot reads the display");
+        check(rig.ports.clock - clock <= EdgesEngine.CHECK_MILLIS + FakePorts.POLL_MILLIS, "and waits for it for the bound of a check only: " + (rig.ports.clock - clock));
+        // The later boot broadcast reads it again and says the same.
+        rig.engine.onBootCompleted();
+        same(LOST_AT_BOOT, rig.ports.answer, "the later boot broadcast says lost as well");
+        // A boot that finds the shape intact answers applied for the price of one read.
+        Rig intact = new Rig();
+        intact.apply(ISLAND);
+        intact.hardStop();
+        long start = intact.ports.clock;
+        intact.engine.onBoot();
+        same("v=1 n=boot g=- d=" + EdgesRequest.digest(canonical(ISLAND)) + " s=applied", intact.ports.answer, "an intact shape is applied at boot");
+        same(1, intact.ports.count("check"), "the display is read once");
+        same(start, intact.ports.clock, "and the display shows it at the first read, so nothing is waited for");
+        intact.bootAnswerIsHonest("an intact shape");
+    }
+
+    /** The same disagreements by the other ways a display can differ from the record. */
+    private static void bootDisagreements() {
+        // The shape of the other body: the slot in force carries a body that is not the recorded one.
+        Rig other = new Rig();
+        other.apply(ISLAND);
+        other.ports.slots.get(EdgesEngine.SLOT_A).shape = other.shapeOf(ISLAND_RIGHT);
+        other.hardStop();
+        other.engine.onBoot();
+        same(LOST_AT_BOOT, other.ports.answer, "an overlay of another body is lost at boot");
+        // Only the cutout is shown: the corners of the shape are missing.
+        Rig cutoutOnly = stopped();
+        cutoutOnly.ports.perturb = observed -> {
+            Arrays.fill(observed.radius, 0);
+            for (int corner = 0; corner < 4; corner++) {
+                observed.center[corner] = new int[] {0, 0};
+            }
+            observed.padding = 0;
+        };
+        cutoutOnly.engine.onBoot();
+        same(LOST_AT_BOOT, cutoutOnly.ports.answer, "a display with the cutout and no corners is lost at boot");
+        // Only the corners are shown: the cutout is missing.
+        Rig cornersOnly = stopped();
+        cornersOnly.ports.perturb = observed -> {
+            for (int edge = 0; edge < 4; edge++) {
+                observed.bounds[edge] = null;
+            }
+            observed.insets = new int[4];
+        };
+        cornersOnly.engine.onBoot();
+        same(LOST_AT_BOOT, cornersOnly.ports.answer, "a display with the corners and no cutout is lost at boot");
+        // A display that cannot be read: nothing is claimed, and the exception does not leave the boot broadcast.
+        Rig unreadable = stopped();
+        unreadable.ports.checkFails = new IllegalStateException("the display is gone");
+        unreadable.engine.onBoot();
+        same(LOST_AT_BOOT, unreadable.ports.answer, "a display that cannot be read is lost at boot");
+        unreadable.engine.onBootCompleted();
+        same(LOST_AT_BOOT, unreadable.ports.answer, "and at the later broadcast");
+        // A read that cannot tell, because the display changed its mode under it: the boot has no refused:range, and
+        // never says applied.
+        Rig inconclusive = stopped();
+        inconclusive.ports.perturb = observed -> observed.padding += 9;
+        inconclusive.ports.onPoll = () -> inconclusive.ports.display = new EdgesShape.Display(805, 1748, 320);
+        inconclusive.engine.onBoot();
+        same(LOST_AT_BOOT, inconclusive.ports.answer, "a verdict that cannot be reached is lost at boot");
+        // A display whose mode the shape cannot be built for now.
+        Rig small = stopped();
+        small.ports.display = new EdgesShape.Display(200, 400, 320);
+        check(!EdgesShape.legal(EdgesRequest.parse("v=1 n=00000000 g=1 m=a " + ISLAND).body, small.ports.display),
+                "the body is not legal in the small display");
+        small.engine.onBoot();
+        same(LOST_AT_BOOT, small.ports.answer, "a shape the display's mode cannot carry is lost at boot");
+        // The answers that do not depend on the display are as before: nothing enabled is off.
+        Rig off = new Rig();
+        off.apply(ISLAND);
+        off.apply("off");
+        off.hardStop();
+        off.engine.onBoot();
+        same("v=1 n=boot g=- d=off s=off", off.ports.answer, "off after a hard stop is off");
+    }
+
+    /**
+     * The first request after a boot that said lost: the same body is put in force on the other slot, the slot whose
+     * files were lost is disabled by the commit that does it, and the next change that needs that slot removes it
+     * before it registers it again: it is never left enabled and never kept listed with empty files.
+     */
+    private static void repairAfterAHardStop() {
+        Rig rig = stopped(EdgesEngine.SLOT_A);
+        rig.engine.onBoot();
+        same(LOST_AT_BOOT, rig.ports.answer, "lost at boot");
+        // A check says the same, and changes nothing.
+        rig.send("c", ISLAND);
+        same("lost", rig.state(), "a check after the boot is lost");
+        same("applied", rig.apply(ISLAND), "the same request after the boot puts the shape in force again");
+        same("edges_b", rig.durable.goodSlot(), "on the other slot");
+        EdgesPorts.Slots slots = rig.ports.slots();
+        check(!slots.enabled(EdgesEngine.SLOT_A) && slots.enabled(EdgesEngine.SLOT_B), "the slot with the lost files is disabled by the repair");
+        check(rig.ports.slots.get(EdgesEngine.SLOT_A).empty, "it is still registered, with empty files, but not enabled");
+        rig.send("c", ISLAND);
+        same("applied", rig.state(), "and a check agrees with the display");
+        // The next change that needs the slot removes it first and registers it afresh.
+        rig.later(6000);
+        same("applied", rig.apply(ISLAND_RIGHT), "a further shape");
+        same("edges_a", rig.durable.goodSlot(), "goes into the slot whose files were lost");
+        check(!rig.ports.slots.get(EdgesEngine.SLOT_A).empty && rig.ports.slots.get(EdgesEngine.SLOT_A).enabled, "which is a new overlay with its files");
+        check(rig.ports.log.contains("unregister edges_a"), "after the one with empty files was removed");
+        rig.invariants("a repair after a hard stop", true);
+        // A hard stop that loses the files of both slots, the one in force and the one that is not: the same.
+        Rig both = new Rig();
+        both.apply(ISLAND);
+        both.later(6000);
+        both.apply(ISLAND_RIGHT);
+        both.hardStop(EdgesEngine.SLOT_A, EdgesEngine.SLOT_B);
+        both.engine.onBoot();
+        same(LOST_AT_BOOT, both.ports.answer, "both overlays lost");
+        same("applied", both.apply(ISLAND_RIGHT), "is put right by the next request");
+        both.invariants("both slots lost", true);
+    }
+
     public static void main(String[] args) throws IOException {
         answeredId();
         checks();
@@ -822,6 +966,9 @@ public final class EdgesEngineTest {
         offAnswers(goldenAnswers());
         userScope();
         boot();
+        bootAfterAHardStop();
+        bootDisagreements();
+        repairAfterAHardStop();
         reach();
         System.out.println(checks + " checks");
         System.out.println("PASS");

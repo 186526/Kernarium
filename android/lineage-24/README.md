@@ -363,8 +363,8 @@ as `display_edges`; an image without it ignores the setting.
 a platform signature and a uid of its own, in the SELinux domain
 `kernarium_edges`. It has no exported component: a job that a change of the
 setting triggers takes the request, and a boot receiver arms the job first,
-restores from a request that a crash left half done, answers once per boot and
-reads the key once. A running job hands the watch to the other of two job ids
+restores from a request that a crash left half done, answers once per boot
+(`applied` only for a shape that the display shows) and reads the key once. A running job hands the watch to the other of two job ids
 before it reads the key. It holds
 two permissions (`CHANGE_OVERLAY_PACKAGES`, `RECEIVE_BOOT_COMPLETED`), not the
 system uid and not `WRITE_SECURE_SETTINGS`, and no socket. Only its domain and

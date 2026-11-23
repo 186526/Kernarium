@@ -13,6 +13,10 @@ import java.util.function.Consumer;
  * each, the invariants of {@link Rig} hold: no more than twelve visible changes in ten minutes, no new shape inside the
  * spacing, a ledger that covers the display's changes, one final answer per request, no slot enabled that is not in
  * force, nothing left owed, no body quarantined that did not earn it, and after an off no shape comes back.
+ *
+ * <p>Each kill is also made the stop of the whole machine: the next start is a new boot, and the overlays that were
+ * listed have lost their files, the first, the second or both (the writeback did not happen before the stop). The
+ * boot's answer is then never "applied" for a shape the display does not show.
  */
 public final class EdgesCrashTest {
     private static int checks;
@@ -113,8 +117,12 @@ public final class EdgesCrashTest {
         return counter.effects;
     }
 
-    private static void killedAt(Op op, int prior, int point) {
-        String when = op.name + " after " + prior + " changes, killed after effect " + point;
+    /** The overlays that lose their files when the machine stops with the process: none (the process alone), then each, then both. */
+    private static final String[][] STOPS = {null, {EdgesEngine.SLOT_A}, {EdgesEngine.SLOT_B}, {EdgesEngine.SLOT_A, EdgesEngine.SLOT_B}};
+
+    private static void killedAt(Op op, int prior, int point, String[] lost) {
+        String when = op.name + " after " + prior + " changes, killed after effect " + point
+                + (lost == null ? "" : ", the machine stopped, files lost: " + String.join("+", lost));
         Rig rig = new Rig();
         op.setup.accept(rig);
         Killer killer = rig.killer();
@@ -149,9 +157,16 @@ public final class EdgesCrashTest {
         rig.store.killer = null;
         rig.ports.killer = null;
         int logAtKill = rig.ports.log.size();
-        rig.restart();
-        rig.ports.clock += 1000;
-        rig.engine.reconcile();
+        if (lost == null) {
+            rig.restart();
+            rig.ports.clock += 1000;
+            rig.engine.reconcile();
+        } else {
+            rig.hardStop(lost);
+            rig.ports.clock += 1000;
+            rig.engine.onBoot();
+            rig.bootAnswerIsHonest(when + " (the boot answer)");
+        }
         rig.ledgerCovers(when + " (after the restart: " + killedOn + ")");
         rig.invariants(when + " (after the restart: " + killedOn + ")", false);
         if (!rig.durable.phase().settled()) {
@@ -196,12 +211,14 @@ public final class EdgesCrashTest {
                 operations++;
                 int points = effects(op);
                 for (int point = 1; point <= points; point++) {
-                    killedAt(op, prior, point);
+                    for (String[] lost : STOPS) {
+                        killedAt(op, prior, point, lost);
+                    }
                 }
             }
         }
         System.out.println(checks + " checks, " + crashPoints + " crash points in " + operations + " operations");
-        check(crashPoints >= 250, "the matrix reaches at least 250 crash points: " + crashPoints);
+        check(crashPoints >= 1000, "the matrix reaches at least 1000 crash points: " + crashPoints);
         System.out.println("PASS");
     }
 }

@@ -48,6 +48,46 @@ final class Rig {
         cold = true;
     }
 
+    /**
+     * The machine stopped hard, then started: the process is new, the boot is another and the answer property is
+     * empty, and the overlays named lose their files (the overlay manager still lists them as they were), as when
+     * their writeback did not happen before the stop.
+     */
+    void hardStop(String... lost) {
+        hardStops++;
+        for (String slot : lost) {
+            ports.loseFiles(slot);
+        }
+        restart();
+        ports.boot = "boot-hard-" + hardStops;
+        ports.answer = "";
+    }
+
+    /** The hard stops so far: each is a boot of its own. */
+    int hardStops;
+
+    /** The shape that a body has in the display now, for a test that registers a slot of its own. */
+    EdgesShape.Shape shapeOf(String body) {
+        return EdgesShape.build(EdgesRequest.parse("v=1 n=00000000 g=1 m=a " + body).body, ports.display);
+    }
+
+    /**
+     * I11, from the platform and not from the helper's record: a boot answer of "applied" says the shape is in force,
+     * which is true only when a slot is enabled and its files hold what it was given.
+     */
+    void bootAnswerIsHonest(String when) {
+        String answer = ports.answer;
+        if (!answer.startsWith("v=1 n=boot ") || !answer.endsWith("s=applied")) {
+            return;
+        }
+        for (FakePorts.FakeSlot slot : ports.slots.values()) {
+            if (slot.enabled && !slot.empty) {
+                return;
+            }
+        }
+        fail(when, "I11: the boot answer is applied and no enabled overlay has its files: " + answer + " " + describe());
+    }
+
     /** A killer wired to the platform and the store, so that a test can stop the process at an effect. */
     Killer killer() {
         Killer killer = new Killer();
