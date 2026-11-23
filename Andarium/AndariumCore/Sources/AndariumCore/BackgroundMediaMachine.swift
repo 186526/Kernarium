@@ -991,7 +991,17 @@ struct BackgroundMediaMachine {
             if let autoPlay, recoveryStands(autoPlay), media.cardIsKept(at: now) {
                 send(.play, to: autoPlay.target.package)
             }
-            for queued in queue { send(queued.command, to: queued.package) }
+            for queued in queue {
+                // A Pause or Stop that the session does not offer yet is
+                // still the person's: it stands unpaid until it can go out.
+                if !send(queued.command, to: queued.package), queued.command == .pause || queued.command == .stop,
+                   media.session?.package == queued.package {
+                    let owed = OwedPause(
+                        target: Target(package: queued.package, run: runGeneration), origin: .person,
+                        ending: queued.command == .stop ? .stop : .pause)
+                    unpaid = Unpaid(owed: Self.either(unpaid?.owed, owed) ?? owed, at: now, expires: nil)
+                }
+            }
             if startedEarly { promoteWakingToMedia() } else { armTimer(.remoteStartWait, after: Self.remoteStartWait) }
         case .backgroundPaused(let space, let resuming, let owedQuiesce):
             let remaining = max(resuming - 1, 0)

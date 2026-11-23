@@ -408,6 +408,14 @@ struct MediaReviewReplayTests {
         #expect(count(sim, .stop, to: Frames.a) == 0)
     }
 
+    @Test func soakAStopThatWaitedInTheWakeAndIsNotOfferedWhenItGoesOutStaysOwed() {
+        // The Stop was asked of a session that offered it; when the wake
+        // returns the session offers none. It goes out when it offers it again.
+        let sim = replay([.started, .aTitle, .enterBackground, .intBegan, .cmdNext, .cmdStop, .aNoActions,
+                          .resumeReturns, .aStopOnly])
+        #expect(count(sim, .stop, to: Frames.a) == 1)
+    }
+
     @Test func soakAQuiesceFromAWokenGuestKeepsThePauseThePersonAsked() {
         let sim = replay([.started, .aStamped, .enterBackground, .intBegan, .cmdToggle, .cmdPause, .intBegan,
                           .enterForeground, .started, .enterBackground])
