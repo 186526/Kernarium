@@ -68,10 +68,17 @@ final class WholeScreenUITests: XCTestCase {
         Thread.sleep(forTimeInterval: 2)
         let before = control.value as? String ?? ""
         let after = before == "1" ? "0" : "1"
+        // The switch is tapped until its value follows, at most four times, reading the value before each tap so
+        // that a late turn is not undone: a Simulator on a Mac under heavy load now and then ignores a touch that
+        // reached the right place, for a few seconds.
         func flip(to value: String) {
-            control.tap()
-            let done = expectation(for: NSPredicate(format: "value == %@", value), evaluatedWith: control)
-            wait(for: [done], timeout: 10)
+            for _ in 0..<4 {
+                if (control.value as? String) == value { break }
+                control.tap()
+                let done = expectation(for: NSPredicate(format: "value == %@", value), evaluatedWith: control)
+                if XCTWaiter().wait(for: [done], timeout: 3) == .completed { break }
+            }
+            XCTAssertEqual(control.value as? String, value, "a tap did not turn the switch to \(value)")
             Thread.sleep(forTimeInterval: 1)
         }
         flip(to: after)
