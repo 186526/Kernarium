@@ -3,21 +3,20 @@
 import Foundation
 
 /// The device's position source as a session drives it: the application reads
-/// iOS's Core Location while it runs, and hands each reading to the session's
-/// `deliver`.
+/// iOS's Core Location while it runs, and hands each reading to the stream the
+/// session gave it.
 @MainActor
 public protocol LocationUpdates: AnyObject {
-    /// Starts reading positions; a reading already running stays.
-    func start()
-    /// Stops reading.
+    /// Starts reading positions for `stream`. A stream the source has not
+    /// started gets a new location manager of its own; the stream it has
+    /// started already resumes its manager. Whatever it reads, and whatever
+    /// it fails to, goes to `stream` and to no other.
+    func start(_ stream: LocationStream)
+    /// Stops reading. The stream's manager stays, paused.
     func stop()
-    /// The position the system last read, if it has one, however old: the
-    /// receiver decides whether it is still worth reporting.
-    func lastKnown() -> LocationFix?
-}
-
-extension LocationUpdates {
-    public func lastKnown() -> LocationFix? { nil }
+    /// The current stream is over: its manager stops and is dropped with its
+    /// delegate, and nothing it still had on its way arrives.
+    func discard()
 }
 
 /// Why the system cannot read positions, as the session needs it.
@@ -41,6 +40,26 @@ public protocol LocationSink: AnyObject {
     func clear()
 }
 
+/// One reading of the system's positions, from the change that began it to
+/// the next change: what the session hands its position source, and what the
+/// source hands every position and failure back through. A callback of an
+/// earlier reading reaches a stream the session no longer holds, and is
+/// ignored whatever its timestamp says.
+@MainActor
+public final class LocationStream {
+    fileprivate weak var session: LocationSession?
+    fileprivate let serial: Int
+
+    fileprivate init(serial: Int) { self.serial = serial }
+
+    /// A position iOS read for this stream. Its `approximate` tag is not
+    /// looked at: the class is the grant of the reading that received it.
+    public func deliver(_ fix: LocationFix) { session?.deliver(fix, from: self) }
+
+    /// iOS could not read a position for this stream.
+    public func failed(_ failure: LocationFailure) { session?.failed(failure, from: self) }
+}
+
 /// Shares the device's location with the guest's GNSS receiver while all of
 /// these hold, and reads it from iOS only then:
 ///
@@ -55,31 +74,28 @@ public protocol LocationSink: AnyObject {
 /// power, and an event outside a run is ignored. When any condition ends the
 /// reading stops and the held position is dropped at once.
 ///
-/// A position goes to the guest only if it was read under the accuracy iOS
-/// grants now: a change of the authorization drops what the receiver holds
-/// first, and a position still on its way from before the change (tagged the
-/// other class) is dropped, so a position of the old class is never repeated
-/// under the new one.
+/// Every change starts a new reading: an answer of iOS's access that differs
+/// from the last (the first answer excepted when it is Precise), the switch
+/// going off, a refusal, the run ending, and a step of the wall clock (the
+/// system's notification, or the two clocks disagreeing between two events).
+/// Starting one withdraws the receiver's position, discards the position
+/// source's manager and gives it a new stream; a position or failure of an
+/// earlier stream is ignored, and nothing is seeded from the system's cache:
+/// the reading's first position is one its own manager delivers. Leaving the
+/// front and the guest stopping its receiver are pauses of the reading, not
+/// changes: the position the reading accepted is offered to the receiver
+/// again when it goes on (the receiver ages a position from the first time it
+/// is given it, so that never makes it younger).
 ///
-/// A device that stands still gets no new position for long stretches, so
-/// the session hands the system's last known position to the receiver when
-/// reading starts, and the receiver holds the newest one while the session
-/// stays live (see the GNSS device's README). Whether a position may reach
-/// the guest is judged on the monotonic clock, never by comparing the wall
-/// clock's times: the instant a position was measured is the monotonic now
-/// less how far its time lies behind the wall clock when the session first
-/// sees it, and it keeps that instant. Whatever withdraws the position (the
-/// person's switch going off, the access changing or going, a refusal, the
-/// run ending) and every step of the wall clock sets one trusted-after instant,
-/// which only moves forward; a position measured at or before it (the
-/// system's last known, one still queued, one whose time cannot be told from
-/// another epoch of the wall clock) is neither seeded nor delivered, and only
-/// one measured later is. A pause that withdraws nothing of the person's
-/// (Andarium leaving the front, the guest stopping its receiver) keeps the
-/// claim. A refusal the system reports ends the reading until the access
-/// changes. A device the system cannot place right now keeps the position the
-/// receiver holds. A failure shows in `failure` until a position is accepted or
-/// a reading starts or ends.
+/// A position goes to the guest as the class of the reading's grant, whatever
+/// the source tagged it, and under reduced access only if it is no finer than
+/// iOS gives for an approximate one (`reducedAccuracyFloor`). A position
+/// measured at or before the instant the reading began (monotonic clock), one
+/// dated ahead of the wall clock, and one an earlier reading accepted are not
+/// the reading's. A refusal the system reports ends the reading until the
+/// access changes. A device the system cannot place right now keeps the
+/// position the receiver holds. A failure shows in `failure` until a
+/// position is accepted or a reading starts or ends.
 ///
 /// The session runs on the main actor, where Core Location delivers.
 @MainActor
@@ -95,18 +111,21 @@ public final class LocationSession {
     private var locating = false
     private var deniedUnder: LocationAuthorization?
     private let clocks: LocationClocks
-    /// Positions measured at or before this instant (monotonic nanoseconds)
-    /// are no longer the guest's to have. It only moves forward.
+    /// The current reading: the stream its manager delivers to.
+    private(set) var stream = LocationStream(serial: 0)
+    private var readings = 0
+    /// Positions measured at or before this instant (monotonic nanoseconds,
+    /// the instant the reading began) are not the reading's. It only moves
+    /// forward.
     private var trustedAfter: Int64?
     /// Both clocks as last read, to tell a step of the wall clock.
     private var observed: (wall: Int64, monotonic: Int64)?
-    /// A cached position measured at or before this wall time (UTC
-    /// nanoseconds) may belong to either side of a backward step of the wall
-    /// clock, which has covered it twice.
-    private var ambiguousUpTo: Int64?
-    /// The instant each position was first seen to have been measured at.
-    private var instants: [LocationFix.Measurement: Int64] = [:]
-    private var instantOrder: [LocationFix.Measurement] = []
+    /// The position this reading accepted last: the only one offered to the
+    /// receiver again.
+    private var held: LocationFix?
+    /// The reading each accepted measurement was accepted in, for the last few.
+    private var acceptedIn: [LocationFix.Measurement: Int] = [:]
+    private var acceptedOrder: [LocationFix.Measurement] = []
     private static let remembered = 16
     /// A step of the wall clock smaller than this is a slew, not a step.
     private static let clockStepNanoseconds: Int64 = 2_000_000_000
@@ -114,10 +133,10 @@ public final class LocationSession {
     /// own clocks differ a little) before it is of an epoch that has passed.
     private static let futureNanoseconds: Int64 = 1_000_000_000
 
-    /// A reduced position is never finer than this many meters. A last known
-    /// position that claims to be finer, tagged approximate, is an older
-    /// precise one and is never handed to the guest as the person's
-    /// approximate location.
+    /// A reduced position is never finer than this many meters, the finest
+    /// area iOS gives for an approximate position: a delivery under reduced
+    /// access that claims to be finer, or gives no accuracy to show it is
+    /// coarse, is a precise one and is never handed to the guest.
     public static let reducedAccuracyFloor = 1_000.0
 
     /// `clocks` are the two clocks a position is judged by; a test gives its
@@ -126,6 +145,7 @@ public final class LocationSession {
         self.updates = updates
         self.sink = sink
         self.clocks = clocks
+        stream.session = self
     }
 
     /// Whether positions are being read for the guest now.
@@ -144,17 +164,18 @@ public final class LocationSession {
         observeClocks()
         let changed = authorization != self.authorization
         if changed { deniedUnder = nil }
-        // The person's claim on what was read ends with the switch, with the
-        // access (the first answer is not a change of it: nothing could have
-        // been read before), and with the run.
-        let changedAccess = changed && self.authorization != .notDetermined
-        if changedAccess || (switchOn && !enabled) || (self.running && !running) { distrust() }
+        // The first answer is no change when it is Precise: nothing could have
+        // been read before it. A first answer that reduces the position is, so
+        // that whatever the system held from before is not the reading's.
+        let answer = changed && !(self.authorization == .notDetermined && authorization == .precise)
+        let ending = (switchOn && !enabled) || (self.running && !running)
         self.switchOn = enabled
         self.authorization = authorization
         self.foreground = foreground
         if !running { receiverPowered = false }
         self.running = running
-        reconcile(authorizationChanged: changed)
+        if answer || ending { startReading() }
+        reconcile()
     }
 
     /// The guest powered its receiver (true) or stopped it (false). Outside a
@@ -162,57 +183,64 @@ public final class LocationSession {
     public func receiverPower(_ powered: Bool) {
         guard running else { return }
         receiverPowered = powered
-        reconcile(authorizationChanged: false)
+        reconcile()
     }
 
     /// The guest restarted itself: the new boot powers its receiver again if
     /// an application wants it.
     public func guestRestarted() {
         receiverPowered = false
-        reconcile(authorizationChanged: false)
+        reconcile()
     }
 
-    /// The wall clock was set (the system says so). What was judged by it is
-    /// in doubt: only a position measured from now on is trusted.
+    /// The wall clock was set (the system says so): a new reading begins,
+    /// unless the clocks already showed it.
     public func clockChanged() {
+        let before = readings
         observeClocks()
-        distrust()
+        if readings == before {
+            startReading()
+            reconcile()
+        }
     }
 
-    /// A position iOS read, which is the receiver's only while all the
-    /// conditions hold, its class is the one iOS grants now and it was
-    /// measured after the claim last ended.
-    public func deliver(_ fix: LocationFix) {
-        deliver(fix, cached: false)
-    }
-
-    private func deliver(_ fix: LocationFix, cached: Bool) {
+    fileprivate func deliver(_ position: LocationFix, from stream: LocationStream) {
         observeClocks()
-        let instant = measurementInstant(of: fix)
-        guard locating, fix.approximate == authorization.isApproximate,
-            isTrusted(fix, instant: instant, cached: cached)
-        else { return }
+        guard stream === self.stream, locating else { return }
+        var fix = position
+        fix.approximate = authorization.isApproximate
+        if fix.approximate, (fix.horizontalAccuracy ?? 0) < Self.reducedAccuracyFloor { return }
+        let key = fix.measurement
+        guard let measured = measurementInstant(of: fix) else { return }
+        if let trustedAfter, measured <= trustedAfter { return }
+        if let earlier = acceptedIn[key], earlier != stream.serial { return }
+        if acceptedIn[key] == nil {
+            acceptedIn[key] = stream.serial
+            acceptedOrder.append(key)
+            if acceptedOrder.count > Self.remembered { acceptedIn[acceptedOrder.removeFirst()] = nil }
+        }
+        held = fix
         failure = nil
         sink.report(fix)
     }
 
-    /// iOS could not read a position. Outside a reading it means nothing.
     /// A refusal drops the receiver's position and ends the reading, which
     /// starts again when the access changes. "Cannot place the device now"
     /// is what iOS says when it has nothing new, as a device that stands
     /// still does: the receiver keeps the position it holds (its own bound
     /// and the widening of its accuracy apply), the reading goes on, and
-    /// the failure shows in `failure` until the next position.
-    public func failed(_ failure: LocationFailure) {
+    /// the failure shows in `failure` until the next position. Outside a
+    /// reading, or of an earlier one, it means nothing.
+    fileprivate func failed(_ failure: LocationFailure, from stream: LocationStream) {
         observeClocks()
-        guard locating, self.failure != failure else { return }
+        guard stream === self.stream, locating, self.failure != failure else { return }
+        guard failure == .denied else {
+            self.failure = failure
+            return
+        }
+        startReading()
         self.failure = failure
-        guard failure == .denied else { return }
-        distrust()
-        sink.clear()
         deniedUnder = authorization
-        locating = false
-        updates.stop()
     }
 
     private var wanted: Bool {
@@ -220,76 +248,60 @@ public final class LocationSession {
             && deniedUnder == nil
     }
 
-    private func distrust() {
+    /// Everything that changes starts a new reading, at once: the receiver's
+    /// position is withdrawn, the source's manager is discarded, and what the
+    /// last reading accepted and what it was owed is forgotten. `reconcile`
+    /// starts the new one when it is wanted.
+    private func startReading() {
         let now = clocks.monotonic()
         trustedAfter = max(trustedAfter ?? now, now)
+        readings += 1
+        stream = LocationStream(serial: readings)
+        stream.session = self
+        held = nil
+        failure = nil
+        locating = false
+        sink.clear()
+        updates.discard()
     }
 
     /// Reads both clocks, and when the wall clock has moved by more than the
     /// monotonic clock since the last time, it has been set: nothing measured
-    /// until now can be told from another epoch of it.
+    /// until now can be told from another epoch of it, and a new reading
+    /// begins.
     private func observeClocks() {
         let wall = clocks.wall()
         let monotonic = clocks.monotonic()
         defer { observed = (wall, monotonic) }
         guard let last = observed else { return }
-        let expected = last.wall + (monotonic - last.monotonic)
-        let step = wall - expected
+        let step = wall - (last.wall + (monotonic - last.monotonic))
         guard step > Self.clockStepNanoseconds || step < -Self.clockStepNanoseconds else { return }
-        distrust()
-        // Backwards, the times between where it now is and where it was have
-        // been the wall clock's twice.
-        if step < 0 { ambiguousUpTo = max(ambiguousUpTo ?? expected, expected) }
+        startReading()
+        reconcile()
     }
 
-    /// The instant on the monotonic clock `fix` was measured at, as it first
-    /// appeared: the monotonic now less how far its time lies behind the wall
-    /// clock. A time further ahead of the wall clock than the clocks can
-    /// differ belongs to an epoch that has passed, and is no instant.
+    /// The instant on the monotonic clock `fix` was measured at: the monotonic
+    /// now less how far its time lies behind the wall clock. A time further
+    /// ahead of the wall clock than the clocks can differ belongs to an epoch
+    /// that has passed, and is no instant.
     private func measurementInstant(of fix: LocationFix) -> Int64? {
-        let key = fix.measurement
-        if let known = instants[key] { return known == .min ? nil : known }
         let age = clocks.wall() - fix.utcNanoseconds
-        let instant: Int64 = age < -Self.futureNanoseconds ? .min : clocks.monotonic() - max(age, 0)
-        instants[key] = instant
-        instantOrder.append(key)
-        if instantOrder.count > Self.remembered { instants[instantOrder.removeFirst()] = nil }
-        return instant == .min ? nil : instant
+        if age < -Self.futureNanoseconds { return nil }
+        return clocks.monotonic() - max(age, 0)
     }
 
-    /// Whether `fix`, measured at `instant`, is trusted: after the last time
-    /// the claim ended, and for a cached one not in a stretch of the wall clock
-    /// that has been its own twice.
-    private func isTrusted(_ fix: LocationFix, instant: Int64?, cached: Bool) -> Bool {
-        guard let instant else { return false }
-        if let trustedAfter, instant <= trustedAfter { return false }
-        if cached, let ambiguousUpTo, fix.utcNanoseconds <= ambiguousUpTo { return false }
-        return true
-    }
-
-    /// The last known position, when the guest may have it as the position
-    /// of the class iOS grants now.
-    private func seed() -> LocationFix? {
-        guard let fix = updates.lastKnown(), fix.approximate == authorization.isApproximate else { return nil }
-        observeClocks()
-        guard isTrusted(fix, instant: measurementInstant(of: fix), cached: true) else { return nil }
-        if fix.approximate, (fix.horizontalAccuracy ?? 0) < Self.reducedAccuracyFloor { return nil }
-        return fix
-    }
-
-    private func reconcile(authorizationChanged: Bool) {
-        if authorizationChanged { sink.clear() }
+    private func reconcile() {
         let want = wanted
         if want, !locating {
             locating = true
             failure = nil
-            updates.start()
-            if let fix = seed() { deliver(fix, cached: true) }
+            updates.start(stream)
+            if let held { sink.report(held) }
         } else if !want, locating {
             locating = false
             failure = nil
             updates.stop()
-            if !authorizationChanged { sink.clear() }
+            sink.clear()
         }
     }
 }

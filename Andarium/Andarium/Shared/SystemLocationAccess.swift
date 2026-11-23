@@ -4,10 +4,10 @@ import AndariumCore
 import CoreLocation
 import Foundation
 
-/// What iOS says about Andarium's location access, through the process's one
-/// location manager. The device application's `HostLocation` reads positions
-/// through it as well; the Simulator preview uses it alone, to run the
-/// Location switch against the Simulator's own permission.
+/// What iOS says about Andarium's location access, through a location manager
+/// that is never started. The device application's `HostLocation` reads
+/// positions through managers of its own; the Simulator preview uses this
+/// alone, to run the Location switch against the Simulator's own permission.
 ///
 /// Creating the manager, reading the access and asking never use the
 /// location, and only a call to `request` can show iOS's question.
@@ -19,12 +19,6 @@ final class SystemLocationAccess: NSObject, CLLocationManagerDelegate, LocationA
     /// itself within a moment.
     private var servicesEnabled = true
     var changed: (@MainActor () -> Void)?
-    /// The positions the manager delivers once something has started it, in
-    /// the order they were read. Nothing starts it here.
-    var delivered: (@MainActor ([CLLocation]) -> Void)?
-    /// What the manager says when it cannot read a position, once something
-    /// has started it.
-    var failed: (@MainActor (Error) -> Void)?
 
     override init() {
         super.init()
@@ -64,16 +58,5 @@ final class SystemLocationAccess: NSObject, CLLocationManagerDelegate, LocationA
             readServices()
             changed?()
         }
-    }
-
-    nonisolated func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
-        MainActor.assumeIsolated { delivered?(locations) }
-    }
-
-    /// A position that could not be read. The reader turns it into the
-    /// session's state; the access, if that is why, also arrives through
-    /// `changed`.
-    nonisolated func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
-        MainActor.assumeIsolated { failed?(error) }
     }
 }

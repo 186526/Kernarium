@@ -628,25 +628,28 @@ address space holds, so this is a fallback.
   [GNSS device](../darwin/device/gnss/README.md) through the runtime, which
   holds the newest position while the reading is live: a device that stands
   still gets none from iOS for long stretches, and silence means unchanged.
-  Reading starts with iOS's last known position. A change of access or of
-  Precise Location drops the held position first, and so does a refusal iOS
-  reports, which also ends the reading until the access changes; an error
-  that it cannot place the device now drops nothing (it says so when it has
-  nothing new) and shows in the session's state. Whether a position reaches
-  the guest is judged on the monotonic clock, never by comparing wall-clock
-  times: a position's measurement instant is the monotonic now less how far its
-  time lies behind the wall clock when the session first sees it, and it
-  keeps that instant. Whatever withdraws the position (the switch going off,
-  the access changing, a refusal, the run ending) and every set of the wall
-  clock (the system's notification, or the two clocks disagreeing between two
-  events) moves one trusted-after instant forward; a position measured at or
-  before it is not passed on, whether the system's last known, one still
-  queued, or one whose time cannot be told from another epoch of the wall
-  clock, and one measured later is, so reduced access works at once after the
-  clock moved. Leaving the front or the guest stopping its receiver withdraws
-  nothing of the person's. An approximate position is
-  passed as approximate, and a last known one finer than a reduced position
-  can be is not passed at all. The guest owns what apps see of it. The row is dimmed and off when iOS refuses, the device restricts
+  Every change starts a new reading: an answer of iOS's access that differs
+  from the last (the first answer excepted when it is Precise), the switch
+  going off, a refusal iOS reports (which also ends the reading until the
+  access changes), the run ending, and a step of the wall clock (the system's
+  notification, or the two clocks disagreeing between two events). Starting
+  one drops the position the guest's receiver holds, discards the location
+  manager and its delegate and makes a new one, and ties every position and
+  failure to its reading, so a callback of an earlier reading is ignored
+  whatever its timestamp says. Nothing is seeded from the system's cache: the
+  first position of a reading is one its own manager delivers. Within a reading
+  the only position offered again, when the receiver powers on again or
+  Andarium returns to the front, is the one that reading accepted; leaving the
+  front or the guest stopping its receiver is a pause, not a change. A
+  position is judged on the monotonic clock, never by comparing wall-clock
+  times: its measurement instant is the monotonic now less how far its time
+  lies behind the wall clock, and one measured at or before the instant the
+  reading began, one dated ahead of the wall clock, and one an earlier reading
+  accepted are not passed on. A position is passed as the class of the
+  reading's grant, whatever it is tagged, and under reduced access only if it
+  is no finer than 1 km, the finest area iOS gives. An error that it cannot
+  place the device now drops nothing (it says so when it has nothing new) and
+  shows in the session's state. The guest owns what apps see of it. The row is dimmed and off when iOS refuses, the device restricts
   location or Location Services are off, and says Approximate location, with an
   explanation and Settings, when Precise Location is off. No test reads a real
   location.

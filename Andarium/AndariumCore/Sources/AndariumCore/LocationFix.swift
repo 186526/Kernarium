@@ -108,18 +108,18 @@ public struct LocationFix: Equatable, Sendable {
         self.courseAccuracy = courseAccuracy
     }
 
-    /// What identifies a measurement: the same one offered again is the same.
+    /// What identifies a measurement: the same one offered again is the same,
+    /// whatever class it is tagged.
     public struct Measurement: Hashable, Sendable {
         let utcNanoseconds: Int64
         let latitude: Double
         let longitude: Double
-        let approximate: Bool
         let horizontalAccuracy: Double?
     }
 
     public var measurement: Measurement {
         Measurement(
-            utcNanoseconds: utcNanoseconds, latitude: latitude, longitude: longitude, approximate: approximate,
+            utcNanoseconds: utcNanoseconds, latitude: latitude, longitude: longitude,
             horizontalAccuracy: horizontalAccuracy)
     }
 

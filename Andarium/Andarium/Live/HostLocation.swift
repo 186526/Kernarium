@@ -9,50 +9,45 @@ import Foundation
 /// the best accuracy and with no distance filter, in the foreground, and never
 /// asks for background access: no Always authorization, no background mode and
 /// no background activity session.
+///
+/// Each reading of the session (`LocationStream`) gets a location manager of
+/// its own, with a delegate of its own that hands whatever the manager
+/// delivers to that stream alone. Discarding the stream drops the manager and
+/// its delegate, so a position still on its way from an earlier reading goes
+/// nowhere. The access (`SystemLocationAccess`) has a manager that is never
+/// started: it only reports what iOS allows.
 @MainActor
 final class HostLocation: LocationUpdates {
     let access: SystemLocationAccess
-    /// Where each position goes (the session's `deliver`).
-    var deliver: (@MainActor (LocationFix) -> Void)?
-    /// Where each failure to read a position goes (the session's `failed`).
-    var failed: (@MainActor (LocationFailure) -> Void)?
+    private let makeManager: @MainActor () -> CLLocationManager
+    private var reader: Reader?
 
-    init(access: SystemLocationAccess? = nil) {
-        let access = access ?? SystemLocationAccess()
-        self.access = access
-        let manager = access.manager
-        manager.desiredAccuracy = kCLLocationAccuracyBest
-        manager.distanceFilter = kCLDistanceFilterNone
-        // A device that stands still must not stop the positions. A position
-        // that stays unchanged is simply not delivered again: the guest's
-        // receiver holds the newest one (`LocationSession`).
-        manager.pausesLocationUpdatesAutomatically = false
-        access.delivered = { [weak self] locations in
-            // The newest position stands for the batch.
-            guard let self, let newest = locations.last else { return }
-            let reduced = self.access.manager.accuracyAuthorization == .reducedAccuracy
-            if let fix = Self.fix(from: newest, approximate: reduced) { deliver?(fix) }
-        }
-        access.failed = { [weak self] error in
-            guard let self, let failure = Self.failure(from: error) else { return }
-            failed?(failure)
-        }
+    init(
+        access: SystemLocationAccess? = nil,
+        makeManager: @escaping @MainActor () -> CLLocationManager = { CLLocationManager() }
+    ) {
+        self.access = access ?? SystemLocationAccess()
+        self.makeManager = makeManager
     }
 
-    func start() {
-        access.manager.startUpdatingLocation()
+    func start(_ stream: LocationStream) {
+        if let reader, reader.stream === stream {
+            reader.manager.startUpdatingLocation()
+            return
+        }
+        discard()
+        let reader = Reader(stream: stream, manager: makeManager())
+        self.reader = reader
+        reader.manager.startUpdatingLocation()
     }
 
     func stop() {
-        access.manager.stopUpdatingLocation()
+        reader?.manager.stopUpdatingLocation()
     }
 
-    /// The position the manager last read, tagged by the accuracy iOS grants
-    /// now.
-    func lastKnown() -> LocationFix? {
-        guard let location = access.manager.location else { return nil }
-        let reduced = access.manager.accuracyAuthorization == .reducedAccuracy
-        return Self.fix(from: location, approximate: reduced)
+    func discard() {
+        reader?.end()
+        reader = nil
     }
 
     /// What the session needs from an error of the manager: iOS refused, or
@@ -67,9 +62,9 @@ final class HostLocation: LocationUpdates {
         }
     }
 
-    /// The fix a position makes, tagged approximate when iOS had reduced the
-    /// accuracy as it delivered it.
-    static func fix(from location: CLLocation, approximate: Bool) -> LocationFix? {
+    /// The fix a position makes. It is not tagged: the class of a position is
+    /// the grant of the reading that received it, which the session gives it.
+    static func fix(from location: CLLocation) -> LocationFix? {
         LocationFix(
             LocationReading(
                 timestamp: location.timestamp, latitude: location.coordinate.latitude,
@@ -78,7 +73,49 @@ final class HostLocation: LocationUpdates {
                 horizontalAccuracy: location.horizontalAccuracy, verticalAccuracy: location.verticalAccuracy,
                 speed: location.speed, speedAccuracy: location.speedAccuracy, course: location.course,
                 courseAccuracy: location.courseAccuracy),
-            approximate: approximate)
+            approximate: false)
+    }
+
+    /// One reading's manager and the delegate that ties what it delivers to
+    /// the reading's stream.
+    private final class Reader: NSObject, CLLocationManagerDelegate {
+        let stream: LocationStream
+        let manager: CLLocationManager
+        private var ended = false
+
+        @MainActor init(stream: LocationStream, manager: CLLocationManager) {
+            self.stream = stream
+            self.manager = manager
+            super.init()
+            manager.delegate = self
+            manager.desiredAccuracy = kCLLocationAccuracyBest
+            manager.distanceFilter = kCLDistanceFilterNone
+            // A device that stands still must not stop the positions. A
+            // position that stays unchanged is simply not delivered again: the
+            // guest's receiver holds the newest one (`LocationSession`).
+            manager.pausesLocationUpdatesAutomatically = false
+        }
+
+        @MainActor func end() {
+            ended = true
+            manager.stopUpdatingLocation()
+            manager.delegate = nil
+        }
+
+        nonisolated func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
+            MainActor.assumeIsolated {
+                // The newest position stands for the batch.
+                guard !ended, let newest = locations.last, let fix = HostLocation.fix(from: newest) else { return }
+                stream.deliver(fix)
+            }
+        }
+
+        nonisolated func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
+            MainActor.assumeIsolated {
+                guard !ended, let failure = HostLocation.failure(from: error) else { return }
+                stream.failed(failure)
+            }
+        }
     }
 }
 

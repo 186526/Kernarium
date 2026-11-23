@@ -11,23 +11,36 @@ import AndariumCoreTestSupport
 @MainActor
 private final class Recorder: LocationUpdates, LocationSink {
     enum Event: Equatable {
-        case start, stop, clear
+        case start, stop, discard, clear
         case report(LocationFix)
     }
 
     private(set) var events: [Event] = []
-    /// The position the system last read, as `lastKnown` answers it.
-    var known: LocationFix?
+    /// Every stream the session had a reading started for, in order.
+    private(set) var started: [LocationStream] = []
+    /// Whether a manager is reading now.
+    private(set) var reading = false
 
-    func lastKnown() -> LocationFix? { known }
-    func start() { events.append(.start) }
-    func stop() { events.append(.stop) }
+    func start(_ stream: LocationStream) {
+        events.append(.start)
+        started.append(stream)
+        reading = true
+    }
+    func stop() {
+        events.append(.stop)
+        reading = false
+    }
+    func discard() {
+        events.append(.discard)
+        reading = false
+    }
     func report(_ fix: LocationFix) { events.append(.report(fix)) }
     func clear() { events.append(.clear) }
 
     var starts: Int { events.filter { $0 == .start }.count }
     var stops: Int { events.filter { $0 == .stop }.count }
     var clears: Int { events.filter { $0 == .clear }.count }
+    var discards: Int { events.filter { $0 == .discard }.count }
     var reports: [LocationFix] {
         events.compactMap { if case .report(let fix) = $0 { fix } else { nil } }
     }
@@ -35,10 +48,13 @@ private final class Recorder: LocationUpdates, LocationSink {
     func forget() { events.removeAll() }
 }
 
-private func fix(approximate: Bool = false, at seconds: Double = 1_800_000_000) -> LocationFix {
+/// A position as the system hands it over: tagged `approximate` or not (the
+/// session gives it the class of its reading whatever the tag says), precise
+/// ones 8 meters, approximate ones 5 km.
+private func fix(approximate: Bool = false, at seconds: Double = 1_800_000_000, accuracy: Double? = nil) -> LocationFix {
     LocationFix(
         utcNanoseconds: Int64(seconds * 1e9), latitude: 37.3349, longitude: -122.009, approximate: approximate,
-        horizontalAccuracy: approximate ? 5000 : 8)
+        horizontalAccuracy: accuracy ?? (approximate ? 5000 : 8))
 }
 
 /// The conditions that put the guest's receiver on a real position, and the
@@ -78,6 +94,25 @@ struct LocationSessionTests {
         let (session, recorder) = rig()
         session.update(enabled: true, authorization: authorization, foreground: true, running: true)
         return (session, recorder)
+    }
+
+    /// A session reading, with the receiver powered.
+    private func reading(_ authorization: LocationAuthorization = .precise) -> (LocationSession, Recorder) {
+        let (session, recorder) = ready(authorization)
+        session.receiverPower(true)
+        return (session, recorder)
+    }
+
+    /// The position the system holds, measured `ago` seconds before now.
+    private func measured(_ ago: Double, approximate: Bool = false, accuracy: Double? = nil) -> LocationFix {
+        fix(approximate: approximate, at: clocks.wallSeconds - ago, accuracy: accuracy)
+    }
+
+    /// Time passes, and a position is measured in it: the guest's once a
+    /// reading has begun.
+    private func fresh(approximate: Bool = false) -> LocationFix {
+        clocks.pass(1)
+        return measured(0.5, approximate: approximate)
     }
 
     // MARK: When positions are read
@@ -121,22 +156,30 @@ struct LocationSessionTests {
         let (session, recorder) = ready(authorization)
         session.receiverPower(true)
         #expect(!session.isLocating)
-        #expect(recorder.events.isEmpty || recorder.starts == 0)
-        session.deliver(fix())
+        #expect(recorder.starts == 0)
+        session.stream.deliver(fix())
         #expect(recorder.reports.isEmpty)
     }
 
     @Test func approximateAccessReadsToo() {
-        let (session, recorder) = ready(.approximate)
-        session.receiverPower(true)
+        let (session, recorder) = reading(.approximate)
         #expect(session.isLocating)
-        session.deliver(fix(approximate: true))
-        #expect(recorder.reports == [fix(approximate: true)])
+        let area = fresh(approximate: true)
+        session.stream.deliver(area)
+        #expect(recorder.reports == [area])
     }
 
-    /// The ways a reading ends.
+    /// The ways a reading ends: three of them are changes, which start a new
+    /// reading, and three pause it.
     enum Ending: CaseIterable, Sendable {
         case switchOff, accessRefused, background, runEnded, receiverOff, guestRestart
+
+        var isChange: Bool {
+            switch self {
+            case .switchOff, .accessRefused, .runEnded: true
+            case .background, .receiverOff, .guestRestart: false
+            }
+        }
 
         @MainActor func apply(to session: LocationSession) {
             switch self {
@@ -158,27 +201,27 @@ struct LocationSessionTests {
 
     @Test(arguments: Ending.allCases)
     func eachConditionEndingStopsTheReadingAndDropsTheHeldPosition(_ ending: Ending) {
-        let (session, recorder) = ready()
-        session.receiverPower(true)
-        session.deliver(fix())
+        let (session, recorder) = reading()
+        session.stream.deliver(fix())
         recorder.forget()
         ending.apply(to: session)
-        #expect(!session.isLocating)
-        #expect(recorder.events.contains(.stop))
+        #expect(!session.isLocating && !recorder.reading)
         #expect(recorder.events.contains(.clear))
+        // A change discards the manager; a pause only stops it.
+        #expect(recorder.events.contains(ending.isChange ? .discard : .stop))
         // What arrives after the stop is not the guest's.
         recorder.forget()
-        session.deliver(fix(at: 1_800_000_001))
+        session.stream.deliver(fix(at: 1_800_000_001))
         #expect(recorder.events.isEmpty)
     }
 
     @Test func theSwitchAppliesAtOnceInBothDirections() {
-        let (session, recorder) = ready()
-        session.receiverPower(true)
-        session.deliver(fix())
+        let (session, recorder) = reading()
+        session.stream.deliver(fix())
         recorder.forget()
         session.update(enabled: false, authorization: .precise, foreground: true, running: true)
-        #expect(recorder.events == [.stop, .clear])
+        // The receiver's position goes first, then the manager.
+        #expect(recorder.events == [.clear, .discard])
         recorder.forget()
         session.update(enabled: true, authorization: .precise, foreground: true, running: true)
         // The guest's receiver is still powered, so the reading begins again.
@@ -199,8 +242,7 @@ struct LocationSessionTests {
     }
 
     @Test func aLateEventAfterTheRunEndsStartsNothing() {
-        let (session, recorder) = ready()
-        session.receiverPower(true)
+        let (session, recorder) = reading()
         session.update(enabled: true, authorization: .precise, foreground: true, running: false)
         recorder.forget()
         // The runtime's event for the guest that just ended arrives late.
@@ -214,8 +256,7 @@ struct LocationSessionTests {
     }
 
     @Test func aRestartForgetsThePowerUntilTheNewBootPowersItAgain() {
-        let (session, recorder) = ready()
-        session.receiverPower(true)
+        let (session, recorder) = reading()
         session.guestRestarted()
         #expect(!session.isLocating)
         // The restart's own "off" event is a repeat of what is forgotten.
@@ -227,132 +268,177 @@ struct LocationSessionTests {
     }
 
     @Test func theForegroundComingBackReadsAgainWhileThePowerHolds() {
-        let (session, recorder) = ready()
-        session.receiverPower(true)
+        let (session, recorder) = reading()
         session.update(enabled: true, authorization: .precise, foreground: false, running: true)
         #expect(!session.isLocating)
         session.update(enabled: true, authorization: .precise, foreground: true, running: true)
         #expect(session.isLocating)
-        #expect(recorder.starts == 2 && recorder.stops == 1)
+        #expect(recorder.starts == 2 && recorder.stops == 1 && recorder.discards == 0)
+        // The same reading, so the same manager goes on.
+        #expect(recorder.started[0] === recorder.started[1])
     }
 
     // MARK: A device that stands still
 
-    @Test func theLastKnownPositionReachesTheReceiverWhenReadingStarts() {
+    @Test func nothingIsSeededFromTheSystem() {
         let (session, recorder) = ready()
         recorder.forget()
-        recorder.known = fix(at: 1_799_999_000)
         session.receiverPower(true)
-        // Whatever its age: the receiver decides whether it is still worth
-        // reporting.
-        #expect(recorder.events == [.start, .report(fix(at: 1_799_999_000))])
+        // Only a start: the first position of a reading is one its manager
+        // delivers.
+        #expect(recorder.events == [.start])
         #expect(session.failure == nil)
     }
 
-    @Test func noLastKnownPositionSeedsNothing() {
-        let (session, recorder) = ready()
-        recorder.forget()
+    @Test func theFirstPreciseAnswerOfALaunchIsNoChangeSoWhatItsManagerDeliversIsTheGuests() {
+        // Nothing could have been read before the first answer: the position
+        // the manager starts with, whatever its age, is the guest's, and the
+        // receiver decides whether it is still worth reporting.
+        let (session, recorder) = rig()
+        session.update(enabled: true, authorization: .precise, foreground: true, running: true)
         session.receiverPower(true)
-        #expect(recorder.events == [.start])
+        let held = measured(3600)
+        session.stream.deliver(held)
+        #expect(recorder.reports == [held])
+    }
+
+    @Test func aFirstAnswerThatReducesThePositionIsAChange() {
+        // M1: the system's cache can hold a position of full accuracy from
+        // before the person reduced it (here, a coordinate that says it is
+        // 1.2 km uncertain): the reading is the guest's only from now.
+        let (session, recorder) = rig()
+        session.update(enabled: true, authorization: .approximate, foreground: true, running: true)
+        session.receiverPower(true)
+        #expect(recorder.events.contains(.discard) && recorder.reports.isEmpty)
+        session.stream.deliver(measured(3600, approximate: true, accuracy: 1200))
+        #expect(recorder.reports.isEmpty)
+        let area = fresh(approximate: true)
+        session.stream.deliver(area)
+        #expect(recorder.reports == [area])
     }
 
     @Test func aLiveSessionNeverWithdrawsAPositionByItself() {
         let (session, recorder) = ready()
         recorder.forget()
         session.receiverPower(true)
-        session.deliver(fix())
+        session.stream.deliver(fix())
         // The system has nothing new, however long: that is no failure.
         #expect(recorder.events == [.start, .report(fix())])
         #expect(session.isLocating && session.failure == nil)
     }
 
-    @Test func theLastKnownPositionOfTheOtherClassIsNotSeeded() {
-        let (precise, preciseRecorder) = ready(.precise)
-        preciseRecorder.known = fix(approximate: true)
-        precise.receiverPower(true)
-        #expect(preciseRecorder.reports.isEmpty)
-
-        let (approximate, approximateRecorder) = ready(.approximate)
-        approximateRecorder.known = fix(approximate: false)
-        approximate.receiverPower(true)
-        #expect(approximateRecorder.reports.isEmpty)
-    }
-
-    @Test func anApproximateSeedFinerThanAReducedPositionCanBeIsNotSeeded() {
-        let area = LocationSession.reducedAccuracyFloor
-        for (accuracy, seeded) in [(area - 1, false), (area, true), (5000.0, true)] {
-            let (session, recorder) = ready(.approximate)
-            recorder.known = LocationFix(
-                utcNanoseconds: 1_800_000_000_000_000_000, latitude: 37.3349, longitude: -122.009, approximate: true,
-                horizontalAccuracy: accuracy)
-            session.receiverPower(true)
-            #expect(recorder.reports.count == (seeded ? 1 : 0), Comment(rawValue: "accuracy \(accuracy)"))
-        }
-        // A reduced fix with no accuracy at all cannot show it is reduced.
-        let (session, recorder) = ready(.approximate)
-        recorder.known = LocationFix(
-            utcNanoseconds: 1_800_000_000_000_000_000, latitude: 37.3349, longitude: -122.009, approximate: true)
-        session.receiverPower(true)
-        #expect(recorder.reports.isEmpty)
-    }
-
-    @Test func eachNewReadingSeedsAgain() {
-        let (session, recorder) = ready()
-        recorder.known = fix()
-        session.receiverPower(true)
+    @Test func thePositionTheReadingAcceptedIsOfferedAgainWhenItGoesOn() {
+        // M3: a still device is not offered anything new while the receiver
+        // powers off and on or Andarium goes to the background and back, and
+        // the position this same reading accepted is what the receiver gets.
+        let (session, recorder) = reading()
+        let held = measured(100)
+        session.stream.deliver(held)
+        recorder.forget()
         session.receiverPower(false)
         session.receiverPower(true)
-        #expect(recorder.reports == [fix(), fix()])
-        #expect(recorder.starts == 2)
+        #expect(recorder.reports == [held])
+        session.update(enabled: true, authorization: .precise, foreground: false, running: true)
+        clocks.pass(30)
+        session.update(enabled: true, authorization: .precise, foreground: true, running: true)
+        #expect(recorder.reports == [held, held])
+        // No manager was made again for it.
+        #expect(recorder.discards == 0 && recorder.started.allSatisfy { $0 === recorder.started[0] })
+    }
+
+    @Test func aDeliveryIsTheClassOfTheGrantOfTheReadingThatReceivedIt() {
+        // Whatever the source tagged it: the class is the reading's.
+        let (precise, preciseRecorder) = reading(.precise)
+        let coarse = fix(approximate: true)
+        precise.stream.deliver(coarse)
+        #expect(preciseRecorder.reports == [fix(approximate: false, accuracy: 5000)])
+
+        let (approximate, approximateRecorder) = reading(.approximate)
+        let tagged = fresh(approximate: false)
+        approximate.stream.deliver(
+            fix(approximate: false, at: Double(tagged.utcNanoseconds) / 1e9, accuracy: 5000))
+        #expect(approximateRecorder.reports.map(\.approximate) == [true])
+    }
+
+    @Test func anApproximateDeliveryFinerThanAReducedPositionCanBeIsDropped() {
+        let area = LocationSession.reducedAccuracyFloor
+        for (accuracy, delivered) in [(area - 1, false), (area, true), (5000.0, true), (8.0, false)] {
+            let (session, recorder) = reading(.approximate)
+            session.stream.deliver(fresh(approximate: true).with(accuracy: accuracy))
+            #expect(recorder.reports.count == (delivered ? 1 : 0), Comment(rawValue: "accuracy \(accuracy)"))
+        }
+        // A reduced delivery with no accuracy at all cannot show it is reduced.
+        let (session, recorder) = reading(.approximate)
+        var unknown = fresh(approximate: true)
+        unknown.horizontalAccuracy = nil
+        session.stream.deliver(unknown)
+        #expect(recorder.reports.isEmpty)
+        // Full accuracy has no such floor.
+        let (precise, preciseRecorder) = reading(.precise)
+        precise.stream.deliver(fix(accuracy: 3))
+        #expect(preciseRecorder.reports.count == 1)
+    }
+
+    @Test func aNewReadingOffersNothingAgain() {
+        let (session, recorder) = reading()
+        let held = measured(100)
+        session.stream.deliver(held)
+        session.receiverPower(false)
+        session.receiverPower(true)
+        #expect(recorder.reports == [held, held])
+        // The switch going off and on is a change: nothing is offered.
+        session.update(enabled: false, authorization: .precise, foreground: true, running: true)
+        session.update(enabled: true, authorization: .precise, foreground: true, running: true)
+        session.receiverPower(false)
+        session.receiverPower(true)
+        #expect(recorder.reports == [held, held])
+        #expect(recorder.starts == 4)
     }
 
     // MARK: When iOS cannot read a position
 
     @Test func aDeviceThatCannotBePlacedKeepsTheHeldPositionAndShowsTheFailure() {
-        let (session, recorder) = ready()
-        session.receiverPower(true)
-        session.deliver(fix())
+        let (session, recorder) = reading()
+        session.stream.deliver(fix())
         recorder.forget()
         // iOS says this when it has nothing new, as a device that stands still
         // does: the receiver keeps what it holds, and the reading goes on.
-        session.failed(.unavailable)
+        session.stream.failed(.unavailable)
         #expect(recorder.events.isEmpty)
         #expect(session.failure == .unavailable)
         #expect(session.isLocating)
         // The same failure again changes nothing.
-        session.failed(.unavailable)
+        session.stream.failed(.unavailable)
         #expect(recorder.events.isEmpty)
         // The next position is the receiver's and ends the failure.
-        session.deliver(fix(at: 1_800_000_005))
+        session.stream.deliver(fix(at: 1_800_000_005))
         #expect(recorder.events == [.report(fix(at: 1_800_000_005))])
         #expect(session.failure == nil)
         // A failure after that is a new one, and drops nothing either.
-        session.failed(.unavailable)
+        session.stream.failed(.unavailable)
         #expect(session.failure == .unavailable && recorder.clears == 0)
     }
 
     @Test func aRefusalAfterAnUnplacedDeviceStillDropsThePosition() {
-        let (session, recorder) = ready()
-        session.receiverPower(true)
-        session.deliver(fix())
-        session.failed(.unavailable)
+        let (session, recorder) = reading()
+        session.stream.deliver(fix())
+        session.stream.failed(.unavailable)
         recorder.forget()
-        session.failed(.denied)
-        #expect(recorder.events == [.clear, .stop])
+        session.stream.failed(.denied)
+        #expect(recorder.events == [.clear, .discard])
         #expect(session.failure == .denied && !session.isLocating)
     }
 
     @Test func aRefusalEndsTheReadingAndDropsThePositionOnce() {
-        let (session, recorder) = ready()
-        session.receiverPower(true)
-        session.deliver(fix())
+        let (session, recorder) = reading()
+        session.stream.deliver(fix())
         recorder.forget()
-        session.failed(.denied)
-        #expect(recorder.events == [.clear, .stop])
+        session.stream.failed(.denied)
+        #expect(recorder.events == [.clear, .discard])
         #expect(session.failure == .denied)
         #expect(!session.isLocating)
         // What arrives after it is not the guest's.
-        session.deliver(fix(at: 1_800_000_006))
+        session.stream.deliver(fix(at: 1_800_000_006))
         #expect(recorder.reports.isEmpty)
         // The access arriving with the same state starts nothing again.
         session.update(enabled: true, authorization: .precise, foreground: true, running: true)
@@ -361,63 +447,159 @@ struct LocationSessionTests {
     }
 
     @Test func readingStartsAgainWhenTheAccessChangesAfterARefusal() {
-        let (session, recorder) = ready()
-        session.receiverPower(true)
-        session.failed(.denied)
+        let (session, recorder) = reading()
+        session.stream.failed(.denied)
         // iOS says so through its own callback, and the person allows it again.
         session.update(enabled: true, authorization: .denied, foreground: true, running: true)
         recorder.forget()
         session.update(enabled: true, authorization: .precise, foreground: true, running: true)
         #expect(session.isLocating && session.failure == nil)
         // The change of access drops what the receiver holds, as it always does.
-        #expect(recorder.events == [.clear, .start])
+        #expect(recorder.events == [.clear, .discard, .start])
         // A reading measured since the access changed is the guest's.
-        clocks.pass(1)
-        let fresh = measured(0.5)
-        session.deliver(fresh)
-        #expect(recorder.reports == [fresh])
+        let position = fresh()
+        session.stream.deliver(position)
+        #expect(recorder.reports == [position])
     }
 
     @Test func aFailureOutsideAReadingMeansNothing() {
         let (session, recorder) = ready()
         recorder.forget()
-        session.failed(.unavailable)
-        session.failed(.denied)
+        session.stream.failed(.unavailable)
+        session.stream.failed(.denied)
         #expect(session.failure == nil && recorder.events.isEmpty)
-        // Nor after the reading ended: a late error of the old reading.
+        // Nor after the reading paused: a late error of the old reading.
         session.receiverPower(true)
         session.receiverPower(false)
         recorder.forget()
-        session.failed(.unavailable)
+        session.stream.failed(.unavailable)
         #expect(session.failure == nil && recorder.events.isEmpty)
     }
 
     @Test func aFailureEndsWithTheReading() {
-        let (session, _) = ready()
-        session.receiverPower(true)
-        session.failed(.unavailable)
+        let (session, _) = reading()
+        session.stream.failed(.unavailable)
         session.receiverPower(false)
         #expect(session.failure == nil)
         session.receiverPower(true)
         #expect(session.failure == nil)
     }
 
-    // MARK: What was withdrawn stays withdrawn
-
-    /// The position the system holds, measured `ago` seconds before now.
-    private func measured(_ ago: Double, approximate: Bool = false) -> LocationFix {
-        fix(approximate: approximate, at: clocks.wallSeconds - ago)
+    @Test func aFailureOfAnEarlierReadingMeansNothing() {
+        let (session, recorder) = reading()
+        let old = session.stream
+        session.update(enabled: false, authorization: .precise, foreground: true, running: true)
+        session.update(enabled: true, authorization: .precise, foreground: true, running: true)
+        recorder.forget()
+        // The old manager's refusal, late: the new reading is not its to end.
+        old.failed(.denied)
+        old.failed(.unavailable)
+        #expect(session.failure == nil && session.isLocating && recorder.events.isEmpty)
     }
 
-    /// The system may still hold a position the person's claim on has ended
-    /// with, and offers it again when reading restarts: it is the guest's only
-    /// if it was measured after the withdrawal.
+    // MARK: Every change starts a new reading
+
+    /// The changes, each of which ends with the reading going on under a new
+    /// stream.
+    enum Change: CaseIterable, Sendable {
+        case switchOffAndOn, downgrade, refusal, runEndsAndStarts, clockNotification, clockFoundByTheClocks
+    }
+
+    private func change(_ change: Change, _ session: LocationSession) {
+        switch change {
+        case .switchOffAndOn:
+            session.update(enabled: false, authorization: .precise, foreground: true, running: true)
+            session.update(enabled: true, authorization: .precise, foreground: true, running: true)
+        case .downgrade:
+            session.update(enabled: true, authorization: .approximate, foreground: true, running: true)
+        case .refusal:
+            session.stream.failed(.denied)
+            session.update(enabled: true, authorization: .denied, foreground: true, running: true)
+            session.update(enabled: true, authorization: .precise, foreground: true, running: true)
+        case .runEndsAndStarts:
+            session.update(enabled: true, authorization: .precise, foreground: true, running: false)
+            session.update(enabled: true, authorization: .precise, foreground: true, running: true)
+            session.receiverPower(true)
+        case .clockNotification:
+            clocks.set(-3600)
+            session.clockChanged()
+        case .clockFoundByTheClocks:
+            clocks.set(-3600)
+            clocks.pass(1)
+            session.update(enabled: true, authorization: .precise, foreground: true, running: true)
+        }
+    }
+
+    @Test(arguments: Change.allCases)
+    func aChangeWithdrawsThePositionAndStartsANewManagerForANewReading(_ kind: Change) {
+        let (session, recorder) = reading()
+        session.stream.deliver(measured(100))
+        let old = session.stream
+        recorder.forget()
+        change(kind, session)
+        // The receiver's position goes before the old manager is discarded,
+        // and the reading goes on with a manager of its own.
+        let first = recorder.events.firstIndex(of: .clear)
+        let discard = recorder.events.firstIndex(of: .discard)
+        #expect(first != nil && discard != nil && first! < discard!)
+        #expect(session.isLocating && recorder.reading)
+        #expect(recorder.started.last === session.stream && session.stream !== old)
+        // Nothing is offered again from the old reading.
+        #expect(recorder.reports.isEmpty)
+    }
+
+    @Test(arguments: Change.allCases)
+    func aCallbackOfAnEarlierReadingIsIgnoredWhateverItsTimestampSays(_ kind: Change) {
+        let (session, recorder) = reading()
+        let old = session.stream
+        session.stream.deliver(measured(100))
+        recorder.forget()
+        change(kind, session)
+        clocks.pass(5)
+        // Measured after the change, and fresh by every clock: not the new
+        // reading's, so not the guest's.
+        let late = measured(0.2, accuracy: 5000)
+        old.deliver(late)
+        old.deliver(measured(0.1, accuracy: 5000))
+        #expect(recorder.reports.isEmpty)
+        // The same one from the new reading's manager is.
+        session.stream.deliver(late)
+        #expect(recorder.reports.map(\.measurement) == [late.measurement])
+    }
+
+    @Test func aChangeWhileTheReadingIsPausedStillDiscardsItsManager() {
+        let (session, recorder) = reading()
+        session.update(enabled: true, authorization: .precise, foreground: false, running: true)
+        recorder.forget()
+        session.update(enabled: true, authorization: .approximate, foreground: false, running: true)
+        #expect(recorder.events == [.clear, .discard])
+        session.update(enabled: true, authorization: .approximate, foreground: true, running: true)
+        #expect(recorder.started.count == 2 && recorder.started[0] !== recorder.started[1])
+    }
+
+    @Test func updatesThatChangeNothingStartNoReading() {
+        let (session, recorder) = reading()
+        let stream = session.stream
+        recorder.forget()
+        for _ in 0..<3 {
+            clocks.pass(1)
+            session.update(enabled: true, authorization: .precise, foreground: true, running: true)
+        }
+        #expect(recorder.events.isEmpty && session.stream === stream)
+    }
+
+    // MARK: What was withdrawn stays withdrawn
+
+    /// The position the claim ended with stays withdrawn: a callback of the old
+    /// reading is ignored whatever it says, and what the new reading's manager
+    /// hands over (the system's cache) is the guest's only if it was measured
+    /// after the claim ended.
     private func withdrawn(_ withdraw: (LocationSession) -> Void, again: (LocationSession) -> Void) {
-        let (session, recorder) = ready()
+        let (session, recorder) = reading()
         let before = measured(100)
-        recorder.known = before
-        session.receiverPower(true)
+        session.stream.deliver(before)
         #expect(recorder.reports == [before])
+        let old = session.stream
         recorder.forget()
 
         clocks.pass(100)
@@ -425,29 +607,29 @@ struct LocationSessionTests {
         again(session)
         let withdrawnAt = clocks.wallSeconds
         clocks.pass(10)
-        // The cache still holds what was measured before: it is not offered.
         session.receiverPower(true)
         #expect(session.isLocating)
         #expect(recorder.reports.isEmpty)
-        // A queued reading from before is not either, nor one at the instant.
-        session.deliver(before)
-        session.deliver(fix(at: withdrawnAt - 5))
-        session.deliver(fix(at: withdrawnAt))
+        // A callback of the old reading is not the guest's, and neither is one
+        // that says it was measured after the claim ended.
+        old.deliver(before)
+        old.deliver(fix(at: withdrawnAt + 1))
+        #expect(recorder.reports.isEmpty)
+        // The new reading's manager hands over what the system holds: measured
+        // before, or at the instant, it is not.
+        session.stream.deliver(before)
+        session.stream.deliver(fix(at: withdrawnAt - 5))
+        session.stream.deliver(fix(at: withdrawnAt))
         #expect(recorder.reports.isEmpty)
         // A reading measured since is.
-        session.deliver(fix(at: withdrawnAt + 1))
+        session.stream.deliver(fix(at: withdrawnAt + 1))
         #expect(recorder.reports == [fix(at: withdrawnAt + 1)])
-        // And so is a cache that now holds one.
-        recorder.known = fix(at: withdrawnAt + 2)
-        session.receiverPower(false)
-        session.receiverPower(true)
-        #expect(recorder.reports.last == fix(at: withdrawnAt + 2))
     }
 
     @Test func aRefusalEndsTheClaimOnWhatWasMeasuredBefore() {
         withdrawn(
             { session in
-                session.failed(.denied)
+                session.stream.failed(.denied)
                 session.update(enabled: true, authorization: .denied, foreground: true, running: true)
             },
             again: { $0.update(enabled: true, authorization: .precise, foreground: true, running: true) })
@@ -465,31 +647,31 @@ struct LocationSessionTests {
             again: { $0.update(enabled: true, authorization: .precise, foreground: true, running: true) })
     }
 
-    @Test func aRunEndingEndsTheClaimOnWhatTheNextRunMightSeed() {
+    @Test func aRunEndingEndsTheClaimOnWhatTheNextRunMightHold() {
         withdrawn(
             { session in session.update(enabled: true, authorization: .precise, foreground: true, running: false) },
             again: { $0.update(enabled: true, authorization: .precise, foreground: true, running: true) })
     }
 
     @Test func aChangeOfAccuracyEndsTheClaimOnWhatWasMeasuredBefore() {
-        // The cache may hold a position of the grant that went.
-        let (session, recorder) = ready(.precise)
-        recorder.known = measured(100, approximate: true)
+        let (session, recorder) = reading(.precise)
+        let precise = measured(100)
+        session.stream.deliver(precise)
         session.update(enabled: true, authorization: .approximate, foreground: true, running: true)
-        session.receiverPower(true)
-        #expect(recorder.reports.isEmpty)
+        // The system's cache may hold a position of the grant that went.
+        session.stream.deliver(measured(100, approximate: true))
+        #expect(recorder.reports == [precise])
         // One measured since is the approximate position.
-        clocks.pass(1)
-        let area = fix(approximate: true, at: clocks.wallSeconds - 0.5)
-        session.deliver(area)
-        #expect(recorder.reports == [area])
+        let area = fresh(approximate: true)
+        session.stream.deliver(area)
+        #expect(recorder.reports == [precise, area])
+        #expect(recorder.reports.map(\.approximate) == [false, true])
     }
 
     @Test func leavingTheFrontOrAPowerCycleWithdrawsNothingOfThePersons() {
-        let (session, recorder) = ready()
+        let (session, recorder) = reading()
         let held = measured(100)
-        recorder.known = held
-        session.receiverPower(true)
+        session.stream.deliver(held)
         recorder.forget()
         // The same stationary position is still the guest's when Andarium
         // comes back, and when the guest's receiver starts again.
@@ -504,25 +686,13 @@ struct LocationSessionTests {
     }
 
     @Test func aDeviceThatCannotBePlacedWithdrawsNothingOfThePersons() {
-        let (session, recorder) = ready()
+        let (session, recorder) = reading()
         let held = measured(100)
-        recorder.known = held
-        session.receiverPower(true)
+        session.stream.deliver(held)
         recorder.forget()
         clocks.pass(100)
-        session.failed(.unavailable)
+        session.stream.failed(.unavailable)
         session.receiverPower(false)
-        session.receiverPower(true)
-        #expect(recorder.reports == [held])
-    }
-
-    @Test func theFirstAnswerOfTheSystemIsNoWithdrawal() {
-        // Nothing could have been read before there was an answer, so the
-        // system's last position is the guest's when the first one arrives.
-        let (session, recorder) = rig()
-        let held = measured(3600)
-        recorder.known = held
-        session.update(enabled: true, authorization: .precise, foreground: true, running: true)
         session.receiverPower(true)
         #expect(recorder.reports == [held])
     }
@@ -530,10 +700,10 @@ struct LocationSessionTests {
     // MARK: A wall clock that is set
 
     @Test func aSecondWithdrawalAfterTheWallClockWentBackDoesNotMoveTheFirstBack() {
-        let (session, recorder) = ready()
+        let (session, recorder) = reading()
         let held = measured(100)
-        recorder.known = held
-        session.receiverPower(true)
+        session.stream.deliver(held)
+        let first = session.stream
         recorder.forget()
 
         // The switch goes off and on: the held position is withdrawn.
@@ -553,79 +723,74 @@ struct LocationSessionTests {
         session.update(enabled: true, authorization: .precise, foreground: true, running: true)
         session.receiverPower(false)
         session.receiverPower(true)
+        first.deliver(held)
+        session.stream.deliver(held)
         #expect(recorder.reports.isEmpty)
     }
 
-    @Test func aPositionOfTheOldClockThatTheWallClockPassedAgainIsNotSeededAfterADowngrade() {
-        let (session, recorder) = ready(.precise)
-        // A precise position is measured at 12:00 (here: now), and the guest
-        // has it.
-        let precise = measured(0)
-        session.receiverPower(true)
-        clocks.pass(0.5)
-        session.deliver(precise)
-        #expect(recorder.reports == [precise])
-        recorder.forget()
-
-        // The wall clock is set back a minute, and then the person reduces
-        // Precise Location. The system's cache still holds the precise
-        // position, and the wall clock has passed its time again.
-        clocks.set(-62)
-        clocks.pass(1)
-        session.update(enabled: true, authorization: .approximate, foreground: true, running: true)
-        clocks.pass(1)
-        recorder.known = LocationFix(
-            utcNanoseconds: precise.utcNanoseconds, latitude: precise.latitude, longitude: precise.longitude,
-            approximate: true, horizontalAccuracy: 1200)
-        session.receiverPower(false)
-        session.receiverPower(true)
-        #expect(recorder.reports.isEmpty)
-    }
-
-    /// The sequence of the review: a position is timed `after` seconds into a
-    /// stretch of the wall clock; 61 seconds on the wall clock is set back 62
-    /// seconds, so that the position's time is in the stretch the clock has
-    /// now covered twice, and the person reduces Precise Location. The system's
-    /// cache holds the position, tagged approximate.
-    private func cacheAfterADowngradeInAStretchTheWallClockCoveredTwice(seen: Bool) -> Recorder {
-        let (session, recorder) = ready(.precise)
-        session.receiverPower(true)
+    @Test func aQueuedPositionIsNotTaggedOfAnotherGrantWhenTheWallClockWasSetAndPreciseWasTurnedOff() {
+        // R2: a fast wall clock is corrected backward and, in the same visit to
+        // Settings, Precise Location is turned off. A callback of the old
+        // manager, still queued, is forwarded after the change.
+        let (session, recorder) = reading(.precise)
         let origin = clocks.wallSeconds
-        let precise = fix(at: origin + 0.7)
-        if seen {
-            session.deliver(precise)
-            #expect(recorder.reports == [precise])
-        }
-        recorder.forget()
+        let precise = fix(at: origin + 0.7, accuracy: 1200)
+        session.stream.deliver(precise)
+        #expect(recorder.reports == [precise])
+        let queued = session.stream
         clocks.pass(61)
-        session.update(enabled: true, authorization: .precise, foreground: true, running: true)
         clocks.set(-62)
         clocks.pass(1.5)
         session.update(enabled: true, authorization: .approximate, foreground: true, running: true)
         clocks.pass(1)
-        recorder.known = LocationFix(
-            utcNanoseconds: precise.utcNanoseconds, latitude: precise.latitude, longitude: precise.longitude,
-            approximate: true, horizontalAccuracy: 1200)
-        session.receiverPower(false)
-        session.receiverPower(true)
-        return recorder
+        // By the wall clock the position was measured just now; it is not an
+        // approximate position of the person's.
+        queued.deliver(precise)
+        #expect(recorder.reports == [precise])
+        // Nor is it when the new reading's manager hands it over: it is a
+        // measurement an earlier reading accepted, whatever class it is tagged.
+        session.stream.deliver(fix(approximate: true, at: origin + 0.7, accuracy: 1200))
+        #expect(recorder.reports == [precise])
     }
 
-    @Test func aPositionTheSessionSawIsNotSeededAsApproximateWhenTheWallClockPassedItsTimeAgain() {
-        #expect(cacheAfterADowngradeInAStretchTheWallClockCoveredTwice(seen: true).reports.isEmpty)
+    @Test func aPositionMeasuredJustAfterTheSwitchWentOffIsNotTheGuestsWhenItArrivesAfterItCameOn() {
+        // R7, no step: the old manager was still reading a moment after the
+        // switch went off, and its callback arrives after the switch is on.
+        let (session, recorder) = reading()
+        let old = session.stream
+        clocks.pass(10)
+        session.update(enabled: false, authorization: .precise, foreground: true, running: true)
+        let off = clocks.wallSeconds
+        clocks.pass(1)
+        session.update(enabled: true, authorization: .precise, foreground: true, running: true)
+        old.deliver(fix(at: off + 0.2))
+        #expect(recorder.reports.isEmpty)
     }
 
-    @Test func aPositionNeverSeenBeforeThatIsInAStretchOfTheWallClockThatPassedTwiceIsNotSeeded() {
-        #expect(cacheAfterADowngradeInAStretchTheWallClockCoveredTwice(seen: false).reports.isEmpty)
+    @Test func aPositionMeasuredBeforeTheSwitchWentOffIsNotTheGuestsAfterABackwardStep() {
+        // R7, with a step: the wall clock is set back while the switch is off,
+        // so that the position's time describes an instant after the switch
+        // came on again.
+        let (session, recorder) = reading()
+        let old = session.stream
+        clocks.pass(10)
+        let queued = measured(1)
+        session.update(enabled: false, authorization: .precise, foreground: true, running: true)
+        clocks.pass(1.5)
+        clocks.set(-3)
+        session.update(enabled: true, authorization: .precise, foreground: true, running: true)
+        clocks.pass(1)
+        old.deliver(queued)
+        #expect(recorder.reports.isEmpty)
     }
 
-    @Test func aPositionDeliveredAgainAfterTheWallClockWentBackKeepsItsInstant() {
-        let (session, recorder) = ready()
-        session.receiverPower(true)
+    @Test func aPositionDeliveredAgainAfterTheWallClockWentBackIsNotTheNewReadings() {
+        let (session, recorder) = reading()
         let origin = clocks.wallSeconds
         let held = fix(at: origin + 0.7)
-        session.deliver(held)
+        session.stream.deliver(held)
         #expect(recorder.reports == [held])
+        let old = session.stream
         recorder.forget()
         clocks.pass(61)
         // The wall clock is set back 62 seconds: by it the position was
@@ -634,120 +799,197 @@ struct LocationSessionTests {
         clocks.pass(1.5)
         session.clockChanged()
         clocks.pass(1)
-        session.deliver(held)
+        old.deliver(held)
+        session.stream.deliver(held)
         #expect(recorder.reports.isEmpty)
     }
 
+    @Test func aPositionAcceptedAfterAClockStepIsOfferedAgainWhenTheForegroundComesBack() {
+        // M3: after a fast clock is corrected backward, a still device gets a
+        // valid reading and the person switches apps and returns: the position
+        // the reading accepted is the guest's again, though its time lies in
+        // the stretch the wall clock has now covered twice.
+        let (session, recorder) = reading()
+        clocks.pass(30)
+        clocks.set(-62)
+        session.clockChanged()
+        let position = fresh()
+        session.stream.deliver(position)
+        #expect(recorder.reports == [position])
+        recorder.forget()
+        session.update(enabled: true, authorization: .precise, foreground: false, running: true)
+        clocks.pass(5)
+        session.update(enabled: true, authorization: .precise, foreground: true, running: true)
+        #expect(recorder.reports == [position])
+        session.update(enabled: true, authorization: .precise, foreground: false, running: true)
+        session.update(enabled: true, authorization: .precise, foreground: true, running: true)
+        #expect(recorder.reports == [position, position])
+    }
+
+    @Test func aStepOfTheWallClockClearsTheReceiversPositionAtOnce() {
+        // M2: the receiver does not keep a position of before the step until
+        // it expires.
+        let (session, recorder) = reading()
+        session.stream.deliver(measured(100))
+        recorder.forget()
+        clocks.set(-3600)
+        session.clockChanged()
+        #expect(recorder.events == [.clear, .discard, .start])
+        #expect(session.isLocating)
+    }
+
+    @Test func aStepNobodyToldUsOfClearsTheReceiversPositionAtTheNextEvent() {
+        let (session, recorder) = reading()
+        session.stream.deliver(measured(100))
+        let old = session.stream
+        clocks.pass(30)
+        recorder.forget()
+        clocks.set(-62)
+        clocks.pass(1)
+        // The event that finds it is a callback of the old reading's manager:
+        // it is ignored, and the receiver's position is gone.
+        old.deliver(measured(100))
+        #expect(recorder.events == [.clear, .discard, .start])
+        #expect(session.stream !== old)
+
+        recorder.forget()
+        clocks.set(3600)
+        clocks.pass(1)
+        session.update(enabled: true, authorization: .precise, foreground: true, running: true)
+        #expect(recorder.events == [.clear, .discard, .start])
+        clocks.set(-7200)
+        clocks.pass(1)
+        session.stream.failed(.unavailable)
+        #expect(recorder.clears == 2)
+    }
+
+    @Test func aSmallStepTheSystemTellsUsOfIsAChangeToo() {
+        // The clocks alone would take 1.5 seconds for a slew; the system's
+        // notification says the wall clock was set.
+        let (session, recorder) = reading()
+        session.stream.deliver(measured(100))
+        recorder.forget()
+        clocks.set(1.5)
+        session.clockChanged()
+        #expect(recorder.events == [.clear, .discard, .start])
+    }
+
+    @Test func aSlewOfTheWallClockIsNoStep() {
+        let (session, recorder) = reading()
+        session.stream.deliver(measured(100))
+        recorder.forget()
+        clocks.set(1.5)
+        clocks.pass(1)
+        session.update(enabled: true, authorization: .precise, foreground: true, running: true)
+        #expect(recorder.events.isEmpty)
+    }
+
     @Test func readingsAfterTheWallClockWentBackAreTheGuestsAtOnceUnderReducedAccess() {
-        let (session, recorder) = ready(.approximate)
-        session.receiverPower(true)
+        let (session, recorder) = reading(.approximate)
         recorder.forget()
         clocks.pass(30)
 
         // The wall clock is set back a day. A reading queued from before is
         // ambiguous and dropped; one measured since is the guest's, whatever
         // the wall clock has yet to reach.
+        let old = session.stream
         let queued = fix(approximate: true, at: clocks.wallSeconds - 5)
         clocks.set(-86_400)
         session.clockChanged()
         clocks.pass(1)
-        session.deliver(queued)
+        old.deliver(queued)
+        session.stream.deliver(queued)
         #expect(recorder.reports.isEmpty)
-        let fresh = fix(approximate: true, at: clocks.wallSeconds - 0.2)
-        session.deliver(fresh)
-        #expect(recorder.reports == [fresh])
+        let position = fix(approximate: true, at: clocks.wallSeconds - 0.2)
+        session.stream.deliver(position)
+        #expect(recorder.reports == [position])
     }
 
     @Test func aStepOfTheWallClockNobodyToldUsOfIsFoundByTheClocksDisagreeing() {
-        let (session, recorder) = ready()
-        session.receiverPower(true)
-        recorder.forget()
+        let (session, recorder) = reading()
         clocks.pass(30)
-        session.deliver(measured(1))
+        session.stream.deliver(measured(1))
         #expect(recorder.reports.count == 1)
         recorder.forget()
+        let old = session.stream
 
         // No notification: the wall clock is simply 62 seconds behind at the
         // next event. A reading measured 100 seconds ago looks 39 seconds old
-        // by it, as if measured since; the clocks disagree, so it is not
-        // trusted, and the next reading, measured after it, is the guest's.
+        // by it, as if measured since; the clocks disagree, so the callback
+        // that carries it, of the reading before, is ignored, and the next
+        // reading, measured after it, is the guest's.
         let queued = measured(100)
         clocks.set(-62)
         clocks.pass(1)
-        session.deliver(queued)
+        old.deliver(queued)
         #expect(recorder.reports.isEmpty)
         clocks.pass(1)
-        let fresh = measured(0.2)
-        session.deliver(fresh)
-        #expect(recorder.reports == [fresh])
+        let position = measured(0.2)
+        session.stream.deliver(position)
+        #expect(recorder.reports == [position])
     }
 
     @Test func aPositionOfAnotherEpochOfTheWallClockIsNeverTheGuests() {
-        let (session, recorder) = ready()
-        session.receiverPower(true)
+        let (session, recorder) = reading()
         recorder.forget()
         // Dated far ahead of the wall clock, or far behind it, a position is
         // not a measurement of now: ahead of it cannot be told from a clock
         // that has since been set back.
-        session.deliver(fix(at: clocks.wallSeconds + 86_400))
+        session.stream.deliver(fix(at: clocks.wallSeconds + 86_400))
         #expect(recorder.reports.isEmpty)
         // Behind it is only old, which the receiver weighs.
         let old = fix(at: clocks.wallSeconds - 86_400)
-        session.deliver(old)
+        session.stream.deliver(old)
         #expect(recorder.reports == [old])
     }
 
     // MARK: The class of a position
 
-    @Test func aPositionOfTheOtherClassIsNeverTheGuests() {
-        let (session, recorder) = ready(.precise)
-        session.receiverPower(true)
-        session.deliver(fix(approximate: true))
-        #expect(recorder.reports.isEmpty)
-
-        session.update(enabled: true, authorization: .approximate, foreground: true, running: true)
-        clocks.pass(1)
-        session.deliver(measured(0.5, approximate: false))
-        #expect(recorder.reports.isEmpty)
-        let area = measured(0.5, approximate: true)
-        session.deliver(area)
-        #expect(recorder.reports == [area])
-    }
-
     @Test func aChangeOfAccuracyDropsTheHeldPositionBeforeTheNextOne() {
-        let (session, recorder) = ready(.precise)
-        session.receiverPower(true)
-        session.deliver(fix())
+        let (session, recorder) = reading(.precise)
+        session.stream.deliver(fix())
+        let old = session.stream
         recorder.forget()
         session.update(enabled: true, authorization: .approximate, foreground: true, running: true)
-        clocks.pass(1)
-        let area = measured(0.5, approximate: true)
-        session.deliver(area)
-        #expect(recorder.events == [.clear, .report(area)])
-        // Reading goes on across the change.
-        #expect(session.isLocating && recorder.starts == 0 && recorder.stops == 0)
+        // The change is a new reading: the receiver's position goes, then the
+        // old manager, and a new one reads.
+        #expect(recorder.events == [.clear, .discard, .start])
+        let area = fresh(approximate: true)
+        // A position still on its way from before the change is the old
+        // reading's: it is not the guest's, whatever it is tagged.
+        old.deliver(area)
+        #expect(recorder.reports.isEmpty)
+        session.stream.deliver(area)
+        #expect(recorder.reports == [area])
+        #expect(session.isLocating && recorder.stops == 0)
     }
 
     @Test func aChangeOfAuthorizationThatEndsTheReadingDropsThePositionOnce() {
-        let (session, recorder) = ready(.precise)
-        session.receiverPower(true)
-        session.deliver(fix())
+        let (session, recorder) = reading(.precise)
+        session.stream.deliver(fix())
         recorder.forget()
         session.update(enabled: true, authorization: .denied, foreground: true, running: true)
-        #expect(recorder.events == [.stop, .clear] || recorder.events == [.clear, .stop])
+        #expect(recorder.events == [.clear, .discard])
         #expect(recorder.clears == 1)
     }
 
     @Test func aPositionIsPassedOnWholeAndInOrder() {
-        let (session, recorder) = ready()
-        session.receiverPower(true)
+        let (session, recorder) = reading()
         let first = LocationFix(
             utcNanoseconds: 1, latitude: 1, longitude: 2, approximate: false, altitude: 3, ellipsoidalAltitude: 4,
             horizontalAccuracy: 5, verticalAccuracy: 6, speed: 7, speedAccuracy: 8, course: 9, courseAccuracy: 10)
         let second = fix(at: 1_800_000_003)
-        session.deliver(first)
-        session.deliver(second)
+        session.stream.deliver(first)
+        session.stream.deliver(second)
         #expect(recorder.reports == [first, second])
+    }
+}
+
+private extension LocationFix {
+    func with(accuracy: Double) -> LocationFix {
+        var copy = self
+        copy.horizontalAccuracy = accuracy
+        return copy
     }
 }
 
