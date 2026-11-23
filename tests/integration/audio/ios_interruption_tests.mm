@@ -2397,11 +2397,18 @@ void aModeSetBeforeTheOutputExistsIsInForceFromItsFirstUse()
     const auto taken = activations.load();
     {
         Stream stream(background);
+        // The output wakes its thread as it attaches, and the saved request
+        // is applied with no stream and no command from the guest.
+        stream.idle(300ms);
+        check(activations.load() == taken + 1,
+            "a saved media request is applied when the output attaches, with "
+            "no stream",
+            std::to_string(activations.load() - taken) + " activations");
         check(stream.open(), "the next guest's stream opens in the media mode");
         auto seen = stream.window(300ms, 600ms);
         check(seen.playing(), "and plays", seen.text());
         check(activations.load() == taken + 1,
-            "the session is taken once, at its first use",
+            "the session is taken once, and the stream reuses it",
             std::to_string(activations.load() - taken) + " activations");
         const auto gone = deactivations.load();
         stream.close();
