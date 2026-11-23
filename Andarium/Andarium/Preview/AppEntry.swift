@@ -408,7 +408,8 @@ struct AppEntry {
              "session-power", "session-setup", "session-off", "session-left", "session-volume",
              "session-graphics-notice", "session-thermal-notice", "session-network-cellular", "session-network-wifi",
              "session-camera-notice", "session-camera-off-notice", "session-thermal-alert", "session-thermal-off",
-             "session-notices":
+             "session-location-off", "session-location-not-allowed", "session-location-services-off",
+             "session-location-on", "session-notices":
             model.session.showStats = screen == "session-stats"
             model.session.sideKeysOpen = ["session-open", "session-off", "session-left", "session-volume"].contains(screen)
             model.sessionPreset = SessionPreset(
@@ -435,6 +436,12 @@ struct AppEntry {
             if screen == "session-network-wifi" { model.previewNetworkNotice(.wifi) }
             if screen == "session-camera-notice" { model.previewCameraNotice() }
             if screen == "session-camera-off-notice" { model.previewCameraNotice(.blockedInUse) }
+            if screen == "session-location-off" { model.previewLocationNotice(.off) }
+            if screen == "session-location-not-allowed" { model.previewLocationNotice(.notAllowed) }
+            if screen == "session-location-services-off" { model.previewLocationNotice(.servicesOff) }
+            if screen == "session-location-on" { model.previewLocationConfirmation() }
+            // A measuring run reads the screen reader card's words from the frames this writes.
+            if voiceOver { Task { await NoticeReport.write(after: .seconds(1.5)) } }
         case "sms-bar", "sms-bar-typing", "sms-bar-near-limit", "sms-bar-sending", "sms-bar-sent",
              "sms-bar-not-confirmed", "sms-bar-delivered-earlier", "sms-bar-not-sent", "sms-bar-uncertain",
              "sms-bar-cut-off", "sms-bar-waiting", "sms-bar-bad-sender", "sms-bar-long-sender",
@@ -488,6 +495,8 @@ struct AppEntry {
             if operation && (freeze || Self.resultScreens.contains(screen)) {
                 model.busy = Self.operationOverlay(for: screen, model: model)
             }
+            // A measuring run reads the busy card's words from the frames this writes.
+            if operation { Task { await NoticeReport.write(after: .seconds(1.5)) } }
         case "space-pause", "space-pause-short", "space-pause-shutting-down", "space-pause-pausing",
             "space-pause-running":
             model.phase = .running(.normal)
