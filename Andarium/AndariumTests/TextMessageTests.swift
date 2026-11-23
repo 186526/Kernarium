@@ -616,10 +616,10 @@ struct TextMessageTests {
     }
 
     /// An iPad's keyboard that floats, splits or detaches does not take the bottom of the screen: it sits where
-    /// the person put it, and the system leaves a band of its height at the bottom all the same, so a bar kept
-    /// above the band can land under it, Send included. The bar rises clear of the keyboard's frame, and comes
-    /// back when the keyboard goes. The keyboard is the test's: the bar is paused, so that none comes up of itself,
-    /// and the notifications are the ones the system posts.
+    /// the person put it, and the system leaves a band of its height at the bottom all the same. While one is on
+    /// screen the bar goes by the keyboard's own frame (`TextBarKeyboard`): it rises clear of a keyboard that
+    /// covers it, and comes back when the keyboard goes. The keyboard is the test's: the bar is paused, so that
+    /// none comes up of itself, and the notifications are the ones the system posts.
     @Test func aKeyboardThatIsNotDockedAndCoversTheBarLiftsItClearAndTheBarComesBackWhenItGoes() async throws {
         let rig = try rig()
         defer { rig.cleanUp() }
@@ -654,6 +654,65 @@ struct TextMessageTests {
             try await Task.sleep(for: .milliseconds(600))
             let stayed = try #require(sendFrame())
             #expect(abs(stayed.minY - rest.minY) < 1, "Send moved to \(stayed) for a keyboard at \(away)")
+        }
+    }
+
+    /// Where the keyboard leaves no room above it for the whole bar, the bar stays where it rests: never off the top
+    /// of the screen, and never moved to a place the keyboard covers.
+    @Test func aKeyboardWithNoRoomForTheWholeBarAboveItLeavesTheBarWhereItRests() async throws {
+        let rig = try rig()
+        defer { rig.cleanUp() }
+        let model = rig.model
+        model.openTextMessage()
+        model.guestPausingForSpace(freeBytes: 100_000_000)
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        let screen = lease.window.screen
+        let size = lease.window.bounds.size
+        try await hosted(TextMessageBarOverlay().environment(model), in: lease, height: size.height, width: size.width) { view in
+            @MainActor func sendFrame() -> CGRect? { element(labelled: SmsMessages.send, in: view)?.accessibilityFrame }
+            try await Task.sleep(for: .milliseconds(800))
+            let rest = try #require(sendFrame(), "no Send")
+            // A keyboard from 60 points under the top to under Send: the bar fits nowhere above it.
+            let tall = CGRect(x: rest.midX - 150, y: 60, width: 300, height: rest.maxY - 20)
+            postKeyboard(tall, on: screen)
+            try await Task.sleep(for: .milliseconds(900))
+            let stayed = try #require(sendFrame())
+            #expect(abs(stayed.minY - rest.minY) < 1, "Send moved to \(stayed) for a keyboard at \(tall)")
+        }
+    }
+
+    /// A keyboard that is gone while a field keeps the focus (a hardware keyboard connected while it floats) reports
+    /// an empty frame, as the keyboard that makes way for a floating one does, and the bar waits for the system to
+    /// say which it is: asked for its frame again, a keyboard that is not there has none to give.
+    @Test func aKeyboardThatGoesWhileAFieldKeepsTheFocusLetsTheBarComeBack() async throws {
+        let rig = try rig()
+        defer { rig.cleanUp() }
+        let model = rig.model
+        model.openTextMessage()
+        model.guestPausingForSpace(freeBytes: 100_000_000)
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        let screen = lease.window.screen
+        let size = lease.window.bounds.size
+        try await hosted(TextMessageBarOverlay().environment(model), in: lease, height: size.height, width: size.width) { view in
+            @MainActor func sendFrame() -> CGRect? { element(labelled: SmsMessages.send, in: view)?.accessibilityFrame }
+            try await Task.sleep(for: .milliseconds(800))
+            let rest = try #require(sendFrame(), "no Send")
+            let floating = CGRect(x: rest.midX - 150, y: rest.minY - 40, width: 300, height: 260)
+            postKeyboard(floating, on: screen)
+            #expect(await eventually { sendFrame().map { !$0.intersects(floating) } == true }, "Send did not rise")
+            // A field that has the focus and no keyboard to show (its keyboard has no height), and the keyboard goes.
+            let field = UITextField()
+            field.inputView = UIView()
+            field.inputAssistantItem.leadingBarButtonGroups = []
+            field.inputAssistantItem.trailingBarButtonGroups = []
+            view.addSubview(field)
+            try #require(field.becomeFirstResponder(), "the field did not take the focus")
+            defer { field.resignFirstResponder() }
+            postKeyboard(CGRect(x: 0, y: screen.bounds.maxY, width: screen.bounds.width, height: 0), on: screen)
+            #expect(await eventually { sendFrame().map { abs($0.minY - rest.minY) < 1 } == true },
+                    "Send did not come back from \(String(describing: sendFrame())) to \(rest)")
         }
     }
 

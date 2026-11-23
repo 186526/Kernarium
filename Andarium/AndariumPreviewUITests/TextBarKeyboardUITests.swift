@@ -3,18 +3,22 @@ import XCTest
 
 /// The text message bar over an iPad's keyboard in the Simulator preview: with the keyboard docked the
 /// bar sits on it, and with the keyboard floating, which sits wherever the person put it and which the
-/// system reports as a band at the bottom of the screen, the bar rises clear of it, so Send is never
-/// under a key. `-screen sms-bar-typing` is the bar over the running session with a message typed.
-/// The keyboard's state is the Simulator's own and stays across launches, so each test puts it where
-/// it needs it and gives it back docked.
+/// system reports as a band at the bottom of the screen, the bar stays clear of it, so Send is never
+/// under a key: wherever the keyboard is in portrait and in landscape, at its default place, the middle
+/// and the top, and once the screen has turned with the keyboard parked high. The keyboard is the whole
+/// of what a person sees of it, not its keys alone. `-screen sms-bar-typing` is the bar over the running
+/// session with a message typed. The keyboard's state is the Simulator's own and stays across launches,
+/// so each test puts it where it needs it and gives it back docked.
 final class TextBarKeyboardUITests: XCTestCase {
     override func setUp() {
         continueAfterFailure = false
     }
 
     @MainActor
-    private func launch() throws -> XCUIApplication {
+    private func launch(landscape: Bool = false) throws -> XCUIApplication {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "only an iPad has a floating keyboard")
+        addTeardownBlock { XCUIDevice.shared.orientation = .portrait }
+        XCUIDevice.shared.orientation = landscape ? .landscapeLeft : .portrait
         let app = XCUIApplication()
         app.launchArguments = previewTestLanguage + ["-screen", "sms-bar-typing"]
         app.launch()
@@ -27,6 +31,15 @@ final class TextBarKeyboardUITests: XCTestCase {
     @MainActor
     private func isFloating(_ keyboard: XCUIElement, in app: XCUIApplication) -> Bool {
         keyboard.frame.width < app.frame.width - 1
+    }
+
+    /// The keyboard as a person sees it. The keyboard's own frame is its keys; the row of suggestions
+    /// above them and the handle under them are not in it. The Simulator's floating keyboard has the
+    /// first 46 points high, the handle 63 points under the keys, and 7 points of margin at each side.
+    @MainActor
+    private func visibleFrame(of keyboard: XCUIElement) -> CGRect {
+        let keys = keyboard.frame
+        return CGRect(x: keys.minX - 7, y: keys.minY - 46, width: keys.width + 14, height: keys.height + 46 + 63)
     }
 
     /// The dots under a floating keyboard's keys, which the person drags it by and presses for its menu. The
@@ -59,12 +72,55 @@ final class TextBarKeyboardUITests: XCTestCase {
         return keyboard.exists && isFloating(keyboard, in: app) == floating
     }
 
+    /// Drags the floating keyboard by its handle until the handle is at `y` and returns once it has landed.
+    @MainActor
+    private func dragKeyboard(toHandleY y: CGFloat, in app: XCUIApplication) {
+        let keyboard = app.keyboards.firstMatch
+        let origin = app.coordinate(withNormalizedOffset: .zero)
+        handle(of: keyboard, in: app).press(forDuration: 0.05, thenDragTo: origin.withOffset(CGVector(dx: keyboard.frame.midX, dy: y)))
+        _ = XCTWaiter.wait(for: [expectation(description: "the keyboard lands")], timeout: 2.5)
+    }
+
     /// The bar's controls, each of which must be where a finger can reach it.
     @MainActor
     private func controls(in app: XCUIApplication) -> [(name: String, element: XCUIElement)] {
         ["Close": "close", "From": "sender", "message": "text", "Send": "send"].sorted { $0.key < $1.key }.map { name, id in
             (name, app.descendants(matching: .any)["text-message-\(id)"].firstMatch)
         }
+    }
+
+    /// What is wrong with where the bar is now, if anything: a control under what the person sees of the
+    /// keyboard, or off the screen, or above its top edge.
+    @MainActor
+    private func problem(in app: XCUIApplication) -> String? {
+        let keyboard = app.keyboards.firstMatch
+        guard keyboard.exists else { return "no keyboard" }
+        let seen = visibleFrame(of: keyboard)
+        let bars = app.statusBars.firstMatch
+        let top = bars.exists ? bars.frame.maxY : 0
+        for (name, element) in controls(in: app) {
+            guard element.exists else { return "no \(name)" }
+            let frame = element.frame
+            if frame.intersects(seen) { return "\(name) at \(frame) is under the keyboard, which shows at \(seen)" }
+            if frame.minY < top { return "\(name) at \(frame) is above the top edge at \(top)" }
+            if frame.maxY > app.frame.maxY { return "\(name) at \(frame) is below the screen" }
+        }
+        return nil
+    }
+
+    /// The bar ends up clear of the keyboard, soon, and stays clear: the system's own frames for a keyboard
+    /// that moved or a screen that turned are not the settled ones, and the bar may be moved again.
+    @MainActor
+    private func expectClear(_ label: String, in app: XCUIApplication, within seconds: TimeInterval = 10) {
+        let deadline = Date().addingTimeInterval(seconds)
+        var last = problem(in: app)
+        while last != nil, Date() < deadline {
+            _ = XCTWaiter.wait(for: [expectation(description: "the bar settles")], timeout: 0.5)
+            last = problem(in: app)
+        }
+        XCTAssertNil(last, "\(label): \(last ?? "")")
+        _ = XCTWaiter.wait(for: [expectation(description: "the bar stays")], timeout: 1.5)
+        XCTAssertNil(problem(in: app), "\(label), a moment later: \(problem(in: app) ?? "")")
     }
 
     @MainActor
@@ -82,21 +138,46 @@ final class TextBarKeyboardUITests: XCTestCase {
         XCTAssertLessThan(keyboard.frame.minY - send.frame.maxY, 120, "the bar left the docked keyboard")
     }
 
+    /// The keyboard at its default place after it floats, then the middle of the screen, then the top.
     @MainActor
-    func testWithTheKeyboardFloatingNothingOfTheBarIsUnderIt() throws {
+    private func walkTheKeyboardDownTheScreen(_ app: XCUIApplication) {
+        addTeardownBlock { [self] in putKeyboard(floating: false, in: app) }
+        XCTAssertTrue(putKeyboard(floating: false, in: app), "the keyboard did not dock")
+        XCTAssertTrue(putKeyboard(floating: true, in: app), "the keyboard did not float")
+        expectClear("at the default place", in: app)
+        dragKeyboard(toHandleY: app.frame.height * 0.5, in: app)
+        XCTAssertTrue(isFloating(app.keyboards.firstMatch, in: app), "the keyboard did not stay floating")
+        expectClear("in the middle", in: app)
+        dragKeyboard(toHandleY: 10, in: app)
+        XCTAssertTrue(isFloating(app.keyboards.firstMatch, in: app), "the keyboard did not stay floating")
+        expectClear("at the top", in: app)
+    }
+
+    @MainActor
+    func testWithTheKeyboardFloatingInPortraitNothingOfTheBarIsUnderIt() throws {
+        let app = try launch()
+        walkTheKeyboardDownTheScreen(app)
+    }
+
+    @MainActor
+    func testWithTheKeyboardFloatingInLandscapeNothingOfTheBarIsUnderIt() throws {
+        let app = try launch(landscape: true)
+        walkTheKeyboardDownTheScreen(app)
+    }
+
+    @MainActor
+    func testTurningTheScreenWithTheKeyboardParkedHighLeavesTheBarClearOfIt() throws {
         let app = try launch()
         addTeardownBlock { [self] in putKeyboard(floating: false, in: app) }
+        XCTAssertTrue(putKeyboard(floating: false, in: app), "the keyboard did not dock")
         XCTAssertTrue(putKeyboard(floating: true, in: app), "the keyboard did not float")
-        let keyboard = app.keyboards.firstMatch
-        // Whatever the bar does, it does within the screen.
-        for (name, element) in controls(in: app) {
-            XCTAssertTrue(element.waitForExistence(timeout: 10), "no \(name)")
-            XCTAssertFalse(element.frame.intersects(keyboard.frame), "\(name) at \(element.frame) is under the keyboard at \(keyboard.frame)")
-            XCTAssertGreaterThanOrEqual(element.frame.minY, 0, "\(name) is off the screen")
-        }
-        // And on it, not floating above it by more than the keyboard's own bar and the margins.
-        let send = app.buttons["text-message-send"]
-        XCTAssertLessThan(keyboard.frame.minY - send.frame.maxY, 120, "the bar left the keyboard at \(keyboard.frame) for \(send.frame)")
+        dragKeyboard(toHandleY: 10, in: app)
+        expectClear("parked high in portrait", in: app)
+        // The system posts no frame for where it puts the keyboard when the screen turns.
+        XCUIDevice.shared.orientation = .landscapeLeft
+        expectClear("parked high, turned to landscape", in: app)
+        XCUIDevice.shared.orientation = .portrait
+        expectClear("turned back to portrait", in: app)
     }
 
     @MainActor
@@ -119,10 +200,10 @@ final class TextBarKeyboardUITests: XCTestCase {
         _ = XCTWaiter.wait(for: [expectation(description: "the keyboard lands")], timeout: 3)
         XCTAssertTrue(isFloating(keyboard, in: app), "the keyboard did not stay floating")
         XCTAssertNotEqual(keyboard.frame, before, "the keyboard did not move")
-        XCTAssertTrue(keyboard.frame.intersects(rest), "the drag put the keyboard at \(keyboard.frame), not over where Send was at \(rest)")
-        XCTAssertFalse(send.frame.intersects(keyboard.frame), "Send at \(send.frame) is under the keyboard at \(keyboard.frame)")
-        // The system follows a keyboard that was moved by itself: the bar is on the keyboard and no higher.
-        XCTAssertLessThan(keyboard.frame.minY - send.frame.maxY, 120, "the bar left the keyboard at \(keyboard.frame) for \(send.frame)")
+        XCTAssertTrue(visibleFrame(of: keyboard).intersects(rest), "the drag put the keyboard at \(keyboard.frame), not over where Send was at \(rest)")
+        expectClear("dragged over Send", in: app)
+        // The bar is on the keyboard and no higher than its own margins.
+        XCTAssertLessThan(visibleFrame(of: keyboard).minY - send.frame.maxY, 120, "the bar left the keyboard at \(keyboard.frame) for \(send.frame)")
         // A tap on Send sends: no key took it.
         send.tap()
         XCTAssertTrue(app.staticTexts["text-message-status"].waitForExistence(timeout: 10), "Send did not send")
