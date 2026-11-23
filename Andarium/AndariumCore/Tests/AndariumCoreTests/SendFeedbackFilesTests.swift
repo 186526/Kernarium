@@ -11,7 +11,10 @@ import UniformTypeIdentifiers
 /// The files Send feedback takes from Files: what an attachment of that kind
 /// is, how a picked file is looked at without being read, the access held to
 /// it, the copy of a file that cannot be used where it is, and the names. The
-/// package compiles the application's own sources for this.
+/// package compiles the application's own sources for this. The suite runs its
+/// tests one at a time: two of them measure the process's footprint, and the
+/// others' files must not weigh on that.
+@Suite(.serialized)
 struct SendFeedbackFilesTests {
     private let mebibyte: UInt64 = 1 << 20
 
@@ -512,14 +515,22 @@ struct SendFeedbackFilesTests {
         defer { try? FileManager.default.removeItem(at: root) }
         let source = root.appendingPathComponent("large.apk")
         try sparse(source, bytes: 600 * mebibyte)
-        let folder = folder(root)
-        let before = footprint()
-        let staged = try copy(folder, source)
-        let grown = growth(since: before)
-        #expect((try FileManager.default.attributesOfItem(atPath: staged.path)[.size] as? UInt64) == 600 * mebibyte)
-        // The process runs other tests alongside, which allocate: the bound is three quarters of the file, which a
-        // copy that held the file would pass.
-        #expect(grown < 450 * mebibyte, "\(grown / mebibyte) MiB grew for a 600 MiB copy")
+        // The footprint is the whole process's, and other suites run beside this one and allocate (the archive
+        // tests among them), so one reading may carry their memory. A copy that held the file grows the
+        // footprint by the file's size every time; a stream does not, and the smallest of up to three
+        // copies is what is judged, so that another suite's allocation at the moment of one cannot fail it.
+        var smallest = UInt64.max
+        for _ in 1...3 {
+            let folder = folder(root)
+            let before = footprint()
+            let staged = try copy(folder, source)
+            smallest = min(smallest, growth(since: before))
+            #expect((try FileManager.default.attributesOfItem(atPath: staged.path)[.size] as? UInt64) == 600 * mebibyte)
+            folder.removeAll()
+            if smallest < 450 * mebibyte { break }
+        }
+        // The bound is three quarters of the file, which a copy that held the file would pass.
+        #expect(smallest < 450 * mebibyte, "\(smallest / mebibyte) MiB grew for a 600 MiB copy, the smallest of three")
     }
 
     @Test func onlyAFileOfTheFolderIsRemovedByIt() throws {
