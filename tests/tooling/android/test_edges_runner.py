@@ -177,6 +177,31 @@ class ComparisonTests(unittest.TestCase):
             observed.centers[2] = runner.corner_center(2, observed.radii[2], expected.width, expected.height)
             self.assertEqual(runner.mismatch(expected, observed) is None, passes, f"radius {delta}")
 
+    # C: all four insets are compared, as the helper's verifier does, whether or not the edge has a bounding rectangle.
+    def test_an_inset_on_an_edge_that_has_no_bounds_is_compared_too(self) -> None:
+        expected = runner.expected_for(self.BODY, self.DISPLAY)
+        for edge, name in ((0, "left"), (2, "right")):
+            for delta, passes in ((0, True), (2, True), (3, False), (20, False)):
+                observed = self.observed(expected)
+                observed.insets[edge] = delta
+                problem = runner.mismatch(expected, observed)
+                self.assertEqual(problem is None, passes, f"{name} inset {delta}: {problem}")
+                if not passes:
+                    self.assertIn(f"{name} inset {delta} is not 0", problem or "")
+
+    def test_a_waterfall_inset_with_no_bounding_rectangle_is_an_inset_of_its_edge(self) -> None:
+        expected = runner.expected_for(self.BODY, self.DISPLAY)
+        text = capture("dumpsys-display.txt")
+        waterfall = "waterfall=Insets{left=0, top=0, right=0, bottom=0}"
+        self.assertIn(waterfall, text)
+        observed = runner.parse_display_dump(text.replace(waterfall, "waterfall=Insets{left=20, top=0, right=0, bottom=0}"))
+        self.assertEqual(observed.waterfall, [20, 0, 0, 0])
+        self.assertEqual(observed.bounds[0], None)
+        observed.padding = 37
+        self.assertIn("left inset 20 is not 0", runner.mismatch(expected, observed) or "")
+        observed.waterfall = [0, 0, 0, 0]
+        self.assertIsNone(runner.mismatch(expected, observed))
+
     def test_a_piece_where_none_is_required_fails(self) -> None:
         expected = runner.expected_for("top=- bottom=- rt=64 rb=64 pad=19", self.DISPLAY)
         observed = self.observed(expected)
@@ -1018,6 +1043,15 @@ class HardStopCheckTests(HardStopCheckHarness):
         other.padding = 19
         with self.assertRaises(runner.Failure) as raised:
             self.run_the_check([f"v=1 n=boot g=- d={self.DIGEST} s=applied"], [other])
+        self.assertIn("applied but the display shows nothing of the shape", str(raised.exception))
+
+    def test_a_boot_applied_with_a_waterfall_inset_the_shape_does_not_have_fails_the_run(self) -> None:
+        text = capture("dumpsys-display.txt").replace("waterfall=Insets{left=0, top=0, right=0, bottom=0}",
+                                                      "waterfall=Insets{left=20, top=0, right=0, bottom=0}")
+        waterfall = runner.parse_display_dump(text)
+        waterfall.padding = 37
+        with self.assertRaises(runner.Failure) as raised:
+            self.run_the_check([f"v=1 n=boot g=- d={self.DIGEST} s=applied"], [waterfall])
         self.assertIn("applied but the display shows nothing of the shape", str(raised.exception))
 
     # R3: a display whose golden file has one body.

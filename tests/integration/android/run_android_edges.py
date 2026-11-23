@@ -332,16 +332,17 @@ def mismatch(expected: Expected, observed: "Observed") -> str | None:
         if need is None:
             if have is not None:
                 return f"{names[edge]} bounds {have} where none is required"
-            continue
-        if have is None:
+        elif have is None:
             return f"{names[edge]} bounds are empty, required {need}"
-        if have[0] > need[0] or have[1] > need[1] or have[2] < need[2] or have[3] < need[3]:
+        elif have[0] > need[0] or have[1] > need[1] or have[2] < need[2] or have[3] < need[3]:
             return f"{names[edge]} bounds {have} do not contain {need}"
-        if need[0] - have[0] > TOLERANCE or need[1] - have[1] > TOLERANCE or have[2] - need[2] > TOLERANCE \
+        elif need[0] - have[0] > TOLERANCE or need[1] - have[1] > TOLERANCE or have[2] - need[2] > TOLERANCE \
                 or have[3] - need[3] > TOLERANCE:
             return f"{names[edge]} bounds {have} reach beyond {need}"
-        if not expected.insets[edge] <= observed.insets[edge] <= expected.insets[edge] + TOLERANCE:
-            return f"{names[edge]} inset {observed.insets[edge]} is not {expected.insets[edge]}"
+        # An edge with no bounding rectangle has its inset compared too: a waterfall inset sits on such an edge.
+        inset = max(observed.insets[edge], observed.waterfall[edge])
+        if not expected.insets[edge] <= inset <= expected.insets[edge] + TOLERANCE:
+            return f"{names[edge]} inset {inset} is not {expected.insets[edge]}"
     for corner in range(4):
         if not expected.radii[corner] <= observed.radii[corner] <= expected.radii[corner] + TOLERANCE:
             return f"corner {corner} radius {observed.radii[corner]} is not {expected.radii[corner]}"
@@ -372,10 +373,12 @@ class Observed:
     spec: str
     centers: list[tuple[int, int] | None] = dataclasses.field(default_factory=lambda: [None] * 4)
     padding: int | None = None
+    # The cutout's waterfall insets (left, top, right, bottom): no shape of the golden file has one.
+    waterfall: list[int] = dataclasses.field(default_factory=lambda: [0] * 4)
 
 
 RECT = re.compile(r"Rect\((-?\d+), (-?\d+) - (-?\d+), (-?\d+)\)")
-CUTOUT = re.compile(r"DisplayCutout\{insets=(Rect\([^)]*\)) waterfall=Insets\{[^}]*\} boundingRect=\{Bounds=\[([^\]]*)\]\}"
+CUTOUT = re.compile(r"DisplayCutout\{insets=(Rect\([^)]*\)) waterfall=Insets\{([^}]*)\} boundingRect=\{Bounds=\[([^\]]*)\]\}"
                     r"(?: cutoutPathParserInfo=\{.*?cutoutSpec=\{(.*?)\} rotation=)?")
 CORNER = re.compile(r"RoundedCorner\{position=(\w+), radius=(\d+), center=Point\((-?\d+), (-?\d+)\)\}")
 POSITIONS = {"TopLeft": 0, "TopRight": 1, "BottomRight": 2, "BottomLeft": 3}
@@ -412,10 +415,14 @@ def parse_display_dump(text: str) -> Observed:
     inset_rect = RECT.search(match.group(1))
     insets = [int(inset_rect.group(1)), int(inset_rect.group(2)), int(inset_rect.group(3)), int(inset_rect.group(4))] \
         if inset_rect else [0, 0, 0, 0]
-    pieces = [piece for piece in re.findall(r"Rect\([^)]*\)", match.group(2))]
+    pieces = [piece for piece in re.findall(r"Rect\([^)]*\)", match.group(3))]
     if len(pieces) != 4:
-        raise Failure(f"the bounds of the DisplayCutout are not four rectangles: {match.group(2)}")
-    return Observed([rect_of(piece) for piece in pieces], insets, radii, match.group(3) or "", centers)
+        raise Failure(f"the bounds of the DisplayCutout are not four rectangles: {match.group(3)}")
+    waterfall = dict(re.findall(r"(left|top|right|bottom)=(-?\d+)", match.group(2)))
+    if sorted(waterfall) != ["bottom", "left", "right", "top"]:
+        raise Failure(f"the waterfall insets of the DisplayCutout are not in the expected form: {match.group(2)}")
+    return Observed([rect_of(piece) for piece in pieces], insets, radii, match.group(4) or "", centers,
+                    waterfall=[int(waterfall[name]) for name in ("left", "top", "right", "bottom")])
 
 
 OVERLAY_ENTRY = re.compile(r"^" + re.escape(PACKAGE) + r":(\w+):\d+ \{$")
