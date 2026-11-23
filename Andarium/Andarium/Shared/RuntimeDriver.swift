@@ -231,6 +231,21 @@ protocol RuntimeDriver: AnyObject, OldAppsSource, AndroidAppsSource {
     func startAdbOverNetwork() throws
     /// Closes the listener and every computer's connection through it.
     func stopAdbOverNetwork()
+    /// The listener is open. It is not after it ended on its own (iOS can end
+    /// a listening socket while the application is suspended); starting it
+    /// again opens a new one and keeps the connections already made. One that
+    /// failed before accepting anyone still counts while the bridge waits out
+    /// the pause before it reports the loss, which is what paces the reopens.
+    var adbListening: Bool { get }
+    /// Opens the listener again, which the model asks when the one it had
+    /// ended on its own, and only for a run that has not ended and whose guest
+    /// is awake, not suspended or being resumed. Returns false, opening
+    /// nothing, when it is not: the driver tells the model
+    /// (`reopenAdbListenerIfLost`) once a guest that was not awake is. The
+    /// check and the open are one step, and the run's end cannot be
+    /// published while it is under way, so no listener is opened after the
+    /// runtime's thread has ended the run, whenever the model hears of it.
+    func reopenAdbOverNetwork() throws -> Bool
     /// The device's IPv4 address on a local network, which a computer
     /// connects to; nil without one.
     func localNetworkAddress() -> String?

@@ -135,6 +135,7 @@ struct AppEntry {
         "settings-side-keys": "sideKeys",
         "settings-feedback": "diagnostics",
         "settings-text-message": "developer",
+        "settings-adb": "developer", "settings-adb-no-address": "developer", "settings-adb-off": "developer",
         "settings-accessibility": "accessibility",
         "settings-accessibility-left": "accessibility",
         "settings-performance": "stats", "settings-performance-menu": "stats", "settings-performance-off": "stats",

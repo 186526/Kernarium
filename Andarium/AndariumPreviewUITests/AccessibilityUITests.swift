@@ -122,6 +122,7 @@ final class AccessibilityUITests: XCTestCase {
         ("session-location-not-allowed", "location-notice"), ("session-location-services-off", "location-notice"),
         ("session-location-on", "location-notice-on"), ("settings", "Settings"), ("settings-side-keys", "Settings"),
         ("settings-accessibility", "settings-talkback"), ("settings-adb", "Settings"),
+        ("settings-adb-no-address", "Settings"),
         ("install-done", ""), ("install-failed", ""), ("space-pause", "space-pause"),
         ("space-pause-running", "space-pause"), ("recovery-open", "side-keys-power"), ("failed", ""), ("failed-memory", ""),
     ]
