@@ -29,14 +29,14 @@ without upstream's <umid>/ level, because Darwin's sun_path holds 104 bytes.
  arch/um/os-Darwin/signal.c       | 318 +++++++++++++++
  arch/um/os-Darwin/skas/Makefile  |   7 +
  arch/um/os-Darwin/skas/mem.c     |  33 ++
- arch/um/os-Darwin/skas/process.c | 647 +++++++++++++++++++++++++++++++
+ arch/um/os-Darwin/skas/process.c | 648 +++++++++++++++++++++++++++++++
  arch/um/os-Darwin/smp.c          | 612 +++++++++++++++++++++++++++++
  arch/um/os-Darwin/start_up.c     |  72 ++++
  arch/um/os-Darwin/time.c         | 335 ++++++++++++++++
  arch/um/os-Darwin/tty.c          |  22 ++
  arch/um/os-Darwin/umid.c         |  93 +++++
  arch/um/os-Darwin/util.c         | 135 +++++++
- 23 files changed, 3675 insertions(+), 2 deletions(-)
+ 23 files changed, 3676 insertions(+), 2 deletions(-)
  create mode 100644 arch/um/os-Darwin/Makefile
  create mode 100644 arch/um/os-Darwin/bridge.h
  create mode 100644 arch/um/os-Darwin/compat.c
@@ -1929,10 +1929,10 @@ index 0000000000000000000000000000000000000000..66322482ae2fc166561d4fd0bc3f3651
 +}
 diff --git a/arch/um/os-Darwin/skas/process.c b/arch/um/os-Darwin/skas/process.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..fa01115620696de51ecb64830582e005fe1f51a7
+index 0000000000000000000000000000000000000000..869cf1d8f605d103bab6128f3064625be23637a2
 --- /dev/null
 +++ b/arch/um/os-Darwin/skas/process.c
-@@ -0,0 +1,647 @@
+@@ -0,0 +1,648 @@
 +// SPDX-License-Identifier: GPL-2.0
 +
 +#include <errno.h>
@@ -2247,10 +2247,11 @@ index 0000000000000000000000000000000000000000..fa01115620696de51ecb64830582e005
 + * can sleep or migrate the task lets another task run on the thread, which
 + * activates its own address space, or resumes this one on another thread.
 + * Activate after the last such call and directly before the one that depends
-+ * on it, never once at the top of the loop.
++ * on it, never once at the top of the loop.  Inline, as the activation at the
++ * top of the loop was: it runs once for every system call.
 + */
-+static void activate_generation(struct uml_pt_regs *registers,
-+				struct mm_id *mm_id)
++static inline __attribute__((always_inline)) void
++activate_generation(struct uml_pt_regs *registers, struct mm_id *mm_id)
 +{
 +	int result = darwin_uml_vm_activate(mm_id == NULL ? 0 :
 +					    mm_id->darwin_generation);

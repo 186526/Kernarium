@@ -83,7 +83,7 @@ index f355df97e151ed1cc8dd53909aad7f4c0fee4696..b5928e08d6271161496d9163b97032d1
  {
  	struct user_regs_struct regs;
 diff --git a/arch/um/os-Darwin/skas/process.c b/arch/um/os-Darwin/skas/process.c
-index abd62ace7d870fd0af2c975b981b4bf69e39989a..d7ddf952f87d70e0179c99faf06782283205aa4a 100644
+index 5015e543a262b422357fd9b14c0edc14b0ce1c9f..ca94dbbe0ed5f88c222772ee30e8bb33c2d95da6 100644
 --- a/arch/um/os-Darwin/skas/process.c
 +++ b/arch/um/os-Darwin/skas/process.c
 @@ -115,6 +115,35 @@ _Static_assert(UML_ARM64_SME_P_OFFSET(64, 3) ==
@@ -130,7 +130,7 @@ index abd62ace7d870fd0af2c975b981b4bf69e39989a..d7ddf952f87d70e0179c99faf0678228
  
  /*
   * The dispatch flags of the guest registers hold facts about the task for
-@@ -748,19 +778,37 @@ void userspace(struct uml_pt_regs *registers)
+@@ -749,19 +779,37 @@ void userspace(struct uml_pt_regs *registers)
  		case DARWIN_UML_EVENT_BREAKPOINT:
  		{
  			siginfo_t signal_info = { 0 };

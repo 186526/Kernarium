@@ -11,6 +11,10 @@ another process's task run on the thread, and checks that no guest entry and no
 fault retry finds another process's generation active, and that a failed
 activation ends the task before the entry's PSTATE.SS or dispatch flags are set.
 
+A loop that reads the task's mm once, before its loop, instead of for every entry
+passes every scenario but the one where an exec installs another mm, so the test
+also runs that mutation of the loop and requires it to fail.
+
 The arm64 line's loop is run. The x86_64 slice's loop needs the upstream x86
 sysdep headers, which the series' patches do not carry, so only the order of its
 calls is checked.
@@ -99,12 +103,26 @@ def main():
             (include / name).write_text("#include <os.h>\n")
         search = [f"-I{fixtures}", f"-I{include}", f"-I{work}/arch/um/os-Darwin",
                   f"-I{work}/arch/um/include/shared", f"-I{work}/arch/arm64/um/shared"]
-        process = work / "process.o"
-        run("cc", "-std=gnu11", "-Wall", "-Werror", "-D_GNU_SOURCE", "-DUML_HOST_DARWIN", *search,
-            "-c", str(work / "arch/um/os-Darwin/skas/process.c"), "-o", str(process))
-        run("c++", "-std=c++20", "-Wall", "-Wextra", "-Werror", "-DUML_HOST_DARWIN", *search,
-            str(fixtures / "driver.cpp"), str(process), "-o", str(work / "check"))
-        run(str(work / "check"))
+        source = work / "arch/um/os-Darwin/skas/process.c"
+
+        def build(path, name):
+            process = work / f"{name}.o"
+            run("cc", "-std=gnu11", "-Wall", "-Werror", "-D_GNU_SOURCE", "-DUML_HOST_DARWIN", *search,
+                "-c", str(path), "-o", str(process))
+            run("c++", "-std=c++20", "-Wall", "-Wextra", "-Werror", "-DUML_HOST_DARWIN", *search,
+                str(fixtures / "driver.cpp"), str(process), "-o", str(work / name))
+            return work / name
+
+        run(str(build(source, "check")))
+        # The same loop with the task's mm read once, before the loop.
+        text = source.read_text()
+        per_entry = "\tfor (;;) {\n\t\tstruct mm_id *mm_id = current_mm_id();\n"
+        if text.count(per_entry) != 1:
+            sys.exit("the loop no longer reads the task's mm at the top of each entry")
+        cached = source.with_name("process_cached_mm.c")
+        cached.write_text(text.replace(per_entry, "\tstruct mm_id *mm_id = current_mm_id();\n\tfor (;;) {\n"))
+        if subprocess.run([str(build(cached, "check_cached_mm"))], stdout=subprocess.DEVNULL, timeout=120).returncode == 0:
+            sys.exit("a loop that caches the task's mm passes the test")
         check_call_order((work / "arch/um/os-Darwin/skas/process.c").read_text(), "arm64 line")
     with tempfile.TemporaryDirectory(prefix="uml-userspace-generation-x86-") as temporary:
         work = Path(temporary)

@@ -122,7 +122,7 @@ index 82ee607e57a315ddf5ad94f75be8acd0c9eaf39d..c1c5e43b6ad05f4aba9a8136a0184843
  			if (full)
  				ret = 0;
 diff --git a/arch/um/os-Darwin/skas/process.c b/arch/um/os-Darwin/skas/process.c
-index 34dddb61ec1e137d4bcdf8736d7367eb83c53443..2fb0264a8c9fa9510b580de4c7704bfbda8c51ca 100644
+index e76a57d9be49d6841476b60eeaecd203b00a2482..e99b0c245d35c1376275079d08d709f4bf1eae5d 100644
 --- a/arch/um/os-Darwin/skas/process.c
 +++ b/arch/um/os-Darwin/skas/process.c
 @@ -7,7 +7,6 @@
@@ -189,7 +189,7 @@ index 34dddb61ec1e137d4bcdf8736d7367eb83c53443..2fb0264a8c9fa9510b580de4c7704bfb
  void halt_skas(void)
  {
  	shutdown_kernel(0);
-@@ -398,7 +362,6 @@ void userspace(struct uml_pt_regs *registers)
+@@ -399,7 +363,6 @@ void userspace(struct uml_pt_regs *registers)
  		unsigned int guest_ipi_snapshot;
  		int event;
  		int stepping;
@@ -197,7 +197,7 @@ index 34dddb61ec1e137d4bcdf8736d7367eb83c53443..2fb0264a8c9fa9510b580de4c7704bfb
  
  		/*
  		 * This loop is Darwin's user-mode return path.  Cooperative timer or
-@@ -482,9 +445,6 @@ void userspace(struct uml_pt_regs *registers)
+@@ -483,9 +446,6 @@ void userspace(struct uml_pt_regs *registers)
  		switch (event) {
  		case DARWIN_UML_EVENT_SYSCALL:
  			registers->orig_x0 = UPT_X(registers, 0);
@@ -207,7 +207,7 @@ index 34dddb61ec1e137d4bcdf8736d7367eb83c53443..2fb0264a8c9fa9510b580de4c7704bfb
  			handle_syscall(registers);
  			/* copy_mm() records the parent's COW protection changes in
  			 * UML's normal TLB synchronization state.  The next userspace
-@@ -515,30 +475,6 @@ void userspace(struct uml_pt_regs *registers)
+@@ -516,30 +476,6 @@ void userspace(struct uml_pt_regs *registers)
  					FAULT_WRITE(registers->faultinfo));
  				if (retry < 0)
  					fatal_userspace(registers, "fault retry", retry);
@@ -238,7 +238,7 @@ index 34dddb61ec1e137d4bcdf8736d7367eb83c53443..2fb0264a8c9fa9510b580de4c7704bfb
  				if (retry > 0)
  					break;
  			}
-@@ -553,8 +489,7 @@ void userspace(struct uml_pt_regs *registers)
+@@ -554,8 +490,7 @@ void userspace(struct uml_pt_regs *registers)
  				/* A store which Linux just resolved should not take a
  				 * second protection fault merely to mark its clean Darwin
  				 * shadow dirty.  Grant the now-writable slot before retrying
@@ -248,7 +248,7 @@ index 34dddb61ec1e137d4bcdf8736d7367eb83c53443..2fb0264a8c9fa9510b580de4c7704bfb
  				 */
  				if (write) {
  					retry = retry_guest_fault(registers, mm_id,
-@@ -562,11 +497,6 @@ void userspace(struct uml_pt_regs *registers)
+@@ -563,11 +498,6 @@ void userspace(struct uml_pt_regs *registers)
  					if (retry < 0)
  						fatal_userspace(registers,
  							"resolved write retry", retry);

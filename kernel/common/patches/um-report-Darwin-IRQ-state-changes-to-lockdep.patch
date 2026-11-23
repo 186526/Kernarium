@@ -185,10 +185,10 @@ index 445785ad9f7d919d26afa87b5cf8992dacfdba75..757777fb3aca3f35797b51a887eb2847
  
  void block_signals_hard(void)
 diff --git a/arch/um/os-Darwin/skas/process.c b/arch/um/os-Darwin/skas/process.c
-index 87ac761b26ecc8df3bc0178796bc149491528a06..34dddb61ec1e137d4bcdf8736d7367eb83c53443 100644
+index e8a3ef4ed1d507dbb487647144e0280c97220d7e..e76a57d9be49d6841476b60eeaecd203b00a2482 100644
 --- a/arch/um/os-Darwin/skas/process.c
 +++ b/arch/um/os-Darwin/skas/process.c
-@@ -408,7 +408,7 @@ void userspace(struct uml_pt_regs *registers)
+@@ -409,7 +409,7 @@ void userspace(struct uml_pt_regs *registers)
  		 * user mode; do the equivalent explicitly before both guest execution
  		 * and the syscall entry which follows it.
  		 */

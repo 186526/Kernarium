@@ -19,7 +19,7 @@ on return so no saved or traced register carries it.
  1 file changed, 34 insertions(+), 1 deletion(-)
 
 diff --git a/arch/um/os-Darwin/skas/process.c b/arch/um/os-Darwin/skas/process.c
-index 5f8e8893f9b540b19d4a88c98aea0fcbdfe09937..bc0e897a693d08432d9c072bd5c42822c56bda2c 100644
+index 75df1185bfbda57cbd4cb02c2728371b4e13bd25..96d41998e09e99d804e8a173c21f40ca901dd877 100644
 --- a/arch/um/os-Darwin/skas/process.c
 +++ b/arch/um/os-Darwin/skas/process.c
 @@ -67,6 +67,31 @@ _Static_assert(UML_ARM64_FAULT_PAGE == DARWIN_UML_FAULT_PAGE,
@@ -54,7 +54,7 @@ index 5f8e8893f9b540b19d4a88c98aea0fcbdfe09937..bc0e897a693d08432d9c072bd5c42822
  
  static pthread_mutex_t shutdown_lock = PTHREAD_MUTEX_INITIALIZER;
  static pthread_cond_t shutdown_condition = PTHREAD_COND_INITIALIZER;
-@@ -372,6 +397,7 @@ void userspace(struct uml_pt_regs *registers)
+@@ -373,6 +398,7 @@ void userspace(struct uml_pt_regs *registers)
  		const unsigned int *guest_ipi_sequence;
  		unsigned int guest_ipi_snapshot;
  		int event;
@@ -62,7 +62,7 @@ index 5f8e8893f9b540b19d4a88c98aea0fcbdfe09937..bc0e897a693d08432d9c072bd5c42822
  		int snapshots_mm;
  
  		/*
-@@ -411,12 +437,14 @@ void userspace(struct uml_pt_regs *registers)
+@@ -412,12 +438,14 @@ void userspace(struct uml_pt_regs *registers)
  			guest_ipi_sequence, guest_ipi_snapshot) < 0)
  			fatal_userspace(registers, "interrupt registration", -1);
  		activate_generation(registers, mm_id);
@@ -77,7 +77,7 @@ index 5f8e8893f9b540b19d4a88c98aea0fcbdfe09937..bc0e897a693d08432d9c072bd5c42822
  		if (event == DARWIN_UML_EVENT_STOP)
  			darwin_host_stop();
  		/*
-@@ -655,12 +683,17 @@ void userspace(struct uml_pt_regs *registers)
+@@ -656,12 +684,17 @@ void userspace(struct uml_pt_regs *registers)
  		{
  			siginfo_t signal_info = { 0 };
  

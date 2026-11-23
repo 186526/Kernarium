@@ -675,10 +675,10 @@ index bcb7a240bb0e14ab55dc6ca27902cc2c23c3bcfb..aeef0bd64b989e85535fce0cdf67cea1
  #endif
  
 diff --git a/arch/um/os-Darwin/skas/process.c b/arch/um/os-Darwin/skas/process.c
-index 9b2cce7c0b5300b5003fd879a77c90b046763ce2..5f8e8893f9b540b19d4a88c98aea0fcbdfe09937 100644
+index 87b9a1dbcf77871bd0f31ce4533c7958bbe3fdb0..75df1185bfbda57cbd4cb02c2728371b4e13bd25 100644
 --- a/arch/um/os-Darwin/skas/process.c
 +++ b/arch/um/os-Darwin/skas/process.c
-@@ -327,6 +327,17 @@ static void activate_generation(struct uml_pt_regs *registers,
+@@ -328,6 +328,17 @@ activate_generation(struct uml_pt_regs *registers, struct mm_id *mm_id)
  		fatal_userspace(registers, "VM activation", result);
  }
  
@@ -696,7 +696,7 @@ index 9b2cce7c0b5300b5003fd879a77c90b046763ce2..5f8e8893f9b540b19d4a88c98aea0fcb
  static int floating_point_signal_code(unsigned int syndrome)
  {
  	if (!(syndrome & DARWIN_UML_FLOATING_POINT_TFV))
-@@ -460,14 +471,18 @@ void userspace(struct uml_pt_regs *registers)
+@@ -461,14 +472,18 @@ void userspace(struct uml_pt_regs *registers)
  			unsigned long fault = FAULT_ADDRESS(registers->faultinfo);
  			int retry;
  
@@ -721,7 +721,7 @@ index 9b2cce7c0b5300b5003fd879a77c90b046763ce2..5f8e8893f9b540b19d4a88c98aea0fcb
  					FAULT_EXECUTE(registers->faultinfo),
  					FAULT_WRITE(registers->faultinfo));
  				if (retry < 0)
-@@ -483,7 +498,8 @@ void userspace(struct uml_pt_regs *registers)
+@@ -484,7 +499,8 @@ void userspace(struct uml_pt_regs *registers)
  					if (current_mm_prefault_host_slot(fault, 1) < 0)
  						fatal_userspace(registers,
  							"mixed-slot COW prefault", -1);
@@ -731,7 +731,7 @@ index 9b2cce7c0b5300b5003fd879a77c90b046763ce2..5f8e8893f9b540b19d4a88c98aea0fcb
  					if (retry < 0)
  						fatal_userspace(registers,
  							"mixed-slot write retry", retry);
-@@ -513,7 +529,8 @@ void userspace(struct uml_pt_regs *registers)
+@@ -514,7 +530,8 @@ void userspace(struct uml_pt_regs *registers)
  				 * hardware post-store breakpoint path.
  				 */
  				if (write) {

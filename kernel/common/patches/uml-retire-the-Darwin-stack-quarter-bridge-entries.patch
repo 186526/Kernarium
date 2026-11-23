@@ -19,7 +19,7 @@ Retire both entries and the path, as bridge ABI 17.
  3 files changed, 2 insertions(+), 32 deletions(-)
 
 diff --git a/arch/um/os-Darwin/skas/process.c b/arch/um/os-Darwin/skas/process.c
-index 550aa90be4ba582beff8de4e6714ed6897b4bd43..42720d210243a5330f8780c2dadddea2615c633c 100644
+index f1a16a424ce9a7efcd61e99c50dd902025b17c86..8625e577a7fa04e5ae01f346aa394c9e96411e46 100644
 --- a/arch/um/os-Darwin/skas/process.c
 +++ b/arch/um/os-Darwin/skas/process.c
 @@ -271,30 +271,6 @@ void __attribute__((noreturn)) darwin_host_stop(void)
@@ -53,7 +53,7 @@ index 550aa90be4ba582beff8de4e6714ed6897b4bd43..42720d210243a5330f8780c2dadddea2
  void halt_skas(void)
  {
  	shutdown_kernel(0);
-@@ -451,10 +427,6 @@ void userspace(struct uml_pt_regs *registers)
+@@ -452,10 +428,6 @@ void userspace(struct uml_pt_regs *registers)
  		 */
  		darwin_timer_poll(registers);
  		registers->is_user = 0;

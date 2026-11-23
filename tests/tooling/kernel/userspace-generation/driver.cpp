@@ -27,6 +27,8 @@ namespace {
 
 constexpr unsigned long kTask = 7;
 constexpr unsigned long kOther = 9;
+// The mm an exec installs.
+constexpr unsigned long kExec = 11;
 constexpr unsigned long kFault = 0x400000;
 
 // What the host holds as this thread's active generation.
@@ -37,6 +39,7 @@ struct Counters {
 	int entered_foreign = 0;
 	int retries = 0;
 	int retried_foreign = 0;
+	int entered_wrong = 0;
 	int activations = 0;
 	int other_tasks_ran = 0;
 	int migrations = 0;
@@ -53,6 +56,8 @@ struct Step {
 	bool write;
 	bool access_granted;
 	int first_retry = 1;
+	// The system call is an exec: it installs the task's other mm.
+	bool exec = false;
 };
 std::vector<Step> script;
 std::size_t next_step = 0;
@@ -60,7 +65,18 @@ Step current{};
 bool migrate_next_poll = false;
 int retries_in_entry = 0;
 int cpu = 0;
-mm_id task_mm{kTask};
+mm_id original_mm{kTask};
+mm_id exec_mm{kExec};
+// The task's mm and its generation as the test itself tracks them, not as the
+// loop reads them: what the host must find active whenever it depends on it.
+mm_id *task_mm = &original_mm;
+unsigned long expected = kTask;
+
+void install_mm(mm_id *mm)
+{
+	task_mm = mm;
+	expected = mm->darwin_generation;
+}
 struct Finished {};
 struct Fatal {};
 // PSTATE.SS, which the loop sets for a ptrace single step and clears after the entry.
@@ -106,7 +122,12 @@ void block_signals_trace(void) {}
 int change_sig(int, int) { return 0; }
 void interrupt_end(void) { another_task_ran(); }
 int singlestepping(void) { return step_next_entry; }
-void handle_syscall(struct uml_pt_regs *) { another_task_ran(); }
+void handle_syscall(struct uml_pt_regs *)
+{
+	another_task_ran();
+	if (current.exec)
+		install_mm(task_mm == &original_mm ? &exec_mm : &original_mm);
+}
 unsigned long segv(struct faultinfo, unsigned long, int, struct uml_pt_regs *, void *)
 {
 	another_task_ran();
@@ -115,7 +136,7 @@ unsigned long segv(struct faultinfo, unsigned long, int, struct uml_pt_regs *, v
 void relay_signal(int, struct siginfo *, struct uml_pt_regs *, void *) { another_task_ran(); }
 void darwin_timer_enable_cooperative(void) {}
 void darwin_timer_poll(struct uml_pt_regs *) { another_task_ran(); }
-struct mm_id *current_mm_id(void) { return &task_mm; }
+struct mm_id *current_mm_id(void) { return task_mm; }
 void current_mm_sync(void) { another_task_ran(); }
 void current_mm_force_sync(unsigned long) { another_task_ran(); }
 int current_mm_access_granted(unsigned long, int) { return current.access_granted; }
@@ -164,7 +185,7 @@ int darwin_uml_vm_activate(unsigned long generation)
 int darwin_uml_vm_retry_fault(unsigned long, int, int)
 {
 	counters.retries++;
-	if (active != kTask)
+	if (active != expected)
 		counters.retried_foreign++;
 	// Only the retry in front of a Linux fault can miss; the one after Linux
 	// resolved it is a retry the loop does not look at.
@@ -175,8 +196,10 @@ int darwin_uml_enter_guest(void *registers, void *, unsigned long, unsigned long
 {
 	counters.entries++;
 	retries_in_entry = 0;
-	if (active != generation)
+	if (active != expected)
 		counters.entered_foreign++;
+	if (generation != expected)
+		counters.entered_wrong++;
 	if (next_step == script.size())
 		throw Finished{};
 	current = script[next_step++];
@@ -208,6 +231,7 @@ bool run(const Scenario &scenario)
 	script = scenario.steps;
 	next_step = 0;
 	active = kOther;
+	install_mm(&original_mm);
 	cpu = 0;
 	migrate_next_poll = true;
 	std::memset(register_storage, 0, sizeof register_storage);
@@ -239,6 +263,10 @@ bool run(const Scenario &scenario)
 		std::printf("  FAIL: the guest was entered with another process's generation active\n");
 		ok = false;
 	}
+	if (counters.entered_wrong != 0) {
+		std::printf("  FAIL: the guest was entered with a generation other than its task's mm\n");
+		ok = false;
+	}
 	if (counters.retried_foreign != 0) {
 		std::printf("  FAIL: a fault was retried with another process's generation active\n");
 		ok = false;
@@ -255,6 +283,7 @@ bool run_failed_activation()
 	script = {Step{DARWIN_UML_EVENT_SYSCALL, false, false}};
 	next_step = 0;
 	active = kOther;
+	install_mm(&original_mm);
 	cpu = 0;
 	migrate_next_poll = false;
 	step_next_entry = true;
@@ -307,12 +336,16 @@ int main()
 	const Step replay_miss_write{DARWIN_UML_EVENT_FAULT, true, true, 0};
 	const Step linux_read{DARWIN_UML_EVENT_FAULT, false, false};
 	const Step linux_write{DARWIN_UML_EVENT_FAULT, true, false};
+	// An exec installs another mm during the system call, so the next entry and
+	// the retries after it are for a generation the loop read afresh.
+	const Step exec{DARWIN_UML_EVENT_SYSCALL, false, false, 1, true};
 
 	bool ok = true;
 	ok &= run({"entry after a system call", {syscall, interrupt, syscall}, 0});
 	ok &= run({"fault replayed from the page table", {replay_read, replay_write}, 2});
 	ok &= run({"fault resolved by Linux", {linux_read, linux_write}, 1});
 	ok &= run({"replay misses, Linux resolves", {replay_miss_read, replay_miss_write}, 3});
+	ok &= run({"exec installs another mm", {syscall, exec, replay_write, syscall, exec, linux_write, exec, replay_read}, 3});
 	ok &= run({"every kind in a row",
 		   {syscall, replay_write, linux_write, interrupt, linux_read, replay_read, replay_miss_write,
 		    syscall},
