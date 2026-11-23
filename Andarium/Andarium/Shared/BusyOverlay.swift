@@ -88,7 +88,7 @@ struct BusyOverlay: View {
         ProgressBar(value: state.progress ?? 0, label: state.title)
         detail(scrolls: scrolls)
         if let cancel = state.cancel {
-            Button("Cancel", role: .cancel, action: cancel.action)
+            Button(role: .cancel, action: cancel.action) { Text("Cancel").noticeButtonWords() }
                 .buttonStyle(.bordered)
                 .frame(maxWidth: .infinity, alignment: .trailing)
                 .transition(.opacity)
@@ -123,7 +123,7 @@ struct BusyOverlay: View {
         }
         detail(scrolls: scrolls)
         Button(result.failed ? "OK" : "Done", action: result.dismiss.action)
-            .buttonStyle(.borderedProminent)
+            .noticePrimaryButton()
             .frame(maxWidth: .infinity, alignment: .trailing)
             .accessibilityIdentifier("busy-result-dismiss")
     }

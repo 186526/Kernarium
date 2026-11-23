@@ -9,9 +9,10 @@ import UIKit
 /// The backing and the text of the notices over Android's screen
 /// (`Shared/NoticeBacking.swift`): what the modifier chooses, that the words
 /// reach 4.5:1 on the card in both appearances and with Increase Contrast, that
-/// the screen reader card's prominent buttons do in both appearances, that a
-/// scrolling column keeps the cards' shadow in view, and that none of the
-/// notices and cards over Android's screen is drawn over glass.
+/// the prominent buttons of the screen reader card and the busy card, and the
+/// busy card's Cancel, do in both appearances, that a scrolling column keeps
+/// the cards' shadow in view, and that none of the notices and cards over
+/// Android's screen is drawn over glass.
 @MainActor
 struct NoticeBackingTests {
     @Test func theEdgeIsAHairlineAndOnePointWithIncreaseContrast() {
@@ -266,6 +267,58 @@ struct NoticeBackingTests {
         }
     }
 
+    private var runningTask: BusyState {
+        BusyState(
+            title: "Erasing virtual machine", detail: "Deleting everything the virtual machine stored.", progress: 0.4,
+            cancel: BusyCancel {}, result: nil)
+    }
+
+    /// The busy card's Done and OK are the notices' prominent button: white
+    /// words on a fill that is 4.5:1 or more in both appearances (the system's
+    /// dark accent is 3.7:1), read from the pixels of the card.
+    @Test(arguments: [Look(style: .light, contrast: .normal), Look(style: .dark, contrast: .normal)])
+    func theWhiteWordsOnTheBusyCardsProminentButtonReachFourPointFiveToOne(_ look: Look) async throws {
+        for style in [BusyResult.Style.success, .failure] {
+            var ended = runningTask
+            ended.progress = nil
+            ended.cancel = nil
+            ended.result = BusyResult(style: style, dismiss: BusyCancel {})
+            let drawn = try await draw(BusyOverlay(state: ended), style: look.style)
+            let fill = try #require(drawn.commonestColour(), "the card draws no button, \(style)")
+            #expect(
+                ratio(luminance((1, 1, 1)), luminance(fill)) >= 4.5,
+                "the prominent button, \(style), \(look.testDescription): \(fill)")
+        }
+    }
+
+    /// The words on the busy card's Cancel are the notices' bordered-button
+    /// words: 4.5:1 or more on the button's own fill (the system's are 3.3:1
+    /// in dark mode and 3.9:1 in light mode). The fill is the colour that
+    /// covers most of the button in the pixels of the card, and the words the
+    /// pixel furthest from it.
+    @Test(arguments: [Look(style: .light, contrast: .normal), Look(style: .dark, contrast: .normal)])
+    func theWordsOnTheBusyCardsCancelReachFourPointFiveToOneOnItsFill(_ look: Look) async throws {
+        let drawn = try await draw(
+            BusyOverlay(state: runningTask), style: look.style, scale: 3, labels: ["Cancel"])
+        let frame = try #require(
+            drawn.frames["Cancel"],
+            "Cancel is not an accessibility element: is application accessibility on in this Simulator?")
+        let inside = frame.insetBy(dx: 3, dy: 3)
+        var counts: [Int: Int] = [:]
+        var pixels: [(r: Int, g: Int, b: Int)] = []
+        for y in Int(inside.minY) * drawn.scale..<Int(inside.maxY) * drawn.scale {
+            for x in Int(inside.minX) * drawn.scale..<Int(inside.maxX) * drawn.scale {
+                let pixel = drawn.rawPixel(x: x, y: y)
+                pixels.append(pixel)
+                counts[(pixel.r << 16) | (pixel.g << 8) | pixel.b, default: 0] += 1
+            }
+        }
+        let common = try #require(counts.max { $0.value < $1.value }?.key, "no button")
+        let fill = luminance(asFraction((common >> 16 & 255, common >> 8 & 255, common & 255)))
+        let best = pixels.map { ratio(luminance(asFraction($0)), fill) }.max() ?? 0
+        #expect(best >= 4.5, "the words on Cancel, \(look.testDescription): \(best)")
+    }
+
     /// The line under the busy card's title is the notices' line colour on the
     /// card: the darkest pixel of its words, in light mode, where the system's
     /// secondary grey is 3.4:1 on white.
@@ -387,9 +440,7 @@ struct NoticeBackingTests {
     /// that asks about its screen reader and the one that says a task runs.
     @Test func noNoticeNorCardOverAndroidsScreenIsDrawnOnGlass() async throws {
         let request = try #require(request)
-        let running = BusyState(
-            title: "Erasing virtual machine", detail: "Deleting everything the virtual machine stored.", progress: 0.65,
-            cancel: BusyCancel {}, result: nil)
+        let running = runningTask
         var ended = running
         ended.progress = nil
         ended.cancel = nil

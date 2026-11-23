@@ -1092,8 +1092,9 @@ address space holds, so this is a fallback.
   its room.
 - **Notices over Android's screen.** The network, graphics memory, heat,
   camera, app opening and app failing to open notices, the card that says
-  Android is paused for lack of space (`LowSpaceOverlay`) and the card that
-  asks about Android's screen reader (`ScreenReaderCard`) are read over a
+  Android is paused for lack of space (`LowSpaceOverlay`), the card that asks
+  about Android's screen reader (`ScreenReaderCard`) and the card that covers
+  the screens while a task runs (`BusyOverlay`) are read over a
   screen Android draws and the person cannot choose, so each is an opaque card,
   the colour of the app's other cards with no glass under it, a hairline edge
   (one point with Increase Contrast) and a soft shadow, and its second line is
@@ -1105,12 +1106,10 @@ address space holds, so this is a fallback.
   (`noticeButtonWords`), and a prominent button's fill in dark mode is the
   accent's light-mode shade under its white words (`noticePrimaryButton`). Every
   word reaches 4.5:1 over any screen. A notice added over Android's screen takes
-  the same modifiers. The card that covers the screens while a task runs
-  (`BusyOverlay`) takes the card and the line colour, and its buttons keep the
-  system's look. Glass stays on the side keys and the statistics capsule. The
-  preview draws the six notices in one column (`-screen session-notices`) over
-  a white, a black or a photo-like Android screen
-  (`-androidScreen white|black|photo`).
+  the same modifiers. Glass stays on the side keys and the statistics capsule.
+  The preview draws the six notices in one column
+  (`-screen session-notices`) over a white, a black or a photo-like Android
+  screen (`-androidScreen white|black|photo`).
 - **Session ends.** The runtime records how each session ended
   ([`docs/architecture.md`](../docs/architecture.md)). The next launch keeps
   that record as the previous session's (`PreviousSession`) and, after an end
