@@ -1,0 +1,66 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Mon, 23 Nov 2026 07:53:40 +0000
+Subject: [PATCH] CutoutSpecification: read an unparsable specification as no
+ cutout
+
+The cutout specification is a resource that an overlay can replace
+with any string, and the path parser throws IllegalArgumentException
+for a path it cannot read. The exception reached the display service
+and DisplayCutout.getCutoutPath, so a bad string in a persisted
+overlay stopped system_server at boot.
+
+Parser.parse now catches the failure and reads the specification as
+no cutout at all: no path, no bound and no safe inset, including for
+the part that was parsed before the failure. It logs a string once,
+not at every query of the display.
+---
+ .../android/view/CutoutSpecification.java     | 28 ++++++++++++++++++-
+ 1 file changed, 27 insertions(+), 1 deletion(-)
+
+diff --git a/core/java/android/view/CutoutSpecification.java b/core/java/android/view/CutoutSpecification.java
+index 3fc3b6a3ccb397a5333edf1ff45d00ba92b0f228..285946dba0ca59cc85cfd6c13bed225b875067ec 100644
+--- a/core/java/android/view/CutoutSpecification.java
++++ b/core/java/android/view/CutoutSpecification.java
+@@ -201,6 +201,12 @@ public class CutoutSpecification {
+      */
+     @VisibleForTesting(visibility = PACKAGE)
+     public static class Parser {
++        /**
++         * The specification that the last parse rejected, so that a bad one is logged once and not
++         * at every query of the display.
++         */
++        private static volatile String sRejectedSpec;
++
+         private final boolean mIsShortEdgeOnTop;
+         private final float mStableDensity;
+         private final int mPhysicalDisplayWidth;
+@@ -517,7 +523,27 @@ public class CutoutSpecification {
+                 spec = originalSpec;
+             }
+ 
+-            parseSpecWithoutDp(spec);
++            try {
++                parseSpecWithoutDp(spec);
++            } catch (RuntimeException e) {
++                // The path parser throws for a path it cannot read, and the specification is a
++                // resource that an overlay can replace with any string. Read one that does not
++                // parse as no cutout at all, whatever part of it was parsed before the failure,
++                // so that a bad string cannot stop system_server.
++                if (!originalSpec.equals(sRejectedSpec)) {
++                    sRejectedSpec = originalSpec;
++                    Log.e(TAG, "Ignoring a cutout specification that does not parse: " + e);
++                }
++                mPath = null;
++                mLeftBound = null;
++                mTopBound = null;
++                mRightBound = null;
++                mBottomBound = null;
++                mSafeInsetLeft = 0;
++                mSafeInsetTop = 0;
++                mSafeInsetRight = 0;
++                mSafeInsetBottom = 0;
++            }
+             mInsets = Insets.of(mSafeInsetLeft, mSafeInsetTop, mSafeInsetRight, mSafeInsetBottom);
+             return new CutoutSpecification(this);
+         }
