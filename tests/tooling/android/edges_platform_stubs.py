@@ -26,7 +26,7 @@ import pathlib
 
 STUBS = {
     'android/app/job/JobInfo.java':
-        'package android.app.job; public class JobInfo { public static class TriggerContentUri { public TriggerContentUri(android.net.Uri u, int f){} } public static class Builder { public Builder(int id, android.content.ComponentName c){} public Builder addTriggerContentUri(TriggerContentUri u){return this;} public Builder setTriggerContentUpdateDelay(long d){return this;} public Builder setTriggerContentMaxDelay(long d){return this;} public Builder setPersisted(boolean p){return this;} public JobInfo build(){return null;} } }',
+        'package android.app.job; public class JobInfo { public int getId(){return 0;} public static class TriggerContentUri { public TriggerContentUri(android.net.Uri u, int f){} } public static class Builder { public Builder(int id, android.content.ComponentName c){} public Builder addTriggerContentUri(TriggerContentUri u){return this;} public Builder setTriggerContentUpdateDelay(long d){return this;} public Builder setTriggerContentMaxDelay(long d){return this;} public Builder setMinimumLatency(long d){return this;} public Builder setOverrideDeadline(long d){return this;} public Builder setPersisted(boolean p){return this;} public JobInfo build(){return null;} } }',
     'android/app/job/JobParameters.java':
         'package android.app.job; public class JobParameters { public int getJobId(){return 0;} }',
     'android/app/job/JobScheduler.java':
@@ -95,7 +95,7 @@ STUBS = {
 RECORDER = "android.kernarium.edges.Recorder"
 BEHAVIOUR = {
     'android/app/job/JobInfo.java':
-        'package android.app.job; public class JobInfo { public final int id; JobInfo(int id) { this.id = id; } public int getId() { return id; } public static class TriggerContentUri { public TriggerContentUri(android.net.Uri u, int f){} } public static class Builder { private final int id; public Builder(int id, android.content.ComponentName c){ this.id = id; } public Builder addTriggerContentUri(TriggerContentUri u){return this;} public Builder setTriggerContentUpdateDelay(long d){return this;} public Builder setTriggerContentMaxDelay(long d){return this;} public Builder setPersisted(boolean p){return this;} public JobInfo build(){return new JobInfo(id);} } }',
+        'package android.app.job; public class JobInfo { public final int id; private final long minLatency; private final long deadline; JobInfo(int id, long minLatency, long deadline) { this.id = id; this.minLatency = minLatency; this.deadline = deadline; } public int getId() { return id; } public long getMinLatencyMillis() { return minLatency; } public long getMaxExecutionDelayMillis() { return deadline; } public static class TriggerContentUri { public TriggerContentUri(android.net.Uri u, int f){} } public static class Builder { private final int id; private long minLatency; private long deadline; public Builder(int id, android.content.ComponentName c){ this.id = id; } public Builder addTriggerContentUri(TriggerContentUri u){return this;} public Builder setTriggerContentUpdateDelay(long d){return this;} public Builder setTriggerContentMaxDelay(long d){return this;} public Builder setMinimumLatency(long d){ minLatency = d; return this;} public Builder setOverrideDeadline(long d){ deadline = d; return this;} public Builder setPersisted(boolean p){return this;} public JobInfo build(){return new JobInfo(id, minLatency, deadline);} } }',
     'android/app/job/JobParameters.java':
         'package android.app.job; public class JobParameters { private final int id; public JobParameters(int id) { this.id = id; } public int getJobId(){return id;} }',
     'android/app/job/JobService.java':
@@ -107,7 +107,11 @@ BEHAVIOUR = {
     'android/content/Intent.java':
         'package android.content; public class Intent { public static final String ACTION_LOCKED_BOOT_COMPLETED="a"; public static final String ACTION_BOOT_COMPLETED="b"; private final String action; public Intent(String action) { this.action = action; } public String getAction(){return action;} }',
     'android/content/om/OverlayManager.java':
-        'package android.content.om; public class OverlayManager { public java.util.List<OverlayInfo> getOverlayInfosForTarget(String t, android.os.UserHandle u){return new java.util.ArrayList<>();} public void commit(OverlayManagerTransaction t){} }',
+        f'package android.content.om; public class OverlayManager {{ public static final java.util.List<OverlayInfo> infos = new java.util.ArrayList<>(); public java.util.List<OverlayInfo> getOverlayInfosForTarget(String t, android.os.UserHandle u){{return new java.util.ArrayList<>(infos);}} public void commit(OverlayManagerTransaction t){{ {RECORDER}.add("overlay commit"); for (OverlayInfo i : infos) {{ i.enabled = false; }} }} }}',
+    'android/os/SystemClock.java':
+        'package android.os; public class SystemClock { public static long now; public static long elapsedRealtime(){return now;} }',
+    'android/content/om/OverlayInfo.java':
+        'package android.content.om; public class OverlayInfo { public final String name; public boolean enabled; public OverlayInfo(String name, boolean enabled) { this.name = name; this.enabled = enabled; } public boolean isFabricated(){return true;} public String getPackageName(){return "android.kernarium.edges";} public String getOverlayName(){return name;} public boolean isEnabled(){return enabled;} }',
     'android/os/SystemProperties.java':
         f'package android.os; public class SystemProperties {{ public static final java.util.Map<String, String> values = new java.util.HashMap<>(); public static String get(String k, String d){{ String v = values.get(k); return v == null ? d : v; }} public static void set(String k, String v){{ values.put(k, v); {RECORDER}.add("answer " + v); }} }}',
     'android/os/UserHandle.java':

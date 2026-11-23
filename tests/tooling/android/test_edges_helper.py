@@ -22,8 +22,8 @@ its contract that a reader of the files can state and the image build cannot:
   after the platform's declarations (edges_platform_stubs.py), which proves its names and types and nothing of
   its behaviour: that is the guest test's. The job and boot callbacks also run (edges_glue/GlueTest) against
   stand-ins that record what they are asked, for what the guest test cannot easily force: their order (the
-  successor watch before the running job is released, the watch armed before readiness is advertised) and their
-  user guard.
+  successor watch before the running job is released, the watch armed before readiness is advertised, the timer
+  that wakes the helper for work it owes) and their user guard.
 
 Skipped (status 77) where the host has no JDK.
 """

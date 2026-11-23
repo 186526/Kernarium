@@ -10,8 +10,8 @@ import android.util.Log;
 /**
  * At each boot: arms the job first, then restores from a trial that a crash left and answers {@code n=boot}, then reads
  * the key once for a request the host wrote before the job was armed. The helper advertises readiness only when the job
- * is armed. A request that was answered before the boot is not taken again. Outside the system user it does nothing,
- * and so does the engine.
+ * is armed. A request that was answered before the boot is not taken again, and work the boot found owed is woken for
+ * by a timer. Outside the system user it does nothing, and so does the engine.
  */
 public final class BootReceiver extends BroadcastReceiver {
     @Override
@@ -36,6 +36,10 @@ public final class BootReceiver extends BroadcastReceiver {
                 }
                 if (armed) {
                     engine.run();
+                }
+                // What the boot found owed is woken for, whether or not the key is watched.
+                if (!EdgesJobService.armWake(application, engine)) {
+                    Log.e(EdgesApplier.TAG, "the wake-up for what is owed was not scheduled");
                 }
             } catch (RuntimeException e) {
                 Log.e(EdgesApplier.TAG, "boot handling failed", e);

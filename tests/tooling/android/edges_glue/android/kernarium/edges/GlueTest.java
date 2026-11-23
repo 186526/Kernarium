@@ -5,6 +5,9 @@ import android.app.job.JobParameters;
 import android.app.job.JobScheduler;
 import android.content.Context;
 import android.content.Intent;
+import android.content.om.OverlayInfo;
+import android.content.om.OverlayManager;
+import android.os.SystemClock;
 import android.os.SystemProperties;
 import android.os.UserHandle;
 import android.provider.Settings;
@@ -18,7 +21,9 @@ import java.util.concurrent.TimeUnit;
  * The job and boot callbacks of the glue, run against stand-ins that record what they are asked: that the user guard
  * is at the callbacks themselves (review R11), that the successor watch is scheduled before the running job is released
  * and that a refusal is handled (R5), and that the boot receiver arms before it advertises readiness and reads the key
- * once afterwards (R5, review M2). What the platform does with them is the guest test's.
+ * once afterwards (R5, review M2), and that work the engine owes is woken for by a timer job that takes the delay the
+ * engine gives, is armed again while something is owed, and ends when nothing is. What the platform does with them is
+ * the guest test's.
  */
 public final class GlueTest {
     private static int checks;
@@ -55,6 +60,8 @@ public final class GlueTest {
         Settings.Global.request = null;
         Settings.Global.onRead = null;
         Settings.Global.boot = 1;
+        SystemClock.now = 0;
+        OverlayManager.infos.clear();
         scheduler = new StubScheduler();
         Context context = new Context();
         Context.application = context;
@@ -83,6 +90,7 @@ public final class GlueTest {
         same(Arrays.asList(), events(), "and schedules nothing, finishes nothing, answers nothing");
         check(!EdgesJobService.schedule(Context.application, EdgesJobService.JOB_ID_A), "no job is armed there");
         check(!EdgesJobService.ensureArmed(Context.application), "nor at boot");
+        check(!EdgesJobService.armWake(Context.application, EdgesApplier.engine(Context.application)), "nor a timer for work that is owed");
         Settings.Global.request = "v=1 n=0a0b0c0d g=1 m=c off";
         new BootReceiver().onReceive(Context.application, new Intent(Intent.ACTION_LOCKED_BOOT_COMPLETED));
         new BootReceiver().onReceive(Context.application, new Intent(Intent.ACTION_BOOT_COMPLETED));
@@ -184,12 +192,90 @@ public final class GlueTest {
                 "a watch that is already scheduled or running is not scheduled over: " + events());
     }
 
+    /**
+     * A state that owes an off the ledger holds back: twelve changes at the clock's zero, boot "1", and a slot that is
+     * enabled. The off may go when the oldest change leaves the window, ten minutes on.
+     */
+    private static void seedOwed() {
+        EdgesState seeded = new EdgesState(new FileStore(new java.io.File(Context.filesDir, "edges.state")));
+        EdgesState.Tx tx = seeded.tx().phase(EdgesState.Phase.NEEDS_OFF);
+        for (int i = 0; i < EdgesEngine.CHURN_LIMIT; i++) {
+            tx.begin(0, "1");
+        }
+        check(tx.done(0, "1").commit(), "the owed state is stored");
+        OverlayManager.infos.add(new OverlayInfo(EdgesEngine.SLOT_A, true));
+    }
+
+    private static final String WINDOW_WAKE = "schedule " + EdgesJobService.WAKE_ID_A + " after " + EdgesState.CHURN_WINDOW_MILLIS;
+
+    /** Work that is owed is woken for by a timer job, not left until the next request. */
+    private static void wake() throws InterruptedException, java.io.IOException {
+        reset(0);
+        seedOwed();
+        EdgesJobService service = new EdgesJobService();
+        check(service.onStartJob(new JobParameters(EdgesJobService.JOB_ID_A)), "a job in the system user runs");
+        drain();
+        same(Arrays.asList("schedule " + EdgesJobService.JOB_ID_B, WINDOW_WAKE, "jobFinished " + EdgesJobService.JOB_ID_A + " false"),
+                events(), "the run finds the off owed and schedules a timer for when the oldest change leaves the window");
+        check(OverlayManager.infos.get(0).enabled, "and changes nothing");
+        // The timer fires early: the work is still owed, and the timer is armed again under the other id.
+        Recorder.EVENTS.clear();
+        SystemClock.now = 1000;
+        check(service.onStartJob(new JobParameters(EdgesJobService.WAKE_ID_A)), "a wake-up job runs");
+        drain();
+        same(Arrays.asList("schedule " + EdgesJobService.WAKE_ID_B + " after " + (EdgesState.CHURN_WINDOW_MILLIS - 1000),
+                "jobFinished " + EdgesJobService.WAKE_ID_A + " false"), events(),
+                "still owed: the next timer takes what is left of the window, under the other id");
+        // A wake-up is not asked for sooner than a second, however little of the window is left.
+        Recorder.EVENTS.clear();
+        SystemClock.now = EdgesState.CHURN_WINDOW_MILLIS - 100;
+        check(service.onStartJob(new JobParameters(EdgesJobService.WAKE_ID_B)), "the next wake-up job runs");
+        drain();
+        same(Arrays.asList("schedule " + EdgesJobService.WAKE_ID_A + " after 1000", "jobFinished " + EdgesJobService.WAKE_ID_B + " false"),
+                events(), "a delay under a second is a second");
+        // The window has passed: the wake-up does the work, and nothing is armed after it.
+        Recorder.EVENTS.clear();
+        SystemClock.now = EdgesState.CHURN_WINDOW_MILLIS + 1;
+        check(service.onStartJob(new JobParameters(EdgesJobService.WAKE_ID_A)), "the next wake-up job runs");
+        drain();
+        same(Arrays.asList("overlay commit", "jobFinished " + EdgesJobService.WAKE_ID_A + " false"), events(),
+                "the off is done, and no timer is armed when nothing is owed");
+        check(!OverlayManager.infos.get(0).enabled, "the slot is off");
+        // A wake-up that is stopped is run again; one in another user does nothing.
+        check(service.onStopJob(new JobParameters(EdgesJobService.WAKE_ID_A)), "a stopped wake-up asks to run again");
+        reset(10);
+        Recorder.EVENTS.clear();
+        check(!new EdgesJobService().onStartJob(new JobParameters(EdgesJobService.WAKE_ID_A)), "a wake-up in another user starts nothing");
+        drain();
+        same(Arrays.asList(), events(), "and does nothing");
+        // A timer the job scheduler refuses is asked for again by the job itself.
+        reset(0);
+        seedOwed();
+        scheduler.refuse = true;
+        check(new EdgesJobService().onStartJob(new JobParameters(EdgesJobService.WAKE_ID_A)), "a wake-up job runs");
+        drain();
+        List<String> events = events();
+        same("jobFinished " + EdgesJobService.WAKE_ID_A + " true", events.get(events.size() - 1),
+                "a timer that was refused makes the wake-up ask to run again");
+        same(3, events.size() - 1, "after three attempts");
+        // The boot receiver arms the timer for what the boot found owed, and releases the receiver after.
+        reset(0);
+        seedOwed();
+        new BootReceiver().onReceive(Context.application, new Intent(Intent.ACTION_LOCKED_BOOT_COMPLETED));
+        drain();
+        events = events();
+        int armed = events.indexOf(WINDOW_WAKE);
+        check(armed >= 0 && armed == events.size() - 2 && events.get(events.size() - 1).equals("receiver finished"),
+                "the boot receiver schedules the timer before it is released: " + events);
+    }
+
     public static void main(String[] args) throws InterruptedException, java.io.IOException {
         guard();
         successor();
         refusal();
         stop();
         boot();
+        wake();
         System.out.println(checks + " checks");
         System.out.println("PASS");
     }

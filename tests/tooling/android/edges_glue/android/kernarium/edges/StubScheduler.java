@@ -16,7 +16,7 @@ final class StubScheduler extends JobScheduler {
 
     @Override
     public int schedule(JobInfo job) {
-        Recorder.add("schedule " + job.getId());
+        Recorder.add("schedule " + job.getId() + (job.getMinLatencyMillis() > 0 ? " after " + job.getMinLatencyMillis() : ""));
         if (onSchedule != null) {
             Runnable once = onSchedule;
             onSchedule = null;
