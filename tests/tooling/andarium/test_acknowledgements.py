@@ -95,9 +95,9 @@ class AcknowledgementsTests(unittest.TestCase):
         self.assertTrue(any("newlib" in line for line in found), found)
 
     def test_a_stale_entry_fails(self) -> None:
-        found = ack.check_document(self.document, self.frameworks - {"LibZstd"}, self.components - {"zstd-decompression"})
-        self.assertTrue(any("LibZstd is not embedded" in line for line in found), found)
-        self.assertTrue(any("zstd-decompression is in no iOS device prefix" in line for line in found), found)
+        found = ack.check_document(self.document, self.frameworks - {"MesaEGL"}, self.components - {"libslirp"})
+        self.assertTrue(any("MesaEGL is not embedded" in line for line in found), found)
+        self.assertTrue(any("libslirp is in no iOS device prefix" in line for line in found), found)
 
     def test_a_project_needs_its_fields_and_text(self) -> None:
         for field in ("name", "copyright", "license", "spdx"):

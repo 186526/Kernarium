@@ -57,7 +57,6 @@ Sources/GuestStopDelivery.swift        how an application delivers a run's host 
                                        its runtime calls, again until the run ends, the
                                        guest's write-back first
 Sources/LinuxKeyboard.swift            characters to Linux key codes
-Sources/ZstdUtil.swift                 streamed, sparse zstd decode
 Sources/MicrophonePermission.swift     the system microphone permission, read and requested
 Sources/MetalShaderCache.swift         the bound on Metal's per-application shader cache
 Sources/MesaShaderCache.swift          the place and size limit of Mesa's disk shader cache
@@ -176,9 +175,9 @@ Kernarium passes none.
   beginning to its end, and the system pointer is hidden over the display
   alone. Leaving the front, a sheet taking the keys, the window losing key and
   the pointer leaving lift every key and button the guest was told is down.
-- A file here depends only on the system frameworks, the runtime header, and
-  the prebuilt `LibZstd` XCFramework. It names neither application's views,
-  settings or product text; an application supplies those.
+- A file here depends only on the system frameworks and the runtime header. It
+  names neither application's views, settings or product text; an application
+  supplies those.
 - The applications build with the same Swift settings (Swift 5 language mode,
   main-actor default isolation, approachable concurrency), because these
   sources rely on them.

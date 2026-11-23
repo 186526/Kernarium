@@ -67,10 +67,11 @@ import release_artifact  # noqa: E402
 RESOURCE = ROOT / "Andarium/Andarium/Shared/Acknowledgements.json"
 PROJECT_FILE = ROOT / "Andarium/Andarium.xcodeproj/project.xcproj"
 PLATFORMS = ROOT / "dependencies/platforms"
+# The iOS device prefixes whose libraries the application's runtime links. The
+# storage and compression prefixes are linked by no application.
 DEVICE_CONTRACTS = (
     "ios-device-gpu-vulkan-arm64.tsv",
     "ios-device-network-arm64.tsv",
-    "ios-device-compression-arm64.tsv",
 )
 SCHEMA = 1
 # What the resource records of the release it was generated from: the SHA-256
@@ -105,7 +106,6 @@ SOURCES = {
     "libslirp": "libslirp",
     "pcre2": "pcre2",
     "proxy-libintl": "proxy-libintl",
-    "zstd": "zstd",
 }
 
 # The version of Magisk that the Android release's root files carry, and the
@@ -527,17 +527,6 @@ def projects(texts: Texts, notices: list[dict[str, str]]) -> list[dict]:
                 own(None, "libslirp", "LICENSE"),
                 own("Other copyright holders", "libslirp", "COPYRIGHT"),
             ],
-        ),
-        entry(
-            id="zstd",
-            group="libraries",
-            name="Zstandard",
-            copyright="Meta Platforms, Inc. and affiliates",
-            license="BSD 3-Clause License",
-            spdx="BSD-3-Clause",
-            frameworks=["LibZstd"],
-            components=["zstd-decompression"],
-            texts=[own(None, "zstd", "LICENSE")],
         ),
     ]
 
