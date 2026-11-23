@@ -46,9 +46,10 @@ public enum LocationNoticeCause: Hashable, Sendable, CaseIterable {
 /// is followed by a short confirmation, which waits for iOS's answer where
 /// iOS has to ask first.
 ///
-/// The count is the number of times the receiver powered up in the run: it is
-/// kept after the run ends, for a bug report, until the next run begins. The
-/// state holds no position, no accuracy, no time of a fix and no app.
+/// The count is the number of times the receiver powered up in the run: the
+/// bug report (made only in a running session) says it. The run's end leaves
+/// it until the next run begins a new state. The state holds no position, no
+/// accuracy, no time of a fix and no app.
 ///
 /// The moments come from the caller, so a test sets its own.
 public struct LocationNoticeState: Equatable, Sendable {
@@ -170,7 +171,7 @@ public struct LocationNoticeState: Equatable, Sendable {
     }
 
     /// The run is over: nothing shows, the receiver is no longer powered. The
-    /// count stays for a report.
+    /// count stays.
     public mutating func endRun() {
         ended = true
         receiverPowered = false

@@ -741,8 +741,6 @@ final class AppModel {
     }
     /// The moment the notice judges time by; a test sets its own.
     @ObservationIgnored var locationNoticeClock: @MainActor () -> ContinuousClock.Instant = { .now }
-    /// What VoiceOver is told of the notice; a test collects it.
-    @ObservationIgnored var locationNoticeAnnounce: @MainActor (String) -> Void = { VoiceOver.announce($0) }
     @ObservationIgnored var locationNoticeWake: Task<Void, Never>?
     /// The question about a permission the person is being asked, if any.
     var permissionPrompt: PermissionPrompt?

@@ -91,7 +91,8 @@ extension AppModel {
         locationNotice = LocationNoticeState()
     }
 
-    /// The run ended: nothing shows; the count stays for a bug report.
+    /// The run ended: nothing shows. The count stays until the next run
+    /// begins; nothing needs it gone.
     func endLocationRun() {
         locationNoticeWake?.cancel()
         locationNoticeWake = nil
@@ -162,10 +163,13 @@ extension AppModel {
     private func commitLocationNotice(from before: LocationNoticeState, to next: LocationNoticeState) {
         if next != before { locationNotice = next }
         if before.raised == nil, let cause = next.raised, next.banner != nil {
-            locationNoticeAnnounce(LocationNoticeWords.announcement(cause))
+            announce(LocationNoticeWords.announcement(cause))
         }
+        // The confirmation comes as iOS's question closes, and VoiceOver's own
+        // speech of the element it lands on would cut a default announcement
+        // off, as it would the run's start sentence (`runStartAnnouncer`).
         if !before.confirmationShowing, next.confirmationShowing {
-            locationNoticeAnnounce(LocationNoticeWords.onAnnouncement)
+            announce(LocationNoticeWords.onAnnouncement, highPriority: true)
         }
         locationNoticeWake?.cancel()
         locationNoticeWake = nil
@@ -181,9 +185,9 @@ extension AppModel {
     }
 
     /// The bug report's words about the location: the switch, iOS's access
-    /// and how often Android asked in this run. The run of the report is the
-    /// last one: its count stays until the next run begins. Nothing here is
-    /// a position, an accuracy, a time of a fix or an app.
+    /// and how often Android asked in this run. A report is made only in a
+    /// running session, so the count is that run's. Nothing here is a
+    /// position, an accuracy, a time of a fix or an app.
     func locationReportEntry() -> BugReportArchive.Entry? {
         guard guest != nil else { return nil }
         return LocationReport.entry(

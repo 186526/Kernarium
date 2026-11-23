@@ -15,11 +15,16 @@ final class LocationNoticePace {
     private var held: CheckedContinuation<Void, Never>?
     var now = ContinuousClock.now
     private(set) var told: [String] = []
+    /// Whether each of those was said at high priority.
+    private(set) var toldHigh: [Bool] = []
 
     func attach(to model: AppModel) {
         model.locationNoticeSleep = { [self] duration in await sleep(duration) }
         model.locationNoticeClock = { [self] in now }
-        model.locationNoticeAnnounce = { [self] text in told.append(text) }
+        model.announcer = { [self] text, _, high in
+            told.append(text)
+            toldHigh.append(high)
+        }
     }
 
     private func sleep(_ duration: Duration) async {
@@ -183,6 +188,9 @@ struct LocationNoticeModelTests {
         s.access.answer(.precise)
         #expect(s.model.locationConfirmationShowing)
         #expect(s.pace.told.last == "Location is on. If the app is still searching, try again in the app.")
+        // The notice came as Android asked; the confirmation comes as iOS's question closes, at the
+        // priority the run's start sentence has, which VoiceOver's own speech does not cut off.
+        #expect(s.pace.toldHigh == [false, true])
         #expect(s.model.locationShownOn)
         // Four seconds, and it goes.
         #expect(await LocationNoticePace.until { s.pace.isWaiting })
@@ -307,7 +315,7 @@ struct LocationNoticeModelTests {
         #expect(s.model.locationBanner == .off)
         s.model.runEnded(RunEnd(result: 0), uptimeSeconds: nil)
         #expect(s.model.locationBanner == nil)
-        #expect(s.model.locationNotice.requests == 2, "the end screen's bug report still has it")
+        #expect(s.model.locationNotice.requests == 2, "the run's count stays until the next run begins")
         s.model.start(.normal)
         #expect(s.model.locationNotice.requests == 0)
         s.model.finishBoot(.normal)
@@ -362,14 +370,20 @@ struct LocationNoticeModelTests {
         }
     }
 
-    @Test func aBugReportMadeOnTheEndScreenStillHasTheRunsCount() async throws {
+    /// A report is made only in a normal session that is running, so it says
+    /// that run's count, and a restart of Android in the process begins a new one.
+    @Test func aBugReportMadeInARunSaysThatRunsCountAndARestartBeginsAgain() async throws {
         let s = setup()
         s.model.locationReceiverChanged(true)
         s.model.locationReceiverChanged(false)
         s.model.locationReceiverChanged(true)
-        s.model.runEnded(RunEnd(result: 0), uptimeSeconds: nil)
+        #expect(s.model.canCreateBugReport, "a running normal session can make a report")
         let text = try #require(try await reportText(s.model, driver: s.driver))
         #expect(text.contains("in the run: 2"))
+        s.model.restart()
+        s.model.phase = .running(.normal)
+        let again = try #require(try await reportText(s.model, driver: s.driver))
+        #expect(again.contains("in the run: 0"))
     }
 
     @Test func aBugReportWithoutAGuestHasNoLocationFile() async throws {

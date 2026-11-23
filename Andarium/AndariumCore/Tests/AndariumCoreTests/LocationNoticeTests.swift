@@ -295,7 +295,7 @@ struct LocationNoticeTests {
         #expect(state.banner == nil)
         #expect(!state.confirmationShowing)
         #expect(state.nextChange(at: at(3)) == nil)
-        #expect(state.requests == 1, "a bug report made on the end screen still has it")
+        #expect(state.requests == 1, "the run's count stays until the next run begins")
         state.receiver(powered: true, at: at(4))
         #expect(state.requests == 1, "nothing is counted after the run")
     }
