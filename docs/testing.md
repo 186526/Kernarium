@@ -1399,7 +1399,9 @@ one property type and the line that selects the domain), compiles its platform-f
 logic and runs it on a plain JVM against the golden file the host's tests read too
 (`tests/unit/andarium/fixtures/edges-golden.txt`) and a fake overlay manager,
 display and clock, with the engine killed at each step a run can end at, and compiles
-its Android glue against stand-ins shaped after the platform's declarations.
+its Android glue against stand-ins shaped after the platform's declarations; the job
+and boot callbacks also run against stand-ins that record what they are asked (their
+order and their user guard).
 `android17-edges-runner` (tooling) runs the guest runner's golden-file reading, its
 model of a body (checked against the file's cutout strings), its comparison, its dump
 readers, its protocol over a scripted guest and its parser probe's DEX without a guest.
@@ -1441,10 +1443,13 @@ helper ([README](../android/lineage-24/README.md#display-edges)): the runner pla
 the host against a guest booted at that display's size, applies the display's shapes
 and compares what `dumpsys display` shows with an independent model (and again after
 the display turns), checks the helper's identity, process domain and job, runs the
-refusals, the duplicate and check paths, the commit budget, a kill during a trial
-and a restart, and passes every cutout string of the golden file to the framework's
-parser through `app_process`. An unsigned proof image qualifies the helper before a
-release carries it; the update case and the application-level readings are not in it.
+refusals, the duplicate and check paths (a notification that keeps the answered id,
+also after a restart, writes nothing), the commit budget, a kill during a trial, a
+restart, and a first request written the moment boot completes, and passes every
+cutout string of the golden file to the framework's parser through `app_process`. An
+unsigned proof image qualifies the helper before a release carries it; the update
+case (the runner restarts one release over its own data) and the application-level
+readings are not in it.
 `android-sync` (integration) registers when `UML_ANDROID_SYNC_RELEASE` names the
 release: with SysRq off, a file the guest holds dirty reaches the host's data
 image once the management console's `sync` replies, and survives a hard kill of
