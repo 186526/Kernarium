@@ -6,6 +6,38 @@ import XCTest
 /// with (a new one takes the Mac's).
 let previewTestLanguage = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
 
+extension XCTestCase {
+    /// Turns a switch to `value` ("1" or "0") with one tap, and asserts the value itself at the end. The value
+    /// is checked before the tap (a switch that is not at the other value fails here, not later), and a tap
+    /// is sent again at most once, only when the value did not follow within ten seconds and has not changed
+    /// since: a Simulator on a Mac under very heavy load now and then ignores a touch for some seconds. The
+    /// retry is recorded as a test activity, with the host's load, so that a pattern of ignored taps shows.
+    @MainActor
+    func turnSwitch(_ control: XCUIElement, to value: String, _ message: String, tap: () -> Void) {
+        let before = value == "1" ? "0" : "1"
+        func current() -> String { control.exists ? (control.value as? String) ?? "none" : "missing" }
+        func follows(_ seconds: TimeInterval) -> Bool {
+            let holds = expectation(for: NSPredicate(format: "value == %@", value), evaluatedWith: control)
+            return XCTWaiter().wait(for: [holds], timeout: seconds) == .completed
+        }
+        XCTAssertEqual(current(), before, "the switch is not at \(before) before the tap: \(message)")
+        tap()
+        if !follows(10) {
+            var load = [Double](repeating: 0, count: 1)
+            getloadavg(&load, 1)
+            let name = "Retry: the tap did not turn the switch to \(value) within 10 s (host load \(Int(load[0]))); tapping once more"
+            print("TESTRETRY \(name)")
+            XCTContext.runActivity(named: name) { _ in
+                if current() == before {
+                    tap()
+                    _ = follows(10)
+                }
+            }
+        }
+        XCTAssertEqual(current(), value, message)
+    }
+}
+
 /// The Simulator preview driven as VoiceOver drives it: the screens listed
 /// here pass Apple's audit for element descriptions and traits (the audit
 /// waits for the sheet or card a screen opens on), the switch for Android's
