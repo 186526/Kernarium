@@ -723,7 +723,7 @@ keeps every developer-owned `*.local.xcconfig` of Andarium out of Git
 when a receiver is named, and never in the preview), the copy-mode document pickers
 (`andarium-document-pickers`), what any archive of Release must satisfy
 beyond its embedded artifacts (`andarium-release-archive`: the profile link to
-X, the build host's paths and debug map, test bundles and linked test
+X, the Send feedback receiver, the build host's paths and debug map, test bundles and linked test
 support) and the stand-in
 debugger that serves the JIT's request for executable memory on a device
 (`andarium-ios-jit-debugger`). The JIT's region route has host tests that run

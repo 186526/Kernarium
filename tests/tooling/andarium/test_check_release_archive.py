@@ -26,6 +26,7 @@ from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parents[3] / "Andarium" / "scripts" / "check-release-archive.py"
 HANDLE_KEY = "AndariumFollowXHandle"
+FEEDBACK_KEY = "AndariumFeedbackAddress"
 
 
 def run(app: Path) -> subprocess.CompletedProcess[str]:
@@ -93,6 +94,37 @@ class FollowXHandle(Fixtures):
         app = self.root / "bare" / "Andarium.app"
         app.mkdir(parents=True)
         self.refuses(app, "Info.plist")
+
+
+class FeedbackReceiver(Fixtures):
+    """Send feedback goes to the maker's own receiver, or the build has none."""
+
+    def test_a_bundle_with_no_receiver_has_no_send_feedback(self) -> None:
+        self.passes(self.app())
+        self.passes(self.app(**{FEEDBACK_KEY: ""}))
+
+    def test_a_well_formed_receiver_passes(self) -> None:
+        for address in ("maker@mail.test", "a.b+c@mail.example.invalid", "a_b%c-d@x-y.mail.test", "m@a.bc"):
+            with self.subTest(address=address):
+                self.passes(self.app(**{FEEDBACK_KEY: address}))
+
+    def test_an_address_the_mail_cannot_go_to_is_refused(self) -> None:
+        for address in ("maker", "maker@", "@mail.test", "a@b", "a@b.", "a b@mail.test", "a@b@mail.test",
+                        ".a@mail.test", "a..b@mail.test", "a@-b.test", "a@b-.test", "a@b.t1",
+                        "<a@mail.test>", "a@mail.test;", "x" * 65 + "@mail.test"):
+            with self.subTest(address=address):
+                self.refuses(self.app(**{FEEDBACK_KEY: address}), FEEDBACK_KEY)
+
+    def test_a_receiver_that_is_not_a_string_is_refused(self) -> None:
+        for value in (7, True, ["maker@mail.test"]):
+            with self.subTest(value=value):
+                self.refuses(self.app(**{FEEDBACK_KEY: value}), FEEDBACK_KEY)
+
+    def test_the_example_receiver_is_refused_in_every_case(self) -> None:
+        # What Feedback.local.xcconfig.example names: copied unchanged, it would send the mail to it.
+        for address in ("feedback@example.com", "Feedback@EXAMPLE.COM", "a@mail.example.org", "a@example.net"):
+            with self.subTest(address=address):
+                self.refuses(self.app(**{FEEDBACK_KEY: address}), "example")
 
 
 class UpdateAddress(Fixtures):

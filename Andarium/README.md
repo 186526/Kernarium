@@ -287,14 +287,16 @@ the iPad harness reads, as Debug does. A launch that sets no `ANDARIUM_` or
   in the ignored `Config/Local/`. The same build phase runs
   [`scripts/check-release-archive.py`](scripts/check-release-archive.py), which
   refuses a handle that is not a handle of X and the placeholder of
-  `Developer.local.xcconfig.example` in any letter case (no handle is no
-  link); a home, volume or temporary-directory path in the host code of the
+  `Developer.local.xcconfig.example` in any letter case (no handle is no link);
+  a Send feedback receiver the mail cannot go to and the example receiver of
+  `Feedback.local.xcconfig.example` in any letter case (no receiver is no Send
+  feedback); a home, volume or temporary-directory path in the host code of the
   executable or of an embedded framework (the guest's sections are not host
-  code); the linker's debug map in an embedded framework; a test bundle or
-  the frameworks that run tests (XCTest, XCUIAutomation, Swift Testing and the
-  SDK's other test frameworks), embedded or only named by a load command; and
-  a linked test-support library (`AndariumCoreTestSupport`). It refuses an
-  update address the notice cannot read and the example host of
+  code); the linker's debug map in an embedded framework; a test bundle or the
+  frameworks that run tests (XCTest, XCUIAutomation, Swift Testing and the
+  SDK's other test frameworks), embedded or only named by a load command; and a
+  linked test-support library (`AndariumCoreTestSupport`). It refuses an update
+  address the notice cannot read and the example host of
   `Update.local.xcconfig.example` (see [Update notice](#update-notice)).
 - [Send feedback](#send-feedback) is carried by Release and Debug alike when
   the receiver is in the ignored `Config/Feedback.local.xcconfig`; an archive
