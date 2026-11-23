@@ -305,7 +305,10 @@ final class LiveRuntime: RuntimeDriver {
         // and again when it stops; the loader delivers each event on the main
         // queue.
         kernarium_runtime_loader_set_location_receiver_handler { @Sendable [weak self] powered in
-            MainActor.assumeIsolated { self?.location.receiverPower(powered) }
+            MainActor.assumeIsolated {
+                self?.location.receiverPower(powered)
+                self?.model?.locationReceiverChanged(powered)
+            }
         }
         // The camera is read once, when the guest starts; the runtime says
         // what the host is doing for it (the notice for other apps sharing the

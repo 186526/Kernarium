@@ -62,8 +62,7 @@ Words capture(const arm64::JitCompiler::Result &result)
 		static_cast<std::uint64_t>(result.accesses_fp_state) |
 			static_cast<std::uint64_t>(result.native_fp) << 1U |
 			static_cast<std::uint64_t>(result.link_target_safe) << 2U |
-			static_cast<std::uint64_t>(result.guest_illegal) << 3U |
-			static_cast<std::uint64_t>(result.relocatable) << 4U,
+			static_cast<std::uint64_t>(result.guest_illegal) << 3U,
 		result.direct_link_refusals, result.indirect_link_refusals};
 	return captured;
 }

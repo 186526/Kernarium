@@ -409,7 +409,8 @@ struct AppEntry {
              "session-power", "session-setup", "session-off", "session-left", "session-volume",
              "session-graphics-notice", "session-thermal-notice", "session-network-cellular", "session-network-wifi",
              "session-camera-notice", "session-camera-off-notice", "session-thermal-alert", "session-thermal-off",
-             "session-notices":
+             "session-location-off", "session-location-not-allowed", "session-location-services-off",
+             "session-location-on", "session-notices":
             model.session.showStats = screen == "session-stats"
             model.session.sideKeysOpen = ["session-open", "session-off", "session-left", "session-volume"].contains(screen)
             model.sessionPreset = SessionPreset(
@@ -436,6 +437,10 @@ struct AppEntry {
             if screen == "session-network-wifi" { model.previewNetworkNotice(.wifi) }
             if screen == "session-camera-notice" { model.previewCameraNotice() }
             if screen == "session-camera-off-notice" { model.previewCameraNotice(.blockedInUse) }
+            if screen == "session-location-off" { model.previewLocationNotice(.off) }
+            if screen == "session-location-not-allowed" { model.previewLocationNotice(.notAllowed) }
+            if screen == "session-location-services-off" { model.previewLocationNotice(.servicesOff) }
+            if screen == "session-location-on" { model.previewLocationConfirmation() }
             // A measuring run reads the screen reader card's words from the frames this writes.
             if voiceOver { Task { await NoticeReport.write(after: .seconds(1.5)) } }
         case "sms-bar", "sms-bar-typing", "sms-bar-near-limit", "sms-bar-sending", "sms-bar-sent",

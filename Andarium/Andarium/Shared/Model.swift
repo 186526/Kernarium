@@ -117,6 +117,7 @@ final class AppModel {
                 refreshStatistics()
                 refreshGraphicsNotice()
                 showThermalNoticeIfWaiting()
+                refreshLocationNotice()
             }
             if (lifecycle.guest == nil) != (oldValue.guest == nil) { refreshNetworkWatch() }
         }
@@ -744,6 +745,18 @@ final class AppModel {
     /// The moment a report is taken at; a test sets its own.
     @ObservationIgnored var cameraNoticeClock: @MainActor () -> ContinuousClock.Instant = { .now }
     @ObservationIgnored private var cameraNoticeExpiry: Task<Void, Never>?
+    /// The notice over the session when Android asks for the location while
+    /// Location is off, and the run's count of those requests
+    /// (`LocationNotice.swift`). The next run begins a new one.
+    var locationNotice = LocationNoticeState()
+    /// Waits out the time the location notice stays or its confirmation; a
+    /// test paces it by hand.
+    @ObservationIgnored var locationNoticeSleep: @MainActor (Duration) async -> Void = { duration in
+        try? await Task.sleep(for: duration)
+    }
+    /// The moment the notice judges time by; a test sets its own.
+    @ObservationIgnored var locationNoticeClock: @MainActor () -> ContinuousClock.Instant = { .now }
+    @ObservationIgnored var locationNoticeWake: Task<Void, Never>?
     /// The question about a permission the person is being asked, if any.
     var permissionPrompt: PermissionPrompt?
     /// The person went to Settings to allow the microphone: when Andarium is
@@ -824,6 +837,7 @@ final class AppModel {
                 refreshGraphicsNotice()
                 refreshNetworkWatch()
                 refreshJit()
+                refreshLocationNotice()
             }
         }
     }
@@ -1599,6 +1613,7 @@ final class AppModel {
     /// and the host's records and the guest's counters inside it.
     func bugReportWork() -> @MainActor (@escaping @Sendable (BusyUpdate) -> Void) async throws -> URL {
         let root = rootReportEntry()
+        let location = locationReportEntry()
         return { [driver, diagnosticsDirectory, diagnosticsContainers, plays = playsBugReport] update in
             let file = if let driver, !plays {
                 try await driver.createBugReport(update: update)
@@ -1609,7 +1624,7 @@ final class AppModel {
             // Android's own report.
             if let diagnosticsDirectory {
                 let stalls = await driver?.guestStallFiles() ?? []
-                let guest = root.map { stalls + [$0] } ?? stalls
+                let guest = stalls + [root, location].compactMap { $0 }
                 let earlierRun = driver?.retiredAnEarlierRun ?? false
                 _ = await Task.detached(priority: .userInitiated) {
                     BugReportAttachments.attach(
@@ -1931,6 +1946,7 @@ final class AppModel {
             frozenBootStage = nil
             bootTracker = BootTracker()
             bootStartedUnfinished = driver?.firstBootPending() ?? false
+            beginLocationRun()
             slowStart.begin(at: clock(), kind: kind, firstBootPending: bootStartedUnfinished)
             // The record the file holds now is not the run's: the runtime rewrites it for the run, after this.
             bootRecord = BootRecordBinding(
@@ -2035,6 +2051,7 @@ final class AppModel {
         cameraNoticeExpiry?.cancel()
         cameraNoticeExpiry = nil
         cameraNotice.runEnded()
+        endLocationRun()
         runEnd = end
         runUptimeSeconds = uptimeSeconds
         rootAppInstalling = false
@@ -2077,6 +2094,8 @@ final class AppModel {
         // The notice was for the screen that restarts, and it was announced
         // for the run, which goes on.
         dismissThermalNotice()
+        // Android boots again: a run of its own, with its own location notice.
+        beginLocationRun()
         frozenBootStage = nil
         sessionPreset = SessionPreset()
         let showStats = session.showStats
@@ -2256,6 +2275,7 @@ final class AppModel {
     /// out, offered Andarium's page there. It applies at once, in a run too.
     func setLocation(_ on: Bool) {
         guard guest != nil else { return }
+        defer { refreshLocationNotice() }
         guard on else {
             locationAwaitsSettings = false
             locationAsking = false
@@ -2308,7 +2328,9 @@ final class AppModel {
         if state != .notDetermined {
             locationAwaitsSettings = false
             locationAsking = false
+            locationNoticeAccessAnswered(allows: state.allowsLocating)
         }
+        refreshLocationNotice()
     }
 
     /// The alert's Open Settings: for a refusal, the switch the person tapped

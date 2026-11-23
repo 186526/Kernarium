@@ -30,10 +30,7 @@ struct CompiledBlock final {
   std::uint64_t direct_memory_write_mask{};
   std::size_t instruction_count{};
   /* Exact guest bytes used to validate this block after an unrelated global
-   * code-sequence change. Shared translations and every executor that
-   * materializes one retain the same immutable allocation; a translation that
-   * is not admitted to the shared cache aliases its executor's bounded
-   * fallback slab.
+   * code-sequence change. They alias the executor's bounded fallback slab.
    */
   std::shared_ptr<const std::uint32_t[]> saved_guest_words;
   bool accesses_fp_state{};
@@ -66,16 +63,14 @@ struct CacheSlot final {
   GuestWordBuffer *fallback_guest_words{};
 };
 
-/* Geometry reserves this worst-case fallback payload for every cached block
- * even though shared translations leave their corresponding slab pages
- * untouched. Keeping the conservative charge makes rejected publications
- * and single-executor fallbacks stay inside the whole-process budget.
+/* Geometry reserves this worst-case fallback payload for every cached block,
+ * so the slab stays inside the whole-process budget however full it gets.
  */
 inline constexpr std::size_t maximum_saved_guest_word_bytes =
     maximum_block_instructions * sizeof(std::uint32_t);
-/* Conservative room for the single allocation and shared-ownership metadata
- * of an executor's fallback slab. The shared_ptr in each CompiledBlock is
- * already part of sizeof(CompiledBlock).
+/* Conservative room for the single allocation and ownership metadata of an
+ * executor's fallback slab. The shared_ptr in each CompiledBlock is already
+ * part of sizeof(CompiledBlock).
  */
 inline constexpr std::size_t saved_guest_word_slab_allocation_allowance = 64U;
 

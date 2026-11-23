@@ -54,17 +54,12 @@ public:
     std::span<const std::uint32_t> words;
     /* The executable prefix of words, before the literal pool. */
     std::size_t executable_words{};
-    /* Where this translation emitted executor-owned link operands. Shared
-     * publication zeros those cells and retains these neutral guest keys so
-     * another executor can resolve its own direct-link records and PIC sites.
-     * Only a fully recorded translation may be reused.
-     */
+    /* Where this translation emitted executor-owned link operands, by the
+     * neutral guest key the executor resolves each from. */
     std::span<const JitRelocation> relocations;
-    bool relocatable{};
     /* Configured link resolvers can refuse stable direct or indirect records
      * when their bounded tables are full. Such code remains correct through
-     * the ordinary C++ fallback, but is a degraded private result rather than
-     * a canonical cross-executor translation.
+     * the ordinary C++ fallback, but is a degraded result.
      */
     std::size_t direct_link_refusals{};
     std::size_t indirect_link_refusals{};
