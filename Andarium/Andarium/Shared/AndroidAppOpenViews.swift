@@ -147,7 +147,7 @@ struct AppOpenFailureBanner: View {
                     .noticeBodyText()
                     .fixedSize(horizontal: false, vertical: true)
                 if banner.failure.canRetry {
-                    Button(AndroidAppsWords.tryAgain, action: retry)
+                    Button(action: retry) { Text(AndroidAppsWords.tryAgain).noticeButtonWords() }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
                         .padding(.top, 6)

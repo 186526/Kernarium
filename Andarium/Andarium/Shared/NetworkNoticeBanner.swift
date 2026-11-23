@@ -79,10 +79,10 @@ struct NetworkNoticeBanner: View {
                 }
                 HStack(spacing: 8) {
                     Button(NetworkWords.settingsLabel, action: openSettings)
-                        .buttonStyle(.borderedProminent)
+                        .noticePrimaryButton()
                         .accessibilityHint(NetworkWords.settingsHint)
                         .accessibilityIdentifier("network-notice-settings")
-                    Button(NetworkWords.dismissLabel, action: dismiss)
+                    Button(action: dismiss) { Text(NetworkWords.dismissLabel).noticeButtonWords() }
                         .buttonStyle(.bordered)
                         .accessibilityIdentifier("network-notice-dismiss")
                 }

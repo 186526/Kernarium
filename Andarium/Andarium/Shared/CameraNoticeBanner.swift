@@ -41,7 +41,7 @@ struct CameraNoticeBanner: View {
     }
 
     private var dismissButton: some View {
-        Button(NetworkWords.dismissLabel, action: dismiss)
+        Button(action: dismiss) { Text(NetworkWords.dismissLabel).noticeButtonWords() }
             .buttonStyle(.bordered)
             .controlSize(.small)
             .accessibilityIdentifier(identifier + "-dismiss")

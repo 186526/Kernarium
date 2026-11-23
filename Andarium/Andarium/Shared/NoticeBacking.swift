@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 import SwiftUI
+import UIKit
 
 /// What the notices over Android's screen are drawn on, and in. A notice's
 /// words are read over a screen the person cannot choose, and glass shows
@@ -9,9 +10,10 @@ import SwiftUI
 /// therefore an opaque card (the colour of the app's other cards, with no
 /// glass under it) and the line under its title is a darker grey than the
 /// system's secondary one. The network, graphics memory, heat, camera and
-/// app opening notices and the failed-open banner share this, and so may any
-/// notice that follows them (`View.noticeBacking`). Glass stays on the side
-/// keys and the statistics capsule, which carry no sentence to read.
+/// app opening notices, the failed-open banner and the card that says Android
+/// is paused for want of space share this, and so may any notice that
+/// follows them (`View.noticeBacking`). Glass stays on the side keys and the
+/// statistics capsule, which carry no sentence to read.
 enum NoticeBacking {
     /// The corner radius of a notice that is a card; the capsule is a capsule.
     static let cornerRadius: CGFloat = 22
@@ -38,6 +40,26 @@ enum NoticeBacking {
 
     static func bodyShare(contrast: ColorSchemeContrast) -> CGFloat {
         contrast == .increased ? secondaryShareIncreasedContrast : secondaryShare
+    }
+
+    /// The words on a bordered button: a deeper shade of the accent than the
+    /// system's, which is 3.3:1 (dark) and 3.9:1 (light) on the button's own
+    /// tinted fill. Lighter teal in dark mode, deeper in light mode; the
+    /// system's fill stays.
+    static let buttonWords = UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor(red: 0.50, green: 0.86, blue: 0.83, alpha: 1)
+            : UIColor(red: 0.04, green: 0.33, blue: 0.31, alpha: 1)
+    }
+
+    /// The fill of a prominent button in dark mode, whose words are white:
+    /// the accent's light-mode shade. The accent of dark mode is 3.7:1 under
+    /// white words (2.4:1 with Increase Contrast); this is 5.0:1 in both.
+    /// Light mode keeps the system's fill, which is 5.0:1 (7.0:1 with
+    /// Increase Contrast).
+    static let prominentFill = UIColor { traits in
+        let light = traits.modifyingTraits { $0.userInterfaceStyle = .light }
+        return (UIColor(named: "AccentColor") ?? .tintColor).resolvedColor(with: light)
     }
 }
 
@@ -83,16 +105,42 @@ extension View {
 
     /// The line under a notice's title.
     func noticeBodyText() -> some View {
-        modifier(NoticeBodyTextModifier())
+        font(.footnote).noticeLineColor()
+    }
+
+    /// The colour of the line under a title, for a card whose line has a size
+    /// of its own.
+    func noticeLineColor() -> some View {
+        modifier(NoticeLineColorModifier())
+    }
+
+    /// The words of a bordered button on a notice, on the label's text:
+    /// `Button(action:) { Text(...).noticeButtonWords() }.buttonStyle(.bordered)`.
+    func noticeButtonWords() -> some View {
+        foregroundStyle(Color(NoticeBacking.buttonWords))
+    }
+
+    /// A prominent button on a notice: the system's, with the notice's fill in
+    /// dark mode.
+    func noticePrimaryButton() -> some View {
+        modifier(NoticePrimaryButtonModifier())
     }
 }
 
-private struct NoticeBodyTextModifier: ViewModifier {
-    @Environment(\.colorSchemeContrast) private var contrast
+private struct NoticePrimaryButtonModifier: ViewModifier {
+    @Environment(\.colorScheme) private var colorScheme
 
     func body(content: Content) -> some View {
         content
-            .font(.footnote)
-            .foregroundStyle(Color(.label).opacity(NoticeBacking.bodyShare(contrast: contrast)))
+            .buttonStyle(.borderedProminent)
+            .tint(colorScheme == .dark ? Color(NoticeBacking.prominentFill) : nil)
+    }
+}
+
+private struct NoticeLineColorModifier: ViewModifier {
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    func body(content: Content) -> some View {
+        content.foregroundStyle(Color(.label).opacity(NoticeBacking.bodyShare(contrast: contrast)))
     }
 }

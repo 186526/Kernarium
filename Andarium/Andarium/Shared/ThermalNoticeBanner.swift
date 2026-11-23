@@ -48,7 +48,7 @@ struct ThermalNoticeBanner: View {
             .accessibilityLabel(Text(verbatim: ThermalNotice.text))
             .accessibilityHint("Asks to turn off the frame rate limit")
             .accessibilityIdentifier("thermal-notice-ask")
-            Button(ThermalNotice.dismissLabel, action: dismiss)
+            Button(action: dismiss) { Text(ThermalNotice.dismissLabel).noticeButtonWords() }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
                 .accessibilityIdentifier("thermal-notice-dismiss")

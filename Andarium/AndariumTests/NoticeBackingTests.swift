@@ -81,6 +81,38 @@ struct NoticeBackingTests {
         #expect(ratio(luminance(line), luminance(card)) >= 4.5, "the line under it, \(look.testDescription)")
     }
 
+    private func blend(_ top: UIColor, alpha: CGFloat, over bottom: UIColor, _ traits: UITraitCollection) -> (r: CGFloat, g: CGFloat, b: CGFloat) {
+        let t = rgb(top, traits), b = rgb(bottom, traits)
+        return (alpha * t.r + (1 - alpha) * b.r, alpha * t.g + (1 - alpha) * b.g, alpha * t.b + (1 - alpha) * b.b)
+    }
+
+    /// The words of a bordered button are 4.5:1 on their own fill. The
+    /// system's fill is the accent at a share of its own over the card; the
+    /// test takes 30%, which is more than it draws, so the floor holds with room.
+    @Test(arguments: [Look(style: .light, contrast: .normal), Look(style: .dark, contrast: .normal)])
+    func theWordsOnABorderedButtonReachFourPointFiveToOneOnTheirFill(_ look: Look) throws {
+        let traits = look.traits
+        let accent = try #require(UIColor(named: "AccentColor"))
+        let fill = blend(accent, alpha: 0.3, over: .secondarySystemGroupedBackground, traits)
+        let words = rgb(NoticeBacking.buttonWords, traits)
+        #expect(ratio(luminance(words), luminance(fill)) >= 4.5, "the words, \(look.testDescription)")
+        // And on the card itself, where the fill ends.
+        #expect(ratio(luminance(words), luminance(rgb(.secondarySystemGroupedBackground, traits))) >= 4.5)
+    }
+
+    /// White words on a prominent button's fill: dark mode uses the notice's
+    /// fill, which is 4.5:1 or more (the dark accent is 3.7:1); light mode keeps
+    /// the system's, which is the accent.
+    @Test func theWhiteWordsOnAProminentButtonReachFourPointFiveToOneInDarkMode() throws {
+        let dark = Look(style: .dark, contrast: .normal).traits
+        let fill = rgb(NoticeBacking.prominentFill, dark)
+        #expect(ratio(luminance((1, 1, 1)), luminance(fill)) >= 4.5)
+        let accentInDark = rgb(try #require(UIColor(named: "AccentColor")), dark)
+        #expect(ratio(luminance((1, 1, 1)), luminance(accentInDark)) < 4.5, "the system's fill is what needed the change")
+        let light = Look(style: .light, contrast: .normal).traits
+        #expect(ratio(luminance((1, 1, 1)), luminance(rgb(try #require(UIColor(named: "AccentColor")), light))) >= 4.5)
+    }
+
     // MARK: No glass
 
     /// The classes of the layers glass draws: the layer that copies and blurs
@@ -144,7 +176,13 @@ struct NoticeBackingTests {
         #expect(try await glassLayers(of: Text(verbatim: "Pill").padding(20).noticeBacking(.capsule)) == 0)
     }
 
-    @Test func noneOfTheSixNoticesIsDrawnOnGlass() async throws {
+    private func spaceCard(_ pause: SpacePause) -> LowSpaceOverlay {
+        LowSpaceOverlay(pause: pause, resume: {}, shutDown: {}, checkAgain: {})
+    }
+
+    /// The six notices and the card that says Android is paused for want of
+    /// space, which is also read over Android's screen.
+    @Test func noneOfTheSixNoticesNorTheSpaceCardIsDrawnOnGlass() async throws {
         let request = try #require(request)
         let banner = AppOpenBanner(
             serial: 1, failure: .tookTooLong, label: "Comet Hop", app: component, component: component, shownAt: Date())
@@ -156,6 +194,8 @@ struct NoticeBackingTests {
             ("camera paused", AnyView(CameraNoticeBanner(notice: .pausedForOtherApps, dismiss: {}))),
             ("app opening", AnyView(AppOpenPill(request: request))),
             ("app failing to open", AnyView(AppOpenFailureBanner(banner: banner, retry: {}, dismiss: {}))),
+            ("space paused", AnyView(spaceCard(SpacePause(freeBytes: 820 * Limits.bytesPerMiB)))),
+            ("space, Android still running", AnyView(spaceCard(SpacePause(freeBytes: 820 * Limits.bytesPerMiB, stage: .notPaused)))),
         ]
         for notice in notices {
             #expect(try await glassLayers(of: notice.view) == 0, "the \(notice.name) notice")

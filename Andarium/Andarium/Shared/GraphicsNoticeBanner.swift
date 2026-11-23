@@ -23,7 +23,7 @@ struct GraphicsNoticeBanner: View {
                     .noticeBodyText()
                     .fixedSize(horizontal: false, vertical: true)
             }
-            Button(GraphicsNotice.dismissLabel, action: dismiss)
+            Button(action: dismiss) { Text(GraphicsNotice.dismissLabel).noticeButtonWords() }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
                 .accessibilityIdentifier("graphics-notice-dismiss")
