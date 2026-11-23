@@ -180,9 +180,9 @@ struct NoticeBackingTests {
         LowSpaceOverlay(pause: pause, resume: {}, shutDown: {}, checkAgain: {})
     }
 
-    /// The six notices and the card that says Android is paused for want of
+    /// The notices and the card that says Android is paused for want of
     /// space, which is also read over Android's screen.
-    @Test func noneOfTheSixNoticesNorTheSpaceCardIsDrawnOnGlass() async throws {
+    @Test func noneOfTheNoticesNorTheSpaceCardIsDrawnOnGlass() async throws {
         let request = try #require(request)
         let banner = AppOpenBanner(
             serial: 1, failure: .tookTooLong, label: "Comet Hop", app: component, component: component, shownAt: Date())
@@ -192,6 +192,10 @@ struct NoticeBackingTests {
             ("heat", AnyView(ThermalNoticeBanner(ask: {}, dismiss: {}))),
             ("camera", AnyView(CameraNoticeBanner(notice: .cameraOff, dismiss: {}))),
             ("camera paused", AnyView(CameraNoticeBanner(notice: .pausedForOtherApps, dismiss: {}))),
+            ("location off", AnyView(LocationNoticeBanner(cause: .off, fix: {}, notNow: {}))),
+            ("location not allowed", AnyView(LocationNoticeBanner(cause: .notAllowed, fix: {}, notNow: {}))),
+            ("location services off", AnyView(LocationNoticeBanner(cause: .servicesOff, fix: {}, notNow: {}))),
+            ("location is on", AnyView(LocationOnBanner())),
             ("app opening", AnyView(AppOpenPill(request: request))),
             ("app failing to open", AnyView(AppOpenFailureBanner(banner: banner, retry: {}, dismiss: {}))),
             ("space paused", AnyView(spaceCard(SpacePause(freeBytes: 820 * Limits.bytesPerMiB)))),

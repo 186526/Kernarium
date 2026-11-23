@@ -429,13 +429,26 @@ the Simulator has no camera and `simctl privacy` cannot grant or revoke one, so
 the denied, restricted and absent states are shown by the preview
 (`-systemCamera` asks the Simulator's own permission).
 
+The notice that Android asked for the location while Location is off is held
+by `LocationNoticeTests` and `LocationReportTests` (`AndariumCoreTests`: when
+it comes and for which cause, once in a run, how long it stays and what the time
+away does to that, the confirmation after Turn On, the count of requests and
+the report's three lines with no position in them), by the hosted
+`LocationNoticeModelTests` (the model on a fake iOS permission and a clock the
+test moves: Turn On asks iOS as Home's switch does, a restart of Android is a
+new run, what VoiceOver is told, the bug report's `andarium/location.txt`, every
+word in every language and none saying GPS, and the notice drawn in a window),
+`SettingsOrderTests` (no Location row in the session's Settings) and by
+`LocationNoticeUITests` of `AndariumPreviewUITests`, which show each state. No
+test reads a real location.
+
 The session's notices stack in one column: the hosted `SessionNoticesTests`
 check their order, their place clear of the statistics capsule and the side keys,
 the scrolling of a column taller than its room and that the application shows
 nothing for memory pressure (no notice on screen, none of its words in any
 language), `NoticeBackingTests` that the notices' words reach 4.5:1 on their
 opaque card in both appearances and with Increase Contrast, that so do the
-words on their buttons, and that none of the six, nor the card that says
+words on their buttons, and that none of the notices, nor the card that says
 Android is paused for lack of space, is drawn over glass (read from the
 layers a window draws), and
 `FoldSessionHostingTests` checks a notice in every pose's HUD. The

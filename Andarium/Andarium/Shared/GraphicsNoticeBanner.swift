@@ -43,9 +43,10 @@ struct GraphicsNoticeBanner: View {
 
 /// The banners over the top of the session when the model has a notice to
 /// show: iOS denying Andarium the network, the guest's graphics memory, the
-/// lowered frame rate and the camera (paused for other apps sharing the
-/// screen, or off when the guest opens it), one below the other in that order,
-/// below the statistics capsule when that is up. The stack is one column at the
+/// lowered frame rate, the camera (paused for other apps sharing the
+/// screen, or off when the guest opens it) and the location (Android asked
+/// for it while Location is off, and the confirmation after Turn On), one
+/// below the other in that order, below the statistics capsule when that is up. The stack is one column at the
 /// top, each banner as wide as its words, clear of the side keys and the
 /// capsule.
 ///
@@ -68,6 +69,7 @@ struct SessionNoticesOverlay: View {
         let failure = model.androidApps.open.banner
         let showing = denial != nil || model.graphicsNotice.isShowing || model.thermalNotice.isShowing
             || model.cameraNoticeShowing || opening != nil || failure != nil
+            || model.locationBanner != nil || model.locationConfirmationShowing
         ViewThatFits(in: .vertical) {
             column(denial: denial, opening: opening, failure: failure)
             ScrollView(.vertical) {
@@ -84,6 +86,8 @@ struct SessionNoticesOverlay: View {
         .animation(.easeInOut(duration: 0.2), value: model.graphicsNotice.isShowing)
         .animation(.easeInOut(duration: 0.2), value: model.thermalNotice.isShowing)
         .animation(.easeInOut(duration: 0.2), value: model.cameraNoticeKind)
+        .animation(.easeInOut(duration: 0.2), value: model.locationBanner)
+        .animation(.easeInOut(duration: 0.2), value: model.locationConfirmationShowing)
         .animation(.easeInOut(duration: 0.2), value: opening)
         .animation(.easeInOut(duration: 0.2), value: failure)
         // The thermal notice's words ask before the frame rate limit goes. The
@@ -143,6 +147,18 @@ struct SessionNoticesOverlay: View {
             }
             if let notice = model.cameraNoticeKind {
                 CameraNoticeBanner(notice: notice) { model.dismissCameraNotice() }
+                    .transition(.move(edge: .top).combined(with: .opacity))
+            }
+            if let cause = model.locationBanner {
+                LocationNoticeBanner(
+                    cause: cause,
+                    fix: { cause == .off ? model.turnOnLocationFromNotice() : model.openSettingsFromLocationNotice() },
+                    notNow: { model.dismissLocationNotice() }
+                )
+                .transition(.move(edge: .top).combined(with: .opacity))
+            }
+            if model.locationConfirmationShowing {
+                LocationOnBanner()
                     .transition(.move(edge: .top).combined(with: .opacity))
             }
         }
