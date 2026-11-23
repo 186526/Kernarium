@@ -90,7 +90,8 @@ final class EdgesShape {
 
     /**
      * Whether the display takes the body: the design's rules of the range, the short edge, the large screen and the room
-     * left for the system bars. A request is refused when this is false; the rules are those of the golden fixture.
+     * left for the system bars, whether the body has a top piece or not. A request is refused when this is false; the
+     * rules are those of the golden fixture.
      */
     static boolean legal(EdgesRequest.Body body, Display display) {
         try {
@@ -117,7 +118,12 @@ final class EdgesShape {
             return false;
         }
         int topBottom = 0;
-        if (body.top != null) {
+        if (body.top == null) {
+            // No piece: the status bar is one stretch between the two corner paddings, and it keeps half the width.
+            if (Math.multiplyExact(2, Math.subtractExact(w, Math.multiplyExact(2, body.pad))) < w) {
+                return false;
+            }
+        } else {
             EdgesRequest.Top t = body.top;
             if (t.h < 1 || t.w < t.h || Math.multiplyExact(4, Math.addExact(t.y, t.h)) > h) {
                 return false;

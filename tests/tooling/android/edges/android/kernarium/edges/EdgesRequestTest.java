@@ -257,6 +257,13 @@ public final class EdgesRequestTest {
         check(!EdgesShape.legal(EdgesRequest.parse(line("top=r:0,0,401,10 bottom=- rt=0 rb=0 pad=0")).body, phone), "399 px open beside an edge piece");
         check(EdgesShape.legal(EdgesRequest.parse(line("top=r:0,0,300,10 bottom=- rt=100 rb=100 pad=100")).body, phone), "padding of 100 beside an edge piece");
         check(!EdgesShape.legal(EdgesRequest.parse(line("top=r:0,0,300,10 bottom=- rt=101 rb=101 pad=101")).body, phone), "padding counts beside an edge piece");
+        // Review R1: with no piece the status bar keeps half the width between the corner paddings, with a band too.
+        check(!EdgesShape.legal(EdgesRequest.parse(line("top=- bottom=- rt=400 rb=400 pad=400")).body, phone), "padding that fills the bar, no piece");
+        check(!EdgesShape.legal(EdgesRequest.parse(line("top=- bottom=322,68 rt=400 rb=400 pad=400")).body, phone), "padding that fills the bar, a band only");
+        check(!EdgesShape.legal(EdgesRequest.parse(line("top=- bottom=- rt=400 rb=400 pad=201")).body, phone), "a padding of 201 leaves 398");
+        check(EdgesShape.legal(EdgesRequest.parse(line("top=- bottom=- rt=400 rb=400 pad=200")).body, phone), "a padding of 200 leaves half");
+        check(EdgesShape.legal(EdgesRequest.parse(line("top=- bottom=322,68 rt=400 rb=400 pad=200")).body, phone), "and with a band");
+        check(EdgesShape.legal(EdgesRequest.parse(line("top=- bottom=- rt=0 rb=0 pad=0")).body, phone), "no radius, no padding");
         // The navigation bar keeps three quarters of the height.
         check(EdgesShape.legal(EdgesRequest.parse(line("top=0,0,300,300 bottom=100,100 rt=0 rb=0 pad=0")).body, phone), "the piece and the band take a quarter of the height");
         check(!EdgesShape.legal(EdgesRequest.parse(line("top=0,0,301,301 bottom=100,100 rt=0 rb=0 pad=0")).body, phone), "a little more than a quarter");

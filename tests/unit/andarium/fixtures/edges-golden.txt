@@ -220,16 +220,16 @@ range	cover-l-x-below	cover	top=l:-1,57,135,78 bottom=372,68 rt=118 rb=118 pad=3
 range	cover-l-x-above	cover	top=l:798,57,135,78 bottom=372,68 rt=118 rb=118 pad=35	top=l:798,57,135,78 bottom=372,68 rt=118 rb=118 pad=35	5b5313a9	refused:range
 
 # The largest shapes: the piece at its widest, the band as wide as the display, the radii at half the short
-# side, with the padding at the larger radius where the room allows.
+# side, with the padding at a quarter of the width, the most a status bar with no piece leaves half the width to.
 shape	phone-widest	phone	top=0,0,603,1 bottom=804,1 rt=0 rb=0 pad=0	top=0,0,603,1 bottom=804,1 rt=0 rb=0 pad=0	8be194ab	M -302,0 H 302 V 1 H -302 Z @bottom M -402,-1 H 402 V 0 H -402 Z	0,0,0
-shape	phone-round	phone	top=- bottom=- rt=402 rb=402 pad=402	top=- bottom=- rt=402 rb=402 pad=402	aad3b788	-	402,402,402
-range	phone-round-above	phone	top=- bottom=- rt=403 rb=403 pad=402	top=- bottom=- rt=403 rb=403 pad=402	3d3e2b37	refused:range
+shape	phone-round	phone	top=- bottom=- rt=402 rb=402 pad=201	top=- bottom=- rt=402 rb=402 pad=201	4fea9c52	-	402,402,201
+range	phone-round-above	phone	top=- bottom=- rt=403 rb=403 pad=201	top=- bottom=- rt=403 rb=403 pad=201	19f3a0b5	refused:range
 shape	phone-odd-widest	phone-odd	top=0,0,294,1 bottom=393,1 rt=0 rb=0 pad=0	top=0,0,294,1 bottom=393,1 rt=0 rb=0 pad=0	e616de43	M -147.5,0 H 147.5 V 1 H -147.5 Z @bottom M -196.5,-1 H 196.5 V 0 H -196.5 Z	0,0,0
-shape	phone-odd-round	phone-odd	top=- bottom=- rt=196 rb=196 pad=196	top=- bottom=- rt=196 rb=196 pad=196	e59e70e5	-	196,196,196
-range	phone-odd-round-above	phone-odd	top=- bottom=- rt=197 rb=197 pad=196	top=- bottom=- rt=197 rb=197 pad=196	06ac05c8	refused:range
+shape	phone-odd-round	phone-odd	top=- bottom=- rt=196 rb=196 pad=98	top=- bottom=- rt=196 rb=196 pad=98	f30d0bd1	-	196,196,98
+range	phone-odd-round-above	phone-odd	top=- bottom=- rt=197 rb=197 pad=98	top=- bottom=- rt=197 rb=197 pad=98	8cd62ee0	refused:range
 shape	cover-widest	cover	top=0,0,699,1 bottom=932,1 rt=0 rb=0 pad=0	top=0,0,699,1 bottom=932,1 rt=0 rb=0 pad=0	e125cb9e	M -350,0 H 350 V 1 H -350 Z @bottom M -466,-1 H 466 V 0 H -466 Z	0,0,0
-shape	cover-round	cover	top=- bottom=- rt=466 rb=466 pad=466	top=- bottom=- rt=466 rb=466 pad=466	13730dbd	-	466,466,466
-range	cover-round-above	cover	top=- bottom=- rt=467 rb=467 pad=466	top=- bottom=- rt=467 rb=467 pad=466	450c98b5	refused:range
+shape	cover-round	cover	top=- bottom=- rt=466 rb=466 pad=233	top=- bottom=- rt=466 rb=466 pad=233	b1315009	-	466,466,233
+range	cover-round-above	cover	top=- bottom=- rt=467 rb=467 pad=233	top=- bottom=- rt=467 rb=467 pad=233	d49f86c8	refused:range
 
 # --- bodies that parse and that the helper refuses at a display ---
 # A top piece or a band needs a portrait display below 600 dp of smallest width; the iPad, the inner display and
@@ -241,13 +241,19 @@ range	landscape-top	landscape	top=0,28,189,73 bottom=- rt=124 rb=124 pad=37	top=
 range	landscape-band	landscape	top=- bottom=322,68 rt=124 rb=124 pad=37	top=- bottom=322,68 rt=124 rb=124 pad=37	ed789f9e	refused:range
 shape	landscape-corners	landscape	top=- bottom=- rt=124 rb=124 pad=37	top=- bottom=- rt=124 rb=124 pad=37	c73cfa35	-	124,124,37
 # Room for the status bar: a piece the display's whole width, a piece that touches both edges, a piece with
-# less than an eighth of the width left on a side, a piece on one edge that leaves less than half the width.
+# less than an eighth of the width left on a side, a piece on one edge that leaves less than half the width, and
+# with no piece a padding that leaves less than half the width between the corners.
 range	room-full-width	phone	top=0,28,804,73 bottom=- rt=124 rb=124 pad=37	top=0,28,804,73 bottom=- rt=124 rb=124 pad=37	fbc547a4	refused:range
 range	room-both-edges-anchored	phone	top=l:0,28,804,73 bottom=- rt=124 rb=124 pad=37	top=l:0,28,804,73 bottom=- rt=124 rb=124 pad=37	d99aef73	refused:range
 range	room-narrow-side	phone	top=0,28,580,73 bottom=- rt=124 rb=124 pad=37	top=0,28,580,73 bottom=- rt=124 rb=124 pad=37	2daab466	refused:range
 range	room-pad-eats-side	phone	top=0,28,400,73 bottom=- rt=402 rb=402 pad=400	top=0,28,400,73 bottom=- rt=402 rb=402 pad=400	4220759e	refused:range
 range	room-edge-piece-too-wide	cover	top=r:0,57,500,78 bottom=- rt=118 rb=118 pad=35	top=r:0,57,500,78 bottom=- rt=118 rb=118 pad=35	9313cd53	refused:range
 range	room-edge-piece-pad	cover	top=r:0,57,135,78 bottom=- rt=400 rb=400 pad=400	top=r:0,57,135,78 bottom=- rt=400 rb=400 pad=400	e2cff4b2	refused:range
+range	room-corners-pad-fills-bar	phone	top=- bottom=- rt=402 rb=402 pad=402	top=- bottom=- rt=402 rb=402 pad=402	aad3b788	refused:range
+range	room-corners-pad-just-over	phone	top=- bottom=- rt=402 rb=402 pad=202	top=- bottom=- rt=402 rb=402 pad=202	da0395c4	refused:range
+range	room-band-pad-fills-bar	phone	top=- bottom=322,68 rt=402 rb=402 pad=402	top=- bottom=322,68 rt=402 rb=402 pad=402	6c6d85bb	refused:range
+range	room-corners-odd-pad-fills-bar	phone-odd	top=- bottom=- rt=196 rb=196 pad=196	top=- bottom=- rt=196 rb=196 pad=196	e59e70e5	refused:range
+range	room-corners-cover-pad-fills-bar	cover	top=- bottom=- rt=466 rb=466 pad=466	top=- bottom=- rt=466 rb=466 pad=466	13730dbd	refused:range
 # Vertical room: the piece and the band together keep a quarter of the height at most.
 range	room-vertical	phone	top=0,300,189,73 bottom=322,68 rt=124 rb=124 pad=37	top=0,300,189,73 bottom=322,68 rt=124 rb=124 pad=37	0b00d20e	refused:range
 range	band-too-deep	phone	top=0,28,189,73 bottom=322,110 rt=124 rb=124 pad=37	top=0,28,189,73 bottom=322,110 rt=124 rb=124 pad=37	97764023	refused:range
