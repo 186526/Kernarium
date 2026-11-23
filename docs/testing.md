@@ -358,7 +358,13 @@ connection lines and its failed stills) against the golden slots there, which
 `runtime-stall-record` and `runtime-session-record` check the runtime's writers
 against, and that the record quotes no identity value (`runtime-session-record`);
 and the notice that iOS denies the network, from the path's mapping to
-the watcher's start and stop on a fake path source);
+the watcher's start and stop on a fake path source; and the background media
+logic: a guest's stored background mode, the rule of what counts as media
+playback (a vector for each condition and each expected case), the Now Playing
+plan with the sanitiser of the guest's text, the parser of `dumpsys
+media_session` against Android's own output in `tests/unit/andarium/fixtures`
+and against broken, truncated and oversized text, and the pause controller's
+media phase on fake effects and timers);
 `andarium-motion-protocol`, `andarium-device-orientation`,
 `andarium-haptics-protocol`, `andarium-haptics-player`,
 `andarium-thermal-protocol` (the MODERATE record included),
