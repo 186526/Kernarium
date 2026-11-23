@@ -435,11 +435,12 @@ the scrolling of a column taller than its room and that the application shows
 nothing for memory pressure (no notice on screen, none of its words in any
 language), `NoticeBackingTests` that the notices' words reach 4.5:1 on their
 opaque card in both appearances and with Increase Contrast, that so do the
-words on their buttons (the white words on a prominent button, drawn on the
-screen reader card, in dark mode), that the column keeps the shadow of the
-cards it scrolls in view, and that none of the six notices, nor any of the
-three cards over Android's screen (the space card, the screen reader card and
-the busy card), is drawn over glass (read from the layers a window draws), and
+words on their buttons (the white words on the screen reader card's prominent
+button, read from the pixels the window draws), that the column keeps the
+shadow of the cards it scrolls in view, and that none of the six notices, nor
+any of the three cards over Android's screen (the space card, the screen reader
+card and the busy card), is drawn over glass (read from the layers a window
+draws), and
 `FoldSessionHostingTests` checks a notice in every pose's HUD. The
 runtime's own answer to memory pressure and the reports of it are checked by
 `runtime-memory-pressure-response`, `runtime-memory-pressure-exit` (a report
