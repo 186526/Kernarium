@@ -5,9 +5,8 @@ import Foundation
 // Where Andarium puts its pieces on a display that folds (the iPhone Duo).
 // Every decision here is a pure function of what the system reports: the
 // window, its safe area, the hinge and the regions the system reserves; the
-// session's plan also takes the person's "Whole screen" and
-// whether the session defers the bottom edge's system gesture
-// (`SessionPlan`). The application only reads those and draws the answers; a
+// session's plan also takes the person's "Whole screen" and whether the
+// session defers the bottom edge's system gesture (`SessionPlan`). The application only reads those and draws the answers; a
 // display that does not fold reports no hinge, has no pose here, and keeps the
 // layouts it always had.
 
@@ -86,17 +85,28 @@ public struct FoldReading: Equatable, Sendable {
         return area
     }
 
-    /// The area the guest's display may take in a session. On the inner
-    /// display it is the whole display: the status bar is hidden, and the
-    /// strip the home indicator keeps at the foot of the safe area goes to the
-    /// guest too. The plan gives the guest the strip only where the session
-    /// defers the bottom edge's system gesture
+    /// The area the guest's display may take in a session, on either display:
+    /// the strip the home indicator keeps at the foot of the safe area goes to
+    /// the guest too. On the inner display it is the whole display, the status
+    /// bar being hidden. On the cover it is the safe area carried down to the
+    /// window's bottom edge, so the strip the camera keeps stays beside the
+    /// guest. The plan gives the guest the strip only where the session defers
+    /// the bottom edge's system gesture
     /// (`SessionGestureDeferral.defersBottomEdge`), so that a swipe from the
-    /// bottom reaches the guest. Andarium's own pieces stay in
-    /// `sessionSafeArea`. The cover keeps its safe area, beside its camera's
-    /// strip and above the home indicator, as an iPhone does.
+    /// bottom reaches the guest; Andarium's own pieces stay in
+    /// `sessionSafeArea`. The plan's guest is smaller where the device stands
+    /// bent turned: the upper half does not reach the bottom edge.
     public var sessionGuestArea: CGRect {
-        pose.isInner ? window : sessionSafeArea
+        switch pose {
+        case .plain:
+            return sessionSafeArea
+        case .upright, .turned:
+            return window
+        case .cover:
+            var area = sessionSafeArea
+            area.size.height = max(0, window.maxY - area.minY)
+            return area
+        }
     }
 }
 
@@ -153,18 +163,26 @@ public enum FoldPose: Equatable, Sendable {
 /// The session on a display that folds: where the guest, the side keys and the
 /// statistics go, each as a rectangle in window coordinates.
 ///
-/// - Cover: the guest is today's phone, 382 points wide. The strip the camera
-///   keeps beside it holds the side keys, always open in one column, and the
-///   statistics above them. Notices hang from the guest's top.
-/// - Inner, upright, bent or flat: the guest fills the whole display across
-///   both halves (`FoldReading.sessionGuestArea`), so the hinge never resizes
-///   Android. The keys stay on the edge of the session's safe area, closed
-///   until tapped. Bent, the statistics and the notices hang from the top of
-///   the trailing half; flat, from the top of the safe area.
-/// - Inner, turned, flat: the guest fills the whole display, with the keys on
-///   the edge of the safe area and the statistics and notices at its top.
+/// With "Whole screen" on and the bottom edge deferred, the guest takes the
+/// whole of each display (`FoldReading.sessionGuestArea`), the strip the home
+/// indicator keeps included; with it off, or where the bottom edge is not
+/// deferred, it stays in the session's safe area. Andarium's own pieces stay in
+/// the safe area either way.
+///
+/// - Cover: the guest is today's phone, 382 points wide, the strip beside it
+///   kept for the camera. The strip holds the side keys, always open in one
+///   column, and the statistics above them. Notices hang from the safe area's
+///   top.
+/// - Inner, upright, bent or flat: the guest is one display across both
+///   halves, so the hinge never resizes Android. The keys stay on the edge of
+///   the session's safe area, closed until tapped. Bent, the statistics and the
+///   notices hang from the top of the trailing half; flat, from the top of the
+///   safe area.
+/// - Inner, turned, flat: the guest is the whole display, with the keys on the
+///   edge of the safe area and the statistics and notices at its top.
 /// - Inner, turned, bent (standing like a laptop): the guest takes the upper
-///   half; the lower half, on the table, is a deck with the keys in one row
+///   half, which does not reach the bottom edge, so the switch changes nothing
+///   here; the lower half, on the table, is a deck with the keys in one row
 ///   and the statistics and notices above them, clear of the home indicator.
 public struct SessionPlan: Equatable, Sendable {
     public enum Keys: Equatable, Sendable {
@@ -200,10 +218,10 @@ public struct SessionPlan: Equatable, Sendable {
 
     /// Nil where the display does not fold: the session is then laid out as
     /// it always was. `wholeScreen` is whether the guest takes the whole
-    /// inner display, the home indicator's strip included: Home's "Use the
-    /// whole inner screen", given only where the session defers the bottom
-    /// edge's system gesture. Without it the guest stays above the strip, in
-    /// the session's safe area, as it does on an iPhone.
+    /// display, the home indicator's strip included, on the cover and on the
+    /// inner display: Home's "Whole screen", given only where the session
+    /// defers the bottom edge's system gesture. Without it the guest stays
+    /// above the strip, in the session's safe area, as it does on an iPhone.
     public init?(_ reading: FoldReading, wholeScreen: Bool = WholeScreenPreference.defaultIsOn) {
         let pose = reading.pose
         guard pose.folds else { return nil }

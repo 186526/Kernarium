@@ -29,10 +29,10 @@ public struct ScreenEdges: OptionSet, Hashable, Sendable {
 /// that does not fill the screen, the session takes no part and the screen
 /// keeps its own preference.
 ///
-/// On the inner display of a folding iPhone the guest's display takes the strip
-/// the home indicator keeps only where the bottom edge is deferred
-/// (`defersBottomEdge`, `SessionPlan`): a swipe from the bottom reaches the
-/// guest only there.
+/// On a folding iPhone, on the cover and the inner display, the guest's display
+/// takes the strip the home indicator keeps only where the bottom edge is
+/// deferred (`defersBottomEdge`, `SessionPlan`): a swipe from the bottom
+/// reaches the guest only there.
 public struct SessionGestureDeferral: Equatable, Sendable {
     /// The edges to defer, or nil where the session does not decide.
     public let deferredEdges: ScreenEdges?

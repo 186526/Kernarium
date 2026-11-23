@@ -167,8 +167,8 @@ struct RowDivider: View {
 /// choices (`ResolutionRow`); Storage states what the guest holds of its
 /// capacity under a bar, with Resize; Snapshots states how many there are and
 /// the space they use, with Manage opening them. Where the display folds,
-/// the switch that gives the guest the whole inner screen follows Resolution,
-/// which it changes the pixels of (`WholeScreenRow`).
+/// the switch that gives the guest the whole screen follows Resolution, which
+/// it changes the pixels of (`WholeScreenRow`), on either display.
 struct SystemSection: View {
     @Environment(AppModel.self) private var model
 

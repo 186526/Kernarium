@@ -106,6 +106,7 @@ struct WholeScreenSwitchTests {
     private static let poses: [(String, FoldReading?)] = [
         ("an iPhone, an iPad or a Mac (no hinge)", nil),
         ("cover", FoldSessionHostingTests.Pose.cover.reading),
+        ("cover, turned", FoldSessionHostingTests.Pose.coverTurned.reading),
         ("upright, book", FoldSessionHostingTests.Pose.uprightBook.reading),
         ("upright, flat", FoldSessionHostingTests.Pose.uprightFlat.reading),
         ("turned, book (standing)", FoldSessionHostingTests.Pose.turnedBook.reading),
@@ -127,26 +128,28 @@ struct WholeScreenSwitchTests {
 
     /// The row is Resolution's neighbour: after it and before Storage, in the group of the machine's system. It
     /// needs a machine, as Resolution does, so Home before one exists has none.
-    @Test func theRowFollowsResolutionAndNeedsAMachine() async throws {
-        let home = try await HomeHost(model(fold: FoldSessionHostingTests.Pose.uprightFlat.reading))
+    @Test(arguments: [FoldSessionHostingTests.Pose.cover, .uprightFlat])
+    func theRowFollowsResolutionAndNeedsAMachine(_ pose: FoldSessionHostingTests.Pose) async throws {
+        let home = try await HomeHost(model(fold: pose.reading))
         let labels = try await home.settled().map(\.label)
         home.end()
         let at = { (prefix: String) in labels.firstIndex { $0.hasPrefix(prefix) } ?? Int.max }
-        #expect(at("Resolution") < at(Self.title), "the order is \(labels)")
-        #expect(at(Self.title) < at("Storage"), "the order is \(labels)")
-        let without = model(fold: FoldSessionHostingTests.Pose.uprightFlat.reading)
+        #expect(at("Resolution") < at(Self.title), "\(pose): the order is \(labels)")
+        #expect(at(Self.title) < at("Storage"), "\(pose): the order is \(labels)")
+        let without = model(fold: pose.reading)
         without.guest = nil
         let welcome = try await HomeHost(without)
         defer { welcome.end() }
         let before = try await welcome.settled().map(\.label)
-        #expect(!before.contains(Self.title), "\(before)")
+        #expect(!before.contains(Self.title), "\(pose): \(before)")
     }
 
     /// VoiceOver reaches the row as one element: its switch, which states its value and toggles, and carries the
     /// title. The words beside it are for the eye, and no second stop is called by the title; the note and its
     /// button of Settings' row are gone.
-    @Test func voiceOverReachesTheRowAsItsSwitchAlone() async throws {
-        let model = model(fold: FoldSessionHostingTests.Pose.uprightFlat.reading)
+    @Test(arguments: [FoldSessionHostingTests.Pose.cover, .uprightFlat])
+    func voiceOverReachesTheRowAsItsSwitchAlone(_ pose: FoldSessionHostingTests.Pose) async throws {
+        let model = model(fold: pose.reading)
         let home = try await HomeHost(model)
         defer { home.end() }
         let elements = try await home.settled()

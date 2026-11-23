@@ -2,13 +2,14 @@
 
 import Foundation
 
-/// Home's "Whole screen" on a folding iPhone (`SessionPlan`),
-/// kept for the install across launches.
+/// Home's "Whole screen" on a folding iPhone (`SessionPlan`), for the cover
+/// and the inner display alike, kept for the install across launches.
 ///
 /// It is a stored value of its own, so it never rewrites the stored display
 /// options (`DisplayOptions`).
 public struct WholeScreenPreference {
-    /// The stored value's key in the defaults database.
+    /// The stored value's key in the defaults database. It keeps the name from
+    /// before the switch covered both displays, so an install keeps its value.
     public static let key = "andarium.wholeInnerDisplay"
 
     /// What a fresh install and an update that stored nothing start with: the
@@ -31,7 +32,7 @@ public struct WholeScreenPreference {
 
     /// How a launch begins.
     public struct Launch: Equatable, Sendable {
-        /// Whether the guest takes the whole inner screen from the start.
+        /// Whether the guest takes the whole screen from the start.
         public var isOn: Bool
         /// Whether what the person sets from here on is kept. A harness's
         /// launch decides for its run alone, so what the person chose stays.

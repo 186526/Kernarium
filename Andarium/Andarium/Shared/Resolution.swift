@@ -94,11 +94,11 @@ struct ResolutionRow: View {
     }
 }
 
-/// Whether the guest takes the whole inner screen of a folding iPhone, the
-/// strip the home indicator keeps included, where the run defers the bottom
-/// edge's system gesture (`SessionPlan`). It follows the resolution it changes
-/// the pixels of, in the same group, and is drawn only where the display
-/// folds. The guest's display is sized when Android starts and Home shows only
+/// Whether the guest takes the whole screen of a folding iPhone, the strip the
+/// home indicator keeps included, on the cover and on the inner display, where
+/// the run defers the bottom edge's system gesture (`SessionPlan`). It follows
+/// the resolution it changes the pixels of, in the same group, and is drawn
+/// in every pose of a display that folds, and only there. The guest's display is sized when Android starts and Home shows only
 /// while no guest runs, so a change applies at the next start, as a
 /// resolution's does. It is an option row: VoiceOver reads the switch, which
 /// carries the title, and no second stop.

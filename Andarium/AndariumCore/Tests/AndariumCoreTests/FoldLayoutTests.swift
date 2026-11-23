@@ -154,10 +154,21 @@ struct FoldPoseTests {
             #expect(reading(pose).sessionGuestArea == reading(pose).window)
             #expect(reading(pose, statusBarHidden: false).sessionGuestArea == reading(pose).window)
         }
-        // The cover keeps its safe area: the camera's strip and the home
-        // indicator, as an iPhone does.
-        #expect(reading(.cover).sessionGuestArea == rect(0, 0, 382, 644))
-        #expect(reading(.coverLeadingStrip).sessionGuestArea == rect(84, 0, 594, 432))
+    }
+
+    @Test func onTheCoverTheGuestMayTakeTheSafeAreaDownToTheBottomEdgeAndNoFurtherAside() {
+        // The strip the home indicator keeps, and nothing of the camera's: the
+        // strip beside the camera stays beside the guest, in either turn.
+        #expect(reading(.cover).sessionGuestArea == rect(0, 0, 382, 678))
+        #expect(reading(.cover, statusBarHidden: false).sessionGuestArea == rect(0, 0, 382, 678))
+        #expect(reading(.coverLeadingStrip).sessionGuestArea == rect(84, 0, 594, 466))
+        for pose in [Pose.cover, .coverLeadingStrip] {
+            let read = reading(pose)
+            let safe = read.sessionSafeArea
+            let area = read.sessionGuestArea
+            #expect(area.minX == safe.minX && area.maxX == safe.maxX && area.minY == safe.minY, "\(pose)")
+            #expect(area.maxY == read.window.maxY, "\(pose)")
+        }
     }
 }
 
@@ -180,25 +191,55 @@ struct SessionPlanTests {
 
     @Test func theCoverKeepsTodaysPhoneAndPutsTheKeysInTheStrip() throws {
         let plan = try plan(.cover)
-        #expect(plan.guest == rect(0, 0, 382, 644))
+        // The guest takes the home indicator's strip too, 382 x 678 points.
+        #expect(plan.guest == rect(0, 0, 382, 678))
         // The strip below the system's block at its top, to the home
         // indicator's edge: 84 x 558 points, as the design draws it.
         #expect(plan.keys == .rail(rect(382, 86, 84, 558)))
-        // Notices hang from the guest's top.
-        #expect(plan.hud == plan.guest)
+        // Notices hang from the safe area's top, which is the guest's.
+        #expect(plan.hud == rect(0, 0, 382, 644))
+        #expect(plan.hud.minY == plan.guest.minY)
+        #expect(plan.controls == rect(0, 0, 382, 644))
+    }
+
+    @Test func theCoverWithoutTheSwitchIsTodaysPhoneAboveTheHomeIndicator() throws {
+        let off = try #require(SessionPlan(reading(.cover), wholeScreen: false))
+        #expect(off.guest == rect(0, 0, 382, 644))
+        #expect(off.keys == .rail(rect(382, 86, 84, 558)))
+        #expect(off.hud == off.guest)
     }
 
     @Test func theRailStartsBelowWhateverTheSystemKeepsAtTheStripsTop() throws {
         // With the status bar shown the system's block is 174 points tall.
         let plan = try plan(.cover, statusBarHidden: false)
         #expect(plan.keys == .rail(rect(382, 178, 84, 466)))
-        #expect(plan.guest == rect(0, 0, 382, 644))
+        #expect(plan.guest == rect(0, 0, 382, 678))
     }
 
     @Test func aStripOnTheLeadingSideHoldsTheRailThere() throws {
         let plan = try plan(.coverLeadingStrip)
-        #expect(plan.guest == rect(84, 0, 594, 432))
+        #expect(plan.guest == rect(84, 0, 594, 466))
         #expect(plan.keys == .rail(rect(0, 86, 84, 346)))
+        #expect(plan.controls == rect(84, 0, 594, 432))
+    }
+
+    @Test func theCoverTakesTheBottomStripInEachTurnAndOnlyWithTheSwitch() throws {
+        for pose in [Pose.cover, .coverLeadingStrip] {
+            let read = reading(pose)
+            let safe = read.sessionSafeArea
+            let on = try #require(SessionPlan(read, wholeScreen: true))
+            let off = try #require(SessionPlan(read, wholeScreen: false))
+            // On, the guest reaches the display's bottom edge and no strip beside the camera.
+            #expect(on.guest.maxY == read.window.maxY, "\(pose)")
+            #expect(on.guest.minX == safe.minX && on.guest.maxX == safe.maxX, "\(pose)")
+            // Off, the guest is the safe area, as on an iPhone.
+            #expect(off.guest == safe, "\(pose)")
+            // The switch resizes the guest, once, whichever way it goes.
+            #expect(SessionPlan.resizesGuest(from: off, to: on), "\(pose)")
+            #expect(SessionPlan.resizesGuest(from: on, to: off), "\(pose)")
+            // The keys' rail ends where the safe area does, above the strip.
+            if case .rail(let rail) = on.keys { #expect(rail.maxY == safe.maxY, "\(pose)") }
+        }
     }
 
     @Test func aCoverWithNoStripHasNoRail() throws {
@@ -360,18 +401,34 @@ struct SessionPlanTests {
         #expect(try plan(.upright(bent: true)).guest == rect(0, 0, 951, 635))
         #expect(try plan(.turned(bent: false)).guest == rect(0, 0, 669, 917))
         #expect(try plan(.turned(bent: false)).hud == rect(0, 0, 669, 917))
-        // Standing and on the cover nothing changes either way.
+        #expect(try plan(.cover).guest == rect(0, 0, 382, 644))
+        #expect(try plan(.coverLeadingStrip).guest == rect(84, 0, 594, 432))
+        // Standing nothing changes either way: the upper half does not reach the bottom edge.
         #expect(try plan(.turned(bent: true)) == self.plan(.turned(bent: true)))
-        #expect(try plan(.cover) == self.plan(.cover))
         // Turning it on or off resizes Android.
         #expect(SessionPlan.resizesGuest(from: try plan(.upright(bent: false)), to: try self.plan(.upright(bent: false))))
+        #expect(SessionPlan.resizesGuest(from: try plan(.cover), to: try self.plan(.cover)))
+    }
+
+    @Test func theSwitchChangesTheGuestInEveryPoseButStanding() throws {
+        for pose in allPoses {
+            let read = reading(pose)
+            let on = try #require(SessionPlan(read, wholeScreen: true))
+            let off = try #require(SessionPlan(read, wholeScreen: false))
+            if case .turned(bent: true) = pose {
+                #expect(on == off, "\(pose)")
+            } else {
+                #expect(on.guest != off.guest, "\(pose)")
+                #expect(on.guest.maxY == read.window.maxY, "\(pose)")
+            }
+        }
     }
 
     @Test func theGuestsSizeInEachPoseIsWhatAndroidIsToldAt160DotsAPoint() throws {
         // Android sees sw382, sw951 (669 tall) and sw669 (951 or 455.5 tall):
-        // on the inner display the whole display, the home indicator's strip
-        // included.
-        #expect(try plan(.cover).guest.size == CGSize(width: 382, height: 644))
+        // on either display the whole display, the home indicator's strip
+        // included, and on the cover beside the camera's strip.
+        #expect(try plan(.cover).guest.size == CGSize(width: 382, height: 678))
         #expect(try plan(.upright(bent: true)).guest.size == CGSize(width: 951, height: 669))
         #expect(try plan(.turned(bent: false)).guest.size == CGSize(width: 669, height: 951))
         #expect(try plan(.turned(bent: true)).guest.size == CGSize(width: 669, height: 455.5))

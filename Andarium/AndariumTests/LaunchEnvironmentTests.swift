@@ -192,7 +192,7 @@ struct LaunchEnvironmentTests {
         #expect(!person.translatedLibrariesDecidedByLaunch)
     }
 
-    /// The model the application builds: a harness launch (one that states any setting) starts the whole inner
+    /// The model the application builds: a harness launch (one that states any setting) starts the whole
     /// screen on the default and keeps nothing, and the person's own launch reads what is stored.
     @MainActor
     @Test func theModelOfAHarnessLaunchDoesNotInheritTheWholeScreenChoice() {

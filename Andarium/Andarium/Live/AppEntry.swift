@@ -157,8 +157,8 @@ struct AppEntry {
         // unless the launch is a harness's, which decides for its run alone
         // (`StatsPreference.launch`).
         let stats = StatsPreference().launch(for: launch)
-        // Whether the guest takes the whole inner screen of a folding iPhone
-        // is the person's last choice, unless the launch is a harness's and
+        // Whether the guest takes the whole screen of a folding iPhone is the
+        // person's last choice, unless the launch is a harness's and
         // decides for its run alone (`WholeScreenPreference.launch`).
         let whole = WholeScreenPreference().launch(automated: !launch.isEmpty)
         model.wholeScreen = whole.isOn

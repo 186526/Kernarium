@@ -257,10 +257,10 @@ final class AppModel {
     var sessionPlan: SessionPlan? {
         fold.flatMap { SessionPlan($0, wholeScreen: wholeScreen && sessionDefersBottomEdge) }
     }
-    /// Home's "Whole screen" on a folding iPhone: the guest
-    /// takes the strip the home indicator keeps too, where the session defers
-    /// the bottom edge (`sessionDefersBottomEdge`). Kept for the install
-    /// (`WholeScreenPreference`).
+    /// Home's "Whole screen" on a folding iPhone, on the cover and on the
+    /// inner display: the guest takes the strip the home indicator keeps too,
+    /// where the session defers the bottom edge (`sessionDefersBottomEdge`).
+    /// Kept for the install (`WholeScreenPreference`).
     var wholeScreen = WholeScreenPreference.defaultIsOn
     /// The launch decided the switch for its own run, so what the person
     /// stored stays (`WholeScreenPreference.launch`).

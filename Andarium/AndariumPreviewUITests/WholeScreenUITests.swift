@@ -40,12 +40,12 @@ final class WholeScreenUITests: XCTestCase {
         try XCTSkipUnless(onTheDuo, "only the iPhone Duo folds, and shows the row")
         let app = launchHome()
         let toggle = rowSwitch(in: app)
-        XCTAssertTrue(toggle.waitForExistence(timeout: 10), "Home has no switch for the whole inner screen")
+        XCTAssertTrue(toggle.waitForExistence(timeout: 10), "Home has no switch for the whole screen")
         XCTAssertEqual(toggle.label, Self.title)
         XCTAssertNotNil(toggle.value as? String, "the switch states no value")
         XCTAssertTrue(toggle.isHittable, "the switch is not on the screen")
         // No note and no button for one: the title is the switch's label and nothing else of the row is a stop.
-        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "whole inner")).count, 0)
+        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "whole screen")).count, 0)
         XCTAssertFalse(app.staticTexts["Available for iPhone Duo"].exists)
         // It follows Resolution's Change button and comes before Storage's Resize: the row is in that group.
         let resolution = app.buttons["home-resolution-change"]
@@ -59,7 +59,7 @@ final class WholeScreenUITests: XCTestCase {
         try XCTSkipUnless(onTheDuo, "only the iPhone Duo folds, and shows the row")
         let app = launchHome()
         let row = rowSwitch(in: app)
-        XCTAssertTrue(row.waitForExistence(timeout: 10), "Home has no switch for the whole inner screen")
+        XCTAssertTrue(row.waitForExistence(timeout: 10), "Home has no switch for the whole screen")
         // The row is one element, which reads the switch's value; the switch inside it takes the touch and states
         // the value first.
         let control = row.switches.firstMatch
