@@ -20,7 +20,10 @@ its contract that a reader of the files can state and the image build cannot:
   quarantine and crash recovery (the engine is killed at each step a run can end at);
 - the glue (EdgesApplier, EdgesJobService, BootReceiver, PreferencesStore) compiles against stand-ins shaped
   after the platform's declarations (edges_platform_stubs.py), which proves its names and types and nothing of
-  its behaviour: that is the guest test's.
+  its behaviour: that is the guest test's. The job and boot callbacks also run (edges_glue/GlueTest) against
+  stand-ins that record what they are asked, for what the guest test cannot easily force: their order (the
+  successor watch before the running job is released, the watch armed before readiness is advertised) and their
+  user guard.
 
 Skipped (status 77) where the host has no JDK.
 """
@@ -45,6 +48,7 @@ OVERLAY = REPOSITORY / "android" / "lineage-24" / "overlay"
 MODULE = OVERLAY / "edges"
 SOURCES = MODULE / "src" / "android" / "kernarium" / "edges"
 TESTS = HERE / "edges" / "android" / "kernarium" / "edges"
+GLUE_TESTS = HERE / "edges_glue" / "android" / "kernarium" / "edges"
 GOLDEN = REPOSITORY / "tests" / "unit" / "andarium" / "fixtures" / "edges-golden.txt"
 POLICY = OVERLAY / "sepolicy" / "system_ext" / "private"
 MAKEFILE = OVERLAY / "lineage_andarium.mk"
@@ -53,6 +57,7 @@ PLATFORM_FREE = {"EdgesRequest.java", "EdgesShape.java", "EdgesVerifier.java", "
 GLUE = {"EdgesApplier.java", "EdgesJobService.java", "BootReceiver.java", "PreferencesStore.java"}
 # The test classes that run, each printing PASS.
 MAINS = ("EdgesRequestTest", "EdgesVerifierTest", "EdgesEngineTest")
+GLUE_MAIN = "GlueTest"
 ANDROID = "{http://schemas.android.com/apk/res/android}"
 PACKAGE = "android.kernarium.edges"
 SKIP = 77
@@ -294,6 +299,22 @@ def main() -> int:
                         *(str(path) for path in stubs), *(str(SOURCES / name) for name in sorted(PLATFORM_FREE | GLUE))])
         if compiled.returncode != 0:
             print(f"FAIL: javac of the glue against the platform's stand-ins:\n{compiled.stdout}", file=sys.stderr)
+            return 1
+        # The callbacks run against stand-ins that record what they are asked.
+        behaviour_classes = base / "behaviour"
+        behaviour_classes.mkdir()
+        behaviour_stubs = edges_platform_stubs.write_stubs(base / "behaviour-stubs", behaviour=True)
+        compiled = run([javac, "-Xlint:all", "-Werror", "-encoding", "UTF-8", "-d", str(behaviour_classes),
+                        *(str(path) for path in behaviour_stubs),
+                        *(str(SOURCES / name) for name in sorted(PLATFORM_FREE | GLUE)),
+                        *(str(path) for path in sorted(GLUE_TESTS.glob("*.java")))])
+        if compiled.returncode != 0:
+            print(f"FAIL: javac of the glue's callback test:\n{compiled.stdout}", file=sys.stderr)
+            return 1
+        ran = run([java, "-cp", str(behaviour_classes), f"android.kernarium.edges.{GLUE_MAIN}"])
+        print(ran.stdout, end="")
+        if ran.returncode != 0 or not ran.stdout.rstrip().endswith("PASS"):
+            print(f"FAIL: {GLUE_MAIN}", file=sys.stderr)
             return 1
         for main_class in MAINS:
             ran = run([java, f"-Dedges.golden={GOLDEN}", "-cp", str(classes), f"android.kernarium.edges.{main_class}"])

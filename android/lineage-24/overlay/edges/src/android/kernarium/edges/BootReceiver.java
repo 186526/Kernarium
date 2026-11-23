@@ -8,8 +8,10 @@ import android.os.UserHandle;
 import android.util.Log;
 
 /**
- * At each boot: arms the job, restores from a trial that a crash left, and answers {@code n=boot}. It never commits a
- * request; the host sends its own. Outside the system user it does nothing, and so does the engine.
+ * At each boot: arms the job first, then restores from a trial that a crash left and answers {@code n=boot}, then reads
+ * the key once for a request the host wrote before the job was armed. The helper advertises readiness only when the job
+ * is armed. A request that was answered before the boot is not taken again. Outside the system user it does nothing,
+ * and so does the engine.
  */
 public final class BootReceiver extends BroadcastReceiver {
     @Override
@@ -22,20 +24,23 @@ public final class BootReceiver extends BroadcastReceiver {
         final PendingResult result = goAsync();
         EdgesApplier.execute(() -> {
             try {
+                boolean armed = EdgesJobService.ensureArmed(application);
+                if (!armed) {
+                    Log.e(EdgesApplier.TAG, "no watch is armed: nothing is advertised");
+                }
                 EdgesEngine engine = EdgesApplier.engine(application);
                 if (Intent.ACTION_LOCKED_BOOT_COMPLETED.equals(action)) {
-                    engine.onBoot();
+                    engine.onBoot(armed);
                 } else if (Intent.ACTION_BOOT_COMPLETED.equals(action)) {
-                    engine.onBootCompleted();
+                    engine.onBootCompleted(armed);
+                }
+                if (armed) {
+                    engine.run();
                 }
             } catch (RuntimeException e) {
                 Log.e(EdgesApplier.TAG, "boot handling failed", e);
             } finally {
-                try {
-                    EdgesJobService.arm(application);
-                } finally {
-                    result.finish();
-                }
+                result.finish();
             }
         });
     }

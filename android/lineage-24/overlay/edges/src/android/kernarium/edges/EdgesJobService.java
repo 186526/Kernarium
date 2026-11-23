@@ -7,52 +7,98 @@ import android.app.job.JobScheduler;
 import android.app.job.JobService;
 import android.content.ComponentName;
 import android.content.Context;
+import android.os.UserHandle;
 import android.provider.Settings;
 import android.util.Log;
 
 /**
  * Takes the host's request: a job that a change of the setting triggers, half a second after the change and a second at
- * most. A content-trigger job fires once, so each run arms it again, and the boot receiver arms it at every boot (the
- * system refuses to persist a job with a content trigger).
+ * most. A content-trigger job fires once, so the job that runs hands the watch to a successor under the other of two
+ * ids before it reads the key and before it is released, and the boot receiver arms the first one at every boot (the
+ * system refuses to persist a job with a content trigger). A change before the successor was armed is in the key when
+ * the run reads it, and one after it fires the successor, so no change falls between.
  */
 public final class EdgesJobService extends JobService {
-    static final int JOB_ID = 7301;
+    /** The two ids take turns, so that arming the next job never stops the one that runs. */
+    static final int JOB_ID_A = 7301;
+    static final int JOB_ID_B = 7302;
     /** The least delays the job scheduler allows for a content trigger. */
     private static final long UPDATE_DELAY_MILLIS = 500;
     private static final long MAXIMUM_DELAY_MILLIS = 1000;
+    private static final int SCHEDULE_ATTEMPTS = 3;
+    private static final long SCHEDULE_RETRY_MILLIS = 200;
 
-    /** Schedules the job, which replaces one of the same id. Only the system user's process calls it. */
-    static void arm(Context context) {
+    static int successor(int id) {
+        return id == JOB_ID_A ? JOB_ID_B : JOB_ID_A;
+    }
+
+    /** Whether this process is the system user's, the only one that arms the job or runs it. */
+    static boolean inSystemUser() {
+        return UserHandle.myUserId() == UserHandle.USER_SYSTEM;
+    }
+
+    /** Schedules the job under the id, trying a few times; true when the job scheduler accepted it. */
+    static boolean schedule(Context context, int id) {
+        if (!inSystemUser()) {
+            return false;
+        }
         JobScheduler scheduler = context.getSystemService(JobScheduler.class);
-        JobInfo job = new JobInfo.Builder(JOB_ID, new ComponentName(context, EdgesJobService.class))
+        JobInfo job = new JobInfo.Builder(id, new ComponentName(context, EdgesJobService.class))
                 .addTriggerContentUri(new JobInfo.TriggerContentUri(Settings.Global.getUriFor(EdgesApplier.KEY), 0))
                 .setTriggerContentUpdateDelay(UPDATE_DELAY_MILLIS)
                 .setTriggerContentMaxDelay(MAXIMUM_DELAY_MILLIS)
                 .setPersisted(false)
                 .build();
-        if (scheduler.schedule(job) != JobScheduler.RESULT_SUCCESS) {
-            Log.e(EdgesApplier.TAG, "the job was not scheduled");
+        for (int attempt = 0; attempt < SCHEDULE_ATTEMPTS; attempt++) {
+            if (scheduler.schedule(job) == JobScheduler.RESULT_SUCCESS) {
+                return true;
+            }
+            Log.e(EdgesApplier.TAG, "the job " + id + " was not scheduled");
+            if (attempt + 1 < SCHEDULE_ATTEMPTS) {
+                try {
+                    Thread.sleep(SCHEDULE_RETRY_MILLIS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            }
         }
+        return false;
+    }
+
+    /**
+     * Makes sure a watch exists: leaves a job that is scheduled or running alone, because arming over one that runs
+     * would stop it, and schedules the first id otherwise. True when a watch exists afterwards.
+     */
+    static boolean ensureArmed(Context context) {
+        if (!inSystemUser()) {
+            return false;
+        }
+        JobScheduler scheduler = context.getSystemService(JobScheduler.class);
+        if (scheduler.getPendingJob(JOB_ID_A) != null || scheduler.getPendingJob(JOB_ID_B) != null) {
+            return true;
+        }
+        return schedule(context, JOB_ID_A);
     }
 
     @Override
     public boolean onStartJob(JobParameters params) {
+        if (!inSystemUser()) {
+            // The job is armed only in the system user; one that runs elsewhere does nothing and is not re-armed.
+            return false;
+        }
         final Context context = getApplicationContext();
+        final int id = params.getJobId();
         EdgesApplier.execute(() -> {
+            // The watch goes first: when the scheduler refuses it, the job asks to be run again as it is, which keeps
+            // the trigger, rather than letting the watch end.
+            boolean secured = schedule(context, successor(id));
             try {
                 EdgesApplier.engine(context).run();
             } catch (RuntimeException e) {
                 Log.e(EdgesApplier.TAG, "a request failed", e);
             } finally {
-                jobFinished(params, false);
-                arm(context);
-            }
-            // The trigger sees only the changes after it was armed: a request written between the last read and the
-            // arming is taken here. A request that was answered costs a read and writes nothing.
-            try {
-                EdgesApplier.engine(context).run();
-            } catch (RuntimeException e) {
-                Log.e(EdgesApplier.TAG, "a request failed", e);
+                jobFinished(params, !secured);
             }
         });
         return true;
@@ -60,7 +106,7 @@ public final class EdgesJobService extends JobService {
 
     @Override
     public boolean onStopJob(JobParameters params) {
-        // The run goes on to its end and arms the job again; a job that was replaced by its own re-arm lands here.
+        // The run goes on to its end; the successor has the watch, so there is nothing to ask the scheduler for.
         return false;
     }
 }

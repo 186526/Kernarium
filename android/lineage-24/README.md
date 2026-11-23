@@ -360,8 +360,10 @@ as `display_edges`; an image without it ignores the setting.
 `KernariumEdges` (`overlay/edges/`) is a privileged system_ext application with
 a platform signature and a uid of its own, in the SELinux domain
 `kernarium_edges`. It has no exported component: a job that a change of the
-setting triggers takes the request, and a boot receiver arms the job, restores
-from a request that a crash left half done, and answers once per boot. It holds
+setting triggers takes the request, and a boot receiver arms the job first,
+restores from a request that a crash left half done, answers once per boot and
+reads the key once. A running job hands the watch to the other of two job ids
+before it reads the key. It holds
 two permissions (`CHANGE_OVERLAY_PACKAGES`, `RECEIVE_BOOT_COMPLETED`), not the
 system uid and not `WRITE_SECURE_SETTINGS`, and no socket. Only its domain and
 init set the answer property. The host's adb shell cannot do this work: the
@@ -378,10 +380,12 @@ overlay and disables the old in one transaction, and then reads the display
 (the cutout's bounds and safe insets, the corners, the padding) at its actual
 mode and rotation until it contains the shape asked for. A shape that does not
 verify is rolled back in one transaction and quarantined, so a request that
-fails twice is refused until the image changes. A check request only verifies.
-At most one overlay change runs in 5 s and 12 shape changes in 10 minutes, and
-only the system user's process acts: the host checks that no other user runs
-before it grows its screen.
+fails twice is refused until the image changes. A check request only verifies,
+and nothing but a recorded trial is ever repaired in the overlay manager. At
+most one overlay change runs in 5 s and 12 in 10 minutes, rollbacks included
+(a trial counts its rollback before it enables the shape, so 11 changes verify
+in a window), and only the system user's process acts: the host checks that no
+other user runs before it grows its screen.
 
 The framework reads a cutout string that its path parser rejects as no cutout
 and logs it once (a topic of route `p0007`, `CutoutSpecification`), instead of

@@ -8,6 +8,10 @@ platform's own declarations (the signatures it calls, at the source revision of 
 reject a call to a method that does not exist, a wrong argument or an unhandled exception in the glue. A stand-in
 proves the glue's names and types, not its behaviour: behaviour is the guest test's. Every method returns a
 neutral value.
+
+BEHAVIOUR replaces the few classes whose behaviour the glue test (edges_glue/GlueTest) drives: the job and boot
+callbacks run against a job scheduler that records what it is asked, a user that the test sets, a request setting and a
+property that are plain fields. They are stand-ins for the callbacks' ordering and user guard, nothing more.
 """
 
 from __future__ import annotations
@@ -19,9 +23,9 @@ STUBS = {
     'android/app/job/JobInfo.java':
         'package android.app.job; public class JobInfo { public static class TriggerContentUri { public TriggerContentUri(android.net.Uri u, int f){} } public static class Builder { public Builder(int id, android.content.ComponentName c){} public Builder addTriggerContentUri(TriggerContentUri u){return this;} public Builder setTriggerContentUpdateDelay(long d){return this;} public Builder setTriggerContentMaxDelay(long d){return this;} public Builder setPersisted(boolean p){return this;} public JobInfo build(){return null;} } }',
     'android/app/job/JobParameters.java':
-        'package android.app.job; public class JobParameters {}',
+        'package android.app.job; public class JobParameters { public int getJobId(){return 0;} }',
     'android/app/job/JobScheduler.java':
-        'package android.app.job; public abstract class JobScheduler { public static final int RESULT_SUCCESS=1; public abstract int schedule(JobInfo j); }',
+        'package android.app.job; public abstract class JobScheduler { public static final int RESULT_SUCCESS=1; public abstract int schedule(JobInfo j); public abstract JobInfo getPendingJob(int id); }',
     'android/app/job/JobService.java':
         'package android.app.job; public abstract class JobService extends android.content.Context { public final void jobFinished(JobParameters p, boolean r){} public abstract boolean onStartJob(JobParameters p); public abstract boolean onStopJob(JobParameters p); }',
     'android/content/BroadcastReceiver.java':
@@ -87,10 +91,38 @@ STUBS = {
 }
 
 
-def write_stubs(directory: pathlib.Path) -> list[pathlib.Path]:
+RECORDER = "android.kernarium.edges.Recorder"
+BEHAVIOUR = {
+    'android/app/job/JobInfo.java':
+        'package android.app.job; public class JobInfo { public final int id; JobInfo(int id) { this.id = id; } public int getId() { return id; } public static class TriggerContentUri { public TriggerContentUri(android.net.Uri u, int f){} } public static class Builder { private final int id; public Builder(int id, android.content.ComponentName c){ this.id = id; } public Builder addTriggerContentUri(TriggerContentUri u){return this;} public Builder setTriggerContentUpdateDelay(long d){return this;} public Builder setTriggerContentMaxDelay(long d){return this;} public Builder setPersisted(boolean p){return this;} public JobInfo build(){return new JobInfo(id);} } }',
+    'android/app/job/JobParameters.java':
+        'package android.app.job; public class JobParameters { private final int id; public JobParameters(int id) { this.id = id; } public int getJobId(){return id;} }',
+    'android/app/job/JobService.java':
+        f'package android.app.job; public abstract class JobService extends android.content.Context {{ public final void jobFinished(JobParameters p, boolean r){{ {RECORDER}.add("jobFinished " + p.getJobId() + " " + r); }} public abstract boolean onStartJob(JobParameters p); public abstract boolean onStopJob(JobParameters p); }}',
+    'android/content/BroadcastReceiver.java':
+        f'package android.content; public abstract class BroadcastReceiver {{ public static class PendingResult {{ public final void finish() {{ {RECORDER}.add("receiver finished"); }} }} public final PendingResult goAsync(){{return new PendingResult();}} public abstract void onReceive(Context c, Intent i); }}',
+    'android/content/Context.java':
+        'package android.content;\npublic class Context {\n  public static final int MODE_PRIVATE = 0;\n  public static Context application;\n  public static android.content.SharedPreferences preferences;\n  public static final java.util.Map<Class<?>, Object> services = new java.util.HashMap<>();\n  @SuppressWarnings("unchecked") public <T> T getSystemService(Class<T> c) { return (T) services.get(c); }\n  public Context getApplicationContext() { return application; }\n  public Context createDeviceProtectedStorageContext() { return this; }\n  public android.content.SharedPreferences getSharedPreferences(String n, int m) { return preferences; }\n  public android.content.ContentResolver getContentResolver() { return null; }\n  public android.content.res.Resources getResources() { return null; }\n}',
+    'android/content/Intent.java':
+        'package android.content; public class Intent { public static final String ACTION_LOCKED_BOOT_COMPLETED="a"; public static final String ACTION_BOOT_COMPLETED="b"; private final String action; public Intent(String action) { this.action = action; } public String getAction(){return action;} }',
+    'android/content/om/OverlayManager.java':
+        'package android.content.om; public class OverlayManager { public java.util.List<OverlayInfo> getOverlayInfosForTarget(String t, android.os.UserHandle u){return new java.util.ArrayList<>();} public void commit(OverlayManagerTransaction t){} }',
+    'android/os/SystemProperties.java':
+        f'package android.os; public class SystemProperties {{ public static final java.util.Map<String, String> values = new java.util.HashMap<>(); public static String get(String k, String d){{ String v = values.get(k); return v == null ? d : v; }} public static void set(String k, String v){{ values.put(k, v); {RECORDER}.add("answer " + v); }} }}',
+    'android/os/UserHandle.java':
+        'package android.os; public class UserHandle { public static final UserHandle SYSTEM=null; public static final int USER_SYSTEM=0; public static int user = 0; public static int myUserId(){return user;} }',
+    'android/provider/Settings.java':
+        'package android.provider; public class Settings { public static class Global { public static final String BOOT_COUNT="boot_count"; public static String request; public static int boot = 1; public static String getString(android.content.ContentResolver r, String k){return request;} public static int getInt(android.content.ContentResolver r, String k, int d){return boot;} public static android.net.Uri getUriFor(String k){return null;} } }',
+}
+
+
+def write_stubs(directory: pathlib.Path, behaviour: bool = False) -> list[pathlib.Path]:
     """Writes every stand-in below the directory and returns the paths of the sources."""
     paths = []
-    for name, source in sorted(STUBS.items()):
+    table = dict(STUBS)
+    if behaviour:
+        table.update(BEHAVIOUR)
+    for name, source in sorted(table.items()):
         path = directory / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(source + "\n", encoding="utf-8")
