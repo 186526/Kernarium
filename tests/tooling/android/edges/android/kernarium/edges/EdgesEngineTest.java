@@ -859,6 +859,32 @@ public final class EdgesEngineTest {
         other.hardStop();
         other.engine.onBoot();
         same(LOST_AT_BOOT, other.ports.answer, "an overlay of another body is lost at boot");
+        // The slot in force holds the files of its earlier registration: the listing, the record and the slot are as they were,
+        // and the display shows the earlier body's shape. The oracle judges the answered digest's body, so an answer of applied
+        // here would fail it.
+        Rig stale = new Rig();
+        stale.apply(ISLAND);
+        stale.later(6000);
+        stale.apply(ISLAND_RIGHT);
+        stale.later(6000);
+        stale.apply(CORNERS);
+        same("edges_a", stale.durable.goodSlot(), "the slot of the first shape holds the third");
+        stale.hardStop(new String[0], new String[] {EdgesEngine.SLOT_A});
+        check(!EdgesRequest.digest(canonical(CORNERS)).equals(EdgesRequest.digest(canonical(ISLAND))), "the bodies differ");
+        stale.engine.onBoot();
+        same(LOST_AT_BOOT, stale.ports.answer, "an overlay with the files of an earlier body is lost at boot");
+        stale.bootAnswerIsHonest("a stale overlay");
+        // The oracle itself: an applied answer for the body the display does not show fails, and one for the body it shows does not.
+        stale.ports.answer = "v=1 n=boot g=- d=" + EdgesRequest.digest(canonical(CORNERS)) + " s=applied";
+        boolean judged = false;
+        try {
+            stale.bootAnswerIsHonest("an applied answer that is false");
+        } catch (AssertionError expected) {
+            judged = true;
+        }
+        check(judged, "the oracle fails an applied answer for a body the display does not show");
+        stale.ports.answer = "v=1 n=boot g=- d=" + EdgesRequest.digest(canonical(ISLAND)) + " s=applied";
+        stale.bootAnswerIsHonest("an applied answer for the shape the display shows");
         // Only the cutout is shown: the corners of the shape are missing.
         Rig cutoutOnly = stopped();
         cutoutOnly.ports.perturb = observed -> {

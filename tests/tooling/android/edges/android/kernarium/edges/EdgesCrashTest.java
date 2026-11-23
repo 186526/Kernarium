@@ -15,8 +15,9 @@ import java.util.function.Consumer;
  * force, nothing left owed, no body quarantined that did not earn it, and after an off no shape comes back.
  *
  * <p>Each kill is also made the stop of the whole machine: the next start is a new boot, and the overlays that were
- * listed have lost their files, the first, the second or both (the writeback did not happen before the stop). The
- * boot's answer is then never "applied" for a shape the display does not show.
+ * listed have lost their files, the first, the second or both (the writeback did not happen before the stop), or hold
+ * the files of their earlier registration. The boot's answer is then never "applied" for a body whose shape the display
+ * does not show.
  */
 public final class EdgesCrashTest {
     private static int checks;
@@ -117,12 +118,18 @@ public final class EdgesCrashTest {
         return counter.effects;
     }
 
-    /** The overlays that lose their files when the machine stops with the process: none (the process alone), then each, then both. */
-    private static final String[][] STOPS = {null, {EdgesEngine.SLOT_A}, {EdgesEngine.SLOT_B}, {EdgesEngine.SLOT_A, EdgesEngine.SLOT_B}};
+    /**
+     * What the machine's stop does to the listed overlays, as {lost, stale}: nothing (the process alone), then the files
+     * of each and of both lost, then each and both holding the files of their earlier registration.
+     */
+    private static final String[][][] STOPS = {null,
+        {{EdgesEngine.SLOT_A}, {}}, {{EdgesEngine.SLOT_B}, {}}, {{EdgesEngine.SLOT_A, EdgesEngine.SLOT_B}, {}},
+        {{}, {EdgesEngine.SLOT_A}}, {{}, {EdgesEngine.SLOT_B}}, {{}, {EdgesEngine.SLOT_A, EdgesEngine.SLOT_B}}};
 
-    private static void killedAt(Op op, int prior, int point, String[] lost) {
+    private static void killedAt(Op op, int prior, int point, String[][] stop) {
         String when = op.name + " after " + prior + " changes, killed after effect " + point
-                + (lost == null ? "" : ", the machine stopped, files lost: " + String.join("+", lost));
+                + (stop == null ? "" : ", the machine stopped, files lost: " + String.join("+", stop[0])
+                        + ", files of the earlier overlay: " + String.join("+", stop[1]));
         Rig rig = new Rig();
         op.setup.accept(rig);
         Killer killer = rig.killer();
@@ -157,12 +164,12 @@ public final class EdgesCrashTest {
         rig.store.killer = null;
         rig.ports.killer = null;
         int logAtKill = rig.ports.log.size();
-        if (lost == null) {
+        if (stop == null) {
             rig.restart();
             rig.ports.clock += 1000;
             rig.engine.reconcile();
         } else {
-            rig.hardStop(lost);
+            rig.hardStop(stop[0], stop[1]);
             rig.ports.clock += 1000;
             rig.engine.onBoot();
             rig.bootAnswerIsHonest(when + " (the boot answer)");
@@ -211,14 +218,14 @@ public final class EdgesCrashTest {
                 operations++;
                 int points = effects(op);
                 for (int point = 1; point <= points; point++) {
-                    for (String[] lost : STOPS) {
-                        killedAt(op, prior, point, lost);
+                    for (String[][] stop : STOPS) {
+                        killedAt(op, prior, point, stop);
                     }
                 }
             }
         }
         System.out.println(checks + " checks, " + crashPoints + " crash points in " + operations + " operations");
-        check(crashPoints >= 1000, "the matrix reaches at least 1000 crash points: " + crashPoints);
+        check(crashPoints >= 1500, "the matrix reaches at least 1500 crash points: " + crashPoints);
         System.out.println("PASS");
     }
 }

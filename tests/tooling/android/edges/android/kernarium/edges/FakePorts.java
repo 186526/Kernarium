@@ -303,6 +303,8 @@ final class FakePorts implements EdgesPorts {
         FakeSlot created = new FakeSlot();
         created.shape = shape;
         slots.put(slot, created);
+        earlierShape.put(slot, latestShape.get(slot));
+        latestShape.put(slot, shape);
         event("register " + slot);
     }
 
@@ -409,6 +411,34 @@ final class FakePorts implements EdgesPorts {
         FakeSlot existing = slots.get(slot);
         if (existing != null) {
             existing.empty = true;
+        }
+    }
+
+    /**
+     * The machine was stopped hard and the overlay manager's list is as it was, but the files of the slot are those of the
+     * overlay it held before its latest registration (a stale overlay): the display shows the earlier shape, which may be
+     * another body's. A slot with no earlier registration keeps what it has.
+     */
+    void revertFiles(String slot) {
+        FakeSlot existing = slots.get(slot);
+        EdgesShape.Shape earlier = earlierShape.get(slot);
+        if (existing != null && earlier != null) {
+            existing.shape = earlier;
+        }
+    }
+
+    /** The shape of each slot's registration before its latest one. */
+    private final Map<String, EdgesShape.Shape> earlierShape = new HashMap<>();
+    private final Map<String, EdgesShape.Shape> latestShape = new HashMap<>();
+
+    /** What the display shows now, without the hooks and the clock a read of the helper moves: for a test's own oracle. */
+    EdgesVerifier.Observed displayNow() {
+        Runnable saved = onRead;
+        onRead = null;
+        try {
+            return observe();
+        } finally {
+            onRead = saved;
         }
     }
 

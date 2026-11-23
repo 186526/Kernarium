@@ -54,9 +54,17 @@ final class Rig {
      * their writeback did not happen before the stop.
      */
     void hardStop(String... lost) {
+        hardStop(lost, new String[0]);
+    }
+
+    /** As {@link #hardStop(String...)}; the overlays in {@code stale} keep the files of their earlier registration instead. */
+    void hardStop(String[] lost, String[] stale) {
         hardStops++;
         for (String slot : lost) {
             ports.loseFiles(slot);
+        }
+        for (String slot : stale) {
+            ports.revertFiles(slot);
         }
         restart();
         ports.boot = "boot-hard-" + hardStops;
@@ -66,26 +74,42 @@ final class Rig {
     /** The hard stops so far: each is a boot of its own. */
     int hardStops;
 
+    /** Every body a request carried, by its digest: what an answer's digest names, for a test's own oracle. */
+    final Map<String, String> sentBodies = new HashMap<>();
+
     /** The shape that a body has in the display now, for a test that registers a slot of its own. */
     EdgesShape.Shape shapeOf(String body) {
         return EdgesShape.build(EdgesRequest.parse("v=1 n=00000000 g=1 m=a " + body).body, ports.display);
     }
 
     /**
-     * I11, from the platform and not from the helper's record: a boot answer of "applied" says the shape is in force,
-     * which is true only when a slot is enabled and its files hold what it was given.
+     * I11, from the platform and not from the helper's record: a boot answer of "applied" names the digest of a body that
+     * a request carried, and the display shows that body's shape now (what {@link FakePorts#displayNow} gives is what
+     * {@link EdgesVerifier#expected} says of the shape the body has in the display's mode). An overlay with empty files
+     * shows nothing, and one with the files of another body shows another shape: neither is the body the answer names.
      */
     void bootAnswerIsHonest(String when) {
         String answer = ports.answer;
         if (!answer.startsWith("v=1 n=boot ") || !answer.endsWith("s=applied")) {
             return;
         }
-        for (FakePorts.FakeSlot slot : ports.slots.values()) {
-            if (slot.enabled && !slot.empty) {
-                return;
-            }
+        String digest = field(answer, "d=");
+        String body = sentBodies.get(digest);
+        if (body == null) {
+            fail(when, "I11: the boot answer names a digest that no request carried: " + answer);
         }
-        fail(when, "I11: the boot answer is applied and no enabled overlay has its files: " + answer + " " + describe());
+        EdgesShape.Shape shape = shapeOf(body);
+        if (shape == null) {
+            fail(when, "I11: the boot answer is applied for a body the display's mode cannot carry: " + answer);
+        }
+        EdgesVerifier.Observed want = EdgesVerifier.expected(shape, ports.rotation);
+        EdgesVerifier.Observed have = ports.displayNow();
+        if (!java.util.Arrays.deepEquals(want.bounds, have.bounds) || !java.util.Arrays.equals(want.insets, have.insets)
+                || !java.util.Arrays.equals(want.radius, have.radius) || !java.util.Arrays.deepEquals(want.center, have.center)
+                || want.padding != have.padding || want.width != have.width || want.height != have.height) {
+            fail(when, "I11: the boot answer is applied for " + body + " and the display shows something else: " + answer + " "
+                    + describe());
+        }
     }
 
     /** A killer wired to the platform and the store, so that a test can stop the process at an effect. */
@@ -116,6 +140,10 @@ final class Rig {
 
     /** Sends a request: the next id, the key set, the job run. A check runs read-only once the process has reconciled. */
     String send(String mode, String body) {
+        if (!body.equals("off")) {
+            String canonical = canonical(body);
+            sentBodies.put(EdgesRequest.digest(canonical), canonical);
+        }
         String id = String.format("%08x", ++ids);
         ports.request = "v=1 n=" + id + " g=" + ids + " m=" + mode + " " + body;
         if (cold) {

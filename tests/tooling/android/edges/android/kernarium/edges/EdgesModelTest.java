@@ -35,6 +35,7 @@ public final class EdgesModelTest {
     private static long reboots;
     private static long hardStops;
     private static long lostAtBoot;
+    private static long staleAtBoot;
 
     private static String body(int i) {
         return "top=" + (i % 60) + ",28,189,73 bottom=322,68 rt=" + (100 + i / 60) + " rb=124 pad=37";
@@ -310,19 +311,26 @@ public final class EdgesModelTest {
             if (image) {
                 rig.ports.fingerprint = "fingerprint-" + (++imageNumber);
             }
-            // A hard stop: the overlays that are listed lose their files, each or both.
+            // A hard stop: the overlays that are listed lose their files, or hold the files of their earlier registration.
             List<String> lost = new ArrayList<>();
+            List<String> stale = new ArrayList<>();
             if (stops.nextInt(3) == 0) {
                 for (String name : new String[] {EdgesEngine.SLOT_A, EdgesEngine.SLOT_B}) {
                     if (rig.ports.slots.containsKey(name) && stops.nextBoolean()) {
-                        rig.ports.loseFiles(name);
-                        lost.add(name);
+                        if (stops.nextInt(3) == 0) {
+                            rig.ports.revertFiles(name);
+                            stale.add(name);
+                        } else {
+                            rig.ports.loseFiles(name);
+                            lost.add(name);
+                        }
                     }
                 }
             }
-            say("reboot" + (image ? " into a new image" : "") + (lost.isEmpty() ? "" : " after a hard stop that lost " + lost));
+            say("reboot" + (image ? " into a new image" : "") + (lost.isEmpty() ? "" : " after a hard stop that lost " + lost)
+                    + (stale.isEmpty() ? "" : " and left the earlier files of " + stale));
             reboots++;
-            hardStops += lost.isEmpty() ? 0 : 1;
+            hardStops += lost.isEmpty() && stale.isEmpty() ? 0 : 1;
             failureSeen = rig.store.failFromCommit != 0;
             rig.restart();
             rig.ports.clock += random.nextInt(1000);
@@ -337,6 +345,9 @@ public final class EdgesModelTest {
             if (rig.ports.answer.startsWith("v=1 n=boot ") && rig.ports.answer.endsWith("s=lost") && !lost.isEmpty()
                     && rig.ports.slots.values().stream().anyMatch(slot -> slot.enabled && slot.empty)) {
                 lostAtBoot++;
+            }
+            if (rig.ports.answer.startsWith("v=1 n=boot ") && rig.ports.answer.endsWith("s=lost") && !stale.isEmpty()) {
+                staleAtBoot++;
             }
         }
 
@@ -537,10 +548,12 @@ public final class EdgesModelTest {
             run(index, false);
         }
         System.out.println(checks + " checks, " + TRACES + " traces, " + events + " events, " + kills + " kills, " + reboots + " reboots, "
-                + hardStops + " hard stops, " + lostAtBoot + " boots of a lost shape");
-        if (events < (long) TRACES * STEPS || kills < 1000 || reboots < 1000 || hardStops < 300 || lostAtBoot < 100) {
+                + hardStops + " hard stops, " + lostAtBoot + " boots of a lost shape, " + staleAtBoot + " of a stale one");
+        if (events < (long) TRACES * STEPS || kills < 1000 || reboots < 1000 || hardStops < 300 || lostAtBoot < 100
+                || staleAtBoot < 20) {
             throw new AssertionError("the traces reach what they are meant to: " + events + " events, " + kills + " kills, " + reboots
-                    + " reboots, " + hardStops + " hard stops, " + lostAtBoot + " boots of a lost shape");
+                    + " reboots, " + hardStops + " hard stops, " + lostAtBoot + " boots of a lost shape, " + staleAtBoot
+                    + " of a stale one");
         }
         System.out.println("PASS");
     }
