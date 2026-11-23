@@ -917,8 +917,9 @@ blocker in every one of them.
   `arm64-aot-jit-exclusive` the vCPUs that hold a reservation (an exclusive
   pair the JIT does not fuse among them) or copy memory beside rewritten code.
   `arm64-aot-binder-ring` holds the page states of a binder to its ring at
-  three capacities and the bytes its tables map to the charge a JIT run's
-  budget pays; `arm64-jit-cache-geometry` holds that charge
+  three capacities, the instances a wrapping ring retires with the page slots
+  and cross entries that named them, and the bytes its tables map to the
+  charge a JIT run's budget pays; `arm64-jit-cache-geometry` holds that charge
   to its formula and to the budget that funds it (the 64-vCPU default guest is
   the JIT's alone), and `runtime-unfunded-budget-refuses-aot-on`,
   `runtime-unfunded-budget-is-jit-alone` and

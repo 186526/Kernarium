@@ -5253,6 +5253,146 @@ void an_unfused_reservation_is_broken_by_a_store_of_rewritten_code(
 	require(entered_after >= 1);
 }
 
+/* A ring of page states that wraps retires the live instances its new bytes
+ * overlap. Sixteen instances of the fixture are made live (each looked up,
+ * so its first page is verified and has a page slot), the cross table is
+ * built over them, and instances of the largest library, which the ring
+ * holds only a few of, are bound until the ring wraps over the fixture's
+ * bytes. Then every one of the sixteen has been retired: its page slot is
+ * gone (the slots the binders hold are what they were before the sixteen),
+ * the cross table no longer names it (its rows are rebuilt from the instances
+ * that are left, and none is a retired one), and a lookup in it makes it
+ * again, with its page verified anew. */
+[[gnu::noinline]]
+void a_ring_that_wraps_retires_the_live_instances_it_overlaps(
+	const LibraryImage &image)
+{
+	using aot_runtime::Binder;
+	constexpr unsigned long generation = 5711;
+	constexpr std::size_t live = 16;
+	const auto largest = Binder::largest_library_for_test();
+	const auto big_pages = Binder::library_pages_for_test(largest);
+	const std::size_t ring = aot_runtime::host_page_bytes;
+	require(big_pages != 0 && 2 * big_pages <= ring);
+	const std::size_t bigs = ring / big_pages + 1;
+	require(live + bigs < 4096);
+	const auto fixture_pc = 0x1000;
+	/* The stride is not a multiple of the page slots' span (32,768 pages
+	 * at the default capacity), or every instance's first page would name
+	 * the same slot and the sixteen would fill one. */
+	const auto bias_of = [](std::size_t i) {
+		return 0x2000'0000'0000ULL + i * (0x1'0000'0000ULL + 0x4000ULL);
+	};
+	const auto big_bias_of = [](std::size_t i) {
+		return 0x3000'0000'0000ULL + i * 0x1'0000'0000ULL;
+	};
+	std::vector<std::unique_ptr<Copy>> maps;
+	for (std::size_t i = 0; i < live; ++i)
+		maps.push_back(std::make_unique<Copy>(generation, bias_of(i), image));
+	StaticGuestMemory memory;
+	memory.set_code_holder_registration(true);
+	memory.set_generation(generation);
+	require(darwin_uml_static_vm_activate(generation) == 0);
+	void *const context =
+		darwin_uml_static_vm_execution_context_create(generation);
+	require(context != nullptr);
+	require(darwin_uml_static_vm_execution_context_begin(context,
+		bias_of(0) + fixture_pc) == 0);
+	const auto changes = [&] {
+		return darwin_uml_static_vm_execution_context_sequences(context)
+			.code_changes;
+	};
+	Binder binder{Binder::Limits{4096, ring}};
+	require(binder.has_tables());
+	aot::reset_stats();
+	const auto slots_before = aot::stats().page_slots_filled;
+	std::uint32_t fixture_library = 0;
+	std::size_t fixture_pages = 0;
+	const auto verified = [&](const aot_runtime::Hit &hit) {
+		return std::count(hit.pages, hit.pages + fixture_pages,
+			std::uint8_t{1}) >= 1;
+	};
+	for (std::size_t i = 0; i < live; ++i) {
+		const auto hit = binder.find(memory, context, generation, changes(),
+			bias_of(i) + fixture_pc);
+		if (hit.native == nullptr) {
+			const auto st = aot::stats();
+			std::fprintf(stderr, "ring wrap: no entry at instance %zu; "
+				"finds hit %llu uncovered %llu not_ready %llu poisoned %llu "
+				"unverified %llu no_entry %llu stale %llu mutable %llu\n", i,
+				static_cast<unsigned long long>(st.finds[0]),
+				static_cast<unsigned long long>(st.finds[1]),
+				static_cast<unsigned long long>(st.finds[2]),
+				static_cast<unsigned long long>(st.finds[3]),
+				static_cast<unsigned long long>(st.finds[4]),
+				static_cast<unsigned long long>(st.finds[5]),
+				static_cast<unsigned long long>(st.finds[6]),
+				static_cast<unsigned long long>(st.finds[7]));
+		}
+		require(hit.native != nullptr && hit.pages != nullptr);
+		fixture_library = hit.library;
+		fixture_pages = Binder::library_pages_for_test(hit.library);
+		require(verified(hit));
+	}
+	const auto slots_live = aot::stats().page_slots_filled;
+	require(slots_live >= slots_before + live);
+	require(binder.instances_in_use() == live);
+	/* The cross table over them, as rewritten code would branch with it. */
+	std::set<std::uint64_t> live_biases;
+	{
+		const auto &cross = binder.cross(generation, changes());
+		require(cross.count == live);
+		for (std::size_t i = 0; i < cross.count; ++i)
+			live_biases.insert(cross.entries[i].bias);
+		for (std::size_t i = 0; i < live; ++i)
+			require(live_biases.count(bias_of(i)) == 1);
+	}
+	/* Bind the largest library until the ring wraps. */
+	std::size_t evicted_by_binds = 0;
+	for (std::size_t i = 0; i < bigs; ++i) {
+		const auto before = aot::stats().instance_evictions;
+		require(binder.bind_for_test(generation, largest, big_bias_of(i)));
+		evicted_by_binds += aot::stats().instance_evictions - before;
+		require(binder.page_state_bytes() <= ring);
+	}
+	require(evicted_by_binds >= 1);
+	/* The sixteen are gone: no page slot of theirs is left, and the cross
+	 * table (which the binds invalidated) names none. */
+	std::fprintf(stderr, "ring wrap: slots before %llu, with the %zu live "
+		"%llu, after the wrap %llu; instances in use %zu, evictions %zu\n",
+		static_cast<unsigned long long>(slots_before), live,
+		static_cast<unsigned long long>(slots_live),
+		static_cast<unsigned long long>(aot::stats().page_slots_filled),
+		binder.instances_in_use(), evicted_by_binds);
+	require(aot::stats().page_slots_filled == slots_before);
+	{
+		const auto &cross = binder.cross(generation, changes());
+		for (std::size_t i = 0; i < cross.count; ++i)
+			for (std::size_t j = 0; j < live; ++j)
+				require(cross.entries[i].bias != bias_of(j));
+	}
+	for (std::size_t i = 0; i < live; ++i)
+		require(!binder.holds_for_test(generation, fixture_library,
+			bias_of(i)));
+	/* A lookup makes one of them again, with its page verified anew. */
+	aot::reset_stats();
+	const auto again = binder.find(memory, context, generation, changes(),
+		bias_of(0) + fixture_pc);
+	require(again.native != nullptr);
+	require(again.pages != nullptr && verified(again));
+	require(aot::stats().instance_rebinds >= 1 ||
+		aot::stats().instances_created >= 1);
+	{
+		const auto &cross = binder.cross(generation, changes());
+		bool listed = false;
+		for (std::size_t i = 0; i < cross.count; ++i)
+			listed = listed || cross.entries[i].bias == bias_of(0);
+		require(listed);
+	}
+	require(darwin_uml_static_vm_execution_context_end(context) == 0);
+	darwin_uml_static_vm_execution_context_destroy(context);
+}
+
 /* The trap enables a write of the FPCR set are read before the instruction
  * that follows it: with invalid-operation traps enabled, the addition of two
  * infinities of opposite signs traps, whether the write was reached through
@@ -7428,6 +7568,7 @@ int main(int argc, char **argv)
 		AOT_ROW(a_counted_access_is_counted_once(image));
 		AOT_ROW(short_entries_are_left_to_the_engine(image));
 		AOT_ROW(a_series_of_entries_is_cut_off_at_its_cap(image));
+		AOT_ROW(a_ring_that_wraps_retires_the_live_instances_it_overlaps(image));
 		AOT_ROW(a_system_call_retires_what_the_executor_alone_retires(image));
 		if (g_jit_executor) {
 			AOT_ROW(a_step_is_resolved_in_the_call_that_found_it(image));

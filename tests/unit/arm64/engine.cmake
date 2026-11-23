@@ -520,7 +520,7 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
         # charge a JIT run's budget pays), at three capacities.
         uml_add_unit_test(NAME arm64-aot-binder-ring
             COMMAND uml_arm64_aot_differential_tests
-                --rows binder_page_states)
+                --rows binder_page_states,a_ring_that_wraps)
         uml_add_unit_test(NAME arm64-aot-differential-jit
             TIMEOUT 1800
             COMMAND uml_arm64_aot_differential_tests
