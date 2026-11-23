@@ -11,7 +11,27 @@
 #include "../../GuestHost/Config/Signing.xcconfig"
 #include "../../GuestHost/Config/Update.xcconfig"
 
-SWIFT_ACTIVE_COMPILATION_CONDITIONS = $(inherited) $(FOLLOW_X_CONDITION)
+FEEDBACK_RECEIVER =
+#include? "Feedback.local.xcconfig"
+
+FEEDBACK_ADDRESS =
+
+// An empty address names the setting FEEDBACK_ARRANGED_ and gets NO_FEEDBACK_MAIL;
+// any other lands on an undefined name and gets FEEDBACK_MAIL.
+FEEDBACK_ARRANGED_ = NO_FEEDBACK_MAIL
+FEEDBACK_CONDITION = $(FEEDBACK_ARRANGED_$(FEEDBACK_ADDRESS:identifier):default=FEEDBACK_MAIL)
+
+SWIFT_ACTIVE_COMPILATION_CONDITIONS = $(inherited) $(FEEDBACK_CONDITION) $(FOLLOW_X_CONDITION)
+
+// Info.plist is preprocessed, and holds the address only where FEEDBACK_MAIL is defined.
+FEEDBACK_PLIST_ = FEEDBACK_NO_MAIL=1
+FEEDBACK_PLIST_DEFINITION = $(FEEDBACK_PLIST_$(FEEDBACK_ADDRESS:identifier):default=FEEDBACK_MAIL=1)
+
+// The Feedback string table is compiled only where Send feedback is. An empty
+// value names the setting FEEDBACK_CATALOG_ and excludes the catalog; any other
+// lands on an undefined name and excludes nothing. The project's AppStore and
+// TestFlight setting of this name lists the JIT catalog and inherits this one.
+FEEDBACK_CATALOG_ = Feedback.xcstrings
 
 // Follow developer on X, an Info row, shows the developer's profile on X. The
 // maker names the handle in the ignored Developer.local.xcconfig
@@ -57,4 +77,4 @@ FOLLOW_X_ABSENT_ = FollowX.xcstrings
 FOLLOW_X_UNUSED_ = XLogoLocal.xcassets
 FOLLOW_X_UNUSED_local = XLogoGlyph.xcassets
 
-EXCLUDED_SOURCE_FILE_NAMES = $(FOLLOW_X_ABSENT_$(FOLLOW_X_HANDLE:identifier):default=) $(X_LOGO_ABSENT_$(FOLLOW_X_HANDLE:identifier):default=) $(FOLLOW_X_UNUSED_$(FOLLOW_X_LOGO_SOURCE:identifier):default=)
+EXCLUDED_SOURCE_FILE_NAMES = $(FEEDBACK_CATALOG_$(FEEDBACK_ADDRESS:identifier):default=) $(FOLLOW_X_ABSENT_$(FOLLOW_X_HANDLE:identifier):default=) $(X_LOGO_ABSENT_$(FOLLOW_X_HANDLE:identifier):default=) $(FOLLOW_X_UNUSED_$(FOLLOW_X_LOGO_SOURCE:identifier):default=)
