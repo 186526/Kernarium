@@ -178,6 +178,10 @@ struct SendFeedbackSheet: View {
             isPresented: $picking, selection: $picked, matching: .any(of: [.images, .videos]),
             preferredItemEncoding: .current
         )
+        // Files hands over copies in Andarium's own folder, as Install APK's picker does.
+        .documentCopyPicker(
+            isPresented: Binding(get: { model.pickingFiles }, set: { model.pickingFiles = $0 }),
+            types: [.item], allowsMultipleSelection: true, onCompletion: model.filesPicked)
         // The page the row pushes comes up over the fields: the keyboard goes.
         .onChange(of: model.viewing != nil) { _, viewing in
             if viewing { focus = nil } else { model.releaseViewerReaders() }

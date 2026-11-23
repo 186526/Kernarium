@@ -237,20 +237,23 @@ the iPad harness reads, as Debug does. A launch that sets no `ANDARIUM_` or
 - The JIT's policy and words (`Shared/Jit.swift`), debugger side
   (`Live/JitDebugger.swift`) and Home row are in the application and not in
   AndariumCore.
-- The document picker of Install APK and of the file browser's Import is the
-  one in copy mode (`Shared/CopyDocumentPicker.swift`): it moves each copy at
-  once into a folder of its own under `tmp/PickedFiles/` and removes it when
-  the install or import that uses it is over (Install anyway and Try Again
-  still find it) and at the next launch. A picker that fails shows an alert.
+- The document picker of Install APK, of the file browser's Import and of
+  Send feedback's Files is the one in copy mode
+  (`Shared/CopyDocumentPicker.swift`): it moves each copy at once into a folder
+  of its own under `tmp/PickedFiles/` and removes it when the install, import
+  or draft that uses it is over (Install anyway and Try Again still find it)
+  and at the next launch. A picker that fails shows an alert.
   The build phase "Check document pickers" runs
   [`scripts/check-document-pickers.py`](scripts/check-document-pickers.py) on
   every build: the sources hold no SwiftUI `fileImporter` and no document
-  picker made without `asCopy: true` outside that file, and both call sites
-  present the copy-mode picker.
+  picker made without `asCopy: true` outside that file, and the three call
+  sites present the copy-mode picker.
 - A launch removes what an ended process staged in the temporary directory
-  (`BugReports/`, `GuestFiles/`, `PickedFiles/`) and `Feedback/`, where an older
-  build staged the files of an email feedback draft
-  (`Shared/LegacyFeedbackFolder.swift`; the hosted `LaunchSweepTests`).
+  (`BugReports/`, `GuestFiles/`, `PickedFiles/`) and `Feedback/`, where a draft
+  of Send feedback stages its files (`Shared/LegacyFeedbackFolder.swift`; the
+  hosted `LaunchSweepTests`). A build without a receiver removes it too, for
+  what an older build or one made with a receiver left. The sweep runs once as
+  the process starts, before any sheet exists, so it never meets a live draft.
 - The scheme's Archive action uses Release, the build offered to Macs as an
   iPad app too. The app icon is `DuskJade` (`Shared/DuskJade.icon`).
 - An archive refuses an embedded artifact that is behind the archived commit: a
@@ -353,17 +356,21 @@ photo library, and any number of files from Files, except an Android package
 gives, never by opening it), which mail services reject: one alert per pick
 says so and asks for a download link in the details. The bar has three buttons:
 Bug report, Screenshot and Add, a paperclip whose menu offers Photos and Files
-(the system's menu, anchored on the button). A file is opened where it is kept
-(the document picker in place,
-`Shared/Feedback/SendFeedbackFilePicker.swift`), never copied
-first: the sheet holds the access the picker gave it from the pick until the
-row is removed or the sheet closes (a file still being looked at keeps its own
-until that ends), each start stopped once, and Send maps the file from there
-for the composer, so a file of any size is never read into memory. A file that
-cannot be used in place (its provider has not downloaded it, or its volume
-refuses mapping) is copied into the sheet's folder instead, after a free-space
-check, under the app's progress overlay with Cancel; a copy that is cancelled or
-fails leaves nothing. Cancel ends the whole batch: what was attached before it
+(the system's menu, anchored on the button). A file comes from the document
+picker in copy mode, as Install APK's does (`Shared/CopyDocumentPicker.swift`,
+which the sheet presents): Files hands over a copy in the application's own
+temporary folder, and that copy is moved at once into a folder of its own under
+`tmp/PickedFiles/`. The row is attached from that copy and not copied again:
+the copy goes with its row (one that was refused goes at once), the folder with
+the sheet when it closes, and a launch removes what an ended process left. An
+original that a provider hands over as it is keeps the access the pick gave
+until its row goes, each start stopped once. Send maps the file from where it
+is for the composer, so a file of any size is never read into memory. A file
+the composer cannot map (its volume refuses mapping) is copied into the sheet's
+folder instead, after a free-space check, under the app's progress overlay with
+Cancel; a copy that is cancelled or fails leaves nothing. A pick that does not
+arrive says what a file that cannot be read says. Cancel ends the whole batch:
+what was attached before it
 stays, the files that were not yet taken in are not. Send looks at every file
 again and maps it before the composer opens: one that is gone or can no longer
 be mapped is taken out of the list, and nothing is sent. The mail names

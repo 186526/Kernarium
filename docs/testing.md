@@ -476,8 +476,9 @@ screens' flows, refusals and words on a fake driver. `SendFeedbackScreenTests`,
 `SendFeedbackStartLogTests` (the sheet's tip and start log during a start),
 `SendFeedbackAskScreenTests` (Send's question about a bug report and the
 pages of its row) and
-`SendFeedbackFilesScreenTests` (files from Files: in place, the copy of a file
-that cannot be used there, the access held and stopped once) exist only in a
+`SendFeedbackFilesScreenTests` (files from Files: the copy-mode picker and its
+copies, kept until their row goes or the sheet closes, the copy of a file that
+cannot be mapped, the access held and stopped once) exist only in a
 build with `FEEDBACK_ADDRESS=feedback@example.com` on the command line, as the
 command above has it ([Send feedback](../Andarium/README.md#send-feedback)); a
 run without it does not build them. `FollowXRowTests` needs the example value of

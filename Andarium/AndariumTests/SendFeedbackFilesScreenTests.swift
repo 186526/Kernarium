@@ -13,13 +13,15 @@ import UIKit
 @testable import Andarium
 
 /// Files picked from Files in the Send feedback sheet, hosted in the
-/// application: a file stays where it is under an access the sheet holds, a
+/// application: the document picker is the copy-mode one (a copy of the file in
+/// a folder of Andarium's own, which the sheet keeps until the row goes or the
+/// sheet closes), a file the composer can map is attached from where it is, a
 /// file that cannot be used there is copied, and everything is let go of when
-/// the attachment goes or the sheet closes. The system's picker is replaced by
-/// an injected source of URLs, the access by counters, and the look at a file
-/// by the real one or, where a provider's state is needed, a stand-in. They
-/// run where Send feedback is compiled in (`FEEDBACK_ADDRESS` on the xcodebuild
-/// command line).
+/// the attachment goes or the sheet closes. The Files sheet cannot be driven
+/// from a test, so a test makes the system's copies itself; the access is
+/// counters, and the look at a file the real one or, where a provider's state
+/// is needed, a stand-in. They run where Send feedback is compiled in
+/// (`FEEDBACK_ADDRESS` on the xcodebuild command line).
 @Suite(.serialized)
 @MainActor
 struct SendFeedbackFilesScreenTests {
@@ -85,6 +87,25 @@ struct SendFeedbackFilesScreenTests {
         let staging: SendFeedbackStaging
 
         func sheet() -> SendFeedbackModel { SendFeedbackModel(app: app, staging: staging) }
+
+        /// What the copy-mode picker hands over for `names`, as the presenter
+        /// takes it: the system's copies in the application's inbox, moved into
+        /// a folder of ours (`CopyDocumentPicker.Coordinator.take`).
+        func pick(_ names: [String], bytes: Int = 4096) throws -> PickedCopies {
+            let urls = try names.map { name -> URL in
+                let inbox = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("\(UUID().uuidString)-Inbox", isDirectory: true)
+                try FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
+                let url = inbox.appendingPathComponent(name)
+                try Data(repeating: 7, count: bytes).write(to: url)
+                return url
+            }
+            guard case .success(let picked)? = CopyDocumentPicker.Coordinator.take(
+                urls, in: root.appendingPathComponent("PickedFiles", isDirectory: true)) else {
+                throw SendFeedbackFileRefusal.unavailable
+            }
+            return picked
+        }
 
         /// A file of the person's, in a folder of its own.
         func original(_ name: String, bytes: Int = 4096, fill: UInt8 = 7) throws -> URL {
@@ -837,28 +858,76 @@ struct SendFeedbackFilesScreenTests {
 
     // MARK: The picker
 
-    @Test func pickingFilesOpensThePickerAndWhatItReturnsIsAdded() async throws {
+    @Test func pickingFilesAsksForTheCopyPickerAndTheCopiesItReturnsAreAdded() async throws {
         let fixture = try fixture()
         defer { fixture.tearDown() }
-        var deliver: (@MainActor ([URL]) -> Void)?
-        var opened = 0
-        fixture.app.feedbackServices.pickFiles = { picked in
-            opened += 1
-            deliver = picked
-            return true
-        }
         let sheet = fixture.sheet()
         sheet.pickFiles()
-        #expect(opened == 1)
-        deliver?([try fixture.original("picked.zip")])
+        #expect(sheet.pickingFiles, "the Files item asks for the sheet's copy-mode picker")
+        sheet.pickingFiles = false
+        let picked = try fixture.pick(["picked.zip"])
+        sheet.filesPicked(.success(picked))
         #expect(await eventually { sheet.form.attachments.count == 1 })
-        #expect(sheet.form.attachments.items[0].inPlace)
+        let row = sheet.form.attachments.items[0]
+        // The row is the copy the picker made, in the folder of the pick: attached where it is, no second copy.
+        #expect(row.kind == .file && row.inPlace && row.displayName == "picked.zip")
+        #expect(row.url.deletingLastPathComponent().standardizedFileURL == picked.folder.directory.standardizedFileURL)
+        #expect(!sheet.folder.exists && sheet.scopes.count == 0, "a copy of ours carries no access")
         // Nothing opens while something else is under way.
         sheet.form.takingScreenshot = true
         sheet.pickFiles()
-        #expect(opened == 1)
+        #expect(!sheet.pickingFiles)
         sheet.form.takingScreenshot = false
         sheet.close()
+    }
+
+    @Test func aCopyOfThePickerGoesWithItsRowAndTheFolderWithTheSheet() async throws {
+        let fixture = try fixture()
+        defer { fixture.tearDown() }
+        let sheet = fixture.sheet()
+        let picked = try fixture.pick(["one.zip", "two.zip"])
+        let one = picked.urls[0], two = picked.urls[1]
+        sheet.filesPicked(.success(picked))
+        #expect(await eventually { sheet.form.attachments.count == 2 })
+        // Removing a row takes its copy away at once; the other stays.
+        sheet.remove(try #require(sheet.form.attachments.items.first { $0.url == one }))
+        #expect(!FileManager.default.fileExists(atPath: one.path) && FileManager.default.fileExists(atPath: two.path))
+        #expect(FileManager.default.fileExists(atPath: picked.folder.directory.path))
+        // Closing ends the draft: the folder of the pick goes with the rest.
+        sheet.close()
+        #expect(!FileManager.default.fileExists(atPath: picked.folder.directory.path))
+    }
+
+    @Test func aCopyThatIsRefusedIsNotKept() async throws {
+        let fixture = try fixture()
+        defer { fixture.tearDown() }
+        let sheet = fixture.sheet()
+        let picked = try fixture.pick(["app.apk", "empty.zip", "kept.zip"], bytes: 4096)
+        // The empty one is a copy with nothing in it.
+        try Data().write(to: picked.urls[1])
+        sheet.filesPicked(.success(picked))
+        #expect(await eventually { sheet.form.attachments.count == 1 && sheet.failure != nil && !sheet.form.addingFiles })
+        #expect(sheet.form.attachments.items[0].displayName == "kept.zip")
+        #expect(!FileManager.default.fileExists(atPath: picked.urls[0].path), "an Android package is never kept")
+        #expect(!FileManager.default.fileExists(atPath: picked.urls[1].path), "an empty copy is never kept")
+        #expect(FileManager.default.fileExists(atPath: picked.urls[2].path))
+        sheet.close()
+        #expect(!FileManager.default.fileExists(atPath: picked.folder.directory.path))
+    }
+
+    @Test func aPickThatDidNotArriveSaysSoAndAPickAfterTheCloseIsDiscarded() async throws {
+        let fixture = try fixture()
+        defer { fixture.tearDown() }
+        let sheet = fixture.sheet()
+        sheet.filesPicked(.failure(PickedFileFailure.notTaken))
+        #expect(sheet.form.attachments.isEmpty)
+        #expect(sheet.failure?.message == "A file couldn\u{2019}t be read. Check that it is still in Files and downloaded, then try again.")
+        sheet.failure = nil
+        sheet.close()
+        let late = try fixture.pick(["late.zip"])
+        sheet.filesPicked(.success(late))
+        #expect(sheet.form.attachments.isEmpty && sheet.failure == nil)
+        #expect(!FileManager.default.fileExists(atPath: late.folder.directory.path))
     }
 
     // MARK: Android packages
@@ -1060,12 +1129,7 @@ struct SendFeedbackFilesScreenTests {
     @Test func theBarHasOneAddButtonAndTheRowOfAPickedFileAppearsWithItsLabelsAndCanBeRemoved() async throws {
         let fixture = try fixture()
         defer { fixture.tearDown() }
-        let file = try fixture.original("example-app.zip", bytes: 25 << 20)
-        var deliver: (@MainActor ([URL]) -> Void)?
-        fixture.app.feedbackServices.pickFiles = { picked in
-            deliver = picked
-            return true
-        }
+        let picked = try fixture.pick(["example-app.zip"], bytes: 25 << 20)
         let lease = try await HostWindow.take()
         defer { lease.give() }
         // The sheet's own model: the Files item of the Add menu is the system's, and calls this.
@@ -1084,8 +1148,9 @@ struct SendFeedbackFilesScreenTests {
             #expect(element(labelled: removed, in: controller.view) == nil, "\(removed) is in the menu, not on the bar")
         }
         shown?.pickFiles()
-        #expect(await eventually { deliver != nil }, "the Files item opens the injected picker")
-        deliver?([file])
+        #expect(shown?.pickingFiles == true, "the Files item asks for the picker")
+        shown?.pickingFiles = false
+        shown?.filesPicked(.success(picked))
         let row = "File, example-app.zip, 25 MiB"
         let attached = await eventually {
             controller.view.layoutIfNeeded()
@@ -1103,7 +1168,40 @@ struct SendFeedbackFilesScreenTests {
             controller.view.layoutIfNeeded()
             return element(labelled: row, in: controller.view) == nil
         }, "removing the row takes it out")
-        #expect(FileManager.default.fileExists(atPath: file.path), "the file itself stays")
+        #expect(!FileManager.default.fileExists(atPath: picked.urls[0].path), "the picker's copy goes with its row")
+    }
+
+    /// Reads the deprecated mode on purpose: it is the only way to see that the sheet's picker hands over copies.
+    @available(iOS, deprecated: 14.0, message: "reads the picker's mode, which has no other accessor")
+    @Test func theSheetsPickerIsInCopyModeAllowsSeveralAndItsCopiesAreTaken() async throws {
+        let fixture = try fixture()
+        defer { fixture.tearDown() }
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        var shown: SendFeedbackModel?
+        let controller = hostSheet(fixture, in: lease, prepare: { shown = $0 })
+        try #require(await eventually { shown != nil && controller.viewIfLoaded?.window != nil })
+        shown?.pickFiles()
+        var picker: UIDocumentPickerViewController?
+        try #require(await eventually {
+            picker = controller.presentedViewController as? UIDocumentPickerViewController
+            return picker != nil
+        }, "Files opens the system's document picker over the sheet")
+        let opened = try #require(picker)
+        #expect(opened.allowsMultipleSelection)
+        #expect(opened.documentPickerMode == .import, "a copy-mode picker, not one that opens in place")
+        // The system's copies, as the picker leaves them in the inbox; the presenter takes them into a folder of ours.
+        let inbox = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString)-Inbox", isDirectory: true)
+        try FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
+        let copy = inbox.appendingPathComponent("from-files.zip")
+        try Data(repeating: 3, count: 2048).write(to: copy)
+        opened.delegate?.documentPicker?(opened, didPickDocumentsAt: [copy])
+        #expect(await eventually { shown?.form.attachments.count == 1 })
+        let row = try #require(shown?.form.attachments.items.first)
+        #expect(!FileManager.default.fileExists(atPath: copy.path), "the system's copy was moved")
+        #expect(row.url.pathComponents.contains("PickedFiles") && FileManager.default.fileExists(atPath: row.url.path))
+        shown?.close()
+        #expect(!FileManager.default.fileExists(atPath: row.url.path), "closing the sheet removes the copy")
     }
 
     @Test func theCopyingCardIsModalForVoiceOverAndSaysWhatItDoes() async throws {
@@ -1193,14 +1291,6 @@ struct SendFeedbackFilesScreenTests {
         #expect(String(localized: SendFeedbackSheet.removeLabel(.file)) == "Remove file")
         #expect(SendFeedbackSheet.detail(file) == "2 MiB", "a file shows no picture size and no length")
         #expect(SendFeedbackSheet.symbol(.file) == "doc.fill")
-    }
-
-    /// Reads the deprecated mode on purpose: it is the only way to see that the picker opens in place.
-    @available(iOS, deprecated: 14.0, message: "reads the picker's mode, which has no other accessor")
-    @Test func thePickerOpensFilesWhereTheyAreKeptAndAllowsSeveral() {
-        let picker = SendFeedbackFilePicker.makePicker()
-        #expect(picker.allowsMultipleSelection)
-        #expect(picker.documentPickerMode == .open, "open in place, not an import")
     }
 }
 

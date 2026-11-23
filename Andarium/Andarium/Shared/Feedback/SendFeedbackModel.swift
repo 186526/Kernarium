@@ -42,8 +42,14 @@ final class SendFeedbackModel {
     @ObservationIgnored let app: AppModel
     @ObservationIgnored let staging: SendFeedbackStaging
     @ObservationIgnored let folder: SendFeedbackFolder
-    /// The access held to the files picked from Files, one per attachment.
+    /// The access held to the files picked from Files, one per attachment. The
+    /// picker hands over copies of Andarium's own, which carry none, so a pick
+    /// holds nothing here; a provider's original that arrived as it is would.
     @ObservationIgnored let scopes: SendFeedbackScopes
+    /// The folders that hold the copies the document picker made, one per pick
+    /// (`PickedFolder`): kept while a row of the pick stays, removed with the
+    /// sheet.
+    @ObservationIgnored private var pickedFolders: [PickedFolder] = []
     @ObservationIgnored private var fileCancellation: SendFeedbackCancellation?
 
     /// What is written and attached; `state` adds what the app says live.
@@ -52,6 +58,8 @@ final class SendFeedbackModel {
     /// The overlay of a file that cannot be used where it is while it is copied;
     /// the sheet draws it over itself. The Simulator preview sets it for a capture.
     var fileBusy: BusyState?
+    /// The system's document picker, in copy mode, is up over the sheet.
+    var pickingFiles = false
     var failure: SendFeedbackFailure?
     /// Send was tapped while the problem or the details were empty: the alert
     /// that says which, over the sheet. Nothing opens.
@@ -354,21 +362,44 @@ final class SendFeedbackModel {
 
     // MARK: Files
 
-    /// Opens the system's document picker. What it returns is added where it
-    /// is kept (`addFiles`).
+    /// Opens the system's document picker, in copy mode like Install APK's
+    /// (`CopyDocumentPicker`, which the sheet presents). What it returns is
+    /// added from the copies it made (`filesPicked`).
     func pickFiles() {
         guard state.canAddFiles else { return }
-        _ = app.feedbackServices.pickFiles { [weak self] urls in
-            guard let self else { return }
-            Task { await self.addFiles(urls) }
+        pickingFiles = true
+    }
+
+    /// The picker's answer: the copies of the files, in a folder of Andarium's
+    /// own that the sheet keeps until it closes, or why they did not arrive
+    /// (the same line as a file that cannot be read).
+    func filesPicked(_ result: Result<PickedCopies, Error>) {
+        switch result {
+        case .failure:
+            guard !closed else { return }
+            failure = Self.fileFailure([.unavailable], device: app.host.name)
+        case .success(let picked):
+            guard !closed, state.canAddFiles else {
+                picked.folder.discard()
+                return
+            }
+            pickedFolders.append(picked.folder)
+            Task { await self.addFiles(picked.urls) }
         }
     }
 
-    /// Takes in the files the picker opened where they are kept. Each one is
+    /// Removes a copy of the picker's that no row keeps: a file that was
+    /// refused or taken into the sheet's own folder instead, or a row that was
+    /// removed. Only a file of the picker's folders is touched.
+    private func releasePicked(_ url: URL) {
+        for picked in pickedFolders { picked.release(url) }
+    }
+
+    /// Takes in the files the picker made copies of. Each one is
     /// looked at without being read: a folder, a package, an empty file or one
     /// that is not reachable is refused; a file the composer can map from
-    /// where it is becomes a row, with the picker's access held until the row
-    /// goes; any other (its provider has not downloaded it, its volume refuses
+    /// where it is becomes a row, with the access it carries, if any, held
+    /// until the row goes; any other (its volume refuses
     /// mapping) is copied into the sheet's folder, with the overlay and its
     /// Cancel, and the access let go. Picking a file again attaches it again.
     /// Send waits for all of it. A batch that arrives while another is being
@@ -389,6 +420,7 @@ final class SendFeedbackModel {
             } catch {
                 refusals.append(.unavailable)
             }
+            if !form.attachments.items.contains(where: { $0.inPlace && $0.url == url }) { releasePicked(url) }
         }
         fileBusy = nil
         fileCancellation = nil
@@ -571,14 +603,15 @@ final class SendFeedbackModel {
         }
     }
 
-    /// Takes a file out of the mail. A staged file is deleted; a file kept
-    /// where the person has it is only let go.
+    /// Takes a file out of the mail. A staged file and a copy of the picker's
+    /// are deleted; a file kept where the person has it is only let go.
     func remove(_ attachment: SendFeedbackAttachment) {
         guard let removed = form.attachments.remove(attachment.id) else { return }
         if viewing?.id == removed.id { viewing = nil }
         reports[removed.id] = nil
         if removed.inPlace {
             scopes.release(removed.id)
+            releasePicked(removed.url)
         } else {
             folder.remove(removed.url)
         }
@@ -753,6 +786,8 @@ final class SendFeedbackModel {
         guard !filesReleased else { return }
         filesReleased = true
         for item in form.attachments.items where item.inPlace { scopes.release(item.id) }
+        pickedFolders.forEach { $0.discard() }
+        pickedFolders = []
         folder.removeAll()
         try? FileManager.default.removeItem(at: staging.incoming)
     }
