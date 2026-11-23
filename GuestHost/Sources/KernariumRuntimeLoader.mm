@@ -61,6 +61,14 @@ struct MemoryPressureHandlerState final {
     KernariumMemoryPressureHandler handler {nil};
 };
 MemoryPressureHandlerState& memoryPressure = *new MemoryPressureHandlerState;
+/* And for the audio activity, in the same shape and with the same lifetime: the
+ * sound thread can still deliver an event while exit() runs. */
+struct AudioActivityHandlerState final {
+    std::mutex handlerMutex;
+    std::mutex registrationMutex;
+    KernariumAudioActivityHandler handler {nil};
+};
+AudioActivityHandlerState& audioActivity = *new AudioActivityHandlerState;
 /* And for the input status. */
 std::mutex inputStatusHandlerMutex;
 std::mutex inputStatusRegistrationMutex;
@@ -207,6 +215,34 @@ void updateMemoryPressureForwarder(const kernarium_runtime_api* runtime)
     }
     runtime->set_memory_pressure_callback(
         wanted ? forwardMemoryPressure : nullptr, nullptr);
+}
+
+/* Runs on the runtime's sound thread, inside the runtime's call, so it only
+ * hands the event to the main queue. */
+void forwardAudioActivity(void*, int event, int detail)
+{
+    KernariumAudioActivityHandler handler;
+    {
+        std::lock_guard lock(audioActivity.handlerMutex);
+        handler = audioActivity.handler;
+    }
+    if (handler == nil)
+        return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        handler(event, detail);
+    });
+}
+
+void updateAudioActivityForwarder(const kernarium_runtime_api* runtime)
+{
+    std::lock_guard registration(audioActivity.registrationMutex);
+    bool wanted;
+    {
+        std::lock_guard lock(audioActivity.handlerMutex);
+        wanted = audioActivity.handler != nil;
+    }
+    runtime->set_audio_activity_callback(
+        wanted ? forwardAudioActivity : nullptr, nullptr);
 }
 
 /* Runs on a runtime thread, inside the runtime's call, so it only hands the
@@ -387,7 +423,9 @@ __attribute__((constructor)) void isolateGuestTimerFromApplicationThreads()
         api->set_camera_state_callback == nullptr ||
         api->set_camera_rotation == nullptr ||
         api->plan_camera_reserve == nullptr ||
-        api->set_memory_pressure_callback == nullptr) {
+        api->set_memory_pressure_callback == nullptr ||
+        api->set_audio_activity_callback == nullptr ||
+        api->set_audio_background == nullptr) {
         std::fputs("Kernarium: runtime API validation failed\n", stderr);
         return false;
     }
@@ -441,6 +479,7 @@ __attribute__((constructor)) void isolateGuestTimerFromApplicationThreads()
     updateLocationReceiverForwarder(api);
     updateCameraStateForwarder(api);
     updateMemoryPressureForwarder(api);
+    updateAudioActivityForwarder(api);
     updateInputStatusForwarder(api);
     /* Optional: only a runtime built for automation has it. */
     automationJobAtStart = reinterpret_cast<int (*)(void)>(
@@ -967,6 +1006,24 @@ extern "C" void kernarium_runtime_loader_set_memory_pressure_handler(
     const kernarium_runtime_api* runtime = api();
     if (runtime != nullptr)
         updateMemoryPressureForwarder(runtime);
+}
+
+extern "C" void kernarium_runtime_loader_set_audio_activity_handler(
+    KernariumAudioActivityHandler handler)
+{
+    {
+        std::lock_guard lock(audioActivity.handlerMutex);
+        audioActivity.handler = [handler copy];
+    }
+    const kernarium_runtime_api* runtime = api();
+    if (runtime != nullptr)
+        updateAudioActivityForwarder(runtime);
+}
+
+extern "C" int kernarium_runtime_loader_set_audio_background(int mode)
+{
+    const kernarium_runtime_api* runtime = api();
+    return runtime == nullptr ? -ENODEV : runtime->set_audio_background(mode);
 }
 
 extern "C" int kernarium_runtime_loader_set_camera_rotation(uint32_t degrees)

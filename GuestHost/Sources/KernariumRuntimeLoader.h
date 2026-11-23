@@ -30,6 +30,10 @@ typedef void (^KernariumCameraStateHandler)(int state);
  * (a KERNARIUM_RUNTIME_MEMORY_RESPONSE_ value), delivered on the main queue in
  * the order the levels arrived. */
 typedef void (^KernariumMemoryPressureHandler)(int level, int response);
+/* What the guest's sound did (a KERNARIUM_RUNTIME_AUDIO_EVENT_ value) and its
+ * figure (0 unless the event says otherwise), delivered on the main queue in
+ * the order the events happened. */
+typedef void (^KernariumAudioActivityHandler)(int event, int detail);
 /* The guest's keyboard lights, an application's pointer capture or the guest's
  * registration of its keyboard or pointer changed (a
  * KERNARIUM_RUNTIME_INPUT_STATUS_ value, and whether it is on), delivered on
@@ -366,6 +370,22 @@ int kernarium_runtime_loader_set_camera_rotation(uint32_t degrees);
  * reach the handler they were queued for. */
 void kernarium_runtime_loader_set_memory_pressure_handler(
     KernariumMemoryPressureHandler _Nullable handler);
+/* Receives what the guest's sound did (see
+ * kernarium_runtime_set_audio_activity_callback_function), or none for a nil
+ * handler. It may be set before a runtime is selected. Each event is queued to
+ * the main queue as one block that holds the handler of its time, so setting or
+ * clearing the handler does not cancel the events already queued: they reach
+ * the handler they were queued for. */
+void kernarium_runtime_loader_set_audio_activity_handler(
+    KernariumAudioActivityHandler _Nullable handler);
+/* Sets how the guest's sound behaves while the application is not in front (a
+ * KERNARIUM_RUNTIME_AUDIO_BACKGROUND_ value; see
+ * kernarium_runtime_set_audio_background_function). Returns 0, or a negated
+ * errno: -ENODEV when no runtime is loaded, -EINVAL for a value the runtime
+ * refuses. The runtime keeps the mode for a guest that starts later, but a
+ * call made before a runtime is selected is not kept: the caller repeats it
+ * after the selection. */
+int kernarium_runtime_loader_set_audio_background(int mode);
 /* Whether the selected runtime is an automation build and the launch asked it,
  * through the environment, to start the background job with the guest. Always
  * zero for a release runtime, which cannot be asked, and when none is loaded. */

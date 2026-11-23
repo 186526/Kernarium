@@ -94,6 +94,18 @@ The loader queues each report to the main queue as its own block and setting or
 clearing its handler does not cancel the ones queued. Neither application sets
 a callback; the runtime API keeps it for an application that wants the reports.
 
+## Audio background and activity
+
+The runtime API tells the guest's sound how to behave while the application is
+not in front (`set_audio_background`, runtime API 47: front, paused or media)
+and reports what the sound does (`set_audio_activity_callback`, runtime API 47):
+the stream's start, stop and release, a minute of digital silence and the sound
+that ends it, the session's interruptions and the loss of the route. The loader
+queues each event to the main queue. Kernarium sets neither and keeps its
+mixing session as before; the runtime API holds them for an application that
+keeps a guest playing in the background. The device side is in
+[`../darwin/device/audio/README.md`](../darwin/device/audio/README.md#background).
+
 ## Guest storage
 
 A Linux guest boots an image file in the application's Documents directory:

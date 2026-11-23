@@ -7,13 +7,18 @@
  * implementation file). A fake runtime table stands in for the framework.
  *
  *   loader_memory_pressure_tests          what the loader delivers, and to whom
- *   loader_memory_pressure_tests --exit   a report forwarded after exit() has
- *                                         destroyed ordinary statics reaches
- *                                         the handler that was set
+ *   loader_memory_pressure_tests --exit   a report or an audio event forwarded
+ *                                         after exit() has destroyed ordinary
+ *                                         statics reaches the handler that was
+ *                                         set
  *   loader_memory_pressure_tests --table  which runtime tables the loader takes
  *   loader_memory_pressure_tests --settle what the settling calls report: the
  *                                         runtime's envelope and handle, and
  *                                         the loader's forwarding of them
+ *   loader_memory_pressure_tests --audio  what the loader does with the audio
+ *                                         activity events and the background
+ *                                         mode: delivery on the main queue in
+ *                                         order, and the mode's forwarding
  */
 #include "KernariumMemoryPressure.hpp"
 #include "KernariumSettle.hpp"
@@ -41,6 +46,9 @@ bool exitMode = false;
 std::atomic<int> exitHeard {0};
 std::atomic<int> exitLevel {-1};
 std::atomic<int> exitResponse {-1};
+std::atomic<int> exitAudioHeard {0};
+std::atomic<int> exitAudioEvent {-1};
+std::atomic<int> exitAudioDetail {-1};
 
 void fakeSet(kernarium_runtime_memory_pressure_callback callback, void* context)
 {
@@ -155,14 +163,18 @@ void tableTests()
     check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_ANDROID), "a table of another guest flavor was taken");
     check(!validApi(nullptr, KERNARIUM_RUNTIME_GUEST_LINUX), "a null table was taken");
 
-    for (const uint32_t version : {39U, 40U, 41U, 42U, 43U, 44U, 45U, KERNARIUM_RUNTIME_API_VERSION + 1U}) {
+    for (const uint32_t version : {39U, 40U, 41U, 42U, 43U, 44U, 45U, 46U, KERNARIUM_RUNTIME_API_VERSION + 1U}) {
         api = fullTable(version);
         check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX), "a table of another version was taken");
     }
 
     api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
-    api.struct_size = offsetof(kernarium_runtime_api, set_memory_pressure_callback);
+    api.struct_size = offsetof(kernarium_runtime_api, set_audio_background);
     check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX), "a table without the last entry was taken");
+
+    api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
+    api.struct_size = offsetof(kernarium_runtime_api, set_audio_activity_callback);
+    check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX), "a table without the audio entries was taken");
 
     api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
     api.plan_camera_reserve = nullptr;
@@ -172,8 +184,144 @@ void tableTests()
     api.set_memory_pressure_callback = nullptr;
     check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX), "a table without set_memory_pressure_callback was taken");
 
+    api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
+    api.set_audio_activity_callback = nullptr;
+    check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX), "a table without set_audio_activity_callback was taken");
+
+    api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
+    api.set_audio_background = nullptr;
+    check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX), "a table without set_audio_background was taken");
+
     std::puts("loader table: ok");
     std::fflush(stdout);
+}
+
+/* ---- The audio activity events and the background mode. ---- */
+
+/* What the fake runtime holds of the application's registration and setting. */
+struct FakeAudioRuntime final {
+    kernarium_runtime_audio_activity_callback callback {nullptr};
+    void* context {nullptr};
+    int registrations {0};
+    int mode {-1};
+};
+FakeAudioRuntime fakeAudio;
+
+void fakeSetAudioActivity(kernarium_runtime_audio_activity_callback callback, void* context)
+{
+    fakeAudio.callback = callback;
+    fakeAudio.context = context;
+    ++fakeAudio.registrations;
+}
+
+int fakeSetAudioBackground(int mode)
+{
+    if (mode < KERNARIUM_RUNTIME_AUDIO_BACKGROUND_FRONT || mode > KERNARIUM_RUNTIME_AUDIO_BACKGROUND_MEDIA)
+        return -EINVAL;
+    fakeAudio.mode = mode;
+    return 0;
+}
+
+/* The runtime's sound thread, as it reports the events, while the main queue
+ * is blocked by the caller: they queue. */
+void reportFromSoundThread(int count, int event, int detail)
+{
+    std::thread sound([count, event, detail] {
+        for (int index = 0; index < count; ++index)
+            fakeAudio.callback(fakeAudio.context, event, detail);
+    });
+    sound.join();
+}
+
+void audioTests()
+{
+    static kernarium_runtime_api table;
+    table = fullTable(KERNARIUM_RUNTIME_API_VERSION);
+    table.set_audio_activity_callback = fakeSetAudioActivity;
+    table.set_audio_background = fakeSetAudioBackground;
+
+    /* No runtime: the mode has nowhere to go, and a handler waits. */
+    check(kernarium_runtime_loader_set_audio_background(KERNARIUM_RUNTIME_AUDIO_BACKGROUND_PAUSED) == -ENODEV,
+        "a mode was accepted with no runtime");
+    __block std::vector<std::pair<int, int>> heard;
+    __block bool onMainQueue = true;
+    kernarium_runtime_loader_set_audio_activity_handler(^(int event, int detail) {
+        onMainQueue = onMainQueue && NSThread.isMainThread;
+        heard.emplace_back(event, detail);
+    });
+    check(fakeAudio.registrations == 0, "a handler set with no runtime reached a runtime");
+
+    /* Loading a runtime registers the handler that was set before it. */
+    updateAudioActivityForwarder(&table);
+    check(fakeAudio.callback != nullptr && fakeAudio.registrations == 1, "the loaded runtime was not given the forwarder");
+    selectedApi.store(&table);
+
+    /* The mode reaches the runtime as the caller gave it, and the runtime's
+     * refusal comes back. */
+    check(kernarium_runtime_loader_set_audio_background(KERNARIUM_RUNTIME_AUDIO_BACKGROUND_MEDIA) == 0 &&
+            fakeAudio.mode == KERNARIUM_RUNTIME_AUDIO_BACKGROUND_MEDIA,
+        "the media mode did not reach the runtime");
+    check(kernarium_runtime_loader_set_audio_background(KERNARIUM_RUNTIME_AUDIO_BACKGROUND_PAUSED) == 0 &&
+            fakeAudio.mode == KERNARIUM_RUNTIME_AUDIO_BACKGROUND_PAUSED,
+        "the paused mode did not reach the runtime");
+    check(kernarium_runtime_loader_set_audio_background(9) == -EINVAL &&
+            fakeAudio.mode == KERNARIUM_RUNTIME_AUDIO_BACKGROUND_PAUSED,
+        "a mode the runtime refuses was not reported or changed the setting");
+
+    /* The events reach the handler on the main queue, in order, and none
+     * before the queue runs. */
+    static const std::vector<std::pair<int, int>> events = {
+        {KERNARIUM_RUNTIME_AUDIO_EVENT_STARTED, 0},
+        {KERNARIUM_RUNTIME_AUDIO_EVENT_SILENT, 0},
+        {KERNARIUM_RUNTIME_AUDIO_EVENT_SOUND, 0},
+        {KERNARIUM_RUNTIME_AUDIO_EVENT_INTERRUPTION_BEGAN, 0},
+        {KERNARIUM_RUNTIME_AUDIO_EVENT_INTERRUPTION_ENDED, 1},
+        {KERNARIUM_RUNTIME_AUDIO_EVENT_ROUTE_LOST, 0},
+        {KERNARIUM_RUNTIME_AUDIO_EVENT_STOPPED, 0},
+        {KERNARIUM_RUNTIME_AUDIO_EVENT_RELEASED, 0},
+    };
+    std::thread sound([] {
+        for (const auto& [event, detail] : events)
+            fakeAudio.callback(fakeAudio.context, event, detail);
+    });
+    sound.join();
+    check(heard.empty(), "an event reached the handler before the main queue ran");
+
+    dispatch_async(dispatch_get_main_queue(), ^{
+        check(heard == events, "the events did not arrive in order, once each");
+        check(onMainQueue, "an event reached the handler off the main queue");
+
+        /* One queued block per event, and replacing the handler does not
+         * cancel them. */
+        __block int oldHeard = 0;
+        __block int newHeard = 0;
+        kernarium_runtime_loader_set_audio_activity_handler(^(int, int) { ++oldHeard; });
+        constexpr int queued = 1000;
+        reportFromSoundThread(queued, KERNARIUM_RUNTIME_AUDIO_EVENT_SOUND, 0);
+        kernarium_runtime_loader_set_audio_activity_handler(nil);
+        check(fakeAudio.callback == nullptr, "clearing the handler left the forwarder in the runtime");
+        kernarium_runtime_loader_set_audio_activity_handler(^(int, int) { ++newHeard; });
+        check(fakeAudio.callback != nullptr, "setting a handler again did not register the forwarder");
+        check(oldHeard == 0, "a queued event ran while the main queue was busy");
+        dispatch_async(dispatch_get_main_queue(), ^{
+            check(oldHeard == queued, "a queued event was lost or doubled by the replacement");
+            check(newHeard == 0, "an event queued for the old handler reached the new one");
+            reportFromSoundThread(5, KERNARIUM_RUNTIME_AUDIO_EVENT_STARTED, 0);
+            dispatch_async(dispatch_get_main_queue(), ^{
+                check(newHeard == 5, "an event after the replacement missed the new handler");
+                check(oldHeard == queued, "an event after the replacement reached the old handler");
+                /* A straggler after the clearing is dropped. */
+                kernarium_runtime_loader_set_audio_activity_handler(nil);
+                forwardAudioActivity(nullptr, KERNARIUM_RUNTIME_AUDIO_EVENT_STOPPED, 0);
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    check(newHeard == 5, "an event with no handler was delivered");
+                    std::puts("loader audio activity: ok");
+                    std::fflush(stdout);
+                    std::_Exit(0);
+                });
+            });
+        });
+    });
 }
 
 /* ---- The calls that write the guest's storage back. ---- */
@@ -440,8 +588,13 @@ extern "C" void loaderTestAfterStaticDestruction(void)
         nullptr,
         KERNARIUM_RUNTIME_MEMORY_PRESSURE_WARNING,
         KERNARIUM_RUNTIME_MEMORY_RESPONSE_STARTED);
+    forwardAudioActivity(
+        nullptr,
+        KERNARIUM_RUNTIME_AUDIO_EVENT_INTERRUPTION_ENDED,
+        1);
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-    while (exitHeard.load() == 0 && std::chrono::steady_clock::now() < deadline)
+    while ((exitHeard.load() == 0 || exitAudioHeard.load() == 0) &&
+           std::chrono::steady_clock::now() < deadline)
         CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, true);
     if (exitHeard.load() != 1 ||
         exitLevel.load() != KERNARIUM_RUNTIME_MEMORY_PRESSURE_WARNING ||
@@ -449,6 +602,13 @@ extern "C" void loaderTestAfterStaticDestruction(void)
         std::fputs("loader memory pressure test failed: the handler did not hear the report after static destruction\n", stderr);
         std::fflush(stderr);
         std::_Exit(3);
+    }
+    if (exitAudioHeard.load() != 1 ||
+        exitAudioEvent.load() != KERNARIUM_RUNTIME_AUDIO_EVENT_INTERRUPTION_ENDED ||
+        exitAudioDetail.load() != 1) {
+        std::fputs("loader memory pressure test failed: the audio handler did not hear the event after static destruction\n", stderr);
+        std::fflush(stderr);
+        std::_Exit(4);
     }
     std::fputs("loader memory pressure: exit ok\n", stdout);
     std::fflush(stdout);
@@ -466,8 +626,13 @@ int main(int argc, char** argv)
             settleTests();
             return 0;
         }
+        if (argc > 1 && std::strcmp(argv[1], "--audio") == 0) {
+            audioTests();
+            dispatch_main();
+        }
         static kernarium_runtime_api api {};
         api.set_memory_pressure_callback = fakeSet;
+        api.set_audio_activity_callback = fakeSetAudioActivity;
         selectedApi.store(&api);
         if (argc > 1 && std::strcmp(argv[1], "--exit") == 0) {
             exitMode = true;
@@ -478,9 +643,15 @@ int main(int argc, char** argv)
                 exitResponse.store(response);
                 exitHeard.fetch_add(1);
             });
-            /* Exits with the handler set: the status is the hook's, 0 when the
-             * handler heard the report, 3 when it did not, and 2 if the hook
-             * never ran. */
+            kernarium_runtime_loader_set_audio_activity_handler(^(int event, int detail) {
+                (void)captured;
+                exitAudioEvent.store(event);
+                exitAudioDetail.store(detail);
+                exitAudioHeard.fetch_add(1);
+            });
+            /* Exits with the handlers set: the status is the hook's, 0 when the
+             * handlers heard the report and the event, 3 when the first did
+             * not, 4 when the second did not, and 2 if the hook never ran. */
             std::exit(2);
         }
         deliveryTests();

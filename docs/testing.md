@@ -438,7 +438,10 @@ runtime's own answer to memory pressure and the reports of it are checked by
 `runtime-memory-pressure-response`, `runtime-memory-pressure-exit` (a report
 after `exit()` destroyed ordinary statics), `kernarium-memory-pressure` and
 `kernarium-loader-memory-pressure` with its `-exit` case, with no memory pressure
-raised on the machine.
+raised on the machine. The audio activity events and the background mode the
+runtime API carries are checked in the loader by `kernarium-loader-audio-activity`
+(delivery on the main queue in order, the mode's forwarding) and, where the
+sound device produces them, by `audio-background-hold` and `virtio-sound-protocol`.
 
 The application builds with Xcode (`AndariumPreview` is the Simulator build with
 mock data, `Andarium` the device application,

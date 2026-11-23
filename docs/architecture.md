@@ -1044,6 +1044,22 @@ picture and opens a fresh one, while clients stay connected. The request gate
 belongs to the service, not the connection. Nothing enforces that a new guest's
 host-visible blob starts zeroed.
 
+The sound device is the guest's one playback stream. The application that hosts
+the guest sets how the output behaves while it is not in front and hears what the
+guest's sound does, through the runtime API (`set_audio_background`, with the
+front, paused and media modes, and `set_audio_activity_callback`). Both belong to
+the process and not to a boot: a setting made between two guests reaches the
+next. Paused plays nothing and holds no audio session while the device paces the
+guest on its clock, so the system can suspend the application; media keeps the
+audio session across a release of the stream until the guest is quiesced. The
+events are the stream's start, stop and release, a minute of digital silence and
+the sound that ends it, and, on iOS, the interruptions of the session and the
+loss of the route; they come in order on the sound thread, and the loader queues
+each to the main queue. Neither mode opens or closes the microphone, which the
+application closes through `set_microphone`.
+[`darwin/device/audio/README.md`](../darwin/device/audio/README.md) owns the
+device side.
+
 ### Local stream sockets
 
 On Apple hosts, never wait for the end of a local (`AF_UNIX`) stream socket
