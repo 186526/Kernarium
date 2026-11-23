@@ -484,10 +484,6 @@ void Arm64Emitter::return_dynamic(std::size_t instructions) {
       if (literal_mask[index])
         continue;
       const auto patch = literal_patches_[index];
-      /* Spread across MOV-wide immediates rather than one slot, so another
-       * executor cannot rewrite it. See relocatable().
-       */
-      relocatable_ &= !patch.relocatable;
       const auto fallback = words_.size();
       if (!encode_unconditional_branch(patch.word, fallback,
                                        words_[patch.word]))

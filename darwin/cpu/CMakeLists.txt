@@ -521,7 +521,6 @@ set(_uml_cpu_jit_executor_sources
     arm64/jit/jit_semantic_load_store.cpp
     arm64/jit/jit_semantic_memory.cpp
     arm64/jit/jit_semantic_reservation.cpp
-    arm64/jit/jit_shared_translations.cpp
     ${_uml_cpu_jit_executor_sme_sources})
 
 # The executor and its diagnostics variant differ in one definition.

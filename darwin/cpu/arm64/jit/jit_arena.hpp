@@ -43,8 +43,8 @@ public:
 	/* Stores an ordinary cached translation whose translation_key() is
 	 * `key`. Direct literals point at the link table's unique anchor for
 	 * their address space and target key; indirect literals
-	 * retain their compiler value for a local translation or use the supplied
-	 * executor-private value for a shared translation. Literal patching happens
+	 * retain their compiler value, or take the supplied value when `values`
+	 * is not empty. Literal patching happens
 	 * in the same JIT write window as code publication. Records of exited
 	 * address spaces stay in the table until the caller recycles it, so a
 	 * table that holds records but has no room for this block's fails the

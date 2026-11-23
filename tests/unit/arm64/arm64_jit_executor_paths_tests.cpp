@@ -21,7 +21,6 @@
 #include "cpu/arm64/jit/jit_cache_geometry.hpp"
 #include "cpu/arm64/jit/jit_executor.hpp"
 #include "cpu/arm64/jit/jit_publication.hpp"
-#include "cpu/arm64/jit/jit_shared_translations.hpp"
 #include "memory/static_guest_memory.hpp"
 
 #include <array>
@@ -528,12 +527,11 @@ void it_block_entry_stores(bool tracked, unsigned long generation)
 	std::printf("IT-block entry stores%s\n", tracked ? " (tracked)" : "");
 }
 
-/* A second executor installs what the first published, for A32 and for T32
- * (whose instructions are one or two halfwords, and whose identity is a
- * count of halfwords), and a rewrite of the code under it is found: of the
- * store, or of the last unit of the identity, which a count that fell short
- * would not compare. */
-void a_peer_reuses_aarch32_translations(Isa isa, bool even_units,
+/* A rewrite of A32 or T32 code under a translated block is found, for T32
+ * (whose instructions are one or two halfwords, and whose identity is a count
+ * of halfwords) as for A32: of the store, or of the last unit of the identity,
+ * which a count that fell short would not compare. */
+void rewritten_aarch32_code_is_found(Isa isa, bool even_units,
 	bool rewrite_last, unsigned long generation, std::uint32_t base)
 {
 	Region region{generation, base};
@@ -555,33 +553,17 @@ void a_peer_reuses_aarch32_translations(Isa isa, bool even_units,
 		region.put16(4, t32_svc);
 	}
 	region.changed(0, 16);
-	auto &shared = arm64::SharedTranslationCache::instance();
 	StaticGuestMemory memory;
-	const auto before = shared.statistics();
-	/* Sharing needs two live executors; the second runs only after the
-	 * first is gone. */
-	JitExecutor second;
+	JitExecutor executor;
 	const std::size_t instructions = isa == Isa::a32 || even_units ? 3 : 2;
 	{
-		JitExecutor first;
 		auto cpu = task(isa, base, base);
-		require(run_to_svc(first, memory, generation, isa, cpu) ==
-			instructions);
-		require(data_word(region) == stored_value);
-	}
-	const auto published = shared.statistics();
-	require(published.insertions > before.insertions);
-	region.put32(data_offset, 0);
-	{
-		auto cpu = task(isa, base, base);
-		require(run_to_svc(second, memory, generation, isa, cpu) ==
+		require(run_to_svc(executor, memory, generation, isa, cpu) ==
 			instructions);
 		require(data_word(region) == stored_value);
 		if (isa == Isa::a32 || even_units)
 			require(cpu.registers[0] == 1);
 	}
-	const auto reused = shared.statistics();
-	require(reused.reuses > published.reuses);
 
 	region.put32(data_offset, 0);
 	if (rewrite_last) {
@@ -595,11 +577,11 @@ void a_peer_reuses_aarch32_translations(Isa isa, bool even_units,
 			region.changed(last, 2);
 		}
 		auto cpu = task(isa, base, base);
-		const auto outcome = enter(second, memory, generation, isa, cpu);
+		const auto outcome = enter(executor, memory, generation, isa, cpu);
 		require(outcome.event == EngineEvent::illegal_instruction);
 	} else {
 		/* The store's displacement changes, and publishes the change: the
-		 * second executor, which holds the reused block, finds it. */
+		 * executor, which holds the block, finds it. */
 		if (isa == Isa::a32) {
 			region.put32(4, a32_str_4);
 			region.changed(4, 4);
@@ -610,12 +592,12 @@ void a_peer_reuses_aarch32_translations(Isa isa, bool even_units,
 			region.changed(at, 4);
 		}
 		auto cpu = task(isa, base, base);
-		require(run_to_svc(second, memory, generation, isa, cpu) ==
+		require(run_to_svc(executor, memory, generation, isa, cpu) ==
 			instructions);
 		require(region.get32(data_offset) == 0);
 		require(region.get32(data_offset + 4) == stored_value);
 	}
-	std::printf("peer reuses %s%s translations, rewrites the %s\n", name(isa),
+	std::printf("%s%s translation rewrites the %s\n", name(isa),
 		isa == Isa::t32 ? (even_units ? " (even)" : " (odd)") : "",
 		rewrite_last ? "last unit" : "store");
 }
@@ -721,12 +703,9 @@ void a_block_stops_at_the_end_of_the_address_space(Isa isa,
 int main()
 {
 	const uml::testing::RuntimeTestRoute runtime_route;
-	constexpr std::size_t gib = std::size_t{1024} * 1024U * 1024U;
-	/* Three executors at their 256 MiB cap, and the shared tier above its
-	 * floor. */
-	require(arm64::set_jit_cache_budget(2U * gib, 3));
-	require(arm64::jit_shared_translation_cache_budget() >=
-		arm64::minimum_shared_translation_tier_bytes);
+	constexpr std::size_t mib = std::size_t{1024} * 1024U;
+	/* Three executors at their 256 MiB cap. */
+	require(arm64::set_jit_cache_budget(3U * 256U * mib, 3));
 	unsigned long generation = 0x30a3'2000UL;
 	for (const auto isa : {Isa::a64, Isa::a32, Isa::t32}) {
 		tracked_variant_runs_the_block(isa, generation++);
@@ -750,11 +729,11 @@ int main()
 	it_block_entry_stores(true, generation++);
 	std::uint32_t base = code_base;
 	for (const bool rewrite_last : {false, true}) {
-		a_peer_reuses_aarch32_translations(Isa::a32, false, rewrite_last,
+		rewritten_aarch32_code_is_found(Isa::a32, false, rewrite_last,
 			generation++, base += 0x10000U);
-		a_peer_reuses_aarch32_translations(Isa::t32, true, rewrite_last,
+		rewritten_aarch32_code_is_found(Isa::t32, true, rewrite_last,
 			generation++, base += 0x10000U);
-		a_peer_reuses_aarch32_translations(Isa::t32, false, rewrite_last,
+		rewritten_aarch32_code_is_found(Isa::t32, false, rewrite_last,
 			generation++, base += 0x10000U);
 	}
 	for (const auto isa : {Isa::a32, Isa::t32})
