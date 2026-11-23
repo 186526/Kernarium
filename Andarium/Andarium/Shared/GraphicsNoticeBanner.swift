@@ -18,13 +18,12 @@ struct GraphicsNoticeBanner: View {
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(GraphicsNotice.title)
-                    .font(.subheadline.weight(.semibold))
+                    .noticeTitleText()
                 Text(GraphicsNotice.detail.keepingTogether)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
+                    .noticeBodyText()
                     .fixedSize(horizontal: false, vertical: true)
             }
-            Button(GraphicsNotice.dismissLabel, action: dismiss)
+            Button(action: dismiss) { Text(GraphicsNotice.dismissLabel).noticeButtonWords() }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
                 .accessibilityIdentifier("graphics-notice-dismiss")
@@ -32,7 +31,7 @@ struct GraphicsNoticeBanner: View {
         .padding(.vertical, 10)
         .padding(.horizontal, 14)
         .frame(maxWidth: 480)
-        .glassEffect(.regular, in: .rect(cornerRadius: 22))
+        .noticeBacking()
         .padding(.horizontal, 24)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("graphics-notice")
@@ -52,16 +51,13 @@ struct GraphicsNoticeBanner: View {
 ///
 /// The column is plain while it fits the room it is given, so a tap beside the
 /// banners reaches the guest. When the notices are together taller than the
-/// room (a short window), it scrolls instead, no wider than the banners and no
-/// taller than the room, so every Dismiss can be reached and the side keys stay
-/// tappable.
+/// room (a short window), it scrolls instead, wider than the banners and
+/// taller than the room only by the room their shadow needs, so every Dismiss
+/// can be reached and the side keys stay tappable.
 struct SessionNoticesOverlay: View {
     @Environment(AppModel.self) private var model
     @Environment(\.heatQuestionPatience) private var patience
     @Environment(\.alertIsUp) private var alertIsUp
-
-    /// The side padding every banner draws itself with.
-    private static let bannerInset: CGFloat = 24
 
     var body: some View {
         let denial = model.networkDenialShowing
@@ -69,16 +65,8 @@ struct SessionNoticesOverlay: View {
         let failure = model.androidApps.open.banner
         let showing = denial != nil || model.graphicsNotice.isShowing || model.thermalNotice.isShowing
             || model.cameraNoticeShowing || opening != nil || failure != nil
-        ViewThatFits(in: .vertical) {
+        NoticeColumn {
             column(denial: denial, opening: opening, failure: failure)
-            ScrollView(.vertical) {
-                // The scroll view is as wide as the glass, and not the
-                // padding around it, which would take touches too.
-                column(denial: denial, opening: opening, failure: failure)
-                    .padding(.horizontal, -Self.bannerInset)
-            }
-            .scrollBounceBehavior(.basedOnSize)
-            .padding(.horizontal, Self.bannerInset)
         }
         .padding(.top, showing ? StatsPlacement.noticeTop(statsShowing: model.session.showStats) : 0)
         .animation(.easeInOut(duration: 0.2), value: denial)

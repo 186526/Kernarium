@@ -60,6 +60,10 @@ REFUSALS: list[tuple[list[str], str]] = [
     (["--location="],
      CONFIGURE + "invalid --location '': expected fixed:, approximate: or "
      "route:"),
+    # `silent:` is the test launcher's alone (uml-darwin-gnss-test).
+    (["--location=silent:35.0,139.0"],
+     CONFIGURE + "invalid --location 'silent:35.0,139.0': expected fixed:, "
+     "approximate: or route:"),
     (["--location=fixed:91,0"],
      CONFIGURE + "invalid --location 'fixed:91,0': expected "
      "fixed:LAT,LON[,ALT[,ACC]]"),
@@ -291,11 +295,38 @@ def check(emulator: pathlib.Path) -> None:
         print("ok: an informational run parses every host option, starts and refuses no device")
 
 
+def check_gnss_test_launcher(emulator: pathlib.Path) -> None:
+    """The test launcher alone takes the ``silent:`` form of ``--location``."""
+    with tempfile.TemporaryDirectory(prefix="uml-refusals-") as root:
+        scratch = pathlib.Path(root) / "tmp"
+        scratch.mkdir()
+        result = run(emulator, scratch,
+                     ["--version", "--location=silent:35.6895,139.6917,40,8"])
+        if result.returncode != 0:
+            raise CaseFailure(
+                f"the test launcher refused silent: (status "
+                f"{result.returncode}):\n{result.stderr}")
+        message = (CONFIGURE + "invalid --location 'silent:91,0': expected "
+                   "silent:LAT,LON[,ALT[,ACC]]")
+        result = run(emulator, scratch, ["--location=silent:91,0"])
+        if result.returncode != 1 or message not in result.stderr.splitlines():
+            raise CaseFailure(
+                f"status {result.returncode}, expected 1 with {message!r}; "
+                f"stderr:\n{result.stderr}")
+        print("ok: the test launcher takes silent: and names a bad one")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--emulator", type=pathlib.Path, required=True)
+    parser.add_argument(
+        "--gnss-test-launcher", action="store_true",
+        help="check the test launcher's silent: form instead of the refusals")
     arguments = parser.parse_args()
     try:
+        if arguments.gnss_test_launcher:
+            check_gnss_test_launcher(arguments.emulator.resolve())
+            return 0
         check(arguments.emulator.resolve())
     except (CaseFailure, subprocess.TimeoutExpired) as error:
         print(f"launcher refusal check failed: {error}", file=sys.stderr)

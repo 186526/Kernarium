@@ -407,7 +407,8 @@ struct AppEntry {
         case "session", "session-closed-left", "session-tip", "session-tip-left", "session-open", "session-keyboard", "session-stats",
              "session-power", "session-setup", "session-off", "session-left", "session-volume",
              "session-graphics-notice", "session-thermal-notice", "session-network-cellular", "session-network-wifi",
-             "session-camera-notice", "session-camera-off-notice", "session-thermal-alert", "session-thermal-off":
+             "session-camera-notice", "session-camera-off-notice", "session-thermal-alert", "session-thermal-off",
+             "session-notices":
             model.session.showStats = screen == "session-stats"
             model.session.sideKeysOpen = ["session-open", "session-off", "session-left", "session-volume"].contains(screen)
             model.sessionPreset = SessionPreset(
@@ -434,6 +435,8 @@ struct AppEntry {
             if screen == "session-network-wifi" { model.previewNetworkNotice(.wifi) }
             if screen == "session-camera-notice" { model.previewCameraNotice() }
             if screen == "session-camera-off-notice" { model.previewCameraNotice(.blockedInUse) }
+            // A measuring run reads the screen reader card's words from the frames this writes.
+            if voiceOver { Task { await NoticeReport.write(after: .seconds(1.5)) } }
         case "sms-bar", "sms-bar-typing", "sms-bar-near-limit", "sms-bar-sending", "sms-bar-sent",
              "sms-bar-not-confirmed", "sms-bar-delivered-earlier", "sms-bar-not-sent", "sms-bar-uncertain",
              "sms-bar-cut-off", "sms-bar-waiting", "sms-bar-bad-sender", "sms-bar-long-sender",
@@ -487,6 +490,8 @@ struct AppEntry {
             if operation && (freeze || Self.resultScreens.contains(screen)) {
                 model.busy = Self.operationOverlay(for: screen, model: model)
             }
+            // A measuring run reads the busy card's words from the frames this writes.
+            if operation { Task { await NoticeReport.write(after: .seconds(1.5)) } }
         case "space-pause", "space-pause-short", "space-pause-shutting-down", "space-pause-pausing",
             "space-pause-running":
             model.phase = .running(.normal)
@@ -497,6 +502,8 @@ struct AppEntry {
             case "space-pause-running": SpacePause(freeBytes: 820 * Limits.bytesPerMiB, stage: .notPaused)
             default: SpacePause(freeBytes: 820 * Limits.bytesPerMiB)
             }
+            // A measuring run reads the card's words from the frames this writes.
+            Task { await NoticeReport.write(after: .seconds(1.5)) }
         case let name where name.hasPrefix("files"):
             MockGuestFiles.present(name, browser: browser, files: files, model: model)
         case "recovery", "recovery-open":
