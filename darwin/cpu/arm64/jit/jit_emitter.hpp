@@ -69,8 +69,10 @@ public:
     std::uint64_t key{};
   };
 
-  /* `arena`, when set, holds the emitter's containers (jit_compile_arena.hpp):
-   * the finished words and relocations are valid until its next reset(). */
+  /* `arena`, when set, holds the emitter's containers (jit_compile_arena.hpp).
+   * The finished words and relocations are valid while the emitter lives (a
+   * container that outgrew the arena frees its heap buffer when the emitter
+   * is destroyed) and never past the arena's next reset(). */
   explicit Arm64Emitter(std::size_t literal_range_words = std::size_t{1} << 18U,
                         jit::CompileArena *arena = nullptr) noexcept;
 

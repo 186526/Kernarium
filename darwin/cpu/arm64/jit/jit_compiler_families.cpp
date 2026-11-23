@@ -970,9 +970,9 @@ void JitCompilerFamilies::emit_indirect_linked_exit(
   emitter.branch(undo_and_return_to_cpp);
 
   emitter.bind(fallback);
-  /* x8 still holds the target PC; the matched record's key in x16 equals it
-   * only in mode 0, and a top-byte-ignore translation's key has a state bit
-   * beside the PC. */
+  /* x8 still holds the target PC, which is what is stored: a record's key
+   * is not the PC in every mode (a top-byte-ignore translation's key has a
+   * state bit beside it), and x16 holds the selectors here, not a key. */
   emitter.store_x(8, 15, offsetof(CpuState, pc));
   emitter.bind(undo_and_return_to_cpp);
   emitter.add_immediate(20, 20, static_cast<unsigned>(count));

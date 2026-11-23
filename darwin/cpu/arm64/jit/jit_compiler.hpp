@@ -28,8 +28,11 @@ using ::uml::memory::Access;
 class JitCompiler final : private jit::JitCompilerFamilies {
 public:
   /* `arena`, when set, holds the compilation's containers
-   * (jit_compile_arena.hpp): the Result's spans are then valid until its next
-   * reset() and not only while the compiler lives. */
+   * (jit_compile_arena.hpp). The Result's spans point into them, so they are
+   * valid while the compiler lives, as without an arena (a container that
+   * outgrew the arena frees its heap buffer when the compiler is
+   * destroyed), and never past the arena's next reset(): copy or publish
+   * the words before either. */
   explicit JitCompiler(void *link_context = nullptr,
                        LinkResolver link_resolver = nullptr,
                        bool track_direct_stores = false,

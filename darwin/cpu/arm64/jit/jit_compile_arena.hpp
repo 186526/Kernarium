@@ -18,10 +18,13 @@ namespace uml::cpu::arm64::jit {
  * without one.
  *
  * Memory is handed out in order and never returned one piece at a time:
- * reset() takes all of it back. Whatever a compilation produced in the arena
- * (its Result spans included) is valid until the next reset(), and no
- * container may be used across one. The capacity is fixed when the arena is
- * made and is part of the executor's accounted cache budget
+ * reset() takes all of it back, and no container may be used across one. A
+ * compilation's Result spans point into its compiler's containers: they are
+ * valid while the compiler lives (a container that spilled to the heap frees
+ * that buffer when the compiler is destroyed) and never past a reset(). A
+ * second compiler made while the first is alive does not reset the arena; it
+ * takes what is left and the heap beyond that. The capacity is fixed when the
+ * arena is made and is part of the executor's accounted cache budget
  * (jit_cache_geometry.hpp). The arena is not thread safe; one executor, and
  * so one thread at a time, compiles with it.
  */
