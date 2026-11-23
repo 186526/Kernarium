@@ -1348,8 +1348,9 @@ short quoted Chinese or Japanese name is not cut across two lines.
 `scripts/localization.py check` is the catalogs' gate. After a build with
 `SWIFT_EMIT_LOC_STRINGS=YES`, `scripts/localization.py sync --check
 --stringsdata <DerivedData>` fails on a key the code uses and a catalog lacks,
-or the reverse. It runs on a development build made with
-`FOLLOW_X_HANDLE=example_handle` (the output of
+or the reverse, and on a key of no text (a title written as a literal `""`;
+a label closure with `Text(verbatim: "")` has none). It runs on a development
+build made with `FOLLOW_X_HANDLE=example_handle` (the output of
 `Andarium` and `AndariumPreview` together; one without the feature has none of
 its strings and fails). A
 string no catalog reaches (a `String` built in code) shows as English under
