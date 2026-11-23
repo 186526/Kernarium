@@ -4152,6 +4152,9 @@ constexpr std::uint64_t stepfail_at = 0x3500;
 /* tools/aot/fixture.py (EXCL_UNFUSED, EXCL_STORE): `ldxr w3, [x2]; csel w5,
  * w3, w3, eq; stxr w4, w5, [x2]; ret`, and `str x1, [x2]; ret`. */
 constexpr std::uint64_t excl_unfused = 0x3620, excl_store = 0x3640;
+/* tools/aot/fixture.py (LINK_AT, LINK_NEXT): `add x0, x0, #1; ld1 {v0.16b},
+ * [sp]; b next`, and `add x0, x0, #2; ld1 {v0.16b}, [sp]; ret`. */
+constexpr std::uint64_t link_at = 0x3700, link_next = 0x3720;
 
 struct MopsRun final {
 	std::size_t compared{}, faulted{};
@@ -5251,6 +5254,46 @@ void an_unfused_reservation_is_broken_by_a_store_of_rewritten_code(
 		aot::set_enabled(false);
 	}
 	require(entered_after >= 1);
+}
+
+/* The block that resolves a step runs alone: its linked exits take it back to
+ * the dispatcher, so that rewritten code is entered again where it ended. The
+ * block at the load ends in a branch to a block the JIT has built and linked
+ * (the engine ran that function before, so the link is trained); a call that
+ * lets the link go on would run the next block too and end at the return
+ * address, while this one ends at the branch's target. */
+[[gnu::noinline]]
+void a_step_runs_one_block_whatever_its_links_say(const LibraryImage &image)
+{
+	if (!g_jit_executor)
+		return;
+	const auto bias = Fixture::bias;
+	Fixture f{5681, image};
+	auto next = loop_case(81, bias, link_next, arena_base(bias));
+	next.kinds.assign(arena_pages + stack_pages, 2);
+	aot::set_enabled(false);
+	/* The JIT alone, three times: the blocks at the target exist and the
+	 * links to them are trained. */
+	for (unsigned round = 0; round < 3; ++round) {
+		const auto trained = drive(f.env, f.arena, next, max_blocks);
+		require(trained.done());
+	}
+	auto c = loop_case(82, bias, link_at, arena_base(bias));
+	c.kinds.assign(arena_pages + stack_pages, 2);
+	aot::reset_stats();
+	const auto have = first_block(f, c, true);
+	const auto st = aot::stats();
+	std::fprintf(stderr, "one block for a step: event %d retired %zu pc %llx "
+		"(next %llx), enters %llu steps %llu\n",
+		static_cast<int>(have.event), have.executed,
+		static_cast<unsigned long long>(have.cpu.pc),
+		static_cast<unsigned long long>(bias + link_next),
+		static_cast<unsigned long long>(st.enters),
+		static_cast<unsigned long long>(st.steps));
+	require(st.enters >= 1 && st.steps >= 1);
+	require(have.event == EngineEvent::continued);
+	require(have.cpu.pc == bias + link_next);
+	require(have.cpu.registers[0] == c.cpu.registers[0] + 1);
 }
 
 /* A ring of page states that wraps retires the live instances its new bytes
@@ -7574,6 +7617,7 @@ int main(int argc, char **argv)
 			AOT_ROW(a_step_is_resolved_in_the_call_that_found_it(image));
 			AOT_ROW(a_step_that_cannot_be_built_keeps_the_count_of_its_entry(
 				image));
+			AOT_ROW(a_step_runs_one_block_whatever_its_links_say(image));
 			AOT_ROW(an_unfused_reservation_is_broken_by_a_store_of_rewritten_code(
 				image));
 			AOT_ROW(an_fpcr_write_enables_traps_for_the_next_instruction(image));

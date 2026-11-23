@@ -911,15 +911,16 @@ blocker in every one of them.
   (`--executor jit`): `arm64-aot-differential-jit` runs the fixture library
   with every row, `arm64-aot-jit-boundary` the rows of the JIT host (the entry
   refused while a reservation is held, a step resolved in the call that found
-  it, a step whose block cannot be built keeping the count of the entries
-  before it, the system call's count, a written FPCR read again, an SME mode
-  and an AArch32 key left to the JIT, a pooled executor's choice) and
-  `arm64-aot-jit-exclusive` the vCPUs that hold a reservation (an exclusive
-  pair the JIT does not fuse among them) or copy memory beside rewritten code.
-  `arm64-aot-binder-ring` holds the page states of a binder to its ring at
-  three capacities, the instances a wrapping ring retires with the page slots
-  and cross entries that named them, and the bytes its tables map to the
-  charge a JIT run's budget pays; `arm64-jit-cache-geometry` holds that charge
+  it and run as one block whatever its links say, a step whose block cannot be
+  built keeping the count of the entries before it, the system call's count, a
+  written FPCR read again, an SME mode and an AArch32 key left to the JIT, a
+  pooled executor's choice) and `arm64-aot-jit-exclusive` the vCPUs that hold
+  a reservation (an exclusive pair the JIT does not fuse among them) or copy
+  memory beside rewritten code. `arm64-aot-binder-ring` holds the page states
+  of a binder to its ring at three capacities, the instances a wrapping ring
+  retires with the page slots and cross entries that named them, and the bytes
+  its tables map to the charge a JIT run's budget pays;
+  `arm64-jit-cache-geometry` holds that charge
   to its formula and to the budget that funds it (the 64-vCPU default guest is
   the JIT's alone), and `runtime-unfunded-budget-refuses-aot-on`,
   `runtime-unfunded-budget-is-jit-alone` and

@@ -1800,6 +1800,28 @@ class UnfusedExclusiveFunctionTests(unittest.TestCase):
                                     fixture.boundary_functions()))
 
 
+class LinkedStepFunctionTests(unittest.TestCase):
+    """The fixture's step that ends in a direct branch to a block the JIT may
+    have linked it to (the link_at and link_next constants)."""
+
+    def test_the_tests_constants_are_the_fixtures(self) -> None:
+        self.assertEqual(_differential_constants(
+            r"constexpr std::uint64_t link_at = (0x[0-9a-f]+), "
+            r"link_next = (0x[0-9a-f]+);"),
+            (fixture.LINK_AT, fixture.LINK_NEXT))
+
+    def test_the_branch_names_the_next_function(self) -> None:
+        code = fixture.LINK_CODE
+        self.assertEqual(code[fixture.LINK_AT], fixture.ADD_X0_X0_1)
+        self.assertEqual(code[fixture.LINK_AT + 8],
+                         fixture.b(fixture.LINK_AT + 8, fixture.LINK_NEXT))
+        self.assertEqual(code[fixture.LINK_NEXT + 8], fixture.RET)
+
+    def test_the_functions_stay_apart(self) -> None:
+        self.assertTrue(_stay_apart(fixture.LINK_FUNCTIONS +
+                                    fixture.boundary_functions()))
+
+
 def _stp(rt, rt2, rn, offset):
     return 0xa9000000 | (((offset // 8) & 0x7f) << 15) | (rt2 << 10) | \
         (rn << 5) | rt

@@ -880,6 +880,23 @@ def stepfail_functions() -> tuple[tuple[int, int], ...]:
     return ((STEPFAIL_AT, 4 * (2 + STEPFAIL_LOADS)),)
 
 
+# A step that ends in a direct branch to a block the JIT may have linked it to:
+# a covered addition, a structure load off the stack pointer (left to the
+# engine) and a branch to LINK_NEXT, a function of its own that adds and loads
+# the same way and returns. A call that resolves the step runs the block at
+# the load and ends at LINK_NEXT, whatever the block's link to it says.
+LINK_AT = TEXT + 0x2700
+LINK_NEXT = TEXT + 0x2720
+LINK_CODE = {LINK_AT: ADD_X0_X0_1,
+             LINK_AT + 4: simd_multi(True, 1, 7, 0, 31, 0),
+             LINK_AT + 8: b(LINK_AT + 8, LINK_NEXT),
+             LINK_AT + 12: RET,
+             LINK_NEXT: 0x91000800,             # add x0, x0, #2
+             LINK_NEXT + 4: simd_multi(True, 1, 7, 0, 31, 0),
+             LINK_NEXT + 8: RET}
+LINK_FUNCTIONS = ((LINK_AT, 16), (LINK_NEXT, 12))
+
+
 # An exclusive pair the JIT does not fuse (ldxr w3, [x2]; csel; stxr w4, w5,
 # [x2]: the engine opens a software reservation and the pair's store checks
 # it) and a plain 64-bit store through x2 that rewritten code does inline. The
@@ -964,7 +981,7 @@ def eh_frame() -> bytes:
                         simd_functions() + pair_functions() +
                         reserved_functions() + cross_functions() +
                         series_functions() + boundary_functions() +
-                        stepfail_functions() + EXCL_FUNCTIONS +
+                        stepfail_functions() + EXCL_FUNCTIONS + LINK_FUNCTIONS +
                         ((LASTWORD_AT, 16),) + SVC_FUNCTIONS +
                         COUNT_FUNCTIONS):
         position = len(out)
@@ -1017,7 +1034,7 @@ def build() -> bytes:
         struct.pack_into("<I", text, address - TEXT, word)
     for address, word in boundary_code().items():
         struct.pack_into("<I", text, address - TEXT, word)
-    for address, word in {**stepfail_code(), **EXCL_CODE}.items():
+    for address, word in {**stepfail_code(), **EXCL_CODE, **LINK_CODE}.items():
         struct.pack_into("<I", text, address - TEXT, word)
     for address, word in LASTWORD_CODE.items():
         struct.pack_into("<I", text, address - TEXT, word)
