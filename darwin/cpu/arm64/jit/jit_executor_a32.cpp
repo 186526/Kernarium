@@ -229,15 +229,17 @@ JitExecutor::Implementation::translate_a32_single(
       block = shared;
     } else {
       /* A compilation's words live in its compiler, which therefore outlives
-       * the store. */
+       * the store. The arena is emptied once, before the first compiler;
+       * the retry's compiler, made while the first is alive, takes what is
+       * left of it and the heap beyond that. */
       const auto make_compiler = [&] {
-        compile_arena_.reset();
         return jit::a32::A32Compiler{
             this, &Implementation::resolve_block_link, false,
             &Implementation::resolve_indirect_link, &compile_arena_};
       };
       const jit::a32::Request request{
           .key = key, .bytes = std::span<const std::byte>{bytes}.first(length)};
+      compile_arena_.reset();
       auto compiler = make_compiler();
       auto compiled = compiler.compile(request);
       const auto valid_compilation = [&](const jit::a32::Result &candidate) {

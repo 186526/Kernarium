@@ -245,9 +245,9 @@ inline constexpr std::uint64_t key_state_bits =
            * be freshly lowered rather than copying its stale site pointer.
            * Direct descriptors are regenerated in the private link table.
            */
-          /* Nothing of the first compilation is used again: its containers
-           * only wait to be destroyed, which touches no arena storage. */
-          compile_arena_.reset();
+          /* The first compiler is still alive, so the arena is not emptied
+           * under its containers: the retry's compiler takes what is left of
+           * it and the heap beyond that. */
           JitCompiler retry_compiler{
               this, &Implementation::resolve_block_link, false,
               &Implementation::resolve_indirect_link, &compile_arena_
