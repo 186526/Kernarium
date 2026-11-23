@@ -150,9 +150,9 @@ unpack_jit_result(std::uint64_t result) noexcept {
 /*
  * A translation has two executor-owned link operands: a direct successor key
  * whose mutable descriptor is regenerated beside the installed code, and an
- * indirect-link site. Canonical shared words zero both pointer cells and retain
- * only their neutral guest keys. Recording the cells lets every executor
- * recreate its private link state while reusing decode and emission work.
+ * indirect-link site. Recording the literal cell of each, with the neutral
+ * guest key it resolves from, lets the arena point the stored code at the
+ * executor's current link records.
  */
 enum class JitRelocationKind : std::uint8_t {
   direct_link,

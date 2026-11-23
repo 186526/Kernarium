@@ -19,7 +19,7 @@ the lowering contracts that are not obvious from the code; the
 | `jit_compiler*.cpp` | Lower A64. |
 | `jit_compile_arena.hpp` | The storage a compilation's working containers use, one per executor. |
 | `a32/` | Lowers A32 and T32 beside the A64 compiler and without changing it. |
-| `jit_executor*.cpp`, `jit_linking.*`, `jit_shared_translations.*` | The translation cache, the links and the shared translation tier. |
+| `jit_executor*.cpp`, `jit_linking.*` | The translation cache and the links. |
 | `jit_semantic_*.cpp` | The semantic slow path for what the compiler does not lower. |
 
 The target is `uml_arm64_jit`.
@@ -27,9 +27,8 @@ The target is `uml_arm64_jit`.
 ## Cold code
 
 The JIT compiles a block the first time an address space runs it, and no
-translation serves another process: the private cache is keyed by the address
-space, the shared tier is keyed by guest PC, and the guest's ASLR moves every
-image anyway. Each exec'd process therefore compiles its whole startup path
+translation serves another process: the cache is keyed by the address space,
+and the guest's ASLR moves every image anyway. Each exec'd process therefore compiles its whole startup path
 again, several times what it costs the gadget engine, and the LTP runner
 scales its case bounds for it
 ([testing](../../../../docs/testing.md#ltp)). An Android guest never stops
@@ -46,17 +45,12 @@ nothing from the heap
 ## Cache budget
 
 The cache's whole-process budget is divided by the budget and the executor
-count alone, the same on every platform. Each executor's private cache takes
+count alone, the same on every platform. Each executor's cache takes
 min(cap, budget / executors), where the cap is 256 MiB unless a lower one is
-configured; the shared translation tier takes what is left when that is at
-least 768 MiB and the configured executor count is two or more, and does not
-exist otherwise (what is left below that is not allocated). Without a tier no
-executor looks in it, publishes to it, locks it or sweeps it, and each keeps
-its own validation words. With one, an executor still finds its entries
-whatever the count, and it admits new translations only while two executors
-live. The 768 MiB floor is where a tier paid for its lookups, publications
-and reclaim sweeps in the experiment behind it, not a bound for every
-workload. An iOS device's budget is all private. The compile arena (64 KiB)
+configured; a budget beyond the executors' caps is not allocated, and no
+translation is shared between executors
+([history](../../../../docs/optimization-history.md#jit-cold-code-per-process)).
+The compile arena (64 KiB)
 and the link tables are charged to each executor's share, and a link record is
 funded for every 400 bytes of code arena, so the accounted budget does not
 change and the code arena takes what the link tables leave. Device preparation

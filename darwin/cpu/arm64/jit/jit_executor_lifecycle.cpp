@@ -54,10 +54,6 @@ JitExecutor::Implementation::Implementation(
       single_instruction_arena_{single_instruction_arena_size},
       compile_arena_{compile_arena_bytes},
 #if UML_JIT_RUNTIME_DIAGNOSTICS
-      shared_publication_context_{diagnostics.shared_publication_context},
-      before_shared_publication_{diagnostics.before_shared_publication},
-#endif
-#if UML_JIT_RUNTIME_DIAGNOSTICS
       reuse_validated_stale_blocks_{
           diagnostics.reuse_validated_stale_blocks},
 #endif
@@ -73,8 +69,6 @@ JitExecutor::Implementation::Implementation(
   indirect_link_diagnostics_.table_capacity = indirect_links_.capacity();
 #endif
   register_jit_store_participant(store_participant_);
-  if (cache_lease_.shared_translations())
-    SharedTranslationCache::instance().add_executor();
 }
 
 JitExecutor::Implementation::~Implementation() {
@@ -82,8 +76,6 @@ JitExecutor::Implementation::~Implementation() {
     arm64::restore_native_fp_environment(*current_cpu_);
   release_current_reservation();
   unregister_jit_store_participant(store_participant_);
-  if (cache_lease_.shared_translations())
-    SharedTranslationCache::instance().remove_executor();
   darwin_uml_static_vm_execution_context_destroy(execution_context_);
 }
 

@@ -184,7 +184,7 @@ std::size_t JitCacheGeometry::total_bytes() const noexcept
 	checked_add(total, JitBlockLinkTable::allocation_bytes(block_links));
 	checked_add(total,
 		JitIndirectLinkTable::allocation_bytes(indirect_links));
-	/* Shared materialization retains this bounded pointer scratch capacity. */
+	/* The link pointer scratch capacity an executor reserves. */
 	checked_add_product(total, maximum_relocated_link_pointers,
 		sizeof(std::uintptr_t));
 	checked_add(total, allocation_allowance);
@@ -245,8 +245,7 @@ JitCacheGeometry derive_jit_cache_geometry(std::size_t total_bytes,
 	    per_executor_bytes > maximum_jit_cache_budget_per_executor)
 		return {};
 	const auto minimum = minimum_jit_cache_budget_per_executor();
-	/* The private caches take the whole budget up to their cap. What the cap
-	 * leaves is the shared tier's, if it is large enough to exist. */
+	/* The caches take the whole budget up to their cap. */
 	const auto available = total_bytes / executors;
 	if (minimum > per_executor_bytes || minimum > available)
 		return {};
@@ -356,21 +355,6 @@ JitCacheGeometry derive_jit_cache_geometry(std::size_t total_bytes,
 	return geometry;
 }
 
-std::size_t derive_shared_translation_cache_budget(
-	std::size_t total_bytes, unsigned executors,
-	std::size_t per_executor_bytes) noexcept
-{
-	const auto geometry = derive_jit_cache_geometry(
-		total_bytes, executors, per_executor_bytes);
-	/* One executor has nobody to share with. */
-	if (!geometry.valid() || executors < 2U ||
-	    geometry.total_bytes() > total_bytes / executors)
-		return 0;
-	const auto remainder =
-		total_bytes - geometry.total_bytes() * executors;
-	return remainder >= minimum_shared_translation_tier_bytes ? remainder : 0;
-}
-
 std::size_t minimum_jit_cache_budget_per_executor() noexcept
 {
 	return minimum_geometry().total_bytes();
@@ -393,15 +377,6 @@ JitCacheGeometry jit_cache_geometry() noexcept
 	std::lock_guard lock{registry.mutex};
 	const auto budget = published_budget_locked(registry);
 	return derive_jit_cache_geometry(
-		budget.total_bytes, budget.executors, budget.per_executor_bytes);
-}
-
-std::size_t jit_shared_translation_cache_budget() noexcept
-{
-	auto &registry = budget_registry();
-	std::lock_guard lock{registry.mutex};
-	const auto budget = published_budget_locked(registry);
-	return derive_shared_translation_cache_budget(
 		budget.total_bytes, budget.executors, budget.per_executor_bytes);
 }
 
@@ -431,9 +406,6 @@ JitCacheExecutorLease::JitCacheExecutorLease(Admission admission) noexcept
 			budget.per_executor_bytes);
 		if (!geometry_.valid())
 			return;
-		shared_translations_ = derive_shared_translation_cache_budget(
-			budget.total_bytes, budget.executors,
-			budget.per_executor_bytes) != 0;
 		++registry.live_executors;
 		admitted_ = true;
 	}
@@ -460,12 +432,10 @@ JitCacheExecutorLease::~JitCacheExecutorLease()
 
 JitCacheExecutorLease::JitCacheExecutorLease(
 	JitCacheExecutorLease &&other) noexcept
-	: geometry_{other.geometry_}, admitted_{other.admitted_},
-	  shared_translations_{other.shared_translations_}
+	: geometry_{other.geometry_}, admitted_{other.admitted_}
 {
 	other.geometry_ = {};
 	other.admitted_ = false;
-	other.shared_translations_ = false;
 }
 
 JitCacheRunSession::JitCacheRunSession() noexcept
