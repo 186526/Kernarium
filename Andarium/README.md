@@ -1371,6 +1371,32 @@ is on. `AndariumCore/Adb` speaks the protocol.
   staged copy inside the application's container (C617.1), so both keep the
   file's own date.
 
+### Reporting a problem
+
+A public problem report uses the form
+[`.github/ISSUE_TEMPLATE/bug-report.yml`](../.github/ISSUE_TEMPLATE/bug-report.yml),
+which asks for what a report needs: the version and build (Info on Home), the
+installation route and Apple ID kind, the device and system, JIT, the settings
+changed, the steps and a bug report. A bug report is one zip with two parts:
+
+- Android's own report, everything outside `andarium/`. Android's dumpstate
+  writes it and Andarium changes nothing in it, so it holds what an Android
+  device's report holds: account names, installed apps, notifications, logs,
+  the position while Location is on, and the installation's serial number, adb
+  key, time zone and eth0 address
+  ([installation identity](../darwin/device/block/README.md#installation-identity)).
+- Andarium's records under `andarium/`: the session records, the start choices,
+  the stall, network and camera reports, the guest's `/proc` counters, the root
+  state and the MetricKit reports. They hold counts, times and settings, and
+  after a crash or a failed boot the last lines of the guest's console. The
+  application's container paths are taken out of the records that carry them,
+  and the runtime writes the session records without the serial number, the adb
+  key, the time zone and hardware addresses. They hold no account, message or
+  file.
+
+The form asks for the `andarium/` folder alone and tells the reporter never to
+attach Android's report to a public issue.
+
 ## Acknowledgements
 
 The application's Info screen lists every project it carries and shows its

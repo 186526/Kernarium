@@ -1,0 +1,194 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# What the "Bug report" part says about the archive and its personal data
+# follows Andarium/README.md, "Reporting a problem".
+
+name: Bug report
+description: Something in Andarium does not work.
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        A problem can be fixed only when the report says what you used and what happened. Please fill in every required field.
+
+        Use the feature request form for an idea.
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before you post
+      options:
+        - label: I searched the existing issues, open and closed, and found no report of this.
+          required: true
+        - label: My device runs iOS or iPadOS 26 or later and has an A14 chip or newer, or it is an Apple silicon Mac with macOS 27 or later.
+          required: true
+  - type: input
+    id: version
+    attributes:
+      label: Andarium version and build
+      description: In Andarium, stop Android if it runs, go to Home and tap Info. Copy the line under the app name.
+      placeholder: Version 1.1 (16)
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: How you installed it
+      description: If Andarium runs inside LiveContainer, choose LiveContainer, and say in the next box how you installed LiveContainer.
+      options:
+        - AltStore (the source or the IPA)
+        - SideStore (the source or the IPA)
+        - LiveContainer
+        - Feather
+        - Plume Impactor
+        - TestFlight or App Store (an earlier build)
+        - Other (say which in the next box)
+    validations:
+      required: true
+  - type: input
+    id: install_other
+    attributes:
+      label: Other install method, signing tool or certificate
+      description: Fill this in if you chose Other, if you signed the app with a certificate of your own, or if you use LiveContainer. Name the tool and its version if you know it. Leave it empty otherwise.
+  - type: dropdown
+    id: apple_id
+    attributes:
+      label: Apple ID
+      description: The kind of Apple ID changes how much memory Android can get. In AltStore or SideStore, open My Apps and look at the days left beside Andarium. About 7 days means a free Apple ID. About a year means a paid developer account.
+      options:
+        - Free Apple ID
+        - Paid Apple Developer Program account
+        - I do not know, or it does not apply
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: Device model
+      description: Settings > General > About > Model Name.
+      placeholder: iPhone 15 Pro
+    validations:
+      required: true
+  - type: input
+    id: ios
+    attributes:
+      label: iOS or iPadOS version
+      description: Settings > General > About > iOS Version (iPadOS Version on an iPad).
+      placeholder: "26.1"
+    validations:
+      required: true
+  - type: dropdown
+    id: jit
+    attributes:
+      label: JIT
+      description: On Home, look at the JIT switch under Performance. If it is on but JIT could not be used, the boot screen says Started without JIT. If JIT is on, say how you opened Andarium in the next box.
+      options:
+        - JIT is off
+        - JIT is on, and Android started with it
+        - JIT is on, but the boot screen said Started without JIT
+        - I do not know
+    validations:
+      required: true
+  - type: textarea
+    id: settings
+    attributes:
+      label: Settings you changed
+      description: |
+        Everything that is not at its default. On Home these are the Virtual machine options (CPUs, memory, resolution), Capabilities, Performance (JIT, AOT, 120 Hz) and Root.
+        If JIT is on, say how you opened Andarium, for example StikDebug with the universal script.
+        Write "none" if you changed nothing.
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: Say what you saw. Copy the exact words of any message. Say if Andarium or Android froze, closed or restarted.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Number the steps, starting from Home. Say which Android app you used, if any.
+      placeholder: |
+        1. On Home, tap Start.
+        2. Open the app.
+        3. Tap the button.
+    validations:
+      required: true
+  - type: dropdown
+    id: frequency
+    attributes:
+      label: How often it happens
+      options:
+        - Every time I try
+        - Most of the time
+        - Sometimes
+        - Only once so far
+    validations:
+      required: true
+  - type: input
+    id: last_worked
+    attributes:
+      label: Last version where it worked
+      description: If you know. Leave it empty if it never worked or you do not know.
+  - type: input
+    id: android_app
+    attributes:
+      label: Android app and its version
+      description: If the problem is in one Android app, give its name, its version (in Android, Settings > Apps) and where you got it. Leave it empty otherwise.
+  - type: markdown
+    attributes:
+      value: |
+        ## Bug report
+
+        A bug report shows what Andarium and Android did. Please make one right after the problem, while Android still runs.
+
+        1. In Android, open the side keys (the buttons on the screen's edge), then Settings, then Diagnostics, then Create bug report. It takes several minutes. Keep Andarium open until it ends.
+        2. In the share sheet, choose Save to Files.
+        3. In Files, tap the saved zip once to unpack it. Open the folder it makes.
+        4. Touch and hold the folder named `andarium` and choose Compress. Files makes `andarium.zip`.
+        5. Attach `andarium.zip` in the box below.
+
+        On a computer: `unzip bugreport-*.zip "andarium/*"`, then `zip -r andarium.zip andarium`.
+
+        **Your privacy.** Everything you attach to an issue is public, and a file can stay reachable after you delete it.
+
+        - The `andarium` folder holds Andarium's own records: how the session ended, memory use, the choices made at start (such as AOT), and network and stall counts. After a crash or a failed boot it also holds the last lines the virtual machine's kernel printed, which can name programs that were running. It holds none of your accounts, messages or files.
+        - Everything else in the zip is Android's own report. It can hold account names, the apps you installed, notifications, logs, and your position if Location is on. **Do not attach it here.** If we need a part of it, we will ask for that part, and you can read it first.
+        - A screenshot or video can show your accounts and messages. Crop or blur what is private.
+  - type: dropdown
+    id: report_status
+    attributes:
+      label: Bug report
+      options:
+        - Attached below, the andarium folder only
+        - I cannot make one, because Android does not start or Andarium does not open
+        - I chose not to attach one
+    validations:
+      required: true
+  - type: textarea
+    id: records
+    attributes:
+      label: Bug report records
+      description: Drag andarium.zip here, or tap to add it. Attach only this file.
+  - type: textarea
+    id: more
+    attributes:
+      label: Anything else
+      description: Screenshots, a screen recording, or anything else that helps.
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Privacy
+      options:
+        - label: I have not attached Android's own bug report, or any part of it, to this issue, and I know that what I attach here is public.
+          required: true
