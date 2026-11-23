@@ -967,7 +967,9 @@ address space holds, so this is a fallback.
   message… under ADB over network, in every build configuration, while Android
   runs in a normal start (`Capabilities.device`). Pressed, the row closes
   Settings and a bar rises over the running Android, above the keyboard, which
-  does not move Android. The bar has a
+  does not move Android. With an iPad's floating or detached keyboard, which
+  the system leaves no room for, the bar rises clear of the keyboard's own
+  frame whenever it covers the bar (`TextBarKeyboard`). The bar has a
   title (the row's symbol, "Text message" as the heading VoiceOver starts on,
   and a line saying Android receives it as an incoming text) with Close, a
   sender (the last one used, else Andarium; it is cleaned before it is judged),

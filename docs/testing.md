@@ -490,7 +490,11 @@ read the golden bytes of the text message channel and its payload, which the gue
 service's tests read too, and run the exchange over socket pairs and a scripted
 system (deadline, cancellation); the hosted `TextMessageTests` play the bar over a
 fake driver: every state, the durable notice at each point where a session can end,
-and what VoiceOver has been told.
+and what VoiceOver has been told, and the keyboard notifications of a floating
+keyboard over Send. `TextBarKeyboardTests` (`AndariumCoreTests`) hold where the bar
+goes for each keyboard frame, and `TextBarKeyboardUITests` (`AndariumPreviewUITests`)
+float and dock the iPad Simulator's own keyboard and check that nothing of the bar
+is under it.
 `RootAppStepTests` and `MagiskAppOpeningTests` (`AndariumCoreTests`) play the
 Magisk app step on a scripted guest: the install rule, and the opening of the app
 after it (the commands, the bounded wait for user 0's unlock, the retries, and an

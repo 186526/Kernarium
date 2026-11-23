@@ -604,6 +604,59 @@ struct TextMessageTests {
         }
     }
 
+    /// The keyboard notification of a keyboard at `frame` (the screen's space), as the system posts it.
+    private func postKeyboard(_ frame: CGRect, on screen: UIScreen) {
+        NotificationCenter.default.post(
+            name: UIResponder.keyboardWillChangeFrameNotification, object: screen,
+            userInfo: [
+                UIResponder.keyboardFrameBeginUserInfoKey: NSValue(cgRect: .zero),
+                UIResponder.keyboardFrameEndUserInfoKey: NSValue(cgRect: frame),
+                UIResponder.keyboardIsLocalUserInfoKey: true,
+            ])
+    }
+
+    /// An iPad's keyboard that floats, splits or detaches does not take the bottom of the screen: it sits where
+    /// the person put it, and the system leaves a band of its height at the bottom all the same, so a bar kept
+    /// above the band can land under it, Send included. The bar rises clear of the keyboard's frame, and comes
+    /// back when the keyboard goes. The keyboard is the test's: the bar is paused, so that none comes up of itself,
+    /// and the notifications are the ones the system posts.
+    @Test func aKeyboardThatIsNotDockedAndCoversTheBarLiftsItClearAndTheBarComesBackWhenItGoes() async throws {
+        let rig = try rig()
+        defer { rig.cleanUp() }
+        let model = rig.model
+        model.openTextMessage()
+        model.guestPausingForSpace(freeBytes: 100_000_000)
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        let screen = lease.window.screen
+        let size = lease.window.bounds.size
+        try await hosted(TextMessageBarOverlay().environment(model), in: lease, height: size.height, width: size.width) { view in
+            @MainActor func sendFrame() -> CGRect? { element(labelled: SmsMessages.send, in: view)?.accessibilityFrame }
+            try await Task.sleep(for: .milliseconds(800))
+            let rest = try #require(sendFrame(), "no Send")
+            // A floating keyboard, 300 x 260 points, right over Send.
+            let floating = CGRect(x: rest.midX - 150, y: rest.minY - 40, width: 300, height: 260)
+            try #require(floating.intersects(rest))
+            postKeyboard(floating, on: screen)
+            #expect(await eventually { sendFrame().map { !$0.intersects(floating) && $0.maxY <= floating.minY } == true },
+                    "Send is at \(String(describing: sendFrame())) under the keyboard at \(floating)")
+            // Nothing of the bar is under it: the message box and Close are as clear as Send.
+            let box = try #require(element(labelled: SmsMessages.message, in: view)?.accessibilityFrame)
+            let close = try #require(element(labelled: SmsMessages.close, in: view)?.accessibilityFrame)
+            #expect(!box.intersects(floating) && !close.intersects(floating), "\(box) \(close) \(floating)")
+            // The keyboard goes: an empty frame is what a floating keyboard reports as it ends.
+            postKeyboard(.zero, on: screen)
+            #expect(await eventually { sendFrame().map { abs($0.minY - rest.minY) < 1 } == true },
+                    "Send did not come back from \(String(describing: sendFrame())) to \(rest)")
+            // A keyboard that floats away from the bar leaves it where it is.
+            let away = CGRect(x: rest.midX - 150, y: 60, width: 300, height: 260)
+            postKeyboard(away, on: screen)
+            try await Task.sleep(for: .milliseconds(600))
+            let stayed = try #require(sendFrame())
+            #expect(abs(stayed.minY - rest.minY) < 1, "Send moved to \(stayed) for a keyboard at \(away)")
+        }
+    }
+
     @Test func aLateAnswerOfAnEndedSessionTouchesNothingOfANewerSend() async throws {
         let rig = try rig()
         defer { rig.cleanUp() }

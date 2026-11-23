@@ -8,16 +8,26 @@ import SwiftUI
 /// that waits for a code can be read while the code is typed.
 struct TextMessageBarOverlay: View {
     @Environment(AppModel.self) private var model
+    /// Where the iPad's keyboard is while it is undocked, in this overlay's space.
+    @State private var keyboard = UndockedKeyboard()
+    @State private var barHeight: CGFloat = 0
 
     var body: some View {
+        // A docked keyboard is the safe area's; an undocked one (floating, split, detached) can sit
+        // over the bar, which then rises clear of it (`TextBarKeyboard`).
+        let lift = TextBarKeyboard.lift(container: keyboard.container, bar: barHeight, keyboard: keyboard.frame)
         ZStack {
             if model.session.textMessage.isOpen {
                 TextMessageBar()
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { barHeight = $0 }
                     .frame(maxHeight: .infinity, alignment: .bottom)
+                    .padding(.bottom, lift)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
+        .background { UndockedKeyboardReader { keyboard = $0 } }
         .animation(.snappy, value: model.session.textMessage.isOpen)
+        .animation(.snappy, value: lift)
         // A line counts as told only while the application is active. The application's own state is
         // read, never SwiftUI's scenePhase: the root is hosted by UIKit (`AndariumHostingController`), where
         // scenePhase stays at .background, so no line would ever have counted as told.
