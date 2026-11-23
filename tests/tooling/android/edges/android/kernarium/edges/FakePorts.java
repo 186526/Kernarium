@@ -8,9 +8,13 @@ import java.util.Map;
 
 /**
  * A fake platform for the helper's logic: an overlay manager that keeps the slots and refuses what the real one
- * refuses (a disable of a slot that does not exist), a display that shows the shape of the enabled slot as the
- * framework would, a property, a setting, a clock that only moves when the logic sleeps, and hooks that stop the
+ * refuses (a transaction that names a slot that does not exist), a display that shows the shape of the enabled slot as
+ * the framework would, a property, a setting, a clock that only moves when the logic sleeps, and hooks that stop the
  * logic where a killed process would stop.
+ *
+ * <p>It watches the logic from outside, for the invariants: each slot's change of what is shown is counted by what the
+ * display would show, not by the calls that were made ({@link #visible}); a transaction that names a slot twice, a
+ * removal of a slot that is enabled and a registration over a slot are recorded as violations.
  */
 final class FakePorts implements EdgesPorts {
     /** A process that was killed: not a RuntimeException, so that nothing in the logic catches it. */
@@ -27,6 +31,8 @@ final class FakePorts implements EdgesPorts {
     static final class FakeSlot {
         EdgesShape.Shape shape;
         boolean enabled;
+        /** Whether it was ever enabled: enabling one that never was puts a new shape in force. */
+        boolean everEnabled;
     }
 
     String request;
@@ -42,8 +48,33 @@ final class FakePorts implements EdgesPorts {
     final List<String> log = new ArrayList<>();
     /** The clock at each commit that went through. */
     final List<Long> commitTimes = new ArrayList<>();
+    /** The same, with whether the commit enabled a slot that had never been enabled: {time, 1 or 0}. */
+    final List<long[]> commitFacts = new ArrayList<>();
+    /** The boot of each commit in {@link #commitFacts}: the spacing and the window are those of one boot. */
+    final List<String> commitBoots = new ArrayList<>();
     /** The writes of the answer property. */
     final List<String> answers = new ArrayList<>();
+    /** What the display shows changed at these times: by the helper's calls, or from outside (see {@link #outside}). */
+    final List<Long> visible = new ArrayList<>();
+    final List<String> visibleBoot = new ArrayList<>();
+    final List<Long> visibleOutside = new ArrayList<>();
+    /** While set, any registration, removal or commit is a violation: a check only reads. */
+    boolean readOnly;
+    /** What the overlay manager was asked that it must never be: a call that breaks the helper's own rules. */
+    final List<String> violations = new ArrayList<>();
+    /** Set while a test changes the slots from outside the helper. */
+    private boolean outside;
+    /** Stops the process after the Nth effect of the logic, counting the store's writes too; null for never. */
+    Killer killer;
+    /** The time a commit takes: the clock moves by it before the transaction takes effect. */
+    long commitLatency;
+    /** The commit, by number, that takes effect and then fails as a reply that was lost does; 0 for none. */
+    int failAfterEffectNumber;
+    /** From this commit on every commit is refused with no effect; 0 for none. */
+    int refuseFromCommit;
+    /** When set, reading the slots after this many reads throws (an overlay manager that went away); 0 for none. */
+    int failSlotReadsFrom;
+    private int slotReads;
     Perturb perturb;
     /** Throw {@link Crash} after the Nth event whose log entry starts with this (1 = the first); null for never. */
     String crashAfter;
@@ -51,7 +82,12 @@ final class FakePorts implements EdgesPorts {
     private int crashSeen;
     /** The commits that fail with an exception, by the number of the commit counting from 1; 0 for none. */
     int failCommitNumber;
+    /** The same for a registration and a removal, each counted from 1 over every attempt; 0 for none. */
+    int failRegisterNumber;
+    int failUnregisterNumber;
     private int commits;
+    private int registers;
+    private int unregisters;
     /** Every verification that was begun must be closed. */
     int verificationsBegun;
     int verificationsClosed;
@@ -68,9 +104,25 @@ final class FakePorts implements EdgesPorts {
 
     private void event(String entry) {
         log.add(entry);
+        if (killer != null) {
+            killer.effect(entry);
+        }
         if (crashAfter != null && entry.startsWith(crashAfter) && ++crashSeen == crashOccurrence) {
             throw new Crash();
         }
+    }
+
+    /** The commits asked of the overlay manager so far, refused or not: what {@link #failCommitNumber} counts. */
+    int commitAttempts() {
+        return commits;
+    }
+
+    int registerAttempts() {
+        return registers;
+    }
+
+    int unregisterAttempts() {
+        return unregisters;
     }
 
     int count(String prefix) {
@@ -196,6 +248,9 @@ final class FakePorts implements EdgesPorts {
 
     @Override
     public Slots slots() {
+        if (failSlotReadsFrom != 0 && ++slotReads >= failSlotReadsFrom) {
+            throw new IllegalStateException("the overlay manager is gone");
+        }
         FakeSlot a = slots.get(EdgesEngine.SLOT_A);
         FakeSlot b = slots.get(EdgesEngine.SLOT_B);
         return new Slots(a != null, a != null && a.enabled, b != null, b != null && b.enabled);
@@ -203,16 +258,40 @@ final class FakePorts implements EdgesPorts {
 
     @Override
     public void unregister(String slot) throws EdgesException {
-        if (slots.remove(slot) == null) {
+        unregisters++;
+        if (readOnly) {
+            violations.add("unregister while only reading");
+        }
+        if (unregisters == failUnregisterNumber) {
+            throw new EdgesException("unregister refused");
+        }
+        FakeSlot existing = slots.get(slot);
+        if (existing == null) {
             throw new EdgesException("no such slot " + slot);
         }
+        if (existing.enabled && !outside) {
+            violations.add("unregister of the enabled slot " + slot);
+        }
+        String before = shown();
+        slots.remove(slot);
+        noteVisible(before);
         event("unregister " + slot);
     }
 
     @Override
     public void register(String slot, EdgesShape.Shape shape) throws EdgesException {
+        registers++;
+        if (registers == failRegisterNumber) {
+            throw new EdgesException("register refused");
+        }
         if (slots.containsKey(slot)) {
             throw new EdgesException("slot " + slot + " exists");
+        }
+        if (readOnly) {
+            violations.add("register while only reading");
+        }
+        if (!slot.equals(EdgesEngine.SLOT_A) && !slot.equals(EdgesEngine.SLOT_B)) {
+            violations.add("register of " + slot);
         }
         FakeSlot created = new FakeSlot();
         created.shape = shape;
@@ -239,23 +318,96 @@ final class FakePorts implements EdgesPorts {
     }
 
     @Override
-    public void commit(String enable, String disable) throws EdgesException {
+    public void commit(String enable, String disableFirst, String disableSecond) throws EdgesException {
         commits++;
-        if (commits == failCommitNumber) {
+        if (readOnly) {
+            violations.add("commit while only reading");
+        }
+        clock += commitLatency;
+        if (commits == failCommitNumber || (refuseFromCommit != 0 && commits >= refuseFromCommit)) {
             throw new EdgesException("commit refused");
         }
         // The real overlay manager refuses the whole transaction for a name it does not know.
-        if ((enable != null && !slots.containsKey(enable)) || (disable != null && !slots.containsKey(disable))) {
-            throw new EdgesException("unknown overlay in " + enable + "/" + disable);
+        for (String name : new String[] {enable, disableFirst, disableSecond}) {
+            if (name != null && !slots.containsKey(name)) {
+                violations.add("a commit names the absent slot " + name);
+                throw new EdgesException("unknown overlay in " + enable + "/" + disableFirst + "/" + disableSecond);
+            }
         }
+        if (enable != null && (enable.equals(disableFirst) || enable.equals(disableSecond))
+                || disableFirst != null && disableFirst.equals(disableSecond)) {
+            violations.add("a commit names a slot twice: " + enable + "/" + disableFirst + "/" + disableSecond);
+            throw new EdgesException("a slot twice");
+        }
+        String before = shown();
+        boolean fresh = enable != null && !slots.get(enable).everEnabled;
         if (enable != null) {
             slots.get(enable).enabled = true;
+            slots.get(enable).everEnabled = true;
         }
-        if (disable != null) {
-            slots.get(disable).enabled = false;
+        for (String name : new String[] {disableFirst, disableSecond}) {
+            if (name != null) {
+                slots.get(name).enabled = false;
+            }
         }
+        noteVisible(before);
         commitTimes.add(clock);
-        event("commit +" + enable + " -" + disable);
+        commitFacts.add(new long[] {clock, fresh ? 1 : 0});
+        commitBoots.add(boot);
+        event("commit +" + enable + " -" + disableFirst + (disableSecond == null ? "" : " -" + disableSecond));
+        if (commits == failAfterEffectNumber) {
+            throw new EdgesException("the reply was lost");
+        }
+    }
+
+    /** What the display shows, by what is enabled: a change of it is a change a person can see. */
+    private String shown() {
+        StringBuilder out = new StringBuilder();
+        for (String name : new String[] {EdgesEngine.SLOT_A, EdgesEngine.SLOT_B}) {
+            FakeSlot slot = slots.get(name);
+            out.append(slot != null && slot.enabled ? name + "#" + System.identityHashCode(slot.shape) : "-").append(' ');
+        }
+        return out.toString();
+    }
+
+    private void noteVisible(String before) {
+        if (!before.equals(shown())) {
+            if (outside) {
+                visibleOutside.add(clock);
+            } else {
+                visible.add(clock);
+                visibleBoot.add(boot);
+            }
+        }
+    }
+
+    /** A change of the slots from outside the helper, as another privileged client or a shell makes. */
+    void outsideEnable(String slot, boolean enabled) {
+        outside = true;
+        try {
+            String before = shown();
+            slots.get(slot).enabled = enabled;
+            slots.get(slot).everEnabled |= enabled;
+            noteVisible(before);
+        } finally {
+            outside = false;
+        }
+    }
+
+    /** A slot registered from outside, enabled or not. */
+    void outsideRegister(String slot, EdgesShape.Shape shape, boolean enabled) {
+        outside = true;
+        try {
+            String before = shown();
+            FakeSlot created = new FakeSlot();
+            created.shape = shape;
+            created.enabled = enabled;
+            created.everEnabled = enabled;
+            slots.put(slot, created);
+            noteVisible(before);
+        } finally {
+            outside = false;
+        }
     }
 
     /** The clock advances by this between the polls of a verification that does not end at the first. */

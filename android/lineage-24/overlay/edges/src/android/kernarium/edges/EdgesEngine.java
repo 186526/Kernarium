@@ -2,20 +2,23 @@
 package android.kernarium.edges;
 
 /**
- * The helper's logic: one request in, one answer out, with the overlay slots, the trial and the budget between them.
+ * The helper's logic: one request in, one answer out, with the overlay slots, the trial and the ledger between them.
  * It runs only in the system user's process, and it reaches the platform only through {@link EdgesPorts}.
  *
  * <p>A request goes through, in this order: the answered-id test (a request already answered writes nothing), the
- * grammar, the quarantine, the ranges of the display, then a check (which only verifies), a duplicate (which only
- * verifies) or a new shape. A new shape waits for the commit budget, goes into the slot that is not in force, is
- * recorded as a trial before it is enabled, is verified against the display and either becomes the slot in force or
- * is rolled back and its body quarantined. A crash at any step leaves a trial record, which {@link #reconcile}
- * restores from at the next process start, and a trial that is still recorded when the next request comes is
- * restored before that request is taken.
+ * grammar, then a check (which only reads), an off, or a new shape. A new shape waits for the ledger and the spacing
+ * of commits, goes into the slot that is not in force, is recorded as a trial before it is enabled, is verified
+ * against the display and either becomes the slot in force or is rolled back.
  *
- * <p>Every commit that changes what is enabled is counted in the durable state before it is made. A trial counts two,
- * the enable and the rollback that a failed verification or a crash needs, so that the rollback is always within the
- * limit; a trial that is promoted gives the rollback back.
+ * <p>Every commit that changes what is enabled is one counted operation. Its phase and its ledger entry are written
+ * before the commit is sent; the commit is sent only when that write reached storage (a rollback of an unverified
+ * shape is the one commit that is sent anyway, counted in memory). What happened is read back from the slots after any
+ * exception, and the entry goes only when the slots show that nothing changed. The state that ends the operation and the
+ * answer to its request are one write, and an answer is published only after the write that holds it reached storage:
+ * a request whose records cannot be written is not answered, and the host, which times out, keeps its safe area. A
+ * process that dies at any step leaves a phase; the next start settles it from the slots, and work that is owed (a
+ * rollback or an off that the ledger does not allow yet) is done as soon as it is allowed: {@link #retryDelayMillis}
+ * says when to ask.
  */
 final class EdgesEngine {
     /** The two slots, the only overlay names the helper uses. */
@@ -31,8 +34,85 @@ final class EdgesEngine {
     static final int CHURN_LIMIT = 12;
     /** How many requests one run takes one after another. */
     static final int MAXIMUM_ROUNDS = 8;
-    /** The state a request answers when a newer request took its place. */
-    private static final String SUPERSEDED = "superseded";
+    /** How long owed work that the ledger allows waits before it is tried again. */
+    static final long RETRY_MILLIS = 60000;
+
+    private static final EdgesState.Phase OFF = EdgesState.Phase.OFF;
+    private static final EdgesState.Phase ACTIVE = EdgesState.Phase.ACTIVE;
+    private static final EdgesState.Phase ENABLING = EdgesState.Phase.ENABLING;
+    private static final EdgesState.Phase VERIFYING = EdgesState.Phase.VERIFYING;
+    private static final EdgesState.Phase ROLLING_BACK = EdgesState.Phase.ROLLING_BACK;
+    private static final EdgesState.Phase NEEDS_ROLLBACK = EdgesState.Phase.NEEDS_ROLLBACK;
+    private static final EdgesState.Phase DISABLING_OFF = EdgesState.Phase.DISABLING_OFF;
+    private static final EdgesState.Phase NEEDS_OFF = EdgesState.Phase.NEEDS_OFF;
+    private static final EdgesState.Phase CLEANING_STRAY = EdgesState.Phase.CLEANING_STRAY;
+    private static final EdgesState.Outcome NO_OUTCOME = EdgesState.Outcome.NONE;
+
+    /** How settling work ended. */
+    private enum Status {
+        SETTLED, BUSY, FAILED
+    }
+
+    /** Whether a commit that went to the overlay manager changed the slots. */
+    private enum Effect {
+        DONE, NONE, CHANGED
+    }
+
+    /** How settling ended, and whether the answer that went with it reached storage. */
+    private static final class Settle {
+        final Status status;
+        final boolean answered;
+
+        Settle(Status status, boolean answered) {
+            this.status = status;
+            this.answered = answered;
+        }
+    }
+
+    /** What a request came to: a state to answer, which may already be recorded, or nothing to answer yet. */
+    private static final class Done {
+        static final Done SUPERSEDED = new Done(null, false);
+        static final Done UNPERSISTED = new Done(null, false);
+
+        final String state;
+        final boolean recorded;
+
+        private Done(String state, boolean recorded) {
+            this.state = state;
+            this.recorded = recorded;
+        }
+
+        /** A state whose answer is still to be recorded. */
+        static Done say(String state) {
+            return new Done(state, false);
+        }
+
+        /** A state whose answer was recorded with the transition that ended the operation. */
+        static Done recorded(String state) {
+            return new Done(state, true);
+        }
+    }
+
+    /** A request being handled. */
+    private static final class Req {
+        final EdgesRequest.Parsed parsed;
+        final String digest;
+        final String boot;
+
+        Req(EdgesRequest.Parsed parsed, String digest, String boot) {
+            this.parsed = parsed;
+            this.digest = digest;
+            this.boot = boot;
+        }
+
+        String line(String state) {
+            return EdgesRequest.answer(parsed.id, parsed.generation, digest, state);
+        }
+
+        EdgesState.Answer answer(String state) {
+            return new EdgesState.Answer(parsed.id, line(state), boot);
+        }
+    }
 
     private final EdgesPorts ports;
     private final EdgesState state;
@@ -52,7 +132,11 @@ final class EdgesEngine {
         return SLOT_A.equals(slot) ? SLOT_B : SLOT_A;
     }
 
-    /** The first boot broadcast: forgets what lasts one boot, restores from a trial that did not finish, answers. */
+    private static boolean any(EdgesPorts.Slots slots) {
+        return slots.enabled(SLOT_A) || slots.enabled(SLOT_B);
+    }
+
+    /** The first boot broadcast: settles what a crash left, answers. */
     synchronized void onBoot() {
         onBoot(true);
     }
@@ -62,7 +146,6 @@ final class EdgesEngine {
         if (!shouldAct()) {
             return;
         }
-        state.clearBoot();
         reconcile();
         if (armed) {
             answerBoot();
@@ -93,13 +176,15 @@ final class EdgesEngine {
         }
         EdgesPorts.Slots slots = ports.slots();
         String good = state.goodSlot();
+        String body = state.goodBody();
         String line;
-        if (good != null && slots.enabled(good)) {
-            String digest = state.goodDigest();
-            line = digest == null || slots.enabled(other(good)) ? EdgesRequest.answer("boot", -1, null, "lost")
-                    : EdgesRequest.answer("boot", -1, digest, "applied");
-        } else {
+        if (!any(slots)) {
             line = EdgesRequest.answer("boot", -1, "off", "off");
+        } else if (state.phase() == ACTIVE && good != null && body != null && slots.enabled(good)
+                && !slots.enabled(other(good))) {
+            line = EdgesRequest.answer("boot", -1, EdgesRequest.digest(body), "applied");
+        } else {
+            line = EdgesRequest.answer("boot", -1, null, "lost");
         }
         if (!line.equals(current)) {
             ports.writeAnswer(line);
@@ -107,44 +192,30 @@ final class EdgesEngine {
     }
 
     /**
-     * Brings the state and the overlay manager back in step. A trial that exists did not finish: the slot that was in
-     * force is restored from the overlay manager's own state, or off, the body is quarantined and the record goes.
-     * Then the recorded slot in force follows what is enabled, so that an updated image with kept data and a reset
-     * instance need no case of their own. Only a recorded trial is ever repaired in the overlay manager: what a shell
-     * changed is left for a check to report and for the next apply to put right.
+     * Brings the state and the overlay manager back in step. An operation that did not end is settled from the slots
+     * (a rollback or an off that was owed is done now when the ledger allows it), a record that cannot be read is
+     * treated as owed an off, and then the recorded slot in force follows what is enabled. Only an operation the state
+     * records is ever repaired in the overlay manager: what a shell changed is left for a check to report and for the next
+     * apply to put right.
      */
     synchronized void reconcile() {
         if (!shouldAct()) {
             return;
         }
         reconciled = true;
-        recoverTrial();
-        sync();
+        checkDoubt();
+        if (settle().status == Status.SETTLED) {
+            sync();
+        }
     }
 
-    /** Restores from the recorded trial, if any, with the commit that was counted for it; true when none is left. */
-    private boolean recoverTrial() {
-        EdgesState.Trial trial = state.trial();
-        if (trial == null) {
-            return true;
-        }
-        return rollback(trial, trial.body == null ? "-" : EdgesRequest.digest(trial.body), true);
-    }
-
-    /** The slot in force follows what is enabled. It only reads the overlay manager. */
-    private void sync() {
-        EdgesPorts.Slots slots = ports.slots();
-        String good = state.goodSlot();
-        if (good != null && slots.enabled(good)) {
-            return;
-        }
-        String enabled = slots.enabled(SLOT_A) ? SLOT_A : slots.enabled(SLOT_B) ? SLOT_B : null;
-        if (enabled == null) {
-            if (good != null) {
-                state.setGood(null, null, slots.exists(good) ? good : null);
-            }
-        } else {
-            state.setGood(enabled, null, null);
+    /**
+     * A record that cannot be read, or that names no phase, says nothing about what is enabled: on any doubt the
+     * shape is turned off. Writing the owed off replaces the record.
+     */
+    private void checkDoubt() {
+        if (state.unreadable() || state.phase() == EdgesState.Phase.DOUBT) {
+            state.tx().phase(NEEDS_OFF).good(null, null).clearTrial().clearFallback().commit();
         }
     }
 
@@ -159,6 +230,48 @@ final class EdgesEngine {
         if (!reconciled) {
             reconcile();
         }
+        requests();
+    }
+
+    /**
+     * What a timed wake-up does: settles what is owed, now that the ledger or the time allows it, and takes the request
+     * the key holds, which may have been left open by a write that failed.
+     */
+    synchronized void wake() {
+        if (!shouldAct()) {
+            return;
+        }
+        if (!reconciled) {
+            reconcile();
+        } else {
+            checkDoubt();
+            if (settle().status == Status.SETTLED) {
+                sync();
+            }
+        }
+        requests();
+    }
+
+    /**
+     * How long from now until work that is owed should be tried, or -1 when none is owed. Work that waits for the ledger
+     * is due when the oldest commit in the window leaves it; work that failed is tried again after {@link #RETRY_MILLIS}.
+     */
+    synchronized long retryDelayMillis() {
+        if (!shouldAct() || state.phase().settled()) {
+            return -1;
+        }
+        final String boot = ports.bootToken();
+        final long now = ports.elapsedRealtime();
+        if (state.activeCount(now, boot) + 1 > CHURN_LIMIT) {
+            long oldest = state.oldestActive(now, boot);
+            // An entry past the window is a commit still in flight, which only a write ends: it is asked for again later.
+            long delay = oldest + EdgesState.CHURN_WINDOW_MILLIS - now;
+            return delay > 0 ? delay : RETRY_MILLIS;
+        }
+        return RETRY_MILLIS;
+    }
+
+    private void requests() {
         try {
             for (int round = 0; round < MAXIMUM_ROUNDS; round++) {
                 String line = ports.readRequest();
@@ -170,7 +283,7 @@ final class EdgesEngine {
                 }
             }
         } catch (RuntimeException e) {
-            // Whatever stopped a trial, put the slot that was in force back before the process goes on.
+            // Whatever stopped an operation, settle what it left before the process goes on.
             reconcile();
             throw e;
         }
@@ -185,7 +298,7 @@ final class EdgesEngine {
         final String boot = ports.bootToken();
         // The answered-id test comes before anything is written: a notification that changed nothing costs nothing.
         // The id outlives a reboot, so that nothing takes the previous boot's request as a new one; its answer line
-        // is only put back in the boot it was given in.
+        // is only put back in the boot it was given in. Only the last answered id is kept: ids move forward.
         if (parsed.id.equals(state.answeredId())) {
             String line = state.answeredLine();
             if (line != null && boot.equals(state.answeredBoot())) {
@@ -194,122 +307,26 @@ final class EdgesEngine {
             return false;
         }
         // The answer of an off request names `off`, not the digest of its body.
-        final String digest = parsed.isOff() ? "off" : parsed.digest();
-        ports.writeAnswer(EdgesRequest.answer(parsed.id, parsed.generation, digest, "pending"));
-        String result = decide(parsed, digest);
-        if (SUPERSEDED.equals(result)) {
+        final Req req = new Req(parsed, parsed.isOff() ? "off" : parsed.digest(), boot);
+        writeIfChanged(req.line("pending"));
+        Done done = decide(req);
+        if (done == Done.SUPERSEDED) {
             return true;
         }
-        String line = EdgesRequest.answer(parsed.id, parsed.generation, digest, result);
-        // The record comes before the property: a process that ends between the two leaves a record whose answer the
-        // next notification puts back, and never a final answer that the next notification asks again. A record that
-        // cannot be written is a failure to say so: an answer the host takes as not applied, and the request stays
-        // open, so that nothing a restart does contradicts what the host was told.
-        if (!state.setAnswered(parsed.id, line, boot)) {
-            line = EdgesRequest.answer(parsed.id, parsed.generation, digest, "error:commit");
+        if (done == Done.UNPERSISTED) {
+            // A record that did not reach storage is no answer: the property stays pending, and the host times out.
+            return false;
         }
-        ports.writeAnswer(line);
-        return true;
+        if (!done.recorded && !state.tx().answer(req.answer(done.state)).commit()) {
+            return false;
+        }
+        ports.writeAnswer(req.line(done.state));
+        return !stillTheRequest(parsed.id);
     }
 
     private void writeIfChanged(String line) {
         if (!line.equals(ports.readAnswer())) {
             ports.writeAnswer(line);
-        }
-    }
-
-    private String decide(EdgesRequest.Parsed parsed, String digest) {
-        EdgesRequest.Body body = parsed.body;
-        if (body != null && state.quarantined(digest, ports.fingerprint(), ports.bootToken())) {
-            return "refused:quarantined";
-        }
-        EdgesVerifier.Target target = null;
-        if (body != null) {
-            EdgesShape.Display display = ports.display();
-            if (!EdgesShape.legal(body, display)) {
-                return "refused:range";
-            }
-            EdgesShape.Shape shape = EdgesShape.build(body, display);
-            if (shape == null) {
-                return "refused:range";
-            }
-            target = new EdgesVerifier.Target(body, shape, display);
-        }
-        // What an earlier trial left outstanding is put right before anything is judged or changed on top of it; an
-        // off request needs no restoring, because it supersedes the trial.
-        if ((parsed.mode == 'c' || target != null) && !recoverTrial()) {
-            return "error:commit";
-        }
-        // The recovery can have quarantined this very body (the trial it ended was this body's): it is refused now, not
-        // tried again and promoted.
-        if (body != null && state.quarantined(digest, ports.fingerprint(), ports.bootToken())) {
-            return "refused:quarantined";
-        }
-        if (parsed.mode == 'c') {
-            return check(digest, target);
-        }
-        return apply(parsed, digest, target);
-    }
-
-    /** A check only verifies. It never reaches a commit, and a repair is a separate, later apply. */
-    private String check(String digest, EdgesVerifier.Target target) {
-        EdgesPorts.Slots slots = ports.slots();
-        if (target == null) {
-            return !slots.enabled(SLOT_A) && !slots.enabled(SLOT_B) ? "off" : "lost";
-        }
-        EdgesVerifier.Result held = holds(slots, digest, target);
-        return held.shown() ? "applied" : held.inconclusive() ? "refused:range" : "lost";
-    }
-
-    /** Whether the shape is in force: the good slot enabled, the other not, the display showing it. */
-    private EdgesVerifier.Result holds(EdgesPorts.Slots slots, String digest, EdgesVerifier.Target target) {
-        String good = state.goodSlot();
-        String goodDigest = state.goodDigest();
-        if (good == null || goodDigest == null || !goodDigest.equals(digest)) {
-            return EdgesVerifier.Result.failed("another shape is in force");
-        }
-        if (!slots.enabled(good) || slots.enabled(other(good))) {
-            return EdgesVerifier.Result.failed("the slots are not as recorded");
-        }
-        return ports.check(target, CHECK_MILLIS);
-    }
-
-    private String apply(EdgesRequest.Parsed parsed, String digest, EdgesVerifier.Target target) {
-        EdgesPorts.Slots slots = ports.slots();
-        if (target == null) {
-            return off(parsed, slots);
-        }
-        // A duplicate of what is in force only verifies; when the state does not hold the apply commits as new.
-        EdgesVerifier.Result held = holds(slots, digest, target);
-        if (held.shown()) {
-            return "applied";
-        }
-        if (held.inconclusive()) {
-            return "refused:range";
-        }
-        return install(parsed, digest, target);
-    }
-
-    /**
-     * The budget: the churn limit, which holds {@code needed} more commits than it counts, then the spacing of
-     * commits; null when the commits may go now.
-     */
-    private String gate(EdgesRequest.Parsed parsed, int needed) {
-        final String boot = ports.bootToken();
-        if (state.activations(ports.elapsedRealtime(), boot) + needed > CHURN_LIMIT) {
-            return "refused:busy";
-        }
-        while (true) {
-            long now = ports.elapsedRealtime();
-            long last = state.lastCommit(boot, now);
-            long wait = last < 0 ? 0 : last + COMMIT_SPACING_MILLIS - now;
-            if (wait <= 0) {
-                return null;
-            }
-            ports.sleep(Math.min(wait, 500));
-            if (!stillTheRequest(parsed.id)) {
-                return SUPERSEDED;
-            }
         }
     }
 
@@ -322,144 +339,495 @@ final class EdgesEngine {
         return now.error == null && id.equals(now.id);
     }
 
-    /**
-     * Off disables every enabled slot and ends whatever trial is outstanding: nothing may enable a shape after it. A trial
-     * that is still recorded holds the commit its rollback owes, and the disable of its candidate is that commit, so an
-     * unverified shape is never left enabled because the window says busy.
-     */
-    private String off(EdgesRequest.Parsed parsed, EdgesPorts.Slots first) {
-        if (!first.enabled(SLOT_A) && !first.enabled(SLOT_B)) {
-            return settleOff(first.exists(SLOT_A) ? SLOT_A : first.exists(SLOT_B) ? SLOT_B : null) ? "off" : "error:commit";
+    private Done decide(Req req) {
+        if (req.parsed.mode == 'c') {
+            return check(req);
         }
-        String gated = gate(parsed, reservationFor(first));
+        return req.parsed.isOff() ? off(req) : apply(req);
+    }
+
+    /** A target for the body in the display, or null when the body does not fit it. */
+    private static EdgesVerifier.Target target(EdgesRequest.Body body, EdgesShape.Display display) {
+        if (!EdgesShape.legal(body, display)) {
+            return null;
+        }
+        EdgesShape.Shape shape = EdgesShape.build(body, display);
+        return shape == null ? null : new EdgesVerifier.Target(body, shape, display);
+    }
+
+    /**
+     * A check only reads: it never reaches a commit, a registration or a removal, and a repair is a separate, later
+     * apply. What an operation left owed is not repaired by it either; the check says the shape is lost.
+     */
+    private Done check(Req req) {
+        final String body = req.parsed.body == null ? null : req.parsed.canonical();
+        if (body != null && state.quarantined(body, ports.fingerprint(), req.boot)) {
+            return Done.say("refused:quarantined");
+        }
+        EdgesVerifier.Target target = null;
+        if (body != null) {
+            target = target(req.parsed.body, ports.display());
+            if (target == null) {
+                return Done.say("refused:range");
+            }
+        }
+        EdgesPorts.Slots slots = ports.slots();
+        if (target == null) {
+            return Done.say(any(slots) ? "lost" : "off");
+        }
+        EdgesVerifier.Result held = holds(slots, body, target);
+        return Done.say(held.shown() ? "applied" : held.inconclusive() ? "refused:range" : "lost");
+    }
+
+    /**
+     * Whether the shape is in force: settled, the recorded body the requested one, the good slot enabled and the other
+     * not, the display showing it. A recorded body that is not the requested one, or slots that are not as recorded, are
+     * not in force whatever the display shows.
+     */
+    private EdgesVerifier.Result holds(EdgesPorts.Slots slots, String body, EdgesVerifier.Target target) {
+        String good = state.goodSlot();
+        String goodBody = state.goodBody();
+        if (state.phase() != ACTIVE || good == null || goodBody == null || !goodBody.equals(body)) {
+            return EdgesVerifier.Result.failed("another shape is in force");
+        }
+        if (!slots.enabled(good) || slots.enabled(other(good))) {
+            return EdgesVerifier.Result.failed("the slots are not as recorded");
+        }
+        return ports.check(target, CHECK_MILLIS);
+    }
+
+    // ---- the ledger's gate
+
+    /**
+     * The gate for {@code needed} more commits: the ledger must hold them in the window, then the spacing of commits
+     * is waited out. Null when the commits may go now.
+     */
+    private Done gate(Req req, int needed) {
+        if (state.activeCount(ports.elapsedRealtime(), req.boot) + needed > CHURN_LIMIT) {
+            return Done.say("refused:busy");
+        }
+        while (true) {
+            long now = ports.elapsedRealtime();
+            long last = state.lastCommit(now, req.boot);
+            long wait = last < 0 ? 0 : last + COMMIT_SPACING_MILLIS - now;
+            if (wait <= 0) {
+                return null;
+            }
+            ports.sleep(Math.min(wait, 500));
+            if (!stillTheRequest(req.parsed.id)) {
+                return Done.SUPERSEDED;
+            }
+        }
+    }
+
+    /**
+     * Sends one transaction and says what it did. After any exception the slots are read: only when they are as they
+     * were did it change nothing; a transaction whose reply was lost, or that changed some of the slots, is a commit
+     * that was made.
+     */
+    private Effect transact(String enable, String first, String second) {
+        EdgesPorts.Slots before = ports.slots();
+        try {
+            ports.commit(enable, first, second);
+            return Effect.DONE;
+        } catch (EdgesPorts.EdgesException e) {
+            try {
+                return before.sameAs(ports.slots()) ? Effect.NONE : Effect.CHANGED;
+            } catch (RuntimeException unknown) {
+                return Effect.CHANGED;
+            }
+        }
+    }
+
+    /** Settled by what is enabled: the preferred slot when it is, else the one that is; its body only for the preferred one. */
+    private static EdgesState.Tx settled(EdgesState.Tx tx, EdgesPorts.Slots live, String prefer, String preferBody) {
+        String slot = prefer != null && live.enabled(prefer) ? prefer
+                : live.enabled(SLOT_A) ? SLOT_A : live.enabled(SLOT_B) ? SLOT_B : null;
+        return tx.phase(slot == null ? OFF : ACTIVE).good(slot, slot != null && slot.equals(prefer) ? preferBody : null);
+    }
+
+    /** Records what the trial came to, once: the outcome, and with it the quarantine of a body that failed. */
+    private void record(EdgesState.Tx tx, EdgesState.Outcome outcome) {
+        EdgesState.Trial trial = state.trial();
+        if (trial != null && outcome != NO_OUTCOME) {
+            tx.outcome(trial, outcome, ports.fingerprint(), ports.bootToken());
+        }
+    }
+
+    /** Settled and nothing in force, every trace of an operation cleared. */
+    private EdgesState.Tx offTx(long now, String boot) {
+        return state.tx().phase(OFF).good(null, null).clearTrial().clearFallback().done(now, boot);
+    }
+
+    /** Reads the slots in force into the record, with no commit to the overlay manager. */
+    private void sync() {
+        EdgesState.Phase phase = state.phase();
+        if (!phase.settled()) {
+            return;
+        }
+        EdgesPorts.Slots slots = ports.slots();
+        String good = state.goodSlot();
+        if (phase == ACTIVE && good != null && slots.enabled(good)) {
+            return;
+        }
+        String enabled = slots.enabled(SLOT_A) ? SLOT_A : slots.enabled(SLOT_B) ? SLOT_B : null;
+        if (enabled == null && phase == OFF && good == null) {
+            return;
+        }
+        settled(state.tx(), slots, null, null).commit();
+    }
+
+    // ---- settling
+
+    /** Settles an operation that did not end, from the slots. */
+    private Settle settle() {
+        switch (state.phase()) {
+            case ENABLING:
+            case VERIFYING:
+                // Nothing said what the verification found: the trial is interrupted, and its body is quarantined.
+                return recover(EdgesState.Outcome.INTERRUPTED);
+            case ROLLING_BACK:
+            case NEEDS_ROLLBACK:
+                return recover(NO_OUTCOME);
+            case DISABLING_OFF:
+                return recoverOff();
+            case NEEDS_OFF:
+                return disableAll(null, null);
+            case CLEANING_STRAY:
+                return recoverStray();
+            case DOUBT:
+                return new Settle(Status.FAILED, false);
+            default:
+                return new Settle(Status.SETTLED, false);
+        }
+    }
+
+    private Settle recover(EdgesState.Outcome unknown) {
+        EdgesState.Trial trial = state.trial();
+        if (trial == null) {
+            // A phase of a trial with no trial: nothing is owed, and what is enabled is what is in force.
+            boolean ok = settled(state.tx(), ports.slots(), null, null).clearFallback()
+                    .done(ports.elapsedRealtime(), ports.bootToken()).commit();
+            return new Settle(ok ? Status.SETTLED : Status.FAILED, false);
+        }
+        return completeRollback(trial, unknown, null);
+    }
+
+    /**
+     * Puts the slot that was in force back and disables the candidate, in one counted commit, or finds that the slots are
+     * already so. The outcome is recorded with the write that begins it; the answer, when there is one, is written with
+     * the transition that ends it (and with the one that leaves it owed).
+     */
+    private Settle completeRollback(EdgesState.Trial trial, EdgesState.Outcome outcome, EdgesState.Answer answer) {
+        final String boot = ports.bootToken();
+        long now = ports.elapsedRealtime();
+        EdgesPorts.Slots slots = ports.slots();
+        String enable = trial.previous != null && slots.exists(trial.previous) && !slots.enabled(trial.previous)
+                ? trial.previous : null;
+        String disable = slots.enabled(trial.candidate) ? trial.candidate : null;
+        if (enable == null && disable == null) {
+            EdgesState.Tx tx = settled(state.tx(), slots, trial.previous, trial.previousBody).clearTrial().clearFallback()
+                    .done(now, boot);
+            record(tx, outcome);
+            boolean ok = tx.answer(answer).commit();
+            return new Settle(ok ? Status.SETTLED : Status.FAILED, ok && answer != null);
+        }
+        if (state.activeCount(now, boot) + 1 > CHURN_LIMIT) {
+            // Owed until the oldest commit leaves the window; the record keeps it, and the answer, if any, goes with it.
+            EdgesState.Tx tx = state.tx().phase(NEEDS_ROLLBACK).done(now, boot);
+            record(tx, outcome);
+            boolean ok = tx.answer(answer).commit();
+            return new Settle(Status.BUSY, ok && answer != null);
+        }
+        EdgesState.Tx pre = state.tx();
+        record(pre, outcome);
+        boolean durable = pre.phase(ROLLING_BACK).begin(now, boot).commit();
+        if (!durable) {
+            // An unverified shape is not left enabled for want of a write: the commit is made and counted in memory.
+            state.chargeUnrecorded(now, boot);
+        }
+        Effect effect = transact(enable, disable, null);
+        long done = ports.elapsedRealtime();
+        EdgesState.Tx post = state.tx();
+        record(post, outcome);
+        if (effect == Effect.NONE) {
+            if (durable) {
+                post.pop(done, boot);
+            } else {
+                state.refundUnrecorded();
+            }
+            boolean ok = post.phase(NEEDS_ROLLBACK).answer(answer).commit();
+            return new Settle(Status.FAILED, ok && answer != null);
+        }
+        EdgesPorts.Slots after = ports.slots();
+        if (after.enabled(trial.candidate)) {
+            // Changed, but not as asked: still owed, and the commit that was made stays counted.
+            boolean ok = post.phase(NEEDS_ROLLBACK).done(done, boot).answer(answer).commit();
+            return new Settle(Status.FAILED, ok && answer != null);
+        }
+        settled(post, after, trial.previous, trial.previousBody).clearTrial().clearFallback().done(done, boot);
+        boolean ok = post.answer(answer).commit();
+        return new Settle(ok ? Status.SETTLED : Status.FAILED, ok && answer != null);
+    }
+
+    /** A disable of every slot that was sent and may or may not have reached the overlay manager. */
+    private Settle recoverOff() {
+        final String boot = ports.bootToken();
+        final long now = ports.elapsedRealtime();
+        EdgesPorts.Slots slots = ports.slots();
+        String fallback = state.fallbackSlot();
+        if (!any(slots)) {
+            boolean ok = offTx(now, boot).commit();
+            return new Settle(ok ? Status.SETTLED : Status.FAILED, false);
+        }
+        if (fallback != null && slots.enabled(fallback) && !slots.enabled(other(fallback))) {
+            // The disable never happened, or was undone from outside: what was in force is in force.
+            boolean ok = state.tx().phase(ACTIVE).good(fallback, state.fallbackBody()).clearTrial().clearFallback()
+                    .done(now, boot).commit();
+            return new Settle(ok ? Status.SETTLED : Status.FAILED, false);
+        }
+        if (!state.tx().phase(NEEDS_OFF).good(null, null).clearFallback().done(now, boot).commit()) {
+            return new Settle(Status.FAILED, false);
+        }
+        return disableAll(null, null);
+    }
+
+    /** A cleaning of a second enabled slot that was sent and may or may not have reached the overlay manager. */
+    private Settle recoverStray() {
+        boolean ok = settled(state.tx(), ports.slots(), state.fallbackSlot(), state.fallbackBody()).clearFallback()
+                .done(ports.elapsedRealtime(), ports.bootToken()).commit();
+        return new Settle(ok ? Status.SETTLED : Status.FAILED, false);
+    }
+
+    /**
+     * Disables every enabled slot in one counted commit and ends in off, never putting a slot back: nothing that was
+     * recorded as a trial is kept. The answers, when there are some, go with the transition that ends it.
+     */
+    private Settle disableAll(EdgesState.Answer onOff, EdgesState.Answer onFailure) {
+        final String boot = ports.bootToken();
+        long now = ports.elapsedRealtime();
+        EdgesPorts.Slots slots = ports.slots();
+        if (!any(slots)) {
+            boolean ok = offTx(now, boot).answer(onOff).commit();
+            return new Settle(ok ? Status.SETTLED : Status.FAILED, ok && onOff != null);
+        }
+        if (state.activeCount(now, boot) + 1 > CHURN_LIMIT) {
+            return new Settle(Status.BUSY, false);
+        }
+        EdgesState.Phase before = state.phase();
+        String fallbackSlot = before == ACTIVE ? state.goodSlot() : null;
+        String fallbackBody = before == ACTIVE ? state.goodBody() : null;
+        if (!state.tx().phase(DISABLING_OFF).clearTrial().fallback(fallbackSlot, fallbackBody).begin(now, boot).commit()) {
+            return new Settle(Status.FAILED, false);
+        }
+        Effect effect = transact(null, slots.enabled(SLOT_A) ? SLOT_A : null, slots.enabled(SLOT_B) ? SLOT_B : null);
+        long done = ports.elapsedRealtime();
+        if (effect == Effect.NONE) {
+            EdgesState.Tx tx = state.tx().pop(done, boot).clearFallback();
+            if (fallbackSlot != null) {
+                tx.phase(ACTIVE);
+            } else {
+                tx.phase(NEEDS_OFF).good(null, null);
+            }
+            boolean ok = tx.answer(onFailure).commit();
+            return new Settle(Status.FAILED, ok && onFailure != null);
+        }
+        if (any(ports.slots())) {
+            boolean ok = state.tx().phase(NEEDS_OFF).good(null, null).clearFallback().done(done, boot).answer(onFailure)
+                    .commit();
+            return new Settle(Status.FAILED, ok && onFailure != null);
+        }
+        boolean ok = offTx(done, boot).answer(onOff).commit();
+        return new Settle(ok ? Status.SETTLED : Status.FAILED, ok && onOff != null);
+    }
+
+    // ---- off
+
+    private Done off(Req req) {
+        if (!any(ports.slots())) {
+            return offDone(req);
+        }
+        Done gated = gate(req, 1);
+        if (gated != null) {
+            return gated;
+        }
+        Settle settle = disableAll(req.answer("off"), req.answer("error:commit"));
+        if (settle.status == Status.BUSY) {
+            return Done.say("refused:busy");
+        }
+        if (!settle.answered) {
+            return Done.UNPERSISTED;
+        }
+        return Done.recorded(settle.status == Status.SETTLED ? "off" : "error:commit");
+    }
+
+    /** Nothing is enabled: off ends whatever operation is recorded, with its answer. */
+    private Done offDone(Req req) {
+        boolean ok = offTx(ports.elapsedRealtime(), req.boot).answer(req.answer("off")).commit();
+        return ok ? Done.recorded("off") : Done.UNPERSISTED;
+    }
+
+    // ---- apply
+
+    private Done apply(Req req) {
+        final String body = req.parsed.canonical();
+        // What an earlier operation left owed is settled before anything is judged or changed on top of it.
+        if (!state.phase().settled()) {
+            Settle settle = settle();
+            if (settle.status == Status.BUSY) {
+                return Done.say("refused:busy");
+            }
+            if (settle.status == Status.FAILED) {
+                return Done.say("error:commit");
+            }
+            sync();
+        }
+        // The settling can have quarantined this very body (the trial it ended was this body's): it is refused now.
+        if (state.quarantined(body, ports.fingerprint(), req.boot)) {
+            return Done.say("refused:quarantined");
+        }
+        EdgesVerifier.Target target = target(req.parsed.body, ports.display());
+        if (target == null) {
+            return Done.say("refused:range");
+        }
+        // A duplicate of what is in force only verifies; when the state does not hold the apply commits as new.
+        EdgesPorts.Slots slots = ports.slots();
+        EdgesVerifier.Result held = holds(slots, body, target);
+        if (held.shown()) {
+            return Done.say("applied");
+        }
+        if (held.inconclusive()) {
+            return Done.say("refused:range");
+        }
+        if (slots.enabled(SLOT_A) && slots.enabled(SLOT_B)) {
+            Done cleaned = cleanStray(req, body);
+            if (cleaned != null) {
+                return cleaned;
+            }
+            target = target(req.parsed.body, ports.display());
+            if (target == null) {
+                return Done.say("refused:range");
+            }
+            held = holds(ports.slots(), body, target);
+            if (held.shown()) {
+                return Done.say("applied");
+            }
+            if (held.inconclusive()) {
+                return Done.say("refused:range");
+            }
+        }
+        return install(req, body);
+    }
+
+    /**
+     * Two slots are enabled, which an outside change did: the slot that is not in force is disabled, in a commit of its
+     * own, so that no slot that is enabled is ever removed. Null when the apply goes on.
+     */
+    private Done cleanStray(Req req, String body) {
+        boolean repairing = state.phase() == ACTIVE && state.goodSlot() != null && body.equals(state.goodBody());
+        Done gated = gate(req, repairing ? 1 : 3);
         if (gated != null) {
             return gated;
         }
         EdgesPorts.Slots slots = ports.slots();
-        final int owed = ownedCommit(slots);
-        final int needed = (slots.enabled(SLOT_A) ? 1 : 0) + (slots.enabled(SLOT_B) ? 1 : 0);
-        final int reserved = Math.max(0, needed - owed);
-        final String boot = ports.bootToken();
-        if (reserved > 0 && !state.reserve(ports.elapsedRealtime(), boot, reserved)) {
-            return "error:commit";
+        if (!(slots.enabled(SLOT_A) && slots.enabled(SLOT_B))) {
+            return null;
         }
-        String previous = null;
-        int made = 0;
-        try {
-            for (String slot : new String[] {SLOT_A, SLOT_B}) {
-                if (slots.enabled(slot)) {
-                    ports.commit(null, slot);
-                    made++;
-                    state.touchCommit(ports.elapsedRealtime(), boot);
-                    previous = slot;
-                }
-            }
-        } catch (EdgesPorts.EdgesException e) {
-            state.giveBack(reserved - Math.max(0, made - owed));
-            return "error:commit";
+        final EdgesState.Phase before = state.phase();
+        String good = state.goodSlot();
+        String keep = before == ACTIVE && good != null && slots.enabled(good) ? good : SLOT_A;
+        String keepBody = before == ACTIVE && keep.equals(good) ? state.goodBody() : null;
+        long now = ports.elapsedRealtime();
+        if (!state.tx().phase(CLEANING_STRAY).fallback(keep, keepBody).begin(now, req.boot).commit()) {
+            return Done.UNPERSISTED;
         }
-        EdgesPorts.Slots after = ports.slots();
-        if (after.enabled(SLOT_A) || after.enabled(SLOT_B)) {
-            return "error:commit";
+        Effect effect = transact(null, other(keep), null);
+        long done = ports.elapsedRealtime();
+        if (effect == Effect.NONE) {
+            boolean ok = state.tx().phase(before).clearFallback().pop(done, req.boot).answer(req.answer("error:commit"))
+                    .commit();
+            return ok ? Done.recorded("error:commit") : Done.UNPERSISTED;
         }
-        return settleOff(previous) ? "off" : "error:commit";
-    }
-
-    /** The commits an off has to reserve: the enabled slots, less the one the outstanding trial already holds. */
-    private int reservationFor(EdgesPorts.Slots slots) {
-        return (slots.enabled(SLOT_A) ? 1 : 0) + (slots.enabled(SLOT_B) ? 1 : 0) - ownedCommit(slots);
-    }
-
-    /** 1 when a recorded trial's candidate is enabled: its rollback commit is reserved, and an off may use it. */
-    private int ownedCommit(EdgesPorts.Slots slots) {
-        EdgesState.Trial trial = state.trial();
-        return trial != null && slots.enabled(trial.candidate) ? 1 : 0;
-    }
-
-    /**
-     * Nothing is in force any more: a trial that is still recorded is superseded, and its body quarantined. False when
-     * the record of it could not be written, so that the host is not told off while a restart would bring a shape back.
-     */
-    private boolean settleOff(String previous) {
-        EdgesState.Trial trial = state.trial();
-        String quarantined = trial == null || trial.body == null ? null : EdgesRequest.digest(trial.body);
-        return state.finishOff(previous, quarantined, ports.fingerprint(), ports.bootToken());
+        if (!settled(state.tx(), ports.slots(), keep, keepBody).clearFallback().done(done, req.boot).commit()) {
+            return Done.UNPERSISTED;
+        }
+        return null;
     }
 
     /** Puts a new shape in force: slots, trial, commit, verification, then promotion or rollback. */
-    private String install(EdgesRequest.Parsed parsed, String digest, EdgesVerifier.Target target) {
-        String gated = gate(parsed, EdgesState.TRIAL_COMMITS);
+    private Done install(Req req, String body) {
+        Done gated = gate(req, 2);
         if (gated != null) {
             return gated;
         }
         // The display can change its mode while the commit waits for its budget: the shape is for the mode it has now.
-        EdgesShape.Shape shape = target.shapeFor(ports.display());
-        if (shape == null) {
-            return "refused:range";
+        EdgesVerifier.Target target = target(req.parsed.body, ports.display());
+        if (target == null) {
+            return Done.say("refused:range");
         }
         // The slots are read again: the wait for the budget can be long.
         EdgesPorts.Slots slots = ports.slots();
-        String recorded = state.goodSlot();
+        if (slots.enabled(SLOT_A) && slots.enabled(SLOT_B)) {
+            return Done.say("error:commit");
+        }
+        final EdgesState.Phase before = state.phase();
+        String recorded = before == ACTIVE ? state.goodSlot() : null;
         String good = recorded != null && slots.enabled(recorded) ? recorded
                 : slots.enabled(SLOT_A) ? SLOT_A : slots.enabled(SLOT_B) ? SLOT_B : null;
         String goodBody = good != null && good.equals(recorded) ? state.goodBody() : null;
         String candidate = good == null ? SLOT_A : other(good);
-        String canonical = parsed.canonical();
         try {
+            // The candidate is not enabled here, so removing it changes nothing that is shown.
             if (slots.exists(candidate)) {
                 ports.unregister(candidate);
             }
-            ports.register(candidate, shape);
+            ports.register(candidate, target.shape());
         } catch (EdgesPorts.EdgesException e) {
-            return "error:commit";
+            return Done.say("error:commit");
         }
-        final String boot = ports.bootToken();
-        EdgesState.Trial trial = new EdgesState.Trial(candidate, canonical, parsed.id, good, goodBody);
-        if (!state.beginTrial(trial, ports.elapsedRealtime(), boot)) {
-            return "error:commit";
+        long now = ports.elapsedRealtime();
+        EdgesState.Trial trial = new EdgesState.Trial(candidate, body, req.parsed.id, good, goodBody, NO_OUTCOME);
+        if (!state.tx().phase(ENABLING).trial(trial).begin(now, req.boot).commit()) {
+            return Done.UNPERSISTED;
         }
         // The listener is registered before the commit, so that no display change after it is missed.
         EdgesPorts.Verification verification = ports.beginVerification();
         EdgesVerifier.Result result;
         try {
-            try {
-                ports.commit(candidate, good);
-            } catch (EdgesPorts.EdgesException e) {
-                state.cancelTrial();
-                return "error:commit";
+            Effect effect = transact(candidate, good, null);
+            long done = ports.elapsedRealtime();
+            if (effect == Effect.NONE) {
+                boolean ok = state.tx().phase(before).clearTrial().pop(done, req.boot)
+                        .answer(req.answer("error:commit")).commit();
+                return ok ? Done.recorded("error:commit") : Done.UNPERSISTED;
             }
-            state.touchCommit(ports.elapsedRealtime(), boot);
+            if (!ports.slots().enabled(candidate)) {
+                // Changed, but the candidate is not enabled: what changed is put back, and the request failed.
+                return finish(req, trial, EdgesState.Outcome.INCONCLUSIVE, "error:commit");
+            }
+            // The record that the candidate is enabled and being verified; the verification goes on without it.
+            state.tx().phase(VERIFYING).done(done, req.boot).commit();
             result = verification.await(target, VERIFY_MILLIS);
         } finally {
             verification.close();
         }
-        if (result.shown() && state.promote(candidate, canonical, good)) {
-            return "applied";
+        if (result.shown()) {
+            boolean ok = state.tx().phase(ACTIVE).good(candidate, body).clearTrial().clearFallback()
+                    .done(ports.elapsedRealtime(), req.boot).answer(req.answer("applied")).commit();
+            if (ok) {
+                return Done.recorded("applied");
+            }
+            // Promoted in the overlay manager, not on record: not the body's fault, and it is not left enabled.
+            return finish(req, trial, EdgesState.Outcome.INCONCLUSIVE, "error:commit");
         }
-        // A body that fails on the display is quarantined; one that does not fit the mode the display changed to is not.
-        rollback(trial, digest, result.failed());
-        return result.shown() ? "error:commit" : result.inconclusive() ? "refused:range" : "error:verify";
+        // A body that fails on the display is quarantined; one that has no verdict, because the display changed its mode, is not.
+        return result.failed() ? finish(req, trial, EdgesState.Outcome.FAILED, "error:verify")
+                : finish(req, trial, EdgesState.Outcome.INCONCLUSIVE, "refused:range");
     }
 
-    /**
-     * One transaction restores the slot that was in force (enable it, disable the candidate) or off, with the commit
-     * that the trial counted for it. When the overlay manager refuses it the trial stays, and the next request or
-     * process start restores from it. Returns whether the trial is gone.
-     */
-    private boolean rollback(EdgesState.Trial trial, String digest, boolean quarantine) {
-        EdgesPorts.Slots slots = ports.slots();
-        String enable = trial.previous != null && slots.exists(trial.previous) && !slots.enabled(trial.previous)
-                ? trial.previous : null;
-        String disable = slots.enabled(trial.candidate) ? trial.candidate : null;
-        try {
-            if (enable != null || disable != null) {
-                ports.commit(enable, disable);
-                state.touchCommit(ports.elapsedRealtime(), ports.bootToken());
-            }
-        } catch (EdgesPorts.EdgesException e) {
-            return false;
-        }
-        return state.abandonTrial(digest, ports.fingerprint(), ports.bootToken(), trial.previous, trial.previousBody,
-                quarantine);
+    /** Rolls the trial back and answers {@code answered} with the transition that ends it. */
+    private Done finish(Req req, EdgesState.Trial trial, EdgesState.Outcome outcome, String answered) {
+        Settle settle = completeRollback(trial, outcome, req.answer(answered));
+        return settle.answered ? Done.recorded(answered) : Done.UNPERSISTED;
     }
 }

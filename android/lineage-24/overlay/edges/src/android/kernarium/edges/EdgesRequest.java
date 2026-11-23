@@ -293,11 +293,16 @@ final class EdgesRequest {
 
     /** The first 8 lower case hex digits of the SHA-256 of the text's ASCII bytes. */
     static String digest(String canonical) {
+        return sha256(canonical).substring(0, 8);
+    }
+
+    /** The 64 lower case hex digits of the SHA-256 of the text's ASCII bytes: what tells one canonical body from another. */
+    static String sha256(String canonical) {
         try {
             byte[] hash = MessageDigest.getInstance("SHA-256").digest(canonical.getBytes(StandardCharsets.US_ASCII));
-            StringBuilder out = new StringBuilder(8);
-            for (int i = 0; i < 4; i++) {
-                out.append(Character.forDigit((hash[i] >> 4) & 0xf, 16)).append(Character.forDigit(hash[i] & 0xf, 16));
+            StringBuilder out = new StringBuilder(64);
+            for (byte b : hash) {
+                out.append(Character.forDigit((b >> 4) & 0xf, 16)).append(Character.forDigit(b & 0xf, 16));
             }
             return out.toString();
         } catch (NoSuchAlgorithmException e) {

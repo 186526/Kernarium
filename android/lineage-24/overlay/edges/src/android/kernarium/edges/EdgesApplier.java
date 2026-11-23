@@ -216,15 +216,18 @@ final class EdgesApplier implements EdgesPorts {
     }
 
     @Override
-    public void commit(String enable, String disable) throws EdgesException {
+    public void commit(String enable, String disableFirst, String disableSecond) throws EdgesException {
         OverlayManagerTransaction.Builder builder = new OverlayManagerTransaction.Builder();
         if (enable != null) {
             builder.setEnabled(identifier(enable), true, UserHandle.USER_SYSTEM);
         }
-        if (disable != null) {
-            builder.setEnabled(identifier(disable), false, UserHandle.USER_SYSTEM);
+        if (disableFirst != null) {
+            builder.setEnabled(identifier(disableFirst), false, UserHandle.USER_SYSTEM);
         }
-        commitTransaction(builder, "enable " + enable + " disable " + disable);
+        if (disableSecond != null) {
+            builder.setEnabled(identifier(disableSecond), false, UserHandle.USER_SYSTEM);
+        }
+        commitTransaction(builder, "enable " + enable + " disable " + disableFirst + " " + disableSecond);
     }
 
     private void commitTransaction(OverlayManagerTransaction.Builder builder, String what) throws EdgesException {

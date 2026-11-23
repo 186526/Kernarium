@@ -15,9 +15,9 @@ its contract that a reader of the files can state and the image build cannot:
   enumerated, switched or queried beyond the system user's own;
 - the logic: EdgesRequest, EdgesShape, EdgesVerifier, EdgesState, FileStore and EdgesEngine name no platform class. They
   compile and run here against the golden file that the host's tests read too (tests/unit/andarium/fixtures/
-  edges-golden.txt) and against a fake overlay manager, display, clock and property: the grammar and the
+  edges-golden.txt) and against a fake overlay manager, display, clock, property and file: the grammar and the
   refusals, the shapes and their dimensions, the verifier's containment, and the engine's slots, trial, budget,
-  quarantine and crash recovery (the engine is killed at each step a run can end at);
+  quarantine, answers and the replay of every failure a review found (EdgesReplayTest);
 - the glue (EdgesApplier, EdgesJobService, BootReceiver) compiles against stand-ins shaped
   after the platform's declarations (edges_platform_stubs.py), which proves its names and types and nothing of
   its behaviour: that is the guest test's. The job and boot callbacks also run (edges_glue/GlueTest) against
@@ -56,7 +56,7 @@ PLATFORM_FREE = {"EdgesRequest.java", "EdgesShape.java", "EdgesVerifier.java", "
                  "EdgesEngine.java", "FileStore.java"}
 GLUE = {"EdgesApplier.java", "EdgesJobService.java", "BootReceiver.java"}
 # The test classes that run, each printing PASS.
-MAINS = ("EdgesRequestTest", "EdgesVerifierTest", "FileStoreTest", "EdgesEngineTest")
+MAINS = ("EdgesRequestTest", "EdgesVerifierTest", "FileStoreTest", "EdgesEngineTest", "EdgesReplayTest")
 GLUE_MAIN = "GlueTest"
 ANDROID = "{http://schemas.android.com/apk/res/android}"
 PACKAGE = "android.kernarium.edges"

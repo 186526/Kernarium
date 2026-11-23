@@ -33,12 +33,24 @@ interface EdgesPorts {
             this.enabledB = enabledB;
         }
 
+        /** Whether the helper's slot of this name exists; false for any other name. */
         boolean exists(String slot) {
-            return EdgesEngine.SLOT_A.equals(slot) ? existsA : existsB;
+            if (EdgesEngine.SLOT_A.equals(slot)) {
+                return existsA;
+            }
+            return EdgesEngine.SLOT_B.equals(slot) && existsB;
         }
 
         boolean enabled(String slot) {
-            return exists(slot) && (EdgesEngine.SLOT_A.equals(slot) ? enabledA : enabledB);
+            if (EdgesEngine.SLOT_A.equals(slot)) {
+                return existsA && enabledA;
+            }
+            return EdgesEngine.SLOT_B.equals(slot) && existsB && enabledB;
+        }
+
+        boolean sameAs(Slots other) {
+            return existsA == other.existsA && enabledA == other.enabledA && existsB == other.existsB
+                    && enabledB == other.enabledB;
         }
     }
 
@@ -95,10 +107,12 @@ interface EdgesPorts {
     Verification beginVerification();
 
     /**
-     * One transaction that enables the first slot and disables the second; either may be null. A slot that does not
-     * exist is never named: the overlay manager refuses the whole transaction for it.
+     * One transaction that enables a slot and disables up to two others; each may be null. Either all of it happens
+     * or none of it: the overlay manager refuses the whole transaction for a slot that does not exist. A slot is never
+     * named twice. An exception does not say which: the transaction may have taken effect and its reply been lost, so a
+     * caller that needs to know reads {@link #slots} after it.
      */
-    void commit(String enable, String disable) throws EdgesException;
+    void commit(String enable, String disableFirst, String disableSecond) throws EdgesException;
 
     /** Whether the display shows the target now, waiting up to the timeout for it. */
     EdgesVerifier.Result check(EdgesVerifier.Target target, long timeoutMillis);
