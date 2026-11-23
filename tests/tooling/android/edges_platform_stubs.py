@@ -112,7 +112,7 @@ BEHAVIOUR = {
     'android/os/UserHandle.java':
         'package android.os; public class UserHandle { public static final UserHandle SYSTEM=null; public static final int USER_SYSTEM=0; public static int user = 0; public static int myUserId(){return user;} }',
     'android/provider/Settings.java':
-        'package android.provider; public class Settings { public static class Global { public static final String BOOT_COUNT="boot_count"; public static String request; public static int boot = 1; public static String getString(android.content.ContentResolver r, String k){return request;} public static int getInt(android.content.ContentResolver r, String k, int d){return boot;} public static android.net.Uri getUriFor(String k){return null;} } }',
+        'package android.provider; public class Settings { public static class Global { public static final String BOOT_COUNT="boot_count"; public static String request; public static int boot = 1; public static Runnable onRead; public static String getString(android.content.ContentResolver r, String k){ if (onRead != null) { Runnable once = onRead; onRead = null; once.run(); } return request;} public static int getInt(android.content.ContentResolver r, String k, int d){return boot;} public static android.net.Uri getUriFor(String k){return null;} } }',
 }
 
 

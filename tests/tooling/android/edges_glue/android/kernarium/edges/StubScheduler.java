@@ -10,11 +10,18 @@ import java.util.Set;
 /** A job scheduler that records what it is asked, accepts or refuses, and keeps the jobs it accepted. */
 final class StubScheduler extends JobScheduler {
     boolean refuse;
+    /** Runs once, as the next schedule call begins: where a test lets the platform stop the running job. */
+    Runnable onSchedule;
     final Set<Integer> pending = new HashSet<>();
 
     @Override
     public int schedule(JobInfo job) {
         Recorder.add("schedule " + job.getId());
+        if (onSchedule != null) {
+            Runnable once = onSchedule;
+            onSchedule = null;
+            once.run();
+        }
         if (refuse) {
             return 0;
         }

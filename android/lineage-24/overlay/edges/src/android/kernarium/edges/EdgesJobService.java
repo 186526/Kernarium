@@ -28,6 +28,9 @@ public final class EdgesJobService extends JobService {
     private static final int SCHEDULE_ATTEMPTS = 3;
     private static final long SCHEDULE_RETRY_MILLIS = 200;
 
+    /** The jobs that run, by id, and whether each has secured its successor: a job stopped before that asks to run again. */
+    private static final java.util.concurrent.ConcurrentHashMap<Integer, Boolean> SECURED = new java.util.concurrent.ConcurrentHashMap<>();
+
     static int successor(int id) {
         return id == JOB_ID_A ? JOB_ID_B : JOB_ID_A;
     }
@@ -89,15 +92,18 @@ public final class EdgesJobService extends JobService {
         }
         final Context context = getApplicationContext();
         final int id = params.getJobId();
+        SECURED.put(id, false);
         EdgesApplier.execute(() -> {
             // The watch goes first: when the scheduler refuses it, the job asks to be run again as it is, which keeps
             // the trigger, rather than letting the watch end.
             boolean secured = schedule(context, successor(id));
+            SECURED.put(id, secured);
             try {
                 EdgesApplier.engine(context).run();
             } catch (RuntimeException e) {
                 Log.e(EdgesApplier.TAG, "a request failed", e);
             } finally {
+                SECURED.remove(id);
                 jobFinished(params, !secured);
             }
         });
@@ -106,7 +112,9 @@ public final class EdgesJobService extends JobService {
 
     @Override
     public boolean onStopJob(JobParameters params) {
-        // The run goes on to its end; the successor has the watch, so there is nothing to ask the scheduler for.
-        return false;
+        // A job that is stopped while its successor is not secured would end the watch: it asks to run again, which
+        // keeps the trigger. Once the successor has the watch the run goes on to its end and there is nothing to ask for.
+        Boolean secured = SECURED.get(params.getJobId());
+        return secured != null && !secured;
     }
 }

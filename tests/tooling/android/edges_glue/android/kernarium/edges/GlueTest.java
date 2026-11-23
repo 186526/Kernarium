@@ -44,6 +44,7 @@ public final class GlueTest {
         SystemProperties.values.clear();
         UserHandle.user = user;
         Settings.Global.request = null;
+        Settings.Global.onRead = null;
         Settings.Global.boot = 1;
         scheduler = new StubScheduler();
         Context context = new Context();
@@ -119,6 +120,32 @@ public final class GlueTest {
         }
     }
 
+    /** Review R5 (second round): a job the platform stops before its successor is secured asks to run again. */
+    private static void stop() throws InterruptedException {
+        reset(0);
+        scheduler.refuse = true;
+        EdgesJobService service = new EdgesJobService();
+        JobParameters params = new JobParameters(EdgesJobService.JOB_ID_A);
+        boolean[] asked = new boolean[1];
+        scheduler.onSchedule = () -> asked[0] = service.onStopJob(params);
+        check(service.onStartJob(params), "the job runs");
+        drain();
+        check(asked[0], "stopped while its successor is being scheduled, the job asks to run again");
+        // After a refusal that ends the retries the job is released with the same request, and is no longer tracked.
+        check(!service.onStopJob(params), "a job that finished is not asked to run again");
+        // The successor is secured: the run goes on to its end and a stop asks for nothing.
+        reset(0);
+        EdgesJobService other = new EdgesJobService();
+        JobParameters running = new JobParameters(EdgesJobService.JOB_ID_B);
+        boolean[] stopped = {true};
+        Settings.Global.request = "v=1 n=0a0b0c0d g=1 m=c off";
+        Settings.Global.onRead = () -> stopped[0] = other.onStopJob(running);
+        check(other.onStartJob(running), "the next job runs");
+        drain();
+        check(!stopped[0], "stopped while it runs with its successor secured, the job asks for nothing");
+        check(!other.onStopJob(new JobParameters(EdgesJobService.JOB_ID_A)), "a stop of a job that never started asks for nothing");
+    }
+
     private static void boot() throws InterruptedException {
         reset(0);
         Settings.Global.request = "v=1 n=0a0b0c0d g=1 m=c off";
@@ -153,6 +180,7 @@ public final class GlueTest {
         guard();
         successor();
         refusal();
+        stop();
         boot();
         System.out.println(checks + " checks");
         System.out.println("PASS");
