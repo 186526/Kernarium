@@ -416,6 +416,14 @@ struct MediaReviewReplayTests {
         #expect(count(sim, .stop, to: Frames.a) == 1)
     }
 
+    @Test func soakAPauseAskedUnderASettingThatPassesNoMediaIsNotQueuedForTheWake() {
+        // The person's Pause came while the setting passed no media: nothing is
+        // owed the session, and the wake does not send it when the setting is back.
+        let sim = replay([.started, .modePause, .aSeek, .enterBackground, .aPlay, .modeMedia, .cmdNext, .modePause,
+                          .started, .cmdToggle, .modeMedia, .resumeReturns])
+        #expect(count(sim, .pause, to: Frames.a) == 0)
+    }
+
     @Test func soakAQuiesceFromAWokenGuestKeepsThePauseThePersonAsked() {
         let sim = replay([.started, .aStamped, .enterBackground, .intBegan, .cmdToggle, .cmdPause, .intBegan,
                           .enterForeground, .started, .enterBackground])

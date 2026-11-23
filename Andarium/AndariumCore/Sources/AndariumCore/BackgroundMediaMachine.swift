@@ -1291,8 +1291,12 @@ struct BackgroundMediaMachine {
             var cancelled: Cancelled?
             if let session, !remaining.isEmpty {
                 // With no room the oldest gives way: the Pause is never lost.
-                next = Array(remaining.suffix(Self.queuedCommandLimit - 1))
-                next.append(PendingCommand(command: command, package: session.package))
+                // A setting that passes no media owes the session nothing, and
+                // a session that offers no way to end it is owed nothing.
+                if offered {
+                    next = Array(remaining.suffix(Self.queuedCommandLimit - 1))
+                    next.append(PendingCommand(command: command, package: session.package))
+                }
             } else {
                 next = []
                 cancelled = Cancelled(pause: offered ? owed : nil)
