@@ -2,6 +2,7 @@
 import AndariumCore
 import AndariumCoreTestSupport
 import Foundation
+import GuestHostCore
 import Testing
 @testable import Andarium
 
@@ -399,11 +400,28 @@ final class StubDriver: RuntimeDriver {
         connectedComputers = 0
     }
     func localNetworkAddress() -> String? { address }
-    var adbListening: Bool { listening }
-    /// False while the run has ended on its own thread and the model has yet
-    /// to hear, or while the guest is being resumed.
-    var mayListen = true
-    var adbMayListen: Bool { mayListen }
+    /// Runs after the model has read whether the listener is open: the last
+    /// thing it looks at before it asks for another.
+    var afterListeningIsRead: (() -> Void)?
+    var adbListening: Bool {
+        let value = listening
+        afterListeningIsRead?()
+        return value
+    }
+    /// The run, which the runtime's thread ends (`endRun`) before the model
+    /// is told, and the guest, which is not awake while it is resumed.
+    let run = RunStop()
+    var guestAwake = true
+    func endRun() { run.end() }
+    /// As the runtime opens it: for a live run with an awake guest, inside the
+    /// run's lock, which the end waits for.
+    func reopenAdbOverNetwork() throws -> Bool {
+        guard guestAwake else { return false }
+        return try run.whileLive {
+            try startAdbOverNetwork()
+            return true
+        } ?? false
+    }
     /// The listener ends on its own, as iOS can end a listening socket while
     /// the application is suspended.
     func endListenerByItself() { listening = false }

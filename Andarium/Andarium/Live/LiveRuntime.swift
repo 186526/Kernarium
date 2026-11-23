@@ -1070,10 +1070,18 @@ final class LiveRuntime: RuntimeDriver {
 
     var adbListening: Bool { network.isListening }
 
-    /// The run's own thread marks it ended (`RunStop`) before the main actor
-    /// hears of it, and a resume that is under way has not woken the guest:
-    /// neither gets a listener.
-    var adbMayListen: Bool { runActive && runStop?.isLive == true && pause.guestIsAwake }
+    /// The run's own thread publishes its end (`RunStop.end`) before the main
+    /// actor hears of it, and a resume that is under way has not woken the
+    /// guest: neither gets a listener. The bind is made inside the run's
+    /// lock, which the end waits for, so no bind begins after the end is
+    /// published.
+    func reopenAdbOverNetwork() throws -> Bool {
+        guard runActive, pause.guestIsAwake, let stop = runStop else { return false }
+        return try stop.whileLive {
+            try network.start()
+            return true
+        } ?? false
+    }
 
     func localNetworkAddress() -> String? {
         LanAddress.current()

@@ -1354,16 +1354,15 @@ final class AppModel {
     /// while the application is suspended: while the switch is on and Android
     /// runs, it is opened again once the application is active, with the
     /// connections already made. When that cannot be done the switch goes off
-    /// and says why, as a start that failed does. The run's own state decides,
-    /// not the model's phase alone: a run whose thread has returned, which the
-    /// model hears of a moment later, gets no listener, and a guest being
-    /// resumed gets one when the driver says it is awake.
+    /// and says why, as a start that failed does. The driver decides whether
+    /// the run still lives and its guest is awake, in the one step that opens
+    /// the listener: the model's own phase is told of a run's end later than
+    /// the runtime's thread publishes it.
     func reopenAdbListenerIfLost() {
-        guard session.adb, applicationActive, case .running(.normal) = phase, let driver,
-            driver.adbMayListen, !driver.adbListening
+        guard session.adb, applicationActive, case .running(.normal) = phase, let driver, !driver.adbListening
         else { return }
         do {
-            try driver.startAdbOverNetwork()
+            _ = try driver.reopenAdbOverNetwork()
         } catch {
             stopAdbOverNetwork()
             session.adbProblem = AdbNetworkMessages.cannotStart(error)
