@@ -262,11 +262,24 @@ class CheckTests(unittest.TestCase):
         self.assertFinds("names a Google product")
 
     def test_another_key_may_not_name_google_beside_the_notice(self) -> None:
+        self.put_notice("Localizable")
+        self.tree.files["Localizable"]["strings"]["Open Google Play"] = entry(ja="開く", zh_Hans="打开", zh_Hant="開啟")
+        self.assertFinds("names a Google product")
+
+    def test_another_key_may_not_name_google_beside_the_feedback_notice(self) -> None:
         self.put_notice("Feedback")
         self.tree.files["Feedback"]["strings"]["Open Google Play"] = entry(ja="開く", zh_Hans="打开", zh_Hant="開啟")
         self.assertFinds("names a Google product")
 
     def test_the_notice_in_another_catalog_may_not_name_google(self) -> None:
+        # The notice's key in another catalog is not the notice.
+        key = self.put_notice("Localizable")
+        del self.tree.files["Localizable"]["strings"][key]
+        self.tree.files["JIT"]["strings"][key] = entry(
+            ja="Googleのアプリが見つかりませんか？", zh_Hans="找不到Google应用？", zh_Hant="找不到Google應用程式？")
+        self.assertFinds("names a Google product")
+
+    def test_the_feedback_notice_in_another_catalog_may_not_name_google(self) -> None:
         # The Feedback table's key in the Localizable catalog, or the reverse, is not the notice.
         feedback_key = self.put_notice("Feedback")
         del self.tree.files["Feedback"]["strings"][feedback_key]
