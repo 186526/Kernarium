@@ -219,7 +219,7 @@ Some workflows need further tools and fail naming the missing one:
 | --- | --- |
 | `ld.lld` (LLVM lld) | integration guest payloads, the x86 probe corpus |
 | erofs-utils (`mkfs.erofs`, `fsck.erofs`) and e2fsprogs (`debugfs`, `e2fsck`, `resize2fs`) | `tests/perf/make_geekbench_images.py`; erofs-utils alone for `guest-erofs-lz4` |
-| gptfdisk (`sgdisk`) | the starter and Steam rootfs producers under `tools/rootfs/` |
+| gptfdisk (`sgdisk`) | the starter image tools and the Steam launcher under `tools/rootfs/` |
 | GNU coreutils `timeout` | the oracle scripts under `tools/arm64-tests/` |
 | OpenSSL (`openssl`) | `tools/rootfs/provision.py` |
 | LLVM 22.1.8 `llvm-mc` | the instruction-table freshness tests, which skip without it |
