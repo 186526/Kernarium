@@ -1151,10 +1151,13 @@ class RuntimeFrameTests(unittest.TestCase):
 
 
 class EntryTableTests(unittest.TestCase):
-    """The entry table is 16 bits per source word and an anchor per text page:
-    the words have entries, they are reachable from their page's anchor, a
-    page of a long function's end is a row of branches, and a table that
-    cannot be formed leaves the library to the engine."""
+    """The entry table is a record of a byte for each source word and an
+    anchor for each group of 16 words: the words have entries, they are
+    reachable from their group's anchor, a group whose entries lie too far
+    apart is a row of branches (whether the estimate saw it or the layout
+    did), and a library the rewriter refuses leaves the blob with a count."""
+
+    LOAD = 0xf9400020  # ldr x0, [x1]
 
     @classmethod
     def setUpClass(cls) -> None:
@@ -1175,16 +1178,39 @@ class EntryTableTests(unittest.TestCase):
     @staticmethod
     def entries(unit: dict) -> dict[int, int]:
         at, words = unit["table_at"], unit["table_words"]
-        len16 = (2 * words + 4095) & ~4095
         data = unit["unit"]
         out = {}
         for word in range(words):
-            (entry,) = struct.unpack_from("<H", data, at + 2 * word)
+            record = at + rewrite.GROUP_RECORD * (word // 16)
+            entry = data[record + word % 16]
             if entry:
                 (anchor,) = struct.unpack_from(
-                    "<i", data, at + len16 + 4 * (word // 1024))
-                out[word] = at + len16 + anchor + 4 * entry
+                    "<i", data, record + rewrite.GROUP_WORDS)
+                out[word] = record + anchor + 4 * entry
         return out
+
+    @staticmethod
+    def follow(data: bytes, address: int, rows_from: int) -> int:
+        """The native code an entry reaches: itself, or, in the rows after
+        the table, the target of the branch it names."""
+        if address < rows_from:
+            return address
+        (value,) = struct.unpack_from("<I", data, address)
+        assert value >> 26 == 0b000101
+        delta = value & 0x3ffffff
+        delta -= (1 << 26) if delta >> 25 else 0
+        return address + 4 * delta
+
+    def long_function_before_a_short_one(self):
+        """A function whose stubs (two words for each load) end between the
+        entries of the one group that holds its last word and the start of
+        the next function."""
+        n = 142
+        words = [self.LOAD] * (n - 1) + [RET] + [NOP] * 15 + [RET]
+        functions = [(0, 4 * n), (4 * n, 4 * len(words))]
+        digests = [1] * ((4 * len(words) + 4095) // 4096)
+        library = library_of(words, functions)
+        return n, library, library.build(digests)
 
     def test_the_words_have_entries_inside_the_unit(self) -> None:
         unit = self.unit()
@@ -1192,13 +1218,13 @@ class EntryTableTests(unittest.TestCase):
         self.assertGreater(len(found), 100)
         for address in found.values():
             self.assertEqual(address % 4, 0)
-            self.assertLess(address, unit["table_at"])
-        # The table is the 16-bit words, padded to 4 KiB, and the anchors.
+            self.assertLess(address, len(unit["unit"]))
+        # A record of 20 bytes for each group of 16 words, and the rows.
         words = unit["table_words"]
         self.assertEqual(unit["table_region"],
-                         ((2 * words + 4095) & ~4095) +
-                         4 * ((words + 1023) // 1024))
-        self.assertLess(unit["table_region"], 4 * words)
+                         rewrite.GROUP_RECORD * ((words + 15) // 16) +
+                         4 * 16 * unit["stats"]["entry_rows"])
+        self.assertLess(unit["table_region"], 2 * words)
 
     def test_the_census_the_magic_and_the_header_follow(self) -> None:
         unit = self.unit()
@@ -1208,11 +1234,13 @@ class EntryTableTests(unittest.TestCase):
         self.assertEqual(census["table"], unit["table_region"])
         blob, manifest = rewrite.build_blob(
             [unit], self.layout, "entry-table-row", False, **RELEASE)
-        self.assertEqual(blob[:8], b"UMLAOT18")
+        self.assertEqual(blob[:8], b"UMLAOT19")
         self.assertEqual(struct.unpack_from("<I", blob, 8)[0],
                          rewrite.BLOB_VERSION)
         self.assertEqual(struct.unpack_from("<I", blob, 36)[0], 0)
         self.assertEqual(manifest["refused"], [])
+        self.assertEqual(manifest["libraries"][0]["entry_rows"],
+                         unit["stats"]["entry_rows"])
         # The release the blob belongs to: ID, manifest digest, system digest.
         self.assertEqual(blob[0x30:0x30 + 96].rstrip(b"\0"),
                          b"entry-table-row")
@@ -1227,64 +1255,128 @@ class EntryTableTests(unittest.TestCase):
                                manifest_sha256="ab" * 31,
                                system_sha256=RELEASE["system_sha256"])
 
-    def test_a_page_that_holds_a_long_function_s_end_is_a_row_of_branches(
+    def test_a_group_whose_entries_lie_far_apart_is_a_row_of_branches(
             self) -> None:
-        # A function of WIDE16_FUNCTION bytes and a short one behind it in
-        # the same page: the first one's out-of-line stubs lie between their
-        # entries, so the page's entries go through a row of branches.
-        n = rewrite.WIDE16_FUNCTION // 4 + 5
-        words = [NOP] * (n - 1) + [RET, NOP, RET]
-        functions = [(0, 4 * n), (4 * n, 4 * n + 8)]
-        digests = [1] * ((4 * len(words) + 4095) // 4096)
-        wide = library_of(words, functions)
-        built = wide.build(digests)
-        page = (4 * n - 4) // 4096
-        self.assertEqual(wide.wide16, (page,))
+        n, library, built = self.long_function_before_a_short_one()
+        group = (n - 1) // 16
+        self.assertEqual(library.stats.entry_rows, 1)
         unit = {"unit": built["unit"], "table_at": built["table_at"],
-                "table_words": wide.table_words}
+                "table_words": library.table_words}
         found = self.entries(unit)
         self.assertEqual(sorted(found), sorted(
-            (offset - wide.table_base) // 4
-            for offset in wide.entry_labels))
-        row_start = built["table_at"] - 4096
+            (offset - library.table_base) // 4
+            for offset in library.entry_labels))
+        table_end = built["table_at"] + rewrite.GROUP_RECORD * \
+            library.table_groups()
+        # The rows are the last 64 bytes of the unit.
+        rows_from = len(built["unit"]) - 64
         final = {}
         for word, address in found.items():
-            if address >= row_start:
-                (value,) = struct.unpack_from("<I", built["unit"], address)
-                self.assertEqual(value >> 26, 0b000101)
-                delta = value & 0x3ffffff
-                delta -= (1 << 26) if delta >> 25 else 0
-                address += 4 * delta
-            self.assertLess(address, row_start)
-            self.assertEqual(address % 4, 0)
-            final[word] = address
+            if word // 16 == group:
+                self.assertGreaterEqual(address, rows_from)
+            else:
+                self.assertLess(address, table_end)
+            target = self.follow(built["unit"], address, rows_from)
+            self.assertLess(target, built["table_at"])
+            self.assertEqual(target % 4, 0)
+            final[word] = target
         # The words are in address order, so their native code is too.
         ordered = [final[word] for word in sorted(final)]
         self.assertEqual(ordered, sorted(ordered))
-        self.assertEqual(wide.stats.census["other"], 0)
-        self.assertEqual(sum(wide.stats.census.values()), len(built["unit"]))
+        self.assertEqual(library.stats.census["other"], 0)
+        self.assertEqual(sum(library.stats.census.values()),
+                         len(built["unit"]))
+        self.assertEqual(library.stats.census["table"],
+                         built["table_region"])
+        self.assertEqual(built["table_region"], table_end - built["table_at"]
+                         + 64)
 
-    def test_a_page_whose_entries_are_too_far_apart_is_refused(self) -> None:
-        library = library_of([NOP, RET], [(0, 8)])
-        unit = bytearray(1 << 20)
-        reach = rewrite.ENTRY16_REACH
-        self.assertEqual(reach, 4 * 65535)
-        with self.assertRaises(rewrite.EntryTableRefused):
-            library.fill_entry16(unit, 0, {0x1000: 4, 0x1004: reach + 4})
-        library.fill_entry16(unit, 0, {0x1000: 4, 0x1004: reach})
+    def test_a_group_the_estimate_missed_gets_its_row_after_the_layout(
+            self) -> None:
+        _, _, estimated = self.long_function_before_a_short_one()
+        with mock.patch.object(rewrite.Library, "estimate_rows",
+                               return_value=set()):
+            _, library, found = self.long_function_before_a_short_one()
+        self.assertEqual(library.stats.entry_rows, 1)
+        # The rows follow every other word of the unit, so the unit is the
+        # one the estimate made.
+        self.assertEqual(found["unit"], estimated["unit"])
 
-    def test_a_table_too_large_for_one_add_is_refused(self) -> None:
-        # 16 MiB of 16-bit entries: 8M source words, 32 MiB of text.
-        words = 1 << 23
+    def test_the_estimate_leaves_the_slack_below_the_reach(self) -> None:
+        # A group within the slack of the reach is given a row before the
+        # layout is known; one beyond the slack is the layout's to find.
+        n, library, built = self.long_function_before_a_short_one()
+        unit = {"unit": built["unit"], "table_at": built["table_at"],
+                "table_words": library.table_words}
+        spans: dict[int, list[int]] = {}
+        for word, address in self.entries(unit).items():
+            spans.setdefault(word // 16, []).append(address)
+        widest = max((max(at) - min(at)) // 4
+                     for group, at in spans.items() if group != 8)
+        near = {group for group, at in spans.items()
+                if (max(at) - min(at)) // 4 == widest}
+        self.assertEqual(library.estimate_rows(), {8})
+        with mock.patch.object(rewrite, "ENTRY_SLACK", 0), \
+                mock.patch.object(rewrite, "ENTRY_REACH", 4 * widest):
+            self.assertEqual(library.estimate_rows(), {8})
+        with mock.patch.object(rewrite, "ENTRY_SLACK", 0), \
+                mock.patch.object(rewrite, "ENTRY_REACH", 4 * (widest - 1)):
+            self.assertEqual(library.estimate_rows(), {8} | near)
+        with mock.patch.object(rewrite, "ENTRY_SLACK", 8), \
+                mock.patch.object(rewrite, "ENTRY_REACH", 4 * (widest + 7)):
+            self.assertEqual(library.estimate_rows(), {8} | near)
+        with mock.patch.object(rewrite, "ENTRY_SLACK", 8), \
+                mock.patch.object(rewrite, "ENTRY_REACH", 4 * (widest + 8)):
+            self.assertEqual(library.estimate_rows(), {8})
+
+    def test_a_group_at_the_reach_is_a_record_and_beyond_it_a_row(
+            self) -> None:
         library = library_of([NOP, RET], [(0, 8)])
-        library.table_words = words
-        with self.assertRaises(rewrite.EntryTableRefused):
-            rewrite._entry16_jump(A.Assembler(), library, 1, 2, 3)
+        reach = rewrite.ENTRY_REACH
+        self.assertEqual(reach, 4 * 254)
+        unit = bytearray(64)
+        # Entries at the reach: a byte reaches 255 words from the anchor,
+        # which lies one word below the first entry.
+        self.assertEqual(
+            library.fill_entries(unit, 0, {0x1000: 4, 0x1004: 4 + reach}),
+            set())
+        self.assertEqual(list(unit[:2]), [1, 255])
+        self.assertEqual(struct.unpack_from("<i", unit, 16)[0], 0)
+        # One word further needs a row, and nothing is written for it.
+        unit = bytearray(64)
+        self.assertEqual(
+            library.fill_entries(unit, 0, {0x1000: 4, 0x1004: 8 + reach}),
+            {0})
+        self.assertEqual(bytes(unit), bytes(64))
+        # With a row: the anchor names the word below the row and a word's
+        # byte is its place in the group.
+        self.assertEqual(
+            library.fill_entries(unit, 0, {0x1000: 4, 0x1004: 8 + reach},
+                                 {0: 0x800}), set())
+        self.assertEqual(list(unit[:2]), [1, 2])
+        self.assertEqual(struct.unpack_from("<i", unit, 16)[0], 0x800 - 4)
+
+    def test_the_lookup_is_eleven_words_and_a_word_more_with_a_branch(
+            self) -> None:
+        for none, words in ((None, 11), ("none", 12)):
+            asm = A.Assembler()
+            asm.label("TAB")
+            asm.word(0)
+            rewrite._entry_jump(asm, 1, 2, 3, none=none)
+            asm.label("none")
+            asm.word(0)
+            code = struct.unpack("<%dI" % (len(asm.resolve()) // 4),
+                                 asm.resolve())
+            self.assertEqual(len(code) - 2, words)
+            self.assertEqual(code[-2], A.br(3))
+            self.assertIn(A.ldrb_reg(1, 2, 1), code)
+            self.assertIn(A.ldrsw_imm(3, 2, rewrite.GROUP_WORDS), code)
 
     def test_a_refused_library_leaves_the_blob_with_a_count(self) -> None:
-        with mock.patch.object(rewrite, "ENTRY16_REACH", 8):
+        refusal = rewrite.EntryTableRefused("a table that cannot be formed")
+        with mock.patch.object(rewrite.Library, "build", side_effect=refusal):
             refused = self.unit()
-        self.assertIn("span more than 256 KiB", refused["refused"])
+        self.assertIn("cannot be formed", refused["refused"])
         self.assertEqual(refused["path"], "/aot-test/libaotfixture.so")
         good = self.unit()
         good["index"] = 2
@@ -1305,8 +1397,11 @@ class EntryTableTests(unittest.TestCase):
         self.assertEqual(len(manifest["libraries"]), 2)
 
     def test_the_new_instructions_encode_as_the_assembler_does(self) -> None:
-        self.assertEqual(A.ldrh_reg(1, 2, 3), 0x78637841)
-        self.assertEqual(A.ldrsw_reg(4, 5, 6), 0xb8a678a4)
+        self.assertEqual(A.ldrb_reg(1, 2, 3), 0x38636841)
+        self.assertEqual(A.ldrsw_imm(4, 5, 16), 0xb98010a4)
+        self.assertEqual(A.ubfx(0, 1, 2, 4), 0xd3421420)
+        with self.assertRaises(A.AsmError):
+            A.ldrsw_imm(0, 1, 6)
 
 
 class CountingLayoutTests(unittest.TestCase):
@@ -1767,9 +1862,8 @@ class CensusTests(unittest.TestCase):
         self.assertEqual(census["mem.access"], 2 * 4)
         self.assertEqual(census["stub.mm"], 2 * 2 * 4)
         self.assertEqual(census["insn"], 4)
-        # One text page of entries (its 16-bit words padded to 4 KiB) and
-        # the page's anchor.
-        self.assertEqual(census["table"], 4096 + 4)
+        # One text page of entries: 64 groups of a record of 20 bytes.
+        self.assertEqual(census["table"], 64 * rewrite.GROUP_RECORD)
 
     def test_only_the_refill_routines_a_site_enters_exist(self) -> None:
         census, _ = self.census()

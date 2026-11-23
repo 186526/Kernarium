@@ -83,14 +83,22 @@ EXIT_BUDGET, EXIT_BRANCH, EXIT_STEP, EXIT_SVC = 0, 1, 2, 3
 ABSOLUTE = 0x100
 
 PAGE = 4096
-# The magic names the entry table's layout: 16-bit entries and an anchor per
-# text page (Library.fill_entry16).
-ENTRY_MAGIC = b"UMLAOT18"
-# A function this long or longer makes the page that holds its end a row of
-# branches in the entry table (Library.entry16_wide_pages).
-WIDE16_FUNCTION = 32768
-# The farthest an entry of a page may lie from its anchor: 65535 words.
-ENTRY16_REACH = 4 * 65535
+# The magic names the entry table's layout: a record of one byte per source
+# word and a 32-bit anchor for each group of 16 words (Library.fill_entries).
+ENTRY_MAGIC = b"UMLAOT19"
+# The source words of a group, and the bytes of its record: one byte for each
+# word, then the anchor.
+GROUP_WORDS = 16
+GROUP_RECORD = GROUP_WORDS + 4
+# The farthest apart the first and the last entry of a group may lie: 254
+# words, so that a byte reaches each from the anchor, one word below the
+# first. A group whose entries are further apart is a row of branches.
+ENTRY_REACH = 4 * 254
+# What the layout before the final one is allowed to underestimate by: a
+# group is given a row when its entries lie within this many words of the
+# reach (Library.estimate_rows); the final layout decides, and adds a row
+# for a group the estimate missed.
+ENTRY_SLACK = 8
 # The version of the layout the magic names (see the runtime's blob_version):
 # 2 adds the count of libraries the rewriter left to the engine, 3 the
 # digests of the release's manifest and system partition beside its ID, which
@@ -474,6 +482,8 @@ class Stats:
     instructions: int = 0
     inlined: int = 0
     steps: int = 0
+    # Groups of the entry table that are a row of branches.
+    entry_rows: int = 0
     steps_by_cause: collections.Counter = dataclasses.field(
         default_factory=collections.Counter)
     kinds: collections.Counter = dataclasses.field(
@@ -850,29 +860,32 @@ class Library:
         emit_refill_stubs(asm, self)
         self.tag("stub.refill", before)
         before = len(asm._w)
-        self.wide16 = self.entry16_wide_pages()
-        have = set(self.entry_labels)
-        for page in self.wide16:
-            # One `b` per word of the page, to the word's native code: the
-            # page's 16-bit entries index it (see fill_entry16).
-            asm.label(f"TR{page:x}")
-            for word in range(page * 1024, (page + 1) * 1024):
-                offset = self.table_base + 4 * word
-                if offset in have:
-                    asm.b(self.lab("G" if offset in self.charge else "E",
-                                   offset))
-                else:
-                    asm.word(0)
-        self.tag("table", before)
         asm.label("TAB")
-        before = len(asm._w)
-        asm.data(bytes(self.table_region_bytes()))
+        asm.data(bytes(self.table_bytes()))
         self.tag("table", before)
         asm.label("SRC")
         before = len(asm._w)
         asm.data(page_hashes(source))
         self.tag("src", before)
-        unit = bytearray(asm.resolve())
+        # The rows come last: a group the estimate missed gets its row after
+        # the layout is known, and no address before them moves.
+        self.entry_set = set(self.entry_labels)
+        rows = self.estimate_rows()
+        emitted: set[int] = set()
+        while True:
+            self.emit_rows(sorted(rows - emitted))
+            emitted |= rows
+            unit = bytearray(asm.resolve())
+            table_at = asm.label_address("TAB")
+            entries = {offset: asm.label_address(
+                self.lab("G" if offset in self.charge else "E", offset))
+                for offset in self.entry_labels}
+            rows_at = {group: asm.label_address(f"TR{group:x}")
+                       for group in emitted}
+            missing = self.fill_entries(unit, table_at, entries, rows_at)
+            if not missing:
+                break
+            rows |= missing
         self.stats.census = {
             name: 4 * self.census.count(code)
             for name, code in CENSUS_CODE.items()}
@@ -884,74 +897,102 @@ class Library:
             raise RuntimeError(
                 f"{self.name}: {self.stats.census['other']} bytes of the "
                 "unit have no census kind")
-        table_at = asm.label_address("TAB")
-        entries = {offset: asm.label_address(
-            self.lab("G" if offset in self.charge else "E", offset))
-            for offset in self.entry_labels}
-        self.fill_entry16(unit, table_at, entries, {
-            page: asm.label_address(f"TR{page:x}") for page in self.wide16})
         return {"unit": bytes(unit), "table_at": table_at,
-                "table_region": self.table_region_bytes(),
+                "table_region": self.table_bytes() +
+                4 * GROUP_WORDS * len(emitted),
                 "hashes_at": asm.label_address("SRC")}
 
     # ---- the entry table ----------------------------------------------------
     #
-    # The table holds 16 bits per source word (the unit offset of the word's
-    # native code, 0 for a word without), followed (from the next 4 KiB, so
-    # that the array is one add away) by one signed 32-bit anchor per text
-    # page, relative to that array: a word's entry is the anchor of its page
-    # plus four bytes for each unit of its 16 bits. The anchor is the page's
-    # lowest entry less one word, so the page's entries must lie within
-    # 256 KiB of code. A function's out-of-line stubs follow it, so a page
-    # that holds the end of a function of WIDE16_FUNCTION bytes or more (and
-    # the start of the next) can be wider than that: it gets a row of 1024
-    # branches instead, one to each word's native code, and its entries
-    # index the row. A table that cannot be formed (a page whose entries are
-    # still further apart, or more than 16 MiB of entries) raises
-    # EntryTableRefused, and the library is left to the engine.
+    # The table is one record for each group of GROUP_WORDS source words: a
+    # byte for each word (the offset of its native code from the group's
+    # anchor, in words; 0 for a word without) and a signed 32-bit anchor
+    # relative to the record. The anchor is the group's lowest entry less one
+    # word, so the entries of a group must lie within 254 words (ENTRY_REACH).
+    # A group whose entries lie further apart (the code of its words is long,
+    # or the out-of-line stubs of a function end between them) is a row of
+    # branches, one to each word's native code, placed at the end of the
+    # unit: the anchor points at the row and the bytes index it.
 
-    def entry16_wide_pages(self) -> tuple[int, ...]:
-        """The pages whose entries are reached through a row of branches."""
-        pages = set()
-        for function in self.functions:
-            if function.end - function.start >= WIDE16_FUNCTION and \
-                    function.end % PAGE:
-                pages.add((function.end - 4 - self.table_base) // PAGE)
-        return tuple(sorted(pages))
+    def table_groups(self) -> int:
+        return (self.table_words + GROUP_WORDS - 1) // GROUP_WORDS
 
-    def table_len16(self) -> int:
-        return (2 * self.table_words + PAGE - 1) & ~(PAGE - 1)
+    def table_bytes(self) -> int:
+        return GROUP_RECORD * self.table_groups()
 
-    def table_region_bytes(self) -> int:
-        return self.table_len16() + 4 * ((self.table_words + 1023) // 1024)
+    def estimate_rows(self) -> set[int]:
+        """The groups that get a row before the layout is known: those whose
+        entries, not counting the words that relaxing a branch will add, lie
+        within ENTRY_SLACK words of the reach."""
+        asm = self.asm
+        asm._here()
+        labels = asm._labels
+        limit = ENTRY_REACH // 4 - ENTRY_SLACK
+        low: dict[int, int] = {}
+        high: dict[int, int] = {}
+        for offset in self.entry_labels:
+            group = (offset - self.table_base) // (4 * GROUP_WORDS)
+            at = labels[self.lab("G" if offset in self.charge else "E",
+                                 offset)]
+            if group not in low or at < low[group]:
+                low[group] = at
+            if at > high.get(group, 0):
+                high[group] = at
+        return {group for group, first in low.items()
+                if high[group] - first > limit}
 
-    def fill_entry16(self, unit: bytearray, table_at: int,
+    def emit_rows(self, groups) -> None:
+        """A row of GROUP_WORDS branches for each of `groups`: one to the
+        native code of each word that has any."""
+        asm = self.asm
+        have = self.entry_set
+        before = len(asm._w)
+        self.stats.entry_rows += len(groups)
+        for group in groups:
+            asm.label(f"TR{group:x}")
+            for word in range(group * GROUP_WORDS, (group + 1) * GROUP_WORDS):
+                offset = self.table_base + 4 * word
+                if offset in have:
+                    asm.b(self.lab("G" if offset in self.charge else "E",
+                                   offset))
+                else:
+                    asm.word(0)
+        self.tag("table", before)
+
+    def fill_entries(self, unit: bytearray, table_at: int,
                      entries: dict[int, int],
-                     rows: dict[int, int] | None = None) -> None:
+                     rows: dict[int, int] | None = None) -> set[int]:
+        """Write the records of the words in `entries` (a source offset to
+        the unit offset of its native code) at `table_at`; `rows` gives the
+        unit offset of each group's row. Returns the groups that have no row
+        and whose entries lie too far apart for one: nothing is written for
+        them."""
         rows = rows or {}
-        pb_at = table_at + self.table_len16()
-        pages: dict[int, list[tuple[int, int]]] = collections.defaultdict(
+        groups: dict[int, list[tuple[int, int]]] = collections.defaultdict(
             list)
         for offset, address in entries.items():
             word = (offset - self.table_base) // 4
-            pages[word // 1024].append((word, address))
-        for page, items in pages.items():
-            if page in rows:
-                struct.pack_into("<i", unit, pb_at + 4 * page,
-                                 rows[page] - 4 - pb_at)
+            groups[word // GROUP_WORDS].append((word, address))
+        missing = set()
+        for group, items in groups.items():
+            record = table_at + GROUP_RECORD * group
+            if group in rows:
+                struct.pack_into("<i", unit, record + GROUP_WORDS,
+                                 rows[group] - 4 - record)
                 for word, _ in items:
-                    struct.pack_into("<H", unit, table_at + 2 * word,
-                                     word % 1024 + 1)
+                    unit[record + word % GROUP_WORDS] = \
+                        word % GROUP_WORDS + 1
                 continue
-            anchor = min(address for _, address in items) - 4
-            if max(address for _, address in items) - anchor > ENTRY16_REACH:
-                raise EntryTableRefused(
-                    f"{self.name}: the entries of text page {page} span "
-                    "more than 256 KiB of code")
-            struct.pack_into("<i", unit, pb_at + 4 * page, anchor - pb_at)
+            low = min(address for _, address in items)
+            if max(address for _, address in items) - low > ENTRY_REACH:
+                missing.add(group)
+                continue
+            anchor = low - 4
+            struct.pack_into("<i", unit, record + GROUP_WORDS,
+                             anchor - record)
             for word, address in items:
-                struct.pack_into("<H", unit, table_at + 2 * word,
-                                 (address - anchor) // 4)
+                unit[record + word % GROUP_WORDS] = (address - anchor) // 4
+        return missing
 
     def _emit_function(self, function: elf64.Function) -> None:
         asm = self.asm
@@ -2014,27 +2055,24 @@ class Library:
 
 # ---- the entry and exit routines -----------------------------------------
 
-def _entry16_jump(asm: A.Assembler, library: "Library", off: int, table: int,
-                  page: int, none: str | None = None) -> None:
+def _entry_jump(asm: A.Assembler, off: int, table: int, page: int,
+                none: str | None = None) -> None:
     """Branch to the native code of the source word at byte offset `off`
-    (register `off`, clobbered) through the 16-bit entry table; `table` and
-    `page` are scratch. With `none`, a word without an entry branches
-    there (with the registers clobbered); without, it is a word the caller
-    knows has one."""
-    len16 = library.table_len16()
-    if len16 >> 12 >= 4096:
-        raise EntryTableRefused(f"{library.name}: the entry table of "
-                                f"{len16} bytes is too large for one add")
+    (register `off`, clobbered) through the entry table; `table` and `page`
+    are scratch. With `none`, a word without an entry branches there (with
+    the registers clobbered); without, it is a word the caller knows has
+    one."""
     asm.adrp_add(table, "TAB")
-    asm.word(A.lsr_imm(page, off, 12))
-    asm.word(A.lsr_imm(off, off, 2))
-    asm.word(A.ldrh_reg(off, table, off))
+    asm.word(A.lsr_imm(page, off, 6))
+    asm.word(A.ubfx(off, off, 2, 4))
+    asm.word(A.add_reg(page, page, page, shift=0, amount=2))
+    asm.word(A.add_reg(table, table, page, shift=0, amount=2))
+    asm.word(A.ldrb_reg(off, table, off))
+    asm.word(A.ldrsw_imm(page, table, GROUP_WORDS))
     if none is not None:
         asm.cbz(off, none, sf=0, nz=False)
-    asm.word(A.add_imm(table, table, len16 >> 12, shift12=True))
-    asm.word(A.ldrsw_reg(page, table, page))
+    asm.word(A.add_reg(page, table, page))
     asm.word(A.add_reg(page, page, off, shift=0, amount=2))
-    asm.word(A.add_reg(page, page, table))
     asm.word(A.br(page))
 
 
@@ -2246,7 +2284,7 @@ def emit_exits(asm: A.Assembler, library: "Library") -> None:
     asm.cbz(T2, "REFILL_FAIL", sf=1, nz=False)
     # T1 = the slot's byte offset; T0 and T2 are free here, the instruction
     # recomputes what it needs from its entry.
-    _entry16_jump(asm, library, T1, T0, T2)
+    _entry_jump(asm, T1, T0, T2)
     asm.label("REFILL_FAIL")
     table_address(T0, T1)
     asm.b("EXIT_STEP")
@@ -2293,7 +2331,7 @@ def emit_exits(asm: A.Assembler, library: "Library") -> None:
         asm.word(A.movk(T2, (span >> 16) & 0xffff, 1))
         asm.word(A.add_reg(T2, T1, T2, sub=True))
     asm.tbz(T2, 63, "REFILL_NEXT_NONE", nz=False)
-    _entry16_jump(asm, library, T1, T0, T2, none="REFILL_NEXT_NONE")
+    _entry_jump(asm, T1, T0, T2, none="REFILL_NEXT_NONE")
     asm.label("REFILL_NEXT_NONE")
     asm.word(A.ldr_x(T1, 31, SLOT_LR))
     table_address(T0, T1)
@@ -2333,7 +2371,7 @@ def emit_exits(asm: A.Assembler, library: "Library") -> None:
     # T0, the guest target, is the register the lookup needs most: it waits
     # in the frame's link slot (free at an indirect branch).
     asm.word(A.str_x(T0, 31, SLOT_LR))
-    _entry16_jump(asm, library, T1, T0, T2, none="IND_NOENTRY")
+    _entry_jump(asm, T1, T0, T2, none="IND_NOENTRY")
     asm.label("IND_NOENTRY")
     asm.word(A.ldr_x(T0, 31, SLOT_LR))
     asm.b("EXIT_BRANCH_ABS")
@@ -2750,6 +2788,7 @@ def build_unit(job: tuple) -> dict:
         "stats": {"functions": library.stats.functions,
                   "runs": library.stats.runs,
                   "run_members": library.stats.run_members,
+                  "entry_rows": library.stats.entry_rows,
                   "instructions": library.stats.instructions,
                   "inlined": library.stats.inlined,
                   "steps": library.stats.steps,
@@ -2874,6 +2913,7 @@ def build_blob(units: list[dict], layout: dict[str, int],
                                    "filesz": unit["filesz"]},
             "unit_bytes": len(unit["unit"]),
             "table_bytes": unit["table_region"],
+            "entry_rows": unit["stats"]["entry_rows"],
             "functions": unit["stats"]["functions"],
             "instructions": unit["stats"]["instructions"],
             "inlined": unit["stats"]["inlined"],

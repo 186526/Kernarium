@@ -210,6 +210,18 @@ def ldrsw_reg(rt: int, rn: int, rm: int) -> int:
     return 0xb8a07800 | (rm << 16) | (rn << 5) | rt
 
 
+def ldrb_reg(rt: int, rn: int, rm: int) -> int:
+    """LDRB Wt, [Xn, Xm] (register offset, LSL #0)."""
+    return 0x38606800 | (rm << 16) | (rn << 5) | rt
+
+
+def ldrsw_imm(rt: int, rn: int, imm: int) -> int:
+    """LDRSW Xt, [Xn, #imm] (unsigned offset, a multiple of 4)."""
+    if imm % 4 or not 0 <= imm < 4 << 12:
+        raise AsmError(f"ldrsw offset {imm} is not encodable")
+    return 0xb9800000 | ((imm >> 2) << 10) | (rn << 5) | rt
+
+
 def ldp_x(rt: int, rt2: int, rn: int, imm: int, *, load: bool = True) -> int:
     return ((0b10 << 30) | (0b101 << 27) | (0b010 << 23) |
             (int(load) << 22) | (_s(imm >> 3, 7) << 15) | (rt2 << 10) |

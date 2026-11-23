@@ -62,7 +62,7 @@ constexpr std::size_t host_page = 16384;
  * A verdict names a physical-page record that is never reused, so an entry
  * can outlive the address space that filed it and never be answered wrongly. */
 VerdictTable g_verdicts;
-constexpr char blob_magic[8] = {'U', 'M', 'L', 'A', 'O', 'T', '1', '8'};
+constexpr char blob_magic[8] = {'U', 'M', 'L', 'A', 'O', 'T', '1', '9'};
 /* The magic names the layout, and the word after it the version of that
  * layout: a change an older runtime would misread changes the magic, and an
  * addition it can ignore raises the version, which a runtime accepts at or
@@ -96,6 +96,10 @@ constexpr std::size_t record_table_words = 172;
 constexpr std::size_t record_pages = 180;
 constexpr std::size_t record_unit_offset = 200;
 constexpr std::size_t record_page_hashes = 204;
+/* The entry table's records: the source words of a group, and the bytes of
+ * its record (a byte for each word, then the anchor). */
+constexpr std::uint64_t group_words = 16;
+constexpr std::uint64_t group_record_size = group_words + 4;
 
 template<typename T>
 [[nodiscard]] T read(std::size_t offset) noexcept
@@ -117,21 +121,21 @@ struct Library final {
 };
 
 /* The unit offset of the native code of the source word `word` of a
- * library, or 0 for a word without. The table holds 16 bits per word and,
- * from the next 4 KiB, one signed 32-bit anchor per page, relative to that
- * array (tools/aot/rewrite.py: Library.fill_entry16). */
+ * library, or 0 for a word without. The table is one 20-byte record for each
+ * group of 16 words: a byte for each word (its native code's offset from the
+ * anchor, in words) and the signed 32-bit anchor, relative to the record
+ * (tools/aot/rewrite.py: Library.fill_entries). */
 [[nodiscard]] std::uint32_t native_entry(const Library &library,
 	std::uint64_t word) noexcept
 {
-	const auto entry =
-		read<std::uint16_t>(library.table_offset + 2 * word);
+	const std::size_t record = library.table_offset +
+		group_record_size * (word / group_words);
+	const auto entry = read<std::uint8_t>(record + word % group_words);
 	if (entry == 0)
 		return 0;
-	const std::size_t anchors = library.table_offset +
-		((2 * library.table_words + page_size - 1) & ~(page_size - 1));
-	const auto relative = read<std::int32_t>(anchors + 4 * (word / 1024));
+	const auto relative = read<std::int32_t>(record + group_words);
 	return static_cast<std::uint32_t>(
-		static_cast<std::int64_t>(anchors) + relative + 4 * entry -
+		static_cast<std::int64_t>(record) + relative + 4 * entry -
 		static_cast<std::int64_t>(library.unit_offset));
 }
 
