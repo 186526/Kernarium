@@ -371,6 +371,46 @@ struct MediaStateTests {
         #expect(!state.cardIsKept(at: 103))
     }
 
+    @Test func aFrameThatStatesNoTimeIsCarriedFromItsArrival() {
+        // The media bridge states the position as of the frame, and no update
+        // time and no Android clock.
+        let session = musicSession(
+            actions: [.seekTo], positionMs: 0, updatedMs: 0, durationMs: 3_600_000, source: .bridge)
+        var state = MediaState()
+        playing(&state, session, at: 100)
+        #expect(state.elapsedSeconds(at: 100) == 0)
+        #expect(state.elapsedSeconds(at: 400) == 300)
+        // A paused session, or one that is not heard, stands still.
+        state.update(session: musicSession(state: 2, positionMs: 300_000, updatedMs: 0, source: .bridge), at: 400)
+        #expect(state.elapsedSeconds(at: 900) == 300)
+        // Another frame states the position afresh.
+        state.update(session: musicSession(positionMs: 10_000, updatedMs: 0, source: .bridge), at: 900)
+        state.apply(.outputStarted, at: 900)
+        #expect(state.elapsedSeconds(at: 910) == 20)
+    }
+
+    @Test func theGuestsUptimeIsUntrusted() {
+        var state = MediaState()
+        let session = musicSession(positionMs: 0, updatedMs: Int64.max - 11_000)
+        state.update(session: session, uptimeMs: Int64.max - 1_000, at: 100)
+        state.apply(.outputStarted, at: 100)
+        // Saturating, never negative, and the position does not jump back.
+        for later in [100.0, 102, 5_000, 1e12] {
+            let uptime = try! #require(state.androidUptimeMs(at: later))
+            #expect(uptime >= 0)
+        }
+        #expect(state.androidUptimeMs(at: 102) == Int64.max)
+        #expect(state.elapsedSeconds(at: 100) == 10)
+        let elapsed = try! #require(state.elapsedSeconds(at: 102))
+        #expect(elapsed >= 10 && elapsed <= 12)
+        // A negative time is no time.
+        var none = MediaState()
+        none.update(session: musicSession(), uptimeMs: -5, at: 100)
+        #expect(none.androidUptimeMs(at: 101) == nil)
+        none.update(session: musicSession(), uptimeMs: Int64.min, at: 100)
+        #expect(none.androidUptimeMs(at: 101) == nil)
+    }
+
     @Test func androidsClockCarriesThePositionToNow() {
         var state = MediaState()
         let session = musicSession(positionMs: 100_000, updatedMs: 900_000)

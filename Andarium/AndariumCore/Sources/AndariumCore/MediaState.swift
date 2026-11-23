@@ -159,11 +159,19 @@ public struct MediaSession: Equatable, Sendable {
     /// known duration. The carry is bounded to a day, so a stale or forged
     /// update time cannot throw the figure far.
     public func elapsedSeconds(atUptimeMs uptimeMs: Int64?) -> Double? {
+        // Both times are positive here, so the difference cannot overflow.
+        guard let uptimeMs, updatedMs > 0, uptimeMs > updatedMs else { return elapsedSeconds(carriedMs: 0) }
+        return elapsedSeconds(carriedMs: Double(uptimeMs - updatedMs))
+    }
+
+    /// The position in seconds `carriedMs` after the one the session states,
+    /// carried at its rate while it plays; nil when it does not know its
+    /// position. The carry is bounded to a day.
+    public func elapsedSeconds(carriedMs: Double) -> Double? {
         guard positionMs >= 0 else { return nil }
         var position = Double(positionMs)
-        if isPlaying, let uptimeMs, updatedMs > 0, uptimeMs > updatedMs {
-            let carried = min(Double(uptimeMs - updatedMs), Self.carryLimitMs)
-            position += carried * playbackRate
+        if isPlaying, carriedMs.isFinite {
+            position += min(max(carriedMs, 0), Self.carryLimitMs) * playbackRate
         }
         if durationMs > 0 { position = min(position, Double(durationMs)) }
         return max(position, 0) / 1000
@@ -295,6 +303,9 @@ public struct MediaState: Equatable, Sendable {
     /// Android's elapsed real time when the session was read, and the host's
     /// own clock then, so that Android's time now can be told from either.
     private var clock: Clock?
+    /// When the host read the session: a session that states no time of its
+    /// own (a frame of the media bridge) states its position as of then.
+    private var readAt: Double?
 
     private struct Played: Equatable, Sendable {
         var package: String
@@ -309,11 +320,13 @@ public struct MediaState: Equatable, Sendable {
     public init() {}
 
     /// The session the host reads now, or nil when there is none.
-    /// `uptimeMs` is Android's elapsed real time when it was read.
+    /// `uptimeMs` is Android's elapsed real time when it was read; the
+    /// guest's figure is untrusted, and a negative one is not a time.
     public mutating func update(session: MediaSession?, uptimeMs: Int64? = nil, at now: Double) {
         credit(at: now)
         self.session = session
-        if let uptimeMs { clock = Clock(androidMs: uptimeMs, hostAt: now) }
+        if let uptimeMs, uptimeMs >= 0 { clock = Clock(androidMs: uptimeMs, hostAt: now) }
+        readAt = session == nil ? nil : now
         if session == nil { lastPlayed = nil }
         credit(at: now)
     }
@@ -354,18 +367,25 @@ public struct MediaState: Equatable, Sendable {
     }
 
     /// Android's elapsed real time at `now` on the host's clock, from the
-    /// reading that told it; nil when nothing did.
+    /// reading that told it; nil when nothing did. It saturates and is never
+    /// negative, whatever the guest said.
     public func androidUptimeMs(at now: Double) -> Int64? {
         guard let clock else { return nil }
-        let carried = min(max(now - clock.hostAt, 0), 24 * 3600) * 1000
-        return clock.androidMs &+ Int64(carried)
+        let carried = Int64(min(max(now - clock.hostAt, 0), 24 * 3600) * 1000)
+        let (sum, overflow) = clock.androidMs.addingReportingOverflow(carried)
+        return overflow ? Int64.max : max(sum, 0)
     }
 
-    /// The session's position now, in seconds: its last position carried
-    /// forward at its rate, by Android's clock when it is known.
+    /// The session's position now, in seconds: the position it states carried
+    /// forward at its rate to now. A session that states the time of its
+    /// position (the dump's `updated`) is carried by Android's clock; one that
+    /// states none states its position as of when the host read it, and is
+    /// carried by the host's.
     public func elapsedSeconds(at now: Double) -> Double? {
         guard let session else { return nil }
-        return session.elapsedSeconds(
-            atUptimeMs: isPlayingNow(at: now) ? androidUptimeMs(at: now) : nil)
+        guard isPlayingNow(at: now) else { return session.elapsedSeconds(atUptimeMs: nil) }
+        if session.updatedMs > 0 { return session.elapsedSeconds(atUptimeMs: androidUptimeMs(at: now)) }
+        guard let readAt else { return session.elapsedSeconds(atUptimeMs: nil) }
+        return session.elapsedSeconds(carriedMs: max(now - readAt, 0) * 1000)
     }
 }

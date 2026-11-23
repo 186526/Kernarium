@@ -242,14 +242,17 @@ public struct NowPlayingPlan: Equatable, Sendable {
         // guest paused behind the edge, or one stuck playing) shows as
         // paused, and iOS must not run a clock that nothing drives.
         let playing = state.isPlayingNow(at: now)
-        let uptime = uptimeMs ?? state.androidUptimeMs(at: now)
+        // A caller that has Android's time for the session says it; else the
+        // state carries the position to now.
+        let elapsed = uptimeMs.map { session.elapsedSeconds(atUptimeMs: playing ? $0 : nil) }
+            ?? state.elapsedSeconds(at: now)
         return NowPlayingPlan(
             package: session.package,
             title: MediaText.shown(session.title) ?? MediaText.shown(appLabel),
             artist: MediaText.shown(session.artist),
             album: MediaText.shown(session.album),
             playback: playing ? .playing : .paused,
-            elapsedSeconds: session.elapsedSeconds(atUptimeMs: playing ? uptime : nil),
+            elapsedSeconds: elapsed,
             rate: playing ? session.playbackRate : 0,
             durationSeconds: session.durationMs > 0 ? Double(session.durationMs) / 1000 : nil,
             isLiveStream: session.source == .bridge && session.durationMs <= 0,

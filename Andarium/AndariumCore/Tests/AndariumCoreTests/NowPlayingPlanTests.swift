@@ -227,6 +227,20 @@ struct NowPlayingPlanTests {
         #expect(NowPlayingPlan.op(for: .skipBackward(seconds: 15), state: state, now: 160) == .seek(positionMs: 245_000))
     }
 
+    @Test func aSkipIsFromTheCurrentPositionOfAFrameThatStatesNoTime() throws {
+        // Five minutes into a podcast whose frame said position zero when it
+        // came: 15 seconds on is 5:15, not 0:15.
+        let session = musicSession(
+            actions: [.seekTo], positionMs: 0, updatedMs: 0, durationMs: 3_600_000, source: .bridge)
+        var state = MediaState()
+        state.update(session: session, at: 100)
+        state.apply(.outputStarted, at: 100)
+        #expect(NowPlayingPlan.op(for: .skipForward(seconds: 15), state: state, now: 400) == .seek(positionMs: 315_000))
+        #expect(NowPlayingPlan.op(for: .skipBackward(seconds: 15), state: state, now: 400) == .seek(positionMs: 285_000))
+        let card = try #require(NowPlayingPlan.make(state: state, mode: .media, now: 400))
+        #expect(card.elapsedSeconds == 300)
+    }
+
     @Test func aCommandTheSessionDoesNotOfferAsksNothing() {
         let onlyPlay = musicSession(actions: [.play])
         #expect(op(.pause, onlyPlay) == nil)
