@@ -501,7 +501,10 @@ service's tests read too, and run the exchange over socket pairs and a scripted
 system (deadline, cancellation); the hosted `TextMessageTests` play the bar over a
 fake driver: every state, the durable notice at each point where a session can end,
 and what VoiceOver has been told, and the keyboard notifications of a floating
-keyboard over Send. `TextBarKeyboardTests` (`AndariumCoreTests`) hold where the bar
+keyboard over Send; the hosted `UndockedKeyboardReaderTests` replay the reader's
+notifications against the focused field (one that is composing, or not the bar's, is
+never asked to reload its keyboard).
+`TextBarKeyboardTests` (`AndariumCoreTests`) hold where the bar
 goes for each keyboard frame, and `TextBarKeyboardUITests` (`AndariumPreviewUITests`)
 float and dock the iPad Simulator's own keyboard and check that no control of the bar
 is under what shows of it, keys, suggestions and handle, in portrait and landscape at

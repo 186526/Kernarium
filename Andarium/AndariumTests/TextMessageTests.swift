@@ -699,20 +699,73 @@ struct TextMessageTests {
             @MainActor func sendFrame() -> CGRect? { element(labelled: SmsMessages.send, in: view)?.accessibilityFrame }
             try await Task.sleep(for: .milliseconds(800))
             let rest = try #require(sendFrame(), "no Send")
+            // The bar's own field has the focus, and no keyboard to show (its keyboard has no height).
+            let field = try #require(textInput(in: view), "no field in the bar")
+            (field as? UITextField)?.inputView = UIView()
+            (field as? UITextView)?.inputView = UIView()
+            field.inputAssistantItem.leadingBarButtonGroups = []
+            field.inputAssistantItem.trailingBarButtonGroups = []
+            try #require(field.becomeFirstResponder(), "the field did not take the focus")
+            defer { field.resignFirstResponder() }
+            try await Task.sleep(for: .milliseconds(1000))
             let floating = CGRect(x: rest.midX - 150, y: rest.minY - 40, width: 300, height: 260)
             postKeyboard(floating, on: screen)
             #expect(await eventually { sendFrame().map { !$0.intersects(floating) } == true }, "Send did not rise")
-            // A field that has the focus and no keyboard to show (its keyboard has no height), and the keyboard goes.
-            let field = UITextField()
-            field.inputView = UIView()
-            field.inputAssistantItem.leadingBarButtonGroups = []
-            field.inputAssistantItem.trailingBarButtonGroups = []
-            view.addSubview(field)
-            try #require(field.becomeFirstResponder(), "the field did not take the focus")
-            defer { field.resignFirstResponder() }
+            // The keyboard goes, and the field keeps the focus.
             postKeyboard(CGRect(x: 0, y: screen.bounds.maxY, width: screen.bounds.width, height: 0), on: screen)
             #expect(await eventually { sendFrame().map { abs($0.minY - rest.minY) < 1 } == true },
                     "Send did not come back from \(String(describing: sendFrame())) to \(rest)")
+        }
+    }
+
+    /// The first text input of the view or below it.
+    private func textInput(in view: UIView) -> UIView? {
+        if view is UITextInput { return view }
+        for subview in view.subviews {
+            if let found = textInput(in: subview) { return found }
+        }
+        return nil
+    }
+
+    /// A field that counts how often it is asked to reload its keyboard's views.
+    private final class CountingField: UITextField {
+        var reloads = 0
+        override func reloadInputViews() {
+            reloads += 1
+            super.reloadInputViews()
+        }
+    }
+
+    /// The bar asks the focused field to reload its keyboard so that the system posts the keyboard's frame again,
+    /// and only a field of its own, while it is open: never one of a sheet over the session (Settings, the
+    /// snapshots), whatever the bar is doing, shown or not.
+    @Test func aFieldThatIsNotTheBarsIsNotAskedToReloadItsKeyboardWhetherTheBarIsOpenOrNot() async throws {
+        for open in [false, true] {
+            let rig = try rig()
+            defer { rig.cleanUp() }
+            let model = rig.model
+            if open {
+                model.openTextMessage()
+                model.guestPausingForSpace(freeBytes: 100_000_000)
+            }
+            let lease = try await HostWindow.take()
+            defer { lease.give() }
+            let screen = lease.window.screen
+            let size = lease.window.bounds.size
+            try await hosted(TextMessageBarOverlay().environment(model), in: lease, height: size.height, width: size.width) { view in
+                try await Task.sleep(for: .milliseconds(800))
+                let field = CountingField()
+                view.addSubview(field)
+                try #require(field.becomeFirstResponder(), "the field did not take the focus")
+                defer { field.resignFirstResponder() }
+                try await Task.sleep(for: .milliseconds(1000))
+                let before = field.reloads
+                // The keyboard is reported gone while the field has the focus, as the keyboard of a field that
+                // is not the bar's is when a hardware keyboard is connected.
+                postKeyboard(CGRect(x: 0, y: screen.bounds.maxY, width: screen.bounds.width, height: 0), on: screen)
+                try await Task.sleep(for: .milliseconds(1800))
+                #expect(field.reloads == before, "the keyboard of a field that is not the bar's was reloaded (bar open: \(open))")
+            }
         }
     }
 

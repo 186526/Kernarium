@@ -26,15 +26,20 @@ struct UndockedKeyboard: Equatable {
 /// is where the keyboard has been dragged to, which its notification does not
 /// say, and then the keyboard is taken as wide as the window.
 struct UndockedKeyboardReader: UIViewRepresentable {
+    /// Whether the text bar is open and one of its fields has the focus: the only field the reader
+    /// ever asks anything of.
+    let barFieldFocused: Bool
     let report: (UndockedKeyboard) -> Void
 
     func makeUIView(context: Context) -> UndockedKeyboardView {
         let view = UndockedKeyboardView()
+        view.barFieldFocused = barFieldFocused
         view.report = report
         return view
     }
 
     func updateUIView(_ view: UndockedKeyboardView, context: Context) {
+        view.barFieldFocused = barFieldFocused
         view.report = report
     }
 }
@@ -57,6 +62,12 @@ final class UndockedKeyboardView: UIView {
     private static let answer: Duration = .milliseconds(700)
 
     var report: ((UndockedKeyboard) -> Void)?
+    /// Whether a field of the text bar, open, has the focus. A field of anything else (the Settings sheet,
+    /// the snapshots sheet) is never asked to reload its keyboard.
+    var barFieldFocused = false
+    /// What a frame in doubt is asked with; reloading the focused field's input views makes the system
+    /// post the keyboard's frame.
+    private let nudge: (UIView) -> Void
     /// The undocked keyboard in the screen's space, as its last notification said.
     private var screenFrame: CGRect?
     private var reported = UndockedKeyboard()
@@ -70,8 +81,9 @@ final class UndockedKeyboardView: UIView {
     private var asked: Doubt?
     private var pending: Task<Void, Never>?
 
-    override init(frame: CGRect) {
-        super.init(frame: frame)
+    init(nudge: @escaping (UIView) -> Void = { $0.reloadInputViews() }) {
+        self.nudge = nudge
+        super.init(frame: .zero)
         isUserInteractionEnabled = false
         isAccessibilityElement = false
         accessibilityElementsHidden = true
@@ -102,6 +114,14 @@ final class UndockedKeyboardView: UIView {
                 MainActor.assumeIsolated { self?.keyboardMoved(to: end) }
             }
         }
+        // A frame that waited for a composition to end is asked for when the text next changes, which is
+        // when marked text is committed or taken back.
+        let edits: [Notification.Name] = [UITextField.textDidChangeNotification, UITextView.textDidChangeNotification]
+        observers += edits.map { name in
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { if self?.doubt != nil { self?.publishWhenSettled() } }
+            }
+        }
         publishSoon()
     }
 
@@ -116,8 +136,8 @@ final class UndockedKeyboardView: UIView {
             // A keyboard on screen: docked, which the safe area keeps content off, or not.
             screenFrame = TextBarKeyboard.undockedFrame(end, screen: window.screen.coordinateSpace.bounds)
             if doubt == .hidden { doubt = nil }
-        } else if answering || window.focusedTextInput == nil {
-            // The keyboard going: nobody is typing, or it was asked for its frame and has none.
+        } else if answering || focusedBarField == nil {
+            // The keyboard going: nobody is typing in the bar, or it was asked for its frame and has none.
             screenFrame = nil
             doubt = nil
         } else {
@@ -157,6 +177,9 @@ final class UndockedKeyboardView: UIView {
         if screenFrame != nil || doubt != nil { publishWhenSettled() }
     }
 
+    /// The text field of the bar that has the keyboard, if one does.
+    private var focusedBarField: UIView? { barFieldFocused ? window?.focusedTextInput : nil }
+
     /// A layout runs inside SwiftUI's own, which must not be asked for another from within.
     private func publishSoon() {
         Task { @MainActor [weak self] in self?.publish() }
@@ -177,13 +200,19 @@ final class UndockedKeyboardView: UIView {
         unanswered()
         guard let reason = doubt else { return publish() }
         doubt = nil
-        guard let input = window?.focusedTextInput else {
-            // Nobody is typing, so nothing has a keyboard to be under.
+        guard let input = focusedBarField else {
+            // Nobody is typing in the bar, so nothing has a keyboard to be under.
             if reason == .hidden { screenFrame = nil }
             return publish()
         }
+        if (input as? UITextInput)?.markedTextRange != nil {
+            // An input method is composing, and reloading the keyboard may commit or drop what it holds. The
+            // frame stays in doubt, and the text changing, which ends the composition, asks again.
+            doubt = reason
+            return publish()
+        }
         asked = reason
-        input.reloadInputViews()
+        nudge(input)
         pending = Task { @MainActor [weak self] in
             try? await Task.sleep(for: Self.answer)
             guard !Task.isCancelled, let self else { return }

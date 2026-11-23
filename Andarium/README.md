@@ -993,7 +993,8 @@ address space holds, so this is a fallback.
   (`TextBarKeyboard`): it stays at the bottom unless the keyboard covers it
   there, then sits directly above the keyboard if the whole bar fits below the
   top safe area, and otherwise stays at the bottom. The frame is the keyboard's
-  notification, asked for again after the screen turns, and the keyboard
+  notification, asked for again after the screen turns (never while an input
+  method is composing, and only of the bar's own fields), and the keyboard
   layout guide's top once the keyboard has been dragged
   (`UndockedKeyboardReader`). The bar has a
   title (the row's symbol, "Text message" as the heading VoiceOver starts on,

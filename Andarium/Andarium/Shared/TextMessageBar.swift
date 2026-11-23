@@ -12,6 +12,8 @@ struct TextMessageBarOverlay: View {
     /// window's coordinates.
     @State private var keyboard = UndockedKeyboard()
     @State private var barSize = CGSize.zero
+    /// Whether one of the bar's fields has the keyboard.
+    @State private var fieldFocused = false
 
     var body: some View {
         // A docked keyboard is the safe area's: the bar sits on it, as the system lays it out. An undocked
@@ -25,7 +27,7 @@ struct TextMessageBarOverlay: View {
             let shift = keyboard.frame == nil ? 0 : keyboard.bottom - lift - space.maxY
             ZStack {
                 if model.session.textMessage.isOpen {
-                    TextMessageBar()
+                    TextMessageBar(fieldFocused: $fieldFocused)
                         .onGeometryChange(for: CGSize.self) { $0.size } action: { barSize = $0 }
                         // The space the system leaves can be shorter than the bar (a keyboard dragged high on a
                         // short screen): a frame of exactly its size keeps the bar's bottom at its bottom.
@@ -38,7 +40,10 @@ struct TextMessageBarOverlay: View {
             .animation(.snappy, value: lift)
             .animation(.snappy, value: keyboard.frame == nil)
         }
-        .background { UndockedKeyboardReader { keyboard = $0 } }
+        .background {
+            // Only the bar's own fields, while it is open, are asked for the keyboard's frame (`UndockedKeyboardView`).
+            UndockedKeyboardReader(barFieldFocused: model.session.textMessage.isOpen && fieldFocused) { keyboard = $0 }
+        }
         // A line counts as told only while the application is active. The application's own state is
         // read, never SwiftUI's scenePhase: the root is hosted by UIKit (`AndariumHostingController`), where
         // scenePhase stays at .background, so no line would ever have counted as told.
@@ -155,9 +160,15 @@ private struct TextMessageBarHeader: View {
 /// (`TextMessageState`), so the bar holds nothing of its own but the focus.
 struct TextMessageBar: View {
     @Environment(AppModel.self) private var model
+    /// Whether a field of the bar has the keyboard, for what is placed around the keyboard.
+    @Binding var fieldFocused: Bool
     @FocusState private var focus: TextMessageField?
     @AccessibilityFocusState private var titleFocused: Bool
     @AccessibilityFocusState private var statusFocused: Bool
+
+    init(fieldFocused: Binding<Bool> = .constant(false)) {
+        _fieldFocused = fieldFocused
+    }
 
     var body: some View {
         let state = model.session.textMessage
@@ -224,6 +235,8 @@ struct TextMessageBar: View {
         .onChange(of: sending) { was, now in
             if was && !now { focus = .text }
         }
+        .onChange(of: focus != nil) { _, now in fieldFocused = now }
+        .onDisappear { fieldFocused = false }
         // Android is paused for lack of space: the keyboard goes, so that the
         // pause card does not cover the bar's title and Close.
         .onChange(of: model.textMessageAvailability) { _, now in
