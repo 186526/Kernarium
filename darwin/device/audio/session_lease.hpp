@@ -28,13 +28,16 @@ public:
  *   the mode changes with no stream left. A guest that was paused for longer
  *   than Android's output standby and starts a stream again then needs no new
  *   activation, which the system may refuse an application in the background.
+ *   A claim the lease holds is reused, not asked for again, while it lasts;
+ *   the system taking the session (lost()) ends it.
  *
  * Every call is for the device thread, which owns the output. */
 class SessionLease final {
 public:
     /* What the output must do besides the session when the mode changes. */
     struct Change final {
-        // The mode just became paused: stop the output now.
+        // The mode just became paused: the output was stopped, and then the
+        // session given back.
         bool silence {};
         // The mode just stopped being paused: a stream that runs plays again.
         bool resume {};
@@ -53,10 +56,14 @@ public:
     [[nodiscard]] bool held() const noexcept { return held_; }
 
     /* Asks the system for the session. A paused lease never does: it answers
-     * no without asking. */
+     * no without asking. The media mode reuses a claim it holds. */
     [[nodiscard]] bool acquire() noexcept
     {
-        if (paused() || !port_.acquire())
+        if (paused())
+            return false;
+        if (held_ && mode_ == BackgroundMode::media)
+            return true;
+        if (!port_.acquire())
             return false;
         held_ = true;
         return true;
@@ -64,6 +71,10 @@ public:
 
     /* A thread that took the session for the output hands it over. */
     void adopt() noexcept { held_ = true; }
+
+    /* The system took the session from the output (an interruption): the
+     * claim is gone, and the next acquire() asks again. */
+    void lost() noexcept { held_ = false; }
 
     /* The guest released its stream or set it up again. */
     void streamEnded() noexcept
@@ -80,10 +91,19 @@ public:
         port_.release();
     }
 
+    /* The mode in force, with nothing done: a device reset ends what the
+     * earlier requests were about, but not the host's setting. */
+    void remember(BackgroundMode next) noexcept { mode_ = next; }
+
     /* The host asked for `next`; `streamLive` says a stream is prepared or
-     * runs, which needs the session in every mode but paused. The same mode
-     * again changes nothing but, for media, claims a session the lease lost. */
-    [[nodiscard]] Change setMode(BackgroundMode next, bool streamLive) noexcept
+     * runs, which needs the session in every mode but paused, and `mayClaim`
+     * that the output may take the session now (it has no interruption to
+     * wait out). Entering paused calls `silence`, which stops the output's
+     * I/O, before the session goes back. The same mode again changes nothing
+     * but, for media, claims a session the lease lost. */
+    template <class Silence>
+    [[nodiscard]] Change setMode(BackgroundMode next, bool streamLive,
+        bool mayClaim, Silence&& silence) noexcept
     {
         const auto previous = mode_;
         mode_ = next;
@@ -93,12 +113,13 @@ public:
             // Whatever the lease believes, a paused output holds nothing.
             if (previous != BackgroundMode::paused) {
                 change.silence = true;
+                silence();
                 release();
             }
             break;
         case BackgroundMode::media:
             change.resume = previous == BackgroundMode::paused;
-            if (!held_)
+            if (!held_ && mayClaim)
                 (void)acquire();
             break;
         case BackgroundMode::front:
@@ -108,6 +129,12 @@ public:
             break;
         }
         return change;
+    }
+
+    [[nodiscard]] Change setMode(BackgroundMode next, bool streamLive,
+        bool mayClaim = true) noexcept
+    {
+        return setMode(next, streamLive, mayClaim, [] {});
     }
 
 private:

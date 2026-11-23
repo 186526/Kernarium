@@ -3,11 +3,15 @@
 
 #include "period_clock.hpp"
 
+#include <algorithm>
+#include <array>
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <utility>
 
 namespace uml::audio {
@@ -69,6 +73,13 @@ inline constexpr std::uint64_t silenceFrames = 60ULL * 48000ULL;
  * sets the mode and the observer, the device and the output read the mode and
  * report to the observer.
  *
+ * What the application tells the output is kept as a short list of commands,
+ * which the output applies on its own thread in the order they were given: a
+ * mode, and that the guest was quiesced. A mode set before a quiesce and one
+ * set after it are different requests (the second claims the session the
+ * first's quiesce gave back), so they are not merged. A repeat of the same
+ * kind with nothing between is merged.
+ *
  * Own it with std::make_shared. The setters are for any thread. report() is
  * for the thread of the device that owns the output, which reports in the
  * order things happen; the observer runs on it and must return promptly. */
@@ -76,46 +87,83 @@ class AudioBackground final {
 public:
     using Observer = std::function<void(ActivityEvent event, int detail)>;
 
-    /* The mode in force and how many times it was set, so that the output sees
-     * a repeat of the same mode too: asking for the media mode again claims
-     * the audio session again, which is how the application prepares the
-     * output for a remote command before it wakes the guest. */
-    struct Setting final {
+    /* One thing the application told the output. */
+    struct Command final {
+        enum class Kind : std::uint8_t {
+            // The output's behaviour in the background is `mode` from now on.
+            mode,
+            // The guest was quiesced: nothing of its is left for the output
+            // to keep, so the audio session goes back.
+            quiesced,
+        };
+
+        Kind kind {Kind::mode};
         BackgroundMode mode {BackgroundMode::front};
-        std::uint32_t generation {};
+        std::uint64_t sequence {};
+    };
+
+    /* The commands not yet taken, oldest first. A list that overflows loses
+     * its oldest; the mode in force is kept apart, so the output still ends in
+     * the right mode. */
+    struct Commands final {
+        static constexpr std::size_t capacity = 16;
+
+        std::array<Command, capacity> items {};
+        std::size_t count {};
+    };
+
+    /* The mode in force, and the sequence of the last command: what an output
+     * that starts now accounts for without replaying the history. `set` is
+     * false until the application has told the output anything. */
+    struct Snapshot final {
+        BackgroundMode mode {BackgroundMode::front};
+        std::uint64_t sequence {};
+        bool set {};
     };
 
     /* Sets the mode and wakes the output, which applies it on its own thread. */
     void setMode(BackgroundMode mode) noexcept
     {
-        auto current = setting_.load(std::memory_order_acquire);
-        std::uint64_t next {};
-        do {
-            next = (((current >> 8) + 1U) << 8) |
-                static_cast<std::uint64_t>(mode);
-        } while (!setting_.compare_exchange_weak(
-            current, next, std::memory_order_acq_rel));
-        std::shared_ptr<const Waker> waker;
-        {
-            const std::lock_guard lock(wakerLock_);
-            waker = waker_;
-        }
-        if (waker)
-            waker->notify();
+        push({.kind = Command::Kind::mode, .mode = mode}, mode);
     }
 
-    [[nodiscard]] Setting setting() const noexcept
+    /* The guest was quiesced, and no stream of it is left to keep the session
+     * for. The application calls it once its quiesce has succeeded. */
+    void quiesced() noexcept
     {
-        const auto value = setting_.load(std::memory_order_acquire);
-        return {
-            .mode = static_cast<BackgroundMode>(value & 0xffU),
-            .generation = static_cast<std::uint32_t>(value >> 8),
-        };
+        push({.kind = Command::Kind::quiesced}, std::nullopt);
+    }
+
+    [[nodiscard]] Snapshot snapshot() const noexcept
+    {
+        const std::lock_guard lock(commandLock_);
+        return {.mode = mode_, .sequence = sequence_, .set = sequence_ != 0};
     }
 
     [[nodiscard]] BackgroundMode mode() const noexcept
     {
-        return setting().mode;
+        return snapshot().mode;
+    }
+
+    /* The sequence of the last command: cheap, for the output's every turn. */
+    [[nodiscard]] std::uint64_t sequence() const noexcept
+    {
+        return latest_.load(std::memory_order_acquire);
+    }
+
+    /* The commands after the sequence `applied`, oldest first; `applied`
+     * becomes the sequence of the last one. */
+    [[nodiscard]] Commands take(std::uint64_t& applied) const noexcept
+    {
+        Commands taken;
+        const std::lock_guard lock(commandLock_);
+        for (std::size_t index = 0; index < count_; ++index) {
+            const auto& command = list_[(first_ + index) % Commands::capacity];
+            if (command.sequence > applied)
+                taken.items[taken.count++] = command;
+        }
+        applied = std::max(applied, sequence_);
+        return taken;
     }
 
     /* Sets, or with an empty function clears, the one observer. Once it
@@ -140,11 +188,19 @@ public:
         }
     }
 
-    /* The output's wake-up for a change of the mode. */
+    /* The output's wake-up for a command. An output that attaches after the
+     * application has told the process anything is woken at once, so that it
+     * applies the mode in force (a saved media request claims the session)
+     * though no stream will ask it to. */
     void setWaker(std::shared_ptr<const Waker> waker)
     {
-        const std::lock_guard lock(wakerLock_);
-        waker_ = std::move(waker);
+        const auto fresh = waker;
+        {
+            const std::lock_guard lock(wakerLock_);
+            waker_ = std::move(waker);
+        }
+        if (fresh && sequence() != 0)
+            fresh->notify();
     }
 
     void clearWaker(const Waker* expected)
@@ -155,8 +211,46 @@ public:
     }
 
 private:
-    // The generation in the high bits, the mode in the low byte.
-    std::atomic<std::uint64_t> setting_ {};
+    void push(Command command, std::optional<BackgroundMode> mode) noexcept
+    {
+        {
+            const std::lock_guard lock(commandLock_);
+            command.sequence = ++sequence_;
+            if (mode)
+                mode_ = *mode;
+            // Nothing between two commands of a kind: the later one stands
+            // for both.
+            const bool merged = count_ != 0 &&
+                list_[(first_ + count_ - 1) % Commands::capacity].kind ==
+                    command.kind;
+            if (merged) {
+                list_[(first_ + count_ - 1) % Commands::capacity] = command;
+            } else {
+                if (count_ == Commands::capacity) {
+                    first_ = (first_ + 1) % Commands::capacity;
+                    --count_;
+                }
+                list_[(first_ + count_) % Commands::capacity] = command;
+                ++count_;
+            }
+            latest_.store(sequence_, std::memory_order_release);
+        }
+        std::shared_ptr<const Waker> waker;
+        {
+            const std::lock_guard lock(wakerLock_);
+            waker = waker_;
+        }
+        if (waker)
+            waker->notify();
+    }
+
+    mutable std::mutex commandLock_;
+    std::array<Command, Commands::capacity> list_ {};
+    std::size_t first_ {};
+    std::size_t count_ {};
+    std::uint64_t sequence_ {};
+    BackgroundMode mode_ {BackgroundMode::front};
+    std::atomic<std::uint64_t> latest_ {};
     std::mutex observerLock_;
     Observer observer_;
     std::mutex wakerLock_;

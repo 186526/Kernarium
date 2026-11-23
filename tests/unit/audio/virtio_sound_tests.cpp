@@ -1750,7 +1750,7 @@ void theBackgroundWakesTheDeviceWhileItLives()
         require(fixture.clock->notifyCount == 1);
         background->setMode(uml::audio::BackgroundMode::media);
         require(fixture.clock->notifyCount == 2);
-        require(background->setting().generation == 2);
+        require(background->sequence() == 2);
     }
     // The device is gone, and with it the wake-up; the mode still holds.
     background->setMode(uml::audio::BackgroundMode::paused);

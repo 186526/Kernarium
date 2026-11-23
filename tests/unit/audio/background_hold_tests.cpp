@@ -55,29 +55,103 @@ public:
     mutable std::atomic<unsigned> count {};
 };
 
-void theBackgroundStartsInFrontAndCountsEverySetting()
+void theBackgroundStartsInFrontAndKeepsTheModeInForce()
 {
     AudioBackground background;
     require(background.mode() == BackgroundMode::front);
-    require(background.setting().generation == 0);
+    require(background.sequence() == 0);
+    require(!background.snapshot().set);
     background.setMode(BackgroundMode::media);
     require(background.mode() == BackgroundMode::media);
-    require(background.setting().generation == 1);
-    // The same mode again is a new setting: it asks the output to claim the
+    require(background.sequence() == 1);
+    require(background.snapshot().set);
+    // The same mode again is a new command: it asks the output to claim the
     // session again.
     background.setMode(BackgroundMode::media);
-    require(background.setting().generation == 2);
+    require(background.sequence() == 2);
     background.setMode(BackgroundMode::paused);
-    require(background.setting().mode == BackgroundMode::paused);
-    require(background.setting().generation == 3);
+    require(background.snapshot().mode == BackgroundMode::paused);
+    require(background.sequence() == 3);
     background.setMode(BackgroundMode::front);
-    require(background.setting().mode == BackgroundMode::front);
-    require(background.setting().generation == 4);
+    require(background.snapshot().mode == BackgroundMode::front);
+    require(background.sequence() == 4);
+    // A quiesce is a command too, and leaves the mode alone.
+    background.quiesced();
+    require(background.snapshot().mode == BackgroundMode::front);
+    require(background.sequence() == 5);
 
     require(uml::audio::validBackgroundMode(0));
     require(uml::audio::validBackgroundMode(2));
     require(!uml::audio::validBackgroundMode(-1));
     require(!uml::audio::validBackgroundMode(3));
+}
+
+/* A mode set before the guest was quiesced and one set after it are different
+ * requests: the output applies them in the order they were given. */
+void commandsReachTheOutputInTheOrderTheyWereGiven()
+{
+    using Kind = AudioBackground::Command::Kind;
+    AudioBackground background;
+    std::uint64_t applied = 0;
+    require(background.take(applied).count == 0);
+
+    background.setMode(BackgroundMode::media);
+    background.quiesced();
+    background.setMode(BackgroundMode::media);
+    auto taken = background.take(applied);
+    require(taken.count == 3);
+    require(taken.items[0].kind == Kind::mode &&
+        taken.items[0].mode == BackgroundMode::media);
+    require(taken.items[1].kind == Kind::quiesced);
+    require(taken.items[2].kind == Kind::mode &&
+        taken.items[2].mode == BackgroundMode::media);
+    require(applied == background.sequence());
+    // Taken once.
+    require(background.take(applied).count == 0);
+
+    // Nothing between two commands of a kind: the later one stands for both.
+    background.setMode(BackgroundMode::paused);
+    background.setMode(BackgroundMode::front);
+    background.quiesced();
+    background.quiesced();
+    taken = background.take(applied);
+    require(taken.count == 2);
+    require(taken.items[0].kind == Kind::mode &&
+        taken.items[0].mode == BackgroundMode::front);
+    require(taken.items[1].kind == Kind::quiesced);
+
+    // A list that overflows loses its oldest and keeps the last, and the mode
+    // in force stays right.
+    for (int index = 0; index < 100; ++index) {
+        background.setMode(index % 2 == 0 ? BackgroundMode::media
+                                          : BackgroundMode::paused);
+        background.quiesced();
+    }
+    background.setMode(BackgroundMode::front);
+    taken = background.take(applied);
+    require(taken.count == AudioBackground::Commands::capacity);
+    require(taken.items[taken.count - 1].kind == Kind::mode &&
+        taken.items[taken.count - 1].mode == BackgroundMode::front);
+    require(background.mode() == BackgroundMode::front);
+    for (std::size_t index = 1; index < taken.count; ++index)
+        require(taken.items[index].sequence > taken.items[index - 1].sequence);
+}
+
+/* An output that starts later accounts for what was set before it, by its mode
+ * alone: it does not replay the history of the earlier guests. */
+void anOutputThatStartsLaterStartsFromTheModeInForce()
+{
+    AudioBackground background;
+    background.setMode(BackgroundMode::media);
+    background.quiesced();
+    background.setMode(BackgroundMode::paused);
+    const auto snapshot = background.snapshot();
+    require(snapshot.set && snapshot.mode == BackgroundMode::paused);
+    auto applied = snapshot.sequence;
+    require(background.take(applied).count == 0);
+    background.setMode(BackgroundMode::front);
+    const auto taken = background.take(applied);
+    require(taken.count == 1 && taken.items[0].mode == BackgroundMode::front);
 }
 
 void aSettingWakesTheOutputThatRegistered()
@@ -87,16 +161,27 @@ void aSettingWakesTheOutputThatRegistered()
     const auto other = std::make_shared<CountingWaker>();
     background.setMode(BackgroundMode::media);
     require(waker->count == 0);
+    // An output that attaches after something was set is woken at once, so
+    // that it applies the mode in force though no stream will ask it to.
     background.setWaker(waker);
-    background.setMode(BackgroundMode::paused);
     require(waker->count == 1);
+    background.setMode(BackgroundMode::paused);
+    require(waker->count == 2);
+    background.quiesced();
+    require(waker->count == 3);
     // Only the waker that registered may withdraw it.
     background.clearWaker(other.get());
     background.setMode(BackgroundMode::front);
-    require(waker->count == 2);
+    require(waker->count == 4);
     background.clearWaker(waker.get());
     background.setMode(BackgroundMode::media);
-    require(waker->count == 2);
+    require(waker->count == 4);
+
+    // Nothing was set: a new output has nothing to apply and is not woken.
+    AudioBackground untouched;
+    const auto fresh = std::make_shared<CountingWaker>();
+    untouched.setWaker(fresh);
+    require(fresh->count == 0);
 }
 
 void reportsReachTheObserverInOrder()
@@ -210,21 +295,81 @@ void theMediaModeKeepsTheSessionUntilTheGuestIsQuiesced()
     require(session.called({"acquire"}));
 
     // The guest's stream is released and set up again (Android's output
-    // standby, and the guest's next stream): the session stays.
+    // standby, and the guest's next stream): the session stays, and the
+    // claim is reused instead of being asked for again.
     lease.streamEnded();
     require(lease.held());
     require(lease.acquire());
     lease.streamEnded();
     require(lease.held());
-    require(!session.called({"acquire", "release"}));
-    for (std::size_t index = 0; index < session.calls.size(); ++index)
-        require(session.calls[index] == "acquire");
+    require(session.called({"acquire"}));
 
     // The guest is quiesced, or the device reset: it goes back.
     lease.release();
     require(!lease.held());
-    require(session.calls.back() == "release");
-    require(session.calls.size() == 3);
+    require(session.called({"acquire", "release"}));
+}
+
+/* A claim the media mode holds is reused by an ordinary restart; one the system
+ * took, or the lease gave back, is asked for again; and a lease in front asks
+ * every time, as it always did. */
+void aHeldMediaClaimIsReusedByAnOrdinaryRestart()
+{
+    FakeSession session;
+    SessionLease lease(session);
+    (void)lease.setMode(BackgroundMode::media, false);
+    for (int restart = 0; restart < 3; ++restart) {
+        require(lease.acquire());
+        lease.streamEnded();
+    }
+    require(session.called({"acquire"}));
+
+    // A refusal now would not matter: nothing is asked.
+    session.grant = false;
+    require(lease.acquire());
+    require(lease.held());
+    session.grant = true;
+
+    // An interruption took the session: the claim is gone, and the next start
+    // asks again.
+    lease.lost();
+    require(!lease.held());
+    require(lease.acquire());
+    require(session.called({"acquire", "acquire"}));
+
+    FakeSession front;
+    SessionLease inFront(front);
+    require(inFront.acquire());
+    require(inFront.acquire());
+    require(front.called({"acquire", "acquire"}));
+}
+
+/* While the output waits out an interruption, a media request claims nothing
+ * (the app that holds the session keeps it); the start that follows asks. */
+void aMediaRequestDuringAnInterruptionClaimsNothing()
+{
+    FakeSession session;
+    SessionLease lease(session);
+    (void)lease.setMode(BackgroundMode::paused, true);
+    session.calls.clear();
+    const auto change = lease.setMode(BackgroundMode::media, true, false);
+    require(change.resume);
+    require(!lease.held());
+    require(session.calls.empty());
+    require(lease.acquire());
+    require(session.called({"acquire"}));
+}
+
+/* A device reset keeps the host's setting but none of the earlier requests'
+ * effects. */
+void aRememberedModeDoesNothing()
+{
+    FakeSession session;
+    SessionLease lease(session);
+    lease.remember(BackgroundMode::media);
+    require(lease.mode() == BackgroundMode::media);
+    require(!lease.held());
+    require(session.calls.empty());
 }
 
 void askingForTheMediaModeAgainClaimsALostSession()
@@ -287,11 +432,15 @@ void aPausedOutputHoldsNoSessionAndNeverAsksForOne()
     require(lease.acquire());
     session.calls.clear();
 
-    auto change = lease.setMode(BackgroundMode::paused, true);
+    // The output stops, and only then does the session go back.
+    auto change = lease.setMode(BackgroundMode::paused, true, true, [&] {
+        session.calls.push_back("silence");
+    });
     require(change.silence && !change.resume);
     require(lease.paused());
     require(!lease.held());
-    require(session.called({"release"}));
+    require(session.called({"silence", "release"}));
+    session.calls = {"release"};
 
     // A paused lease does not ask the system, whoever asks.
     require(!lease.acquire());
@@ -331,6 +480,16 @@ void aPausedOutputReleasesASessionAThreadTookForIt()
     (void)lease.setMode(BackgroundMode::paused, true);
     require(!lease.held());
     require(session.called({"release"}));
+
+    // The media mode's claim goes too.
+    FakeSession media;
+    SessionLease kept(media);
+    (void)kept.setMode(BackgroundMode::media, true);
+    (void)kept.setMode(BackgroundMode::paused, true, true, [&] {
+        media.calls.push_back("silence");
+    });
+    require(!kept.held());
+    require(media.called({"acquire", "silence", "release"}));
 }
 
 void aGuestThatPlaysPausesAndPlaysAgainInTheMediaMode()
@@ -345,7 +504,7 @@ void aGuestThatPlaysPausesAndPlaysAgainInTheMediaMode()
     require(lease.acquire());
     lease.streamEnded();
     lease.release();
-    require(session.called({"acquire", "acquire", "acquire", "release"}));
+    require(session.called({"acquire", "release"}));
 
     // Without the mode, every release gives the session back, and each start
     // takes it again from the background.
@@ -364,12 +523,17 @@ void aGuestThatPlaysPausesAndPlaysAgainInTheMediaMode()
 
 int main()
 {
-    theBackgroundStartsInFrontAndCountsEverySetting();
+    theBackgroundStartsInFrontAndKeepsTheModeInForce();
+    commandsReachTheOutputInTheOrderTheyWereGiven();
+    anOutputThatStartsLaterStartsFromTheModeInForce();
     aSettingWakesTheOutputThatRegistered();
     reportsReachTheObserverInOrder();
     replacingTheObserverWaitsForACallInProgress();
     inFrontEveryEndOfAStreamGivesTheSessionBack();
     theMediaModeKeepsTheSessionUntilTheGuestIsQuiesced();
+    aHeldMediaClaimIsReusedByAnOrdinaryRestart();
+    aMediaRequestDuringAnInterruptionClaimsNothing();
+    aRememberedModeDoesNothing();
     askingForTheMediaModeAgainClaimsALostSession();
     leavingTheMediaModeGivesTheSessionBackOnlyWithNoStreamLeft();
     aPausedOutputHoldsNoSessionAndNeverAsksForOne();

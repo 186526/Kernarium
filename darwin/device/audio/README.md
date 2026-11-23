@@ -96,12 +96,26 @@ The mode is applied on the device thread, and setting it wakes that thread.
   same way. When the mode ends under a running stream, the output starts as the
   guest's own start would, with every check that has.
 - `media` keeps the audio session when the guest releases its stream or sets it
-  up again, until the guest is quiesced (the device is reset), the output fails
-  or the mode leaves with no stream. A guest that restarts its stream after
-  Android's output standby needs no new activation, which the system may
-  refuse an application in the background. Setting the mode again claims a
-  session the quiesce took, which is how the application prepares the output
-  for a remote command before it wakes the guest.
+  up again, until a quiesce confirms the guest asleep (the runtime tells the
+  hub, `quiesced()`; a guest that released its stream sends the device no
+  reset), the device is reset, the output fails or the mode leaves with no
+  stream. A guest that restarts its stream after Android's output standby
+  reuses the claim and needs no new activation, which the system may refuse an
+  application in the background. Setting the mode again claims a session the
+  quiesce took, which is how the application prepares the output for a remote
+  command before it wakes the guest. While another app holds the session
+  (an interruption) nothing is claimed; the stream's start takes it back once
+  that app lets go.
+
+The hub keeps what the host asks as an ordered list (the mode, and the
+quiesce), and the output applies it in that order on the device thread. A
+device reset ends the guest the earlier requests were about: the mode they set
+stays, their other effects do not happen. An output made later starts from the
+mode in force, with none of the history. A mode change that arrives while the
+thread that takes the session back is running waits for the engine's
+hand-back, so the clock keeps serving the guest. Entering `paused` stops the
+output's I/O, holds the periods it had on the device's clock, and only then
+gives the session back.
 
 `SessionLease` (`session_lease.hpp`) is the output's claim on the session and
 holds these rules, over a port the Apple output backs with

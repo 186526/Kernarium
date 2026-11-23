@@ -28,6 +28,7 @@
 #include <cstring>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -417,6 +418,15 @@ public:
         , player_([[AVAudioPlayerNode alloc] init])
         , lease_(sessionPort_)
     {
+        if (background_) {
+            // What the host set before this output existed is the mode in
+            // force, applied once the device thread first looks; the history
+            // of earlier guests is not replayed.
+            const auto snapshot = background_->snapshot();
+            appliedSequence_ = snapshot.sequence;
+            if (snapshot.set)
+                initialMode_ = snapshot.mode;
+        }
         [engine_ attachNode:player_];
         configurationObserver_ =
             observeEngine(engine_, notifications_->nextEngine(), notifications_);
@@ -753,6 +763,11 @@ public:
 #if TARGET_OS_IPHONE
         settleResumption();
 #endif
+        // What the host asked before the reset was about the guest that ends
+        // with it: its setting stays, and none of its other effects, so a
+        // media request that has not been applied does not claim the session
+        // again behind the reset.
+        forgetPendingRequests();
         @try {
             [player_ stop];
             [engine_ stop];
@@ -848,8 +863,14 @@ public:
         @try {
 #if TARGET_OS_IPHONE
             applyInterruptionEvents();
-#endif
+            // The thread that takes the session back is not waited for: the
+            // clock keeps serving the guest, and a change that comes meanwhile
+            // is applied when the engine is handed back.
+            if (resumption_ == nullptr)
+                syncBackground();
+#else
             syncBackground();
+#endif
             watchPace();
 #if TARGET_OS_IPHONE
             // A resumption in flight owns the engine: a configuration change
@@ -899,11 +920,12 @@ public:
                     faulted_ = false;
                 } else if (refused && waitForOutput(WaitCause::session)) {
                     // Asked again by the mute's poll.
-                } else if (result != OutputStart::noRoute ||
-                    !waitForOutput(WaitCause::route)) {
+                } else if (result != OutputStart::noRoute) {
+                    failOutput("the output did not restart after a change");
+                } else if (!waitForOutput(WaitCause::route)) {
                     abortPending();
                     // A missing route is asked for again with the next change.
-                    running_ = result == OutputStart::noRoute;
+                    running_ = true;
                     fault("the output did not restart after a change");
                 }
             }
@@ -912,11 +934,12 @@ public:
             if (configurationChanged && routeWait_.waiting())
                 nextHintPoll_ = Clock::now();
             serviceMute();
+            // A change that waited for the hand-back of the engine.
+            if (resumption_ == nullptr)
+                syncBackground();
 #endif
         } @catch (NSException*) {
-            abortPending();
-            running_ = false;
-            fault("the output raised an exception");
+            failOutput("the output raised an exception");
 #if TARGET_OS_IPHONE
             endMute();
 #endif
@@ -1034,6 +1057,8 @@ private:
             announce(ActivityEvent::interruptionBegan);
             interrupted_ = true;
             ++interruptions_;
+            // The system has the session: a claim the lease kept is gone.
+            lease_.lost();
             // The interruption owns the mute now and has its own way back. A
             // wait for the route is over: it begins again, with a full limit,
             // if the output has no route when the interruption ends. A paused
@@ -1311,9 +1336,7 @@ private:
             }
             return;
         }
-        abortPending();
-        running_ = false;
-        fault("the engine did not start after the session came back");
+        failOutput("the engine did not start after the session came back");
         endMute();
     }
 
@@ -1367,9 +1390,8 @@ private:
                     completeResume();
                     return;
                 case HandbackAction::fail:
-                    abortPending();
-                    running_ = false;
-                    fault("the engine did not start after the session came back");
+                    failOutput(
+                        "the engine did not start after the session came back");
                     endMute();
                     return;
                 case HandbackAction::waitForRoute:
@@ -1827,27 +1849,40 @@ private:
             background_->report(event, detail);
     }
 
-    /* Applies the mode the host last set, on the device thread, which owns
-     * the output: a repeat of a mode is applied again too (the lease says what
-     * that means). A command that tears the stream down passes `mayStart`
-     * false, so that leaving the paused mode does not start an output it is
-     * about to stop. */
+    /* Applies what the host asked since the last look, in the order it asked,
+     * on the device thread, which owns the output: a repeat of a mode is
+     * applied again too (the lease says what that means). A command that tears
+     * the stream down passes `mayStart` false, so that leaving the paused mode
+     * does not start an output it is about to stop. A thread that is taking the
+     * session back is finished first by the callers that change the stream,
+     * and not waited for by the one that serves the clock (handleEvents). */
     void syncBackground(bool mayStart = true)
     {
         if (!background_)
             return;
-        const auto setting = background_->setting();
-        if (setting.generation == appliedBackground_)
+        if (!initialMode_ && background_->sequence() == appliedSequence_)
             return;
-        appliedBackground_ = setting.generation;
-#if TARGET_OS_IPHONE
-        // A thread that is taking the session back finishes first, and what
-        // it took is the lease's to hold or give back.
-        settleResumption();
-#endif
-        const auto change = lease_.setMode(setting.mode, prepared_ || running_);
-        if (change.silence)
-            silenceOutput();
+        if (initialMode_) {
+            const auto mode = *initialMode_;
+            initialMode_.reset();
+            applyMode(mode, mayStart);
+        }
+        const auto commands = background_->take(appliedSequence_);
+        for (std::size_t index = 0; index < commands.count; ++index) {
+            const auto& command = commands.items[index];
+            if (command.kind == AudioBackground::Command::Kind::mode)
+                applyMode(command.mode, mayStart);
+            else
+                applyQuiesce();
+        }
+    }
+
+    void applyMode(BackgroundMode mode, bool mayStart)
+    {
+        // The session is claimed at once only when no other app holds it: an
+        // interruption's way back is the start's, as for any stream.
+        const auto change = lease_.setMode(
+            mode, prepared_ || running_, mayClaim(), [this] { silenceOutput(); });
         if (change.resume && running_ && mayStart) {
             // The guest's stream runs and the output left it: start it as the
             // guest's own start would, with every check that has.
@@ -1856,11 +1891,52 @@ private:
         }
     }
 
-    /* The host paused the guest: nothing is played and the lease holds no
-     * session. The periods the output holds go back unplayed, and the device
-     * paces the guest from here on. */
+    /* The guest was quiesced: the session the media mode kept goes back. A
+     * stream that is still prepared or runs ends with the guest's release or
+     * the device's reset, which give it back; the output does not cut it off
+     * under a guest that may continue it. */
+    void applyQuiesce()
+    {
+        if (!prepared_ && !running_ && lease_.held())
+            lease_.release();
+    }
+
+    /* A device reset ends the guest the earlier requests were about. What the
+     * host set stays; the effects of the requests that were not applied yet
+     * do not happen. */
+    void forgetPendingRequests() noexcept
+    {
+        if (!background_)
+            return;
+        if (initialMode_) {
+            lease_.remember(*initialMode_);
+            initialMode_.reset();
+        }
+        const auto commands = background_->take(appliedSequence_);
+        for (std::size_t index = 0; index < commands.count; ++index) {
+            const auto& command = commands.items[index];
+            if (command.kind == AudioBackground::Command::Kind::mode)
+                lease_.remember(command.mode);
+        }
+    }
+
+    [[nodiscard]] bool mayClaim() const noexcept
+    {
+#if TARGET_OS_IPHONE
+        return !interrupted_;
+#else
+        return true;
+#endif
+    }
+
+    /* The output's I/O stops and the periods it holds go back unplayed, for
+     * the device to pace: the handlers of the buffers the player holds stand
+     * down first, so that stopping the player does not complete them as
+     * played. Nothing else is touched, so a caller gives the session back
+     * only after this. */
     void silenceOutput() noexcept
     {
+        state_->epoch.fetch_add(1, std::memory_order_acq_rel);
         @try {
             [player_ stop];
             [engine_ pause];
@@ -1870,6 +1946,17 @@ private:
         endStreamMute();
 #endif
         abortPending();
+    }
+
+    /* The output cannot run again until the guest starts it: it stops, its
+     * periods go back, and the session is given back whatever the mode keeps,
+     * so that no claim outlives an output that failed. */
+    void failOutput(const char* reason) noexcept
+    {
+        silenceOutput();
+        running_ = false;
+        lease_.release();
+        fault(reason);
     }
 
     std::shared_ptr<const Waker> wake_;
@@ -1908,8 +1995,10 @@ private:
     // The claim on the audio session and the host's mode.
     PlaybackSessionPort sessionPort_;
     SessionLease lease_;
-    // The generation of the host's mode the sink last applied.
-    std::uint32_t appliedBackground_ {};
+    // The last of the host's requests the sink has applied, and the mode that
+    // was in force when the sink was made, which it applies first.
+    std::uint64_t appliedSequence_ {};
+    std::optional<BackgroundMode> initialMode_;
     bool configured_ {};
     bool prepared_ {};
     bool running_ {};
