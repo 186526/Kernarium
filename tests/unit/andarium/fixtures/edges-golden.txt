@@ -338,8 +338,9 @@ syntax	rt-negative	v=1 n=3f9a01c2 g=1 m=a top=- bottom=- rt=-1 rb=1 pad=1	v=1 n=
 syntax	rt-six-digits	v=1 n=3f9a01c2 g=1 m=a top=- bottom=- rt=100000 rb=1 pad=1	v=1 n=3f9a01c2 g=1 d=- s=refused:syntax
 syntax	rt-empty	v=1 n=3f9a01c2 g=1 m=a top=- bottom=- rt= rb=1 pad=1	v=1 n=3f9a01c2 g=1 d=- s=refused:syntax
 syntax	pad-letters	v=1 n=3f9a01c2 g=1 m=a top=- bottom=- rt=1 rb=1 pad=x	v=1 n=3f9a01c2 g=1 d=- s=refused:syntax
-# The length cap: 116 bytes. Every number at five digits is longer.
-syntax	too-long	v=1 n=3f9a01c2 g=99999 m=a top=r:-99999,99999,99999,99999 bottom=99999,99999 rt=99999 rb=99999 pad=99999	v=1 n=- g=- d=- s=refused:syntax
+# The length cap: a line over 116 bytes is refused whatever it holds, with nothing echoed. No line of the grammar is
+# longer than 104 bytes, so the cap only stops a line that is not one.
+syntax	too-long	v=1 n=3f9a01c2 g=1 m=a top=0,28,189,73 bottom=322,68 rt=124 rb=124 pad=37 x=00000000000000000000000000000000000000000	v=1 n=- g=- d=- s=refused:syntax
 
 # --- answers (section 2.4) ---
 # `v=1 n=<id|boot|-> g=<generation|-> d=<digest|off|-> s=<state>`, at most 64 bytes.
