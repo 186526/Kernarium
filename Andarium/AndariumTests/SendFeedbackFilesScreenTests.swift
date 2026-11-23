@@ -796,6 +796,29 @@ struct SendFeedbackFilesScreenTests {
         sheet.close()
     }
 
+    @Test func cancellingACopyOfAPickReleasesTheCopiesNoRowKeepsAtOnce() async throws {
+        let gate = Gate()
+        let fixture = try fixture(hold: gate)
+        defer {
+            gate.release()
+            fixture.tearDown()
+        }
+        fixture.access.notDownloaded("big.zip")
+        let sheet = fixture.sheet()
+        let picked = try fixture.pick(["big.zip", "later.zip"], bytes: 3_000_000)
+        let copies = picked.urls
+        sheet.filesPicked(.success(picked))
+        #expect(await eventually { sheet.fileBusy != nil })
+        try #require(sheet.fileBusy?.cancel).action()
+        gate.release()
+        #expect(await eventually { !sheet.state.addingFiles })
+        #expect(sheet.form.attachments.isEmpty && sheet.failure == nil)
+        for copy in copies {
+            #expect(!FileManager.default.fileExists(atPath: copy.path), "\(copy.lastPathComponent) stays until the sheet closes")
+        }
+        sheet.close()
+    }
+
     @Test func cancellingACopyKeepsWhatWasAttachedBeforeItAndDropsTheFilesThatWereNotTakenIn() async throws {
         let gate = Gate()
         let fixture = try fixture(hold: gate)

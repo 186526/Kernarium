@@ -445,6 +445,11 @@ final class SendFeedbackModel {
             }
             if !form.attachments.items.contains(where: { $0.inPlace && $0.url == url }) { releasePicked(url) }
         }
+        // A batch that was cancelled (or whose sheet closed) leaves files it never looked at: the picker's copy
+        // of each one that no row keeps goes now, not when the sheet closes.
+        for url in urls where !form.attachments.items.contains(where: { $0.inPlace && $0.url == url }) {
+            releasePicked(url)
+        }
         fileBusy = nil
         fileCancellation = nil
         form.addingFiles = false
