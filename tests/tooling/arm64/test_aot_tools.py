@@ -1553,8 +1553,8 @@ class CountingLayoutTests(unittest.TestCase):
                   "unit" / "arm64" /
                   "arm64_aot_differential_tests.cpp").read_text()
         match = re.search(
-            r"constexpr std::uint64_t entry_bound = entry_budget \+ (\d+) "
-            r"\+ (\d+);", source)
+            r"entry_bound\(\) noexcept\s*\{\s*return host_entry_budget\(\) "
+            r"\+ (\d+) \+ (\d+);", source)
         self.assertIsNotNone(match)
         self.assertEqual(int(match.group(1)), rewrite.RUN_LIMIT)
         # The charge point's own word and the entry's last instruction.
@@ -1569,6 +1569,17 @@ class CountingLayoutTests(unittest.TestCase):
         self.assertIsNotNone(budget)
         self.assertIsNotNone(engine)
         self.assertEqual(int(budget.group(1)), int(engine.group(1)))
+        # The JIT host's is its chain limit.
+        jit_budget = re.search(
+            r"constexpr std::uint64_t jit_entry_budget = (\d+);", source)
+        contract = (pathlib.Path(__file__).resolve().parents[3] / "darwin" /
+                    "cpu" / "arm64" / "jit" /
+                    "jit_runtime_contract.hpp").read_text()
+        chain = re.search(
+            r"maximum_chain_instructions = (\d+);", contract)
+        self.assertIsNotNone(jit_budget)
+        self.assertIsNotNone(chain)
+        self.assertEqual(int(jit_budget.group(1)), int(chain.group(1)))
 
 
 class CrossRowTests(unittest.TestCase):
@@ -1639,6 +1650,29 @@ class SeriesRowTests(unittest.TestCase):
                                  index)
         self.assertIsNone(causes.get(fixture.SERIES_AT +
                                      4 * fixture.SERIES_STEPS))
+
+
+class BoundaryFunctionTests(unittest.TestCase):
+    """The fixture's system call and FPCR functions, which the JIT host's rows
+    start (arm64_aot_differential_tests.cpp, the svc_at and fpcr_at
+    constants)."""
+
+    def test_the_tests_constants_are_the_fixtures(self) -> None:
+        source = (pathlib.Path(__file__).resolve().parents[3] / "tests" /
+                  "unit" / "arm64" /
+                  "arm64_aot_differential_tests.cpp").read_text()
+        svc = re.search(r"constexpr std::uint64_t svc_at = (0x[0-9a-f]+), "
+                        r"fpcr_at = (0x[0-9a-f]+);", source)
+        self.assertIsNotNone(svc)
+        self.assertEqual(int(svc.group(1), 16), fixture.SVC_AT)
+        self.assertEqual(int(svc.group(2), 16), fixture.FPCR_AT)
+
+    def test_the_words_are_what_they_say(self) -> None:
+        code = fixture.boundary_code()
+        self.assertEqual(code[fixture.SVC_AT + 4], 0xd4000001)
+        # msr fpcr, x1 and fadd d0, d0, d1.
+        self.assertEqual(code[fixture.FPCR_AT], 0xd51b4401)
+        self.assertEqual(code[fixture.FPCR_AT + 4], 0x1e612800)
 
 
 def _stp(rt, rt2, rn, offset):

@@ -511,6 +511,21 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
             TIMEOUT 1800
             OBJECTS ${UML_ARM64_GADGET_RUNTIME_TEST_OBJECTS}
                 $<TARGET_OBJECTS:uml_arm64_gadget_engine>)
+        # The same binary against the JIT executor (`--executor jit`): the
+        # fixture library alone, whose rows judge the host (the entry's store
+        # publication, a step resolved by the JIT's block, a system call's
+        # count, the FPCR read again, the stop and interrupt bounds), then
+        # the host's rows and the one with two executors by themselves.
+        uml_add_unit_test(NAME arm64-aot-differential-jit
+            TIMEOUT 1800
+            COMMAND uml_arm64_aot_differential_tests
+                --executor jit --fixture 1)
+        uml_add_unit_test(NAME arm64-aot-jit-boundary
+            COMMAND uml_arm64_aot_differential_tests --executor jit
+                --rows a_system_call_retires,a_step_is_resolved,an_fpcr_write,an_entry_is_refused,an_aarch32_key,a_pooled_executor,a_guest_in_an_sme_mode,a_stepped_fault_hint,a_series_of_entries)
+        uml_add_unit_test(NAME arm64-aot-jit-exclusive
+            COMMAND uml_arm64_aot_differential_tests --executor jit
+                --rows a_reservation_and_a_long_copy,atomics_are_shared)
         # The diagnostics runtime's reporter thread, and a process that ends
         # through exit() while it runs.
         uml_add_arm64_unit_test(aot_reporter WITHOUT_HARNESS

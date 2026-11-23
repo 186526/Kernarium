@@ -669,8 +669,8 @@ each on its own condition.
 
 The Android image's own arm64 libraries (`tools/aot/libraries.txt`) and the
 compiled Java of its boot image (every `boot*.oat` with code) are rewritten
-ahead of time by `tools/aot` into one blob, which the gadget engine runs as
-native code in place of its translation. The blob is a release artifact
+ahead of time by `tools/aot` into one blob, which the gadget engine and the
+arm64 JIT run as native code in place of their translation. The blob is a release artifact
 (`tools/aot/release_artifact.py`): built once from an accepted Android release,
 bound to its release ID, its system partition and the files the rewrite is a
 function of, and accepted with that release by
@@ -691,7 +691,7 @@ clean and file-backed and one copy serves every process at any load bias.
 `shared`, so either engine kind may link them, and the engine factory
 selects it. The series of entries one dispatch makes is one template
 (`aot_entry_loop.hpp`) that an executor instantiates with a host of its own
-(`GadgetExecutor::run_aot`). The component includes no engine and reaches
+(`GadgetExecutor::run_aot`, the JIT's `AotHost`). The component includes no engine and reaches
 memory only through the executor's TLB and `StaticGuestMemory::fetch`.
 
 - Switch: the component is on wherever a product carries it and the launch boots
@@ -735,6 +735,16 @@ memory only through the executor's TLB and `StaticGuestMemory::fetch`.
   `--aot-release=` on its command line. The tests of a build with
   `UML_AOT_DIAGNOSTICS` select it without a stated release; a product has no
   such entry.
+- JIT host: the series runs in `JitExecutor::run_block` after the single-step
+  and trapped-FP checks and before the block lookup, for a guest outside an
+  SME mode, and charges at most the JIT's own chain limit (4096 instructions)
+  and 32 entries, so a vCPU stops and takes an interrupt as fast as with the
+  JIT alone. An entry runs inside the block store publication and is refused
+  while any vCPU holds a reservation, because the JIT tracks its stores then
+  and rewritten code cannot. A step is the JIT's one block at the PC, run in
+  the same call, and it ends the series. Whether an executor enters is fixed
+  when it is made, from the process's AOT choice; a session's executors are
+  made after the choice and drained with the session.
 - Units: each library is a self-contained unit of the framework. Branches
   between libraries mapped in one address space stay in rewritten code when
   the target page is verified (below); any other target leaves to the engine.

@@ -3485,7 +3485,6 @@ std::optional<::uml::cpu::EngineEvent> GadgetExecutor::run_aot(
 		{
 			return aot_entry_budget;
 		}
-		[[nodiscard]] auto &tlb() const noexcept { return executor.tlb_; }
 		[[nodiscard]] void *execution_context() const noexcept
 		{
 			return executor.execution_context_;
@@ -3494,9 +3493,9 @@ std::optional<::uml::cpu::EngineEvent> GadgetExecutor::run_aot(
 		{
 			return executor.single_step_;
 		}
-		[[nodiscard]] arm64::aot::EnterResult enter(arm64::CpuState &cpu,
-			const arm64::aot::Hit &hit, std::uint64_t budget,
-			const arm64::aot::CrossTable &cross) const
+		[[nodiscard]] std::optional<arm64::aot::EnterResult> enter(
+			arm64::CpuState &cpu, const arm64::aot::Hit &hit,
+			std::uint64_t budget, const arm64::aot::CrossTable &cross) const
 		{
 			return arm64::aot::enter(cpu, executor.tlb_, hit, budget, cross);
 		}

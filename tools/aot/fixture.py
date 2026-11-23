@@ -828,6 +828,35 @@ def series_functions() -> tuple[tuple[int, int], ...]:
     return ((SERIES_AT, 4 * (SERIES_STEPS + 1)),)
 
 
+# ---- exits that the executor's own boundary decides --------------------------
+# A system call between two additions, and a write of the FPCR followed by a
+# floating-point addition: the first leaves rewritten code by an exit of its
+# own and the executor reports the call, the second changes what the next
+# instruction may trap on. The differential starts cases at both, and the
+# JIT host's rows (the retired count at the call, the trap enables read again
+# after a step) at their addresses.
+SVC_AT = TEXT + 0x2400
+FPCR_AT = TEXT + 0x2440
+ADD_X0_X0_1 = 0x91000400
+ADD_X0_X0_2 = 0x91000800
+SVC_0 = 0xd4000001
+MSR_FPCR_X1 = 0xd51b4401
+FADD_D0_D0_D1 = 0x1e612800
+
+
+def boundary_code() -> dict[int, int]:
+    code: dict[int, int] = {}
+    for at, words in ((SVC_AT, (ADD_X0_X0_1, SVC_0, ADD_X0_X0_2, RET)),
+                      (FPCR_AT, (MSR_FPCR_X1, FADD_D0_D0_D1, RET))):
+        for index, word in enumerate(words):
+            code[at + 4 * index] = word
+    return code
+
+
+def boundary_functions() -> tuple[tuple[int, int], ...]:
+    return ((SVC_AT, 16), (FPCR_AT, 12))
+
+
 def eh_frame() -> bytes:
     # CIE: version 1, "zR", code alignment 4, data alignment -8, return
     # address x30, pointers are pc-relative signed 32-bit.
@@ -839,7 +868,7 @@ def eh_frame() -> bytes:
                         hammer_functions() + mops_functions() +
                         simd_functions() + pair_functions() +
                         reserved_functions() + cross_functions() +
-                        series_functions()):
+                        series_functions() + boundary_functions()):
         position = len(out)
         field = EH_FRAME + position + 8
         body = struct.pack("<Iii", position + 4, start - field, size)
@@ -887,6 +916,8 @@ def build() -> bytes:
     if SERIES_AT + 4 * (SERIES_STEPS + 1) > EDGES["fall"]:
         raise ValueError("the series of steps runs into the edges")
     for address, word in series_code().items():
+        struct.pack_into("<I", text, address - TEXT, word)
+    for address, word in boundary_code().items():
         struct.pack_into("<I", text, address - TEXT, word)
     for index, word in enumerate(PLT_CODE):
         struct.pack_into("<I", text, PLT - TEXT + 4 * index, word)

@@ -44,7 +44,7 @@ struct Stats final {
 	std::uint64_t refill_failures{};
 	std::uint64_t cross_hits{};
 	std::uint64_t cross_misses{};
-	std::array<std::uint64_t, 5> refusals{};
+	std::array<std::uint64_t, 6> refusals{};
 	/* Instructions the largest single entry ran (measured by counting each
 	 * one, not estimated from the budget) and nanoseconds spent verifying
 	 * instances. */
@@ -138,7 +138,7 @@ struct Stats final {
 };
 
 /* Why the engine, not rewritten code, ran the block of a dispatch: an
- * instruction the dispatcher would enter was not entered. The first five are
+ * instruction the dispatcher would enter was not entered. The first six are
  * the refusals and the retry rule of the executor, the next seven what the
  * binder's lookup answered (FindResult), then an entry that retired nothing. */
 enum class EngineReason : unsigned {
@@ -148,6 +148,7 @@ enum class EngineReason : unsigned {
 	sp_misaligned,
 	fp_environment,
 	short_entry,
+	store_tracking,
 	not_ready,
 	uncovered,
 	poisoned,

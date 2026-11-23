@@ -67,6 +67,9 @@ enum class Refusal : unsigned {
 	exclusive_monitor,
 	fp_environment,
 	short_entry,
+	/* The executor could not take the entry: the JIT's stores are tracked
+	 * while any vCPU holds a reservation, which rewritten code cannot do. */
+	store_tracking,
 	count,
 };
 void note_refusal(Refusal reason) noexcept;

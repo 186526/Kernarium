@@ -876,6 +876,14 @@ blocker in every one of them.
   checks that the next session can take the component;
   `emulator-options` holds the `--aot=` and `--aot-release=` parsing and
   `android-release-identity` the launcher's reading of the release identity.
+  The same differential binary runs against the JIT executor
+  (`--executor jit`): `arm64-aot-differential-jit` runs the fixture library
+  with every row, `arm64-aot-jit-boundary` the rows of the JIT host (the
+  entry refused while a reservation is held, a step resolved in the call
+  that found it, the system call's count, a written FPCR read again, an SME
+  mode and an AArch32 key left to the JIT, a pooled executor's choice) and
+  `arm64-aot-jit-exclusive` the vCPUs that hold a reservation or copy memory
+  beside rewritten code.
   `aot-archive-switch` (tooling) selects the accepted artifact for each Apple
   product on an installed fixture under both values of the descriptor's
   archive switch, and fails a module whose yes/no predicate is turned round.
@@ -992,7 +1000,8 @@ blocker in every one of them.
   among them, which runs the boot image's compiled code), the guest probe
   (faults inside rewritten libz code, text patched at run time), the debug
   rows and the share rows, and requires every command to succeed with
-  identical output; `run_aot_guest.py` lists what each part judges. With
+  identical output; `aot-guest-workloads-jit` does the same on the JIT
+  engine; `run_aot_guest.py` lists what each part judges. With
   `UML_AOT_DIAGNOSTICS` the AOT arm must also have entered the main boot
   oats when the framework translates boot code.
   The debug rows (`aot_guest_debug.cpp`, `debug_rows.py`) compare what a

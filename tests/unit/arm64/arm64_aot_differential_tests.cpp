@@ -14,11 +14,16 @@
 
 #include "cpu/arm64/aot/aot_diagnostics.hpp"
 #include "cpu/arm64/aot/aot_entry_loop.hpp"
+#include "cpu/arm64/aarch32/guest_key.hpp"
 #include "cpu/arm64/aot/aot_runtime.hpp"
 #include "cpu/arm64/code_synchronization.hpp"
 #include "cpu/arm64/engine_adapters.hpp"
 #include "cpu/arm64/fp_environment.hpp"
 #include "cpu/arm64/gadgets/executor.hpp"
+#include "cpu/arm64/jit/jit_cache_geometry.hpp"
+#include "cpu/arm64/jit/jit_executor.hpp"
+#include "cpu/arm64/jit/jit_executor_pool.hpp"
+#include "cpu/arm64/jit/jit_publication.hpp"
 #include "cpu/host_capabilities.hpp"
 #include "memory/count_audit.hpp"
 #include "platform/apple/host_features.hpp"
@@ -61,7 +66,98 @@ using uml::emulator::tests::JitMapping;
 using uml::emulator::tests::require;
 using namespace uml::emulator::tests::gadget_runtime;
 
+/* The executor under test: the gadget engine's, or with `--executor jit` the
+ * JIT's. The rows compare an executor with rewritten code against the same
+ * executor without it, so each of them is a check of the host that runs it. */
+bool g_jit_executor = false;
+
+class Executor final {
+public:
+	Executor()
+	{
+		if (g_jit_executor)
+			jit_ = std::make_unique<arm64::JitExecutor>();
+		else
+			gadgets_ = std::make_unique<gadgets::GadgetExecutor>();
+	}
+	/* A JIT executor of a host with other capabilities. */
+	explicit Executor(arm64::JitExecutorOptions options)
+		: jit_{std::make_unique<arm64::JitExecutor>(options)}
+	{
+	}
+	Executor(const Executor &) = delete;
+	Executor &operator=(const Executor &) = delete;
+
+	[[nodiscard]] bool begin_execution(unsigned long generation,
+		std::uint64_t pc)
+	{
+		return jit_ ? jit_->begin_execution(generation, pc) :
+			gadgets_->begin_execution(generation, pc);
+	}
+	void end_execution() noexcept
+	{
+		if (jit_)
+			jit_->end_execution();
+		else
+			gadgets_->end_execution();
+	}
+	[[nodiscard]] EngineEvent run_block(CpuState &cpu,
+		StaticGuestMemory &memory, unsigned long generation,
+		std::size_t &executed)
+	{
+		return jit_ ? jit_->run_block(cpu, memory, generation, executed) :
+			gadgets_->run_block(cpu, memory, generation, executed);
+	}
+	[[nodiscard]] EngineEvent run_aot_block(CpuState &cpu,
+		StaticGuestMemory &memory, unsigned long generation,
+		std::size_t &executed)
+	{
+		return jit_ ?
+			jit_->run_aot_block(cpu, memory, generation, executed) :
+			gadgets_->run_aot_block(cpu, memory, generation, executed);
+	}
+	void set_single_step(bool enabled) noexcept
+	{
+		if (jit_)
+			jit_->set_single_step(enabled);
+		else
+			gadgets_->set_single_step(enabled);
+	}
+	[[nodiscard]] std::uint64_t fault_address() const noexcept
+	{
+		return jit_ ? jit_->fault_address() : gadgets_->fault_address();
+	}
+	[[nodiscard]] ::uml::memory::Access fault_access() const noexcept
+	{
+		return jit_ ? jit_->fault_access() : gadgets_->fault_access();
+	}
+	[[nodiscard]] bool fault_alignment() const noexcept
+	{
+		return jit_ ? jit_->fault_alignment() : gadgets_->fault_alignment();
+	}
+	[[nodiscard]] std::uint32_t floating_point_syndrome() const noexcept
+	{
+		return jit_ ? jit_->floating_point_syndrome() :
+			gadgets_->floating_point_syndrome();
+	}
+	[[nodiscard]] bool aot_selected() const noexcept
+	{
+		return jit_ ? jit_->aot_selected() : gadgets_->aot_selected();
+	}
+
+private:
+	std::unique_ptr<gadgets::GadgetExecutor> gadgets_;
+	std::unique_ptr<arm64::JitExecutor> jit_;
+};
+
 namespace {
+
+/* The production engine of the executor under test. */
+[[nodiscard]] std::unique_ptr<uml::cpu::CpuEngine> make_engine()
+{
+	return g_jit_executor ? arm64::detail::make_jit_engine({}) :
+		arm64::detail::make_gadget_engine({});
+}
 
 /* Every row that main() calls is [[gnu::noinline]]: inlined, their locals (an
  * executor and an address space each) would share one frame of main, which
@@ -70,6 +166,12 @@ constexpr std::uint64_t page_bytes = 4096;
 /* The instructions one entry may run: aot_entry_budget in executor.cpp (the
  * tooling test holds the two equal). */
 constexpr std::uint64_t entry_budget = 16384;
+/* The JIT host's: its chain limit (jit_executor_execution.cpp). */
+constexpr std::uint64_t jit_entry_budget = 4096;
+[[nodiscard]] std::uint64_t host_entry_budget() noexcept
+{
+	return g_jit_executor ? jit_entry_budget : entry_budget;
+}
 constexpr std::uint64_t stub_offset = 0x4000'0000ULL;
 /* Beyond the text of the largest library under test. */
 constexpr std::uint64_t arena_offset = 0x1000'0000ULL;
@@ -362,7 +464,7 @@ private:
 /* One vCPU: the guest memory view and the executor of a thread. */
 struct Vcpu final {
 	StaticGuestMemory memory;
-	gadgets::GadgetExecutor executor;
+	Executor executor;
 };
 
 /* One address space holding the library at `bias` and a stub that makes a
@@ -447,7 +549,7 @@ struct Environment final {
 	std::unique_ptr<JitBacking> extra_stub_backing;
 	std::unique_ptr<GenerationMapping> extra_stub_map;
 	StaticGuestMemory memory;
-	gadgets::GadgetExecutor executor;
+	Executor executor;
 };
 
 /* What the engine reports of a fault: where, which access, whether it was an
@@ -620,8 +722,8 @@ std::size_t g_faults_to_report_as_continued = 0;
 std::size_t g_faults_reported_as_continued = 0;
 
 /* run_once, through the ahead-of-time step while it is switched on, as the
- * engine's entry would choose (GadgetExecutor::aot_selected). */
-[[nodiscard]] Outcome run_selected(GadgetExecutor &executor,
+ * engine's entry would choose (aot_selected). */
+[[nodiscard]] Outcome run_selected(Executor &executor,
 	StaticGuestMemory &memory, unsigned long generation, CpuState &cpu)
 {
 	/* The engine's entry loop takes a pending IC IVAU note after each block
@@ -687,7 +789,7 @@ void warm_pages(StaticGuestMemory &memory, unsigned long generation,
  * run. A fault inside the arena gets its page (writable) and the run goes on
  * at the same address, unless `stop_at_fault`: the run then ends at the first
  * memory fault, with the state it leaves, to be resumed by another call. */
-[[nodiscard]] Result run_from(gadgets::GadgetExecutor &executor,
+[[nodiscard]] Result run_from(Executor &executor,
 	StaticGuestMemory &memory, unsigned long generation, Arena &arena,
 	arm64::CpuState cpu, std::size_t blocks, const Observer &observer = {},
 	bool stop_at_fault = false, const Observer &on_fault = {})
@@ -756,7 +858,7 @@ void warm_pages(StaticGuestMemory &memory, unsigned long generation,
 	return r;
 }
 
-[[nodiscard]] Result drive_on(gadgets::GadgetExecutor &executor,
+[[nodiscard]] Result drive_on(Executor &executor,
 	StaticGuestMemory &memory, unsigned long generation, std::uint64_t bias,
 	Arena &arena, Case c, std::size_t blocks, const Observer &observer = {},
 	bool stop_at_fault = false, const Observer &on_fault = {})
@@ -1214,6 +1316,11 @@ struct Config final {
 	 * records (a case that takes more is left out). */
 	std::size_t trace_cases{48}, trace_cap{20000};
 	std::uint64_t master{0x5eed};
+	/* Run only the scenarios of the fixture library whose name has this in
+	 * it (a diagnosis of one of them). */
+	std::string rows;
+	/* Run the fixture library alone (its index depends on the build). */
+	bool fixture_only{};
 };
 
 [[nodiscard]] Config config(int argc, char **argv)
@@ -1237,6 +1344,15 @@ struct Config final {
 			c.trace_cases = std::strtoul(argv[i + 1], nullptr, 0);
 		else if (key == "--trace-cap")
 			c.trace_cap = std::strtoul(argv[i + 1], nullptr, 0);
+		else if (key == "--rows")
+			c.rows = argv[i + 1];
+		else if (key == "--fixture")
+			c.fixture_only = std::strtoul(argv[i + 1], nullptr, 0) != 0;
+		else if (key == "--executor") {
+			const std::string name{argv[i + 1]};
+			require(name == "gadgets" || name == "jit");
+			g_jit_executor = name == "jit";
+		}
 		else if (key == "--master")
 			c.master = std::strtoull(argv[i + 1], nullptr, 0);
 		else if (key == "--case")
@@ -1420,7 +1536,7 @@ void preemption_is_bounded(const LibraryImage &image,
 	require(entries > 0);
 	/* One entry's budget is entry_budget instructions; a check at a loop
 	 * header or function entry lets a few more through. */
-	require(longest <= entry_budget + 1024);
+	require(longest <= host_entry_budget() + 1024);
 }
 
 [[gnu::noinline]]
@@ -2658,14 +2774,19 @@ void loop_through_another_range(const LibraryImage &image,
 		static_cast<unsigned long long>(st.enters), have.max_block,
 		have.blocks);
 	require(st.enters >= 10);
-	require(have.max_block <= entry_budget + 64);
+	require(have.max_block <= host_entry_budget() + 64);
 }
 
 /* The instructions between two polls are the instructions that ran. A
  * framework made with UML_AOT_COUNT_RETIRED counts each one it starts; the
  * product's layout reports the budget the entry spent, which the same bound
  * covers. */
-constexpr std::uint64_t entry_bound = entry_budget + 32 + 2; /* RUN_LIMIT, rewrite.py */
+/* What one entry retires at most: its budget and one unpaid run (RUN_LIMIT of
+ * rewrite.py, and two more). */
+[[nodiscard]] std::uint64_t entry_bound() noexcept
+{
+	return host_entry_budget() + 32 + 2;
+}
 
 /* A state rewritten code may be entered with: SP aligned and none of the
  * FPCR controls the entry refuses. */
@@ -2704,7 +2825,7 @@ void return_loop_is_bounded(const LibraryImage &image)
 		static_cast<unsigned long long>(st.max_retired), run.blocks);
 	require(st.enters >= 20);
 	require(st.max_retired > 1000);
-	require(st.max_retired <= entry_bound);
+	require(st.max_retired <= entry_bound());
 }
 
 /* STP X29, X30, [SP, #-32]! (libz 0x8028) entered with SP = 8 (mod 16): the
@@ -3220,7 +3341,7 @@ struct Copy final {
 /* Run `c` on `executor` through the AOT dispatcher until the guest returns to
  * its stub, whatever interrupts or other blocks come between. Memory is
  * whatever the other vCPUs and the arena hold: nothing is reset. */
-std::size_t run_until_stub(GadgetExecutor &executor, StaticGuestMemory &memory,
+std::size_t run_until_stub(Executor &executor, StaticGuestMemory &memory,
 	unsigned long generation, arm64::CpuState &cpu,
 	std::size_t *interrupts = nullptr)
 {
@@ -3305,7 +3426,7 @@ void atomics_are_shared_between_aot_and_engine(const LibraryImage &image)
 	aot::set_enabled(true);
 	/* The changed copy is the engine's alone. */
 	{
-		GadgetExecutor executor_a, executor_b;
+		Executor executor_a, executor_b;
 		aot::reset_stats();
 		SplitMix fill{3};
 		arena.fill(fill);
@@ -3325,7 +3446,7 @@ void atomics_are_shared_between_aot_and_engine(const LibraryImage &image)
 		 * short entries it stops taking) is not a pair's to inherit; in the
 		 * exact-count layout an entry retires less than it was charged and
 		 * the tail entry of every budget is short. */
-		GadgetExecutor executor_a, executor_b;
+		Executor executor_a, executor_b;
 		SplitMix fill{11};
 		arena.fill(fill);
 		const auto initial = cell_value(arena, 0x100);
@@ -3507,7 +3628,7 @@ void more_instances_than_the_binder_holds(const LibraryImage &image)
 		maps.push_back(std::make_unique<Copy>(generation, bias_of(i), image));
 	Arena arena{generation, arena_base(bias_of(0))};
 	StaticGuestMemory memory;
-	GadgetExecutor executor;
+	Executor executor;
 	std::vector<Case> cases;
 	for (std::size_t i = 0; i < copies; ++i) {
 		/* The first loop of the fixture, counting to x3. */
@@ -3584,7 +3705,9 @@ void a_dropped_binder_gives_back_its_page_states(const LibraryImage &image)
 void a_shootdown_reaches_a_native_loop(const LibraryImage &image)
 {
 	constexpr unsigned long generation = 4560;
-	constexpr std::uint64_t iterations = 20'000'000;
+	/* The JIT's host runs the loop natively in tens of milliseconds, too
+	 * short for the writer to change mappings more than a few times. */
+	const std::uint64_t iterations = g_jit_executor ? 600'000'000 : 20'000'000;
 	const auto bias = Fixture::bias;
 	Fixture got{generation, image};
 	JitBacking spare{1};
@@ -3991,6 +4114,10 @@ constexpr std::size_t cross_row_count = 68;
  * RET. */
 constexpr std::uint64_t series_at = 0x3200;
 constexpr std::size_t series_steps = 40;
+
+/* tools/aot/fixture.py (SVC_AT, FPCR_AT): `add x0, x0, #1; svc #0; add x0,
+ * x0, #2; ret`, and `msr fpcr, x1; fadd d0, d0, d1; ret`. */
+constexpr std::uint64_t svc_at = 0x3400, fpcr_at = 0x3440;
 
 struct MopsRun final {
 	std::size_t compared{}, faulted{};
@@ -4451,11 +4578,396 @@ void a_series_of_entries_is_cut_off_at_its_cap(const LibraryImage &image)
 			static_cast<unsigned long long>(st.steps),
 			static_cast<unsigned long long>(st.max_series_entries),
 			static_cast<unsigned long long>(st.max_series_instructions));
-		require(st.max_series_entries == aot_runtime::series_entries);
+		/* The gadget host runs each load itself and goes on, so the cap
+		 * is what ends the series; the JIT host runs the block at the first
+		 * load, all forty of them, and ends the series. */
+		require(st.max_series_entries ==
+			(g_jit_executor ? 1 : aot_runtime::series_entries));
 		require(st.max_series_instructions <=
-			entry_bound + aot_runtime::series_entries * (entry_bound - entry_budget) +
+			entry_bound() + aot_runtime::series_entries * 34 +
 			64);
 	}
+}
+
+/* ---- The JIT host ----------------------------------------------------------
+ *
+ * What the JIT does around an entry of rewritten code, which the rows above
+ * hold the same for either executor: the entry runs inside the block store
+ * publication and is refused where a block would be tracked, a step is run by
+ * the JIT's own block in the call that found it, a system call leaves with
+ * the JIT's count, and the trap enables an instruction left behind are read
+ * again before the next one. */
+
+/* One run_block from `c`'s start, as the engine's entry would choose. */
+struct FirstBlock final {
+	EngineEvent event;
+	std::size_t executed;
+	arm64::CpuState cpu;
+	std::vector<std::byte> memory;
+};
+
+[[nodiscard]] FirstBlock first_block(Fixture &f, Case c, bool rewritten)
+{
+	c.cpu.pc = f.env.bias + c.pc_offset;
+	for (std::size_t i = 0; i < f.arena.total(); ++i)
+		if (i < c.kinds.size())
+			f.arena.set_kind(i, c.kinds[i]);
+	SplitMix fill{c.seed};
+	f.arena.fill(fill);
+	warm_pages(f.env.memory, f.env.generation, f.arena);
+	auto cpu = c.cpu;
+	aot::set_enabled(rewritten);
+	const auto out = run_selected(f.env.executor, f.env.memory,
+		f.env.generation, cpu);
+	aot::set_enabled(false);
+	arm64::restore_native_fp_environment(cpu);
+	cpu.access_fp_state();
+	return {out.event, out.executed, cpu, f.arena.snapshot()};
+}
+
+/* The same end: the event, the guest's state and memory; the count of what
+ * retired is the rows' to judge. */
+[[nodiscard]] bool same_block(const FirstBlock &a, const FirstBlock &b)
+{
+	return a.event == b.event && a.memory == b.memory &&
+		snapshot_of(a.cpu) == snapshot_of(b.cpu);
+}
+
+/* The retired count at a system call, reached through rewritten code or not,
+ * for either executor: the shared entry loop's, held against what the
+ * executor alone retires. */
+[[gnu::noinline]]
+void a_system_call_retires_what_the_executor_alone_retires(
+	const LibraryImage &image)
+{
+	const auto bias = Fixture::bias;
+	Fixture ref{5601, image}, got{5602, image};
+	std::size_t compared = 0;
+	for (const std::uint64_t seed : {1ULL, 2ULL, 3ULL, 4ULL}) {
+		auto c = loop_case(seed, bias, svc_at, arena_base(bias));
+		c.kinds.assign(arena_pages + stack_pages, 2);
+		const auto want = first_block(ref, c, false);
+		aot::reset_stats();
+		const auto have = first_block(got, c, true);
+		const auto st = aot::stats();
+		std::fprintf(stderr, "system call: executor alone event %d retired %zu "
+			"pc %llx x0 %llx; with rewritten code event %d retired %zu pc "
+			"%llx x0 %llx, enters %llu\n", static_cast<int>(want.event),
+			want.executed, static_cast<unsigned long long>(want.cpu.pc),
+			static_cast<unsigned long long>(want.cpu.registers[0]),
+			static_cast<int>(have.event), have.executed,
+			static_cast<unsigned long long>(have.cpu.pc),
+			static_cast<unsigned long long>(have.cpu.registers[0]),
+			static_cast<unsigned long long>(st.enters));
+		require(want.event == EngineEvent::system_call);
+		require(want.cpu.pc == bias + svc_at + 8);
+		require(st.enters >= 1);
+		require(same_block(want, have));
+		/* Never less than what retired. An entry is charged for its whole
+		 * straight-line unit when it starts, so an exit that leaves the
+		 * unit early has charged what did not run; a framework that counts
+		 * each instruction it starts (a counting build) charges what ran,
+		 * and the shared loop adds the call itself to that (the dispute
+		 * over its count is the AOT lane's: the row says by how much). */
+		require(have.executed >= want.executed);
+#if AOT_TEST_COUNT_RETIRED
+		require(have.executed <= want.executed + 1);
+#endif
+		++compared;
+	}
+	require(compared == 4);
+}
+
+/* A step is the JIT's block, run in the call that found it: one call from the
+ * run of structure loads ends past all of them, as a call of the JIT alone
+ * does. */
+[[gnu::noinline]]
+void a_step_is_resolved_in_the_call_that_found_it(const LibraryImage &image)
+{
+	const auto bias = Fixture::bias;
+	Fixture ref{5611, image}, got{5612, image};
+	auto c = loop_case(5, bias, series_at, arena_base(bias));
+	c.kinds.assign(arena_pages + stack_pages, 2);
+	const auto want = first_block(ref, c, false);
+	aot::reset_stats();
+	const auto have = first_block(got, c, true);
+	const auto st = aot::stats();
+	std::fprintf(stderr, "step: jit alone event %d retired %zu pc %llx; "
+		"with rewritten code event %d retired %zu pc %llx, enters %llu "
+		"steps %llu\n", static_cast<int>(want.event), want.executed,
+		static_cast<unsigned long long>(want.cpu.pc),
+		static_cast<int>(have.event), have.executed,
+		static_cast<unsigned long long>(have.cpu.pc),
+		static_cast<unsigned long long>(st.enters),
+		static_cast<unsigned long long>(st.steps));
+	require(st.steps >= 1);
+	/* Past every load: the block that ends at the RET has run, and the call
+	 * ends where the JIT's own does, at the return address. */
+	require(have.executed >= want.executed);
+	require(have.cpu.pc == bias + stub_offset);
+	require(same_block(want, have));
+}
+
+/* The trap enables a write of the FPCR set are read before the instruction
+ * that follows it: with invalid-operation traps enabled, the addition of two
+ * infinities of opposite signs traps, whether the write was reached through
+ * rewritten code or not. */
+[[gnu::noinline]]
+void an_fpcr_write_enables_traps_for_the_next_instruction(
+	const LibraryImage &image)
+{
+	const auto bias = Fixture::bias;
+	Fixture ref{5621, image}, got{5622, image};
+	constexpr std::uint64_t plus_infinity = 0x7ff0'0000'0000'0000ULL,
+		minus_infinity = 0xfff0'0000'0000'0000ULL;
+	std::size_t trapped = 0;
+	for (const std::uint64_t enables : {0x100ULL, 0x0ULL, 0x8000ULL}) {
+		auto c = loop_case(7 + enables, bias, fpcr_at, arena_base(bias));
+		c.kinds.assign(arena_pages + stack_pages, 2);
+		c.cpu.registers[1] = enables;
+		std::memcpy(&c.cpu.vectors[0].bytes[0], &plus_infinity, 8);
+		std::memcpy(&c.cpu.vectors[1].bytes[0], &minus_infinity, 8);
+		aot::set_enabled(false);
+		const auto want = drive(ref.env, ref.arena, c, max_blocks);
+		require(want.done());
+		aot::reset_stats();
+		aot::set_enabled(true);
+		const auto have = drive(got.env, got.arena, c, aot_max_blocks);
+		aot::set_enabled(false);
+		const auto st = aot::stats();
+		std::fprintf(stderr, "fpcr write, enables %llx: jit alone event %d "
+			"syndrome %x, with rewritten code event %d syndrome %x, enters "
+			"%llu steps %llu\n", static_cast<unsigned long long>(enables),
+			static_cast<int>(want.last), want.end_syndrome,
+			static_cast<int>(have.last), have.end_syndrome,
+			static_cast<unsigned long long>(st.enters),
+			static_cast<unsigned long long>(st.steps));
+		require(same(want, have, c));
+		if (want.last == EngineEvent::floating_point_trap)
+			++trapped;
+		/* An enable the invalid operation does not use leaves the sum an
+		 * ordinary one. */
+		if (enables == 0x100)
+			require(want.last == EngineEvent::floating_point_trap);
+		else
+			require(want.last != EngineEvent::floating_point_trap);
+	}
+	require(trapped == 1);
+}
+
+/* An entry is refused while any vCPU holds a reservation: a block's stores
+ * are tracked then, rewritten code's are not. The run is the JIT's, and
+ * rewritten code is entered again once the reservation ends. */
+[[gnu::noinline]]
+void an_entry_is_refused_while_a_reservation_is_held(
+	const LibraryImage &image)
+{
+	const auto bias = Fixture::bias;
+	Fixture ref{5631, image}, held{5632, image}, freed{5633, image};
+	auto c = loop_case(77, bias, 0x1000, arena_base(bias));
+	c.cpu.registers[3] = 5000;
+	c.kinds.assign(arena_pages + stack_pages, 2);
+	aot::set_enabled(false);
+	const auto want = drive(ref.env, ref.arena, c, max_blocks);
+	require(want.done());
+	arm64::CpuState holder{};
+	require(arm64::begin_jit_reservation(holder));
+	aot::reset_stats();
+	aot::set_enabled(true);
+	const auto while_held = drive(held.env, held.arena, c, aot_max_blocks);
+	aot::set_enabled(false);
+	const auto refused = aot::stats();
+	arm64::end_jit_reservation(holder);
+	require(same(want, while_held, c));
+	std::fprintf(stderr, "reservation held: %llu entries, %llu refused\n",
+		static_cast<unsigned long long>(refused.enters),
+		static_cast<unsigned long long>(refused.refusals[5]));
+	require(refused.enters == 0);
+	require(refused.refusals[5] > 0);
+	aot::reset_stats();
+	aot::set_enabled(true);
+	const auto after = drive(freed.env, freed.arena, c, aot_max_blocks);
+	aot::set_enabled(false);
+	require(same(want, after, c));
+	require(aot::stats().enters > 0);
+	require(aot::stats().refusals[5] == 0);
+}
+
+/* A PC in AArch32 key form is the JIT's own fault, as it is without rewritten
+ * code, and nothing is looked up for it. */
+[[gnu::noinline]]
+void an_aarch32_key_is_never_entered(const LibraryImage &image)
+{
+	const auto bias = Fixture::bias;
+	Fixture ref{5641, image}, got{5642, image};
+	for (const auto key : {uml::cpu::arm64::aarch32::aarch32_key_bit,
+	     uml::cpu::arm64::aarch32::thumb_key_bit,
+	     uml::cpu::arm64::aarch32::a64_tbi_key_bit}) {
+		auto c = loop_case(9, bias, 0x1000, arena_base(bias));
+		c.kinds.assign(arena_pages + stack_pages, 2);
+		c.pc_offset |= key;
+		c.cpu.pc = bias + c.pc_offset;
+		const auto want = first_block(ref, c, false);
+		aot::reset_stats();
+		const auto have = first_block(got, c, true);
+		require(want.event == EngineEvent::memory_fault);
+		require(same_block(want, have));
+		require(aot::stats().enters == 0);
+	}
+}
+
+/* Two vCPUs on two JIT executors: one counts in a cell with a store-exclusive
+ * pair, which holds a reservation, and the other copies a few pages over and
+ * over with rewritten code. The count must be exact (a store of the copying
+ * vCPU is never lost to, or lets through, a store-exclusive), the copy must be
+ * the whole of its source, and neither may wait for the other: each ends. */
+[[gnu::noinline]]
+void a_reservation_and_a_long_copy_exclude_each_other(
+	const LibraryImage &image)
+{
+	constexpr std::uint64_t bias = 0x7183'0000'0000ULL;
+	constexpr unsigned long generation = 5651;
+	constexpr std::uint64_t iterations = 30000;
+	constexpr unsigned copies = 300;
+	constexpr std::size_t length = 4 * page_bytes - 0x200;
+	Copy text{generation, bias, image};
+	Arena arena{generation, arena_base(bias)};
+	for (std::size_t i = 0; i < arena.total(); ++i)
+		arena.set_kind(i, 2);
+	SplitMix fill{19};
+	arena.fill(fill);
+	StaticGuestMemory memory_count, memory_copy;
+	Executor counting, copying;
+	const auto base = arena_base(bias);
+	const auto cell = base + 0x100;
+	const auto source = base + page_bytes + 0x100;
+	const auto destination = base + 6 * page_bytes + 0x100;
+	const auto initial = cell_value(arena, 0x100);
+	const auto before = arena.snapshot();
+	aot::reset_stats();
+	aot::set_enabled(true);
+	auto counter = loop_case(31, bias, hammer_llsc, base);
+	counter.cpu.registers[0] = iterations;
+	counter.cpu.registers[2] = cell;
+	std::atomic<bool> go{false};
+	std::size_t copied = 0;
+	std::thread copier{[&] {
+		while (!go.load(std::memory_order_acquire))
+			std::this_thread::yield();
+		for (unsigned i = 0; i < copies; ++i) {
+			auto c = loop_case(32 + i, bias, mops_at + row_cpyf * mops_step,
+				base);
+			c.cpu.registers[0] = destination;
+			c.cpu.registers[1] = source;
+			c.cpu.registers[2] = length;
+			run_until_stub(copying, memory_copy, generation, c.cpu);
+			++copied;
+		}
+	}};
+	go.store(true, std::memory_order_release);
+	run_until_stub(counting, memory_count, generation, counter.cpu);
+	copier.join();
+	aot::set_enabled(false);
+	const auto st = aot::stats();
+	const auto after = arena.snapshot();
+	std::fprintf(stderr, "reservation and copy: count %llu of %llu, %zu "
+		"copies, enters %llu steps %llu refused for a reservation %llu\n",
+		static_cast<unsigned long long>(cell_value(arena, 0x100) - initial),
+		static_cast<unsigned long long>(iterations), copied,
+		static_cast<unsigned long long>(st.enters),
+		static_cast<unsigned long long>(st.steps),
+		static_cast<unsigned long long>(st.refusals[5]));
+	require(cell_value(arena, 0x100) - initial == iterations);
+	require(counter.cpu.registers[0] == 0);
+	require(copied == copies);
+	require(std::equal(after.begin() + (source - base),
+		after.begin() + (source - base) + length,
+		after.begin() + (destination - base)));
+	/* The source was nobody's to change, and the pages around the
+	 * destination stay as they were. */
+	require(std::equal(before.begin() + (source - base),
+		before.begin() + (source - base) + length,
+		after.begin() + (source - base)));
+	require(std::equal(before.begin() + (destination - base) + length,
+		before.begin() + 10 * page_bytes,
+		after.begin() + (destination - base) + length));
+	require(st.enters > 0);
+	require(st.poisoned <= 1);
+}
+
+/* The executors of a session are made after the session's choice and leave
+ * with it: the pool is drained when a session ends and holds no executor
+ * across the boundary, so a restart whose choice differs from the one before
+ * it never runs on an executor made under the other. */
+[[gnu::noinline]]
+void a_pooled_executor_takes_the_choice_of_its_session(
+	const LibraryImage &)
+{
+	for (const bool on : {false, true, false, true}) {
+		aot::set_enabled(on);
+		require(arm64::acquire_jit_cache_run_session());
+		const auto session = arm64::active_jit_executor_pool_session();
+		require(session != 0);
+		require(arm64::bind_jit_executor_pool_configuration(session, {}));
+		{
+			auto borrow = arm64::borrow_jit_executor(session);
+			require(static_cast<bool>(borrow));
+			require(borrow.executor().aot_selected() == on);
+		}
+		arm64::release_jit_cache_run_session();
+	}
+	aot::set_enabled(false);
+}
+
+/* A guest in an SME mode (SVCR.ZA or SM set) is the JIT's alone: its
+ * translation is keyed by the mode, and rewritten code knows nothing of the
+ * state the mode makes live. The same loop in mode zero, on the same executor,
+ * is entered. */
+[[gnu::noinline]]
+void a_guest_in_an_sme_mode_is_the_jits_alone(const LibraryImage &image)
+{
+	const auto bias = Fixture::bias;
+	Fixture f{5661, image};
+	auto host = uml::cpu::host_capabilities();
+	for (const auto feature : {uml::cpu::ArmFeature::sme,
+	     uml::cpu::ArmFeature::sme_f64f64, uml::cpu::ArmFeature::sme_i16i64})
+		host.supported.set(static_cast<std::size_t>(feature));
+	host.sme_svl_bytes = 64;
+	Executor executor{arm64::JitExecutorOptions{.host_capabilities = host}};
+	arm64::SmeRegisterFile registers{64};
+	std::array<std::uint64_t, 31> ends[2];
+	std::uint64_t entered[2];
+	for (const unsigned mode : {static_cast<unsigned>(arm64::svcr_za), 0U}) {
+		auto c = loop_case(77, bias, 0x1000, arena_base(bias));
+		c.cpu.registers[3] = 5000;
+		c.kinds.assign(arena_pages + stack_pages, 2);
+		c.cpu.pc = bias + c.pc_offset;
+		for (std::size_t i = 0; i < f.arena.total(); ++i)
+			f.arena.set_kind(i, c.kinds[i]);
+		SplitMix fill{c.seed};
+		f.arena.fill(fill);
+		warm_pages(f.env.memory, f.env.generation, f.arena);
+		auto cpu = c.cpu;
+		cpu.bind_sme_registers(registers);
+		cpu.defer_sme_load(nullptr, static_cast<std::uint8_t>(mode), 0);
+		aot::reset_stats();
+		aot::set_enabled(true);
+		EngineEvent event = EngineEvent::continued;
+		for (std::size_t blocks = 0; blocks < 100000 &&
+		     event == EngineEvent::continued; ++blocks)
+			event = run_selected(executor, f.env.memory,
+				f.env.generation, cpu).event;
+		aot::set_enabled(false);
+		require(event == EngineEvent::system_call);
+		entered[mode == 0] = aot::stats().enters;
+		ends[mode == 0] = cpu.registers;
+	}
+	std::fprintf(stderr, "sme mode: %llu entries in a mode, %llu in mode "
+		"zero\n", static_cast<unsigned long long>(entered[0]),
+		static_cast<unsigned long long>(entered[1]));
+	require(entered[0] == 0);
+	require(entered[1] > 0);
+	require(ends[0] == ends[1]);
 }
 
 /* The history the engine keeps for admission (the address a stepped
@@ -4618,7 +5130,7 @@ void a_stepped_fault_hint_survives_changes_as_a_hint_only(
 	};
 	/* Stop at the fault, change what is under it, resume there. */
 	const auto sequence = [&](Change change,
-	                          gadgets::GadgetExecutor &executor,
+	                          Executor &executor,
 	                          unsigned long id, std::size_t blocks) {
 		Environment env{id, bias, image};
 		Arena arena{id, base};
@@ -4668,7 +5180,7 @@ void a_stepped_fault_hint_survives_changes_as_a_hint_only(
 	};
 	/* What the engine does, on fresh guests, before AOT is on. */
 	aot::set_enabled(false);
-	gadgets::GadgetExecutor ref_executor;
+	Executor ref_executor;
 	std::array<Ending, changes> want;
 	for (std::size_t i = 0; i < changes; ++i)
 		want[i] = sequence(static_cast<Change>(i), ref_executor,
@@ -4682,7 +5194,7 @@ void a_stepped_fault_hint_survives_changes_as_a_hint_only(
 	require(!identical(want[nothing].ended, want[text_patched].ended));
 	require(!identical(want[nothing].ended, want[page_unmapped].ended));
 
-	gadgets::GadgetExecutor executor;
+	Executor executor;
 	aot::reset_stats();
 	aot::set_enabled(true);
 	for (std::size_t i = 0; i < changes; ++i) {
@@ -5266,7 +5778,22 @@ void memory_copy_and_set_faults_lie_on_the_stepped_trace(
 		require(same(stepped.result, have, c));
 		/* This case, and not another, ran in rewritten code and took the
 		 * fault in the host routine of its epilogue. */
-		require(after.enters == before.enters + 1);
+		/* The JIT's block at the epilogue ends there, so the RET after it is
+		 * an entry of its own. */
+		const auto entries = after.enters - before.enters;
+		if (entries < 1 || entries > (g_jit_executor ? 2U : 1U) ||
+		    after.mops_fault != before.mops_fault + 1) {
+			describe("the fault was not taken in rewritten code once", c);
+			std::fprintf(stderr, "  row %zu: enters %llu (was %llu), "
+				"mops faults %llu (was %llu), steps %llu (was %llu)\n", row,
+				static_cast<unsigned long long>(after.enters),
+				static_cast<unsigned long long>(before.enters),
+				static_cast<unsigned long long>(after.mops_fault),
+				static_cast<unsigned long long>(before.mops_fault),
+				static_cast<unsigned long long>(after.steps),
+				static_cast<unsigned long long>(before.steps));
+		}
+		require(entries >= 1 && entries <= (g_jit_executor ? 2U : 1U));
 		require(after.mops_fault == before.mops_fault + 1);
 		++(terminal ? terminal_cases : cases);
 	};
@@ -5303,7 +5830,7 @@ void memory_copy_and_set_faults_lie_on_the_stepped_trace(
 	 * host routine of the epilogue (checked case by case); a case the engine
 	 * ran alone would pass the trace check and say nothing about rewritten
 	 * code. */
-	require(st.enters == cases);
+	require(st.enters >= cases && st.enters <= (g_jit_executor ? 2 : 1) * cases);
 	require(st.mops_fault == cases);
 	/* Runs that end at a fault no page repairs: the destination or the source
 	 * runs past the last page of the arena. The state of that fault is the
@@ -5429,7 +5956,7 @@ struct Flipped final {
 	aot::reset_stats();
 	aot::set_enabled(true);
 	/* The entry is chosen when the engine is made. */
-	auto engine = arm64::detail::make_gadget_engine({});
+	auto engine = make_engine();
 	auto cpu = c.cpu;
 	uml::cpu::ExecutionRequest request{
 		.cpu = cpu,
@@ -5516,7 +6043,7 @@ void interrupt_flips_leave_the_engine_on_the_stepped_trace(
 			const auto target = snapshot_of(out.stopped,
 				hash_bytes(out.stopped_memory));
 			Fixture step{++generation, image};
-			const auto cap = (after + within + 2) * entry_bound + 64;
+			const auto cap = (after + within + 2) * entry_bound() + 64;
 			const auto at = step_to(step.env, step.arena, c, cap, target);
 			if (at == SIZE_MAX) {
 				describe("an interrupt exit is off the stepped trace", c);
@@ -5581,7 +6108,7 @@ void a_stop_takes_effect_within_one_run_block(
 				plan.delay_ns);
 			require(false);
 		}
-		require(out.longest_entry <= entry_bound);
+		require(out.longest_entry <= entry_bound());
 		latest = std::max(latest, out.polls_total - plan.after);
 		waited += out.polls_total == plan.after + plan.within ? 1 : 0;
 	}
@@ -5664,7 +6191,7 @@ bool breakpoint_on_a_running_loop(const LibraryImage &image,
 	require(entered_after <= 1);
 	const auto target = snapshot_of(cpu, hash_bytes(got.arena.snapshot()));
 	Fixture step{generation + 1000, image};
-	const auto cap = (park_at + 2) * entry_bound + 64;
+	const auto cap = (park_at + 2) * entry_bound() + 64;
 	if (step_to(step.env, step.arena, race, cap, target) == SIZE_MAX) {
 		describe("the breakpoint stop is off the stepped trace", race);
 		std::fprintf(stderr, "  pc %llx x0 %llx, published after %zu blocks\n",
@@ -5929,13 +6456,13 @@ void the_dispatch_choice_is_made_when_the_executor_is_made(
 		return aot::stats().enters;
 	};
 	aot::set_enabled(false);
-	GadgetExecutor made_off;
+	Executor made_off;
 	require(!made_off.aot_selected());
-	auto off = arm64::detail::make_gadget_engine({});
+	auto off = make_engine();
 	aot::set_enabled(true);
-	GadgetExecutor made_on;
+	Executor made_on;
 	require(made_on.aot_selected());
-	auto on = arm64::detail::make_gadget_engine({});
+	auto on = make_engine();
 	const auto off_while_on = entries(*off);
 	const auto on_while_on = entries(*on);
 	aot::set_enabled(false);
@@ -6043,7 +6570,7 @@ std::size_t code_synchronization_in_rewritten_code(const LibraryImage &image,
 			require(darwin_uml_static_vm_activate(active) == 0);
 			aot::reset_stats();
 			aot::set_enabled(true);
-			auto engine = arm64::detail::make_gadget_engine({});
+			auto engine = make_engine();
 			uml::cpu::ExecutionRequest request{
 				.cpu = cpu,
 				.memory = f.env.memory,
@@ -6169,6 +6696,26 @@ void report_host_fault(int signal, siginfo_t *info, void *context)
 	_exit(99);
 }
 
+/* Whether a row is named by `--rows`: any of its comma-separated parts is
+ * a part of the row's call. */
+[[nodiscard]] bool row_selected(const std::string &rows,
+	std::string_view call)
+{
+	if (rows.empty())
+		return true;
+	std::string_view rest{rows};
+	while (!rest.empty()) {
+		const auto comma = rest.find(',');
+		const auto part = rest.substr(0, comma);
+		if (!part.empty() && call.find(part) != std::string_view::npos)
+			return true;
+		if (comma == std::string_view::npos)
+			break;
+		rest.remove_prefix(comma + 1);
+	}
+	return false;
+}
+
 int main(int argc, char **argv)
 {
 	if (std::getenv("AOT_TRACE") != nullptr) {
@@ -6181,6 +6728,14 @@ int main(int argc, char **argv)
 	}
 	const uml::testing::RuntimeTestRoute runtime_route;
 	const auto cfg = config(argc, argv);
+	if (g_jit_executor) {
+		/* The JIT's executors share a cache budget the process sets: room
+		 * for the most that live at once (a reference and a run's executor
+		 * per fixture, a few fixtures, the vCPU rows), at their cap. */
+		constexpr std::size_t executors = 16;
+		require(arm64::set_jit_cache_budget(
+			executors * 256U * 1024U * 1024U, executors));
+	}
 	const auto libraries = load_libraries(cfg.libraries);
 	/* The diagnostics report keeps its per-library counters in tables of 64:
 	 * a 65th unit would run uncounted, and a library the guest runs but the
@@ -6207,6 +6762,7 @@ int main(int argc, char **argv)
 		randomize_fp_state(c);
 		return diagnose(c, image, bias) ? 0 : 1;
 	}
+	std::size_t rows_run = 0;
 	bool scenarios_done = false;
 	std::size_t code_synchronization_sites_seen = 0;
 	/* libz when the build holds it (some scenarios name its functions),
@@ -6218,9 +6774,67 @@ int main(int argc, char **argv)
 			break;
 		}
 	}
+	/* A scenario of the fixture library, run unless `--rows` names others. */
+#define AOT_ROW(call) \
+	do { \
+		if (row_selected(cfg.rows, #call)) { \
+			++rows_run; \
+			call; \
+		} \
+	} while (0)
+	const auto fixture_rows = [&](const LibraryImage &image,
+	                              const std::vector<Function> &functions) {
+		AOT_ROW(loop_through_another_range(image, functions));
+		AOT_ROW(code_change_in_the_dispatch_window(image, functions, false));
+		AOT_ROW(code_change_in_the_dispatch_window(image, functions, true));
+		AOT_ROW(edges_into_a_page_that_differs(image));
+		AOT_ROW(edges_into_a_page_that_matches(image));
+		AOT_ROW(next_page_changes_after_its_neighbour_was_compared(image));
+		AOT_ROW(edge_into_another_instance(image));
+		AOT_ROW(atomics_are_shared_between_aot_and_engine(image));
+		AOT_ROW(cas_outcomes_and_permissions(image));
+		AOT_ROW(misaligned_cas_follows_the_profile(image));
+		AOT_ROW(more_instances_than_the_binder_holds(image));
+		AOT_ROW(a_dropped_binder_gives_back_its_page_states(image));
+		AOT_ROW(code_change_history_overflows(image, functions));
+		AOT_ROW(a_changed_bit_anywhere_in_a_page_is_refused(image, functions));
+		AOT_ROW(a_shootdown_reaches_a_native_loop(image));
+		AOT_ROW(memory_copy_and_set_match_the_engine(image));
+		AOT_ROW(memory_copy_and_set_started_at_the_epilogue(image));
+		AOT_ROW(memory_copy_and_set_faults_lie_on_the_stepped_trace(image));
+		AOT_ROW(structure_accesses_over_a_boundary_match_the_engine(image));
+		AOT_ROW(accesses_over_a_boundary_match_the_engine(image));
+		AOT_ROW(short_entries_are_left_to_the_engine(image));
+		AOT_ROW(a_series_of_entries_is_cut_off_at_its_cap(image));
+		AOT_ROW(a_system_call_retires_what_the_executor_alone_retires(image));
+		if (g_jit_executor) {
+			AOT_ROW(a_step_is_resolved_in_the_call_that_found_it(image));
+			AOT_ROW(an_fpcr_write_enables_traps_for_the_next_instruction(image));
+			AOT_ROW(an_entry_is_refused_while_a_reservation_is_held(image));
+			AOT_ROW(an_aarch32_key_is_never_entered(image));
+			AOT_ROW(a_reservation_and_a_long_copy_exclude_each_other(image));
+			AOT_ROW(a_pooled_executor_takes_the_choice_of_its_session(image));
+			AOT_ROW(a_guest_in_an_sme_mode_is_the_jits_alone(image));
+		}
+		AOT_ROW(admission_history_survives_changes_as_a_hint_only(image));
+		AOT_ROW(a_stepped_fault_hint_survives_changes_as_a_hint_only(image));
+		AOT_ROW(rewritten_code_stays_within_a_stack_budget(image));
+		AOT_ROW(interrupt_flips_leave_the_engine_on_the_stepped_trace(image));
+		AOT_ROW(a_stop_takes_effect_within_one_run_block(image));
+		AOT_ROW(a_breakpoint_published_through_the_bridge_stops_rewritten_code(image));
+		AOT_ROW(a_page_without_the_immutable_fact_is_not_run_natively(image));
+		AOT_ROW(the_dispatch_choice_is_made_when_the_executor_is_made(image));
+	};
+#undef AOT_ROW
+	/* The binder's own bound does not depend on the executor or a library of
+	 * the build's: one run of it, with the scenarios of the whole set. */
 	for (const auto &file : libraries) {
 		if (cfg.library >= 0 &&
 		    static_cast<long>(file.index) != cfg.library)
+			continue;
+		/* The rows are the fixture library's. */
+		if ((!cfg.rows.empty() || cfg.fixture_only) &&
+		    !file.guest.ends_with("/libaotfixture.so"))
 			continue;
 		const auto image = load_library(file.host);
 		g_sites_image = &image;
@@ -6233,6 +6847,11 @@ int main(int argc, char **argv)
 			1, functions.size() / cfg.sample);
 		for (std::size_t i = 0; i < functions.size(); i += stride)
 			sample.push_back(functions[i]);
+		if (!cfg.rows.empty()) {
+			if (file.guest.ends_with("/libaotfixture.so"))
+				fixture_rows(image, functions);
+			continue;
+		}
 		if (cfg.words_only) {
 			words_the_engine_rejects_are_left_to_it(image, functions,
 				load_steps(cfg.steps, file.index));
@@ -6283,7 +6902,7 @@ int main(int argc, char **argv)
 		require(st.poisoned == 0);
 		/* No entry ran longer than the budget allows (counted one
 		 * instruction at a time with UML_AOT_COUNT_RETIRED). */
-		require(st.max_retired <= entry_bound);
+		require(st.max_retired <= entry_bound());
 		/* Both entry refusals are exercised by every library's cases. */
 		require(st.refusals[1] > 0);
 		require(st.refusals[3] > 0);
@@ -6326,37 +6945,7 @@ int main(int argc, char **argv)
 			/* Every library of the tree has its entry table: none was left
 			 * to the engine (the blob header's count). */
 			require(ps.libraries_refused == 0);
-			loop_through_another_range(image, functions);
-			code_change_in_the_dispatch_window(image, functions, false);
-			code_change_in_the_dispatch_window(image, functions, true);
-			edges_into_a_page_that_differs(image);
-			edges_into_a_page_that_matches(image);
-			next_page_changes_after_its_neighbour_was_compared(image);
-			edge_into_another_instance(image);
-			atomics_are_shared_between_aot_and_engine(image);
-			cas_outcomes_and_permissions(image);
-			misaligned_cas_follows_the_profile(image);
-			more_instances_than_the_binder_holds(image);
-			a_dropped_binder_gives_back_its_page_states(image);
-			code_change_history_overflows(image, functions);
-			a_changed_bit_anywhere_in_a_page_is_refused(image, functions);
-			a_shootdown_reaches_a_native_loop(image);
-			memory_copy_and_set_match_the_engine(image);
-			memory_copy_and_set_started_at_the_epilogue(image);
-			memory_copy_and_set_faults_lie_on_the_stepped_trace(image);
-			structure_accesses_over_a_boundary_match_the_engine(image);
-			accesses_over_a_boundary_match_the_engine(image);
-			short_entries_are_left_to_the_engine(image);
-			a_series_of_entries_is_cut_off_at_its_cap(image);
-			admission_history_survives_changes_as_a_hint_only(image);
-			a_stepped_fault_hint_survives_changes_as_a_hint_only(image);
-			rewritten_code_stays_within_a_stack_budget(image);
-			interrupt_flips_leave_the_engine_on_the_stepped_trace(image);
-			a_stop_takes_effect_within_one_run_block(image);
-			a_breakpoint_published_through_the_bridge_stops_rewritten_code(
-				image);
-			a_page_without_the_immutable_fact_is_not_run_natively(image);
-			the_dispatch_choice_is_made_when_the_executor_is_made(image);
+			fixture_rows(image, functions);
 		}
 		words_the_engine_rejects_are_left_to_it(image, functions,
 			load_steps(cfg.steps, file.index));
@@ -6389,13 +6978,19 @@ int main(int argc, char **argv)
 			two_vcpus(image, sample);
 		}
 	}
+	if (!cfg.rows.empty()) {
+		/* A name that matches no row is a mistake, not a pass. */
+		std::fprintf(stderr, "rows: %zu run\n", rows_run);
+		require(rows_run != 0);
+		return 0;
+	}
 	/* The release's own libraries hold IC IVAU (the instruction cache flush
 	 * of the runtime's JIT); a set with none leaves the row nothing to judge. */
-	if (cfg.library < 0 && !cfg.words_only)
+	if (cfg.library < 0 && !cfg.words_only && !cfg.fixture_only)
 		require(code_synchronization_sites_seen != 0);
 	if (cfg.code_synchronize_only)
 		return 0;
-	if (libraries.size() > 1 && cfg.library < 0) {
+	if (libraries.size() > 1 && cfg.library < 0 && !cfg.fixture_only) {
 		/* The scenario library and the one listed after it. */
 		std::size_t at = 0;
 		while (libraries[at].index != scenario_index)

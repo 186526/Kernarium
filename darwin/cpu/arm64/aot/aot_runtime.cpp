@@ -334,7 +334,7 @@ std::atomic<std::uint64_t> binds{0}, verifications{0}, pages_hashed{0},
 	instance_page_bytes{0}, instance_page_bytes_peak{0}, binder_bytes{0},
 	page_lookups{0}, page_slot_fills{0}, page_slot_conflicts{0},
 	page_slots_filled{0};
-std::array<std::atomic<std::uint64_t>, 5> refusals{};
+std::array<std::atomic<std::uint64_t>, 6> refusals{};
 /* The guest addresses AOT code stepped at most: library << 40 | offset. */
 constexpr std::size_t step_slots = 32768;
 std::array<std::atomic<std::uint64_t>, step_slots> step_key{};
@@ -845,10 +845,10 @@ void write_report() noexcept
 		get(counters::audit_detail_count[3]),
 		get(counters::audit_detail_expected[3]));
 	std::fprintf(file, "refused tbi %llu sp %llu exclusive %llu fp %llu "
-		"short %llu\n",
+		"short %llu store_tracking %llu\n",
 		get(counters::refusals[0]), get(counters::refusals[1]),
 		get(counters::refusals[2]), get(counters::refusals[3]),
-		get(counters::refusals[4]));
+		get(counters::refusals[4]), get(counters::refusals[5]));
 	std::fprintf(file, "find");
 	for (std::size_t kind = 0; kind < counters::find_results.size(); ++kind)
 		std::fprintf(file, " %s %llu", find_result_name(kind),
@@ -868,7 +868,8 @@ void write_report() noexcept
 	{
 		constexpr const char *reasons[] = {"retry", "exclusive_monitor",
 			"tbi_disabled", "sp_misaligned", "fp_environment",
-			"short_entry", "not_ready", "uncovered", "poisoned",
+			"short_entry", "store_tracking", "not_ready", "uncovered",
+			"poisoned",
 			"unverified", "no_entry", "stale", "mutable_page",
 			"no_progress"};
 		for (std::size_t reason = 0; reason < counters::engine_reason_count;

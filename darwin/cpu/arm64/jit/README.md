@@ -91,6 +91,19 @@ records the store's range only after a host store that succeeded. A run the
 decoder or the pool of seven scratch registers cannot take is a block of one
 semantic instruction. `jit_compiler_exclusive_run.cpp` states what fuses.
 
+## Ahead-of-time code
+
+A64 dispatch runs the AOT series of entries
+([`docs/architecture.md`](../../../../docs/architecture.md#ahead-of-time-code))
+after the single-step and trapped-FP checks and before the block lookup, in
+`run_block_body<true>`, which the engine picks once per run when the executor
+was made with the component on. The host (`AotHost`) lends the series three
+things the JIT owns: the block store publication an entry runs inside (refused
+while any vCPU holds a reservation, as a tracked block would be), the TLB, and
+`resolve_aot_step`, which runs the JIT's one block at the PC with chaining
+stopped (`unlinked_chain_selector`) so the series ends after a step. A32 and
+T32 never reach it, and neither does a guest in an SME mode.
+
 ## Streaming mode
 
 The JIT follows the streaming-mode rules that the

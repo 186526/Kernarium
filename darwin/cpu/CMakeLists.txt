@@ -534,7 +534,18 @@ function(_uml_add_jit_executor TARGET DIAGNOSTICS)
         uml_arm64_jit
         uml_arm64_execution_helpers)
     target_compile_definitions(${TARGET} PRIVATE
-        UML_JIT_RUNTIME_DIAGNOSTICS=${DIAGNOSTICS})
+        UML_JIT_RUNTIME_DIAGNOSTICS=${DIAGNOSTICS}
+        UML_AOT=$<BOOL:${UML_AOT}>)
+    # The executor enters rewritten code (cpu/arm64/aot), and a diagnostics
+    # build of the component carries the hooks that count it.
+    if(UML_AOT)
+        get_property(_aot_runtime GLOBAL PROPERTY UML_AOT_RUNTIME_TARGET)
+        target_link_libraries(${TARGET} PUBLIC ${_aot_runtime})
+        if(UML_AOT_DIAGNOSTICS)
+            target_compile_definitions(${TARGET} PRIVATE
+                UML_AOT_DIAGNOSTICS=1)
+        endif()
+    endif()
 endfunction()
 
 _uml_add_jit_executor(uml_arm64_jit_executor 0)
@@ -638,6 +649,8 @@ _uml_add_cpu_objects(uml_arm64_jit_engine native
 target_link_libraries(uml_arm64_jit_engine PUBLIC
     uml_arm64_jit
     uml_arm64_jit_executor)
+target_compile_definitions(uml_arm64_jit_engine PRIVATE
+    UML_AOT=$<BOOL:${UML_AOT}>)
 
 _uml_add_cpu_objects(uml_cpu_engine_factory mixed engine_factory.cpp)
 target_link_libraries(uml_cpu_engine_factory PUBLIC

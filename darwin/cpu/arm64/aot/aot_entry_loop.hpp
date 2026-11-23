@@ -27,16 +27,17 @@
  *       The budget units one series may charge before it returns to the
  *       engine, which bounds how long a vCPU goes without polling for an
  *       interrupt.
- *   ::uml::memory::Tlb &tlb()
  *   void *execution_context()
  *       The executor's own, which the binder and the sequence reads use.
  *   bool single_step() const
- *   EnterResult enter(CpuState &, const Hit &, budget, const CrossTable &)
+ *   std::optional<EnterResult> enter(CpuState &, const Hit &, budget,
+ *                                    const CrossTable &)
  *       Enters rewritten code (aot::enter), inside whatever the executor
- *       publishes around a store.
+ *       publishes around a store; nothing when the executor cannot take the
+ *       entry now (the series ends and the engine runs its block).
  *   StepResult step(CpuState &, StaticGuestMemory &, std::size_t &retired)
- *       Runs the one instruction rewritten code left to the engine and says
- *       how the series goes on.
+ *       Runs the instruction rewritten code left to the engine, or the block
+ *       at it, and says how the series goes on.
  *
  * The component includes no engine: the host is the one place that names
  * one. */
@@ -191,15 +192,23 @@ public:
 #endif
 				break;
 			}
-			++entered;
 			const auto start = cpu.pc;
 			/* Rewritten code reads and writes the vector registers in
 			 * place. */
 			cpu.access_fp_state();
 			cpu.gadget_indirect_miss = nullptr;
-			const auto result = host.enter(cpu, hit,
+			const auto entering = host.enter(cpu, hit,
 				Host::entry_budget() - total,
 				state.binder.cross(generation, code_changes));
+			if (!entering) {
+				note_refusal(Refusal::store_tracking);
+#if UML_AOT_DIAGNOSTICS
+				give_up = diag::EngineReason::store_tracking;
+#endif
+				break;
+			}
+			++entered;
+			const auto result = *entering;
 			total += static_cast<std::size_t>(result.retired);
 			if (shorty.pc != start) {
 				shorty.pc = start;

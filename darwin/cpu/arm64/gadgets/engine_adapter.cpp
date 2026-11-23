@@ -12,22 +12,6 @@
 namespace uml::cpu::arm64::detail {
 namespace {
 
-#if UML_AOT
-/* A64 blocks with the ahead-of-time step in front of each
- * (GadgetExecutor::run_aot_block). */
-struct AotEntry : A64Entry {
-	template<typename Executor>
-	[[nodiscard]] static EngineEvent run_block(
-		Executor &executor, CpuState &cpu,
-		::uml::memory::StaticGuestMemory &memory,
-		unsigned long generation, std::size_t &instructions)
-	{
-		return executor.run_aot_block(
-			cpu, memory, generation, instructions);
-	}
-};
-#endif
-
 class GadgetEngine final : public CpuEngine {
 public:
 	explicit GadgetEngine(EngineConfiguration configuration)
