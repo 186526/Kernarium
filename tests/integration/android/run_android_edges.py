@@ -1145,12 +1145,25 @@ def check_verification(run: Run) -> None:
     run.note("verification: the shifted shape is answered after the display shows it")
 
 
+def boot_without_changes(run: Run) -> None:
+    """Starts the guest until a boot in which the helper has answered no request: the boot's budget of changes is then
+    CHURN_CHANGES whatever ran before. A request an earlier check left unanswered is applied at the next boot, in the helper's
+    budget and not in the runner's count; the boot after that one holds no such request."""
+    for _ in range(2):
+        restart(run)
+        answer = parse_answer(run.edges.property())
+        if pending_lines(run.guest) == 0 and answer is not None and answer["id"] == "boot":
+            return
+    raise Failure(f"the helper answered a request before the check began, in two boots in a row: {run.edges.property()!r}")
+
+
 def check_churn(run: Run) -> None:
     """Two shapes alternated every 6 s: commits at least 5 s apart, CHURN_CHANGES real changes verify (a trial counts its
-    rollback, so the 12th is refused), and what is in force stays. The first shape is the one that is not in force."""
+    rollback, so the 12th is refused), and what is in force stays. The first shape is the one that is not in force. The
+    check starts from a boot in which the helper has changed nothing, so that its count is the helper's."""
     if run.display.name != "phone":
         return
-    restart(run)
+    boot_without_changes(run)
     shapes = ["top=0,28,189,73 bottom=322,68 rt=124 rb=124 pad=37", "top=3,28,189,73 bottom=322,68 rt=124 rb=124 pad=37"]
     boot = parse_answer(run.edges.property())
     if boot is not None and boot["digest"] == digest_of(shapes[0]):

@@ -1489,6 +1489,78 @@ class KillInATrialTests(unittest.TestCase):
         self.assertLess(result.clock.now - 1000.0, 130.0)
 
 
+class ChurnCheckTests(unittest.TestCase):
+    """check_churn starts from a boot in which the helper has answered no request, whatever ran before it."""
+
+    def run_the_check(self, leftovers: list[int]):
+        """`leftovers[i]` is the number of requests the helper's log shows answered after the i-th restart of the guest (a
+        request an earlier check left unanswered is applied at the boot that follows)."""
+        clock = FakeClock()
+        events: list[str] = []
+        state = {"left": 0}
+        leftovers = list(leftovers)
+
+        class Edges:
+            commit_times: list[float] = []
+
+            def property(self):
+                if state["left"]:
+                    return "v=1 n=00000ce1 g=7 d=e7738a18 s=applied"
+                return "v=1 n=boot g=- d=0a829a34 s=applied"
+
+            def apply(self, body):
+                events.append("apply")
+                if len(self.commit_times) >= runner.CHURN_CHANGES:
+                    return runner.Answered("x", 1, None, 0.1, "v=1 n=x g=1 d=- s=refused:busy", clock.now)
+                self.commit_times.append(clock.now)
+                return runner.Answered("x", 1, None, 0.1, "v=1 n=x g=1 d=0a829a34 s=applied", clock.now)
+
+        edges = Edges()
+        edges.commit_times = []
+
+        def restart(r, settle=True, stop_at=None):
+            events.append("restart")
+            edges.commit_times.clear()
+            state["left"] = leftovers.pop(0)
+
+        notes: list[str] = []
+        run = types.SimpleNamespace(display=PHONE, guest=types.SimpleNamespace(), edges=edges, note=notes.append)
+        saved = (runner.restart, runner.pending_lines, runner.settles_to, runner.time)
+        runner.restart = restart
+        runner.pending_lines = lambda guest: state["left"]
+        runner.settles_to = lambda *a, **k: events.append("settled")
+        runner.time = clock.namespace()
+        failure = None
+        try:
+            try:
+                runner.check_churn(run)
+            except runner.Failure as problem:
+                failure = problem
+        finally:
+            runner.restart, runner.pending_lines, runner.settles_to, runner.time = saved
+        return events, notes, failure
+
+    def test_a_boot_in_which_the_helper_answered_nothing_is_used_as_it_is(self) -> None:
+        events, notes, failure = self.run_the_check([0])
+        self.assertIsNone(failure)
+        self.assertEqual(events.count("restart"), 1)
+        self.assertEqual(events.count("apply"), runner.CHURN_CHANGES + 1)
+        self.assertIn("churn:", notes[-1])
+
+    def test_a_request_left_by_an_earlier_check_is_cleared_by_one_more_boot_before_the_count_starts(self) -> None:
+        events, notes, failure = self.run_the_check([1, 0])
+        self.assertIsNone(failure)
+        self.assertEqual(events[:2], ["restart", "restart"])
+        self.assertEqual(events.count("apply"), runner.CHURN_CHANGES + 1)
+
+    def test_a_boot_that_keeps_having_a_request_applied_fails_the_check_before_any_change(self) -> None:
+        events, notes, failure = self.run_the_check([1, 1])
+        self.assertIsNotNone(failure)
+        self.assertIn("answered a request before the check began", str(failure))
+        self.assertNotIn("apply", events)
+        self.assertEqual(events.count("restart"), 2)
+
+
 class RotationTests(unittest.TestCase):
     SHAPE = runner.Shape("island", "phone", "top=0,28,189,73 bottom=322,68 rt=124 rb=124 pad=37", "", "0a829a34", "", None)
 
