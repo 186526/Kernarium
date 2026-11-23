@@ -45,10 +45,11 @@ interface EdgesPorts {
     /** A display listener that was registered before a commit, so that no change after it is missed. */
     interface Verification {
         /**
-         * Waits up to the timeout for the display to show the shape and returns null when it does, else what differed
-         * at the last reading. Reads once as soon as it is called, then on each display change.
+         * Waits up to the timeout for the display to show the target and returns {@link EdgesVerifier.Result#OK} when
+         * it does, else what differed at the last reading, or that the body does not fit the mode the display is in.
+         * Reads once as soon as it is called, then on each display change.
          */
-        String await(EdgesShape.Shape shape, long timeoutMillis);
+        EdgesVerifier.Result await(EdgesVerifier.Target target, long timeoutMillis);
 
         /** Unregisters the listener; safe after {@link #await} and more than once. */
         void close();
@@ -98,6 +99,6 @@ interface EdgesPorts {
      */
     void commit(String enable, String disable) throws EdgesException;
 
-    /** Whether the display shows the shape now, waiting up to the timeout for it; null when it does. */
-    String check(EdgesShape.Shape shape, long timeoutMillis);
+    /** Whether the display shows the target now, waiting up to the timeout for it. */
+    EdgesVerifier.Result check(EdgesVerifier.Target target, long timeoutMillis);
 }

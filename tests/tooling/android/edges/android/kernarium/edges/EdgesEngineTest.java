@@ -1,9 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 package android.kernarium.edges;
 
-import java.util.ArrayList;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Paths;
 import java.util.Arrays;
-import java.util.List;
+import java.util.HashMap;
+import java.util.Map;
 
 /**
  * The helper's logic against a fake overlay manager, a fake display and a fake clock: the answered-id test, checks
@@ -103,11 +107,14 @@ public final class EdgesEngineTest {
         rig.engine.run();
         same(final_, rig.ports.answer, "restored after a restart");
         same(1, writesPending(rig), "no `pending` after a restart either");
-        // The persisted request is not asked again after a boot, because the boot clears what lasts one boot, and a
-        // boot never commits one: the commit count stays.
+        // The persisted request is not asked again after a boot: the answered id outlives it.
         rig.ports.boot = "boot-2";
         rig.engine.onBoot();
         same(commits, rig.ports.count("commit"), "a boot never commits a request");
+        int bootWrites = rig.ports.answers.size();
+        rig.engine.run();
+        same(commits, rig.ports.count("commit"), "a bare notification after a boot commits nothing");
+        same(bootWrites, rig.ports.answers.size(), "and writes nothing, not even the old final answer");
         // A syntax refusal is written once, not at every notification.
         rig.ports.request = "garbage";
         rig.engine.run();
@@ -238,25 +245,26 @@ public final class EdgesEngineTest {
         Rig rig = new Rig();
         long start = rig.ports.clock;
         String[] bodies = {ISLAND, ISLAND_RIGHT};
-        for (int i = 0; i < 12; i++) {
+        // A trial counts its enable and the rollback it may need, so the limit of 12 holds 11 changes that succeed.
+        for (int i = 0; i < 11; i++) {
             same("applied", rig.apply(bodies[i % 2]), "change " + (i + 1));
             rig.ports.clock += 6000;
         }
         for (int i = 1; i < rig.ports.commitTimes.size(); i++) {
             check(rig.ports.commitTimes.get(i) - rig.ports.commitTimes.get(i - 1) >= 5000, "commits are at least 5 s apart");
         }
-        String thirteenth = rig.apply(bodies[0]);
-        same("refused:busy", thirteenth, "two shapes alternated every 6 s reach the limit at the 13th change");
-        same("edges_b", rig.state2().goodSlot(), "the last verified shape stays");
+        String twelfth = rig.apply(bodies[1]);
+        same("refused:busy", twelfth, "two shapes alternated every 6 s reach the limit at the 12th change");
+        same("edges_a", rig.state2().goodSlot(), "the last verified shape stays");
         // The limit lifts as the oldest activation leaves the window.
         long oldest = rig.ports.commitTimes.get(0);
         rig.ports.clock = oldest + EdgesState.CHURN_WINDOW_MILLIS - 1;
-        same("refused:busy", rig.apply(bodies[0]), "still busy while the oldest is inside the window");
+        same("refused:busy", rig.apply(bodies[1]), "still busy while the oldest is inside the window");
         rig.ports.clock = oldest + EdgesState.CHURN_WINDOW_MILLIS + 1;
-        same("applied", rig.apply(bodies[0]), "free again once the oldest has left");
+        same("applied", rig.apply(bodies[1]), "free again once the oldest has left");
         check(rig.ports.clock > start, "the clock moved");
 
-        // Rollbacks count: a failed trial is two activations.
+        // A failed trial is two activations.
         Rig fails = new Rig();
         String[] distinct = new String[7];
         for (int i = 0; i < distinct.length; i++) {
@@ -273,7 +281,7 @@ public final class EdgesEngineTest {
         Rig wait = new Rig();
         wait.apply(ISLAND);
         long t = wait.ports.clock;
-        String first = wait.send("a", ISLAND_RIGHT);
+        wait.send("a", ISLAND_RIGHT);
         same("applied", wait.state(), "an apply right after the first");
         check(wait.ports.clock - t >= 5000 - 1, "it waited for the 5 s window: " + (wait.ports.clock - t));
         // Newest replaces: the key changes while the apply waits.
@@ -294,12 +302,93 @@ public final class EdgesEngineTest {
         check(replace.ports.answer.contains("n=" + second) && replace.ports.answer.endsWith("s=applied"), "the newer request is applied: " + replace.ports.answer);
         same(commits + 1, replace.ports.count("commit"), "one commit for the two requests");
         // The commit times live in the state and are cleared at a boot.
-        check(replace.state2().activations(replace.ports.clock) > 0, "activations are counted in the state");
+        String boot = replace.ports.boot;
+        check(replace.state2().activations(replace.ports.clock, boot) > 0, "activations are counted in the state");
         replace.ports.boot = "boot-2";
         replace.engine.onBoot();
-        same(0, replace.state2().activations(replace.ports.clock), "cleared at boot");
-        same(-1L, replace.state2().lastCommit(), "the last commit time is cleared at boot");
+        same(0, replace.state2().activations(replace.ports.clock, "boot-2"), "cleared at boot");
+        same(-1L, replace.state2().lastCommit("boot-2", replace.ports.clock), "the last commit time is cleared at boot");
         check(replace.state2().goodSlot() != null, "the slot in force survives the boot");
+    }
+
+    /** The most activations the state ever held, over a run of trials that mix successes and failures. */
+    private static int mostActivations(Rig rig, int trials, boolean failEvery, long step) {
+        int most = 0;
+        for (int i = 0; i < trials; i++) {
+            rig.ports.forcedMismatch = failEvery && i % 3 == 2 ? "no" : null;
+            rig.apply("top=" + (i % 40) + ",28,189,73 bottom=322,68 rt=124 rb=124 pad=37");
+            most = Math.max(most, rig.state2().activations(rig.ports.clock, rig.ports.boot));
+            rig.ports.clock += step;
+        }
+        return most;
+    }
+
+    // ---- review R2: every commit is counted before it is made, and the rollback is reserved
+    private static void reservation() {
+        String[] bodies = {ISLAND, ISLAND_RIGHT};
+        // Ten changes in the window, then a trial that fails verification: enable and rollback make twelve.
+        Rig ten = new Rig();
+        for (int i = 0; i < 10; i++) {
+            same("applied", ten.apply(bodies[i % 2]), "change " + (i + 1));
+            ten.ports.clock += 6000;
+        }
+        same(10, ten.state2().activations(ten.ports.clock, ten.ports.boot), "ten changes are counted");
+        ten.ports.forcedMismatch = "no";
+        same("error:verify", ten.apply(CORNERS), "the eleventh shape fails verification");
+        same(12, ten.state2().activations(ten.ports.clock, ten.ports.boot), "enable and rollback are both counted, twelve");
+        check(ten.ports.enabledSlot() != null && ten.state2().trial() == null, "the rollback went through at the limit");
+        ten.ports.forcedMismatch = null;
+        ten.ports.clock += 6000;
+        same("refused:busy", ten.apply(ISLAND), "and the next is refused");
+        // Eleven in the window: a trial is not started, because its rollback would be the thirteenth.
+        Rig eleven = new Rig();
+        for (int i = 0; i < 11; i++) {
+            same("applied", eleven.apply(bodies[i % 2]), "change " + (i + 1));
+            eleven.ports.clock += 6000;
+        }
+        eleven.ports.forcedMismatch = "no";
+        int commits = eleven.ports.count("commit");
+        same("refused:busy", eleven.apply(CORNERS), "eleven changes: no trial is started");
+        same(commits, eleven.ports.count("commit"), "no commit was made");
+        same(11, eleven.state2().activations(eleven.ports.clock, eleven.ports.boot), "and none was counted");
+        // Whatever the run, the window never holds more than twelve.
+        check(mostActivations(new Rig(), 80, true, 6000) <= EdgesEngine.CHURN_LIMIT, "twelve is never passed");
+        check(mostActivations(new Rig(), 80, false, 6000) <= EdgesEngine.CHURN_LIMIT, "twelve is never passed by changes that verify");
+        // A kill after the enable and before anything else: the count is durable.
+        for (int prior = 0; prior <= 3; prior++) {
+            Rig killed = after(prior);
+            int before = killed.state2().activations(killed.ports.clock, killed.ports.boot);
+            killed.ports.crashAfter = "commit";
+            boolean crashed = false;
+            try {
+                killed.apply("top=-3,28,189,73 bottom=322,68 rt=124 rb=124 pad=37");
+            } catch (FakePorts.Crash crash) {
+                crashed = true;
+            }
+            check(crashed, "the process is killed after the enable");
+            killed.ports.crashAfter = null;
+            killed.restart();
+            same(before + EdgesState.TRIAL_COMMITS, killed.state2().activations(killed.ports.clock, killed.ports.boot),
+                    "the enable that was made and the rollback that is owed are counted after the kill (" + prior + " before)");
+            killed.engine.reconcile();
+            same(before + EdgesState.TRIAL_COMMITS, killed.state2().activations(killed.ports.clock, killed.ports.boot),
+                    "the rollback of the restart adds nothing");
+        }
+        // A commit the overlay manager refused changed nothing: it leaves no count behind.
+        Rig refused = new Rig();
+        refused.ports.failCommitNumber = 1;
+        same("error:commit", refused.apply(ISLAND), "a refused enable");
+        same(0, refused.state2().activations(refused.ports.clock, refused.ports.boot), "is not counted");
+        // The shapes that verified leave the rollback they did not need.
+        Rig plain = new Rig();
+        plain.apply(ISLAND);
+        same(1, plain.state2().activations(plain.ports.clock, plain.ports.boot), "a change that verified is one");
+        // Off counts the commits it makes before it makes them.
+        Rig off = new Rig();
+        off.apply(ISLAND);
+        off.ports.clock += 6000;
+        same("off", off.apply("off"), "off");
+        same(2, off.state2().activations(off.ports.clock, off.ports.boot), "the change and its off");
     }
 
     // ---- checklist 6: slots
@@ -403,7 +492,7 @@ public final class EdgesEngineTest {
                 }
             }
             // A crash after each write of the durable state.
-            for (int write = 1; write <= 6; write++) {
+            for (int write = 1; write <= 9; write++) {
                 Rig rig = after(prior);
                 String earlier = rig.ports.enabledSlot();
                 rig.store.crashAfterCommit = rig.store.commits + write;
@@ -480,6 +569,293 @@ public final class EdgesEngineTest {
         same("applied", rig.apply(ISLAND), "another body");
     }
 
+    // ---- review R6: the answer record is written before the property, and the id outlives the boot
+    private static void answerRecord() {
+        // A kill after the final answer was published and before anything else: the record is already there.
+        Rig published = new Rig();
+        published.ports.crashAfter = "answer";
+        published.ports.crashOccurrence = 2;
+        boolean killed = false;
+        try {
+            published.apply(ISLAND);
+        } catch (FakePorts.Crash crash) {
+            killed = true;
+        }
+        check(killed, "the process is killed after the final answer");
+        published.ports.crashAfter = null;
+        published.restart();
+        String final_ = published.ports.answer;
+        check(final_.endsWith("s=applied"), "the final answer was published");
+        int commits = published.ports.count("commit");
+        published.engine.run();
+        same(1, writesPending(published), "an unchanged request is not answered pending again after the kill");
+        same(final_, published.ports.answer, "and its answer stands");
+        same(commits, published.ports.count("commit"), "and commits nothing");
+        // A kill after the record was written and before the property: the next notification puts the answer back.
+        Rig dry = new Rig();
+        int before = dry.store.commits;
+        dry.apply(ISLAND);
+        int writes = dry.store.commits - before;
+        Rig recorded = new Rig();
+        recorded.store.crashAfterCommit = recorded.store.commits + writes;
+        killed = false;
+        try {
+            recorded.apply(ISLAND);
+        } catch (FakePorts.Crash crash) {
+            killed = true;
+        }
+        check(killed, "the process is killed after the record");
+        recorded.store.crashAfterCommit = 0;
+        recorded.restart();
+        check(recorded.ports.answer.endsWith("s=pending"), "the property still says pending");
+        recorded.engine.run();
+        check(recorded.ports.answer.endsWith("s=applied"), "the notification puts the final answer back");
+        same(1, writesPending(recorded), "without asking again");
+    }
+
+    // ---- review R6: a reboot does not turn the persisted request into a new one
+    private static void answeredAcrossBoot() {
+        Rig rig = new Rig();
+        String id = rig.send("a", ISLAND);
+        String applied = rig.ports.answer;
+        check(applied.contains("n=" + id), "the request was answered");
+        // A shell disabled the slot, and the guest rebooted: the property is empty and the boot counter moved on.
+        rig.ports.slots.get(EdgesEngine.SLOT_A).enabled = false;
+        rig.ports.boot = "boot-2";
+        rig.ports.answer = "";
+        rig.restart();
+        rig.engine.onBoot();
+        same("v=1 n=boot g=- d=off s=off", rig.ports.answer, "the boot answer");
+        int commits = rig.ports.count("commit");
+        int writes = rig.ports.answers.size();
+        for (int i = 0; i < 3; i++) {
+            rig.engine.run();
+            rig.engine.onBootCompleted();
+        }
+        same(commits, rig.ports.count("commit"), "a bare notification after the reboot commits nothing");
+        same(writes, rig.ports.answers.size(), "writes nothing, and does not bring back the old answer");
+        check(rig.ports.enabledSlot() == null, "the old shape is not enabled again");
+        // The host's own request, with its own id, is taken.
+        rig.ports.clock += 6000;
+        same("applied", rig.apply(ISLAND), "a new request is taken");
+        check(rig.ports.enabledSlot() != null, "and puts the shape in force");
+        // The helper that died before it saw LOCKED_BOOT_COMPLETED: the commit times of the earlier boot do not delay
+        // a change and do not count against it.
+        Rig late = new Rig();
+        String[] bodies = {ISLAND, ISLAND_RIGHT};
+        for (int i = 0; i < 11; i++) {
+            same("applied", late.apply(bodies[i % 2]), "change " + (i + 1));
+            late.ports.clock += i == 10 ? 1000 : 6000;
+        }
+        same("refused:busy", late.apply(CORNERS), "eleven changes fill the window");
+        late.ports.boot = "boot-2";
+        late.restart();
+        late.engine.onBootCompleted();
+        long at = late.ports.clock;
+        same("applied", late.apply(CORNERS), "the first change of the next boot is not held back by the earlier boot's count");
+        check(late.ports.clock - at < 1000, "nor made to wait for the earlier boot's last commit: " + (late.ports.clock - at));
+        // A stored time that is not in the past is no time.
+        EdgesState state = late.state2();
+        state.touchCommit(late.ports.clock + 100000, "boot-2");
+        same(-1L, state.lastCommit("boot-2", late.ports.clock), "a commit time after now is ignored");
+    }
+
+    // ---- review R3: a successful off supersedes an outstanding trial, and a later change does not build on one
+    private static void offSupersedes() {
+        // A verified; B fails verification and its rollback is refused once: the trial stays.
+        Rig rig = new Rig();
+        same("applied", rig.apply(ISLAND), "A is in force");
+        rig.ports.clock += 6000;
+        rig.ports.forcedMismatch = "no";
+        rig.ports.failCommitNumber = 3;
+        same("error:verify", rig.apply(ISLAND_RIGHT), "B fails verification");
+        rig.ports.forcedMismatch = null;
+        check(rig.state2().trial() != null, "its rollback was refused, so the trial is recorded");
+        same("edges_b", rig.ports.enabledSlot(), "B is still enabled");
+        rig.ports.clock += 6000;
+        same("off", rig.apply("off"), "the host asks for off and gets it");
+        check(rig.ports.enabledSlot() == null, "nothing is enabled");
+        same(null, rig.state2().trial(), "the trial is gone");
+        rig.restart();
+        rig.engine.reconcile();
+        check(rig.ports.enabledSlot() == null, "the next process start enables nothing");
+        same(null, rig.state2().goodSlot(), "and nothing is in force");
+        // Off when nothing is enabled supersedes a trial too.
+        Rig idle = new Rig();
+        idle.apply(ISLAND);
+        idle.ports.clock += 6000;
+        idle.ports.forcedMismatch = "no";
+        idle.ports.failCommitNumber = 3;
+        idle.apply(ISLAND_RIGHT);
+        idle.ports.forcedMismatch = null;
+        idle.ports.slots.get(EdgesEngine.SLOT_B).enabled = false;
+        idle.ports.clock += 6000;
+        same("off", idle.apply("off"), "off with both slots disabled");
+        idle.restart();
+        idle.engine.reconcile();
+        check(idle.ports.enabledSlot() == null, "and the restart does not bring the earlier shape back");
+        // A change after the refused rollback restores first: it never rolls back to the shape that failed.
+        Rig next = new Rig();
+        next.apply(ISLAND);
+        next.ports.clock += 6000;
+        next.ports.forcedMismatch = "no";
+        next.ports.failCommitNumber = 3;
+        next.apply(ISLAND_RIGHT);
+        next.ports.clock += 6000;
+        same("error:verify", next.apply(CORNERS), "the next shape fails too");
+        same("edges_a", next.ports.enabledSlot(), "and the rollback goes to the shape that was verified, not to B");
+        same(canonical(ISLAND), next.state2().goodBody(), "which is the one in force");
+        same(null, next.state2().trial(), "no trial is left");
+    }
+
+    // ---- review R7: a check reports drift and never repairs it
+    private static void driftIsNotRepaired() {
+        Rig rig = new Rig();
+        rig.apply(ISLAND);
+        rig.ports.clock += 6000;
+        rig.apply(ISLAND_RIGHT);
+        rig.ports.clock += 6000;
+        rig.apply(CORNERS);
+        String good = rig.ports.enabledSlot();
+        String other = EdgesEngine.SLOT_A.equals(good) ? EdgesEngine.SLOT_B : EdgesEngine.SLOT_A;
+        // The shell enables the other slot too, and the helper restarts.
+        rig.ports.slots.get(other).enabled = true;
+        rig.restart();
+        int before = rig.ports.log.size();
+        String id = rig.send("c", CORNERS);
+        same("v=1 n=" + id + " g=" + rig.ids + " d=" + EdgesRequest.digest(canonical(CORNERS)) + " s=lost", rig.ports.answer,
+                "the first check on a cold start answers lost");
+        check(noTransaction(rig, before), "and changed nothing");
+        check(rig.ports.slots.get(other).enabled, "the other slot is still enabled");
+        // An apply puts it right, and only an apply.
+        rig.ports.clock += 6000;
+        same("applied", rig.apply(CORNERS), "the apply that repairs");
+        int enabled = 0;
+        for (EdgesPorts.Slots s = rig.ports.slots(); ; ) {
+            enabled = (s.enabledA ? 1 : 0) + (s.enabledB ? 1 : 0);
+            break;
+        }
+        same(1, enabled, "one slot is enabled afterwards");
+        // A recorded trial is still restored at a start, whatever the first request is.
+        Rig tried = new Rig();
+        tried.apply(ISLAND);
+        tried.ports.clock += 6000;
+        tried.ports.crashAfter = "commit";
+        try {
+            tried.apply(ISLAND_RIGHT);
+        } catch (FakePorts.Crash crash) {
+            tried.ports.crashAfter = null;
+        }
+        tried.restart();
+        tried.send("c", ISLAND);
+        same("applied", tried.state(), "a check after a kill in a trial restores first and then verifies");
+        same("edges_a", tried.ports.enabledSlot(), "the slot that was in force is back");
+    }
+
+    // ---- review R8: an off request is answered with d=off, the pending answer too
+    private static void offAnswers(Map<String, String> golden) {
+        String pendingOff = golden.get("pending-off");
+        String off = golden.get("off");
+        check(pendingOff != null && off != null, "the fixture has the off answers");
+        for (boolean enabled : new boolean[] {true, false}) {
+            Rig rig = new Rig();
+            if (enabled) {
+                rig.apply(ISLAND);
+                rig.ports.clock += 6000;
+            }
+            rig.ports.answers.clear();
+            rig.ports.request = "v=1 n=0a0b0c0d g=2 m=a off";
+            rig.engine.run();
+            same(Arrays.asList(pendingOff, off), rig.ports.answers, "the lines of an apply of off (" + (enabled ? "a slot in force" : "nothing in force") + ")");
+        }
+        Rig idle = new Rig();
+        idle.ports.request = "v=1 n=0a0b0c0d g=2 m=c off";
+        idle.engine.run();
+        same(Arrays.asList(pendingOff, off), idle.ports.answers, "the lines of a check of off with nothing in force");
+        Rig held = new Rig();
+        held.apply(ISLAND);
+        held.ports.answers.clear();
+        held.ports.request = "v=1 n=0a0b0c0d g=2 m=c off";
+        held.engine.run();
+        same(Arrays.asList(pendingOff, "v=1 n=0a0b0c0d g=2 d=off s=lost"), held.ports.answers, "a check of off with a slot in force");
+        // Everything else keeps the digest of its body.
+        Rig body = new Rig();
+        body.ports.request = "v=1 n=0a0b0c0d g=2 m=a " + ISLAND;
+        body.engine.run();
+        same("v=1 n=0a0b0c0d g=2 d=" + EdgesRequest.digest(canonical(ISLAND)) + " s=applied", body.ports.answer, "a body's answer names its digest");
+    }
+
+    // ---- review M1: the display changes its mode while a request is verified
+    private static void modeChanges() {
+        EdgesShape.Display shorter = new EdgesShape.Display(804, 1700, 320);
+        // During the verification of an apply.
+        Rig rig = new Rig();
+        rig.ports.onRead = () -> rig.ports.display = shorter;
+        same("applied", rig.apply(ISLAND), "a resize during the verification is not a failed shape");
+        same(canonical(ISLAND), rig.state2().goodBody(), "the shape is in force");
+        rig.ports.clock += 6000;
+        rig.ports.display = new EdgesShape.Display(804, 1748, 320);
+        rig.ports.onRead = null;
+        same("applied", rig.apply(ISLAND_RIGHT), "and nothing is quarantined");
+        rig.ports.clock += 6000;
+        same("applied", rig.apply(ISLAND), "the body that was applied during the resize can be applied again");
+        // During a check.
+        Rig check = new Rig();
+        check.apply(ISLAND);
+        check.ports.onRead = () -> check.ports.display = shorter;
+        check.send("c", ISLAND);
+        same("applied", check.state(), "a check that a resize lands in is not lost");
+        // A mode that does not take the body ends the apply without a quarantine.
+        Rig illegal = new Rig();
+        illegal.ports.onRead = () -> illegal.ports.display = new EdgesShape.Display(1668, 2420, 320);
+        same("refused:range", illegal.apply(ISLAND), "a body that does not fit the mode the display changed to");
+        check(illegal.ports.enabledSlot() == null, "it is rolled back");
+        same(null, illegal.state2().trial(), "no trial is left");
+        illegal.ports.onRead = null;
+        illegal.ports.display = new EdgesShape.Display(804, 1748, 320);
+        illegal.ports.clock += 6000;
+        same("applied", illegal.apply(ISLAND), "and the body is not quarantined");
+        // The mode changes while the commit waits for its budget.
+        Rig waiting = new Rig();
+        waiting.apply(ISLAND);
+        waiting.ports.onSleep = () -> {
+            waiting.ports.onSleep = null;
+            waiting.ports.display = shorter;
+        };
+        same("applied", waiting.apply(ISLAND_RIGHT), "a resize during the wait for the budget");
+        // Turned displays follow the same rule.
+        Rig turned = new Rig();
+        turned.ports.rotation = 1;
+        turned.ports.onRead = () -> turned.ports.display = shorter;
+        same("applied", turned.apply(ISLAND), "a resize of a display that is turned");
+    }
+
+    // ---- review R1: the status bar keeps room whatever the shape
+    private static void room() {
+        EdgesShape.Display eight = new EdgesShape.Display(800, 1600, 320);
+        Rig rig = new Rig();
+        rig.ports.display = eight;
+        same("refused:range", rig.apply("top=- bottom=- rt=400 rb=400 pad=400"), "radii and padding that fill the width, with no piece");
+        same("refused:range", rig.apply("top=- bottom=322,68 rt=400 rb=400 pad=400"), "the same with a band");
+        same("refused:range", rig.apply("top=- bottom=- rt=300 rb=300 pad=201"), "a padding that leaves less than half the width");
+        same("applied", rig.apply("top=- bottom=- rt=300 rb=300 pad=200"), "a padding that leaves half the width");
+        rig.ports.clock += 6000;
+        same("applied", rig.apply("top=- bottom=322,68 rt=300 rb=300 pad=200"), "and with a band");
+        check(rig.ports.enabledSlot() != null, "it is in force");
+        // The room is judged on the pixels the piece has: a centred piece is widened by a pixel on an odd difference,
+        // which takes half a pixel from each side.
+        EdgesShape.Display odd = new EdgesShape.Display(801, 1600, 320);
+        EdgesRequest.Body body = EdgesRequest.parse("v=1 n=00000000 g=1 m=a top=0,0,300,10 bottom=- rt=100 rb=100 pad=" + 100).body;
+        check(EdgesShape.legal(body, odd), "a centred piece with room on both sides");
+        EdgesRequest.Body tight = EdgesRequest.parse("v=1 n=00000000 g=1 m=a top=0,0,400,10 bottom=- rt=100 rb=100 pad=100").body;
+        EdgesShape.Shape shape = EdgesShape.build(tight, odd);
+        check(shape != null && shape.top[2] - shape.top[0] == 401, "the piece is widened to 401 on an odd display");
+        check(!EdgesShape.legal(EdgesRequest.parse("v=1 n=00000000 g=1 m=a top=r:0,0,401,10 bottom=- rt=0 rb=0 pad=0").body, odd),
+                "an edge piece of 401 leaves 400 of 801, less than half");
+        check(EdgesShape.legal(EdgesRequest.parse("v=1 n=00000000 g=1 m=a top=r:0,0,400,10 bottom=- rt=0 rb=0 pad=0").body, odd),
+                "an edge piece of 400 leaves 401");
+    }
+
     // ---- checklist 7: user scope
     private static void userScope() {
         Rig rig = new Rig();
@@ -536,15 +912,18 @@ public final class EdgesEngineTest {
         lost.ports.clock += 6000;
         same("applied", lost.apply(ISLAND), "an apply over a slot of unknown body");
         same("edges_b", lost.state2().goodSlot(), "into the other slot");
-        // Both slots enabled (a shell): the one that is not in force is disabled.
+        // Both slots enabled (a shell): nothing is repaired at a start, and the boot answer does not claim it applied.
         Rig both = new Rig();
         both.apply(ISLAND);
         both.ports.clock += 6000;
         both.apply(ISLAND_RIGHT);
         both.ports.slots.get("edges_a").enabled = true;
         both.restart();
-        both.engine.reconcile();
-        check(both.ports.slots.get("edges_b").enabled && !both.ports.slots.get("edges_a").enabled, "the slot in force stays, the other is disabled");
+        both.ports.answer = "";
+        both.engine.onBoot();
+        check(both.ports.slots.get("edges_b").enabled && both.ports.slots.get("edges_a").enabled, "a start leaves what a shell enabled alone");
+        same("v=1 n=boot g=- d=- s=lost", both.ports.answer, "and says lost, not applied");
+        same("edges_b", both.state2().goodSlot(), "the slot in force is still the recorded one");
     }
 
     // ---- checklist 10: reach of the permission
@@ -565,13 +944,33 @@ public final class EdgesEngineTest {
         }
     }
 
-    public static void main(String[] args) {
+    /** The answer lines of the golden fixture, by name. */
+    private static Map<String, String> goldenAnswers() throws IOException {
+        Map<String, String> lines = new HashMap<>();
+        for (String text : Files.readAllLines(Paths.get(System.getProperty("edges.golden")), StandardCharsets.UTF_8)) {
+            String[] f = text.split("\t", -1);
+            if (f.length >= 7 && f[0].equals("answer")) {
+                lines.put(f[1], f[6]);
+            }
+        }
+        return lines;
+    }
+
+    public static void main(String[] args) throws IOException {
         answeredId();
+        answerRecord();
+        answeredAcrossBoot();
         checks();
+        driftIsNotRepaired();
         verification();
+        modeChanges();
+        room();
         budgetAndChurn();
+        reservation();
         slots();
         crashes();
+        offSupersedes();
+        offAnswers(goldenAnswers());
         quarantine();
         userScope();
         boot();

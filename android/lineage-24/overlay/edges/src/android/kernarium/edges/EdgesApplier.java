@@ -126,7 +126,11 @@ final class EdgesApplier implements EdgesPorts {
 
     @Override
     public EdgesShape.Display display() {
-        Display display = displays.getDisplay(Display.DEFAULT_DISPLAY);
+        return mode(displays.getDisplay(Display.DEFAULT_DISPLAY));
+    }
+
+    /** The display's current mode and largest mode in physical pixels, which do not turn with the rotation. */
+    private static EdgesShape.Display mode(Display display) {
         Display.Mode current = display.getMode();
         // The framework reads the string in the pixels of the first mode of the greatest width, as it does for the
         // display adapter (DisplayUtils.getMaximumResolutionDisplayMode).
@@ -234,10 +238,10 @@ final class EdgesApplier implements EdgesPorts {
     }
 
     @Override
-    public String check(EdgesShape.Shape shape, long timeoutMillis) {
+    public EdgesVerifier.Result check(EdgesVerifier.Target target, long timeoutMillis) {
         DisplayVerification verification = new DisplayVerification();
         try {
-            return verification.await(shape, timeoutMillis);
+            return verification.await(target, timeoutMillis);
         } finally {
             verification.close();
         }
@@ -252,6 +256,10 @@ final class EdgesApplier implements EdgesPorts {
         out.width = metrics.widthPixels;
         out.height = metrics.heightPixels;
         out.rotation = display.getRotation();
+        EdgesShape.Display mode = mode(display);
+        out.densityDpi = mode.densityDpi;
+        out.maxWidth = mode.maxWidth;
+        out.maxHeight = mode.maxHeight;
         DisplayCutout cutout = display.getCutout();
         if (cutout != null) {
             out.bounds[EdgesVerifier.LEFT] = bounds(cutout.getBoundingRectLeft());
@@ -309,18 +317,21 @@ final class EdgesApplier implements EdgesPorts {
         }
 
         @Override
-        public String await(EdgesShape.Shape shape, long timeoutMillis) {
+        public EdgesVerifier.Result await(EdgesVerifier.Target target, long timeoutMillis) {
             final long deadline = SystemClock.elapsedRealtime() + timeoutMillis;
-            String mismatch;
+            EdgesVerifier.Result result;
             while (true) {
-                mismatch = EdgesVerifier.mismatch(shape, observe());
-                if (mismatch == null) {
-                    return null;
+                result = target.judge(observe());
+                if (result.shown() || result.outOfRange()) {
+                    if (result.outOfRange()) {
+                        Log.w(TAG, "verification ended: " + result.text);
+                    }
+                    return result;
                 }
                 long left = deadline - SystemClock.elapsedRealtime();
                 if (left <= 0) {
-                    Log.w(TAG, "verification failed: " + mismatch);
-                    return mismatch;
+                    Log.w(TAG, "verification failed: " + result.text);
+                    return result;
                 }
                 synchronized (lock) {
                     if (!changed) {
@@ -328,7 +339,7 @@ final class EdgesApplier implements EdgesPorts {
                             lock.wait(Math.min(left, POLL_MILLIS));
                         } catch (InterruptedException e) {
                             Thread.currentThread().interrupt();
-                            return mismatch;
+                            return result;
                         }
                     }
                     changed = false;

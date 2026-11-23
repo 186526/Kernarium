@@ -6,11 +6,12 @@ import java.util.Map;
 
 /**
  * The helper's durable state, kept in device-protected storage: the slot that is in force and the body it was built
- * from, the previous slot, the trial of a shape that may not have finished, the quarantine of bodies that failed, and
- * what the helper keeps for one boot (the times of its commits and the answer it last gave).
+ * from, the previous slot, the trial of a shape that may not have finished, the quarantine of bodies that failed, the
+ * times of its commits (each tied to the boot it was taken in) and the request it last answered.
  *
  * <p>The state is a key-value store whose {@link Store#commit} is all or nothing and says whether it reached
- * storage. A trial is written before the overlay is enabled, so that a crash leaves what reconciliation needs.
+ * storage. A trial is written before the overlay is enabled, in the same write that counts its commits, so that a
+ * crash leaves what reconciliation needs and the churn limit never misses a commit.
  */
 final class EdgesState {
     /** All-or-nothing writes: a null value removes the key. Returns whether the write reached storage. */
@@ -50,10 +51,14 @@ final class EdgesState {
     private static final String TRIAL_PREVIOUS = "trial.previous";
     private static final String TRIAL_PREVIOUS_BODY = "trial.previousBody";
     private static final String QUARANTINE = "quarantine.";
-    private static final String LAST_COMMIT = "boot.lastCommit";
-    private static final String ACTIVATIONS = "boot.activations";
-    private static final String ANSWERED_ID = "boot.answeredId";
-    private static final String ANSWERED_LINE = "boot.answeredLine";
+    /** The commit times: elapsed milliseconds of one boot, which {@link #TIMES_BOOT} names. */
+    private static final String LAST_COMMIT = "times.lastCommit";
+    private static final String ACTIVATIONS = "times.activations";
+    private static final String TIMES_BOOT = "times.boot";
+    /** The request id the helper last answered finally, its answer line and the boot it was answered in. */
+    private static final String ANSWERED_ID = "answered.id";
+    private static final String ANSWERED_LINE = "answered.line";
+    private static final String ANSWERED_BOOT = "answered.boot";
 
     private final Store store;
 
@@ -98,9 +103,21 @@ final class EdgesState {
                 store.get(TRIAL_PREVIOUS_BODY));
     }
 
-    /** Writes the trial. The caller sends the enable only when this returned true. */
-    boolean recordTrial(Trial trial) {
-        Map<String, String> updates = new HashMap<>();
+    private static void clearTrialKeys(Map<String, String> updates) {
+        updates.put(TRIAL_CANDIDATE, null);
+        updates.put(TRIAL_BODY, null);
+        updates.put(TRIAL_ID, null);
+        updates.put(TRIAL_PREVIOUS, null);
+        updates.put(TRIAL_PREVIOUS_BODY, null);
+    }
+
+    /**
+     * Writes the trial and, in the same write, the two commits it may need: the enable and the rollback that a failed
+     * verification or a crash calls for. The caller sends the enable only when this returned true, so that no commit
+     * is ever made that the durable count does not hold, and the rollback is always within the limit.
+     */
+    boolean beginTrial(Trial trial, long now, String boot) {
+        Map<String, String> updates = reservation(now, boot, TRIAL_COMMITS);
         updates.put(TRIAL_CANDIDATE, trial.candidate);
         updates.put(TRIAL_BODY, trial.body);
         updates.put(TRIAL_ID, trial.id);
@@ -109,37 +126,62 @@ final class EdgesState {
         return store.commit(updates);
     }
 
-    boolean clearTrial() {
-        Map<String, String> updates = new HashMap<>();
-        updates.put(TRIAL_CANDIDATE, null);
-        updates.put(TRIAL_BODY, null);
-        updates.put(TRIAL_ID, null);
-        updates.put(TRIAL_PREVIOUS, null);
-        updates.put(TRIAL_PREVIOUS_BODY, null);
-        return store.commit(updates);
-    }
-
-    /** The candidate becomes the slot in force and the old one the previous slot, and the trial ends, in one write. */
-    boolean promote(String slot, String body, String previous) {
-        Map<String, String> updates = new HashMap<>();
-        updates.put(GOOD_SLOT, slot);
-        updates.put(GOOD_BODY, body);
-        updates.put(PREVIOUS_SLOT, previous);
-        updates.put(TRIAL_CANDIDATE, null);
-        updates.put(TRIAL_BODY, null);
-        updates.put(TRIAL_ID, null);
-        updates.put(TRIAL_PREVIOUS, null);
-        updates.put(TRIAL_PREVIOUS_BODY, null);
+    /** A trial whose enable the overlay manager refused: nothing changed, so the trial and its commits go. */
+    boolean cancelTrial() {
+        Map<String, String> updates = release(TRIAL_COMMITS);
+        clearTrialKeys(updates);
         return store.commit(updates);
     }
 
     /**
-     * A trial that failed or did not finish ends: the body is quarantined, the slot in force is the one the trial
-     * replaced (null for none, with its body), and the trial record goes, in one write, so that a crash cannot count
-     * one failure twice. The first failure of a body refuses it for the rest of that boot; a second, under the same
-     * build fingerprint, until the fingerprint changes.
+     * The candidate becomes the slot in force and the old one the previous slot, and the trial ends, in one write.
+     * The rollback it did not need leaves the count.
      */
-    boolean abandonTrial(String digest, String fingerprint, String boot, String goodSlot, String goodBody) {
+    boolean promote(String slot, String body, String previous) {
+        Map<String, String> updates = release(TRIAL_COMMITS - 1);
+        updates.put(GOOD_SLOT, slot);
+        updates.put(GOOD_BODY, body);
+        updates.put(PREVIOUS_SLOT, previous);
+        clearTrialKeys(updates);
+        return store.commit(updates);
+    }
+
+    /**
+     * A trial that failed or did not finish ends: the slot in force is the one the trial replaced (null for none,
+     * with its body), and the trial record goes, in one write, so that a crash cannot count one failure twice. With
+     * {@code quarantine} the body is quarantined too: the first failure of a body refuses it for the rest of that
+     * boot; a second, under the same build fingerprint, until the fingerprint changes.
+     */
+    boolean abandonTrial(String digest, String fingerprint, String boot, String goodSlot, String goodBody,
+            boolean quarantine) {
+        Map<String, String> updates = new HashMap<>();
+        if (quarantine) {
+            quarantine(updates, digest, fingerprint, boot);
+        }
+        updates.put(GOOD_SLOT, goodSlot);
+        updates.put(GOOD_BODY, goodBody);
+        updates.put(PREVIOUS_SLOT, null);
+        clearTrialKeys(updates);
+        return store.commit(updates);
+    }
+
+    /**
+     * A successful off: no slot is in force, and a trial that is still recorded is superseded, so that the next
+     * process start cannot enable a shape after the host was told off. The superseded body is quarantined.
+     */
+    boolean finishOff(String previous, String quarantinedDigest, String fingerprint, String boot) {
+        Map<String, String> updates = new HashMap<>();
+        if (quarantinedDigest != null) {
+            quarantine(updates, quarantinedDigest, fingerprint, boot);
+        }
+        updates.put(GOOD_SLOT, null);
+        updates.put(GOOD_BODY, null);
+        updates.put(PREVIOUS_SLOT, previous);
+        clearTrialKeys(updates);
+        return store.commit(updates);
+    }
+
+    private void quarantine(Map<String, String> updates, String digest, String fingerprint, String boot) {
         int failures = 1;
         String entry = store.get(QUARANTINE + digest);
         if (entry != null) {
@@ -148,17 +190,7 @@ final class EdgesState {
                 failures = parseCount(parts[0]) + 1;
             }
         }
-        Map<String, String> updates = new HashMap<>();
         updates.put(QUARANTINE + digest, failures + "," + fingerprint + "," + boot);
-        updates.put(GOOD_SLOT, goodSlot);
-        updates.put(GOOD_BODY, goodBody);
-        updates.put(PREVIOUS_SLOT, null);
-        updates.put(TRIAL_CANDIDATE, null);
-        updates.put(TRIAL_BODY, null);
-        updates.put(TRIAL_ID, null);
-        updates.put(TRIAL_PREVIOUS, null);
-        updates.put(TRIAL_PREVIOUS_BODY, null);
-        return store.commit(updates);
     }
 
     boolean quarantined(String digest, String fingerprint, String boot) {
@@ -181,34 +213,81 @@ final class EdgesState {
         }
     }
 
-    /** The time of the last commit that changed the enabled shape (elapsed milliseconds), or -1 for none this boot. */
-    long lastCommit() {
-        return parseTime(store.get(LAST_COMMIT), -1);
-    }
+    /** The commits one trial may make: the enable and the rollback. */
+    static final int TRIAL_COMMITS = 2;
 
-    /** How many commits that changed the shape the window holds, dropping the older ones. */
-    int activations(long now) {
-        return recentActivations(now).length;
-    }
-
-    /** Notes a commit at {@code now}; when it changed the enabled shape it also counts as an activation. */
-    boolean noteCommit(long now, boolean activation) {
-        Map<String, String> updates = new HashMap<>();
-        updates.put(LAST_COMMIT, Long.toString(now));
-        if (activation) {
-            long[] recent = recentActivations(now);
-            StringBuilder out = new StringBuilder();
-            for (long time : recent) {
-                out.append(time).append(',');
-            }
-            updates.put(ACTIVATIONS, out.append(now).toString());
+    /**
+     * The time of the last commit that changed the enabled shape (elapsed milliseconds of {@code boot}), or -1 for
+     * none: a time of another boot, or one in the future, is no time at all.
+     */
+    long lastCommit(String boot, long now) {
+        if (!boot.equals(store.get(TIMES_BOOT))) {
+            return -1;
         }
+        long last = parseTime(store.get(LAST_COMMIT), -1);
+        return last > now ? -1 : last;
+    }
+
+    /** How many commits that change the shape the window holds in this boot, counting the ones reserved. */
+    int activations(long now, String boot) {
+        return recentActivations(now, boot).length;
+    }
+
+    /**
+     * Counts {@code count} commits at {@code now} before they are made, in one write. A commit that did not happen
+     * (the overlay manager refused it) is given back with {@link #cancelTrial} or {@link #giveBack}.
+     */
+    boolean reserve(long now, String boot, int count) {
+        return store.commit(reservation(now, boot, count));
+    }
+
+    private Map<String, String> reservation(long now, String boot, int count) {
+        long[] recent = recentActivations(now, boot);
+        StringBuilder out = new StringBuilder();
+        for (long time : recent) {
+            out.append(time).append(',');
+        }
+        for (int i = 0; i < count; i++) {
+            out.append(now).append(i + 1 < count ? "," : "");
+        }
+        Map<String, String> updates = new HashMap<>();
+        updates.put(TIMES_BOOT, boot);
+        updates.put(LAST_COMMIT, Long.toString(now));
+        updates.put(ACTIVATIONS, out.toString());
+        return updates;
+    }
+
+    /** Takes {@code count} commits that were reserved but not made out of the count. */
+    boolean giveBack(int count) {
+        return count <= 0 || store.commit(release(count));
+    }
+
+    private Map<String, String> release(int count) {
+        String text = store.get(ACTIVATIONS);
+        Map<String, String> updates = new HashMap<>();
+        if (text == null || text.isEmpty()) {
+            return updates;
+        }
+        String[] parts = text.split(",");
+        StringBuilder out = new StringBuilder();
+        for (int i = 0; i < parts.length - count; i++) {
+            out.append(i == 0 ? "" : ",").append(parts[i]);
+        }
+        updates.put(ACTIVATIONS, parts.length - count <= 0 ? null : out.toString());
+        return updates;
+    }
+
+    /** Notes the time of a commit that was made, for the spacing of the next one; it counts nothing. */
+    boolean touchCommit(long now, String boot) {
+        Map<String, String> updates = new HashMap<>();
+        updates.put(TIMES_BOOT, boot);
+        updates.put(LAST_COMMIT, Long.toString(now));
         return store.commit(updates);
     }
 
-    private long[] recentActivations(long now) {
+    private long[] recentActivations(long now, String boot) {
         String text = store.get(ACTIVATIONS);
-        if (text == null || text.isEmpty()) {
+        if (text == null || text.isEmpty() || !boot.equals(store.get(TIMES_BOOT))) {
             return new long[0];
         }
         String[] parts = text.split(",");
@@ -245,20 +324,29 @@ final class EdgesState {
         return store.get(ANSWERED_LINE);
     }
 
-    boolean setAnswered(String id, String line) {
+    /** The boot the last final answer was given in: its line is only restored in that boot. */
+    String answeredBoot() {
+        return store.get(ANSWERED_BOOT);
+    }
+
+    boolean setAnswered(String id, String line, String boot) {
         Map<String, String> updates = new HashMap<>();
         updates.put(ANSWERED_ID, id);
         updates.put(ANSWERED_LINE, line);
+        updates.put(ANSWERED_BOOT, boot);
         return store.commit(updates);
     }
 
-    /** What the helper keeps for one boot: the commit times and the last answer. The slots and the quarantine stay. */
+    /**
+     * What the helper keeps for one boot: the commit times, which are also tied to their boot and so need no
+     * clearing to be right. The slots, the quarantine and the answered id stay: an id answered before the reboot is
+     * not a new request when something notifies the key again.
+     */
     boolean clearBoot() {
         Map<String, String> updates = new HashMap<>();
         updates.put(LAST_COMMIT, null);
         updates.put(ACTIVATIONS, null);
-        updates.put(ANSWERED_ID, null);
-        updates.put(ANSWERED_LINE, null);
+        updates.put(TIMES_BOOT, null);
         return store.commit(updates);
     }
 }

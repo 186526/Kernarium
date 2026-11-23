@@ -181,7 +181,40 @@ public final class EdgesVerifierTest {
         refuses(shape, seen, "the unwidened piece is short on the right");
     }
 
+    /** Review M1: a target follows the mode the display is in, for each rotation, and says when the body does not fit. */
+    private static void targets() {
+        EdgesShape.Shape island = shape(ISLAND, 804, 1748);
+        EdgesRequest.Body body = EdgesRequest.parse("v=1 n=00000000 g=1 m=a " + ISLAND).body;
+        EdgesVerifier.Target target = new EdgesVerifier.Target(body, island);
+        EdgesVerifier.Observed seen = EdgesVerifier.expected(island, 0);
+        seen.densityDpi = 320;
+        check(target.judge(seen).shown(), "the mode the shape was built for");
+        // The display is now 804x1700: what it shows is the shape of that mode, which is not the first shape.
+        EdgesShape.Shape shorter = shape(ISLAND, 804, 1700);
+        check(EdgesVerifier.mismatch(island, EdgesVerifier.expected(shorter, 0)) != null, "the two modes show different shapes");
+        for (int rotation = 0; rotation < 4; rotation++) {
+            EdgesVerifier.Observed turned = EdgesVerifier.expected(shorter, rotation);
+            turned.densityDpi = 320;
+            EdgesVerifier.Target fresh = new EdgesVerifier.Target(body, island);
+            EdgesVerifier.Result result = fresh.judge(turned);
+            check(result.shown(), "the shape of the new mode, turned by " + rotation + ": " + result.text);
+        }
+        // A reading of the new mode that is wrong still fails.
+        seen = EdgesVerifier.expected(shorter, 0);
+        seen.densityDpi = 320;
+        seen.padding += 9;
+        check(target.judge(seen).kind == EdgesVerifier.Result.DIFFERS, "a wrong reading of the new mode differs");
+        // A mode that does not take the body (a large screen takes corners only) is not a difference.
+        EdgesVerifier.Observed large = new EdgesVerifier.Observed();
+        large.width = 1668;
+        large.height = 2420;
+        large.densityDpi = 320;
+        EdgesVerifier.Result outOfRange = target.judge(large);
+        check(outOfRange.outOfRange() && !outOfRange.shown(), "a mode that does not take the body is out of range");
+    }
+
     public static void main(String[] args) {
+        targets();
         EdgesShape.Shape island = shape(ISLAND, 804, 1748);
         shifted(island);
         insetsRadiiPadding(island);

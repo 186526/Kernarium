@@ -38,6 +38,96 @@ final class EdgesVerifier {
         final int[][] center = new int[4][];
         /** The corner padding of the status bar's content in pixels. */
         int padding;
+        /** The display's density, and its largest mode in physical pixels (rotation 0): what the shape depends on. */
+        int densityDpi;
+        int maxWidth;
+        int maxHeight;
+
+        /** The display's current mode at rotation 0, as the builder takes it. */
+        EdgesShape.Display mode() {
+            boolean flipped = (rotation & 1) != 0;
+            int w = flipped ? height : width;
+            int h = flipped ? width : height;
+            return new EdgesShape.Display(w, h, densityDpi, maxWidth > 0 ? maxWidth : w, maxHeight > 0 ? maxHeight : h);
+        }
+    }
+
+    /** What a reading of the display says about a body. */
+    static final class Result {
+        static final int SHOWN = 0;
+        static final int DIFFERS = 1;
+        static final int OUT_OF_RANGE = 2;
+        static final Result OK = new Result(SHOWN, null);
+
+        final int kind;
+        /** What differed, or why the body does not fit; null when the display shows the body. */
+        final String text;
+
+        private Result(int kind, String text) {
+            this.kind = kind;
+            this.text = text;
+        }
+
+        static Result differs(String text) {
+            return new Result(DIFFERS, text);
+        }
+
+        static Result outOfRange(String text) {
+            return new Result(OUT_OF_RANGE, text);
+        }
+
+        boolean shown() {
+            return kind == SHOWN;
+        }
+
+        boolean outOfRange() {
+            return kind == OUT_OF_RANGE;
+        }
+    }
+
+    /**
+     * A body to verify: judged in the mode the display is in at each reading, because the guest's display can change
+     * its mode between a request and its verification. The shape is built again from the body for the mode the display
+     * shows; a body that does not fit that mode is not a failure of the body.
+     */
+    static final class Target {
+        final EdgesRequest.Body body;
+        private EdgesShape.Shape shape;
+
+        Target(EdgesRequest.Body body, EdgesShape.Shape shape) {
+            this.body = body;
+            this.shape = shape;
+        }
+
+        /** The shape for the display's mode, built again when the mode changed; null when the body does not fit it. */
+        EdgesShape.Shape shapeFor(EdgesShape.Display mode) {
+            if (shape == null || mode.width != shape.width || mode.height != shape.height) {
+                if (!EdgesShape.legal(body, mode)) {
+                    return null;
+                }
+                EdgesShape.Shape built = EdgesShape.build(body, mode);
+                if (built == null) {
+                    return null;
+                }
+                shape = built;
+            }
+            return shape;
+        }
+
+        /** The shape as last built, which the overlay carries. */
+        EdgesShape.Shape shape() {
+            return shape;
+        }
+
+        Result judge(Observed actual) {
+            EdgesShape.Display mode = actual.mode();
+            EdgesShape.Shape wanted = shapeFor(mode);
+            if (wanted == null) {
+                return Result.outOfRange("the body does not fit the display's mode " + mode.width + "x" + mode.height);
+            }
+            String mismatch = mismatch(wanted, actual);
+            return mismatch == null ? Result.OK : Result.differs(mismatch);
+        }
     }
 
     /** The display's rectangle after turning the display by {@code rotation} quarter turns, as the framework turns it. */

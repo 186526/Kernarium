@@ -59,6 +59,8 @@ final class FakePorts implements EdgesPorts {
     Runnable onSleep;
     /** The verification's mismatch, instead of what the display shows, for the next verifications. */
     String forcedMismatch;
+    /** Called as a verification or a check starts to read the display: a mode change that lands during it. */
+    Runnable onRead;
 
     FakePorts() {
         this.slots.clear();
@@ -91,7 +93,28 @@ final class FakePorts implements EdgesPorts {
         return null;
     }
 
+    /**
+     * What the framework does when the display's mode changes under an overlay: the string is anchored, so the pieces
+     * keep their place relative to the centre and the bottom, and the shape follows the new size. Centred pieces only.
+     */
+    private static EdgesShape.Shape reshaped(EdgesShape.Shape shape, EdgesShape.Display mode) {
+        if (shape.width == mode.width && shape.height == mode.height) {
+            return shape;
+        }
+        int dx = Math.floorDiv(mode.width - shape.width, 2);
+        int[] top = shape.top == null ? null : new int[] {shape.top[0] + dx, shape.top[1], shape.top[2] + dx, shape.top[3]};
+        int[] bottom = shape.bottom == null ? null : new int[] {shape.bottom[0] + dx,
+            mode.height - (shape.height - shape.bottom[1]), shape.bottom[2] + dx, mode.height};
+        return new EdgesShape.Shape(shape.cutout, shape.radiusTop, shape.radiusBottom, shape.padding, top, bottom,
+                shape.bodyRadiusTop, shape.bodyRadiusBottom, shape.bodyPadding, mode.width, mode.height);
+    }
+
     EdgesVerifier.Observed observe() {
+        if (onRead != null) {
+            Runnable once = onRead;
+            onRead = null;
+            once.run();
+        }
         EdgesVerifier.Observed out;
         FakeSlot enabled = null;
         for (FakeSlot slot : slots.values()) {
@@ -109,8 +132,11 @@ final class FakePorts implements EdgesPorts {
                 out.center[corner] = new int[] {0, 0};
             }
         } else {
-            out = EdgesVerifier.expected(enabled.shape, rotation);
+            out = EdgesVerifier.expected(reshaped(enabled.shape, display), rotation);
         }
+        out.densityDpi = display.densityDpi;
+        out.maxWidth = display.maxWidth;
+        out.maxHeight = display.maxHeight;
         if (perturb != null) {
             perturb.apply(out);
         }
@@ -131,7 +157,7 @@ final class FakePorts implements EdgesPorts {
     public void writeAnswer(String line) {
         answer = line;
         answers.add(line);
-        log.add("answer " + line);
+        event("answer " + line);
     }
 
     @Override
@@ -200,9 +226,9 @@ final class FakePorts implements EdgesPorts {
         verificationsBegun++;
         return new Verification() {
             @Override
-            public String await(EdgesShape.Shape shape, long timeoutMillis) {
+            public EdgesVerifier.Result await(EdgesVerifier.Target target, long timeoutMillis) {
                 log.add("await " + timeoutMillis);
-                return forcedMismatch != null ? forcedMismatch : EdgesVerifier.mismatch(shape, observe());
+                return judge(target);
             }
 
             @Override
@@ -232,9 +258,16 @@ final class FakePorts implements EdgesPorts {
         event("commit +" + enable + " -" + disable);
     }
 
+    private EdgesVerifier.Result judge(EdgesVerifier.Target target) {
+        if (forcedMismatch != null) {
+            return EdgesVerifier.Result.differs(forcedMismatch);
+        }
+        return target.judge(observe());
+    }
+
     @Override
-    public String check(EdgesShape.Shape shape, long timeoutMillis) {
+    public EdgesVerifier.Result check(EdgesVerifier.Target target, long timeoutMillis) {
         log.add("check");
-        return EdgesVerifier.mismatch(shape, observe());
+        return judge(target);
     }
 }
