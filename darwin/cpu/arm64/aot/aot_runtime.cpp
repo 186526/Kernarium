@@ -61,7 +61,7 @@ constexpr std::size_t host_page = 16384;
  * A verdict names a physical-page record that is never reused, so an entry
  * can outlive the address space that filed it and never be answered wrongly. */
 VerdictTable g_verdicts;
-constexpr char blob_magic[8] = {'U', 'M', 'L', 'A', 'O', 'T', '1', '7'};
+constexpr char blob_magic[8] = {'U', 'M', 'L', 'A', 'O', 'T', '1', '8'};
 /* The magic names the layout, and the word after it the version of that
  * layout: a change an older runtime would misread changes the magic, and an
  * addition it can ignore raises the version, which a runtime accepts at or
@@ -308,7 +308,8 @@ std::atomic<std::uint64_t> g_learning_epoch{0};
 namespace counters {
 std::atomic<std::uint64_t> binds{0}, verifications{0}, pages_hashed{0},
 	unreadable{0}, poisoned{0}, enters{0}, steps{0}, retired{0}, refills{0},
-	refill_failures{0}, cross_hits{0}, cross_misses{0}, cross_done{0}, max_retired{0},
+	refill_failures{0}, cross_hits{0}, cross_misses{0}, cross_done{0},
+	svc_exits{0}, max_retired{0},
 	verify_nanos{0}, step_nanos{0}, steps_run{0}, code_bumps{0},
 	history_queries{0}, mops_slow{0}, mops_fault{0}, mops_illegal{0},
 	shared_hits{0}, mutable_pages{0}, epoch_rehashes{0}, stamp_queries{0},
@@ -758,7 +759,7 @@ void write_report() noexcept
 		"mops_illegal %llu shared_hits %llu mutable_pages %llu "
 		"epoch_rehashes %llu stamp_queries %llu instances_created %llu "
 		"instance_evictions %llu instance_rebinds %llu "
-		"instance_page_bytes_peak %llu binder_bytes %llu cross_done %llu\n",
+		"instance_page_bytes_peak %llu binder_bytes %llu cross_done %llu svc_exits %llu\n",
 		get(counters::max_retired), get(counters::verify_nanos),
 		get(counters::step_nanos), get(counters::steps_run),
 		get(counters::code_bumps), get(counters::history_queries),
@@ -768,7 +769,7 @@ void write_report() noexcept
 		get(counters::stamp_queries), get(counters::instances_created),
 		get(counters::instance_evictions), get(counters::instance_rebinds),
 		get(counters::instance_page_bytes_peak), get(counters::binder_bytes),
-		get(counters::cross_done));
+		get(counters::cross_done), get(counters::svc_exits));
 	{
 		/* The binders' tables, reserved and in memory, the page states the
 		 * live instances hold now, and how the page slots were used:
@@ -1513,6 +1514,7 @@ Stats stats() noexcept
 	result.mops_fault = get(counters::mops_fault);
 	result.mops_illegal = get(counters::mops_illegal);
 	result.cross_done = get(counters::cross_done);
+	result.svc_exits = get(counters::svc_exits);
 	for (std::size_t i = 0; i < result.finds.size(); ++i)
 		result.finds[i] = get(counters::find_results[i]);
 	result.shared_hits = get(counters::shared_hits);
@@ -1543,7 +1545,8 @@ void reset_stats() noexcept
 		     &counters::poisoned, &counters::enters, &counters::steps,
 		     &counters::retired, &counters::refills,
 		     &counters::refill_failures, &counters::cross_hits,
-		     &counters::cross_misses, &counters::cross_done, &counters::max_retired,
+		     &counters::cross_misses, &counters::cross_done,
+		     &counters::svc_exits, &counters::max_retired,
 		     &counters::verify_nanos, &counters::step_nanos,
 		     &counters::steps_run, &counters::code_bumps,
 		     &counters::history_queries, &counters::mops_slow,
@@ -2241,6 +2244,8 @@ EnterResult enter(CpuState &cpu, ::uml::memory::Tlb &tlb, const Hit &hit,
 			       seen, result.retired, std::memory_order_relaxed)) {
 		}
 	}
+	if (result.reason == Reason::svc)
+		counters::svc_exits.fetch_add(1, std::memory_order_relaxed);
 	if (result.reason == Reason::step) {
 		counters::steps.fetch_add(1, std::memory_order_relaxed);
 		for (std::uint64_t index = 0; index < table.count; ++index) {

@@ -362,6 +362,34 @@ class ExitBelowTheLibraryTests(unittest.TestCase):
         self.assertEqual(self.jumps_to(library, "EXIT_BRANCH"), 1)
 
 
+class SvcExitTests(unittest.TestCase):
+    """A system call leaves by an exit of its own, at the next instruction,
+    and is not a step."""
+
+    SVC = 0xd4000001
+
+    def test_an_svc_is_inlined_and_leaves_by_its_own_exit(self) -> None:
+        library = library_of([NOP, self.SVC, NOP, RET], [(0, 16)])
+        self.assertEqual(library.step_list, [])
+        self.assertEqual(
+            ExitBelowTheLibraryTests.jumps_to(library, "EXIT_SVC"), 1)
+        self.assertEqual(library.stats.kinds["svc"], 1)
+
+    def test_every_svc_immediate_is_the_same_exit(self) -> None:
+        for imm in (0, 1, 0xffff):
+            library = library_of(
+                [self.SVC | (imm << 5), RET], [(0, 8)])
+            self.assertEqual(library.step_list, [], imm)
+
+    def test_the_exit_reports_reason_three_with_a_relative_pc(self) -> None:
+        library = library_of([self.SVC, RET], [(0, 8)])
+        words = unit_words(library)
+        start = library.asm.label_address("EXIT_SVC") // 4
+        # movz T1, #3 (a relative exit: bit 8 clear), then the common exit.
+        self.assertEqual(words[start], A.movz(rewrite.T1, rewrite.EXIT_SVC))
+        self.assertEqual(rewrite.EXIT_SVC, 3)
+
+
 class ReservedWordTests(unittest.TestCase):
     """A word the instruction tables hold but the architecture leaves
     unallocated is left to the engine, which raises the illegal instruction
@@ -1152,7 +1180,7 @@ class EntryTableTests(unittest.TestCase):
         self.assertEqual(census["table"], unit["table_region"])
         blob, manifest = rewrite.build_blob(
             [unit], self.layout, "entry-table-row", False, **RELEASE)
-        self.assertEqual(blob[:8], b"UMLAOT17")
+        self.assertEqual(blob[:8], b"UMLAOT18")
         self.assertEqual(struct.unpack_from("<I", blob, 8)[0],
                          rewrite.BLOB_VERSION)
         self.assertEqual(struct.unpack_from("<I", blob, 36)[0], 0)

@@ -3606,11 +3606,23 @@ std::optional<::uml::cpu::EngineEvent> GadgetExecutor::run_aot(
 			shorty.skipped = 0;
 		}
 		if (result.retired < aot_short_entry &&
-		    result.reason != arm64::aot::Reason::step) {
+		    result.reason != arm64::aot::Reason::step &&
+		    result.reason != arm64::aot::Reason::svc) {
 			if (shorty.streak < 255U)
 				++shorty.streak;
 		} else {
 			shorty.streak = 0;
+		}
+		if (result.reason == arm64::aot::Reason::svc) {
+			/* The system call the rewritten code left at: the PC is
+			 * the instruction after it, the way the engine's own
+			 * gadget leaves it, and the SVC has retired. */
+			cpu.gadget_indirect_miss = nullptr;
+			executed = total + 1;
+#if UML_AOT_DIAGNOSTICS
+			diag::note_dispatch(finds, entries);
+#endif
+			return ::uml::cpu::EngineEvent::system_call;
 		}
 		if (result.reason == arm64::aot::Reason::step) {
 			/* The engine runs the one instruction the rewritten code

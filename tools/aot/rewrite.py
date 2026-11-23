@@ -79,13 +79,13 @@ VIRTUAL = frozenset(VSLOT) | {"sp"}
 # indirect branch can land on, is at most this long.
 RUN_LIMIT = 32
 
-EXIT_BUDGET, EXIT_BRANCH, EXIT_STEP = 0, 1, 2
+EXIT_BUDGET, EXIT_BRANCH, EXIT_STEP, EXIT_SVC = 0, 1, 2, 3
 ABSOLUTE = 0x100
 
 PAGE = 4096
 # The magic names the entry table's layout: 16-bit entries and an anchor per
 # text page (Library.fill_entry16).
-ENTRY_MAGIC = b"UMLAOT17"
+ENTRY_MAGIC = b"UMLAOT18"
 # A function this long or longer makes the page that holds its end a row of
 # branches in the entry table (Library.entry16_wide_pages).
 WIDE16_FUNCTION = 32768
@@ -886,6 +886,8 @@ class Library:
             return self._test_branch(offset, word, target)
         if cls == "branch_reg" and mnemonic in ("BR", "BLR", "RET"):
             return self._indirect_branch(offset, word, mnemonic)
+        if cls == "exception" and mnemonic == "SVC":
+            return self._svc(offset)
         if cls == "pcreladdr":
             return self._pc_relative(offset, word, mnemonic == "ADRP")
         if cls in MEM_CLASSES and feature in MEM_FEATURES:
@@ -913,6 +915,16 @@ class Library:
         if fields is not None:
             return self._copy(offset, word, encoding, fields)
         return self._step(offset, f"{cls}:{mnemonic}:{feature}")
+
+    def _svc(self, offset: int) -> bool:
+        """SVC leaves by an exit of its own, at the next instruction: the
+        host reports the system call as the engine's svc gadget does (the
+        number is in x8, the immediate is not read), so no engine run, no
+        fetch of the word and no decode stand between the two."""
+        self.stats.inlined += 1
+        self.stats.kinds["svc"] += 1
+        self._exit_to(offset + 4, "EXIT_SVC")
+        return False
 
     def _hint(self, offset: int, word: int) -> bool:
         self._site_key = "hint"
@@ -1907,6 +1919,7 @@ def emit_exits(asm: A.Assembler, library: "Library") -> None:
     for name, reason in (("EXIT_BUDGET", EXIT_BUDGET),
                          ("EXIT_BRANCH", EXIT_BRANCH),
                          ("EXIT_STEP", EXIT_STEP),
+                         ("EXIT_SVC", EXIT_SVC),
                          ("EXIT_BRANCH_ABS", EXIT_BRANCH | ABSOLUTE)):
         asm.label(name)
         asm.word(A.movz(T1, reason))

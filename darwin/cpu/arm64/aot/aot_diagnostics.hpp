@@ -66,6 +66,7 @@ struct Stats final {
 	std::uint64_t mops_illegal{};
 	/* Page-crossing accesses performed in the refill thunk's frames. */
 	std::uint64_t cross_done{};
+	std::uint64_t svc_exits{};
 	/* What binder lookups answered: hit, uncovered, not_ready, poisoned,
 	 * unverified, no_entry, stale, mutable_page. */
 	std::array<std::uint64_t, 8> finds{};

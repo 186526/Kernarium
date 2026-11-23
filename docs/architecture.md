@@ -793,8 +793,10 @@ through the executor's TLB and `StaticGuestMemory::fetch`.
   it misaligned ends the entry after it commits, so the engine's check
   applies to every SP-based access.
 - Exit: whatever the framework does not inline stops with committed state and
-  the engine runs exactly that instruction, so faults, system calls, signals
-  and debugger exits are the engine's own. When such an instruction faults,
+  the engine runs exactly that instruction, so faults, signals and debugger
+  exits are the engine's own. An SVC leaves by an exit of its own, at the next
+  instruction, and the executor reports the system call as the engine's
+  gadget does. When such an instruction faults,
   the engine also runs it again where the guest resumes, without entering
   rewritten code for it. An entry runs at most the engine's chaining limit, plus one unpaid run of
   at most `RUN_LIMIT` (32) instructions and two more (the differential test's

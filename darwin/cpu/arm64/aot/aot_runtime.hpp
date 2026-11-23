@@ -88,6 +88,8 @@ enum class Reason : std::uint64_t {
 	budget = 0,
 	branch = 1,
 	step = 2,
+	/* A system call: the PC is the next instruction. */
+	svc = 3,
 };
 
 /* `retired` is the budget the entry used up. In the product layout charge
