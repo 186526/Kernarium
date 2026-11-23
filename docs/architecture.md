@@ -548,8 +548,8 @@ and every arm64 product presents all of it with no switch;
 `CpuEngine::run_aarch32` is the entry for a task in AArch32 state. The PC is a
 translation key
 ([`cpu/arm64/aarch32/guest_key.hpp`](../darwin/cpu/arm64/aarch32/guest_key.hpp))
-that carries the ISA, so one gadget cache, JIT arena and shared tier serve A64,
-A32 and T32. The compat `AT_HWCAP`/`AT_HWCAP2` words derive from the host the
+that carries the ISA, so one gadget cache and JIT arena serve A64, A32 and
+T32. The compat `AT_HWCAP`/`AT_HWCAP2` words derive from the host the
 selected engine presents, and a non-zero word is the kernel's whole evidence
 that a run executes AArch32. An entry in a state the kernel may not hand over is
 fatal, as is a fault address wider than 32 bits, which must never become a guest
@@ -601,9 +601,8 @@ FEXCore symbol.
 
 ### Translation caches and guest debugging
 
-The JIT's shared translation tier holds immutable guest identity and
-relocatable code only, links are scoped to an address space, and no persistent
-executor survives its runtime memory domain. The gadget cache tags slots and
+The JIT's links are scoped to an address space, and no persistent executor
+survives its runtime memory domain. The gadget cache tags slots and
 links by address space and reuses a same-generation stale program only after
 exact page-bounded word validation. Sweeping, renewal and the process byte
 budget are in the header comments of `darwin/cpu/gadget_cache_geometry.hpp`,

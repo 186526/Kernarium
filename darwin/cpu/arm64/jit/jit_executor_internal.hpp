@@ -4,10 +4,10 @@
 #include "jit_arena.hpp"
 #include "jit_cache.hpp"
 #include "jit_cache_geometry.hpp"
+#include "jit_compile_arena.hpp"
 #include "jit_executor.hpp"
 #include "jit_publication.hpp"
 #include "jit_runtime_contract.hpp"
-#include "jit_shared_translations.hpp"
 
 #include <array>
 #include <cstddef>
@@ -154,7 +154,8 @@ private:
     if (translation.direct_memory_write_mask == 0)
       return invoke_single_instruction(translation, cpu, false, false,
                                        executed, deferred_exclusive);
-    JitBlockPublication publication{store_participant_};
+    JitBlockPublication publication{store_participant_,
+                                    *thread_cells().store_participant};
     if (!publication.needs_tracking())
       return invoke_single_instruction(translation, cpu, false, false,
                                        executed, deferred_exclusive);
@@ -208,39 +209,6 @@ private:
       refresh_link(block);
   }
 
-  [[nodiscard]] SharedTranslationCache::CodegenProfile
-  shared_codegen_profile(std::uint8_t mode) const noexcept;
-  /* Rewrites a shared translation's link pointers to this executor's tables.
-   * False when a link record could not be obtained, in which case the
-   * translation's code shape does not match what this executor can run and it
-   * must compile for itself.
-   */
-  [[nodiscard]] std::optional<SharedTranslationMaterializationFailure>
-  materialize_shared_translation(const SharedTranslation &translation);
-  /* Installs the shared translation of the fetched `guest_words` at `pc`
-   * (an A64 PC, or an AArch32 key with mode 0), or returns null. The words
-   * are the fetched prefix, any padding included, and the translation's
-   * identity is a prefix of them. */
-  [[nodiscard]] CompiledBlock *install_shared_translation(
-      unsigned long generation, std::uint64_t changes, std::uint64_t pc,
-      std::uint8_t mode, std::span<const std::uint32_t> guest_words);
-  /* Publishes the translation to the shared tier, keyed by `pc` (an A64 PC,
-   * or an AArch32 key with mode 0) and the fetched words its identity
-   * covers; null when it cannot be shared. The first form is the A64 one:
-   * the identity is the translation's instructions, a word each. In the
-   * second, `validation_words` are the elements that hold `guest_word_count`
-   * units of the key's ISA, halfwords for T32. */
-  [[nodiscard]] std::shared_ptr<const SharedTranslation>
-  publish_shared_translation(
-      std::uint64_t pc, std::uint8_t mode,
-      std::span<const std::uint32_t> guest_words,
-      const JitCompiler::Result &compiled);
-  [[nodiscard]] std::shared_ptr<const SharedTranslation>
-  publish_shared_translation(
-      std::uint64_t pc, std::uint8_t mode,
-      std::span<const std::uint32_t> validation_words,
-      std::size_t guest_word_count, const JitCompiler::Result &compiled);
-
   [[nodiscard]] JitCacheValidationResult validate_stale_block(
       const CompiledBlock &block, std::uint64_t changes,
       StaticGuestMemory &memory);
@@ -252,10 +220,9 @@ private:
   [[nodiscard]] CacheSlot replacement(unsigned long generation,
                                       std::uint64_t changes,
                                       std::uint64_t key);
-  /* Stores a translation as the cache slot's block. `guest_words` holds the
-   * validation words kept in the executor's fallback slab when the
-   * translation has none of its own (`saved_guest_words` empty). The block
-   * counts `instruction_count` instructions and validates `units` guest
+  /* Stores a translation as the cache slot's block. `guest_words` is copied
+   * to the executor's fallback slab as the block's validation words. The
+   * block counts `instruction_count` instructions and validates `units` guest
    * units: words for A64 and A32, halfwords for T32. */
   CompiledBlock &store_native(unsigned long generation, std::uint64_t changes,
                               std::uint64_t key, JitFunction function,
@@ -264,8 +231,6 @@ private:
                               std::span<const JitRelocation> relocations,
                               std::size_t direct_link_refusals,
                               std::span<const std::uint32_t> guest_words,
-                              std::shared_ptr<const std::uint32_t[]>
-                                  saved_guest_words,
                               std::size_t instruction_count,
                               std::size_t units,
                               std::uint64_t memory_write_mask,
@@ -302,10 +267,8 @@ private:
   JitCacheExecutorLease cache_lease_;
   JitCacheGeometry geometry_;
   std::unique_ptr<BlockCache> block_cache_;
-  /* Allocated without value-initializing the word payload. Private
-   * translations touch only their cache slots; shared translations retain
-   * the global immutable owner and leave these pages uncommitted.
-   */
+  /* Allocated without value-initializing the word payload: a translation
+   * touches only its cache slot's words. */
   std::shared_ptr<SavedGuestWordSet[]> fallback_saved_guest_words_;
   JitBlockLink empty_link_;
   JitBlockLinkTable links_;
@@ -322,6 +285,9 @@ private:
   jit::detail::ExecutableArena arena_;
   jit::detail::ExecutableArena tracked_store_arena_;
   jit::detail::ExecutableArena single_instruction_arena_;
+  /* The containers of the block compilations and of the tracked variants
+   * (the single-instruction translations take the heap). */
+  jit::CompileArena compile_arena_;
   Tlb tlb_;
   void *execution_context_{};
   unsigned long execution_generation_{};
@@ -338,19 +304,40 @@ private:
   std::uint64_t stamp_{};
   std::array<JitStoreRange, maximum_block_instructions>
       tracked_store_ranges_{};
-  /* Link pointers resolved for a reused translation, applied by the arena as
-   * it stores the code.
-   */
-  std::vector<std::uintptr_t> relocated_link_pointers_;
   JitStoreParticipant store_participant_;
+  /*
+   * The thread-local cells that each run of a block sets and restores (the
+   * active host capabilities and the current store participant). A
+   * thread-local lookup is a call on Apple hosts, so an entry loop resolves
+   * them once, in begin_execution(), and drops them in end_execution(); a
+   * run outside a loop, or on another thread than the one that began, takes
+   * its own (thread_cells()).
+   */
+  struct ThreadCells final {
+    const ::uml::cpu::HostCapabilities **host_capabilities{};
+    JitStoreParticipant **store_participant{};
+    std::uintptr_t thread{};
+  };
+  [[nodiscard]] static std::uintptr_t current_thread() noexcept {
+    std::uintptr_t thread;
+    __asm__("mrs %0, TPIDRRO_EL0" : "=r"(thread));
+    return thread;
+  }
+  [[nodiscard]] static ThreadCells resolve_thread_cells() noexcept {
+    return {&::uml::cpu::active_host_capabilities_cell(),
+            &current_jit_store_participant, current_thread()};
+  }
+  [[nodiscard, gnu::always_inline]] ThreadCells thread_cells() const noexcept {
+    if (thread_cells_.thread == current_thread())
+      return thread_cells_;
+    return resolve_thread_cells();
+  }
+  ThreadCells thread_cells_{};
   CpuState *current_cpu_{};
   std::uint32_t floating_point_syndrome_{};
 #if UML_JIT_RUNTIME_DIAGNOSTICS
   JitCacheValidationDiagnostics cache_validation_diagnostics_{};
   JitIndirectLinkDiagnostics indirect_link_diagnostics_{};
-  void *shared_publication_context_{};
-  JitExecutorDiagnosticsOptions::BeforeSharedPublication
-      before_shared_publication_{};
 #endif
   PendingIndirect pending_indirect_{};
   bool preempted_{};

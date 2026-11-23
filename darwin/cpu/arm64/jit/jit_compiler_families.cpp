@@ -808,8 +808,7 @@ void JitCompilerFamilies::emit_linked_exit(std::uint64_t target,
     /* No resolver deliberately selects fully unlinked code. A configured
      * resolver returning null means its stable table refused this target,
      * currently because that table reached capacity. The fallback remains
-     * correct executor-private code, but it is observably degraded and must
-     * not become the canonical shared translation for these guest bytes.
+     * correct executor-private code, but it is observably degraded.
      */
     direct_link_refusals_ += link_resolver_ != nullptr;
     store_pc(target);
@@ -831,12 +830,14 @@ void JitCompilerFamilies::emit_linked_exit(std::uint64_t target,
    * data never contributes to the indexed native branch target.
    */
   emitter.subtract_immediate(20, 20, static_cast<unsigned>(count));
-  emitter.load_pair_x(16, 9, record, 0);
-  emitter.load_w(scratch, record, offsetof(JitBlockLink, allowed_selectors));
-  emitter.logical_shift_right_variable(scratch, scratch, 21);
-  emitter.test_zero(fallback, scratch, 0, false);
-  emitter.load_x(scratch, record, offsetof(JitBlockLink, internal_entry));
-  emitter.compare_zero(fallback, scratch, true, false);
+  /* The record's count and entry are adjacent: one pair load takes both. A
+   * record has selectors only with an entry (activate_link), so the selector
+   * test also covers an entry that is null. x16 holds the selectors. */
+  emitter.load_pair_x(9, scratch, record,
+                      offsetof(JitBlockLink, instruction_count));
+  emitter.load_w(16, record, offsetof(JitBlockLink, allowed_selectors));
+  emitter.logical_shift_right_variable(16, 16, 21);
+  emitter.test_zero(fallback, 16, 0, false);
 
   emitter.compare_register(20, 9);
   emitter.branch_condition(fallback, 3); // LO
@@ -949,13 +950,11 @@ void JitCompilerFamilies::emit_indirect_linked_exit(
    * x12 is a stable host record selected by a guest-target equality test.
    * Only its host-published internal entry can reach BR below.
    */
-  emitter.load_pair_x(16, 9, record, 0);
-  emitter.load_w(site_register, record,
-                 offsetof(JitBlockLink, allowed_selectors));
-  emitter.logical_shift_right_variable(site_register, site_register, 21);
-  emitter.test_zero(fallback, site_register, 0, false);
-  emitter.load_x(site_register, record, offsetof(JitBlockLink, internal_entry));
-  emitter.compare_zero(fallback, site_register, true, false);
+  emitter.load_pair_x(9, site_register, record,
+                      offsetof(JitBlockLink, instruction_count));
+  emitter.load_w(16, record, offsetof(JitBlockLink, allowed_selectors));
+  emitter.logical_shift_right_variable(16, 16, 21);
+  emitter.test_zero(fallback, 16, 0, false);
 
   emitter.compare_register(20, 9);
   emitter.branch_condition(fallback, 3); // LO
@@ -970,9 +969,9 @@ void JitCompilerFamilies::emit_indirect_linked_exit(
   emitter.branch(undo_and_return_to_cpp);
 
   emitter.bind(fallback);
-  /* x8 still holds the target PC; the matched record's key in x16 equals it
-   * only in mode 0, and a top-byte-ignore translation's key has a state bit
-   * beside the PC. */
+  /* x8 still holds the target PC, which is what is stored: a record's key
+   * is not the PC in every mode (a top-byte-ignore translation's key has a
+   * state bit beside it), and x16 holds the selectors here, not a key. */
   emitter.store_x(8, 15, offsetof(CpuState, pc));
   emitter.bind(undo_and_return_to_cpp);
   emitter.add_immediate(20, 20, static_cast<unsigned>(count));

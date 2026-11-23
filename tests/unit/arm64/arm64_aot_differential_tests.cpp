@@ -629,7 +629,7 @@ std::size_t g_faults_reported_as_continued = 0;
 	 * and drops a stale one when a run starts. This runs a block outside it,
 	 * so a note an earlier case armed is dropped here, or the executor would
 	 * end every later run early at its first stepped instruction. */
-	arm64::discard_unmapped_code_synchronization();
+	arm64::unmapped_code_note().clear();
 	require(executor.begin_execution(generation, cpu.pc));
 	std::size_t executed = 0;
 	const auto event = aot_runtime::enabled() ?
@@ -3238,7 +3238,7 @@ std::size_t run_until_stub(GadgetExecutor &executor, StaticGuestMemory &memory,
 	std::size_t blocks = 0;
 	for (;; ++blocks) {
 		require(blocks < 20'000'000);
-		arm64::discard_unmapped_code_synchronization();
+		arm64::unmapped_code_note().clear();
 		require(executor.begin_execution(generation, cpu.pc));
 		std::size_t executed = 0;
 		const auto event =

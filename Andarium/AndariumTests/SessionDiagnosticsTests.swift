@@ -143,14 +143,15 @@ struct SessionDiagnosticsTests {
         let entries = try TestZip.entries(of: file)
         #expect(entries.map(\.name) == [
             "bugreport-test.txt", "andarium/session-previous.txt", "andarium/session-current.txt",
-            "andarium/metrickit/20261108T101010Z-metrics.json",
+            "andarium/location.txt", "andarium/metrickit/20261108T101010Z-metrics.json",
         ])
         // Android's own entry is untouched.
         #expect(entries.first?.data == Data(android.utf8))
         let text = entries.dropFirst().map { String(decoding: $0.data, as: UTF8.self) }
         #expect(text[0].contains("end guest-panic") && text[0].contains("Not locking \"<container>/"))
         #expect(text[1].contains("state running") && text[1].contains("available 3221225472"))
-        #expect(text[2].contains("cumulativeMemoryResourceLimitExitCount") && text[2].contains("<container>/Library/x"))
+        #expect(text[2].contains("location switch: off"))
+        #expect(text[3].contains("cumulativeMemoryResourceLimitExitCount") && text[3].contains("<container>/Library/x"))
         for entry in text {
             #expect(!entry.contains(NSHomeDirectory()) && !entry.contains(directory.path))
         }

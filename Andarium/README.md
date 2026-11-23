@@ -33,8 +33,9 @@ The project file is the JSON format Xcode 27 reads, kept in the canonical form
 `xcrun xcprojformatter --update Andarium/Andarium.xcodeproj` produces: format
 after every hand edit. Every configuration takes its base settings from
 `Config/Andarium.xcconfig`, which includes
-`../GuestHost/Config/Signing.xcconfig` and sets whether
-[Follow developer on X](#follow-developer-on-x) is compiled in; the
+`../GuestHost/Config/Signing.xcconfig` and sets what decides
+[Send feedback](#send-feedback) and
+[Follow developer on X](#follow-developer-on-x); the
 signer's team is only in the ignored `Signing.local.xcconfig` beside the
 signing file ([`GuestHost/README.md`](../GuestHost/README.md#signing)), so the
 project names no team.
@@ -108,8 +109,8 @@ reports no hinge keeps every layout it has. Only the inner display bent at the
 fold is placed around the hinge (`FoldPose.spreads`): flat, upright or turned,
 every screen is laid out as on an iPad of the same size and shape.
 
-- **Cover.** The guest keeps an iPhone's shape beside the strip the camera
-  keeps, which holds the side keys as an always-open column and the statistics.
+- **Cover.** The guest is an iPhone's width beside the strip the camera keeps,
+  which holds the side keys as an always-open column and the statistics.
 - **Inner display, upright.** The guest is one display across both halves, so
   moving the hinge never resizes Android, and the side keys stay on its edge.
   Bent, the statistics and notices hang from the trailing half and Andarium's
@@ -118,6 +119,27 @@ every screen is laid out as on an iPad of the same size and shape.
   on its edge and the statistics and notices at its top. Bent, the device
   stands like a laptop: the guest is the upper half and the lower half is a
   deck with the keys in one row and the statistics and notices above them.
+- **Whole screen.** On either display the guest takes the strip the home
+  indicator keeps at the foot of the display (`FoldReading.sessionGuestArea`)
+  where the session defers the bottom edge's system gesture
+  (`SessionGestureDeferral`): a first swipe from the bottom then reaches
+  Android, and the indicator is drawn over it. On the inner display, held
+  upright, flat or bent, and turned flat, the guest is the whole display; on
+  the cover it is the display's full height beside the camera's strip.
+  Standing, the guest is the upper half, which does not reach the bottom edge,
+  and the switch changes nothing. Recovery, and a scene that does not fill its
+  screen, defer nothing, so the guest stays above the strip there. The side
+  keys, the cover's column, the statistics, the notices and the deck stay in
+  the safe area (`SessionPlan.controls`). Home's "Whole screen"
+  (`WholeScreenRow`, in the Virtual machine group after Resolution, in every
+  pose of a folding iPhone and nowhere else) turns it off, and the guest then
+  stays above the strip as on an iPhone. Its default is
+  `WholeScreenPreference.defaultIsOn`, a harness launch starts with it and
+  keeps nothing, and the stored key keeps its earlier name so that an install
+  keeps its value. Home shows only while no guest runs, so a change applies at
+  the next start, as Resolution's does, and Resolution's row states the pixels
+  the next start gives on the display in use. VoiceOver reads the row as its
+  switch, which carries the title, as it reads every option row.
 - **Other screens.** Bent, Home is one page each side of the fold; flat it is
   Home as on an iPad, one scrolling list with Start at the foot of the screen.
   Flat, Welcome, the boot, the busy, low-space and end cards, and the cards
@@ -127,15 +149,19 @@ every screen is laid out as on an iPad of the same size and shape.
   and the boot of a standing device to the upper half. While bent, Welcome
   and the end screen scroll when taller than their half. System alerts stay
   where iOS puts them, inside the device's own safe area. A sheet turned and
-  bent rises to a little below the fold; a sheet keeps the placement it opened
+  bent rises to a little below the fold (Send feedback's stays full height); a
+  sheet keeps the placement it opened
   with, and what has been typed in it, until it closes, whatever the hinge or
   the turn does meanwhile.
   On the cover the file browser's Import is a round button in the toolbar's
   column beside the camera, between More and Done, and the bar keeps Export.
 
-The guest is resized only where its shape changes (the cover and the inner
-display, standing and the other turned poses), through the display's ordinary
-resize. Telling Android where the crease is is not done.
+The guest is resized only where its shape changes: between the cover and the
+inner display, between standing and the other turned poses, and where it takes
+or leaves the home indicator's strip (a run that stops deferring the bottom
+edge; the switch changes only on Home, between runs). It is resized through
+the display's ordinary resize, not animated. Telling Android where the crease
+is is not done.
 
 While the guest's display is shown (the boot and the run) everything behind it
 is black, in the light appearance too: the scene's root view and its window
@@ -212,20 +238,23 @@ the iPad harness reads, as Debug does. A launch that sets no `ANDARIUM_` or
 - The JIT's policy and words (`Shared/Jit.swift`), debugger side
   (`Live/JitDebugger.swift`) and Home row are in the application and not in
   AndariumCore.
-- The document picker of Install APK and of the file browser's Import is the
-  one in copy mode (`Shared/CopyDocumentPicker.swift`): it moves each copy at
-  once into a folder of its own under `tmp/PickedFiles/` and removes it when
-  the install or import that uses it is over (Install anyway and Try Again
-  still find it) and at the next launch. A picker that fails shows an alert.
+- The document picker of Install APK, of the file browser's Import and of
+  Send feedback's Files is the one in copy mode
+  (`Shared/CopyDocumentPicker.swift`): it moves each copy at once into a folder
+  of its own under `tmp/PickedFiles/` and removes it when the install, import
+  or draft that uses it is over (Install anyway and Try Again still find it)
+  and at the next launch. A picker that fails shows an alert.
   The build phase "Check document pickers" runs
   [`scripts/check-document-pickers.py`](scripts/check-document-pickers.py) on
   every build: the sources hold no SwiftUI `fileImporter` and no document
-  picker made without `asCopy: true` outside that file, and both call sites
-  present the copy-mode picker.
+  picker made without `asCopy: true` outside that file, and the three call
+  sites present the copy-mode picker.
 - A launch removes what an ended process staged in the temporary directory
-  (`BugReports/`, `GuestFiles/`, `PickedFiles/`) and `Feedback/`, where an older
-  build staged the files of an email feedback draft
-  (`Shared/LegacyFeedbackFolder.swift`; the hosted `LaunchSweepTests`).
+  (`BugReports/`, `GuestFiles/`, `PickedFiles/`) and `Feedback/`, where a draft
+  of Send feedback stages its files (`Shared/LegacyFeedbackFolder.swift`; the
+  hosted `LaunchSweepTests`). A build without a receiver removes it too, for
+  what an older build or one made with a receiver left. The sweep runs once as
+  the process starts, before any sheet exists, so it never meets a live draft.
 - The scheme's Archive action uses Release, the build offered to Macs as an
   iPad app too. The app icon is `DuskJade` (`Shared/DuskJade.icon`).
 - An archive refuses an embedded artifact that is behind the archived commit: a
@@ -259,15 +288,22 @@ the iPad harness reads, as Debug does. A launch that sets no `ANDARIUM_` or
   in the ignored `Config/Local/`. The same build phase runs
   [`scripts/check-release-archive.py`](scripts/check-release-archive.py), which
   refuses a handle that is not a handle of X and the placeholder of
-  `Developer.local.xcconfig.example` in any letter case (no handle is no
-  link); a home, volume or temporary-directory path in the host code of the
+  `Developer.local.xcconfig.example` in any letter case (no handle is no link);
+  a Send feedback receiver the mail cannot go to, the example receiver of
+  `Feedback.local.xcconfig.example` and any receiver at a domain RFC 2606 or
+  RFC 6761 reserves (example.com, .org and .net; the .example, .invalid,
+  .localhost and .test top-level domains) in any letter case (no receiver is
+  no Send feedback); a home, volume or temporary-directory path in the host code of the
   executable or of an embedded framework (the guest's sections are not host
-  code); the linker's debug map in an embedded framework; a test bundle or
-  the frameworks that run tests (XCTest, XCUIAutomation, Swift Testing and the
-  SDK's other test frameworks), embedded or only named by a load command; and
-  a linked test-support library (`AndariumCoreTestSupport`). It refuses an
-  update address the notice cannot read and the example host of
+  code); the linker's debug map in an embedded framework; a test bundle or the
+  frameworks that run tests (XCTest, XCUIAutomation, Swift Testing and the
+  SDK's other test frameworks), embedded or only named by a load command; and a
+  linked test-support library (`AndariumCoreTestSupport`). It refuses an update
+  address the notice cannot read and the example host of
   `Update.local.xcconfig.example` (see [Update notice](#update-notice)).
+- [Send feedback](#send-feedback) is carried by Release and Debug alike when
+  the receiver is in the ignored `Config/Feedback.local.xcconfig`; an archive
+  made without it has none, and its Info is the plain button.
 
 An archive is made after the steps of [Build](#build), with
 `xcodebuild -project Andarium/Andarium.xcodeproj -scheme Andarium archive`.
@@ -277,6 +313,84 @@ of the frameworks (`Kernarium/PrivacyManifests`) declare the required-reason
 APIs the binaries use, which `scripts/check-privacy-manifests.py` checks for
 the frameworks as they are packaged. The application also reads the system
 uptime for its thermal report, which its manifest does not declare.
+
+### Send feedback
+
+Home's toolbar menu and a running session's Settings open a sheet that writes
+an email to the developer (`Shared/Feedback/`, the system's Mail composer sends
+it). It is compiled in, under the `FEEDBACK_MAIL` condition, exactly when the
+build names a receiver: the ignored `Config/Feedback.local.xcconfig` (from
+`Feedback.local.xcconfig.example`) sets `FEEDBACK_RECEIVER`, and
+`FEEDBACK_ADDRESS` takes it in Debug and Release alike, so a sideload build
+made by a maker who names one has the sheet, and a fork or a clone holds none
+of it and no address (Info is then the plain button). The address reaches the
+build in `Info.plist` alone. Tests and captures state
+`FEEDBACK_ADDRESS=feedback@example.com` on the `xcodebuild` line, which wins
+over the local file, so none of them carries the maker's receiver;
+`AndariumPreview` takes that arrangement only, never the local receiver. Its
+logic (`Shared/Feedback/Logic`) is also built, and tested, by AndariumCore's
+tests through a symlinked target no product links.
+The feature's words are looked up in the `Feedback` string table (zh-Hans,
+zh-Hant and ja are in [Languages](#languages)); the mail's subject prefix and
+its information block are English whatever the interface language, and the bug
+report's overlay text is the app's own.
+
+Send needs both a problem (the mail's subject) and details (its body); white
+space counts as empty, and a file or the start log is neither. Send stays
+enabled while one is empty: its tap opens no composer and shows one alert that
+names what is missing, and the first empty field takes the focus after OK. With
+both written, no bug report attached and one that can be made now, Send asks
+first (Create bug report, which stays in the sheet, or Send without bug report),
+and the bug report's row leads in to read-only pages inside the sheet's own
+navigation (Back, no Done): the file as the mail carries it, its top level as
+folders and files (at most sixteen levels of folders: what a deeper path has
+beyond them is the file's name), a text as one page that scrolls on with a thumb on the edge (only a band
+around it takes a touch, until it is held),
+and the screenshot (a PNG, rebuilt from its critical chunks before it is decoded
+as a bounded thumbnail; a JPEG is not shown). Nothing is
+extracted, and a file that is not text is dimmed and opens nothing. The start
+log's row shows its text the same way
+(`Shared/Feedback/Logic/SendFeedbackArchive*.swift`, `SendFeedbackReportPages.swift`). Once
+the mail is sent, the Feedback sent notice stays over the sheet, which keeps what
+was sent and takes no touch; the notice's Done closes both and ends the draft,
+and a swipe down or the toolbar's close does nothing meanwhile.
+
+The sheet attaches the bug report, a screenshot, photos and videos from the
+photo library, and any number of files from Files, except an Android package
+(`.apk`, `.apks`, `.xapk`, `.apkm`, told by the name or the type a provider
+gives, never by opening it), which mail services reject: one alert per pick
+says so and asks for a download link in the details. The bar has three buttons:
+Bug report, Screenshot and Add, a paperclip whose menu offers Photos and Files
+(the system's menu, anchored on the button). A file comes from the document
+picker in copy mode, as Install APK's does (`Shared/CopyDocumentPicker.swift`,
+which the sheet presents): Files hands over a copy in the application's own
+temporary folder, and that copy is moved at once into a folder of its own under
+`tmp/PickedFiles/`. The row is attached from that copy and not copied again:
+the copy goes with its row (one that was refused goes at once), the folder with
+the sheet when it closes, and a launch removes what an ended process left. An
+original that a provider hands over as it is keeps the access the pick gave
+until its row goes, each start stopped once. Send maps the file from where it
+is for the composer, so a file of any size is never read into memory. A file
+the composer cannot map (its volume refuses mapping) is copied into the sheet's
+folder instead, after a free-space check, under the app's progress overlay with
+Cancel; a copy that is cancelled or fails leaves nothing. A pick that does not
+arrive says what a file that cannot be read says. Cancel ends the whole batch:
+what was attached before it
+stays, the files that were not yet taken in are not. Send looks at every file
+again and maps it before the composer opens: one that is gone or can no longer
+be mapped is taken out of the list, and nothing is sent. The mail names
+what the app makes itself `bugreport-yyyyMMdd-HHmmss.zip` and
+`screenshot-yyyyMMdd-HHmmss.png`: fixed English words and a fixed date (Gregorian,
+ASCII digits, the device's time zone) whatever the interface language or the
+device's calendar and digits. The mail carries a picked
+file's name as written, in any script; only path separators, control
+characters (the ones that reverse text among them) and a leading dot are
+replaced or removed, and a long name is cut to 100 characters and 200 bytes
+with its extension kept; a name another attachment has is numbered. The row
+keeps the name as the person knows it. Above 20 MiB in all, files included,
+the sheet warns that a mail service may refuse the mail; Send is never
+blocked. Nothing about a picked file (name, size, place) is logged or kept
+once the sheet closes.
 
 ### Follow developer on X
 
@@ -351,6 +465,15 @@ and the launch (`Live/AppUpdateLaunch.swift`).
 - The sentences are `UpdateWords` in the package's catalog, in the four
   languages; the application's name is the only value inserted besides the
   version, its build and its day.
+
+### Home toolbar menu
+
+When Send feedback is compiled in, Home's toolbar holds one menu in place of
+the Info button: it keeps Info's glyph and accessibility label, so the toolbar
+looks as it does without a menu, and holds Info, a separator, then Send
+feedback (`Shared/HomeMenu.swift`). Welcome has the menu too, so Send feedback
+is reachable before a virtual machine is set up. Without it Info stays the
+plain button and the build holds no menu code that names a feature.
 
 ## Model and storage
 
@@ -494,16 +617,18 @@ address space holds, so this is a fallback.
 
 - **No Google apps, on purpose.** The boot screen of a new installation's
   first Android boot (a first start, and the retry of one that ended before
-  Android booted) carries a panel saying that Android has no Google apps. Its
-  strings are the only ones that name Google, which `scripts/localization.py`
-  allows by key.
+  Android booted) carries a panel saying that Android has no Google apps.
+  Every presentation of Send feedback opens with a line that answers the same
+  question in place, closed; closing it takes it away from that presentation
+  alone, and nothing about it is kept. Their strings are the only ones that
+  name Google, which `scripts/localization.py` allows by key.
 - **Slow start.** A start still on the boot screen after three minutes
   (`SlowStart`; eight for a guest's first start and the first start after an
   update, which also get a title that does not say the start is slower than
   usual; a first start that ended before Android booted is still the first,
   by the guest's `first-boot-pending` record, kept until `sys.boot_completed`
-  is seen) puts a notice above the steps: the step under way and the time, and
-  Stop. The boot goes on
+  is seen) puts a notice above the steps: the step under way and the time, Stop
+  and, where Send feedback is compiled in, Send feedback. The boot goes on
   behind it and the notice goes with the boot; it has no dismissal. It sits
   above the steps and pushes them down; where the screen is short, the screen
   scrolls. The time is the start's, on the runtime's pause-aware run clock
@@ -511,8 +636,8 @@ address space holds, so this is a fallback.
   application is away before the runtime runs) and kept through the restarts
   of a start that had not finished. Stop asks first (an alert with Stop and Cancel, in the
   screen's own appearance: the boot's dark screen asks the window for dark, so the
-  alert over it is dark whatever the system's is, and Recovery's
-  light screen leaves it to the system), then the
+  alert and the Send feedback sheet over it are dark whatever the system's is, and Recovery's
+  light screen leaves them to the system), then the
   application states the intent at once and the runtime's stop is requested
   off the main actor, on the queue of the runtime's other waiting calls, again
   every second until the run has ended (`RunStop`: the runtime drops a stop
@@ -526,10 +651,32 @@ address space holds, so this is a fallback.
   (`RunEnd.stoppedByUser`), not Home, and a stop before the runtime runs ends
   at Home. A start the person stopped leaves its preparation to end: the
   guest's files stay its own until then, and a start asked for since, Erase,
-  Create, the update's Restore and a snapshot rename wait for it. A process
-  that ended in the boot leaves the runtime's session record with the console's
-  last output of that boot, which the next bug report carries as the previous
-  session's record.
+  Create, the update's Restore and a snapshot rename wait for it. Send
+  feedback opens the sheet the root presents (`feedbackFromBoot`), which stays
+  up with its draft when the boot completes or the run ends. During the start
+  its tip says that a bug report and a screenshot wait for the start to finish
+  and that the start log is attached, and the sheet attaches the log
+  once, when it opens: the step, the time on the notice's clock, the kind of
+  start and this boot's printed output, from the session record's last 4 KiB.
+  Only the running record of the boot under way counts (this process, with the
+  run's count of the guest's restarts, and not the record the file held as the
+  run began: `BootRecordBinding`, which compares no clock); an ended record,
+  another process's or an earlier boot's gives "(nothing yet)". What
+  identifies the installation is masked: the serial, the adb key, the hardware
+  address and the time zone the application knows, wherever they stand, and by
+  shape every `adb_key=`, `serialno=` and `timezone=` value,
+  init's `Init cannot set 'NAME' to 'VALUE'`, any UUID, any IPv6 address
+  (`::1` stays), any colon hardware address and the application's folders. Its
+  name in the mail is
+  `start-log-yyyyMMdd-HHmmss.txt`, the moment it was made, in the device's
+  clock and never localized (English, Gregorian, ASCII digits). It is a row the person can remove, counted in the total;
+  a removed log is not made again, and the file is not refreshed while the sheet
+  is open. When the boot completes the tip becomes the running one and the log
+  stays. The information block gains a Boot line with the step, the time and
+  the restarts. A process that ended in the
+  boot leaves the runtime's session record with the console's last output of
+  that boot, which the next bug report carries as the previous session's
+  record.
 - **Recovery the guest asked for.** `init: starting service 'recovery'` on the
   console (`ConsoleScanner.recoveryStartedCount`) makes the session a recovery
   session, as the launch's recovery mode does, whatever the start was: `adb
@@ -568,11 +715,13 @@ address space holds, so this is a fallback.
   nothing of, serious included, has no hold. While critical is told Android
   lowers the guest's frame rate to 30, and the first time in a run that this
   starts the session screen says so once. The session and stall records, the
-  statistics keep iOS's real state, serious included. A system without the HAL hears nothing and shows no notice; the
+  statistics and the feedback information keep iOS's real state, serious
+  included. A system without the HAL hears nothing and shows no notice; the
   [Android README](../android/lineage-24/README.md) owns the HAL.
   Settings' Performance section, after Stats in a normal session, has "When
   hot": Limit frame rate, the default, or Full frame rate
-  (`HeatLimitPreference`, stored until it is turned back on). Full frame rate tells
+  (`HeatLimitPreference`, stored until it is turned back on; the feedback
+  information says it in "Frame rate limit when hot"). Full frame rate tells
   Android none at every state of iOS's, critical included, at once when it is
   chosen, and shows no notice at any heat; Limit frame rate again tells it the
   policy's severity at once. The policy runs either way (`deviceIsHot` says
@@ -630,13 +779,52 @@ address space holds, so this is a fallback.
   background or Always access. The position is read only while the switch is
   on, iOS allows it, Andarium is in front, a normal run goes on and the
   guest's GNSS receiver is powered, and goes to the
-  [GNSS device](../darwin/device/gnss/README.md) through the runtime. A change
-  of access or of Precise Location drops the held position first. An
-  approximate position is passed as approximate; the guest owns what apps see
-  of it. The row is dimmed and off when iOS refuses, the device restricts
+  [GNSS device](../darwin/device/gnss/README.md) through the runtime, which
+  holds the newest position while the reading is live: a device that stands
+  still gets none from iOS for long stretches, and silence means unchanged.
+  Every change starts a new reading: an answer of iOS's access that differs
+  from the last (the first answer of a launch excepted when it is Precise), the switch
+  going off, a refusal iOS reports (which also ends the reading until the
+  access changes), the run ending, and a step of the wall clock (the system's
+  notification, or the two clocks disagreeing between two events). Starting
+  one drops the position the guest's receiver holds, discards the location
+  manager and its delegate and makes a new one, and ties every position and
+  failure to its reading, so a callback of an earlier reading is ignored
+  whatever its timestamp says. Nothing is seeded from the system's cache: the
+  first position of a reading is one its own manager delivers. Within a reading
+  the only position offered again, when the receiver powers on again or
+  Andarium returns to the front, is the one that reading accepted; leaving the
+  front or the guest stopping its receiver is a pause, not a change. A
+  position is judged on the monotonic clock, never by comparing wall-clock
+  times: its measurement instant is the monotonic now less how far its time
+  lies behind the wall clock, and one measured at or before the instant the
+  reading began, one dated ahead of the wall clock, and one an earlier reading
+  accepted are not passed on. A position is passed as the class of the
+  reading's grant, whatever it is tagged, and under reduced access only if it
+  is no finer than 1 km, the finest area iOS gives. An error that it cannot
+  place the device now drops nothing (it says so when it has nothing new) and
+  shows in the session's state. The guest owns what apps see of it. The row is dimmed and off when iOS refuses, the device restricts
   location or Location Services are off, and says Approximate location, with an
   explanation and Settings, when Precise Location is off. No test reads a real
-  location.
+  location. The session's Settings has no Location row: the switch stays on
+  Home.
+
+  While the switch shows off, an Android that powers the guest's receiver
+  raises a notice over its screen, once in a run of Android
+  (`LocationNoticeBanner`, decided by `LocationNoticeState`): Turn On, which
+  goes the way of Home's switch and asks iOS first when it never has, and Not
+  now, followed by a short "Location is on". Where iOS refuses Andarium, or
+  Location Services are off, its button is Open Settings; a restricted device
+  and an approximate position have no notice. The host learns that the
+  receiver is powered and nothing else, so the notice names no app. It stays
+  while the receiver is powered and 2 s after, and at least 8 s once it came,
+  not counting time Andarium is away, and goes at once when its cause ends.
+  The run's end clears it and Android booting again in the process starts a
+  new run. VoiceOver is told once when it comes. A bug report carries
+  `andarium/location.txt`: the switch as shown, iOS's access and how many
+  times the receiver powered up in the run, never a position, an accuracy, a
+  time of a fix or an app (`LocationReport`). The preview shows each state
+  (`-screen session-location-off`, `-not-allowed`, `-services-off` and `-on`).
 - **Camera.** Camera is a per-guest switch under Capabilities on Home, after
   Microphone; it is off for a new guest and for one stored before. iOS is asked
   for camera access only when the person turns it on. The guest always lists
@@ -849,8 +1037,9 @@ address space holds, so this is a fallback.
   its density is 160 dpi a point of choice (`GuestDisplayLayout`), so
   Android's interface keeps its size at every choice. The row states what the
   next start gives: the display is the window less the session's safe area
-  (`SessionDisplayArea`, read by `DisplayAreaProbe`), and follows a window as it
-  resizes. A choice applies at the next start. Native is stored as the symbol
+  (`SessionDisplayArea`, read by `DisplayAreaProbe`; on a folding display the
+  session plan's guest, `SessionPlan`), and follows a window as it resizes. A
+  choice applies at the next start. Native is stored as the symbol
   and follows the screen, and a stored number that is no choice of this screen
   goes to the nearest one. A person who never chose gets the choice nearest 1.5
   (240 dpi) where the system holds the application to 4 GiB of memory or less,
@@ -942,7 +1131,15 @@ address space holds, so this is a fallback.
   message… under ADB over network, in every build configuration, while Android
   runs in a normal start (`Capabilities.device`). Pressed, the row closes
   Settings and a bar rises over the running Android, above the keyboard, which
-  does not move Android. The bar has a
+  does not move Android. While an iPad's keyboard floats or is detached, the
+  bar goes by the keyboard's own frame, its suggestions and handle included
+  (`TextBarKeyboard`): it stays at the bottom unless the keyboard covers it
+  there, then sits directly above the keyboard if the whole bar fits below the
+  top safe area, and otherwise stays at the bottom. The frame is the keyboard's
+  notification, asked for again after the screen turns (never while an input
+  method is composing, and only of the bar's own fields), and the keyboard
+  layout guide's top once the keyboard has been dragged
+  (`UndockedKeyboardReader`). The bar has a
   title (the row's symbol, "Text message" as the heading VoiceOver starts on,
   and a line saying Android receives it as an incoming text) with Close, a
   sender (the last one used, else Andarium; it is cleaned before it is judged),
@@ -1013,7 +1210,7 @@ address space holds, so this is a fallback.
   refused the guest ([`docs/graphics.md`](../docs/graphics.md#device-memory-budget)).
   While a normal session runs in the foreground the model reads the count every
   2 s, with or without a statistics view (`AppModel.refreshGraphicsNotice`), and
-  a rise shows `GraphicsNoticeBanner`: a glass banner that takes touches only
+  a rise shows `GraphicsNoticeBanner`: a banner that takes touches only
   where it is drawn, dismissible and gone after 30 s. It tells the person to
   swipe a broken app away in Recents, which restarts the process that lost its
   graphics. `GraphicsNotice` decides: the first reading is a baseline, and
@@ -1044,6 +1241,27 @@ address space holds, so this is a fallback.
   not a measure of how near Andarium is to its own limit. The notices of a
   session share one column, which scrolls when they are together taller than
   its room.
+- **Notices over Android's screen.** The network, graphics memory, heat,
+  camera, location, app opening and app failing to open notices, the card that
+  says Android is paused for lack of space (`LowSpaceOverlay`), the card that
+  asks about Android's screen reader (`ScreenReaderCard`) and the card that
+  covers the screens while a task runs (`BusyOverlay`) are read over a
+  screen the person cannot choose, in a session the one Android draws, so each
+  is an opaque card,
+  the colour of the app's other cards with no glass under it, a hairline edge
+  (one point with Increase Contrast) and a soft shadow, and its second line is
+  the text colour at 62% (75% with Increase Contrast), the text message bar's
+  second rank, not the system's secondary grey (`View.noticeBacking`,
+  `noticeTitleText`, `noticeBodyText` and `noticeLineColor` in
+  `Shared/NoticeBacking.swift`). The words on a bordered button are a deeper
+  shade of the accent than the system's, on the system's fill
+  (`noticeButtonWords`), and a prominent button's fill in dark mode is the
+  accent's light-mode shade under its white words (`noticePrimaryButton`). Every
+  word reaches 4.5:1 over any screen. A notice added over Android's screen takes
+  the same modifiers. Glass stays on the side keys and the statistics capsule.
+  The preview draws the six notices in one column
+  (`-screen session-notices`) over a white, a black or a photo-like Android
+  screen (`-androidScreen white|black|photo`).
 - **Session ends.** The runtime records how each session ended
   ([`docs/architecture.md`](../docs/architecture.md)). The next launch keeps
   that record as the previous session's (`PreviousSession`) and, after an end
@@ -1291,21 +1509,48 @@ is on. `AndariumCore/Adb` speaks the protocol.
   then.
 - **ADB over network** is off at every run and never persisted, and is
   available only while the guest's USB debugging is on. `AdbNetworkBridge`
-  listens on TCP 5555 and relays each computer to a fresh vsock stream, serving
-  at most 8 at once; it understands no byte of adb, so the guest's adbd
-  authenticates the computer. A connection whose peer address is one of the
-  device's own, loopback included, is closed at once, so no process of the
-  device (another application, or adb on the same Mac when Andarium runs on
-  that Mac) reaches the guest's adbd through the bridge; a computer on the
-  network, another Mac included, is served. iOS asks for Local Network access
-  once, through `NSLocalNetworkUsageDescription`. Nothing listens before the
-  toggle.
+  listens on IPv4 TCP 5555 and relays each client to a fresh vsock stream,
+  serving at most 8 at once; it understands no byte of adb, so the guest's adbd
+  authenticates the client and Android asks to allow each new key. Every
+  client is served alike wherever it connects from: a computer on the network,
+  and a process of the device itself (another application, or adb on the same
+  Mac when Andarium runs on that Mac) through 127.0.0.1 or the device's own
+  address; `::1` is not served. A client is answered only while Android runs,
+  which is while Andarium is in the foreground. A listener that ends on its
+  own (iOS can end a listening socket while the application is suspended) is
+  opened again when Andarium is active and the guest awake, never for a run
+  that has ended, keeping the connections already made, and one that ends
+  before accepting anyone is opened again three times at most, a second
+  apart, whatever else asks for a listener meanwhile; when it cannot be, the
+  switch goes off and says why.
+  iOS asks for Local Network access once, through
+  `NSLocalNetworkUsageDescription`. Nothing listens before the toggle.
 - **Privacy.** The adb features add no required-reason API beyond the
   disk-space API with reason E174.1 (the start's own space check already uses
   it) and, for the file browser, the file-timestamp API: an import reads the
   date of a file the person picked (3B52.1) and an export sets the date of its
   staged copy inside the application's container (C617.1), so both keep the
   file's own date.
+
+### Reporting a problem
+
+A public problem report uses the form
+[`.github/ISSUE_TEMPLATE/bug-report.yml`](../.github/ISSUE_TEMPLATE/bug-report.yml),
+which asks for the facts a report needs: the version and build (Info on Home),
+the installation route and Apple ID kind, the device and system, JIT, the
+settings changed and the steps. Questions and feature requests have forms of
+their own, and blank issues are off.
+
+A bug report is never attached to a public issue: an attachment is readable by
+anyone and stays reachable after it is deleted, and Android's own report holds
+what an Android device's report holds, account names, installed apps,
+notifications, logs, the position while Location is on, and the installation's
+serial number, adb key, time zone and eth0 address
+([installation identity](../darwin/device/block/README.md#installation-identity)).
+The reporter sends it by e-mail from the application with Send feedback, which
+attaches the bug report, and names the issue's number in the message so the two
+can be matched. A build without a feedback address, a fork or a self-built copy,
+has no Send feedback, and its reporter describes the problem in the issue alone.
 
 ## Acknowledgements
 
@@ -1345,9 +1590,10 @@ Andarium is in English, Simplified Chinese, Traditional Chinese (Taiwan usage)
 and Japanese, and follows the language of iOS and the per-app language setting.
 The strings are String Catalogs in `Localization/` (screens, permission texts,
 What's New notes) and in `AndariumCore`'s resources. The JIT texts are their own
-catalog, table `JIT`. The text of Follow developer on X is a
-catalog of its own, table `FollowX`, built only where the feature is compiled
-in (`EXCLUDED_SOURCE_FILE_NAMES` in `Config/Andarium.xcconfig`). English is the key (a readout or a
+catalog, table `JIT`. The texts of Send feedback and Follow developer on X are
+catalogs of their own, tables `Feedback` and `FollowX`, built only where their
+feature is compiled in (`EXCLUDED_SOURCE_FILE_NAMES` in
+`Config/Andarium.xcconfig`). English is the key (a readout or a
 joined list has a named key whose comment says which readout it serves), and
 the person's virtual machine is "virtual machine" in English, 虚拟机, 虛擬機器
 and 仮想マシン, and its storage is 存储空间 in Simplified Chinese; the name of
@@ -1362,8 +1608,9 @@ short quoted Chinese or Japanese name is not cut across two lines.
 --stringsdata <DerivedData>` fails on a key the code uses and a catalog lacks,
 or the reverse, and on a key of no text (a title written as a literal `""`;
 a label closure with `Text(verbatim: "")` has none). It runs on a development
-build made with `FOLLOW_X_HANDLE=example_handle` (the output of
-`Andarium` and `AndariumPreview` together; one without the feature has none of
+build made with `FEEDBACK_ADDRESS=feedback@example.com` and
+`FOLLOW_X_HANDLE=example_handle` (the output of
+`Andarium` and `AndariumPreview` together; one without a feature has none of
 its strings and fails). A
 string no catalog reaches (a `String` built in code) shows as English under
 Xcode's Accented Pseudolanguage, so a run with it on is part of adding a

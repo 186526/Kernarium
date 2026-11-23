@@ -23,19 +23,23 @@ void JitCompiler::emit_translate(unsigned address, Access access,
       emitter_.test_zero(fallback, 0, page_shift, true);
     }
 
-    emit_tlb_set(address);
+    emit_tlb_entry(address);
     const unsigned page_offset = access == Access::write ? 16U : 0U;
     const auto slow = emitter_.make_label();
     const auto complete = emitter_.make_label();
     /*
      * The access-specific tag and backing delta are adjacent immutable fields.
-     * Load both before matching the tag. The overwhelmingly common hit falls
-     * through one normally-not-taken CBNZ and directly applies the
+     * Load both before matching the tag. The tag is the guest page number, so
+     * the compare shifts the address itself (as the AArch32 compiler's does)
+     * and no register holds the page number. The overwhelmingly common hit
+     * falls through one normally-not-taken CBNZ and directly applies the
      * host-owned delta. The preserving miss bridge is emitted after the
      * complete hot block and branches back to the same continuation.
      */
     emitter_.load_pair_x(2, 9, 0, page_offset);
-    emitter_.emit(0xca01'0042U); // eor x2, x2, x1
+    /* eor x2, x2, Xaddress, lsr #page_shift */
+    emitter_.emit(0xca40'0042U | (page_shift << 10) |
+                  ((address & 31U) << 16));
     emitter_.compare_zero(slow, 2, true, true);
     emitter_.add_shifted(address, address, 9, 0);
     emitter_.bind(complete);
@@ -57,9 +61,42 @@ void JitCompiler::emit_tlb_set(unsigned address) {
      * still relative to the page-aligned address.
      */
     emitter_.ubfm(1, address, page_shift, 63U); // lsr x1, Xn, #page_shift
+    emit_tlb_entry(address);
+  }
+
+void JitCompiler::emit_tlb_entry(unsigned address) {
+    /* x0 = the entry of the address's page: the page number's low bits index
+     * the direct-mapped TLB, 32 bytes an entry. */
     emitter_.ubfm(0, address, page_shift,
                   page_shift + ::uml::memory::tlb_index_bits - 1U);
     emitter_.add_shifted(0, 14, 0, 5);
+  }
+
+void JitCompiler::emit_address_offset(unsigned address,
+                                      std::int64_t displacement) {
+    if (displacement == 0)
+      return;
+    const bool negative = displacement < 0;
+    const std::uint64_t magnitude = negative
+        ? std::uint64_t{0} - static_cast<std::uint64_t>(displacement)
+        : static_cast<std::uint64_t>(displacement);
+    /* An immediate add or subtract of 12 bits, or of 12 bits shifted left
+     * twelve, makes the same sum as the register form below and saves its
+     * constant. */
+    const bool plain = magnitude < 4096U;
+    const bool shifted = !plain && (magnitude & 0xfffU) == 0U &&
+                         magnitude < (std::uint64_t{1} << 24U);
+    if (plain || shifted) {
+      const auto immediate =
+          static_cast<unsigned>(plain ? magnitude : magnitude >> 12U);
+      if (negative)
+        emitter_.subtract_immediate(address, address, immediate, shifted);
+      else
+        emitter_.add_immediate(address, address, immediate, shifted);
+      return;
+    }
+    emitter_.load_constant(9, static_cast<std::uint64_t>(displacement));
+    emitter_.add_shifted(address, address, 9, 0);
   }
 
 void JitCompiler::emit_untag_data_address(unsigned address) {
@@ -533,11 +570,12 @@ void JitCompiler::emit_native_scalar_compare_swap(std::uint32_t instruction,
     }
     if (post_index) {
       load_gpr(8, base, true);
-      if (offset_register == 31U)
-        emitter_.load_constant(9, transfer_size);
-      else
+      if (offset_register == 31U) {
+        emit_address_offset(8, static_cast<std::int64_t>(transfer_size));
+      } else {
         load_gpr(9, offset_register, false);
-      emitter_.add_shifted(8, 8, 9, 0);
+        emitter_.add_shifted(8, 8, 9, 0);
+      }
       store_gpr(8, base, true);
     }
     return true;
@@ -591,9 +629,8 @@ void JitCompiler::emit_native_scalar_compare_swap(std::uint32_t instruction,
       load_gpr(9, offset_register, false);
       emitter_.emit(0x8b20'0000U | (option << 13) | (shift << 10) | (9U << 16) |
                     (8U << 5) | 8U);
-    } else if (mode != 1U && displacement != 0) {
-      emitter_.load_constant(9, static_cast<std::uint64_t>(displacement));
-      emitter_.add_shifted(8, 8, 9, 0);
+    } else if (mode != 1U) {
+      emit_address_offset(8, displacement);
     }
 
     const auto fallback =
@@ -632,10 +669,7 @@ void JitCompiler::emit_native_scalar_compare_swap(std::uint32_t instruction,
         !(load && !vector && base == transfer && base != 31U);
     if (writeback) {
       load_gpr(8, base, true);
-      if (displacement != 0) {
-        emitter_.load_constant(9, static_cast<std::uint64_t>(displacement));
-        emitter_.add_shifted(8, 8, 9, 0);
-      }
+      emit_address_offset(8, displacement);
       store_gpr(8, base, true);
     }
     return true;
@@ -1288,10 +1322,7 @@ void JitCompiler::emit_run_straddle(const RunStraddle &straddle) {
           cold_exit(instruction, pc, ColdPath::Action::alignment_fault);
       emit_misalignment_check(8, 16, alignment);
     }
-    if (offset != 0) {
-      emitter_.load_constant(9, offset);
-      emitter_.add_shifted(8, 8, 9, 0);
-    }
+    emit_address_offset(8, static_cast<std::int64_t>(offset));
     const auto fallback =
         cold_exit(instruction, pc, ColdPath::Action::memory_slow);
     const auto fault =

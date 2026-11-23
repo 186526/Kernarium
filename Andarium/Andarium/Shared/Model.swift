@@ -117,6 +117,7 @@ final class AppModel {
                 refreshStatistics()
                 refreshGraphicsNotice()
                 showThermalNoticeIfWaiting()
+                refreshLocationNotice()
             }
             if (lifecycle.guest == nil) != (oldValue.guest == nil) { refreshNetworkWatch() }
         }
@@ -180,8 +181,9 @@ final class AppModel {
     /// The native scale of the screen the window is on, as last read.
     var screenNativeScale = 1.0
     /// The size of the display the next start gives the guest, in points: the
-    /// window less the session's safe area (`SessionDisplayArea`). Nil until
-    /// Home has laid out and read it.
+    /// window less the session's safe area (`SessionDisplayArea`); on a folding
+    /// display the session plan's guest (`SessionPlan`). Nil until Home has
+    /// laid out and read it.
     var displayPoints: CGSize?
     /// What this screen offers.
     var resolutionChoices: ResolutionChoices { ResolutionChoices(nativeScale: screenNativeScale) }
@@ -253,7 +255,35 @@ final class AppModel {
     /// Where the scene is: `.plain` unless the display folds.
     var foldPose: FoldPose { fold?.pose ?? .plain }
     /// The session's layout on a folding display; nil elsewhere.
-    var sessionPlan: SessionPlan? { fold.flatMap(SessionPlan.init) }
+    var sessionPlan: SessionPlan? {
+        fold.flatMap { SessionPlan($0, wholeScreen: wholeScreen && sessionDefersBottomEdge) }
+    }
+    /// Home's "Whole screen" on a folding iPhone, on the cover and on the
+    /// inner display: the guest takes the strip the home indicator keeps too,
+    /// where the session defers the bottom edge (`sessionDefersBottomEdge`).
+    /// Kept for the install (`WholeScreenPreference`).
+    var wholeScreen = WholeScreenPreference.defaultIsOn
+    /// The launch decided the switch for its own run, so what the person
+    /// stored stays (`WholeScreenPreference.launch`).
+    var wholeScreenDecidedByLaunch = false
+    /// The switch to keep, or nil where the launch decided it.
+    var wholeScreenToKeep: Bool? { wholeScreenDecidedByLaunch ? nil : wholeScreen }
+    /// Whether a run in this scene defers the bottom edge's system gesture
+    /// (`SessionGestureDeferral.defersBottomEdge`), which the scene's root
+    /// reads. A swipe from the bottom reaches the guest only then, so only
+    /// then does the guest take the strip the home indicator keeps. True until
+    /// the root says otherwise.
+    var sessionDefersBottomEdge = true
+    /// Home's "Whole screen", which can only change between
+    /// runs (Home shows only while no guest runs). The plan reads the value
+    /// live, so a change during a run would resize the guest: the change is
+    /// not animated, since an animation would take the guest's display through
+    /// every size in between, and each is a resize of Android. The guest is
+    /// resized once, as a turn of the display does it; Andarium's own pieces
+    /// stay where they are (`SessionPlan.controls`).
+    func setWholeScreen(_ on: Bool) {
+        wholeScreen = on
+    }
 
     var sessionPreset = SessionPreset()
     var session = SessionState() {
@@ -506,6 +536,17 @@ final class AppModel {
     /// way itself, and the screens do not: set for the task a sheet starts,
     /// and cleared with it.
     var busyOverSheet = false
+    #if FEEDBACK_MAIL
+    /// What Send feedback asks of the system (`SendFeedbackServices`); a test
+    /// or the Simulator preview replaces it.
+    @ObservationIgnored var feedbackServices = SendFeedbackServices()
+    /// The Send feedback sheet is open, over Home or over the session's Settings.
+    var feedbackSheetOpen = false
+    /// The Send feedback sheet the boot screen's notice opened is open. The
+    /// root presents it, so it stays up, with what the person typed, when the
+    /// boot ends or the run does.
+    var feedbackFromBoot = false
+    #endif
     #if FOLLOW_X
     /// The handle Follow developer on X opens, from Info.plist, which only a
     /// build that names one has; a test replaces it.
@@ -564,6 +605,10 @@ final class AppModel {
     var confirmingStop = false
     /// The preview's frozen boot screen shows the start's own clock, which runs.
     @ObservationIgnored var previewClockRuns = false
+    /// What tells the runtime's session record of the boot under way from any
+    /// other (`BootRecordBinding`): made as a start begins, and counted on at
+    /// each restart of the guest in place. nil before the first start.
+    @ObservationIgnored var bootRecord: BootRecordBinding?
     /// The time the boot screen counts a start by, in seconds: a monotonic
     /// reading that does not run while the guest is held (a background span, a
     /// pause for space). A runtime supplies its pause-aware clock; a test
@@ -700,6 +745,18 @@ final class AppModel {
     /// The moment a report is taken at; a test sets its own.
     @ObservationIgnored var cameraNoticeClock: @MainActor () -> ContinuousClock.Instant = { .now }
     @ObservationIgnored private var cameraNoticeExpiry: Task<Void, Never>?
+    /// The notice over the session when Android asks for the location while
+    /// Location is off, and the run's count of those requests
+    /// (`LocationNotice.swift`). The next run begins a new one.
+    var locationNotice = LocationNoticeState()
+    /// Waits out the time the location notice stays or its confirmation; a
+    /// test paces it by hand.
+    @ObservationIgnored var locationNoticeSleep: @MainActor (Duration) async -> Void = { duration in
+        try? await Task.sleep(for: duration)
+    }
+    /// The moment the notice judges time by; a test sets its own.
+    @ObservationIgnored var locationNoticeClock: @MainActor () -> ContinuousClock.Instant = { .now }
+    @ObservationIgnored var locationNoticeWake: Task<Void, Never>?
     /// The question about a permission the person is being asked, if any.
     var permissionPrompt: PermissionPrompt?
     /// The person went to Settings to allow the microphone: when Andarium is
@@ -780,6 +837,8 @@ final class AppModel {
                 refreshGraphicsNotice()
                 refreshNetworkWatch()
                 refreshJit()
+                refreshLocationNotice()
+                if applicationActive { reopenAdbListenerIfLost() }
             }
         }
     }
@@ -1306,6 +1365,25 @@ final class AppModel {
         watchAdbOverNetwork()
     }
 
+    /// The listener ended on its own, which iOS can do to a listening socket
+    /// while the application is suspended: while the switch is on and Android
+    /// runs, it is opened again once the application is active, with the
+    /// connections already made. When that cannot be done the switch goes off
+    /// and says why, as a start that failed does. The driver decides whether
+    /// the run still lives and its guest is awake, in the one step that opens
+    /// the listener: the model's own phase is told of a run's end later than
+    /// the runtime's thread publishes it.
+    func reopenAdbListenerIfLost() {
+        guard session.adb, applicationActive, case .running(.normal) = phase, let driver, !driver.adbListening
+        else { return }
+        do {
+            _ = try driver.reopenAdbOverNetwork()
+        } catch {
+            stopAdbOverNetwork()
+            session.adbProblem = AdbNetworkMessages.cannotStart(error)
+        }
+    }
+
     /// Closes the listener and switches the toggle off.
     func stopAdbOverNetwork() {
         adbWatcher?.cancel()
@@ -1555,6 +1633,7 @@ final class AppModel {
     /// and the host's records and the guest's counters inside it.
     func bugReportWork() -> @MainActor (@escaping @Sendable (BusyUpdate) -> Void) async throws -> URL {
         let root = rootReportEntry()
+        let location = locationReportEntry()
         return { [driver, diagnosticsDirectory, diagnosticsContainers, plays = playsBugReport] update in
             let file = if let driver, !plays {
                 try await driver.createBugReport(update: update)
@@ -1565,7 +1644,7 @@ final class AppModel {
             // Android's own report.
             if let diagnosticsDirectory {
                 let stalls = await driver?.guestStallFiles() ?? []
-                let guest = root.map { stalls + [$0] } ?? stalls
+                let guest = stalls + [root, location].compactMap { $0 }
                 let earlierRun = driver?.retiredAnEarlierRun ?? false
                 _ = await Task.detached(priority: .userInitiated) {
                     BugReportAttachments.attach(
@@ -1615,8 +1694,13 @@ final class AppModel {
         }
         try FileManager.default.createDirectory(at: BugReportStaging.directory, withIntermediateDirectories: true)
         let file = BugReportStaging.directory.appendingPathComponent("bugreport-preview.zip")
+        #if FEEDBACK_MAIL
+        // A small made-up report the Send feedback viewer can read.
+        try SendFeedbackSampleReport.write(to: file)
+        #else
         // An empty zip: its end-of-central-directory record.
         try Data([0x50, 0x4B, 0x05, 0x06] + [UInt8](repeating: 0, count: 18)).write(to: file)
+        #endif
         return file
     }
 
@@ -1882,7 +1966,14 @@ final class AppModel {
             frozenBootStage = nil
             bootTracker = BootTracker()
             bootStartedUnfinished = driver?.firstBootPending() ?? false
+            beginLocationRun()
             slowStart.begin(at: clock(), kind: kind, firstBootPending: bootStartedUnfinished)
+            // The record the file holds now is not the run's: the runtime rewrites it for the run, after this.
+            bootRecord = BootRecordBinding(
+                processID: Int(ProcessInfo.processInfo.processIdentifier),
+                recordAtStart: diagnosticsDirectory.flatMap {
+                    SessionRecord.read(at: $0.appendingPathComponent(BugReportAttachments.sessionRecord))
+                })
             preparingDisk = false
             diskProgress = nil
             jitLastStart = nil
@@ -1980,6 +2071,7 @@ final class AppModel {
         cameraNoticeExpiry?.cancel()
         cameraNoticeExpiry = nil
         cameraNotice.runEnded()
+        endLocationRun()
         runEnd = end
         runUptimeSeconds = uptimeSeconds
         rootAppInstalling = false
@@ -2001,6 +2093,13 @@ final class AppModel {
         refreshPlan()
     }
 
+    /// The runtime began to boot the guest again in place for the `count`th time
+    /// in this run: the session record of the boot that follows says that
+    /// number, and the record of the boot before is not this boot's.
+    func guestRestartsCounted(_ count: Int) {
+        bootRecord?.restarts = count
+    }
+
     /// Android's own Restart boots the guest again in place. ADB and the
     /// install list belong to the run that ended.
     func restart() {
@@ -2015,6 +2114,8 @@ final class AppModel {
         // The notice was for the screen that restarts, and it was announced
         // for the run, which goes on.
         dismissThermalNotice()
+        // Android boots again: a run of its own, with its own location notice.
+        beginLocationRun()
         frozenBootStage = nil
         sessionPreset = SessionPreset()
         let showStats = session.showStats
@@ -2194,6 +2295,7 @@ final class AppModel {
     /// out, offered Andarium's page there. It applies at once, in a run too.
     func setLocation(_ on: Bool) {
         guard guest != nil else { return }
+        defer { refreshLocationNotice() }
         guard on else {
             locationAwaitsSettings = false
             locationAsking = false
@@ -2246,7 +2348,9 @@ final class AppModel {
         if state != .notDetermined {
             locationAwaitsSettings = false
             locationAsking = false
+            locationNoticeAccessAnswered(allows: state.allowsLocating)
         }
+        refreshLocationNotice()
     }
 
     /// The alert's Open Settings: for a refusal, the switch the person tapped

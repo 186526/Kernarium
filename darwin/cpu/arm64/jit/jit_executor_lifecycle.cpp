@@ -52,10 +52,7 @@ JitExecutor::Implementation::Implementation(
 #endif
       tracked_store_arena_{geometry_.tracked_store_arena_bytes},
       single_instruction_arena_{single_instruction_arena_size},
-#if UML_JIT_RUNTIME_DIAGNOSTICS
-      shared_publication_context_{diagnostics.shared_publication_context},
-      before_shared_publication_{diagnostics.before_shared_publication},
-#endif
+      compile_arena_{compile_arena_bytes},
 #if UML_JIT_RUNTIME_DIAGNOSTICS
       reuse_validated_stale_blocks_{
           diagnostics.reuse_validated_stale_blocks},
@@ -64,7 +61,6 @@ JitExecutor::Implementation::Implementation(
   // Leave at least 16 KiB of the fixed 64 KiB executor allowance for its
   // allocation and publication-registry bookkeeping in every build flavor.
   static_assert(sizeof(Implementation) <= sizeof(Tlb) + 48U * 1024U);
-  relocated_link_pointers_.reserve(maximum_block_instructions);
   tlb_.unaligned_atomics = host_capabilities_.has(ArmFeature::lse2);
 #if UML_JIT_RUNTIME_DIAGNOSTICS
   cache_validation_diagnostics_.direct_link_table_capacity =
@@ -72,8 +68,6 @@ JitExecutor::Implementation::Implementation(
   indirect_link_diagnostics_.table_capacity = indirect_links_.capacity();
 #endif
   register_jit_store_participant(store_participant_);
-  if (cache_lease_.shared_translations())
-    SharedTranslationCache::instance().add_executor();
 }
 
 JitExecutor::Implementation::~Implementation() {
@@ -81,8 +75,6 @@ JitExecutor::Implementation::~Implementation() {
     arm64::restore_native_fp_environment(*current_cpu_);
   release_current_reservation();
   unregister_jit_store_participant(store_participant_);
-  if (cache_lease_.shared_translations())
-    SharedTranslationCache::instance().remove_executor();
   darwin_uml_static_vm_execution_context_destroy(execution_context_);
 }
 
@@ -92,11 +84,15 @@ JitExecutor::Implementation::~Implementation() {
     return false;
   prepared_memory_ = nullptr;
   auto *context = execution_context(generation);
-  return context != nullptr &&
-         darwin_uml_static_vm_execution_context_begin(context, guest_pc) == 0;
+  if (context == nullptr ||
+      darwin_uml_static_vm_execution_context_begin(context, guest_pc) != 0)
+    return false;
+  thread_cells_ = resolve_thread_cells();
+  return true;
 }
 
 void JitExecutor::Implementation::end_execution() noexcept {
+  thread_cells_ = {};
   pending_indirect_ = {};
   prepared_memory_ = nullptr;
   if (current_cpu_ != nullptr)

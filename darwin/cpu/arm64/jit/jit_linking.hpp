@@ -87,7 +87,10 @@ struct alignas(64) JitBlockLink final {
    *
    * All accepted setup combinations enter the same native address. A compact
    * bit mask says which of the six host-owned selectors may use it, avoiding
-   * six duplicate pointers in every target anchor.
+   * six duplicate pointers in every target anchor. The mask is nonzero only
+   * while internal_entry is nonzero (activate_link and deactivate_links
+   * write them together), and generated code relies on it: it tests the mask
+   * and branches to the entry without testing the entry.
    */
   std::uint64_t guest_pc{};
   std::uint64_t instruction_count{};

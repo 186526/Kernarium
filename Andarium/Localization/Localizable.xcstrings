@@ -1749,6 +1749,29 @@
         }
       }
     },
+    "Andarium can’t use the location" : {
+      "comment" : "Title of the notice shown when Android asks for the location and iOS does not allow Andarium to use it.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andariumは位置情報を使用できません"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium无法使用位置"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium無法使用位置"
+          }
+        }
+      }
+    },
     "Andarium contains machine code translated from the libraries of the Android system it runs, so that those libraries start and run faster. The translated code is derived from the original libraries and stays under their licences: Apache License 2.0 for the Android Open Source Project and LineageOS, and the BSD, MIT, zlib and other licences of the libraries they include. Every notice that applies to a translated library is listed under Translated system libraries." : {
       "comment" : "Paragraph on the Android Open Source Project page of Acknowledgements about the translated system libraries. The last words are the title of the row below it, Translated system libraries.",
       "localizations" : {
@@ -2082,6 +2105,75 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "開啟時，Android應用程式會出現在「搜尋」中。關閉後，仍可在「捷徑」和Siri中使用。"
+          }
+        }
+      }
+    },
+    "Android asked for this device’s location." : {
+      "comment" : "Detail of the notice shown when Android asks for the location while Location is off. It has a Turn On button.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidがこのデバイスの位置情報を要求しました。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android请求获取此设备的位置。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android要求取得此裝置的位置。"
+          }
+        }
+      }
+    },
+    "Android asked for this device’s location. Allow Location for Andarium in Settings." : {
+      "comment" : "Detail of the notice shown when iOS does not allow Andarium the location. Settings is the iOS Settings app; Location is the name of the setting under Andarium there.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidがこのデバイスの位置情報を要求しました。“設定”でAndariumの“位置情報”を許可してください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android请求获取此设备的位置。请在“设置”中允许Andarium使用“位置”。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android要求取得此裝置的位置。請在「設定」中允許Andarium使用「位置」。"
+          }
+        }
+      }
+    },
+    "Android asked for this device’s location. Turn on Location Services in Settings, under Privacy & Security." : {
+      "comment" : "Detail of the notice shown when Android asks for the location and Location Services are off on the device. Settings is the iOS Settings app; Privacy & Security is its page.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidがこのデバイスの位置情報を要求しました。“設定”の“プライバシーとセキュリティ”で位置情報サービスをオンにしてください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android请求获取此设备的位置。请在“设置”的“隐私与安全性”中打开定位服务。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android要求取得此裝置的位置。請在「設定」的「隱私權與安全性」中開啟定位服務。"
           }
         }
       }
@@ -5752,6 +5844,29 @@
         }
       }
     },
+    "If the app is still searching, try again in the app." : {
+      "comment" : "Detail of the confirmation shown after Location was turned on from the notice. The app is the one in the virtual machine that asked.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "アプリがまだ位置を探している場合は、アプリでもう一度お試しください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "如果应用仍在查找位置，请在应用中重试。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "如果應用程式仍在尋找位置，請在應用程式中再試一次。"
+          }
+        }
+      }
+    },
     "Import" : {
       "localizations" : {
         "ja" : {
@@ -5814,6 +5929,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "位於%@"
+          }
+        }
+      }
+    },
+    "In an app on this device, run:" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このデバイス上のアプリで、次のコマンドを実行してください:"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在此设备上的应用中运行："
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在此裝置上的應用程式中執行："
           }
         }
       }
@@ -6463,24 +6600,24 @@
         }
       }
     },
-    "Lets a computer on the same network connect to the virtual machine with adb." : {
+    "Lets a computer on the same network, or an app on this device, connect to the virtual machine with adb." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "同じネットワーク上のコンピュータからadbで仮想マシンに接続できるようにします。"
+            "value" : "同じネットワーク上のコンピュータや、このデバイス上のアプリからadbで仮想マシンに接続できるようにします。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "允许同一网络上的电脑通过adb连接虚拟机。"
+            "value" : "允许同一网络上的电脑或此设备上的应用通过adb连接虚拟机。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "允許同一網路上的電腦透過adb連線到虛擬機器。"
+            "value" : "允許同一網路上的電腦或此裝置上的應用程式透過adb連線到虛擬機器。"
           }
         }
       }
@@ -6638,6 +6775,52 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "位置"
+          }
+        }
+      }
+    },
+    "Location is off" : {
+      "comment" : "Title of the notice shown over Android when it asks for the location while the Location switch is off.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "位置情報がオフです"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "位置已关闭"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "位置已關閉"
+          }
+        }
+      }
+    },
+    "Location is on" : {
+      "comment" : "Title of the short confirmation shown after the notice turned Location on.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "位置情報がオンになりました"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "位置已开启"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "位置已開啟"
           }
         }
       }
@@ -9563,6 +9746,29 @@
         }
       }
     },
+    "Shares this device’s location with Android now." : {
+      "comment" : "VoiceOver hint of the Turn On button of the Location-is-off notice.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このデバイスの位置情報を今すぐAndroidと共有します。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "立即与Android共享此设备的位置。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "立即與Android分享此裝置的位置。"
+          }
+        }
+      }
+    },
     "Shortcuts" : {
       "localizations" : {
         "ja" : {
@@ -11534,24 +11740,24 @@
         }
       }
     },
-    "The virtual machine asks to allow the computer the first time it connects. ADB turns off when the virtual machine stops or USB debugging is turned off." : {
+    "The virtual machine asks to allow the computer or app the first time it connects. ADB turns off when the virtual machine stops or USB debugging is turned off." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "コンピュータが初めて接続するときに、仮想マシンが許可を求めます。仮想マシンが停止するか、USBデバッグがオフになると、ADBはオフになります。"
+            "value" : "コンピュータまたはアプリが初めて接続するときに、仮想マシンが許可を求めます。仮想マシンが停止するか、USBデバッグがオフになると、ADBはオフになります。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "电脑首次连接时，虚拟机会询问是否允许。虚拟机停止或关闭USB调试后，ADB会关闭。"
+            "value" : "电脑或应用首次连接时，虚拟机会询问是否允许。虚拟机停止或关闭USB调试后，ADB会关闭。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "電腦首次連線時，虛擬機器會詢問是否允許。虛擬機器停止或關閉USB偵錯後，ADB會關閉。"
+            "value" : "電腦或應用程式首次連線時，虛擬機器會詢問是否允許。虛擬機器停止或關閉USB偵錯後，ADB會關閉。"
           }
         }
       }
@@ -13060,24 +13266,24 @@
         }
       }
     },
-    "This device has no Wi-Fi address. Connect to Wi-Fi to use ADB over network." : {
+    "This device has no Wi-Fi address, so only apps on this device can connect. Connect to Wi-Fi to let a computer on the network connect." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "このデバイスにはWi-Fiアドレスがありません。ネットワーク経由のADBを使うには、Wi-Fiに接続してください。"
+            "value" : "このデバイスにはWi-Fiアドレスがないため、このデバイス上のアプリだけが接続できます。ネットワーク上のコンピュータから接続するには、Wi-Fiに接続してください。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此设备没有Wi-Fi地址。请连接Wi-Fi以通过网络使用ADB。"
+            "value" : "此设备没有Wi-Fi地址，只有此设备上的应用可以连接。连接Wi-Fi后，网络上的电脑也可以连接。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此裝置沒有Wi-Fi位址。請連接Wi-Fi以透過網路使用ADB。"
+            "value" : "此裝置沒有Wi-Fi位址，只有此裝置上的應用程式可以連線。連接Wi-Fi後，網路上的電腦也可以連線。"
           }
         }
       }
@@ -14471,6 +14677,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "裝置溫度較高時，遊戲會以較低的影格速率執行，讓裝置冷卻。"
+          }
+        }
+      }
+    },
+    "Whole screen" : {
+      "comment" : "Title of the switch on Home, beside Resolution, on a folding iPhone, on either display: the virtual machine's screen takes the whole display, the strip at the bottom where the home indicator is included. Applies at the next start.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "全画面"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "全屏"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "全螢幕"
           }
         }
       }

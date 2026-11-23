@@ -43,11 +43,24 @@ final class SideKeysIdleUITests: XCTestCase {
         app.descendants(matching: .any)["side-keys"]
     }
 
-    /// Waits until the keys are on screen and take touches: they slide in
-    /// with the session.
+    /// Waits until the closed keys are on screen and take touches: they slide in
+    /// with the session. A folding phone's cover and standing deck hold the keys
+    /// in an always open rail that does not fade, so there a test of the closed
+    /// keys has nothing to read and is skipped, once the rail's own controls
+    /// are found (`SessionKeys.expected` says where that is).
     @MainActor
-    private func landed(_ keys: XCUIElement) {
-        XCTAssertTrue(keys.waitForExistence(timeout: 90), "the session did not start")
+    private func landed(_ keys: XCUIElement, in app: XCUIApplication) throws {
+        guard let found = sessionKeys(in: app) else {
+            XCTFail("the session did not start")
+            return
+        }
+        if case .alwaysOpen = found {
+            XCTAssertTrue(app.buttons["Settings"].waitForExistence(timeout: 10), "the rail has no Settings")
+            XCTAssertFalse(keys.exists, "there are closed keys beside the rail")
+            throw XCTSkip(SessionKeys.expected == .unstated
+                ? "the iPhone Duo's pose is not stated (TEST_RUNNER_ANDARIUM_FOLD_POSE), so whether its keys fade is not known"
+                : "the keys are an always open rail in this pose, which does not fade")
+        }
         let hittable = expectation(for: NSPredicate(format: "hittable == true"), evaluatedWith: keys)
         wait(for: [hittable], timeout: 10)
     }
@@ -90,10 +103,11 @@ final class SideKeysIdleUITests: XCTestCase {
         XCTAssertLessThanOrEqual(seen, fadedShare, "the keys are not faded \(moment)", file: file, line: line)
     }
 
-    /// A touch on the guest, away from the keys.
+    /// A touch on the guest, away from the keys: the middle of the window, which
+    /// is not the application's frame on a folding phone's flat inner display.
     @MainActor
     private func touchGuest(_ app: XCUIApplication) {
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
     }
 
     // MARK: The preview's start
@@ -103,10 +117,10 @@ final class SideKeysIdleUITests: XCTestCase {
     /// person's launch fades to by default is the model's and the store's:
     /// `SideKeysPreferenceTests` and `LaunchEnvironmentTests`.)
     @MainActor
-    func testThePreviewKeepsTheKeysWholeUnlessALaunchStatesOtherwise() {
+    func testThePreviewKeepsTheKeysWholeUnlessALaunchStatesOtherwise() throws {
         let app = launch("session")
         let keys = keys(in: app)
-        landed(keys)
+        try landed(keys, in: app)
         assertWhole(keys, "at the start")
         Thread.sleep(forTimeInterval: faded)
         assertWhole(keys, "after the wait, with no opacity stated")
@@ -115,10 +129,10 @@ final class SideKeysIdleUITests: XCTestCase {
     // MARK: The fade
 
     @MainActor
-    func testTheKeysFadeWhenLeftAloneAndComeBackWithEveryTouch() {
+    func testTheKeysFadeWhenLeftAloneAndComeBackWithEveryTouch() throws {
         let app = launch("session", opacity: 20)
         let keys = keys(in: app)
-        landed(keys)
+        try landed(keys, in: app)
         assertWhole(keys, "at the start")
         Thread.sleep(forTimeInterval: faded)
         assertFaded(keys, "after the wait")
@@ -138,8 +152,8 @@ final class SideKeysIdleUITests: XCTestCase {
 
         // A drag moves them and shows them whole, and they fade where they are.
         let origin = keys.frame
-        let from = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: origin.midX, dy: origin.midY))
-        let to = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: origin.midX, dy: origin.midY + 160))
+        let from = keys.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        let to = from.withOffset(CGVector(dx: 0, dy: 160))
         from.press(forDuration: 0.1, thenDragTo: to)
         Thread.sleep(forTimeInterval: 0.8)
         XCTAssertGreaterThan(keys.frame.midY, origin.midY + 100, "the drag did not move the keys")
@@ -156,7 +170,13 @@ final class SideKeysIdleUITests: XCTestCase {
         let slider = app.sliders["sideKeysIdleOpacity"]
         var swipes = 0
         while !(slider.waitForExistence(timeout: swipes == 0 ? 10 : 1) && slider.isHittable), swipes < 12 {
-            app.swipeUp()
+            // The list is swiped by its own frame: the application's is not the
+            // screen's on a folding phone's flat inner display.
+            if let list = app.collectionViews.allElementsBoundByIndex.last ?? app.tables.allElementsBoundByIndex.last {
+                list.swipeUp()
+            } else {
+                app.swipeUp()
+            }
             swipes += 1
         }
         XCTAssertTrue(slider.exists && slider.isHittable, "Settings has no slider for the side keys on screen")
@@ -192,10 +212,10 @@ final class SideKeysIdleUITests: XCTestCase {
     }
 
     @MainActor
-    func testWhatTheSliderSetsIsWhatTheKeysFadeTo() {
+    func testWhatTheSliderSetsIsWhatTheKeysFadeTo() throws {
         let app = launch("session")
         let keys = keys(in: app)
-        landed(keys)
+        try landed(keys, in: app)
         keys.tap()
         let settings = app.buttons["Settings"]
         XCTAssertTrue(settings.waitForExistence(timeout: 10), "the side keys have no Settings")
@@ -213,10 +233,10 @@ final class SideKeysIdleUITests: XCTestCase {
     /// the tip as a test forces it, which a close does not end, so what the
     /// keys do once it closes is `SideKeysFadeTests`'.)
     @MainActor
-    func testTheKeysStayWholeWhileTheirTipShows() {
+    func testTheKeysStayWholeWhileTheirTipShows() throws {
         let app = launch("session-tip", opacity: 20)
         let keys = keys(in: app)
-        landed(keys)
+        try landed(keys, in: app)
         XCTAssertTrue(app.buttons["Close"].firstMatch.waitForExistence(timeout: 20), "the tip did not show")
         Thread.sleep(forTimeInterval: faded)
         assertWhole(keys, "with the tip up past the wait")
@@ -230,7 +250,7 @@ final class SideKeysIdleUITests: XCTestCase {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "the preview does not rotate on an iPhone")
         let app = launch("session", opacity: 20)
         let keys = keys(in: app)
-        landed(keys)
+        try landed(keys, in: app)
         Thread.sleep(forTimeInterval: faded)
         assertFaded(keys, "after the wait")
         XCUIDevice.shared.orientation = .landscapeLeft

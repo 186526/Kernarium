@@ -157,6 +157,12 @@ struct AppEntry {
         // unless the launch is a harness's, which decides for its run alone
         // (`StatsPreference.launch`).
         let stats = StatsPreference().launch(for: launch)
+        // Whether the guest takes the whole screen of a folding iPhone is the
+        // person's last choice, unless the launch is a harness's and
+        // decides for its run alone (`WholeScreenPreference.launch`).
+        let whole = WholeScreenPreference().launch(automated: !launch.isEmpty)
+        model.wholeScreen = whole.isOn
+        model.wholeScreenDecidedByLaunch = !whole.keepsChanges
         model.session.showStats = stats.showOnScreen
         model.statsDecidedByLaunch = !stats.keepsChanges
         // "Use the pointer as touch" is the person's last choice, unless the
@@ -330,6 +336,9 @@ struct AppEntry {
         model.phase = .running(.normal)
         runtime.beginInputProbe()
         if thermalStated { runtime.beginThermalProbe() }
+        #if FEEDBACK_MAIL
+        if FeedbackProbe.requested(in: environment) { FeedbackProbe.install(on: model) }
+        #endif
         if let script = OldAppsProbeLaunch.script(in: environment) {
             let scripted = ScriptedOldApps(open: ["com.example.rally"])
             switch script {

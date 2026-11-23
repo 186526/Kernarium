@@ -46,11 +46,14 @@ constexpr std::size_t minimum_tracked_store_bytes = 16U * 1024U;
 constexpr std::size_t maximum_tracked_store_bytes = 32U * 1024U * 1024U;
 /* Each registered target consumes a stable data record and reverse-index
  * storage, while a useful linked source also consumes code and alignment.
- * This stride funds both within the private budget. Records are keyed by
- * address space and reclaimed with the whole cache, so a workload that
- * reaches the table capacity first recycles the cache as a full arena does.
+ * This stride funds both within the private budget: one record for every 400
+ * bytes of arena, which a boot, a launch and a 32-bit application's start
+ * fill to about three quarters when the arena is full, so the arena is the
+ * limit and no table recycles the cache first. Records are keyed by address
+ * space and reclaimed with the whole cache, so a workload that reaches the
+ * table capacity first recycles the cache as a full arena does.
  */
-constexpr std::size_t direct_link_record_budget_stride = 256U;
+constexpr std::size_t direct_link_record_budget_stride = 400U;
 
 /* Darwin supports 4 KiB and 16 KiB host pages. Charging every mapping at the
  * larger granule plus one granule of VM/allocation metadata keeps the policy
@@ -64,8 +67,6 @@ constexpr std::size_t allocation_allowance = 64U;
  * registry backing that is populated during construction.
  */
 constexpr std::size_t executor_state_allocation_allowance = 64U * 1024U;
-constexpr std::size_t maximum_relocated_link_pointers =
-	maximum_block_instructions;
 
 struct JitCacheBudget final {
 	std::size_t total_bytes{};
@@ -181,9 +182,8 @@ std::size_t JitCacheGeometry::total_bytes() const noexcept
 	checked_add(total, JitBlockLinkTable::allocation_bytes(block_links));
 	checked_add(total,
 		JitIndirectLinkTable::allocation_bytes(indirect_links));
-	/* Shared materialization retains this bounded pointer scratch capacity. */
-	checked_add_product(total, maximum_relocated_link_pointers,
-		sizeof(std::uintptr_t));
+	/* The compile arena's storage is one allocation. */
+	checked_add(total, compile_arena_bytes);
 	checked_add(total, allocation_allowance);
 	checked_add(total, rounded_mapping_bytes(arena_bytes));
 	checked_add(total, rounded_mapping_bytes(tracked_store_arena_bytes));
@@ -239,8 +239,7 @@ JitCacheGeometry derive_jit_cache_geometry(std::size_t total_bytes,
 	    per_executor_bytes > maximum_jit_cache_budget_per_executor)
 		return {};
 	const auto minimum = minimum_jit_cache_budget_per_executor();
-	/* The private caches take the whole budget up to their cap. What the cap
-	 * leaves is the shared tier's, if it is large enough to exist. */
+	/* The caches take the whole budget up to their cap. */
 	const auto available = total_bytes / executors;
 	if (minimum > per_executor_bytes || minimum > available)
 		return {};
@@ -331,22 +330,23 @@ JitCacheGeometry derive_jit_cache_geometry(std::size_t total_bytes,
 	}
 	geometry.arena_bytes = low;
 	geometry.block_links = low / direct_link_record_budget_stride;
-	return geometry;
-}
 
-std::size_t derive_shared_translation_cache_budget(
-	std::size_t total_bytes, unsigned executors,
-	std::size_t per_executor_bytes) noexcept
-{
-	const auto geometry = derive_jit_cache_geometry(
-		total_bytes, executors, per_executor_bytes);
-	/* One executor has nobody to share with. */
-	if (!geometry.valid() || executors < 2U ||
-	    geometry.total_bytes() > total_bytes / executors)
-		return 0;
-	const auto remainder =
-		total_bytes - geometry.total_bytes() * executors;
-	return remainder >= minimum_shared_translation_tier_bytes ? remainder : 0;
+	/* The link index grows in powers of two, so one more record can cost more
+	 * than the budget has left while the arena alone still fits. Keep the
+	 * records and give the rest of the budget to the arena.
+	 */
+	high = maximum_arena_bytes;
+	while (low < high) {
+		const auto candidate = low + (high - low + 1U) / 2U;
+		auto expanded = geometry;
+		expanded.arena_bytes = candidate;
+		if (expanded.total_bytes() <= budget)
+			low = candidate;
+		else
+			high = candidate - 1U;
+	}
+	geometry.arena_bytes = low;
+	return geometry;
 }
 
 std::size_t minimum_jit_cache_budget_per_executor() noexcept
@@ -371,15 +371,6 @@ JitCacheGeometry jit_cache_geometry() noexcept
 	std::lock_guard lock{registry.mutex};
 	const auto budget = published_budget_locked(registry);
 	return derive_jit_cache_geometry(
-		budget.total_bytes, budget.executors, budget.per_executor_bytes);
-}
-
-std::size_t jit_shared_translation_cache_budget() noexcept
-{
-	auto &registry = budget_registry();
-	std::lock_guard lock{registry.mutex};
-	const auto budget = published_budget_locked(registry);
-	return derive_shared_translation_cache_budget(
 		budget.total_bytes, budget.executors, budget.per_executor_bytes);
 }
 
@@ -409,9 +400,6 @@ JitCacheExecutorLease::JitCacheExecutorLease(Admission admission) noexcept
 			budget.per_executor_bytes);
 		if (!geometry_.valid())
 			return;
-		shared_translations_ = derive_shared_translation_cache_budget(
-			budget.total_bytes, budget.executors,
-			budget.per_executor_bytes) != 0;
 		++registry.live_executors;
 		admitted_ = true;
 	}
@@ -438,12 +426,10 @@ JitCacheExecutorLease::~JitCacheExecutorLease()
 
 JitCacheExecutorLease::JitCacheExecutorLease(
 	JitCacheExecutorLease &&other) noexcept
-	: geometry_{other.geometry_}, admitted_{other.admitted_},
-	  shared_translations_{other.shared_translations_}
+	: geometry_{other.geometry_}, admitted_{other.admitted_}
 {
 	other.geometry_ = {};
 	other.admitted_ = false;
-	other.shared_translations_ = false;
 }
 
 JitCacheRunSession::JitCacheRunSession() noexcept
