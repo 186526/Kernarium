@@ -233,8 +233,8 @@ worklog.
 - Documentation that a patch adds to another project follows the same rules.
 - Keep project documentation under `docs/` or beside the subsystem it owns.
   The repository root is reserved for `AGENTS.md`, the one-line `CLAUDE.md`
-  compatibility link, `LICENSE` and `LICENSES/`, and an optional human-facing
-  `README.md`.
+  compatibility link, `LICENSE` and `LICENSES/`, `.github/` (where GitHub
+  requires the issue forms) and an optional human-facing `README.md`.
 
 Update documentation in the same change whenever its current contract changes.
 `CLAUDE.md` must remain exactly one line containing `@AGENTS.md`.

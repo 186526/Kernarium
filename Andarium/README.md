@@ -1525,6 +1525,26 @@ is on. `AndariumCore/Adb` speaks the protocol.
   staged copy inside the application's container (C617.1), so both keep the
   file's own date.
 
+### Reporting a problem
+
+A public problem report uses the form
+[`.github/ISSUE_TEMPLATE/bug-report.yml`](../.github/ISSUE_TEMPLATE/bug-report.yml),
+which asks for the facts a report needs: the version and build (Info on Home),
+the installation route and Apple ID kind, the device and system, JIT, the
+settings changed and the steps. Questions and feature requests have forms of
+their own, and blank issues are off.
+
+A bug report is never attached to a public issue: an attachment is readable by
+anyone and stays reachable after it is deleted, and Android's own report holds
+what an Android device's report holds, account names, installed apps,
+notifications, logs, the position while Location is on, and the installation's
+serial number, adb key, time zone and eth0 address
+([installation identity](../darwin/device/block/README.md#installation-identity)).
+The reporter sends it by e-mail from the application with Send feedback, which
+attaches the bug report, and names the issue's number in the message so the two
+can be matched. A build without a feedback address, a fork or a self-built copy,
+has no Send feedback, and its reporter describes the problem in the issue alone.
+
 ## Acknowledgements
 
 The application's Info screen lists every project it carries and shows its
