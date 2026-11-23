@@ -19,8 +19,9 @@ archive, and no other build is checked. The application must:
     the build writes the address to Info.plist under AndariumFeedbackAddress
     where the ignored local configuration names one. No key, or an empty one, is
     no Send feedback. An address the mail cannot go to (the shape of
-    SendFeedbackMail.isWellFormed) and the reserved example domains that
-    Config/Feedback.local.xcconfig.example names, in any letter case, are
+    SendFeedbackMail.isWellFormed), the reserved example domains that
+    Config/Feedback.local.xcconfig.example names and the reserved top-level
+    domains .example, .invalid, .localhost and .test, in any letter case, are
     refused: a copy of the example that nobody edited would otherwise send the
     mail to it;
   - read the version file of its updates (the update notice) only at the
@@ -101,6 +102,9 @@ UPDATE_SCHEMES_KEY = "LSApplicationQueriesSchemes"
 UPDATE_SCHEMES = ("altstore", "sidestore")
 # What Update.local.xcconfig.example names: the domains RFC 2606 reserves.
 UPDATE_EXAMPLE_DOMAINS = ("example.com", "example.org", "example.net")
+# The top-level domains RFC 2606 and RFC 6761 reserve: no mailbox is at one, so
+# a receiver there is a placeholder whatever its name.
+PLACEHOLDER_TLDS = ("example", "invalid", "localhost", "test")
 
 
 # What a path names about the machine that built the code: the account whose
@@ -222,10 +226,12 @@ def feedback_problems(info: dict) -> list[str]:
             f"Info.plist: {FEEDBACK_KEY} is not an address the mail can go to "
             "(a local part, @, then dot-separated labels)"
         ]
-    if is_example_domain(address.rpartition("@")[2]):
+    domain = address.rpartition("@")[2].lower()
+    if is_example_domain(domain) or domain.rpartition(".")[2] in PLACEHOLDER_TLDS:
         return [
-            f"Info.plist: {FEEDBACK_KEY} is the example address of "
-            "Feedback.local.xcconfig.example; name the maker's own receiver, or none"
+            f"Info.plist: {FEEDBACK_KEY} is a placeholder address, the example one of "
+            "Feedback.local.xcconfig.example or one at a domain reserved for examples; "
+            "name the maker's own receiver, or none"
         ]
     return []
 

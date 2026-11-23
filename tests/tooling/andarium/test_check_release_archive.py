@@ -104,19 +104,19 @@ class FeedbackReceiver(Fixtures):
         self.passes(self.app(**{FEEDBACK_KEY: ""}))
 
     def test_a_well_formed_receiver_passes(self) -> None:
-        for address in ("maker@mail.test", "a.b+c@mail.example.invalid", "a_b%c-d@x-y.mail.test", "m@a.bc"):
+        for address in ("maker@mail.fixture", "a.b+c@mail.example.fixture", "a_b%c-d@x-y.mail.fixture", "m@a.bc"):
             with self.subTest(address=address):
                 self.passes(self.app(**{FEEDBACK_KEY: address}))
 
     def test_an_address_the_mail_cannot_go_to_is_refused(self) -> None:
-        for address in ("maker", "maker@", "@mail.test", "a@b", "a@b.", "a b@mail.test", "a@b@mail.test",
-                        ".a@mail.test", "a..b@mail.test", "a@-b.test", "a@b-.test", "a@b.t1",
-                        "<a@mail.test>", "a@mail.test;", "x" * 65 + "@mail.test"):
+        for address in ("maker", "maker@", "@mail.fixture", "a@b", "a@b.", "a b@mail.fixture", "a@b@mail.fixture",
+                        ".a@mail.fixture", "a..b@mail.fixture", "a@-b.fixture", "a@b-.fixture", "a@b.t1",
+                        "<a@mail.fixture>", "a@mail.fixture;", "x" * 65 + "@mail.fixture"):
             with self.subTest(address=address):
                 self.refuses(self.app(**{FEEDBACK_KEY: address}), FEEDBACK_KEY)
 
     def test_a_receiver_that_is_not_a_string_is_refused(self) -> None:
-        for value in (7, True, ["maker@mail.test"]):
+        for value in (7, True, ["maker@mail.fixture"]):
             with self.subTest(value=value):
                 self.refuses(self.app(**{FEEDBACK_KEY: value}), FEEDBACK_KEY)
 
@@ -125,6 +125,14 @@ class FeedbackReceiver(Fixtures):
         for address in ("feedback@example.com", "Feedback@EXAMPLE.COM", "a@mail.example.org", "a@example.net"):
             with self.subTest(address=address):
                 self.refuses(self.app(**{FEEDBACK_KEY: address}), "example")
+
+    def test_a_receiver_at_a_reserved_top_level_domain_is_refused_in_every_case(self) -> None:
+        # RFC 2606 and RFC 6761 reserve these: no mailbox is at one, so the receiver is a placeholder.
+        for address in ("maker@mail.test", "maker@mail.invalid", "maker@mail.example", "maker@mail.localhost",
+                        "maker@MAIL.TEST", "maker@Mail.Invalid", "maker@mail.EXAMPLE", "maker@mail.LocalHost",
+                        "a.b+c@mail.example.invalid", "a_b%c-d@x-y.mail.test"):
+            with self.subTest(address=address):
+                self.refuses(self.app(**{FEEDBACK_KEY: address}), "placeholder")
 
 
 class UpdateAddress(Fixtures):
