@@ -823,6 +823,47 @@ public final class EdgesEngineTest {
             waiting.ports.display = shorter;
         };
         same("applied", waiting.apply(ISLAND_RIGHT), "a resize during the wait for the budget");
+        // Review F4: the last readings of a verification are two modes that take no island, one after the other.
+        Rig racing = new Rig();
+        racing.ports.perturb = observed -> observed.padding += 9;
+        boolean[] armed = new boolean[1];
+        long started = racing.ports.clock;
+        racing.ports.onPoll = () -> {
+            if (!armed[0] && racing.ports.clock >= started + 4800) {
+                armed[0] = true;
+                racing.ports.onRead = () -> {
+                    racing.ports.display = new EdgesShape.Display(1748, 804, 320);
+                    racing.ports.onRead = () -> {
+                        racing.ports.display = new EdgesShape.Display(1800, 900, 320);
+                        racing.ports.onRead = null;
+                    };
+                };
+            }
+        };
+        same("refused:range", racing.apply(ISLAND), "a display that is changing its mode at the end of the time gives no verdict");
+        check(racing.ports.enabledSlot() == null, "the candidate is rolled back");
+        racing.ports.onPoll = null;
+        racing.ports.perturb = null;
+        racing.ports.display = new EdgesShape.Display(804, 1748, 320);
+        racing.ports.clock += 6000;
+        same("applied", racing.apply(ISLAND), "and the body is not quarantined: it is applied again");
+        // The width goes from 804 to 805 under an overlay that is still settling: a resize, not the body's failure.
+        Rig parity = new Rig();
+        parity.ports.perturb = observed -> observed.padding += 9;
+        parity.ports.onPoll = () -> parity.ports.display = new EdgesShape.Display(805, 1748, 320);
+        same("refused:range", parity.apply(ISLAND), "a resize that does not show the shape is inconclusive");
+        parity.ports.onPoll = null;
+        parity.ports.perturb = null;
+        parity.ports.display = new EdgesShape.Display(804, 1748, 320);
+        parity.ports.clock += 6000;
+        same("applied", parity.apply(ISLAND), "and does not quarantine the body");
+        // The same mismatch on a display that stays in its mode is the body's failure, which is quarantined.
+        Rig steady = new Rig();
+        steady.ports.perturb = observed -> observed.padding += 9;
+        same("error:verify", steady.apply(ISLAND), "a shape the display does not show in the mode it was built for fails");
+        steady.ports.perturb = null;
+        steady.ports.clock += 6000;
+        same("refused:quarantined", steady.apply(ISLAND), "and is quarantined");
         // Turned displays follow the same rule.
         Rig turned = new Rig();
         turned.ports.rotation = 1;

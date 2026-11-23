@@ -52,15 +52,20 @@ final class EdgesVerifier {
         }
     }
 
-    /** What a reading of the display says about a body. */
+    /**
+     * What a verification concludes, in three classes. The display shows the body ({@link #SHOWN}); it does not, and
+     * it stayed the mode the body was built for long enough to say so ({@link #FAILED}: the body's own failure, which
+     * is quarantined); or the display's mode, size or density changed underneath it in a way that leaves no verdict
+     * on the body ({@link #INCONCLUSIVE}: not the body's fault, never quarantined, refused as out of range).
+     */
     static final class Result {
         static final int SHOWN = 0;
-        static final int DIFFERS = 1;
-        static final int OUT_OF_RANGE = 2;
+        static final int FAILED = 1;
+        static final int INCONCLUSIVE = 2;
         static final Result OK = new Result(SHOWN, null);
 
         final int kind;
-        /** What differed, or why the body does not fit; null when the display shows the body. */
+        /** What differed, or why there is no verdict; null when the display shows the body. */
         final String text;
 
         private Result(int kind, String text) {
@@ -68,36 +73,42 @@ final class EdgesVerifier {
             this.text = text;
         }
 
-        static Result differs(String text) {
-            return new Result(DIFFERS, text);
+        static Result failed(String text) {
+            return new Result(FAILED, text);
         }
 
-        static Result outOfRange(String text) {
-            return new Result(OUT_OF_RANGE, text);
+        static Result inconclusive(String text) {
+            return new Result(INCONCLUSIVE, text);
         }
 
         boolean shown() {
             return kind == SHOWN;
         }
 
-        boolean outOfRange() {
-            return kind == OUT_OF_RANGE;
+        boolean failed() {
+            return kind == FAILED;
+        }
+
+        boolean inconclusive() {
+            return kind == INCONCLUSIVE;
         }
     }
 
     /**
-     * A body to verify: judged in the display the readings come from, which can change its mode, its density or its
-     * largest mode between a request and its verification. The shape is built again from the body whenever any of them
-     * differs from the display the shape was built for; a body that does not fit the display now is not a failure of
-     * the body.
+     * A body to verify, judged in the display the readings come from. {@link #initialDisplay} is the display the
+     * overlay was built for and never changes; the shape that stands for the display now is built again from the body
+     * whenever the display's mode, density or largest mode differs from the one the shape was built for, and a body
+     * that does not fit the display now is not a failure of the body.
      */
     static final class Target {
         final EdgesRequest.Body body;
+        final EdgesShape.Display initialDisplay;
         private EdgesShape.Shape shape;
         private EdgesShape.Display builtFor;
 
         Target(EdgesRequest.Body body, EdgesShape.Shape shape, EdgesShape.Display builtFor) {
             this.body = body;
+            this.initialDisplay = builtFor;
             this.shape = shape;
             this.builtFor = builtFor;
         }
@@ -122,32 +133,93 @@ final class EdgesVerifier {
         EdgesShape.Shape shape() {
             return shape;
         }
+    }
 
-        Result judge(Observed actual) {
-            EdgesShape.Display mode = actual.mode();
-            EdgesShape.Shape wanted = shapeFor(mode);
-            if (wanted == null) {
-                return Result.outOfRange("the body does not fit the display's mode " + mode.width + "x" + mode.height);
-            }
-            String mismatch = mismatch(wanted, actual);
-            return mismatch == null ? Result.OK : Result.differs(mismatch);
+    /**
+     * The verdict on a body from the readings of a display, poll by poll, and the rule for the end of the time. A poll
+     * reads the display once; a reading that says the body does not fit the display's mode is read once more at once,
+     * because the display's size and its rotation are two reads of a display that may be turning, and a pair taken
+     * between them is no mode the display has.
+     *
+     * <ul>
+     * <li>A reading that shows the body, in any mode the body fits, is {@link Result#SHOWN} at once.
+     * <li>Two readings that agree that the body does not fit the mode are {@link Result#INCONCLUSIVE} at once.
+     * <li>At the end of the time the verdict is {@link Result#FAILED} only when the last poll that read a mode the body
+     * fits read the display's initial mode, and the display either never changed mode during the verification or has
+     * been back in the initial mode for at least {@link #SETTLE_AFTER_RETURN_MILLIS}; every other end is
+     * {@link Result#INCONCLUSIVE}.
+     * </ul>
+     */
+    static final class Tracker {
+        /** More than twice the time the helper's own resources take to follow an overlay of the framework. */
+        static final long SETTLE_AFTER_RETURN_MILLIS = 2000;
+
+        private static final int NOTHING = 0;
+        private static final int MISMATCH_ON_INITIAL = 1;
+        private static final int MISMATCH_ON_OTHER = 2;
+        private static final int MODE_CHANGING = 3;
+
+        private final Target target;
+        private int last = NOTHING;
+        private String lastText = "the display was not read";
+        private boolean sawModeChange;
+        private long stableSince = -1;
+
+        Tracker(Target target) {
+            this.target = target;
         }
 
-        /**
-         * Judges a reading of the display. A reading that says the body does not fit is final only when the next
-         * reading says the same: the display's size and its rotation are two reads of a display that is turning, and a
-         * pair taken between them is no mode the display has. A pair that disagrees is not final either way.
-         */
-        Result judge(java.util.function.Supplier<Observed> readings) {
-            Result first = judge(readings.get());
-            if (!first.outOfRange()) {
-                return first;
+        /** One poll at {@code now}: the verdict when it is final, null to keep polling. */
+        Result step(java.util.function.Supplier<Observed> readings, long now) {
+            Observed first = readings.get();
+            EdgesShape.Display mode = first.mode();
+            if (target.shapeFor(mode) != null) {
+                return judge(first, now);
             }
-            Result second = judge(readings.get());
-            if (!second.outOfRange()) {
-                return second;
+            Observed second = readings.get();
+            EdgesShape.Display again = second.mode();
+            if (target.shapeFor(again) != null) {
+                return judge(second, now);
             }
-            return first.text.equals(second.text) ? first : Result.differs("the display changed its mode while it was read: " + second.text);
+            if (mode.sameAs(again)) {
+                return Result.inconclusive("the body does not fit the display's mode " + mode.width + "x" + mode.height);
+            }
+            last = MODE_CHANGING;
+            lastText = "the display changed its mode while it was read: " + mode.width + "x" + mode.height + ", then "
+                    + again.width + "x" + again.height;
+            sawModeChange = true;
+            stableSince = -1;
+            return null;
+        }
+
+        /** A reading of a mode the body fits. */
+        private Result judge(Observed seen, long now) {
+            EdgesShape.Display mode = seen.mode();
+            String mismatch = mismatch(target.shapeFor(mode), seen);
+            if (mismatch == null) {
+                return Result.OK;
+            }
+            lastText = mismatch;
+            if (mode.sameAs(target.initialDisplay)) {
+                last = MISMATCH_ON_INITIAL;
+                if (stableSince < 0) {
+                    stableSince = now;
+                }
+            } else {
+                last = MISMATCH_ON_OTHER;
+                sawModeChange = true;
+                stableSince = -1;
+            }
+            return null;
+        }
+
+        /** The verdict when the time is out. */
+        Result onTimeout(long now) {
+            if (last == MISMATCH_ON_INITIAL && (!sawModeChange || now - stableSince >= SETTLE_AFTER_RETURN_MILLIS)) {
+                return Result.failed(lastText);
+            }
+            return Result.inconclusive(last == MISMATCH_ON_INITIAL ? "the display changed its mode and came back: " + lastText
+                    : lastText);
         }
     }
 

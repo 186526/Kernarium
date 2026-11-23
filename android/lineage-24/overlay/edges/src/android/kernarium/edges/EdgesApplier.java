@@ -332,28 +332,26 @@ final class EdgesApplier implements EdgesPorts {
         @Override
         public EdgesVerifier.Result await(EdgesVerifier.Target target, long timeoutMillis) {
             final long deadline = SystemClock.elapsedRealtime() + timeoutMillis;
-            EdgesVerifier.Result result;
+            final EdgesVerifier.Tracker tracker = new EdgesVerifier.Tracker(target);
             while (true) {
-                // Two readings of a display that says the body does not fit, so that one torn reading ends nothing.
-                result = target.judge(() -> observe());
-                if (result.shown() || result.outOfRange()) {
-                    if (result.outOfRange()) {
+                long now = SystemClock.elapsedRealtime();
+                EdgesVerifier.Result result = tracker.step(() -> observe(), now);
+                if (result == null && deadline - now <= 0) {
+                    result = tracker.onTimeout(now);
+                }
+                if (result != null) {
+                    if (!result.shown()) {
                         Log.w(TAG, "verification ended: " + result.text);
                     }
-                    return result;
-                }
-                long left = deadline - SystemClock.elapsedRealtime();
-                if (left <= 0) {
-                    Log.w(TAG, "verification failed: " + result.text);
                     return result;
                 }
                 synchronized (lock) {
                     if (!changed) {
                         try {
-                            lock.wait(Math.min(left, POLL_MILLIS));
+                            lock.wait(Math.min(deadline - now, POLL_MILLIS));
                         } catch (InterruptedException e) {
                             Thread.currentThread().interrupt();
-                            return result;
+                            return tracker.onTimeout(SystemClock.elapsedRealtime());
                         }
                     }
                     changed = false;

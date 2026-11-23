@@ -45,9 +45,10 @@ interface EdgesPorts {
     /** A display listener that was registered before a commit, so that no change after it is missed. */
     interface Verification {
         /**
-         * Waits up to the timeout for the display to show the target and returns {@link EdgesVerifier.Result#OK} when
-         * it does, else what differed at the last reading, or that the body does not fit the mode the display is in.
-         * Reads once as soon as it is called, then on each display change.
+         * Waits up to the timeout for the display to show the target and returns the verdict of an
+         * {@link EdgesVerifier.Tracker}: {@link EdgesVerifier.Result#OK} when it does, a failure of the body, or no
+         * verdict when the display changed its mode underneath the verification. Reads once as soon as it is called,
+         * then on each display change.
          */
         EdgesVerifier.Result await(EdgesVerifier.Target target, long timeoutMillis);
 

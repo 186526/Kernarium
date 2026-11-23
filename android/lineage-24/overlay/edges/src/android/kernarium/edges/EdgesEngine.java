@@ -258,7 +258,7 @@ final class EdgesEngine {
             return !slots.enabled(SLOT_A) && !slots.enabled(SLOT_B) ? "off" : "lost";
         }
         EdgesVerifier.Result held = holds(slots, digest, target);
-        return held.shown() ? "applied" : held.outOfRange() ? "refused:range" : "lost";
+        return held.shown() ? "applied" : held.inconclusive() ? "refused:range" : "lost";
     }
 
     /** Whether the shape is in force: the good slot enabled, the other not, the display showing it. */
@@ -266,10 +266,10 @@ final class EdgesEngine {
         String good = state.goodSlot();
         String goodDigest = state.goodDigest();
         if (good == null || goodDigest == null || !goodDigest.equals(digest)) {
-            return EdgesVerifier.Result.differs("another shape is in force");
+            return EdgesVerifier.Result.failed("another shape is in force");
         }
         if (!slots.enabled(good) || slots.enabled(other(good))) {
-            return EdgesVerifier.Result.differs("the slots are not as recorded");
+            return EdgesVerifier.Result.failed("the slots are not as recorded");
         }
         return ports.check(target, CHECK_MILLIS);
     }
@@ -284,7 +284,7 @@ final class EdgesEngine {
         if (held.shown()) {
             return "applied";
         }
-        if (held.outOfRange()) {
+        if (held.inconclusive()) {
             return "refused:range";
         }
         return install(parsed, digest, target);
@@ -437,8 +437,8 @@ final class EdgesEngine {
             return "applied";
         }
         // A body that fails on the display is quarantined; one that does not fit the mode the display changed to is not.
-        rollback(trial, digest, !result.outOfRange());
-        return result.shown() ? "error:commit" : result.outOfRange() ? "refused:range" : "error:verify";
+        rollback(trial, digest, result.failed());
+        return result.shown() ? "error:commit" : result.inconclusive() ? "refused:range" : "error:verify";
     }
 
     /**

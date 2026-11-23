@@ -228,7 +228,7 @@ final class FakePorts implements EdgesPorts {
             @Override
             public EdgesVerifier.Result await(EdgesVerifier.Target target, long timeoutMillis) {
                 log.add("await " + timeoutMillis);
-                return judge(target);
+                return judge(target, timeoutMillis);
             }
 
             @Override
@@ -258,16 +258,35 @@ final class FakePorts implements EdgesPorts {
         event("commit +" + enable + " -" + disable);
     }
 
-    private EdgesVerifier.Result judge(EdgesVerifier.Target target) {
+    /** The clock advances by this between the polls of a verification that does not end at the first. */
+    static final long POLL_MILLIS = 100;
+    /** Called between two polls of a verification: where a test lets the display change while it is waited for. */
+    Runnable onPoll;
+
+    private EdgesVerifier.Result judge(EdgesVerifier.Target target, long timeoutMillis) {
         if (forcedMismatch != null) {
-            return EdgesVerifier.Result.differs(forcedMismatch);
+            return EdgesVerifier.Result.failed(forcedMismatch);
         }
-        return target.judge(this::observe);
+        EdgesVerifier.Tracker tracker = new EdgesVerifier.Tracker(target);
+        final long deadline = clock + timeoutMillis;
+        while (true) {
+            EdgesVerifier.Result result = tracker.step(this::observe, clock);
+            if (result == null && clock >= deadline) {
+                result = tracker.onTimeout(clock);
+            }
+            if (result != null) {
+                return result;
+            }
+            clock += POLL_MILLIS;
+            if (onPoll != null) {
+                onPoll.run();
+            }
+        }
     }
 
     @Override
     public EdgesVerifier.Result check(EdgesVerifier.Target target, long timeoutMillis) {
         log.add("check");
-        return judge(target);
+        return judge(target, timeoutMillis);
     }
 }
