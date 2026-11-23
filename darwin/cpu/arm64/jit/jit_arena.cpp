@@ -139,7 +139,10 @@ void ExecutableArena::activate_link(
 {
 	link.instruction_count = activation.instruction_count;
 	link.internal_entry = activation.internal_entry;
-	link.allowed_selectors = activation.allowed_selectors;
+	/* Generated code tests only the selectors before it branches to the
+	 * entry, so a record has them only with an entry. */
+	link.allowed_selectors =
+		activation.internal_entry != 0 ? activation.allowed_selectors : 0U;
 	link.activation_epoch = activation.epoch;
 }
 
