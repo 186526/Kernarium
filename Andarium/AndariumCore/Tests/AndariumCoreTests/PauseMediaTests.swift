@@ -84,8 +84,11 @@ private final class MediaFake: MediaBackgroundEffects {
     }
     /// Every package a command was sent to, in order.
     var dispatchedTo: [String] = []
+    /// Every operation a command asked, in order.
+    var ops: [AndroidMediaOp] = []
     func dispatchMedia(_ op: AndroidMediaOp, package: String) {
         dispatchedTo.append(package)
+        ops.append(op)
         log.calls.append("dispatch(\(op.dispatchKeyword ?? "seek"))")
     }
 }
@@ -1157,6 +1160,25 @@ struct PauseMediaRemoteTests {
         rig.controller.remoteCommand(.play)
         rig.controller.remoteCommand(.play)
         #expect(rig.calls.filter { $0 == "resume" }.count == 1)
+    }
+
+    @Test func aSkipAfterALongQuiescedStayCountsOnlyWhatPlayed() throws {
+        let rig = try Rig()
+        // The bridge says 1:00 while the output is released; the person leaves
+        // and the guest pauses for four minutes.
+        rig.play(musicSession(
+            actions: [.seekTo], positionMs: 60_000, updatedMs: 0, durationMs: 3_600_000, source: .bridge))
+        rig.controller.audioEvent(.outputStopped)
+        rig.controller.audioEvent(.outputReleased)
+        rig.controller.didEnterBackground()
+        #expect(rig.controller.phase == .paused)
+        rig.timers.advance(by: 240)
+        rig.controller.willEnterForeground()
+        rig.effects.pendingResume?()
+        rig.controller.audioEvent(.outputStarted)
+        rig.clearCalls()
+        rig.controller.remoteCommand(.skipForward(seconds: 15))
+        #expect(rig.media.ops == [.seek(positionMs: 75_000)])
     }
 
     @Test func everyCommandNamesTheSessionItGoesTo() throws {

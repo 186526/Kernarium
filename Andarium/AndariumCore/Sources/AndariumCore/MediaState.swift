@@ -238,6 +238,9 @@ public struct AudioOutput: Equatable, Sendable {
 
     public private(set) var running = false
     public private(set) var stoppedAt: Double?
+    /// When the last stream stopped or was released; nil while one runs and
+    /// before any did.
+    public private(set) var endedAt: Double?
     /// The runtime reported silence, and no sound has been reported since.
     public private(set) var silent = false
 
@@ -250,11 +253,14 @@ public struct AudioOutput: Equatable, Sendable {
         case .outputStarted:
             running = true
             stoppedAt = nil
+            endedAt = nil
         case .outputStopped:
             guard running else { return }
             running = false
             stoppedAt = now
+            endedAt = now
         case .outputReleased:
+            if running { endedAt = now }
             running = false
             stoppedAt = nil
         case .silence:
@@ -306,6 +312,14 @@ public struct MediaState: Equatable, Sendable {
     /// When the host read the session: a session that states no time of its
     /// own (a frame of the media bridge) states its position as of then.
     private var readAt: Double?
+    /// What carries the stated position to now: the carry the session's own
+    /// time and Android's clock gave at the read, and the time since the read
+    /// that the session played and the output ran (`isAdvancing`). Nothing is
+    /// carried while the playing stops: the stream stops or is released, the
+    /// guest is quiesced.
+    private var carryBaseMs = 0.0
+    private var playedMs = 0.0
+    private var advancingSince: Double?
 
     private struct Played: Equatable, Sendable {
         var package: String
@@ -327,14 +341,40 @@ public struct MediaState: Equatable, Sendable {
         self.session = session
         if let uptimeMs, uptimeMs >= 0 { clock = Clock(androidMs: uptimeMs, hostAt: now) }
         readAt = session == nil ? nil : now
+        // A session that states when its position was taken is carried from
+        // then to the Android time of this reading; both are positive, so the
+        // difference cannot overflow.
+        carryBaseMs = 0
+        if let session, session.updatedMs > 0, let uptimeMs, uptimeMs > session.updatedMs {
+            carryBaseMs = Double(uptimeMs - session.updatedMs)
+        }
+        playedMs = 0
+        advancingSince = nil
+        advance(at: now)
         if session == nil { lastPlayed = nil }
         credit(at: now)
     }
 
     public mutating func apply(_ event: AudioEvent, at now: Double) {
         credit(at: now)
+        settle(at: now)
         output.apply(event, at: now)
+        advance(at: now)
         credit(at: now)
+    }
+
+    /// Whether the position moves: the session plays and the output runs.
+    private var isAdvancing: Bool { (session?.isPlaying ?? false) && output.running }
+
+    /// Counts the time the position moved up to `now`, before a change.
+    private mutating func settle(at now: Double) {
+        if let since = advancingSince { playedMs += max(now - since, 0) * 1000 }
+        advancingSince = nil
+    }
+
+    /// Starts counting, after a change, if the position moves.
+    private mutating func advance(at now: Double) {
+        advancingSince = isAdvancing ? now : nil
     }
 
     /// Nothing is known: the run ended, or the guest restarted.
@@ -377,15 +417,34 @@ public struct MediaState: Equatable, Sendable {
     }
 
     /// The session's position now, in seconds: the position it states carried
-    /// forward at its rate to now. A session that states the time of its
-    /// position (the dump's `updated`) is carried by Android's clock; one that
-    /// states none states its position as of when the host read it, and is
-    /// carried by the host's.
+    /// forward at its rate. A session that states the time of its position
+    /// (the dump's `updated`) is carried to the Android time it was read at;
+    /// one that states none states its position as of when the host read it.
+    /// From there the position moves only while the session plays and the
+    /// output runs, and stands where it was when that stops.
     public func elapsedSeconds(at now: Double) -> Double? {
         guard let session else { return nil }
-        guard isPlayingNow(at: now) else { return session.elapsedSeconds(atUptimeMs: nil) }
-        if session.updatedMs > 0 { return session.elapsedSeconds(atUptimeMs: androidUptimeMs(at: now)) }
-        guard let readAt else { return session.elapsedSeconds(atUptimeMs: nil) }
-        return session.elapsedSeconds(carriedMs: max(now - readAt, 0) * 1000)
+        var carried = carryBaseMs + playedMs
+        if let advancingSince { carried += max(now - advancingSince, 0) * 1000 }
+        return session.elapsedSeconds(carriedMs: carried)
+    }
+
+    /// How recently a stream may have ended for the media to count as still
+    /// playing without a read of the session after it: the session lags the
+    /// sound.
+    public static let evidenceWindow = 10.0
+
+    /// Whether the media was playing, on current evidence and not on the
+    /// session's last word alone: it is local media that the session says
+    /// plays, and the stream runs, or ended only just now, or the session was
+    /// read after it ended and still says so. A session that says PLAYING
+    /// long after its stream stopped and was released, with no read since,
+    /// is stale.
+    public func wasPlaying(at now: Double) -> Bool {
+        guard let session, MediaRule.refusal(of: session) == nil else { return false }
+        if output.running { return true }
+        guard let endedAt = output.endedAt else { return false }
+        if let readAt, readAt >= endedAt { return true }
+        return max(now - endedAt, 0) <= Self.evidenceWindow
     }
 }

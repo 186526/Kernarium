@@ -389,6 +389,41 @@ struct MediaStateTests {
         #expect(state.elapsedSeconds(at: 910) == 20)
     }
 
+    @Test func thePositionStandsStillWhenNothingPlays() {
+        let session = musicSession(
+            actions: [.seekTo], positionMs: 60_000, updatedMs: 0, durationMs: 3_600_000, source: .bridge)
+        var state = MediaState()
+        // The session says it plays and the output runs nothing: no time counts.
+        state.update(session: session, at: 100)
+        #expect(state.elapsedSeconds(at: 340) == 60)
+        // The stream starts: the position moves from where it stood.
+        state.apply(.outputStarted, at: 340)
+        #expect(state.elapsedSeconds(at: 355) == 75)
+        // It stops and is released, and the guest is quiesced for a long time.
+        state.apply(.outputStopped, at: 355)
+        state.apply(.outputReleased, at: 356)
+        #expect(state.elapsedSeconds(at: 900) == 75)
+        // It runs again: from there.
+        state.apply(.outputStarted, at: 900)
+        #expect(state.elapsedSeconds(at: 910) == 85)
+        // A session that stops playing stops the count too.
+        state.update(session: musicSession(state: 2, positionMs: 85_000, updatedMs: 0, source: .bridge), at: 910)
+        #expect(state.elapsedSeconds(at: 2_000) == 85)
+    }
+
+    @Test func androidsClockCarriesOnlyWhatPlayedSinceTheRead() {
+        var state = MediaState()
+        let session = musicSession(positionMs: 100_000, updatedMs: 900_000)
+        state.update(session: session, uptimeMs: 1_000_000, at: 100)
+        // Android says the position was taken 100 s before the read.
+        #expect(state.elapsedSeconds(at: 100) == 200)
+        // The output has not run since: the host's time does not count.
+        #expect(state.elapsedSeconds(at: 700) == 200)
+        state.apply(.outputStarted, at: 700)
+        state.apply(.outputStopped, at: 710)
+        #expect(state.elapsedSeconds(at: 5_000) == 210)
+    }
+
     @Test func theGuestsUptimeIsUntrusted() {
         var state = MediaState()
         let session = musicSession(positionMs: 0, updatedMs: Int64.max - 11_000)
