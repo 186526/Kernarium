@@ -535,6 +535,13 @@ bool set_translation_cache_budget(std::size_t total_bytes,
 		total_bytes, executors, per_executor_bytes);
 }
 
+bool translation_cache_funds_aot(std::size_t total_bytes,
+	unsigned executors, std::size_t per_executor_bytes) noexcept
+{
+	return ::uml::cpu::translation_cache_funds_aot(
+		total_bytes, executors, per_executor_bytes);
+}
+
 bool select_aot(AotSelection selection, const AotRelease *release) noexcept
 {
 	return ::uml::cpu::select_aot(selection, release);

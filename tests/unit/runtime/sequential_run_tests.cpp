@@ -1174,6 +1174,74 @@ void a_failed_start_leaves_the_aot_choice_alone()
 		"the retry's choice of the component was not taken");
 }
 
+/* A JIT run's cache budget funds the component's tables out of itself or does
+ * not (arm64/jit/jit_cache_geometry.hpp): the 256 MiB guest with 64 vCPUs has
+ * a 128 MiB budget, which the tables of 64 executors would leave too little of
+ * for the JIT. The run is then the JIT's alone, and starts; a launch that
+ * insists on the component does not, and a budget that funds both takes it. */
+const char *const unfunded_jit[]{"uml-sequential-runs", "ncpus=64",
+	"--execution-engine=jit", "--jit-cache-budget=128M"};
+
+void a_budget_that_cannot_fund_the_component_refuses_it_on_request()
+{
+	const auto release = uml::cpu::arm64::aot::embedded_release();
+	require(release.has_value(), "the framework names no release");
+	const std::string matching = release_argument(*release);
+	auto emulator = make_emulator(kernel);
+	const char *arguments[]{unfunded_jit[0], unfunded_jit[1], unfunded_jit[2],
+		unfunded_jit[3], "--aot=on", matching.c_str()};
+	/* No start chose before this one, so the answer is whatever the process
+	 * holds without a choice. */
+	const bool before = uml::cpu::arm64::aot::enabled();
+	require(uml_emulator_run(emulator.get(), 6, arguments, nullptr) ==
+		-UML_EMULATOR_UNSUPPORTED,
+		"a start that insists on the component with an unfunded budget ran");
+	require(kernel_entries == 0, "a refused start entered its kernel");
+	require(uml::cpu::arm64::aot::enabled() == before,
+		"a refused start changed the component's choice");
+	/* The refusal published no budget: a budget that funds both starts, with
+	 * the component. */
+	const char *funded[]{"uml-sequential-runs", "ncpus=1",
+		"--execution-engine=jit", "--jit-cache-budget=256M", "--aot=on",
+		matching.c_str()};
+	require(uml_emulator_run(emulator.get(), 6, funded, nullptr) ==
+		kernel_booted, "a budget that funds the component did not start");
+	require(uml::cpu::arm64::aot::enabled(),
+		"a budget that funds the component did not take it");
+}
+
+void a_budget_that_cannot_fund_the_component_is_the_jits_alone()
+{
+	const auto release = uml::cpu::arm64::aot::embedded_release();
+	require(release.has_value(), "the framework names no release");
+	const std::string matching = release_argument(*release);
+	auto emulator = make_emulator(kernel);
+	const char *arguments[]{unfunded_jit[0], unfunded_jit[1], unfunded_jit[2],
+		unfunded_jit[3], matching.c_str()};
+	require(uml_emulator_run(emulator.get(), 5, arguments, nullptr) ==
+		kernel_booted, "the 64-vCPU default guest did not start with the JIT");
+	require(kernel_entries == 1, "the start did not enter its kernel");
+	require(!uml::cpu::arm64::aot::enabled(),
+		"an unfunded budget ran with the component");
+}
+
+/* The data-only engine charges nothing to a JIT budget: the same launch on the
+ * gadget engine takes the component. */
+void the_gadget_engine_takes_the_component_whatever_the_jit_budget()
+{
+	const auto release = uml::cpu::arm64::aot::embedded_release();
+	require(release.has_value(), "the framework names no release");
+	const std::string matching = release_argument(*release);
+	auto emulator = make_emulator(kernel);
+	const char *arguments[]{"uml-sequential-runs", "ncpus=64",
+		"--execution-engine=gadgets", "--jit-cache-budget=128M",
+		matching.c_str()};
+	require(uml_emulator_run(emulator.get(), 5, arguments, nullptr) ==
+		kernel_booted, "the gadget engine did not start");
+	require(uml::cpu::arm64::aot::enabled(),
+		"the gadget engine did not take the component");
+}
+
 /* The same for a restart: the session's choice stays whichever way the
  * start after it fails. */
 void a_failed_restart_keeps_the_choice_of_its_session()
@@ -1620,6 +1688,12 @@ int main(int argc, char **argv)
 		else if (mode == "loader-refusal-keeps-aot-choice")
 			a_loader_refusal_leaves_the_aot_choice_alone();
 #endif
+		else if (mode == "unfunded-budget-refuses-aot-on")
+			a_budget_that_cannot_fund_the_component_refuses_it_on_request();
+		else if (mode == "unfunded-budget-is-jit-alone")
+			a_budget_that_cannot_fund_the_component_is_the_jits_alone();
+		else if (mode == "gadgets-take-aot-whatever-the-jit-budget")
+			the_gadget_engine_takes_the_component_whatever_the_jit_budget();
 		else if (mode == "failed-start-keeps-aot-choice")
 			a_failed_start_leaves_the_aot_choice_alone();
 		else if (mode == "failed-restart-keeps-aot-choice")

@@ -142,9 +142,13 @@ void the_budget_splits_by_executor_count_alone()
 	for (unsigned executors = 1; executors <= device.size(); ++executors) {
 		const auto total = device[executors - 1U] * mib;
 		const auto geometry = arm64::derive_jit_cache_geometry(total, executors);
-		require(geometry.valid() && geometry.total_bytes() <= total / executors,
+		/* What a build with the component keeps for its tables is out of
+		 * what the executors share. */
+		const auto charge = arm64::jit_cache_aot_charge(total, executors);
+		require(geometry.valid() &&
+			geometry.total_bytes() <= (total - charge) / executors,
 			"a device budget had no geometry");
-		require(total - geometry.total_bytes() * executors <
+		require(total - charge - geometry.total_bytes() * executors <
 				executors * 64U * 1024U,
 			"the executors left budget unspent");
 	}
@@ -152,16 +156,28 @@ void the_budget_splits_by_executor_count_alone()
 	 * only that executor's share. */
 	for (const auto executors : {2U, 4U, 8U}) {
 		const auto total = 256U * mib;
+		/* Where the component's tables are charged the executors share what
+		 * is left; the one executor's budget is its share and its own
+		 * tables. */
+		const auto charge = arm64::jit_cache_aot_charge(total, executors);
+		const auto share = (total - charge) / executors;
+		const auto own = arm64::jit_cache_aot_charge(2U * gib, 1);
+		const auto process = 2U * own -
+			arm64::jit_cache_aot_charge(2U * gib, 2);
 		require(arm64::derive_jit_cache_geometry(total, executors) ==
 				arm64::derive_jit_cache_geometry(
-					total / executors, 1),
+					share + (charge != 0 ? own : 0U), 1) &&
+			(charge == 0 || own > process),
 			"an executor's geometry depended on the others");
 	}
 
-	/* Above the budget that funds every executor to its cap, geometry does
-	 * not move. */
+	/* Above the budget that funds every executor to its cap (and, in a build
+	 * with the component, the tables it takes first), geometry does not
+	 * move. */
 	for (const auto executors : {2U, 3U, 4U, 8U, 64U}) {
-		const auto full = executors * cap;
+		const auto charge = arm64::jit_cache_aot_charge(
+			executors * cap + 2U * gib, executors);
+		const auto full = executors * cap + charge;
 		const auto geometry = arm64::derive_jit_cache_geometry(full, executors);
 		require(geometry.valid() &&
 			geometry.total_bytes() * executors <= full &&
@@ -174,11 +190,119 @@ void the_budget_splits_by_executor_count_alone()
 
 	/* The Mac's default: half of a 4 GiB guest at four and eight vCPUs, and
 	 * of an 8 GiB guest at eight. */
-	const auto capped = arm64::derive_jit_cache_geometry(cap, 1);
+	const auto capped = arm64::derive_jit_cache_geometry(
+		cap + arm64::jit_cache_aot_charge(cap + 2U * gib, 1), 1);
 	require(arm64::derive_jit_cache_geometry(2U * gib, 4) == capped &&
-		arm64::derive_jit_cache_geometry(2U * gib, 8) == capped &&
 		arm64::derive_jit_cache_geometry(4U * gib, 8) == capped,
 		"the Mac default did not give each executor its capped geometry");
+	/* Half of a 4 GiB guest at eight vCPUs is exactly eight caps, so the
+	 * tables the component takes first leave each executor a little under its
+	 * cap: the same lookup sets and an arena about one percent smaller. */
+	const auto eight = arm64::derive_jit_cache_geometry(2U * gib, 8);
+	require(eight.valid() && eight.cache_sets == capped.cache_sets &&
+		eight.total_bytes() <= capped.total_bytes() &&
+		eight.total_bytes() >= capped.total_bytes() / 100U * 98U,
+		"eight caps' worth of budget lost more than the tables' share");
+}
+
+/* The tables of ahead-of-time code (cpu/arm64/aot) come out of the budget
+ * before the executors' caches are derived, for every executor and once for
+ * the process, in a build that has the component; a budget that cannot fund
+ * both is the JIT's alone, so that the JIT still starts, and the one decision
+ * is what device preparation, the launch and the geometry all ask. */
+void the_aot_tables_are_charged_only_where_the_budget_funds_them()
+{
+	constexpr auto cap = arm64::default_jit_cache_budget_per_executor;
+	/* One executor's tables and the process's, from two charges at a budget
+	 * that funds them. Zero in a build without the component. */
+	const auto one = arm64::jit_cache_aot_charge(4U * gib, 1);
+	const auto two = arm64::jit_cache_aot_charge(4U * gib, 2);
+	const bool component = one != 0;
+	require(component == (two != 0), "the charge came and went with the count");
+	const auto per = two - one;
+	const auto process = one - per;
+	require(!component || (per > 1U * mib && per < 16U * mib &&
+		process == mib),
+		"the charge is not the tables of an executor and the verdicts");
+	for (const auto executors : {1U, 2U, 3U, 4U, 5U, 6U, 7U, 8U, 16U, 32U, 64U}) {
+		/* A formula of the pair, the same at every budget that funds it. */
+		for (const auto total : {1U * gib, 2U * gib, 8U * gib}) {
+			const auto charge = arm64::jit_cache_aot_charge(total, executors);
+			require(charge == (component ? per * executors + process : 0U),
+				"the charge was not per executor plus the process's");
+			const auto geometry =
+				arm64::derive_jit_cache_geometry(total, executors);
+			require(geometry.valid() &&
+				geometry.total_bytes() * executors + charge <= total,
+				"the executors and the tables did not fit the budget");
+			require(arm64::jit_cache_funds_aot(total, executors) == component,
+				"funding and the charge disagree");
+		}
+	}
+	if (!component) {
+		require(arm64::jit_cache_aot_charge(128U * mib, 64) == 0 &&
+			!arm64::jit_cache_funds_aot(128U * mib, 64),
+			"a build without the component was charged for it");
+		return;
+	}
+
+	/* Where the charge is paid the executors share the rest, and a cap that
+	 * the rest still funds leaves the geometry what it was. */
+	for (const auto executors : {2U, 4U, 8U}) {
+		const auto geometry = arm64::derive_jit_cache_geometry(
+			executors * cap + 4U * gib, executors);
+		require(geometry == arm64::derive_jit_cache_geometry(
+			executors * cap + 8U * gib, executors),
+			"the geometry moved above its cap");
+	}
+	/* The default 256 MiB guest at four vCPUs pays the tables out of the
+	 * 128 MiB budget. */
+	const auto four = arm64::derive_jit_cache_geometry(128U * mib, 4);
+	require(arm64::jit_cache_funds_aot(128U * mib, 4) &&
+		four.total_bytes() * 4U + 4U * per + process <= 128U * mib &&
+		four.total_bytes() * 4U + 4U * per + process > 128U * mib - 4U * 64U * 1024U,
+		"four executors did not pay for their tables out of the default budget");
+
+	/* N1: the 256 MiB guest with 64 vCPUs has a 128 MiB budget; the tables of
+	 * 64 executors would leave the JIT less than it can run on, so the budget
+	 * is the JIT's alone and the component is not selected for the run. */
+	const auto many = arm64::derive_jit_cache_geometry(
+		128U * mib, arm64::maximum_jit_cache_executors);
+	require(!arm64::jit_cache_funds_aot(
+			128U * mib, arm64::maximum_jit_cache_executors) &&
+		arm64::jit_cache_aot_charge(
+			128U * mib, arm64::maximum_jit_cache_executors) == 0 &&
+		many.valid() &&
+		many.total_bytes() * arm64::maximum_jit_cache_executors <=
+			128U * mib &&
+		arm64::jit_cache_budget_publishable(128U * mib,
+			arm64::maximum_jit_cache_executors),
+		"the 64-vCPU default guest did not keep a JIT-only budget");
+	/* The edge: the least budget that funds both is funded, the one byte
+	 * below it is not and keeps the JIT-only geometry (itself whole), and the
+	 * charge never leaves the JIT less than its own minimum. */
+	for (const auto executors : {1U, 2U, 8U, 32U, 64U}) {
+		const auto minimum = arm64::minimum_jit_cache_budget(executors);
+		std::size_t low = minimum, high = 4U * gib;
+		require(arm64::jit_cache_funds_aot(high, executors));
+		while (low < high) {
+			const auto middle = low + (high - low) / 2U;
+			if (arm64::jit_cache_funds_aot(middle, executors))
+				high = middle;
+			else
+				low = middle + 1U;
+		}
+		const auto edge = high;
+		const auto charge = arm64::jit_cache_aot_charge(edge, executors);
+		require(charge == per * executors + process &&
+			edge - charge >= minimum &&
+			arm64::derive_jit_cache_geometry(edge, executors).valid(),
+			"the least funded budget left the JIT below its minimum");
+		require(!arm64::jit_cache_funds_aot(edge - 1U, executors) &&
+			arm64::derive_jit_cache_geometry(edge - 1U, executors).valid() ==
+				(edge - 1U >= minimum),
+			"a budget one byte below the edge was charged or lost its JIT geometry");
+	}
 }
 
 void publication_is_an_atomic_first_valid_pair()
@@ -416,6 +540,7 @@ int main()
 		geometry_respects_every_supported_executor_count();
 		representative_geometry_remains_stable_and_bounded();
 		the_budget_splits_by_executor_count_alone();
+		the_aot_tables_are_charged_only_where_the_budget_funds_them();
 		publication_is_an_atomic_first_valid_pair();
 		one_jit_run_session_is_admitted_at_a_time();
 		a_standalone_executor_lease_is_excluded_by_a_managed_session();

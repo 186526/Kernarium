@@ -516,6 +516,11 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
         # publication, a step resolved by the JIT's block, a system call's
         # count, the FPCR read again, the stop and interrupt bounds), then
         # the host's rows and the one with two executors by themselves.
+        # The binder's ring of page states and the bytes its tables map (the
+        # charge a JIT run's budget pays), at three capacities.
+        uml_add_unit_test(NAME arm64-aot-binder-ring
+            COMMAND uml_arm64_aot_differential_tests
+                --rows binder_page_states)
         uml_add_unit_test(NAME arm64-aot-differential-jit
             TIMEOUT 1800
             COMMAND uml_arm64_aot_differential_tests

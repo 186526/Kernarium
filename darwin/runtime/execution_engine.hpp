@@ -35,6 +35,11 @@ inline constexpr unsigned maximum_guest_cpu_count = 64;
 [[nodiscard]] bool set_translation_cache_budget(std::size_t total_bytes,
 	unsigned executors, std::size_t per_executor_bytes) noexcept;
 
+/* Whether the cache budget a JIT run would set funds the tables of
+ * ahead-of-time code too (cpu/engine_factory.hpp). */
+[[nodiscard]] bool translation_cache_funds_aot(std::size_t total_bytes,
+	unsigned executors, std::size_t per_executor_bytes) noexcept;
+
 /* A launch's word on ahead-of-time code (--aot=) and the release the launch
  * boots (null for a guest that is not an Android release), before the run's
  * first executor: false when it cannot be kept (cpu/engine_factory.hpp). */

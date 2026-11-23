@@ -883,7 +883,14 @@ blocker in every one of them.
   that found it, the system call's count, a written FPCR read again, an SME
   mode and an AArch32 key left to the JIT, a pooled executor's choice) and
   `arm64-aot-jit-exclusive` the vCPUs that hold a reservation or copy memory
-  beside rewritten code.
+  beside rewritten code. `arm64-aot-binder-ring` holds the page states of a
+  binder to its ring at three capacities and the bytes its tables map to the
+  charge a JIT run's budget pays; `arm64-jit-cache-geometry` holds that charge
+  to its formula and to the budget that funds it (the 64-vCPU default guest is
+  the JIT's alone), and `runtime-unfunded-budget-refuses-aot-on`,
+  `runtime-unfunded-budget-is-jit-alone` and
+  `runtime-gadgets-take-aot-whatever-the-jit-budget` hold the launch to the
+  same decision.
   `aot-archive-switch` (tooling) selects the accepted artifact for each Apple
   product on an installed fixture under both values of the descriptor's
   archive switch, and fails a module whose yes/no predicate is turned round.

@@ -745,6 +745,22 @@ memory only through the executor's TLB and `StaticGuestMemory::fetch`.
   the same call, and it ends the series. Whether an executor enters is fixed
   when it is made, from the process's AOT choice; a session's executors are
   made after the choice and drained with the session.
+- Memory: each executor's binder keeps its tables in one mapping (the
+  instances, the hash heads, the page slots and a ring of page states) and its
+  entry loop's state beside it. The page states of every instance of a binder
+  lie in the ring (`UML_AOT_PAGE_STATE_RING`, 1 MiB), so together they never
+  exceed it whatever `UML_AOT_INSTANCE_CAPACITY` is: a new instance takes the
+  next bytes, and the oldest instances are retired for them as for its place;
+  a ring shorter than the largest library leaves the binder without tables. A
+  JIT run charges the tables to its cache budget: every executor's, plus the
+  process's verdict table, come out of the budget before the executors'
+  caches are derived (`jit_cache_aot_charge`), so the wired memory and the
+  footprint do not grow. A budget whose remainder would leave an executor
+  less than the JIT can run with (the 256 MiB guest with 64 vCPUs) is the
+  JIT's alone: the geometry is unchanged, the launch does not select the
+  component, and `--aot=on` fails UNSUPPORTED. The geometry, the memory a
+  device prepares and the launch take that one decision. The gadget engine
+  charges nothing to a JIT budget.
 - Units: each library is a self-contained unit of the framework. Branches
   between libraries mapped in one address space stay in rewritten code when
   the target page is verified (below); any other target leaves to the engine.

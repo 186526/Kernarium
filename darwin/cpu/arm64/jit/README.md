@@ -61,6 +61,13 @@ record for every 256 bytes), while link records and the other tables are
 resident only as used. The smallest budget one executor accepts is 761,208
 bytes ([`jit_cache_geometry.hpp`](jit_cache_geometry.hpp)).
 
+In a run that selects the ahead-of-time component the budget also pays for its
+tables: every executor's binder and entry-loop state and the process's verdict
+table (`jit_cache_aot_charge`) come out of the budget before the shares are
+derived, so the wired memory does not grow. A budget whose remainder could not
+give an executor a cache the JIT can run with is the JIT's alone
+([`docs/architecture.md`](../../../../docs/architecture.md#ahead-of-time-code)).
+
 ## Top-byte ignore
 
 When the guest ignores the top byte of data addresses (`CpuState::tbi_enabled`,

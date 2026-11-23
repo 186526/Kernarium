@@ -88,8 +88,36 @@ inline constexpr std::size_t maximum_jit_cache_budget_per_executor =
 	std::size_t per_executor_bytes =
 		default_jit_cache_budget_per_executor) noexcept;
 
+/* What a JIT run with ahead-of-time code (cpu/arm64/aot) takes out of the
+ * budget before the executors' caches are derived from the rest: every
+ * executor's tables and the process's verdict table, which the component
+ * keeps in memory. It is a function of the build (the component's capacities)
+ * and of the pair alone, whatever a run selects, so the geometry stays valid
+ * across restarts and a device region prepared once fits every run. Zero in a
+ * build without the component, and zero where the budget cannot fund both:
+ * what the charge leaves would not give every executor a usable cache. The
+ * geometry is then the JIT's alone, and the launch does not select the
+ * component. */
+[[nodiscard]] std::size_t jit_cache_aot_charge(std::size_t total_bytes,
+	unsigned executors,
+	std::size_t per_executor_bytes =
+		default_jit_cache_budget_per_executor) noexcept;
+
+/* Whether the pair funds the component's tables (a nonzero charge): the one
+ * decision that device preparation (the region it wires), the launch (the
+ * choice of the component) and the geometry all take. */
+[[nodiscard]] inline bool jit_cache_funds_aot(std::size_t total_bytes,
+	unsigned executors,
+	std::size_t per_executor_bytes =
+		default_jit_cache_budget_per_executor) noexcept
+{
+	return jit_cache_aot_charge(total_bytes, executors,
+		per_executor_bytes) != 0;
+}
+
 /* Pure geometry derivation used by the published process configuration and by
- * budget-accounting tests. total_bytes is the whole-process JIT budget.
+ * budget-accounting tests. total_bytes is the whole-process JIT budget; the
+ * charge above comes out of it first.
  */
 [[nodiscard]] JitCacheGeometry derive_jit_cache_geometry(
 	std::size_t total_bytes, unsigned executors,

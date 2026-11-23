@@ -4970,6 +4970,80 @@ void a_guest_in_an_sme_mode_is_the_jits_alone(const LibraryImage &image)
 	require(ends[0] == ends[1]);
 }
 
+/* ---- The binder's page states ----------------------------------------------
+ *
+ * Each instance of a library takes one byte per text page from a ring, so the
+ * states of all of a binder's instances together never exceed the ring, at
+ * every capacity: the oldest are retired for the bytes of a new one as they
+ * are for its place. What the cache budget charges for a binder is the bytes
+ * its constructor maps. */
+[[gnu::noinline]]
+void binder_page_states_stay_within_the_ring()
+{
+	using aot_runtime::Binder;
+	const auto largest = Binder::largest_library_for_test();
+	const auto pages = Binder::library_pages_for_test(largest);
+	require(pages != 0);
+	/* The ring holds only a few instances of the largest library: four, as
+	 * far as a ring of whole host pages can. */
+	const std::size_t ring = ((4 * pages + aot_runtime::host_page_bytes - 1) &
+		~(aot_runtime::host_page_bytes - 1));
+	require(ring >= 4 * pages);
+	require(ring / pages < 4 + aot_runtime::host_page_bytes / pages + 1);
+	std::size_t evictions_seen = 0;
+	for (const std::size_t capacity :
+	     {std::size_t{1}, std::size_t{2048}, std::size_t{16384}}) {
+		Binder binder{Binder::Limits{capacity, ring}};
+		require(binder.has_tables());
+		require(binder.tables_bytes() ==
+			aot_runtime::binder_tables(capacity, ring).total);
+		require(binder.ring_capacity() == ring);
+		constexpr unsigned long generation = 5671;
+		const std::size_t binds = std::min<std::size_t>(
+			capacity == 1 ? 40 : 3 * capacity, 6000);
+		std::size_t held_most = 0;
+		for (std::size_t i = 0; i < binds; ++i) {
+			const std::uint64_t bias = 0x7000'0000'0000ULL +
+				i * 0x1000'0000ULL;
+			require(binder.bind_for_test(generation,
+				static_cast<std::uint32_t>(largest), bias));
+			/* The newest instance is always held, the page states of all of
+			 * them fit the ring, and the places hold at most the capacity. */
+			require(binder.holds_for_test(generation, largest, bias));
+			require(binder.page_state_bytes() <= ring);
+			require(binder.instances_in_use() <= capacity);
+			require(binder.page_state_bytes() ==
+				binder.instances_in_use() * pages);
+			held_most = std::max(held_most, binder.instances_in_use());
+		}
+		/* The ring held a few, and the oldest were retired for it. */
+		require(held_most >= 1 && held_most <= ring / pages);
+		if (capacity > 1)
+			require(binder.instances_in_use() < binds);
+		if (binds > held_most)
+			++evictions_seen;
+		/* An instance retired for the ring is found no more, and made again
+		 * when asked for. */
+		require(!binder.holds_for_test(generation, largest, 0x7000'0000'0000ULL) ||
+			binds <= held_most);
+		require(binder.bind_for_test(generation, largest, 0x7000'0000'0000ULL));
+		require(binder.page_state_bytes() <= ring);
+	}
+	require(evictions_seen == 3);
+	/* A ring that cannot hold the largest library leaves the binder without
+	 * tables: it finds nothing, and the engine runs everything. */
+	Binder short_ring{Binder::Limits{16, pages - 1}};
+	require(!short_ring.has_tables());
+	require(!short_ring.bind_for_test(1, largest, 0x7000'0000'0000ULL));
+	/* The charge a JIT run's budget pays for an executor is its binder's
+	 * tables and its entry loop's state (bounded by the allowance). */
+	Binder standard;
+	require(standard.has_tables());
+	require(standard.tables_bytes() + aot_runtime::entry_state_allowance ==
+		aot_runtime::footprint().per_executor);
+	require(aot_runtime::footprint().process == 1U << 20);
+}
+
 /* The history the engine keeps for admission (the address a stepped
  * instruction faulted at, and the addresses whose entries were short) is a
  * hint keyed by the address alone. Nothing resets it when the text under the
@@ -6828,6 +6902,13 @@ int main(int argc, char **argv)
 #undef AOT_ROW
 	/* The binder's own bound does not depend on the executor or a library of
 	 * the build's: one run of it, with the scenarios of the whole set. */
+	if (cfg.rows.empty() ?
+		    (cfg.library < 0 && !cfg.fixture_only && !cfg.words_only &&
+		     !cfg.code_synchronize_only) :
+		    row_selected(cfg.rows, "binder_page_states")) {
+		++rows_run;
+		binder_page_states_stay_within_the_ring();
+	}
 	for (const auto &file : libraries) {
 		if (cfg.library >= 0 &&
 		    static_cast<long>(file.index) != cfg.library)

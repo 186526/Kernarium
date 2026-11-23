@@ -6,6 +6,9 @@
 #include "jit_linking.hpp"
 #include "jit_runtime_contract.hpp"
 #include "memory/tlb.hpp"
+#if UML_AOT
+#include "cpu/arm64/aot/aot_runtime.hpp"
+#endif
 
 #include <algorithm>
 #include <bit>
@@ -231,7 +234,53 @@ bool set_jit_cache_budget(std::size_t total_bytes,
 	return *registry.published == requested;
 }
 
+namespace {
+
+/* The geometry of `total_bytes` for the JIT alone. */
+[[nodiscard]] JitCacheGeometry derive_geometry(std::size_t total_bytes,
+	unsigned executors, std::size_t per_executor_bytes) noexcept;
+
+} // namespace
+
+std::size_t jit_cache_aot_charge(std::size_t total_bytes, unsigned executors,
+	std::size_t per_executor_bytes) noexcept
+{
+#if UML_AOT
+	if (executors == 0 || executors > maximum_jit_cache_executors)
+		return 0;
+	const auto footprint = ::uml::cpu::arm64::aot::footprint();
+	if (footprint.per_executor >
+	    (std::numeric_limits<std::size_t>::max() - footprint.process) /
+		executors)
+		return 0;
+	const auto charge = footprint.per_executor * executors + footprint.process;
+	/* Both engines' storage must be funded: what the charge leaves must
+	 * still give every executor a cache the JIT can run with. A budget that
+	 * cannot is the JIT's alone, and the component is not selected for it. */
+	if (charge >= total_bytes ||
+	    !derive_geometry(total_bytes - charge, executors, per_executor_bytes)
+		     .valid())
+		return 0;
+	return charge;
+#else
+	(void)total_bytes;
+	(void)executors;
+	(void)per_executor_bytes;
+	return 0;
+#endif
+}
+
 JitCacheGeometry derive_jit_cache_geometry(std::size_t total_bytes,
+	unsigned executors, std::size_t per_executor_bytes) noexcept
+{
+	return derive_geometry(total_bytes -
+		jit_cache_aot_charge(total_bytes, executors, per_executor_bytes),
+		executors, per_executor_bytes);
+}
+
+namespace {
+
+JitCacheGeometry derive_geometry(std::size_t total_bytes,
 	unsigned executors, std::size_t per_executor_bytes) noexcept
 {
 	if (total_bytes == 0 || executors == 0 ||
@@ -348,6 +397,8 @@ JitCacheGeometry derive_jit_cache_geometry(std::size_t total_bytes,
 	geometry.arena_bytes = low;
 	return geometry;
 }
+
+} // namespace
 
 std::size_t minimum_jit_cache_budget_per_executor() noexcept
 {

@@ -75,6 +75,9 @@ struct EntryState final {
 	/* The learning_epoch retry_pc and shorts were learned in. */
 	std::uint64_t learning_epoch{};
 };
+/* What the cache budget charges each executor for this state (aot_runtime.hpp:
+ * footprint()). */
+static_assert(sizeof(EntryState) <= entry_state_allowance);
 
 /* Entering and leaving rewritten code costs about what the engine takes for
  * half this many instructions, and an instruction in rewritten code still

@@ -59,6 +59,19 @@ if(NOT UML_AOT_INSTANCE_CAPACITY MATCHES "^[0-9]+$" OR
     message(FATAL_ERROR
         "UML_AOT_INSTANCE_CAPACITY must be an integer from 1 to 16384")
 endif()
+set(UML_AOT_PAGE_STATE_RING 1048576 CACHE STRING
+    "How many bytes of page states (one per text page) each executor thread's AOT binder keeps for all its instances together; the cache budget of a JIT run is charged for it")
+if(NOT UML_AOT_PAGE_STATE_RING MATCHES "^[0-9]+$" OR
+   UML_AOT_PAGE_STATE_RING LESS 16384 OR
+   UML_AOT_PAGE_STATE_RING GREATER 67108864)
+    message(FATAL_ERROR
+        "UML_AOT_PAGE_STATE_RING must be a number of bytes from 16384 to 67108864")
+endif()
+math(EXPR _uml_aot_ring_remainder "${UML_AOT_PAGE_STATE_RING} % 16384")
+if(NOT _uml_aot_ring_remainder EQUAL 0)
+    message(FATAL_ERROR
+        "UML_AOT_PAGE_STATE_RING must be a multiple of the host page, 16384")
+endif()
 option(UML_AOT_SHARED_VERDICTS
     "Let address spaces share what they verified about a page the kernel declares immutable; OFF hashes every page in every address space (a measurement variant)" ON)
 option(UML_AOT_COUNT_RETIRED
