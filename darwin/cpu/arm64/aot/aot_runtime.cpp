@@ -1758,7 +1758,8 @@ namespace {
 
 /* The ring a binder takes when its limits name none: this build's. A
  * diagnostics build also reads DARWIN_UML_AOT_PAGE_RING (bytes, whole host
- * pages), so that one binary runs a series of ring sizes. */
+ * pages, at most this build's ring: the cache budget is charged for that
+ * much, footprint()), so that one binary runs a series of smaller rings. */
 std::size_t default_ring_bytes() noexcept
 {
 #if UML_AOT_DIAGNOSTICS
@@ -1766,7 +1767,7 @@ std::size_t default_ring_bytes() noexcept
 		char *end = nullptr;
 		const auto bytes = std::strtoull(value, &end, 10);
 		if (end != value && *end == '\0' && bytes >= host_page_bytes &&
-		    bytes % host_page_bytes == 0 && bytes <= (64ULL << 20))
+		    bytes % host_page_bytes == 0 && bytes <= page_state_ring)
 			return static_cast<std::size_t>(bytes);
 	}
 #endif

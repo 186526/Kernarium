@@ -5770,6 +5770,27 @@ void binder_page_states_stay_within_the_ring()
 	require(standard.tables_bytes() + aot_runtime::entry_state_allowance ==
 		aot_runtime::footprint().per_executor);
 	require(aot_runtime::footprint().process == 1U << 20);
+	/* The diagnostics override of the ring (DARWIN_UML_AOT_PAGE_RING) may
+	 * shorten it, which a series of sizes uses, and not lengthen it: the
+	 * cache budget is charged for this build's ring and no more. */
+	const auto ring_bytes = standard.ring_capacity();
+	::setenv("DARWIN_UML_AOT_PAGE_RING",
+		std::to_string(ring_bytes / 2).c_str(), 1);
+	{
+		Binder shorter;
+		require(shorter.has_tables() &&
+			shorter.ring_capacity() == ring_bytes / 2);
+	}
+	::setenv("DARWIN_UML_AOT_PAGE_RING",
+		std::to_string(2 * ring_bytes).c_str(), 1);
+	{
+		Binder longer;
+		require(longer.has_tables() &&
+			longer.ring_capacity() == ring_bytes &&
+			longer.tables_bytes() + aot_runtime::entry_state_allowance ==
+				aot_runtime::footprint().per_executor);
+	}
+	::unsetenv("DARWIN_UML_AOT_PAGE_RING");
 }
 
 /* The history the engine keeps for admission (the address a stepped
