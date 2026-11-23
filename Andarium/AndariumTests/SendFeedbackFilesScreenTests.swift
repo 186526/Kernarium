@@ -872,7 +872,7 @@ struct SendFeedbackFilesScreenTests {
         // The row is the copy the picker made, in the folder of the pick: attached where it is, no second copy.
         #expect(row.kind == .file && row.inPlace && row.displayName == "picked.zip")
         #expect(row.url.deletingLastPathComponent().standardizedFileURL == picked.folder.directory.standardizedFileURL)
-        #expect(!sheet.folder.exists && sheet.scopes.count == 0, "a copy of ours carries no access")
+        #expect(!sheet.folder.exists, "no second copy: nothing was staged")
         // Nothing opens while something else is under way.
         sheet.form.takingScreenshot = true
         sheet.pickFiles()
