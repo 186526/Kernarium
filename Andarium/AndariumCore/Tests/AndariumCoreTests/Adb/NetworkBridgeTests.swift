@@ -782,6 +782,51 @@ struct AdbNetworkBridgeTests {
         #expect(client.send(Data("ok".utf8)) && client.receive(count: 2) == Data("ok".utf8))
     }
 
+    /// What reopens a lost listener when the application becomes active asks
+    /// whether the bridge listens. While the loss waits out its pause the
+    /// answer is yes, so the reopen waits for the report and the pause paces
+    /// every reopen, whoever asks.
+    @Test func aFailedListenerStillCountsAsListeningUntilItsReportIsDue() throws {
+        let ended = DispatchSemaphore(value: 0)
+        let accepting = FailingAccept()
+        let bridge = bridge(LoopbackGuest(handler: LoopbackGuest.echo), accepting, ended: ended, reopenDelay: 0.8)
+        let port = try bridge.start()
+        defer { bridge.stop() }
+        let began = DispatchTime.now().uptimeNanoseconds
+        failListener(accepting, port: port)
+        var askedAfterTheLoss = 0
+        var saidNo = 0
+        while Double(DispatchTime.now().uptimeNanoseconds - began) / 1e9 < 0.4 {
+            askedAfterTheLoss += 1
+            if !bridge.isListening { saidNo += 1 }
+            Thread.sleep(forTimeInterval: 0.01)
+        }
+        #expect(askedAfterTheLoss > 0 && saidNo == 0, "the lost listener was asked for \(saidNo) times in its pause")
+        #expect(ended.wait(timeout: .now() + 10) == .success)
+        #expect(bridge.isRunning && !bridge.isListening)
+    }
+
+    /// A start that replaces a listener whose report is waiting, and a stop
+    /// after it: the wait of the listener that was replaced ends with the
+    /// replacement, not at its own time, and nothing is reported.
+    @Test func aStopAfterAReplacementLeavesNoWorkerWaitingForAReport() throws {
+        let ended = DispatchSemaphore(value: 0)
+        let accepting = FailingAccept()
+        let bridge = bridge(LoopbackGuest(handler: LoopbackGuest.echo), accepting, ended: ended, reopenDelay: 30)
+        let port = try bridge.start()
+        failListener(accepting, port: port)
+        // The loss is waiting its turn by now.
+        Thread.sleep(forTimeInterval: 0.2)
+        accepting.fail(false)
+        #expect(try bridge.start() == port)
+        let began = DispatchTime.now().uptimeNanoseconds
+        bridge.stop()
+        #expect(bridge.waitUntilIdle(timeout: .seconds(5)), "a worker was still waiting for a report")
+        let took = Double(DispatchTime.now().uptimeNanoseconds - began) / 1e9
+        #expect(took < 5, "the workers took \(took) s to end")
+        #expect(ended.wait(timeout: .now() + 0.2) == .timedOut)
+    }
+
     /// A listener that took connections before it failed is the kind the
     /// system ends while the application is suspended: it is opened again at
     /// once, however often that happens, because each of those was a good one.

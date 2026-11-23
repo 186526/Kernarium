@@ -225,7 +225,9 @@ protocol RuntimeDriver: AnyObject, OldAppsSource, AndroidAppsSource {
     func stopAdbOverNetwork()
     /// The listener is open. It is not after it ended on its own (iOS can end
     /// a listening socket while the application is suspended); starting it
-    /// again opens a new one and keeps the connections already made.
+    /// again opens a new one and keeps the connections already made. One that
+    /// failed before accepting anyone still counts while the bridge waits out
+    /// the pause before it reports the loss, which is what paces the reopens.
     var adbListening: Bool { get }
     /// Opens the listener again, which the model asks when the one it had
     /// ended on its own, and only for a run that has not ended and whose guest

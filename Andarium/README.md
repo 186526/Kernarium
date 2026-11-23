@@ -1396,7 +1396,8 @@ is on. `AndariumCore/Adb` speaks the protocol.
   opened again when Andarium is active and the guest awake, never for a run
   that has ended, keeping the connections already made, and one that ends
   before accepting anyone is opened again three times at most, a second
-  apart; when it cannot be, the switch goes off and says why.
+  apart, whatever else asks for a listener meanwhile; when it cannot be, the
+  switch goes off and says why.
   iOS asks for Local Network access once, through
   `NSLocalNetworkUsageDescription`. Nothing listens before the toggle.
 - **Privacy.** The adb features add no required-reason API beyond the

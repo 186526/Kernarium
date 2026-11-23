@@ -56,7 +56,9 @@ public final class AdbNetworkBridge: @unchecked Sendable {
     static let pacedReopens = 3
     static let defaultReopenDelay: TimeInterval = 1
 
-    private let lock = NSLock()
+    /// Guards the state below. A report that waits its turn waits on it, and
+    /// every change of the listener or a stop wakes that wait.
+    private let lock = NSCondition()
     private var running = false
     /// The accept loop of the current listener is alive. It ends on its own
     /// when the listener fails (iOS can end a listening socket while the
@@ -73,8 +75,9 @@ public final class AdbNetworkBridge: @unchecked Sendable {
     /// and why the last one ended.
     private var futileListeners = 0
     private var lastFailure: Int32 = EIO
-    /// Wakes the pause before a reopen when the bridge is stopped.
-    private var pacing: DispatchSemaphore?
+    /// The loss of the current listener is waiting out its pause before it
+    /// is reported; the bridge still counts as listening meanwhile.
+    private var reportPending = false
     private var links: [ObjectIdentifier: Link] = [:]
     private var acceptFinished: DispatchSemaphore?
     /// Threads alive, for `waitUntilIdle`.
@@ -119,8 +122,11 @@ public final class AdbNetworkBridge: @unchecked Sendable {
     public var isRunning: Bool { lock.withLock { running } }
 
     /// The listener is open: started, not stopped, and not ended by a
-    /// failure of its own.
-    public var isListening: Bool { lock.withLock { running && listening } }
+    /// failure of its own. A listener that failed before accepting anyone
+    /// still counts while its loss waits out the pause (`reopenDelay`) before
+    /// it is reported: what reopens a lost listener (the application becoming
+    /// active) must not do it before the report, which paces the reopens.
+    public var isListening: Bool { lock.withLock { running && (listening || reportPending) } }
 
     /// Binds the listener on every IPv4 address and starts accepting. Returns
     /// the port bound. Throws `AdbError.io(EADDRINUSE)` when another
@@ -162,19 +168,21 @@ public final class AdbNetworkBridge: @unchecked Sendable {
             }
             running = true
             listening = true
+            // A report still waiting for the listener this one replaces is
+            // not wanted any more.
+            reportPending = false
+            lock.broadcast()
             boundPort = bound
             wakeWriter = pipeEnds[1]
             generation += 1
             let mine = generation
             let finished = DispatchSemaphore(value: 0)
             acceptFinished = finished
-            let pause = DispatchSemaphore(value: 0)
-            pacing = pause
             spawn(name: "andarium-adb-listener") { [self] in
                 let outcome = acceptLoop(listener: listener, wake: wakeReader)
                 Darwin.close(listener)
                 beforeRetiring?(wakeReader)
-                listenerReturned(generation: mine, wakeReader: wakeReader, outcome: outcome, pause: pause)
+                listenerReturned(generation: mine, wakeReader: wakeReader, outcome: outcome)
                 finished.signal()
             }
             return bound
@@ -198,9 +206,9 @@ public final class AdbNetworkBridge: @unchecked Sendable {
                 Darwin.close(wakeWriter)
                 wakeWriter = -1
             }
-            // A reopen that is waiting its turn is not wanted any more.
-            pacing?.signal()
-            pacing = nil
+            // A report that is waiting its turn is not wanted any more.
+            reportPending = false
+            lock.broadcast()
             let finished = acceptFinished
             acceptFinished = nil
             return (Array(links.values), finished)
@@ -278,12 +286,10 @@ public final class AdbNetworkBridge: @unchecked Sendable {
     /// listening any more, and whoever asked for a listener is told. A
     /// listener that never accepted anyone is told after `reopenDelay`, so a
     /// listener that fails at once is not opened again at once, over and over.
-    private func listenerReturned(
-        generation ended: Int, wakeReader: Int32, outcome: LoopOutcome, pause: DispatchSemaphore
-    ) {
-        let futile: Int? = lock.withLock {
+    private func listenerReturned(generation ended: Int, wakeReader: Int32, outcome: LoopOutcome) {
+        let wanted: Bool = lock.withLock {
             Darwin.close(wakeReader)
-            guard running, ended == generation else { return nil }
+            guard running, ended == generation else { return false }
             listening = false
             if wakeWriter >= 0 {
                 Darwin.close(wakeWriter)
@@ -291,15 +297,19 @@ public final class AdbNetworkBridge: @unchecked Sendable {
             }
             futileListeners = outcome.accepted ? 0 : futileListeners + 1
             lastFailure = outcome.failure
-            return futileListeners
+            guard futileListeners > 0, futileListeners <= Self.pacedReopens else { return true }
+            // The wait ends at its time, or when the state it waits on is no
+            // longer this listener's: a stop, or a listener that replaced it.
+            reportPending = true
+            let deadline = Date(timeIntervalSinceNow: reopenDelay)
+            while running, ended == generation, !listening {
+                if !lock.wait(until: deadline) { break }
+            }
+            guard running, ended == generation, !listening else { return false }
+            reportPending = false
+            return true
         }
-        guard let futile else { return }
-        if futile > 0, futile <= Self.pacedReopens {
-            // Woken by a stop; a start from outside may also have come first.
-            if pause.wait(timeout: .now() + reopenDelay) == .success { return }
-            guard lock.withLock({ running && ended == generation && !listening }) else { return }
-        }
-        listenerEnded?()
+        if wanted { listenerEnded?() }
     }
 
     private func acceptLoop(listener: Int32, wake: Int32) -> LoopOutcome {
