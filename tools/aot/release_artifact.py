@@ -305,16 +305,25 @@ def check_blob_layout(blob) -> None:
                 hashes + BLOB_PAGE_HASH_BYTES * pages > stop:
             broken("the stored page hashes are not inside the unit")
         table = bytes(blob[table_at:table_at + BLOB_GROUP_RECORD * groups])
+        # An entry names code (before the table) or a row of branches (after
+        # the table and the page hashes, which the generator lays out last):
+        # never the table, the hashes or the gap between, and a group's
+        # entries lie in one of the two.
+        rows_from = max(hashes + BLOB_PAGE_HASH_BYTES * pages,
+                        table_at + BLOB_GROUP_RECORD * groups)
         group = 0
         for *entries, relative in struct.iter_unpack("<16Bi", table):
             top = max(entries)
             if top:
                 record = table_at + BLOB_GROUP_RECORD * group
-                low = record + relative + 4 * min(filter(None, entries))
-                if (record + relative) % 4 or low < start or \
-                        record + relative + 4 * top >= stop:
+                anchor = record + relative
+                low = anchor + 4 * min(filter(None, entries))
+                high = anchor + 4 * top
+                if anchor % 4 or high >= stop or not (
+                        (start <= low and high < table_at) or
+                        rows_from <= low):
                     broken(f"group {group}'s anchor and entries name "
-                           "native code outside the unit")
+                           "native code outside the unit's code and rows")
             group += 1
 
         _check_native_table(blob, start, table_at, words, broken)
@@ -397,17 +406,22 @@ def _check_native_table(blob, start: int, table_at: int, words: int,
     for index in range(count - 2):
         word = code[index]
         if (word & 0x9f00001f) == 0x90000000 | NATIVE_T0:
-            if (code[index + 1] & 0xffc003ff) == \
-                    0x91000000 | NATIVE_T0 << 5 | NATIVE_T0 and \
-                    code[index + 2] == NATIVE_LSR_T2_T1_6:
-                pages = _signed(((word >> 5) & 0x7ffff) << 2 |
-                                (word >> 29) & 3, 21)
-                address = ((start + 4 * index) & ~0xfff) + (pages << 12) + \
-                    ((code[index + 1] >> 10) & 0xfff)
-                if address != table_at:
-                    broken(f"a lookup at word {index} reads the table at "
-                           f"{address:#x}, not the record's {table_at:#x}")
-                lookups += 1
+            # Nothing else forms an address in T0 by ADRP: one that does not
+            # head a lookup (a shifted ADD, another instruction after it)
+            # would read a table nothing checked.
+            if (code[index + 1] & 0xffc003ff) != \
+                    0x91000000 | NATIVE_T0 << 5 | NATIVE_T0 or \
+                    code[index + 2] != NATIVE_LSR_T2_T1_6:
+                broken(f"word {index} forms an address in T0 that is not "
+                       "the head of a lookup")
+            pages = _signed(((word >> 5) & 0x7ffff) << 2 |
+                            (word >> 29) & 3, 21)
+            address = ((start + 4 * index) & ~0xfff) + (pages << 12) + \
+                ((code[index + 1] >> 10) & 0xfff)
+            if address != table_at:
+                broken(f"a lookup at word {index} reads the table at "
+                       f"{address:#x}, not the record's {table_at:#x}")
+            lookups += 1
         elif (word & 0xffe0001f) == 0xd2800000 | NATIVE_T1:
             slot = _refill_slot(code, index)
             if slot is None:

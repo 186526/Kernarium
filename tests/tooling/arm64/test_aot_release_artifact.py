@@ -263,8 +263,28 @@ class BlobLayoutTests(unittest.TestCase):
         self.refuses(word(1, 0, A.adrp_word(
             R.NATIVE_T0, (unit_at(1) + 0x100 >> 12) - (unit_at(1) >> 12) + 1)),
             "reads the table at")
-        # No lookup at all: the shift that identifies one is gone.
-        self.refuses(word(0, 2, 0), "reads no entry table")
+        # No lookup at all: the ADRP that heads it is gone.
+        self.refuses(word(0, 0, 0), "reads no entry table")
+        # A table address formed in T0 that heads no lookup: the shift that
+        # follows is gone, or the ADD is shifted (its page is then another
+        # than the record's, and no other lookup of the unit vouches for it).
+        self.refuses(word(0, 2, 0), "not the head of a lookup")
+        shifted = A.add_imm(R.NATIVE_T0, R.NATIVE_T0, 1, shift12=True)
+        self.refuses(word(1, 1, shifted), "not the head of a lookup")
+
+        def second_lookup(blob):
+            # A second lookup of the unit, correct, and then the shifted one.
+            unit = unit_at(0)
+            table = unit + 0x100
+            for at, add in ((16, A.add_imm(R.NATIVE_T0, R.NATIVE_T0,
+                                           table & 0xfff)),
+                            (20, shifted)):
+                struct.pack_into("<I", blob, unit + 4 * at, A.adrp_word(
+                    R.NATIVE_T0, (table >> 12) - ((unit + 4 * at) >> 12)))
+                struct.pack_into("<I", blob, unit + 4 * (at + 1), add)
+                struct.pack_into("<I", blob, unit + 4 * (at + 2),
+                                 R.NATIVE_LSR_T2_T1_6)
+        self.refuses(second_lookup, "not the head of a lookup")
 
     def test_a_refill_restarts_only_words_with_an_entry(self) -> None:
         def entry(library, group, word, value):
@@ -319,6 +339,49 @@ class BlobLayoutTests(unittest.TestCase):
                          (W.T0, W.T1, W.T2))
         self.assertEqual(R.NATIVE_REFILL_TOTALS, W.REFILL_TOTALS)
         self.assertEqual(R.NATIVE_LSR_T2_T1_6, A.lsr_imm(W.T2, W.T1, 6))
+
+    def test_a_group_naming_the_tables_own_bytes_is_refused(self) -> None:
+        def anchor(library, group, relative):
+            def edit(b):
+                record = unit_at(library) + 0x100 + 20 * group
+                struct.pack_into("<i", b, record + 16, relative)
+            return edit
+
+        # Inside the unit, but the table's own record (group 0's entries are
+        # then words 1 and 2 of it).
+        self.refuses(anchor(0, 0, 0), "outside the unit's code and rows")
+
+        def into_the_hashes(b):
+            # The generator stores the page hashes after the table; a group
+            # whose entries are in them is no more code than the table is.
+            unit = unit_at(0)
+            struct.pack_into("<I", b, RECORDS_AT + RECORD_FIELDS_AT + 52,
+                             unit + 0xa00)
+            record = unit + 0x100
+            struct.pack_into("<i", b, record + 16, unit + 0xa00 - record)
+
+        self.refuses(into_the_hashes, "outside the unit's code and rows")
+
+    def test_a_group_naming_a_row_of_branches_is_accepted(self) -> None:
+        # The generator puts the rows after the table and the page hashes,
+        # and a group whose entries lie far apart names one (its anchor is
+        # the row's address less a word, its entries the word's place in it).
+        def to_row(blob):
+            unit = unit_at(0)
+            record = unit + 0x100 + 20 * 5
+            row = unit + UNIT_BYTES - 64
+            struct.pack_into("<i", blob, record + 16, row - 4 - record)
+            blob[record + 2] = 3
+
+        blob = layout_blob()
+        to_row(blob)
+        R.check_blob_layout(bytes(blob))
+        # A group whose entries are in the code and in a row names neither.
+        unit = unit_at(0)
+        record = unit + 0x100
+        blob[record + 1] = 0xf0
+        with self.assertRaises(R.ArtifactError):
+            R.check_blob_layout(bytes(blob))
 
     def test_a_hash_the_runtime_cannot_read_is_refused(self) -> None:
         def slot(index, digest, library, page):
