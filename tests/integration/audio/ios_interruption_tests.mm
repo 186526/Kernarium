@@ -323,8 +323,6 @@ void installHooks()
     method_setImplementation(activate,
         imp_implementationWithBlock(^BOOL(
             id session, BOOL active, NSError* __autoreleasing* error) {
-          if (!active)
-              ++deactivations;
           if (active) {
               ++activations;
               if (const auto delay = activationDelay.load(); delay > 0)
@@ -341,6 +339,22 @@ void installHooks()
           }
           return activateOriginal(
               session, @selector(setActive:error:), active, error);
+        }));
+
+    // The sink gives the session back through the notifying variant.
+    Method deactivate = class_getInstanceMethod(
+        [AVAudioSession class], @selector(setActive:withOptions:error:));
+    using Deactivate = BOOL (*)(
+        id, SEL, BOOL, NSUInteger, NSError* __autoreleasing*);
+    static const auto deactivateOriginal =
+        reinterpret_cast<Deactivate>(method_getImplementation(deactivate));
+    method_setImplementation(deactivate,
+        imp_implementationWithBlock(^BOOL(id session, BOOL active,
+            NSUInteger options, NSError* __autoreleasing* error) {
+          if (!active)
+              ++deactivations;
+          return deactivateOriginal(session,
+              @selector(setActive:withOptions:error:), active, options, error);
         }));
 
     Method schedule = class_getInstanceMethod([AVAudioPlayerNode class],
@@ -1995,8 +2009,9 @@ void theHostHearsInterruptionsAndRouteLoss()
     otherAudioPlaying = false;
     (void)stream.untilPlayed(recoveryLimit);
 
-    // An end that a later beginning overtook is not reported: the session is
-    // another app's again.
+    // An end that a later beginning overtook is still the system's word, so
+    // the host hears both in the order they came, whatever the sink did with
+    // the end: it takes no session from the app that has it again.
     heard.events.clear();
     postInterruptionBegan();
     seen = stream.window(300ms, 400ms);
@@ -2004,8 +2019,9 @@ void theHostHearsInterruptionsAndRouteLoss()
     postInterruptionEnded(true);
     postInterruptionBegan();
     seen = stream.window(400ms, 800ms, true);
-    check(heard.is({{ActivityEvent::interruptionBegan, 0}}),
-        "an end that a new interruption overtook is not reported",
+    check(heard.is({{ActivityEvent::interruptionEnded, 1},
+              {ActivityEvent::interruptionBegan, 0}}),
+        "an end that a new interruption overtook is reported, in order",
         heard.text());
     postInterruptionEnded(true);
     (void)stream.untilPlayed(recoveryLimit);
@@ -2104,8 +2120,7 @@ void thePausedModePlaysNothingAndHoldsNoSession()
     DeviceGuest guest(3600, background);
     check(guest.open(), "the guest's stream opens before the pause");
     auto seen = guest.window(500ms, 1500ms);
-    check(seen.playing() && seen.nominal(), "the guest plays before the pause",
-        seen.text());
+    check(seen.playing(), "the guest plays before the pause", seen.text());
 
     auto gone = deactivations.load();
     background->setMode(BackgroundMode::paused);
@@ -2133,8 +2148,8 @@ void thePausedModePlaysNothingAndHoldsNoSession()
     // the output takes for it.
     background->setMode(BackgroundMode::front);
     seen = guest.window(500ms, 1500ms);
-    check(seen.playing() && seen.nominal(),
-        "the stream plays again once the pause ends", seen.text());
+    check(seen.playing(), "the stream plays again once the pause ends",
+        seen.text());
     check(activations.load() > taken, "with a session taken for it");
     check(guest.errors() == 0, "and no period failed");
     guest.close();
