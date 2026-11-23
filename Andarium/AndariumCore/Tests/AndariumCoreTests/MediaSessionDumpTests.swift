@@ -214,6 +214,9 @@ struct MediaSessionDumpTests {
         #expect(title("null, Hello, World, again") == "Hello, World, again")
         #expect(title("Hello, World") == "Hello, World")
         #expect(title("null, null, null, null") == "")
+        // Only the fields that can be missing are stripped: a title that ends
+        // in the word keeps it.
+        #expect(title("Graphs, null, null, null") == "Graphs, null")
         // Exactly three parts are title, artist and album, as before.
         #expect(title("Tone, null, null") == "Tone")
         #expect(title("Tone, Probe, Album") == "Tone")
