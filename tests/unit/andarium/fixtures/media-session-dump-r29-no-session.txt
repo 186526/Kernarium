@@ -6,9 +6,9 @@ Global priority session is null
 User Records:
 Record for full_user=0
   Volume key long-press listener: null
-  Volume key long-press listener package: 
+  Volume key long-press listener package:
   Media key listener: null
-  Media key listener package: 
+  Media key listener package:
   OnMediaKeyEventDispatchedListener: added 0 listener(s)
   OnMediaKeyEventSessionChangedListener: added 0 listener(s)
   Last MediaButtonReceiver: null

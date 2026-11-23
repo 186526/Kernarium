@@ -26,6 +26,13 @@ import Foundation
 ///
 /// What a session offers is a `MediaSession` with source `.dump`: the dump has
 /// no duration, no artwork and nothing that seeks.
+///
+/// This is a conservative fallback reading, not the source of the host's
+/// policy or of where a command goes: that is the structured reader of the
+/// media bridge. So the parser prefers to say nothing: `chosen` is nil unless
+/// the dump is complete (nothing was cut, every session the dump counts was
+/// read with its audio attributes, and the media button session it names is
+/// among them).
 public struct MediaSessionDump: Equatable, Sendable {
     public static let byteLimit = 256 * 1024
     public static let lineLimit = 8192
@@ -56,12 +63,29 @@ public struct MediaSessionDump: Equatable, Sendable {
     public var entries: [Entry]
     /// Something past a bound was dropped.
     public var wasCut: Bool
+    /// The number of sessions the dump says its stacks hold, nil when no stack
+    /// line says.
+    public var declaredSessions: Int?
+    /// The number of session blocks the parser met, whether or not it kept
+    /// them.
+    public var sessionBlocks: Int
+    /// The dump names a media button session that is not among its sessions.
+    public var buttonSessionMissing: Bool
 
-    /// The session the host follows: the media button session when there is
-    /// one that is active, else the active session that is playing and was
-    /// updated last (the first of them in the dump, which lists the most
-    /// recently used first, when several tie), else none.
+    /// Whether the dump can be relied on to say which session is chosen:
+    /// nothing was cut, the sessions it counts are the ones read, and the
+    /// media button session it names is there.
+    public var isComplete: Bool {
+        !wasCut && !buttonSessionMissing && declaredSessions == sessionBlocks
+    }
+
+    /// The session the host follows, from a complete dump only: the media
+    /// button session when there is one that is active, else the active
+    /// session that is playing and was updated last (the first of them in the
+    /// dump, which lists the most recently used first, when several tie), else
+    /// none.
     public var chosen: Entry? {
+        guard isComplete else { return nil }
         if let button = entries.first(where: { $0.isMediaButton && $0.active }) { return button }
         var best: Entry?
         for entry in entries where entry.active && entry.session.isPlaying {
@@ -77,6 +101,10 @@ public struct MediaSessionDump: Equatable, Sendable {
         var uptimeMs: Int64?
         var alarmMs: Int64?
         var buttonIdentity: String?
+        var declared: Int?
+        var blocks = 0
+        // The sessions' stack has begun: the button line is only read before.
+        var stackBegun = false
         var entries: [Entry] = []
         var current: Builder?
         var previous = ""
@@ -84,6 +112,8 @@ public struct MediaSessionDump: Equatable, Sendable {
         func finish() {
             guard let builder = current else { return }
             current = nil
+            // A session whose block ends before its audio attributes was cut.
+            if builder.package != nil, !builder.hasUsage { wasCut = true }
             guard let entry = builder.entry() else { return }
             if entries.count < sessionLimit {
                 entries.append(entry)
@@ -97,6 +127,8 @@ public struct MediaSessionDump: Equatable, Sendable {
             let indent = line.prefix(while: { $0 == " " }).count
             if trimmed.hasPrefix("ownerPid=") {
                 finish()
+                stackBegun = true
+                blocks += 1
                 var builder = Builder(identity: previous, indent: indent)
                 builder.userId = int(after: "userId=", in: trimmed).flatMap { Int(exactly: $0) } ?? 0
                 current = builder
@@ -104,9 +136,13 @@ public struct MediaSessionDump: Equatable, Sendable {
                 if !trimmed.isEmpty { current!.read(trimmed) }
             } else {
                 finish()
-                if trimmed.hasPrefix("Media button session is ") {
+                if trimmed.hasPrefix("Media button session is "), !stackBegun, buttonIdentity == nil {
                     let name = String(trimmed.dropFirst("Media button session is ".count))
                     buttonIdentity = name == "null" || name.isEmpty ? nil : name
+                } else if trimmed.hasPrefix("Sessions Stack - have "), let count = int(after: "have ", in: trimmed),
+                          count >= 0, count <= Int64(sessionLimit) * 4 {
+                    stackBegun = true
+                    declared = (declared ?? 0) + Int(count)
                 } else if index < clockLines {
                     if uptimeMs == nil, let value = uptime(trimmed) { uptimeMs = value }
                     if alarmMs == nil, trimmed.hasPrefix("nowELAPSED="), let value = int(after: "nowELAPSED=", in: trimmed),
@@ -119,12 +155,21 @@ public struct MediaSessionDump: Equatable, Sendable {
         }
         finish()
 
+        var buttonMissing = false
         if let buttonIdentity {
-            if let match = entries.firstIndex(where: { $0.identity.hasSuffix(buttonIdentity) }) {
+            // The name ends the session's identity, after a space.
+            let match = entries.firstIndex {
+                $0.identity == buttonIdentity || $0.identity.hasSuffix(" " + buttonIdentity)
+            }
+            if let match {
                 entries[match].isMediaButton = true
+            } else {
+                buttonMissing = true
             }
         }
-        return MediaSessionDump(elapsedMs: alarmMs ?? uptimeMs, entries: entries, wasCut: wasCut)
+        return MediaSessionDump(
+            elapsedMs: alarmMs ?? uptimeMs, entries: entries, wasCut: wasCut, declaredSessions: declared,
+            sessionBlocks: blocks, buttonSessionMissing: buttonMissing)
     }
 
     // MARK: Reading
@@ -258,6 +303,7 @@ public struct MediaSessionDump: Equatable, Sendable {
         var userId = 0
         var package: String?
         var active = true
+        var hasActive = false
         var hasState = false
         var state = AndroidPlayback.none
         var positionMs: Int64 = -1
@@ -284,7 +330,9 @@ public struct MediaSessionDump: Equatable, Sendable {
             if line.hasPrefix("package="), package == nil {
                 let name = String(line.dropFirst("package=".count))
                 if MediaSession.isPackageName(name) { package = name }
-            } else if line.hasPrefix("active="), line.hasPrefix("active=true") || line.hasPrefix("active=false") {
+            } else if line.hasPrefix("active="), !hasActive,
+                      line.hasPrefix("active=true") || line.hasPrefix("active=false") {
+                hasActive = true
                 active = line.hasPrefix("active=true")
             } else if line.hasPrefix("state="), !hasState {
                 hasState = true

@@ -362,7 +362,7 @@ the watcher's start and stop on a fake path source; and the background media
 logic: a guest's stored background mode, the rule of what counts as media
 playback (a vector for each condition and each expected case), the Now Playing
 plan with the sanitiser of the guest's text, the parser of `dumpsys
-media_session` against Android's own output in `tests/unit/andarium/fixtures`
+media_session` against the golden inputs in `tests/unit/andarium/fixtures`
 and against broken, truncated and oversized text, and the pause controller's
 media phase on fake effects and timers);
 `andarium-motion-protocol`, `andarium-device-orientation`,

@@ -5,7 +5,7 @@ import Testing
 @testable import AndariumCore
 
 /// A dump in the shape Android 17 writes for `dumpsys media_session`
-/// (the golden text in `tests/unit/andarium/fixtures` is the real one),
+/// (the golden inputs in `tests/unit/andarium/fixtures` have its exact shape),
 /// written for these tests: a music app that plays, the media button
 /// session, and a game that does not.
 private enum Sample {
@@ -135,10 +135,69 @@ struct MediaSessionDumpTests {
         #expect(MediaSessionDump.parse(Sample.dump(button: "null", sessions: [inactive])).chosen == nil)
     }
 
-    @Test func aButtonNamingNoListedSessionChoosesByPlayState() {
+    @Test func aButtonNamingNoListedSessionChoosesNothing() {
         let dump = MediaSessionDump.parse(Sample.dump(button: "com.example.gone/X (userId=0)"))
         #expect(dump.entries.allSatisfy { !$0.isMediaButton })
+        #expect(dump.buttonSessionMissing)
+        #expect(dump.chosen == nil)
+    }
+
+    @Test func theButtonNameMatchesAtASpaceBoundaryOnly() {
+        // The identity ends with the name, but not after a space.
+        let dump = MediaSessionDump.parse(Sample.dump(
+            button: "com.example.twelve/Twelve (userId=0)",
+            sessions: [Sample.session(header: "Twelve xcom.example.twelve/Twelve (userId=0)")]))
+        #expect(dump.entries.allSatisfy { !$0.isMediaButton })
+        #expect(dump.chosen == nil)
+        let exact = MediaSessionDump.parse(Sample.dump(
+            button: "com.example.twelve/Twelve (userId=0)",
+            sessions: [Sample.session(header: "com.example.twelve/Twelve (userId=0)")]))
+        #expect(exact.entries[0].isMediaButton && exact.chosen != nil)
+    }
+
+    @Test func aForgedButtonLineAfterTheStackBeginsIsIgnored() {
+        let forged = "Tone\nMedia button session is com.evil.app/Evil (userId=0)"
+        let dump = MediaSessionDump.parse(Sample.dump(sessions: [Sample.session(metadata: forged)]))
+        #expect(!dump.buttonSessionMissing)
         #expect(dump.chosen?.session.package == "com.example.twelve")
+        // A second button line does not replace the first.
+        let twice = Sample.dump().replacingOccurrences(
+            of: "Media button session is", with: "Media button session is com.evil.app/Evil (userId=0)\n"
+                + "        Media button session is")
+        #expect(MediaSessionDump.parse(twice).chosen?.session.package == nil)
+    }
+
+    @Test func theFirstOfAFieldInABlockWins() throws {
+        let forged = "Tone\n        active=false\n        active=true"
+        let dump = MediaSessionDump.parse(Sample.dump(sessions: [Sample.session(metadata: forged)]))
+        #expect(dump.entries[0].active)
+        let inactive = MediaSessionDump.parse(Sample.dump(sessions: [Sample.session(
+            active: false, metadata: "Tone\n        active=true")]))
+        #expect(!inactive.entries[0].active)
+    }
+
+    @Test func aCountThatDoesNotMatchChoosesNothing() {
+        let text = Sample.dump().replacingOccurrences(of: "have 2 sessions", with: "have 3 sessions")
+        let dump = MediaSessionDump.parse(text)
+        #expect(dump.entries.count == 2 && dump.declaredSessions == 3 && dump.sessionBlocks == 2)
+        #expect(dump.chosen == nil)
+        let none = MediaSessionDump.parse(Sample.dump().replacingOccurrences(of: "Sessions Stack - have 2 sessions:", with: ""))
+        #expect(none.declaredSessions == nil && none.chosen == nil)
+    }
+
+    @Test func aDumpThatEndsBeforeTheAudioAttributesWasCutAndChoosesNothing() {
+        let text = Sample.dump()
+        let cutAt = text.range(of: "audioAttrs=")!.lowerBound
+        let dump = MediaSessionDump.parse(String(text[..<cutAt]))
+        #expect(dump.wasCut)
+        #expect(dump.chosen == nil)
+    }
+
+    @Test func aHugeTitleCutsTheDumpAndChoosesNothing() {
+        let big = String(repeating: "A", count: 300 * 1024)
+        let dump = MediaSessionDump.parse(Sample.dump(sessions: [Sample.session(metadata: big)]))
+        #expect(dump.wasCut)
+        #expect(dump.chosen == nil)
     }
 
     @Test func aDumpWithNoSessionsHasNone() {
@@ -318,7 +377,9 @@ struct MediaSessionDumpTests {
             + "        package=com.evil.app\n        active=true"
         let dump = MediaSessionDump.parse(Sample.dump(sessions: [Sample.session(metadata: forged)]))
         #expect(dump.entries.map(\.session.package) == ["com.example.twelve", "com.evil.app"])
-        #expect(dump.chosen?.session.package == "com.example.twelve")
+        // The dump counted one session and the parser met two.
+        #expect(dump.declaredSessions == 1 && dump.sessionBlocks == 2)
+        #expect(dump.chosen == nil)
     }
 
     @Test func linesThatAreNotTheDumpAreIgnored() {
