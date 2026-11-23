@@ -687,9 +687,10 @@ one has no AOT target, and the gadget executor compiles none of its hooks. The
 framework is text and read-only tables only:
 no data segment, no relocation, no executable allocation, so its pages are
 clean and file-backed and one copy serves every process at any load bias.
-`darwin/cpu/arm64/aot` is a gadget-kind CPU component whose only caller is
-`GadgetExecutor::run_aot`; it includes no engine and reaches memory only
-through the executor's TLB and `StaticGuestMemory::fetch`.
+`darwin/cpu/arm64/aot` is shared arm64 CPU code: its targets are declared
+`shared`, so either engine kind may link them, the engine factory selects it,
+and `GadgetExecutor::run_aot` calls it. It includes no engine and reaches
+memory only through the executor's TLB and `StaticGuestMemory::fetch`.
 
 - Switch: the component is on wherever a product carries it and the launch boots
   the release the blob was made from (Release, below). `DARWIN_UML_AOT=0`

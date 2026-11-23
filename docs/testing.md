@@ -861,7 +861,9 @@ blocker in every one of them.
   and its `check-unit` says nothing about the differential of ahead-of-time
   code (a tree with an artifact has the component only where a launch selects
   it for the release the artifact was made from). `arm64-aot-selection` runs
-  where a build has the component: on by default, off by `DARWIN_UML_AOT=0`, and a launch's word beats
+  where a build has the component, through the engine factory the runtime
+  uses (`arm64-aot-selection-jit-component` makes the choice in a composition
+  of the JIT component alone): on by default, off by `DARWIN_UML_AOT=0`, and a launch's word beats
   the environment, and it binds the launch to the release (the same release is
   on; another release ID, manifest digest or system-partition digest is off
   under `auto` and fails under `on`; a launch that states no release has no

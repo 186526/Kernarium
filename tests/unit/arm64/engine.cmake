@@ -493,6 +493,12 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
                 $<TARGET_OBJECTS:uml_arm64_gadget_engine>)
         target_compile_definitions(uml_arm64_aot_selection_tests PRIVATE
             UML_AOT_DIAGNOSTICS=$<BOOL:${UML_AOT_DIAGNOSTICS}>)
+        # The JIT component alone, with no gadget engine or factory, carries
+        # the runtime and the framework (shared CPU code) and makes the choice.
+        uml_add_arm64_unit_test(aot_selection_jit_component WITHOUT_HARNESS
+            NO_OBJECTS)
+        target_link_libraries(uml_arm64_aot_selection_jit_component_tests
+            PRIVATE uml_cpu_jit_component)
     endif()
     # The differential harness drives the executor with the AOT component on
     # and off and reads the diagnostics build's counters. It runs every

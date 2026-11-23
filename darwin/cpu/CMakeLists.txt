@@ -640,6 +640,14 @@ target_link_libraries(uml_cpu_engine_factory PUBLIC
     uml_arm64_gadget_engine
     uml_arm64_execution_helpers)
 target_link_libraries(uml_cpu_engine_factory PUBLIC uml_arm64_jit_engine)
+# The factory carries a launch's word on the ahead-of-time component to the
+# runtime that holds the choice, whichever engine runs.
+if(UML_AOT)
+    get_property(_aot_runtime GLOBAL PROPERTY UML_AOT_RUNTIME_TARGET)
+    target_link_libraries(uml_cpu_engine_factory PUBLIC ${_aot_runtime})
+endif()
+target_compile_definitions(uml_cpu_engine_factory PRIVATE
+    UML_AOT=$<BOOL:${UML_AOT}>)
 
 # OBJECT libraries avoid duplicate compilation, but CMake does not propagate
 # their contents transitively. These link components expose the supported
@@ -657,6 +665,16 @@ target_sources(uml_cpu_jit_component INTERFACE
     $<TARGET_OBJECTS:uml_arm64_aarch32_semantics>
     $<TARGET_OBJECTS:uml_arm64_jit_executor>
     $<TARGET_OBJECTS:uml_arm64_execution_helpers>)
+# The ahead-of-time runtime is shared CPU code that a JIT-only composition
+# carries as the engine composition does; its objects name the blob's symbol,
+# which only the framework defines.
+if(UML_AOT)
+    get_property(_aot_runtime GLOBAL PROPERTY UML_AOT_RUNTIME_TARGET)
+    target_link_libraries(uml_cpu_jit_component INTERFACE
+        uml_arm64_aot_framework)
+    target_sources(uml_cpu_jit_component INTERFACE
+        $<TARGET_OBJECTS:${_aot_runtime}>)
+endif()
 
 # The CPU-owned implementation carrier deliberately excludes memory objects.
 # Production and test runtime compositions can pair these exact engine objects
