@@ -45,8 +45,9 @@ the macOS launcher (tools/boot_android.py) at the display the fixture names (--d
   answered;
 - the framework's parser (edges_probe_dex.py, run as the shell through app_process): every cutout string of the
   golden file parses to the bounds the model gives, a string the path parser rejects reads as no cutout at all (a
-  patched framework; an unpatched one throws IllegalArgumentException, which the run reports), and a command letter
-  with no numbers is read as an empty command, so that string reads as it does without the letter.
+  patched framework; an unpatched one throws IllegalArgumentException, which the run reports), a command letter
+  with no numbers is read as an empty command, and a piece of fewer than five characters is skipped before the path
+  parser sees it, so each of those strings reads as it does without the letter or the piece.
 
 What it does not do: the update case needs two releases (an instance made on the accepted release, updated to the
 proof image), which this runner, run on one release, cannot show: it restarts the same release over its own data, so
@@ -118,19 +119,25 @@ CHURN_CHANGES = CHURN_LIMIT - 1
 UNCHANGED_NOTIFICATIONS = 30
 # The strings the framework's parser must read as no cutout at all: the path parser rejects them (a number that is none,
 # a command it does not know; the p0007 topic then reads the whole string as no cutout, the part before the rejection
-# included) or they enclose no area.
+# included) or they enclose no area. A piece reaches the path parser only from MINIMAL_PIECE_LENGTH characters on.
+MINIMAL_PIECE_LENGTH = len("H1V1Z")  # CutoutSpecification.MINIMAL_ACCEPTABLE_PATH_LENGTH
 NO_CUTOUT_SPECS = (
     "M 0,0 H 10 V",
     "M 0,0 H abc Z",
     "X 5",
     "Q",
-    "M -10,0 H 10 V 30 H -10 Z @bottom X 5",
+    "M -10,0 H 10 V 30 H -10 Z @bottom X 5 6",
 )
 # A command letter with no numbers is an empty command to the path parser, so these are well formed: each reads as it
 # does without its last letter, and the first piece, which is complete, stays.
 BARE_COMMAND_SPECS = (
     "M -10,0 H 10 V 30 H -10 Z @bottom M 1,1 H",
     "M -10,0 H 10 V 30 H -10 Z @left @bottom M 4,4 V",
+)
+# A piece of fewer than MINIMAL_PIECE_LENGTH characters is logged and skipped before the path parser sees it (here " X 5"
+# after `@bottom`), so the string reads as it does without that piece, and the first piece, which is complete, stays.
+SHORT_PIECE_SPECS = (
+    "M -10,0 H 10 V 30 H -10 Z @bottom X 5",
 )
 
 
@@ -223,22 +230,28 @@ def malformed_problems(specs: tuple[str, ...], rows: list[dict[str, str | None]]
 
 
 def bare_command_problems(specs: tuple[str, ...], rows: list[dict[str, str | None]],
-                          trimmed: list[dict[str, str | None]]) -> str | None:
-    """What went wrong with the probe's answers to the strings that end in a command letter with no numbers, or None:
-    each reads exactly as the same string without that letter, and keeps the piece that is complete."""
+                          trimmed: list[dict[str, str | None]], what: str = "bare command letter") -> str | None:
+    """What went wrong with the probe's answers to the strings that end in something the framework reads as nothing (a
+    command letter with no numbers, a piece too short to be parsed), or None: each reads exactly as the same string
+    without it, and keeps the piece that is complete."""
     if len(rows) != len(specs) or len(trimmed) != len(specs):
         return f"the parser probe answered {len(rows)} and {len(trimmed)} lines for {len(specs)} strings"
     for spec, row, without in zip(specs, rows, trimmed):
         if row != without:
-            return f"the string {spec!r} reads {row}, not as it does without its bare command letter: {without}"
+            return f"the string {spec!r} reads {row}, not as it does without its {what}: {without}"
         if all(row[letter] is None for letter in "LTRB"):
-            return f"the string {spec!r} lost the piece before its bare command letter: {row}"
+            return f"the string {spec!r} lost the piece before its {what}: {row}"
     return None
 
 
 def without_bare_command(spec: str) -> str:
     """The string without its last command letter and the space before it."""
     return spec[:-1].rstrip()
+
+
+def without_last_piece(spec: str) -> str:
+    """The string without its last marker and the piece after it."""
+    return spec[:spec.rindex("@")].rstrip()
 
 
 def boot_agreement_problem(answer: dict[str, str], digest: str, shows: bool) -> str | None:
@@ -1485,7 +1498,8 @@ def check_parser(run: Run) -> None:
     # An unpatched framework throws here, which fails the probe; the p0007 topic reads each rejected string as no cutout.
     display = run.display
     trimmed = tuple(without_bare_command(spec) for spec in BARE_COMMAND_SPECS)
-    strings = NO_CUTOUT_SPECS + BARE_COMMAND_SPECS + trimmed
+    shortened = tuple(without_last_piece(spec) for spec in SHORT_PIECE_SPECS)
+    strings = NO_CUTOUT_SPECS + BARE_COMMAND_SPECS + trimmed + SHORT_PIECE_SPECS + shortened
     try:
         rows = probe_run(run, [(spec, display.width, display.height) for spec in strings])
     except Failure as problem:
@@ -1493,13 +1507,17 @@ def check_parser(run: Run) -> None:
                       f"IllegalArgumentException here and the p0007 topic reads it as no cutout: {problem}") from problem
     if len(rows) != len(strings):
         raise Failure(f"the parser probe answered {len(rows)} lines for {len(strings)} strings")
-    cut, bare = len(NO_CUTOUT_SPECS), len(BARE_COMMAND_SPECS)
+    cut, bare, short = len(NO_CUTOUT_SPECS), len(BARE_COMMAND_SPECS), len(SHORT_PIECE_SPECS)
+    after_bare = cut + bare + len(trimmed)
     problem = malformed_problems(NO_CUTOUT_SPECS, rows[:cut]) \
-        or bare_command_problems(BARE_COMMAND_SPECS, rows[cut:cut + bare], rows[cut + bare:])
+        or bare_command_problems(BARE_COMMAND_SPECS, rows[cut:cut + bare], rows[cut + bare:after_bare]) \
+        or bare_command_problems(SHORT_PIECE_SPECS, rows[after_bare:after_bare + short], rows[after_bare + short:],
+                                 "short piece")
     if problem is not None:
         raise Failure(problem)
     run.note(f"parser: {len(NO_CUTOUT_SPECS)} strings read as no cutout; {len(BARE_COMMAND_SPECS)} that end in a bare "
-             "command letter read as they do without it and keep the complete piece")
+             f"command letter and {len(SHORT_PIECE_SPECS)} that end in a piece under {MINIMAL_PIECE_LENGTH} characters read "
+             "as they do without it and keep the complete piece")
 
 
 CHECKS: list[tuple[str, Callable[[Run], None]]] = [

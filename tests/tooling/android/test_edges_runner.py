@@ -460,9 +460,72 @@ class ProtocolTests(unittest.TestCase):
 
     def test_a_string_whose_second_piece_is_rejected_reads_as_no_cutout_at_all(self) -> None:
         # The first piece is complete and the second has a command the path parser does not know: p0007 reads the whole
-        # string as no cutout, so the complete first piece must not show.
+        # string as no cutout, so the complete first piece must not show. The second piece must reach the path parser,
+        # which the framework lets through only from five characters on (MINIMAL_ACCEPTABLE_PATH_LENGTH).
         rejected = [spec for spec in runner.NO_CUTOUT_SPECS if "@bottom" in spec and spec.startswith("M -10,0 H 10 V 30 H -10 Z")]
-        self.assertEqual(rejected, ["M -10,0 H 10 V 30 H -10 Z @bottom X 5"])
+        self.assertEqual(rejected, ["M -10,0 H 10 V 30 H -10 Z @bottom X 5 6"])
+        for spec in rejected:
+            self.assertGreaterEqual(len(spec.split("@bottom", 1)[1]), runner.MINIMAL_PIECE_LENGTH)
+
+    def test_a_piece_the_framework_skips_for_its_length_is_not_a_string_the_path_parser_rejects(self) -> None:
+        # CutoutSpecification.parseSvgPathSpec returns before the path parser for a piece under five characters: " X 5"
+        # after `@bottom` is four, so the string reads as it does without the piece and the complete first piece stays.
+        # The row is what the Android 17 guest answered for it.
+        row = runner.parse_probe_output("L=null T=Rect(392, 0 - 412, 30) R=null B=null S=Rect(0, 30 - 0, 0)\n")[0]
+        spec = "M -10,0 H 10 V 30 H -10 Z @bottom X 5"
+        self.assertEqual(runner.SHORT_PIECE_SPECS, (spec,))
+        self.assertNotIn(spec, runner.NO_CUTOUT_SPECS)
+        self.assertEqual(runner.without_last_piece(spec), "M -10,0 H 10 V 30 H -10 Z")
+        self.assertLess(len(spec.split("@bottom", 1)[1]), runner.MINIMAL_PIECE_LENGTH)
+        self.assertIsNone(runner.bare_command_problems(runner.SHORT_PIECE_SPECS, [dict(row)], [dict(row)], "short piece"))
+        # The row of the guest is what a string that must read as no cutout may not answer.
+        self.assertIsNotNone(runner.malformed_problems(runner.SHORT_PIECE_SPECS, [dict(row)]))
+        nothing = {"L": None, "T": None, "R": None, "B": None, "S": "Rect(0, 0 - 0, 0)"}
+        self.assertIn("short piece", runner.bare_command_problems(runner.SHORT_PIECE_SPECS, [dict(nothing)], [dict(nothing)], "short piece") or "")
+
+    def test_the_parser_check_passes_on_what_the_android_17_guest_answered(self) -> None:
+        nothing = {"L": None, "T": None, "R": None, "B": None, "S": "Rect(0, 0 - 0, 0)"}
+        kept = runner.parse_probe_output("L=null T=Rect(392, 0 - 412, 30) R=null B=null S=Rect(0, 30 - 0, 0)\n")[0]
+        # What the guest answered: the strings the path parser rejects read as no cutout, and the strings that end in a bare
+        # command letter or in a piece the framework skips read as they do without it.
+        answers = {spec: nothing for spec in runner.NO_CUTOUT_SPECS}
+        for spec in runner.BARE_COMMAND_SPECS + runner.SHORT_PIECE_SPECS:
+            answers[spec] = kept
+            answers[runner.without_bare_command(spec) if spec in runner.BARE_COMMAND_SPECS else runner.without_last_piece(spec)] = kept
+
+        def probe(answered):
+            def run_probe(run, cases):
+                rows = []
+                for spec, width, height in cases:
+                    if spec in answered:
+                        rows.append(dict(answered[spec]))
+                        continue
+                    bounds = path_bounds(spec, width, height)
+                    texts = {name: "Rect(%d, %d - %d, %d)" % bounds[name] if name in bounds else None for name in ("top", "bottom")}
+                    rows.append({"L": None, "T": texts["top"], "R": None, "B": texts["bottom"], "S": "Rect(0, 0 - 0, 0)"})
+                return rows
+            return run_probe
+
+        def check(answered):
+            notes: list[str] = []
+            run = types.SimpleNamespace(fixture=runner.Fixture.load(), display=PHONE, note=notes.append)
+            saved = runner.probe_run
+            runner.probe_run = probe(answered)
+            try:
+                runner.check_parser(run)
+            finally:
+                runner.probe_run = saved
+            return notes
+
+        self.assertIn("parser:", check(answers)[-1])
+        # The string with the short piece answered as no cutout, or a longer unknown piece answered as the first piece, fails.
+        short = runner.SHORT_PIECE_SPECS[0]
+        with self.assertRaises(runner.Failure):
+            check({**answers, short: nothing})
+        longer = runner.NO_CUTOUT_SPECS[-1]
+        with self.assertRaises(runner.Failure) as raised:
+            check({**answers, longer: kept})
+        self.assertIn(longer, str(raised.exception))
 
     def test_a_bare_command_letter_is_an_empty_command_and_the_complete_piece_stays(self) -> None:
         # The row the Android 17 guest answered for the first of these (the parser probe's own output line).
