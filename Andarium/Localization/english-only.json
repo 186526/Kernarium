@@ -22,7 +22,6 @@
     { "text": "adb connect", "file": "Andarium/Andarium/Shared/Settings.swift", "reason": "The command typed on a computer." },
     { "text": "The previous session ended in a guest kernel panic", "file": "Andarium/AndariumCore/Sources/AndariumCore/SessionRecord.swift", "reason": "Session record text: bug report data, English by decision." },
     { "text": "Stalls of the guest's vCPUs", "file": "Andarium/AndariumCore/Sources/AndariumCore/BugReportArchive.swift", "reason": "Bug report text, English by decision." },
-    { "text": "The guest's /proc files were not read for this report", "file": "Andarium/AndariumCore/Sources/AndariumCore/GuestProcFiles.swift", "reason": "Bug report text, English by decision." },
-    { "text": "Zstandard decompression failed", "file": "GuestHost/Sources/ZstdUtil.swift", "reason": "A technical diagnostic of the runtime's decompressor, shown inside a failure alert." }
+    { "text": "The guest's /proc files were not read for this report", "file": "Andarium/AndariumCore/Sources/AndariumCore/GuestProcFiles.swift", "reason": "Bug report text, English by decision." }
   ]
 }
