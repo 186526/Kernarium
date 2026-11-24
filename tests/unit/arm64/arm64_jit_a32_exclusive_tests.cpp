@@ -1857,12 +1857,15 @@ void two_threads_count_a_doubleword(unsigned long generation) {
     ++done;
   };
   std::atomic<std::uint64_t> reads{0};
+  /* The reader reads once before it looks at the counters, so a reader the
+   * scheduler starts after both counters have finished still checks a read;
+   * a read that overlaps the counting is the scheduler's to give. */
   const auto reader = [&] {
     const auto engine = Fixture::new_engine();
     while (!go.load())
       std::this_thread::yield();
     std::uint64_t last = 0;
-    while (done.load() < 2U) {
+    do {
       auto cpu = Fixture::task(false, 64);
       cpu.registers[0] = data_base;
       const auto result = fixture.run_on(*engine, cpu, 1u << 20);
@@ -1873,7 +1876,7 @@ void two_threads_count_a_doubleword(unsigned long generation) {
       require(value <= final_value);
       last = value;
       ++reads;
-    }
+    } while (done.load() < 2U);
   };
   BigThread first{worker};
   BigThread second{worker};
