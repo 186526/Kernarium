@@ -39,6 +39,8 @@ import release_inputs  # noqa: E402
 
 sys.path.insert(0, str(REPOSITORY / "tools/aot"))
 import release_artifact  # noqa: E402
+sys.path.insert(0, str(REPOSITORY / "tests/tooling/support"))
+from aot_blob import layout_blob  # noqa: E402
 sys.path.insert(0, str(REPOSITORY / "Andarium/scripts"))
 import acknowledgements as generator  # noqa: E402
 
@@ -904,16 +906,15 @@ def aot_blob(
     manifest_sha256: str, release_id: str = RELEASE_ID, filler: int = 1,
     system_sha256: str = AOT_SYSTEM_SHA256,
 ) -> bytes:
-    """A blob with the header rewrite.py gives one, and bytes after it."""
-    blob = bytearray(16384)
-    struct.pack_into("<8sI", blob, 0, release_artifact.BLOB_MAGIC, 3)
+    """A blob of the layout rewrite.py gives one (verify reads its libraries
+    and tables), with the release it names; `filler` makes two differ."""
+    blob = layout_blob(filler)
     blob[release_artifact.BLOB_RELEASE_ID_OFFSET:
          release_artifact.BLOB_RELEASE_ID_OFFSET + len(release_id)] = release_id.encode()
     blob[release_artifact.BLOB_MANIFEST_SHA256_OFFSET:
          release_artifact.BLOB_MANIFEST_SHA256_OFFSET + 32] = bytes.fromhex(manifest_sha256)
     blob[release_artifact.BLOB_SYSTEM_SHA256_OFFSET:
          release_artifact.BLOB_SYSTEM_SHA256_OFFSET + 32] = bytes.fromhex(system_sha256)
-    blob[8192:] = bytes([filler]) * (len(blob) - 8192)
     return bytes(blob)
 
 
