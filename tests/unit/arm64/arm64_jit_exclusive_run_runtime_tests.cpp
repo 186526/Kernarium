@@ -554,16 +554,21 @@ void a_fused_run_ends_the_whole_monitor(bool tracked) {
   machine.end();
 }
 
-void a_stale_key_is_cleared_on_return(bool tracked) {
+/* A block that holds no exclusive leaves the monitor's fields as they were:
+ * the engines agree on a monitor the guest never touched, which the
+ * instruction corpus compares, so the executor does not tidy a key whose size
+ * is zero when a block returns. */
+void a_block_without_exclusives_leaves_the_monitor_alone(bool tracked) {
   Machine machine{static_cast<unsigned long>(tracked ? 10'513U : 10'512U),
                   0x3c4'0000U, tracked};
   machine.code(0, {nop, nop, system_call});
   machine.begin();
   auto cpu = start(machine.base(), {});
-  cpu.exclusive_key = machine.base() + page;
+  const auto sentinel = machine.base() + page;
+  cpu.exclusive_key = sentinel;
   std::size_t retired = 0;
   require(machine.run(cpu, retired) == EngineEvent::system_call);
-  require(cpu.exclusive_size == 0U && cpu.exclusive_key == 0U);
+  require(cpu.exclusive_size == 0U && cpu.exclusive_key == sentinel);
   machine.end();
 }
 
@@ -1008,7 +1013,7 @@ int main() {
     faults_are_the_semantic_paths(tracked);
     every_word_class_matches_the_semantic_path(tracked);
     a_fused_run_ends_the_whole_monitor(tracked);
-    a_stale_key_is_cleared_on_return(tracked);
+    a_block_without_exclusives_leaves_the_monitor_alone(tracked);
     clrex_ends_its_block(tracked);
     pair_runs_match_the_semantic_path(tracked);
     pair_faults_are_the_semantic_paths(tracked);
