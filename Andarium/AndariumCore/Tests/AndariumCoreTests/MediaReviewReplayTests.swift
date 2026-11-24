@@ -571,4 +571,36 @@ struct MediaReviewReplayTests {
                           .enterForeground, .started, .enterBackground])
         if case .backgroundMedia = sim.machine.run { Issue.record("the guest was kept with the person's Pause owed") }
     }
+
+    // MARK: Found by the record soak, closed by the ledger
+
+    /// R1: a route loss that nothing could end is carried for a short bound.
+    /// The bound is the entry's own: it stays with the loss through an edge
+    /// and a return, so a resume that returns long after it sends the Stop that
+    /// the session now offers to no playback that was lost.
+    @Test func soakR1ARouteLossNothingCouldEndKeepsItsBoundThroughTheEdges() {
+        let sim = replay([.enterBackground, .enterForeground, .aNoActions, .routeLost, .enterBackground, .aStopOnly,
+                          .enterForeground, .suspend700, .resumeReturns])
+        #expect(count(sim, .stop, to: Frames.a) == 0, "a Stop went out for a loss that had expired")
+    }
+
+    /// S2: what is owed to one session is one claim. The interruption that
+    /// begins during the resume merges with the route loss that nothing could
+    /// end instead of replacing it, so the Stop that the session offers later
+    /// ends the playback the route lost.
+    @Test func soakS2AnInterruptionDuringTheResumeDoesNotOverwriteAnUnpaidRouteLoss() {
+        let sim = replay([.enterBackground, .enterForeground, .aPlay, .intBegan, .aNoActions, .routeLost, .resumeReturns,
+                          .aStopOnly])
+        #expect(count(sim, .stop, to: Frames.a) == 1, "the route loss's Stop was not sent")
+    }
+
+    /// S3: a Pause that waited in the wake is for the session it was asked
+    /// of: another session selected in between, and the first selected again,
+    /// owes nothing.
+    @Test func soakS3APauseThatWaitedInTheWakeIsNotOwedToASessionSelectedAgain() {
+        let sim = replay([.started, .aSeek, .enterBackground, .intBegan, .cmdSkip, .cmdPause, .bPlay, .aNoActions,
+                          .resumeReturns, .aSeek])
+        // The one Pause is the interruption's own.
+        #expect(count(sim, .pause, to: Frames.a) == 1, "a Pause that nothing asked of this playback went out")
+    }
 }
