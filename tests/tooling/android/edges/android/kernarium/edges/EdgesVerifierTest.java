@@ -450,17 +450,17 @@ public final class EdgesVerifierTest {
         check(result.shown() && torn.starts.size() == 2, "with time left the torn reading is read again and is the shape");
         // Codex review 5, M2: a deadline that was spent before the poll began (a call that came first took the time) leaves nothing to
         // read with: no read starts, and the poll says the display was not read.
-        Script spent = new Script(0, good());
+        final Script spent = new Script(0, good());
         result = EdgesVerifier.pollUntil(target(), spent::read, () -> spent.now, spent::pause, spent.now - 400, true);
         check(result.inconclusive() && spent.starts.isEmpty() && spent.waits == 0, "a strict poll past its deadline reads nothing: " + result.text);
-        spent = new Script(0, good());
-        result = EdgesVerifier.pollUntil(target(), spent::read, () -> spent.now, spent::pause, spent.now - 1, false);
-        check(result.inconclusive() && spent.starts.isEmpty(), "nor does a verification's past its deadline");
-        spent = new Script(0, good());
-        check(EdgesVerifier.pollUntil(target(), spent::read, () -> spent.now, spent::pause, spent.now, false).shown(),
+        final Script spentToo = new Script(0, good());
+        result = EdgesVerifier.pollUntil(target(), spentToo::read, () -> spentToo.now, spentToo::pause, spentToo.now - 1, false);
+        check(result.inconclusive() && spentToo.starts.isEmpty(), "nor does a verification's past its deadline");
+        final Script atIt = new Script(0, good());
+        check(EdgesVerifier.pollUntil(target(), atIt::read, () -> atIt.now, atIt::pause, atIt.now, false).shown(),
                 "a verification reads at its deadline itself, as it always did");
-        spent = new Script(0, good());
-        check(EdgesVerifier.pollUntil(target(), spent::read, () -> spent.now, spent::pause, spent.now + 600, true).shown() && spent.starts.size() == 1,
+        final Script ahead = new Script(0, good());
+        check(EdgesVerifier.pollUntil(target(), ahead::read, () -> ahead.now, ahead::pause, ahead.now + 600, true).shown() && ahead.starts.size() == 1,
                 "a deadline in the future is read once when the display shows the shape");
         // The wait ends the poll when it is interrupted, with the verdict of the time that ran out.
         Script interrupted = new Script(0, broken());
