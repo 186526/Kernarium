@@ -44,7 +44,6 @@ body:
         - TrollStore
         - Sideloadly
         - Xcode
-        - TestFlight or App Store (an earlier build)
         - Other (say which in the next box)
     validations:
       required: true

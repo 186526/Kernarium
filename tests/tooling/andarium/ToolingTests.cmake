@@ -159,9 +159,9 @@ uml_add_tooling_test(
     TIMEOUT 60)
 
 # The bug report form's `install` dropdown asks for the tools of Send feedback's
-# installation picker, in its order: the form's suffixes and its one row for a
-# build that is no sideload are the only differences. The fixtures change one
-# thing each.
+# installation picker, in its order: the form's suffixes are the only
+# difference, so a row only the form has fails. The fixtures change one thing
+# each.
 uml_add_tooling_test(
     NAME andarium-install-method-form
     COMMAND ${Python3_EXECUTABLE} -B

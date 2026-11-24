@@ -5,10 +5,9 @@
 Send feedback's installation picker (`SendFeedbackInstallMethod`) and the issue
 form's `install` dropdown name the same tools in the same order, so a report
 from either place compares as text. The form says a little more than the
-picker: a suffix on two tools that says which source to name, "Other" with
-where to say which, and the one row for a build that is no sideload (TestFlight
-or the App Store). The check reads both files as text and compares the rest.
-The fixtures change one thing each.
+picker: a suffix on two tools that says which source to name, and "Other" with
+where to say which. The check reads both files as text and compares the rest:
+a row only the form has fails. The fixtures change one thing each.
 """
 
 from __future__ import annotations
@@ -26,9 +25,8 @@ ROOT = Path(".")
 PICKER = "Andarium/Andarium/Shared/Feedback/Logic/SendFeedbackInstallMethod.swift"
 FORM = ".github/ISSUE_TEMPLATE/bug-report.yml"
 
-# What the form adds to a tool's name, and the rows only the form has.
+# What the form adds to a tool's name: the only difference allowed.
 SUFFIXES = (" (the source or the IPA)", " (say which in the next box)")
-FORM_ONLY = ("TestFlight or App Store (an earlier build)",)
 
 
 def picker_names(source: str) -> list[str]:
@@ -77,8 +75,6 @@ def problems(source: str, form: str) -> list[str]:
     shared: list[str] = []
     extra: list[str] = []
     for option in form_options(form):
-        if option in FORM_ONLY:
-            continue
         name = option
         for suffix in SUFFIXES:
             name = name.removesuffix(suffix)
@@ -107,10 +103,15 @@ class InstallMethodForm(unittest.TestCase):
     def test_the_form_asks_for_the_pickers_tools_in_the_pickers_order(self) -> None:
         self.assertEqual(problems(self.source, self.form), [])
 
-    def test_the_forms_only_rows_are_still_in_the_form(self) -> None:
-        options = form_options(self.form)
-        for row in FORM_ONLY:
-            self.assertIn(row, options)
+    def test_a_row_only_the_form_has_is_found(self) -> None:
+        form = self.form.replace(
+            "        - Other (say which in the next box)\n",
+            "        - TestFlight or App Store (an earlier build)\n        - Other (say which in the next box)\n",
+        )
+        self.assertNotEqual(form, self.form)
+        self.assertEqual(
+            problems(self.source, form), ["rows the picker does not have: ['TestFlight or App Store (an earlier build)']"]
+        )
 
     def test_a_tool_the_form_lacks_is_found(self) -> None:
         form = self.form.replace("        - TrollStore\n", "")
