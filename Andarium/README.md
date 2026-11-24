@@ -600,8 +600,8 @@ control out.
   camera): the ribbon and its sheet announce only the entries the device meets.
   An entry can also name the feature it is about (Add to Home Screen, Send
   feedback); the ribbon and its sheet show it only where the feature's own
-  rule offers it, which for Send feedback is a build that names a receiver,
-  asked each time they are drawn. Info keeps every entry as written
+  rule offers it (for Send feedback, a build that names a receiver), asked
+  each time they are drawn. Info keeps every entry as written
   (`WhatsNewRules`, `WhatsNewStore`). A launch with a launch setting, or one a
   test runs, shows no ribbon and keeps no record, and neither does a launch
   whose notes cannot be read, which also has no What's New row in Info.
