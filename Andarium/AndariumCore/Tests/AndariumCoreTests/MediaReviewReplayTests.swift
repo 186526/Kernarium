@@ -767,6 +767,19 @@ struct MediaReviewReplayTests {
         #expect(count(sim, .pause, to: Frames.a) == 0, "a Pause went out for a Stop the person asked")
     }
 
+    /// The soak, with the edge judged from the history: a route loss that
+    /// nothing could end, owed behind the edge together with a quiesce that
+    /// the return withdrew, lapses after its bound like the one owed in front.
+    /// Long afterwards the next edge keeps the guest for the media that plays.
+    @Test func finalARouteLossNothingCouldEndLapsesAlthoughItWaitedForAQuiesce() {
+        let sim = replay([.enterBackground, .enterForeground, .started, .aNoActions, .enterBackground, .routeLost,
+                          .enterForeground, .wait700, .enterBackground])
+        guard case .backgroundMedia = sim.machine.run else {
+            Issue.record("the guest was not kept for the media that plays: \(sim.machine.run)")
+            return
+        }
+    }
+
     /// S3: a Pause that waited in the wake is for the session it was asked
     /// of: another session selected in between, and the first selected again,
     /// owes nothing.

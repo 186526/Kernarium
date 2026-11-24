@@ -1739,6 +1739,10 @@ struct BackgroundMediaMachine {
             OwedPause(
                 target: Target(package: $0.package, run: runGeneration), origin: .routeLoss, ending: .pauseElseStop)
         }
+        // What nothing can end stands for the next edge only, wherever it is
+        // owed: a quiesce that waits for a resume and is withdrawn by the
+        // return leaves the loss owed in front.
+        let bound = offers(.pause) || offers(.stop) ? nil : now + Self.carriedLossBound
         switch run {
         case .foreground(.awake, .none):
             if wasActive, let session, let owed, !endPlayback(of: session), env.mode.passesMediaThrough,
@@ -1748,7 +1752,7 @@ struct BackgroundMediaMachine {
             }
         case .backgroundMedia:
             if wasActive, let session, !endPlayback(of: session) {
-                quiesceFromMedia(reason: "route lost", pause: owed)
+                quiesceFromMedia(reason: "route lost", pause: owed, pauseExpires: bound)
             }
         case .foreground(.resuming, .none), .backgroundPaused(.none, _, .some):
             if let owed, env.mode.passesMediaThrough {
@@ -1761,7 +1765,7 @@ struct BackgroundMediaMachine {
             if startedEarly || wasActive {
                 // Audio already started or buffers: the completion pauses it
                 // and quiesces the guest.
-                if let owed { ledger.owe(owed, at: now) }
+                if let owed { ledger.owe(owed, at: now, expires: bound) }
                 run = .backgroundWaking(
                     stage: .resuming(startedEarly: startedEarly, queue: [], autoPlay: nil, cancelled: true),
                     origin: origin, generation: wake, resuming: resuming)
@@ -1775,7 +1779,7 @@ struct BackgroundMediaMachine {
             }
         case .backgroundWaking(.waitingForOutput, _, _, _):
             if wasActive, let session { endPlayback(of: session) }
-            quiesceFromWaking(reason: "media did not start", pause: owed)
+            quiesceFromWaking(reason: "media did not start", pause: owed, pauseExpires: bound)
         default:
             break
         }
@@ -1849,9 +1853,11 @@ struct BackgroundMediaMachine {
 
     /// Asks the guest nothing more and pauses it, with the whole of the edge's
     /// budget from now.
-    private mutating func quiesceFromMedia(reason: String, pause: OwedPause? = nil, guarded: Bool = false) {
+    private mutating func quiesceFromMedia(
+        reason: String, pause: OwedPause? = nil, pauseExpires: Double? = nil, guarded: Bool = false
+    ) {
         guard case .backgroundMedia(_, let outstanding) = run else { return }
-        if let pause { ledger.owe(pause, at: now) }
+        if let pause { ledger.owe(pause, at: now, expires: pauseExpires) }
         // The process stays scheduled across a quiesce that an interruption
         // asks for: iOS may suspend an interrupted application.
         if guarded { beginAssertion(.mediaQuiesce) }
@@ -1865,14 +1871,16 @@ struct BackgroundMediaMachine {
         endAssertion(.mediaGrace)
     }
 
-    private mutating func quiesceFromWaking(reason: String, pause: OwedPause? = nil, guarded: Bool = false) {
+    private mutating func quiesceFromWaking(
+        reason: String, pause: OwedPause? = nil, pauseExpires: Double? = nil, guarded: Bool = false
+    ) {
         guard case .backgroundWaking(let stage, _, _, let resuming) = run else { return }
         if guarded { beginAssertion(.mediaQuiesce) }
         cancelTimer(.remoteStartWait)
         emitAudio(.paused)
         var outstanding = resuming
         if case .resuming = stage { outstanding += 1 }
-        if let pause { ledger.owe(pause, at: now) }
+        if let pause { ledger.owe(pause, at: now, expires: pauseExpires) }
         let pending = suspend(reason: reason, resuming: outstanding)
         run = .backgroundPaused(space: .none, resuming: outstanding, owedQuiesce: pending)
         if guarded, pending == nil { endAssertion(.mediaQuiesce) }
