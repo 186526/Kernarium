@@ -112,7 +112,7 @@ struct EntitlementNoticeScreenTests {
         model.openAddress = { opened.append($0) }
         model.openSideloadingGuide()
         #expect(opened == [EntitlementNotice.guideURL(in: InfoSheet.projectURL)])
-        #expect(opened.first?.absoluteString == "https://github.com/imxieyi/Kernarium/wiki/Sideloading")
+        #expect(opened.first?.absoluteString == InfoSheet.projectURL.absoluteString + "/wiki/Sideloading")
     }
 
     // MARK: The screens
