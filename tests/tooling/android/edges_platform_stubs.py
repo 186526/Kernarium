@@ -191,8 +191,13 @@ public class DisplayManager {
     'android/content/res/Resources.java': """package android.content.res;
 public class Resources {
     public static int padding;
+    /** Runs once, as the next padding read starts: a change of the display that lands during a reading. */
+    public static Runnable onRead;
     public int getIdentifier(String n, String t, String p) { return 7; }
-    public int getDimensionPixelSize(int id) { return padding; }
+    public int getDimensionPixelSize(int id) {
+        if (onRead != null) { Runnable once = onRead; onRead = null; once.run(); }
+        return padding;
+    }
 }""",
     'android/provider/Settings.java':
         'package android.provider; public class Settings { public static class Global { public static final String BOOT_COUNT="boot_count"; public static String request; public static int boot = 1; public static Runnable onRead; public static String getString(android.content.ContentResolver r, String k){ if (onRead != null) { Runnable once = onRead; onRead = null; once.run(); } return request;} public static int getInt(android.content.ContentResolver r, String k, int d){return boot;} public static android.net.Uri getUriFor(String k){return null;} } }',

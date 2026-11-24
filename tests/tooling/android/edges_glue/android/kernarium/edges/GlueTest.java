@@ -64,6 +64,8 @@ public final class GlueTest {
         UserHandle.user = user;
         Settings.Global.request = null;
         Settings.Global.onRead = null;
+        Resources.onRead = null;
+        Display.afterRead = null;
         Settings.Global.boot = 1;
         SystemClock.now = 0;
         OverlayManager.infos.clear();
@@ -317,8 +319,8 @@ public final class GlueTest {
      * Review M1: a reading of the display is one display state. The shape that was recorded has four corners of 40 px; the display
      * shows only its top pair, and turns by a half turn between the second and the third corner read, so that the pair is at the top
      * for the first two reads and at the bottom for the last two. A reading made of per-call reads would show four corners. The
-     * helper reads the display's information once, as one copy, so no turn can fall inside a reading, for a check, for the poll of a
-     * verification and for the boot read, which are all that reader.
+     * helper takes the geometry from a copy of the display's information, one call for all of it, so no turn can fall inside a
+     * copy, for a check, for the poll of a verification and for the boot read, which are all that reader.
      */
     private static void readsOneDisplayState() throws ReflectiveOperationException, java.io.IOException {
         SystemClock.runReal();
@@ -363,13 +365,80 @@ public final class GlueTest {
         Display.afterRead = null;
         EdgesVerifier.Result four = shown.check(cornersTarget(), 600);
         check(four.shown(), "four corners in one state are the shape: " + four.text);
-        same(1, Display.reads, "read as one copy: one read of the display");
+        same(2, Display.reads, "read as two copies around the padding: two reads of the display");
         // And the display as the helper's port reports its mode is one copy as well.
         Display.reads = 0;
         EdgesShape.Display mode = shown.display();
         same(804, mode.width, "the mode's width");
         same(1748, mode.height, "the mode's height");
         same(1, Display.reads, "and the mode is one read");
+    }
+
+    /**
+     * Codex review 5, M1: a reading is the geometry and the resolved padding of one display state. The padding comes from the
+     * helper's own resources, which are a read of their own: the target is four 40 px corners and a padding of 10, the display
+     * shows four corners and a padding of 0, and a change lands as the padding is read, so that the geometry is the state before it
+     * and the padding the state after it. A reading made of the two shows the target of a display that never showed it. The
+     * helper reads the geometry again after the padding and takes the reading only when the two copies are the same display; one
+     * that is not is read again within the time, and one that never settles is no verdict on the body.
+     */
+    private static void readsGeometryAndPaddingOfOneState() throws ReflectiveOperationException, java.io.IOException {
+        SystemClock.runReal();
+        try {
+            // The reviewer's order: four corners and padding 0, then (as the padding is read) the top pair and padding 10.
+            for (String path : new String[] {"check", "verification"}) {
+                EdgesApplier applier = applier();
+                Display.live = panel(0, true);
+                Resources.padding = 0;
+                Resources.onRead = () -> {
+                    Display.live = panel(0, false);
+                    Resources.padding = 10;
+                };
+                EdgesVerifier.Result result = verify(applier, path, cornersTarget(), 600);
+                check(!result.shown(), path + ": four corners with a padding that only the next state had is not the shape: " + result.text);
+            }
+            // The tear that ends in the shape: the geometry before it is not the shape, the state after it is. The first reading is
+            // dropped as one that spans two states and the display is read again, in the same poll.
+            EdgesApplier torn = applier();
+            Display.live = panel(0, false);
+            Resources.padding = 0;
+            Display.reads = 0;
+            Resources.onRead = () -> {
+                Display.live = panel(0, true);
+                Resources.padding = 10;
+            };
+            EdgesVerifier.Result settled = torn.check(cornersTarget(), 600);
+            check(settled.shown(), "the state after the change is the shape: " + settled.text);
+            same(4, Display.reads, "the reading that spanned the change was read again at once: two copies for each reading");
+            // A display that changes at every read never gives a reading of one state: no verdict on the body, and not the shape.
+            EdgesApplier restless = applier();
+            Display.reads = 0;
+            Display.live = panel(0, true);
+            Display.afterRead = read -> Display.live = panel(0, read % 2 == 0);
+            EdgesVerifier.Result never = restless.check(cornersTarget(), 600);
+            check(never.inconclusive(), "a display that never stands still is no verdict: " + never.text);
+            Display.afterRead = null;
+            // A display that stands still is read as before: the shape is the shape, and the reading is two copies and a padding.
+            EdgesApplier still = applier();
+            Display.live = panel(0, true);
+            Display.reads = 0;
+            check(still.check(cornersTarget(), 600).shown(), "four corners and padding 10 in one state are the shape");
+            same(2, Display.reads, "a reading is two copies of the display's information around the padding");
+        } finally {
+            SystemClock.stopReal();
+        }
+    }
+
+    private static EdgesVerifier.Result verify(EdgesApplier applier, String path, EdgesVerifier.Target target, long millis) {
+        if (path.equals("check")) {
+            return applier.check(target, millis);
+        }
+        EdgesPorts.Verification verification = applier.beginVerification();
+        try {
+            return verification.await(target, millis);
+        } finally {
+            verification.close();
+        }
     }
 
     public static void main(String[] args) throws InterruptedException, java.io.IOException, ReflectiveOperationException {
@@ -380,6 +449,7 @@ public final class GlueTest {
         boot();
         wake();
         readsOneDisplayState();
+        readsGeometryAndPaddingOfOneState();
         System.out.println(checks + " checks");
         System.out.println("PASS");
     }

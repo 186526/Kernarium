@@ -264,9 +264,22 @@ final class EdgesApplier implements EdgesPorts {
         }
     }
 
-    /** What the display shows now, in its own rotation, all of it from one copy of the display's information ({@link #snapshot}). */
+    /**
+     * What the display shows now, in its own rotation: its geometry from one copy of the display's information
+     * ({@link #snapshot}) and the corner padding that its resources resolve. The padding is a read of its own, so a change of the
+     * display can fall between the two, and a reading of the geometry before it with the padding after it is the state of no
+     * display. The geometry is read again after the padding: when the two copies differ the reading is marked
+     * {@link EdgesVerifier.Observed#changed} and says nothing.
+     */
     private EdgesVerifier.Observed observe() {
-        DisplayInfo info = snapshot();
+        EdgesVerifier.Observed out = geometry(snapshot());
+        out.padding = cornerPadding();
+        out.changed = !out.sameDisplay(geometry(snapshot()));
+        return out;
+    }
+
+    /** The geometry of a copy of the display's information: its size, rotation, mode, cutout and rounded corners. */
+    private static EdgesVerifier.Observed geometry(DisplayInfo info) {
         EdgesVerifier.Observed out = new EdgesVerifier.Observed();
         out.width = info.logicalWidth;
         out.height = info.logicalHeight;
@@ -292,7 +305,6 @@ final class EdgesApplier implements EdgesPorts {
                 out.center[corner] = new int[] {rounded.getCenter().x, rounded.getCenter().y};
             }
         }
-        out.padding = cornerPadding();
         return out;
     }
 

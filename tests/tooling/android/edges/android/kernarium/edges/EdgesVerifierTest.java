@@ -216,6 +216,13 @@ public final class EdgesVerifierTest {
         return seen;
     }
 
+    /** The display's own mode with the padding of the next state: its reading spanned a change of the display. */
+    private static EdgesVerifier.Observed spanning() {
+        EdgesVerifier.Observed seen = good();
+        seen.changed = true;
+        return seen;
+    }
+
     private static EdgesVerifier.Observed illegalAt(int width, int height) {
         EdgesVerifier.Observed seen = new EdgesVerifier.Observed();
         seen.width = width;
@@ -300,6 +307,24 @@ public final class EdgesVerifierTest {
         // Two readings that agree that the body does not fit are final at once and read once each.
         result = poll(new EdgesVerifier.Tracker(target()), 0, torn(), torn());
         check(result != null && result.inconclusive() && reads[0] == 2, "two agreeing illegal readings are inconclusive at once");
+        // Codex review 5, M1: a reading that spans a change of the display is no state of it, whatever it shows. A good-looking one is
+        // read again; two in a row end the poll with no verdict; a broken one that follows still fails.
+        result = poll(new EdgesVerifier.Tracker(target()), 0, spanning(), good());
+        check(result != null && result.shown() && reads[0] == 2, "a reading that spanned a change is read again, and the next one is the shape");
+        EdgesVerifier.Tracker spanned = new EdgesVerifier.Tracker(target());
+        check(poll(spanned, 0, spanning(), spanning()) == null && reads[0] == 2, "two readings that spanned a change are no verdict");
+        check(spanned.onTimeout(5000).inconclusive(), "and the end of the time on them is no verdict on the body");
+        EdgesVerifier.Tracker spanningThenBroken = new EdgesVerifier.Tracker(target());
+        check(poll(spanningThenBroken, 0, spanning(), broken()) == null, "a reading that spanned a change, then a broken one, is not final");
+        check(spanningThenBroken.onTimeout(5000).failed(), "and the broken one is the body's failure when the time is out");
+        EdgesVerifier.Tracker spanOnly = new EdgesVerifier.Tracker(target());
+        check(spanned.step(readings(spanning(), good()), 0, () -> false) == null && reads[0] == 1,
+                "with no time left a reading that spanned a change is not read again");
+        check(spanOnly.step(readings(good()), 0, () -> false).shown() && reads[0] == 1, "a reading of one state needs no second read");
+        EdgesVerifier.Observed spanningMode = illegalAt(1748, 804);
+        spanningMode.changed = true;
+        check(new EdgesVerifier.Tracker(target()).step(readings(torn(), spanningMode), 0) == null,
+                "the second reading of a torn mode that spanned a change is not a verdict either");
         // Review F4: the last polls read 1748x804 and then 1800x900, both modes that take no island.
         EdgesVerifier.Tracker changing = new EdgesVerifier.Tracker(target());
         check(poll(changing, 0, broken()) == null, "a mismatch first");

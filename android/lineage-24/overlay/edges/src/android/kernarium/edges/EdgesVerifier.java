@@ -42,6 +42,21 @@ final class EdgesVerifier {
         int densityDpi;
         int maxWidth;
         int maxHeight;
+        /**
+         * The display changed while this reading was made: the geometry and the padding are not one display state, so it
+         * says nothing about the shape and is read again.
+         */
+        boolean changed;
+
+        /** Whether the other reading shows the same display: all of the geometry, and the density and the modes; not the padding. */
+        boolean sameDisplay(Observed other) {
+            if (width != other.width || height != other.height || rotation != other.rotation || densityDpi != other.densityDpi
+                    || maxWidth != other.maxWidth || maxHeight != other.maxHeight
+                    || !java.util.Arrays.equals(insets, other.insets) || !java.util.Arrays.equals(radius, other.radius)) {
+                return false;
+            }
+            return java.util.Arrays.deepEquals(bounds, other.bounds) && java.util.Arrays.deepEquals(center, other.center);
+        }
 
         /** The display's current mode at rotation 0, as the builder takes it. */
         EdgesShape.Display mode() {
@@ -157,7 +172,8 @@ final class EdgesVerifier {
         private static final int NOTHING = 0;
         private static final int MISMATCH_ON_INITIAL = 1;
         private static final int MISMATCH_ON_OTHER = 2;
-        private static final int MODE_CHANGING = 3;
+        /** The display changed while it was read: its mode, or a reading that spans two of its states. */
+        private static final int CHANGING = 3;
 
         private final Target target;
         private int last = NOTHING;
@@ -175,11 +191,20 @@ final class EdgesVerifier {
         }
 
         /**
-         * One poll at {@code now}, whose second reading (of a display whose mode the body does not fit) is made only while
-         * {@code more} says there is time for it; with none the poll ends there with no verdict on the body.
+         * One poll at {@code now}, whose second reading (of a display whose mode the body does not fit, or of one that changed
+         * while it was read) is made only while {@code more} says there is time for it; with none the poll ends there with no
+         * verdict on the body.
          */
         Result step(java.util.function.Supplier<Observed> readings, long now, java.util.function.BooleanSupplier more) {
             Observed first = readings.get();
+            if (first.changed) {
+                // A reading of two states of the display is no state of it: whatever it shows proves nothing.
+                if (!more.getAsBoolean() || (first = readings.get()).changed) {
+                    last = CHANGING;
+                    lastText = "the display changed while it was read";
+                    return null;
+                }
+            }
             EdgesShape.Display mode = first.mode();
             if (target.shapeFor(mode) != null) {
                 return judge(first, now);
@@ -189,6 +214,11 @@ final class EdgesVerifier {
                         + " and the time was out before it could be read again");
             }
             Observed second = readings.get();
+            if (second.changed) {
+                last = CHANGING;
+                lastText = "the display changed while it was read";
+                return null;
+            }
             EdgesShape.Display again = second.mode();
             if (target.shapeFor(again) != null) {
                 return judge(second, now);
@@ -196,7 +226,7 @@ final class EdgesVerifier {
             if (mode.sameAs(again)) {
                 return Result.inconclusive("the body does not fit the display's mode " + mode.width + "x" + mode.height);
             }
-            last = MODE_CHANGING;
+            last = CHANGING;
             lastText = "the display changed its mode while it was read: " + mode.width + "x" + mode.height + ", then "
                     + again.width + "x" + again.height;
             sawModeChange = true;
