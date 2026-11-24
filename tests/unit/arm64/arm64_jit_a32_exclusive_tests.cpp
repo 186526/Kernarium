@@ -1033,12 +1033,16 @@ struct Interference final {
   Stepper &writer;
   std::size_t offset;
   unsigned remaining;
+  /* The reservation the run holds now has been struck: it fails its store, so
+   * one strike fails one pass, however many are left. */
+  bool struck{};
   void strike() {
     auto cpu = Fixture::task(false, writer_offset);
     cpu.registers[0] = data_base + static_cast<std::uint32_t>(offset);
     cpu.registers[1] = fixture.read32(offset);
     require(writer.block(cpu) == EngineEvent::system_call);
     --remaining;
+    struck = true;
   }
   /* str r1, [r0]; svc, which a test puts at this offset. */
   static constexpr std::size_t writer_offset = 0x200;
@@ -1064,9 +1068,13 @@ struct Interference final {
     if (dispatch == 0U)
       outcome.first_block = stepper.executed;
     outcome.retired += stepper.executed;
-    if (interference != nullptr && interference->remaining != 0U &&
-        event == EngineEvent::continued && cpu.exclusive_size != 0U)
-      interference->strike();
+    if (interference != nullptr) {
+      if (cpu.exclusive_size == 0U)
+        interference->struck = false;
+      else if (interference->remaining != 0U && !interference->struck &&
+               event == EngineEvent::continued)
+        interference->strike();
+    }
   }
   outcome.event = event;
   outcome.finished = event == EngineEvent::system_call;
@@ -1398,6 +1406,45 @@ constexpr std::uint32_t arm_mrs_r4_apsr = 0xe10f'4000U;
       thumb_branch(ne, static_cast<int>(shape.halves.size()), 0));
   shape.halves.push_back(0xdf00);
   return shape;
+}
+
+/* The model the failed-store trials rest on: the semantic path struck k times goes
+ * round k times, one failed pass for each strike, and then finishes with the
+ * state a run that was never struck leaves. */
+void strikes_fail_one_pass_each(unsigned long generation) {
+  const auto shape = arm_shape({0xe292'2001U, 0xe052'2001U}, true);
+  constexpr unsigned most = 3;
+  Fixture fixture{generation, 2, most + 1U};
+  load_program(fixture, shape);
+  fixture.code32(Interference::writer_offset, {0xe580'1000U, arm_svc});
+  auto first = Fixture::task(false);
+  Stepper control{fixture, first.pc};
+  control.executor.set_single_step(true);
+  Stepper writer{fixture, Fixture::task(false, Interference::writer_offset).pc};
+  const auto start = [&](std::size_t offset) {
+    auto cpu = Fixture::task(false);
+    cpu.registers[0] = data_base + static_cast<std::uint32_t>(offset);
+    cpu.registers[1] = 3;
+    cpu.registers[2] = 0x0f0f'0f0fU;
+    cpu.registers[3] = 0xdead'beefU;
+    cpu.nzcv = flag_c;
+    return cpu;
+  };
+  constexpr std::uint32_t memory = 0x1234'5678U;
+  const auto once = run_outcome(fixture, control, start(0), memory, 0);
+  require(once.finished && once.registers[3] == 0U);
+  const auto pass = once.retired - 1U; // all but the system call
+  for (unsigned strikes = 1; strikes <= most; ++strikes) {
+    const std::size_t offset = strikes * guest_page;
+    Interference strike{fixture, writer, offset, strikes};
+    const auto struck =
+        run_outcome(fixture, control, start(offset), memory, offset, &strike);
+    require(strike.remaining == 0U);
+    require(struck.finished && struck.retired == once.retired + strikes * pass);
+    // The last pass starts from the compare of a failed status, so only the
+    // flags the first pass started from can differ: the memory does not.
+    require(struck.memory == once.memory && struck.registers[3] == 0U);
+  }
 }
 
 /* Flag-setting operations between the pair: ADDS, SUBS, RSBS, MOVS, MVNS and
@@ -1870,6 +1917,7 @@ int main() {
   atomic_pair_load_matches_semantic(0x1a32'2000);
   doubleword_runs_fuse(0x1a32'3000);
   two_threads_count_a_doubleword(0x1a32'4000);
+  strikes_fail_one_pass_each(0x1a32'5000);
   tracked_variant_fuses_the_run(0x1a32'0492, false);
   tracked_variant_fuses_the_run(0x1a32'0493, true);
   tracked_variant_has_the_blocks_stores(0x1a32'0494);
