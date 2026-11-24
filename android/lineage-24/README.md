@@ -1592,6 +1592,15 @@ to the installed accepted release's, and that release to the descriptor: a
 schema 6 or 7 descriptor admits no root files, and a schema 8 one must name the
 installed record's digest, or `none`.
 
+The host's `androidboot.kernarium.safe_mode=1`, which it passes on the first boot
+of a run only, becomes `ro.sys.safemode` through
+`overlay/tools/kernarium_safe_mode.rc` (a platform init file on `system_ext`):
+that boot is Android's own safe mode, and Magisk turns its modules and Zygisk off
+at `post-fs-data` and leaves them off until they are turned on in its app. A
+release whose image carries that file names `"safe_mode"` in the optional
+`android.boot_options` of its manifest, derived from the image by
+`tools/publish-release.py`, and the host offers the start only where it does.
+
 ### Superseded releases
 
 After a replacement release is validated, remove the superseded Android build,

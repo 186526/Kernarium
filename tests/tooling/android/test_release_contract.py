@@ -673,6 +673,42 @@ def main() -> None:
                 label,
             )
         manifest_path.write_text(json.dumps(original))
+        # The boot options are optional too: a release without them verifies, and one that names
+        # safe_mode (the image carries the init file for it) does, with or without the ABI list.
+        manifest = copy.deepcopy(original)
+        manifest["android"]["boot_options"] = ["safe_mode"]
+        manifest_path.write_text(json.dumps(manifest))
+        verify_release(release_root, android_root, semantic=False)
+        del manifest["android"]["abi_list"]
+        manifest_path.write_text(json.dumps(manifest))
+        verify_release(release_root, android_root, semantic=False)
+        for value, label in (
+            ([], "an empty boot option list"),
+            ("safe_mode", "a textual boot option list"),
+            (["safe_mode", "safe_mode"], "a repeated boot option"),
+            (["safe_mode", 7], "a numeric boot option"),
+            (["Safe_Mode"], "a boot option with capitals"),
+            (["something_new"], "a boot option no verifier knows"),
+            (["safe_mode", "something_new"], "a known boot option beside an unknown one"),
+            ({"safe_mode": True}, "an object of boot options"),
+            (None, "a null boot option list"),
+        ):
+            manifest = copy.deepcopy(original)
+            manifest["android"]["boot_options"] = value
+            manifest_path.write_text(json.dumps(manifest))
+            expect_failure(
+                lambda: verify_release(release_root, android_root, semantic=False),
+                label,
+            )
+        # An unknown key of the section is still refused: the optional keys are the three.
+        manifest = copy.deepcopy(original)
+        manifest["android"]["boot_option"] = ["safe_mode"]
+        manifest_path.write_text(json.dumps(manifest))
+        expect_failure(
+            lambda: verify_release(release_root, android_root, semantic=False),
+            "a misspelled boot options key",
+        )
+        manifest_path.write_text(json.dumps(original))
         check_display_edges_property(android_root)
         manifest = copy.deepcopy(original)
         manifest["source"]["aosp_tag"] = "android-0.0.0_r0"
