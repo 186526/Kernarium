@@ -12,19 +12,6 @@
 #import <Foundation/Foundation.h>
 #import <objc/runtime.h>
 
-void postRouteChange(bool oldDeviceUnavailable)
-{
-    [[NSNotificationCenter defaultCenter]
-        postNotificationName:AVAudioSessionRouteChangeNotification
-                      object:[AVAudioSession sharedInstance]
-                    userInfo:@{
-                        AVAudioSessionRouteChangeReasonKey :
-                            @(oldDeviceUnavailable ?
-                                    AVAudioSessionRouteChangeReasonOldDeviceUnavailable :
-                                    AVAudioSessionRouteChangeReasonNewDeviceAvailable)
-                    }];
-}
-
 #ifdef UML_AUDIO_LEGACY_SESSION
 
 // iOS 27 deprecates the notification, which this variant exists for.

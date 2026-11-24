@@ -413,13 +413,7 @@ static_assert(
     KERNARIUM_RUNTIME_AUDIO_EVENT_SILENT ==
         static_cast<int>(uml::audio::ActivityEvent::silent) &&
     KERNARIUM_RUNTIME_AUDIO_EVENT_SOUND ==
-        static_cast<int>(uml::audio::ActivityEvent::sound) &&
-    KERNARIUM_RUNTIME_AUDIO_EVENT_INTERRUPTION_BEGAN ==
-        static_cast<int>(uml::audio::ActivityEvent::interruptionBegan) &&
-    KERNARIUM_RUNTIME_AUDIO_EVENT_INTERRUPTION_ENDED ==
-        static_cast<int>(uml::audio::ActivityEvent::interruptionEnded) &&
-    KERNARIUM_RUNTIME_AUDIO_EVENT_ROUTE_LOST ==
-        static_cast<int>(uml::audio::ActivityEvent::routeLost));
+        static_cast<int>(uml::audio::ActivityEvent::sound));
 static_assert(
     KERNARIUM_RUNTIME_AUDIO_BACKGROUND_FRONT ==
         static_cast<int>(uml::audio::BackgroundMode::front) &&

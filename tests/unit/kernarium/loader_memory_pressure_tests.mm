@@ -287,9 +287,6 @@ void audioTests()
         {KERNARIUM_RUNTIME_AUDIO_EVENT_STARTED, 0},
         {KERNARIUM_RUNTIME_AUDIO_EVENT_SILENT, 0},
         {KERNARIUM_RUNTIME_AUDIO_EVENT_SOUND, 0},
-        {KERNARIUM_RUNTIME_AUDIO_EVENT_INTERRUPTION_BEGAN, 0},
-        {KERNARIUM_RUNTIME_AUDIO_EVENT_INTERRUPTION_ENDED, 1},
-        {KERNARIUM_RUNTIME_AUDIO_EVENT_ROUTE_LOST, 0},
         {KERNARIUM_RUNTIME_AUDIO_EVENT_STOPPED, 0},
         {KERNARIUM_RUNTIME_AUDIO_EVENT_RELEASED, 0},
     };
@@ -695,8 +692,8 @@ extern "C" void loaderTestAfterStaticDestruction(void)
         KERNARIUM_RUNTIME_MEMORY_RESPONSE_STARTED);
     forwardAudioActivity(
         nullptr,
-        KERNARIUM_RUNTIME_AUDIO_EVENT_INTERRUPTION_ENDED,
-        1);
+        KERNARIUM_RUNTIME_AUDIO_EVENT_SILENT,
+        0);
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
     while ((exitHeard.load() == 0 || exitAudioHeard.load() == 0) &&
            std::chrono::steady_clock::now() < deadline)
@@ -709,8 +706,8 @@ extern "C" void loaderTestAfterStaticDestruction(void)
         std::_Exit(3);
     }
     if (exitAudioHeard.load() != 1 ||
-        exitAudioEvent.load() != KERNARIUM_RUNTIME_AUDIO_EVENT_INTERRUPTION_ENDED ||
-        exitAudioDetail.load() != 1) {
+        exitAudioEvent.load() != KERNARIUM_RUNTIME_AUDIO_EVENT_SILENT ||
+        exitAudioDetail.load() != 0) {
         std::fputs("loader memory pressure test failed: the audio handler did not hear the event after static destruction\n", stderr);
         std::fflush(stderr);
         std::_Exit(4);

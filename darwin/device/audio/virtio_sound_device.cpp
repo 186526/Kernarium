@@ -332,10 +332,6 @@ uml::virtio::VhostUserQueueResult VirtioSoundDevice::processControl(
         if (!validStreamHeader(pcm))
             return status(protocol::Status::badMessage, responseCapacity);
         const auto command = static_cast<protocol::Request>(header.code);
-        // What the system said before this command is reported before the
-        // command's own event.
-        if (command != protocol::Request::pcmPrepare)
-            sink_->announcePending();
         if (command == protocol::Request::pcmPrepare) {
             if ((state_ != StreamState::configured &&
                  state_ != StreamState::prepared &&
@@ -467,8 +463,6 @@ uml::virtio::VhostUserQueueResult VirtioSoundDevice::processQueue(
 
 void VirtioSoundDevice::reset() noexcept
 {
-    // What the system said before the connection ended comes first.
-    sink_->announcePending();
     // The output is back to released and sound in one publication, and then
     // the stream ends as the guest would end it.
     const bool running = state_ == StreamState::running;

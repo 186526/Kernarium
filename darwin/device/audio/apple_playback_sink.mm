@@ -72,13 +72,10 @@ struct NotificationFlags final {
      * events are kept in the order they came, because the device thread acts on
      * them later and an end followed by a new beginning is not a beginning
      * followed by an end: the first leaves the sink interrupted, and the second
-     * would resume it on the advice of an interruption that is over. The loss
-     * of the output device is kept among them, so that the host hears both in
-     * the order they happened. */
+     * would resume it on the advice of an interruption that is over. */
     struct InterruptionEvent final {
         bool began {};
         bool resumeRecommended {};
-        bool routeLost {};
     };
 
     void report(InterruptionEvent event)
@@ -438,17 +435,10 @@ public:
             addObserverForName:AVAudioSessionRouteChangeNotification
                         object:[AVAudioSession sharedInstance]
                          queue:nil
-                    usingBlock:^(NSNotification* notification) {
+                    usingBlock:^(NSNotification*) {
                       const auto flags = weakNotifications.lock();
                       if (!flags)
                           return;
-                      // The output device went away (headphones removed): the
-                      // host is told, in order with the interruptions.
-                      const NSNumber* reason = notification.userInfo[
-                          AVAudioSessionRouteChangeReasonKey];
-                      if (reason.unsignedIntegerValue ==
-                          AVAudioSessionRouteChangeReasonOldDeviceUnavailable)
-                          flags->report({.routeLost = true});
                       flags->signal(flags->configurationChanged);
                     }];
         if (@available(iOS 27.0, *)) {
@@ -947,16 +937,6 @@ public:
         }
     }
 
-    void announcePending() override
-    {
-#if TARGET_OS_IPHONE
-        @try {
-            applyInterruptionEvents();
-        } @catch (NSException*) {
-        }
-#endif
-    }
-
     [[nodiscard]] bool takeCompletion(
         PlaybackCompletion& completion) override
     {
@@ -1036,15 +1016,7 @@ private:
         const auto events = notifications_->takeInterruptionEvents();
         for (std::size_t index = 0; index < events.size(); ++index) {
             const auto& event = events[index];
-            if (event.routeLost) {
-                announce(ActivityEvent::routeLost);
-                continue;
-            }
             if (!event.began) {
-                // The system's word is the host's, whatever the sink does
-                // with it below.
-                announce(ActivityEvent::interruptionEnded,
-                    event.resumeRecommended ? 1 : 0);
                 // An end that a later beginning has overtaken is not acted
                 // on: taking the session back now would take it from the app
                 // that has it again.
@@ -1055,7 +1027,6 @@ private:
                     endInterruption(event.resumeRecommended);
                 continue;
             }
-            announce(ActivityEvent::interruptionBegan);
             interrupted_ = true;
             ++interruptions_;
             // The system has the session: a claim the lease kept is gone.
@@ -1842,12 +1813,6 @@ private:
     [[nodiscard]] static bool takeSession() noexcept
     {
         return session::acquire(session::Client::playback);
-    }
-
-    void announce(ActivityEvent event, int detail = 0) noexcept
-    {
-        if (background_)
-            background_->report(event, detail);
     }
 
     /* Applies what the host asked since the last look, in the order it asked,

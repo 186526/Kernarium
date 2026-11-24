@@ -60,14 +60,6 @@ enum class ActivityEvent : std::uint8_t {
     // Said once per change from silence to sound. An audible period before
     // any report restarts the count; only a device reset does too.
     sound = 4,
-    // The system took the audio session from the output (a call, Siri,
-    // another application's audio). iOS only.
-    interruptionBegan = 5,
-    // The system said the interruption is over; the detail is 1 when it
-    // recommends resuming and 0 when it does not. iOS only.
-    interruptionEnded = 6,
-    // The device the output played on is gone (headphones removed). iOS only.
-    routeLost = 7,
 };
 
 /* Digital silence is reported after this many frames (60 s at 48 kHz). */

@@ -75,13 +75,6 @@ public:
 
     void handleEvents() override { ++drainCount; }
 
-    void announcePending() override
-    {
-        ++announceCount;
-        if (whenAnnouncing)
-            whenAnnouncing();
-    }
-
     bool takeCompletion(uml::audio::PlaybackCompletion& completion) override
     {
         if (completions.empty())
@@ -102,9 +95,6 @@ public:
     unsigned releaseCount {};
     unsigned resetCount {};
     unsigned drainCount {};
-    unsigned announceCount {};
-    // What the system said that the sink reports when the device asks.
-    std::function<void()> whenAnnouncing;
     bool configureResult {true};
     bool prepareResult {true};
     bool startResult {true};
@@ -2005,41 +1995,6 @@ void periodsHandedBackBeforeTheStartWaitForIt()
     require(completed.size() == 2);
 }
 
-/* What the system said is reported before the guest's own command is: the
- * device asks the sink to say it first. */
-void whatTheSystemSaidComesBeforeTheCommandsEvent()
-{
-    const auto background = std::make_shared<uml::audio::AudioBackground>();
-    Heard heard(*background);
-    Fixture fixture(background);
-    fixture.sink->whenAnnouncing = [&] {
-        background->report(ActivityEvent::interruptionBegan);
-    };
-    prepareStream(fixture, parameters());
-    command(fixture, protocol::Request::pcmStart);
-    require(heard.is({ActivityEvent::interruptionBegan,
-        ActivityEvent::started}));
-
-    heard.events.clear();
-    command(fixture, protocol::Request::pcmStop);
-    require(heard.is({ActivityEvent::interruptionBegan,
-        ActivityEvent::stopped}));
-
-    heard.events.clear();
-    command(fixture, protocol::Request::pcmRelease);
-    require(heard.is({ActivityEvent::interruptionBegan,
-        ActivityEvent::released}));
-
-    // A reset ends the stream the way the guest would, after what was said.
-    heard.events.clear();
-    prepareStream(fixture, parameters());
-    command(fixture, protocol::Request::pcmStart);
-    heard.events.clear();
-    fixture.device->reset();
-    require(heard.is({ActivityEvent::interruptionBegan,
-        ActivityEvent::stopped, ActivityEvent::released}));
-}
-
 void theBackgroundWakesTheDeviceWhileItLives()
 {
     const auto background = std::make_shared<uml::audio::AudioBackground>();
@@ -2120,7 +2075,6 @@ int main()
     RUN(aPeriodTheSinkWillNotTakeYetIsNotCountedAsSilence);
     RUN(aSinkThatDiscardsCannotBeFloodedWithPeriods);
     RUN(periodsHandedBackBeforeTheStartWaitForIt);
-    RUN(whatTheSystemSaidComesBeforeTheCommandsEvent);
     RUN(theBackgroundWakesTheDeviceWhileItLives);
     RUN(aDeviceWithoutABackgroundReportsAndWakesNothing);
 #undef RUN

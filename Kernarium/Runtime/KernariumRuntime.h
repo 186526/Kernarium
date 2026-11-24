@@ -1165,14 +1165,6 @@ enum {
      * before any SILENT restarts the count, and so does a device reset or
      * guest restart. */
     KERNARIUM_RUNTIME_AUDIO_EVENT_SOUND = 4,
-    /* The system took the audio session from the host (a call, Siri,
-     * another application's audio). iOS only. */
-    KERNARIUM_RUNTIME_AUDIO_EVENT_INTERRUPTION_BEGAN = 5,
-    /* The system ended the interruption; the detail is 1 when it recommends
-     * that playback resume and 0 when it does not. iOS only. */
-    KERNARIUM_RUNTIME_AUDIO_EVENT_INTERRUPTION_ENDED = 6,
-    /* The device the host played on is gone (headphones removed). iOS only. */
-    KERNARIUM_RUNTIME_AUDIO_EVENT_ROUTE_LOST = 7,
 };
 
 /* `event` is a KERNARIUM_RUNTIME_AUDIO_EVENT_ value and `detail` its figure

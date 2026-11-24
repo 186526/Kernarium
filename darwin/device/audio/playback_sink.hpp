@@ -73,18 +73,12 @@ public:
         std::uint64_t requestId,
         std::span<const std::uint8_t> pcm) = 0;
     virtual void handleEvents() = 0;
-    /* Reports what the system has said since the last look (an interruption,
-     * a lost route) to the host, so that what the device reports next follows
-     * it in order. Called by the device before it reports a command of the
-     * guest; a sink that hears nothing from the system has nothing to do. */
-    virtual void announcePending() {}
     [[nodiscard]] virtual bool takeCompletion(
         PlaybackCompletion& completion) = 0;
 };
 
 /* The Apple output; `waker` is the device's. `background`, when given, sets
- * the output's mode in the background and hears what the output learns from
- * the system (the interruptions and route losses of iOS's audio session). */
+ * the output's mode in the background. */
 [[nodiscard]] std::unique_ptr<PlaybackSink> makeApplePlaybackSink(
     std::shared_ptr<const Waker> waker,
     std::shared_ptr<AudioBackground> background = {});

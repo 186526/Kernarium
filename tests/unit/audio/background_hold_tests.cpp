@@ -196,10 +196,6 @@ void reportsReachTheObserverInOrder()
     });
     const std::vector<std::pair<ActivityEvent, int>> sent {
         {ActivityEvent::started, 0},
-        {ActivityEvent::interruptionBegan, 0},
-        {ActivityEvent::interruptionEnded, 1},
-        {ActivityEvent::interruptionEnded, 0},
-        {ActivityEvent::routeLost, 0},
         {ActivityEvent::silent, 0},
         {ActivityEvent::sound, 0},
         {ActivityEvent::stopped, 0},

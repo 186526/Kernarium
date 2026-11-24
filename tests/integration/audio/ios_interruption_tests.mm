@@ -1945,118 +1945,8 @@ void aSessionThatNeverActivatesIsReported()
 
 } // namespace
 
-using uml::audio::ActivityEvent;
 using uml::audio::AudioBackground;
 using uml::audio::BackgroundMode;
-
-// What the host hears of the output, in the order it happened.
-struct Heard final {
-    using Event = std::pair<ActivityEvent, int>;
-
-    explicit Heard(std::shared_ptr<AudioBackground> background)
-        : background_(std::move(background))
-    {
-        background_->setObserver([this](ActivityEvent event, int detail) {
-            events.emplace_back(event, detail);
-        });
-    }
-
-    ~Heard() { background_->setObserver({}); }
-    Heard(const Heard&) = delete;
-    Heard& operator=(const Heard&) = delete;
-
-    [[nodiscard]] bool is(std::initializer_list<Event> expected) const
-    {
-        return std::equal(events.begin(), events.end(), expected.begin(),
-            expected.end());
-    }
-
-    [[nodiscard]] std::string text() const
-    {
-        std::string text;
-        for (const auto& [event, detail] : events) {
-            text += std::to_string(static_cast<int>(event)) + "/" +
-                std::to_string(detail) + " ";
-        }
-        return text.empty() ? "no events" : text;
-    }
-
-    std::vector<Event> events;
-
-private:
-    std::shared_ptr<AudioBackground> background_;
-};
-
-/* The host hears what the system says to the output, in order: each
- * interruption's beginning and end (the end carrying the system's advice,
- * whatever the sink does with it) and the loss of the output device. */
-void theHostHearsInterruptionsAndRouteLoss()
-{
-    routeComesBack();
-    otherAudioPlaying = false;
-    const auto background = std::make_shared<AudioBackground>();
-    Heard heard(background);
-    Stream stream(background);
-    check(stream.open(), "the stream opens for the host's reports");
-    auto seen = stream.window(300ms, 600ms);
-    check(seen.playing() && heard.events.empty(),
-        "nothing is reported while the system says nothing",
-        seen.text() + "; " + heard.text());
-
-    otherAudioPlaying = true;
-    postInterruptionBegan();
-    seen = stream.window(300ms, 600ms);
-    check(heard.is({{ActivityEvent::interruptionBegan, 0}}),
-        "an interruption is reported when it begins", heard.text());
-
-    postInterruptionEnded(true);
-    seen = stream.window(400ms, 1000ms);
-    check(heard.is({{ActivityEvent::interruptionBegan, 0},
-              {ActivityEvent::interruptionEnded, 1}}),
-        "its end is reported with the advice to resume", heard.text());
-
-    // The end that advises nothing is reported as it is, though the sink
-    // stays muted while the other app plays.
-    heard.events.clear();
-    postInterruptionBegan();
-    postInterruptionEnded(false);
-    seen = stream.window(400ms, 800ms, true);
-    check(heard.is({{ActivityEvent::interruptionBegan, 0},
-              {ActivityEvent::interruptionEnded, 0}}),
-        "an end that advises no resuming is reported as that", heard.text());
-    otherAudioPlaying = false;
-    (void)stream.untilPlayed(recoveryLimit);
-
-    // An end that a later beginning overtook is still the system's word, so
-    // the host hears both in the order they came, whatever the sink did with
-    // the end: it takes no session from the app that has it again.
-    heard.events.clear();
-    postInterruptionBegan();
-    seen = stream.window(300ms, 400ms);
-    heard.events.clear();
-    postInterruptionEnded(true);
-    postInterruptionBegan();
-    seen = stream.window(400ms, 800ms, true);
-    check(heard.is({{ActivityEvent::interruptionEnded, 1},
-              {ActivityEvent::interruptionBegan, 0}}),
-        "an end that a new interruption overtook is reported, in order",
-        heard.text());
-    postInterruptionEnded(true);
-    (void)stream.untilPlayed(recoveryLimit);
-
-    // The output device going away is reported, in order with the rest; a
-    // device arriving is not a loss.
-    heard.events.clear();
-    postRouteChange(false);
-    seen = stream.window(300ms, 400ms, true);
-    check(heard.events.empty(), "a new output device is not reported",
-        heard.text());
-    postRouteChange(true);
-    seen = stream.window(300ms, 400ms, true);
-    check(heard.is({{ActivityEvent::routeLost, 0}}),
-        "the loss of the output device is reported once", heard.text());
-    stream.close();
-}
 
 /* The media mode keeps the audio session when the guest releases its stream,
  * as Android's output does after a few seconds without sound, so that the
@@ -2211,7 +2101,6 @@ void aPauseThatEndsDuringAnInterruptionStaysMuted()
     routeComesBack();
     otherAudioPlaying = false;
     const auto background = std::make_shared<AudioBackground>();
-    Heard heard(background);
     DeviceGuest guest(3600, background);
     check(guest.open(), "the guest's stream opens before the pause");
     auto seen = guest.window(500ms, 1000ms);
@@ -2229,9 +2118,6 @@ void aPauseThatEndsDuringAnInterruptionStaysMuted()
             seen.nominal(),
         "an interruption during the pause takes no session and plays nothing",
         seen.text());
-    check(heard.is({{ActivityEvent::started, 0},
-              {ActivityEvent::interruptionBegan, 0}}),
-        "and is reported", heard.text());
 
     background->setMode(BackgroundMode::front);
     seen = guest.window(400ms, 1500ms);
@@ -2520,7 +2406,6 @@ int main(int argc, char** argv)
         {"aConnectionThatRaisesLeavesNoObserverBehind", aConnectionThatRaisesLeavesNoObserverBehind},
         {"refusedActivationAtStartIsTriedAgain", refusedActivationAtStartIsTriedAgain},
         {"aSessionThatNeverActivatesIsReported", aSessionThatNeverActivatesIsReported},
-        {"theHostHearsInterruptionsAndRouteLoss", theHostHearsInterruptionsAndRouteLoss},
         {"theMediaModeKeepsTheSessionAcrossAStreamRelease", theMediaModeKeepsTheSessionAcrossAStreamRelease},
         {"thePausedModePlaysNothingAndHoldsNoSession", thePausedModePlaysNothingAndHoldsNoSession},
         {"aPauseThatEndsDuringAnInterruptionStaysMuted", aPauseThatEndsDuringAnInterruptionStaysMuted},

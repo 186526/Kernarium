@@ -1052,9 +1052,9 @@ next. Paused plays nothing and holds no audio session while the device paces the
 guest on its clock, so the system can suspend the application; media keeps the
 audio session across a release of the stream until the guest is quiesced. The
 events are the stream's start, stop and release, a minute of digital silence and
-the sound that ends it, and, on iOS, the interruptions of the session and the
-loss of the route; they come in order on the sound thread, and the loader queues
-each to the main queue. Neither mode opens or closes the microphone, which the
+the sound that ends it; they come in order on the sound thread, and the loader
+queues each to the main queue. The application observes the interruptions of
+the session and the loss of the route from iOS itself. Neither mode opens or closes the microphone, which the
 application closes through `set_microphone`.
 [`darwin/device/audio/README.md`](../darwin/device/audio/README.md) owns the
 device side.

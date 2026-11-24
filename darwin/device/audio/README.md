@@ -149,11 +149,9 @@ returns promptly.
   by the sound thread after each change and before the event is reported, and
   read with one load. A reader never sees the stream of one moment with the
   silence of another; with no device the pair is released and sound.
-- `interruptionBegan` and `interruptionEnded` (the detail is 1 when the system
-  recommends resuming) report the system's word, in the order it came and
-  whatever the output does with it, and `routeLost` the loss of the device the
-  output played on. They exist where the system has an audio session (iOS);
-  macOS reports the stream's events only.
+- The system's interruptions and route changes are not events of the hub: the
+  application observes them from iOS, and the output acts on them as described
+  under Interruptions on iOS.
 
 ## Capture
 
@@ -235,7 +233,7 @@ and `guest-virtio-sound-delay` (a guest's `snd_pcm_delay()` against when its
 last period completes) cover the device. `UML_TEST_APPLE_AUDIO=ON` adds
 `apple-audio-playback`, `apple-audio-interruption` (on iOS 27, and
 `apple-audio-interruption-ios26` on iOS 26, the floor; they check the
-interruptions, the modes and the events the host hears) and
+interruptions and the modes) and
 `guest-virtio-sound-delay-host` (see
 [`../../../docs/testing.md`](../../../docs/testing.md)); a real interruption on
 a device comes from Kernarium's `AudioInterrupter` test application (see
