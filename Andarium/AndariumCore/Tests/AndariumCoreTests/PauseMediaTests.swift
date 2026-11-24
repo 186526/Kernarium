@@ -1,0 +1,2193 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import Foundation
+import Testing
+@testable import AndariumCore
+
+// MARK: Fakes
+
+/// One record of every call the controller makes on the effects, in order.
+@MainActor
+private final class Log {
+    var calls: [String] = []
+}
+
+@MainActor
+private final class PauseFake: PauseEffects {
+    let log: Log
+    var pendingResume: (@MainActor () -> Void)?
+    var resumesAtOnce = false
+    var flushDeadlines: [DispatchTime?] = []
+    var quiesceDeadlines: [DispatchTime?] = []
+    var readings: [UInt64?] = [5, 5]
+    private var reads = 0
+
+    init(_ log: Log) { self.log = log }
+
+    func holdGuestGPU() { log.calls.append("hold") }
+    func releaseGuestGPU() { log.calls.append("release") }
+    func flushGuest(until deadline: DispatchTime?) {
+        log.calls.append(deadline == nil ? "flush" : "flush-wait")
+        flushDeadlines.append(deadline)
+    }
+    func quiesceGuest(reason: String, until deadline: DispatchTime?) {
+        log.calls.append("quiesce(\(reason),\(deadline == nil ? "nowait" : "wait"))")
+        quiesceDeadlines.append(deadline)
+    }
+    func resumeGuest(finished: @escaping @MainActor () -> Void) {
+        log.calls.append("resume")
+        pendingResume = finished
+        if resumesAtOnce { finished() }
+    }
+    func suspendGuestResident(reason: String, finished: @escaping @MainActor () -> Void) {
+        log.calls.append("suspend(\(reason),resident)")
+        finished()
+    }
+    func guestProcessorTime() async -> UInt64? {
+        defer { reads += 1 }
+        return readings[min(reads, readings.count - 1)]
+    }
+}
+
+@MainActor
+private final class MediaFake: MediaBackgroundEffects {
+    let log: Log
+    var display: Bool? = true
+    /// False for a runtime that cannot say whether the display is on.
+    var readable = true
+    var armed: [TimeInterval] = []
+    var waitDeadlines: [DispatchTime] = []
+    var onWait: (() -> Void)?
+
+    init(_ log: Log) { self.log = log }
+
+    func armGuestGPUHold(after seconds: TimeInterval) {
+        armed.append(seconds)
+        log.calls.append("arm-hold(\(seconds))")
+    }
+    var guestDisplayActive: Bool? { readable ? display : nil }
+    func pressPowerKey() {
+        log.calls.append("power-key")
+        display = !(display ?? true)
+    }
+    func waitForGuestDisplayOff(until deadline: DispatchTime) -> Bool {
+        log.calls.append("wait-display-off")
+        waitDeadlines.append(deadline)
+        onWait?()
+        return display == false
+    }
+    func setPageCacheTrimming(_ enabled: Bool) { log.calls.append("trim(\(enabled))") }
+    func setBackgroundThrottle(_ enabled: Bool) { log.calls.append("throttle(\(enabled))") }
+    func setMicrophoneClosed(_ closed: Bool) { log.calls.append(closed ? "mic(closed)" : "mic(open)") }
+    func setAudioBackground(_ mode: AudioBackground) {
+        log.calls.append("audio(\(["front", "paused", "media"][mode.rawValue]))")
+    }
+    /// Every package a command was sent to, in order.
+    var dispatchedTo: [String] = []
+    /// Every operation a command asked, in order.
+    var ops: [AndroidMediaOp] = []
+    func dispatchMedia(_ op: AndroidMediaOp, package: String) {
+        dispatchedTo.append(package)
+        ops.append(op)
+        log.calls.append("dispatch(\(op.dispatchKeyword ?? "seek"))")
+    }
+}
+
+@MainActor
+private final class ManualHandle: PauseTimerHandle {
+    var cancelled = false
+    var fired = false
+    var onCancel: (() -> Void)?
+    func cancel() {
+        guard !cancelled else { return }
+        cancelled = true
+        if !fired { onCancel?() }
+    }
+}
+
+/// Timers that run when the test moves time, and a clock that moves with them.
+@MainActor
+private final class ManualTimers: PauseTimers {
+    private struct Entry {
+        var due: Double
+        var action: @MainActor () -> Void
+        var handle: ManualHandle
+    }
+    let log: Log
+    var now = 1_000.0
+    private var entries: [Entry] = []
+
+    init(_ log: Log) { self.log = log }
+
+    func schedule(after seconds: TimeInterval, _ action: @escaping @MainActor () -> Void) -> any PauseTimerHandle {
+        let handle = ManualHandle()
+        entries.append(Entry(due: now + seconds, action: action, handle: handle))
+        return handle
+    }
+
+    func keepScheduled(named name: String) -> any PauseTimerHandle {
+        log.calls.append("task:\(name)")
+        let handle = ManualHandle()
+        handle.onCancel = { [log] in log.calls.append("task-end:\(name)") }
+        return handle
+    }
+
+    var pending: Int { entries.filter { !$0.handle.cancelled }.count }
+
+    func advance(by seconds: Double) {
+        let target = now + seconds
+        while let next = entries.filter({ !$0.handle.cancelled && $0.due <= target }).min(by: { $0.due < $1.due }) {
+            now = max(now, next.due)
+            entries.removeAll { $0.handle === next.handle }
+            next.handle.fired = true
+            next.action()
+        }
+        now = target
+    }
+}
+
+@MainActor
+private final class Settings {
+    var mode = BackgroundMode.media
+    var run = MediaRunConditions()
+}
+
+// MARK: The rig
+
+@MainActor
+private struct Rig {
+    let controller: PauseController
+    let effects: PauseFake
+    let media: MediaFake
+    let timers: ManualTimers
+    let marker: PauseMarker
+    let log: Log
+    let settings: Settings
+    let clock: GuestRunClock
+
+    init(mode: BackgroundMode = .media) throws {
+        log = Log()
+        effects = PauseFake(log)
+        media = MediaFake(log)
+        timers = ManualTimers(log)
+        settings = Settings()
+        settings.mode = mode
+        clock = GuestRunClock()
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("andarium-pause-media-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        marker = PauseMarker(url: directory.appendingPathComponent("pause.json"))
+        let settings = settings
+        let timers = timers
+        controller = PauseController(
+            effects: effects, marker: marker, runClock: clock, spaceWait: { _ in },
+            media: MediaBackground(
+                effects: media, timers: timers, mode: { settings.mode }, run: { settings.run },
+                now: { timers.now }))
+        controller.guestDidStart()
+    }
+
+    var calls: [String] { log.calls }
+    var markerArmed: Bool { FileManager.default.fileExists(atPath: marker.url.path) }
+
+    /// Android plays `session` and its sound reaches the output.
+    func play(_ session: MediaSession = musicSession()) {
+        controller.mediaSessionDidChange(session)
+        controller.audioEvent(.outputStarted)
+    }
+
+    func clearCalls() { log.calls.removeAll() }
+
+    /// The edge with media playing, as most tests begin.
+    func leaveWhilePlaying() {
+        play()
+        controller.didEnterBackground()
+    }
+}
+
+// MARK: The edge
+
+@MainActor
+struct PauseMediaEdgeTests {
+    @Test func mediaThatPlaysKeepsTheGuestRunningInTheKeepRunningOrder() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        // The sink keeps the session; the hold's bound is armed before
+        // anything can wait; the screen goes off, and the hold lands after it;
+        // the storage is written back inside the edge's budget; then the
+        // guest is throttled, its cache trimmed and its microphone closed.
+        #expect(rig.calls == [
+            "audio(media)", "arm-hold(1.5)", "power-key", "wait-display-off", "hold", "flush-wait",
+            "trim(true)", "throttle(true)", "mic(closed)",
+        ])
+        #expect(rig.controller.phase == .media)
+        #expect(rig.markerArmed)
+        #expect(!rig.clock.isPaused)
+    }
+
+    @Test func theEdgesBudgetAndTheScreenWaitAreBounded() throws {
+        let rig = try Rig()
+        rig.play()
+        let began = DispatchTime.now()
+        rig.controller.didEnterBackground()
+        let flush = try #require(rig.effects.flushDeadlines.first ?? nil)
+        #expect(flush >= began + PauseController.edgeBudget)
+        #expect(flush <= began + PauseController.edgeBudget + .milliseconds(150))
+        // The screen gets 1.5 s at most, the same bound the hold has.
+        let wait = try #require(rig.media.waitDeadlines.first)
+        #expect(wait >= began + .milliseconds(1_500))
+        #expect(wait <= began + .milliseconds(1_650))
+        #expect(rig.media.armed == [1.5])
+    }
+
+    @Test func aScreenThatIsOffAlreadyIsLeftAlone() throws {
+        let rig = try Rig()
+        rig.media.display = false
+        rig.leaveWhilePlaying()
+        #expect(rig.calls == [
+            "audio(media)", "arm-hold(1.5)", "hold", "flush-wait", "trim(true)", "throttle(true)", "mic(closed)",
+        ])
+        rig.clearCalls()
+        rig.controller.willEnterForeground()
+        #expect(!rig.calls.contains("power-key"))
+    }
+
+    @Test func theReturnPressesThePowerKeyOnlyForADisplayThatIsOff() throws {
+        let on = try Rig()
+        on.leaveWhilePlaying()
+        // Something woke the screen meanwhile.
+        on.media.display = true
+        on.clearCalls()
+        on.controller.willEnterForeground()
+        #expect(!on.calls.contains("power-key"))
+        let off = try Rig()
+        off.leaveWhilePlaying()
+        off.clearCalls()
+        off.controller.willEnterForeground()
+        #expect(off.calls.contains("power-key"))
+        // A display that cannot be read is not turned off: the wait for it to
+        // go off ran out with the screen still on, and nothing says it is off.
+        let unknown = try Rig()
+        unknown.media.readable = false
+        unknown.leaveWhilePlaying()
+        #expect(unknown.calls.contains("power-key"))
+        unknown.clearCalls()
+        unknown.controller.willEnterForeground()
+        #expect(!unknown.calls.contains("power-key"))
+    }
+
+    @Test func aDisplayThatCannotBeReadIsTurnedOff() throws {
+        let rig = try Rig()
+        rig.media.display = nil
+        rig.leaveWhilePlaying()
+        #expect(rig.calls.contains("power-key"))
+    }
+
+    @Test func theHoldIsTakenWhetherOrNotTheScreenWentOff() throws {
+        let rig = try Rig()
+        rig.media.onWait = { rig.media.display = true }
+        rig.leaveWhilePlaying()
+        let order = rig.calls
+        #expect(order.firstIndex(of: "wait-display-off")! < order.firstIndex(of: "hold")!)
+        #expect(order.firstIndex(of: "hold")! < order.firstIndex(of: "flush-wait")!)
+        #expect(rig.controller.phase == .media)
+    }
+
+    @Test func noGuestNoEdge() throws {
+        let rig = try Rig()
+        rig.controller.guestDidEnd()
+        rig.clearCalls()
+        rig.controller.didEnterBackground()
+        #expect(rig.calls.isEmpty)
+    }
+
+    @Test func aSecondEdgeIsIgnored() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.clearCalls()
+        rig.controller.didEnterBackground()
+        #expect(rig.calls.isEmpty)
+    }
+
+    // MARK: What does not keep the guest
+
+    private func pauses(_ prepare: (Rig) -> Void) throws -> [String] {
+        let rig = try Rig()
+        prepare(rig)
+        rig.controller.didEnterBackground()
+        #expect(rig.controller.phase == .paused)
+        return rig.calls
+    }
+
+    private let plainPause = ["hold", "audio(paused)", "quiesce(background,wait)"]
+
+    @Test func thePauseModePausesWhateverPlays() throws {
+        let rig = try Rig(mode: .pause)
+        rig.play()
+        rig.controller.didEnterBackground()
+        #expect(rig.calls == plainPause)
+    }
+
+    @Test func theModesNotBuiltYetPauseToo() throws {
+        for mode in [BackgroundMode.pictureInPicture, .keepRunning] {
+            let rig = try Rig(mode: mode)
+            rig.play()
+            rig.controller.didEnterBackground()
+            #expect(rig.calls == plainPause)
+        }
+    }
+
+    @Test func aGameWithNoSessionPauses() throws {
+        #expect(try pauses { $0.controller.audioEvent(.outputStarted) } == plainPause)
+    }
+
+    @Test func aCallPauses() throws {
+        #expect(try pauses { $0.play(musicSession(usage: 2)) } == plainPause)
+    }
+
+    @Test func castingPauses() throws {
+        #expect(try pauses { $0.play(musicSession(playbackType: 2)) } == plainPause)
+    }
+
+    /// A session that says it plays with no sound, or with sixty seconds of
+    /// silence, has been seen playing: it pauses as media does that stopped,
+    /// with its card.
+    private let cardPause = [
+        "arm-hold(1.5)", "power-key", "wait-display-off", "hold", "audio(paused)", "quiesce(background,wait)",
+    ]
+
+    @Test func aSessionThatSaysPlayingAndWasNeverHeardPausesPlain() throws {
+        #expect(try pauses { $0.controller.mediaSessionDidChange(musicSession()) } == plainPause)
+    }
+
+    @Test func aSessionStuckPlayingAfterItWasHeardPausesWithItsCard() throws {
+        #expect(try pauses {
+            $0.play()
+            $0.controller.audioEvent(.outputStopped)
+            $0.timers.now += 4
+        } == cardPause)
+    }
+
+    @Test func aLongTrackPausedAfterFifteenMinutesKeepsItsCardAtTheEdge() throws {
+        #expect(try pauses {
+            $0.play()
+            $0.timers.now += 900
+            $0.controller.mediaSessionDidChange(musicSession(state: 2))
+            $0.controller.audioEvent(.outputStopped)
+            $0.timers.now += 30
+        } == cardPause)
+    }
+
+    @Test func mediaThatStoppedTwentyMinutesAgoHasNoCardAndWakesNothing() throws {
+        let rig = try Rig()
+        rig.play()
+        rig.controller.audioEvent(.outputStopped)
+        rig.timers.now += 1_200
+        // The guest still says PLAYING: stuck, not playing.
+        rig.controller.didEnterBackground()
+        #expect(rig.calls == plainPause)
+        rig.clearCalls()
+        rig.controller.remoteCommand(.play)
+        #expect(rig.calls.isEmpty)
+    }
+
+    @Test func aStreamSilentForSixtySecondsPausesWithItsCard() throws {
+        #expect(try pauses { $0.play(); $0.controller.audioEvent(.silence) } == cardPause)
+    }
+
+    @Test func aRunThatIsNotNormalPauses() throws {
+        #expect(try pauses { $0.play(); $0.settings.run = MediaRunConditions(normalRun: false) } == plainPause)
+        #expect(try pauses { $0.play(); $0.settings.run = MediaRunConditions(booted: false) } == plainPause)
+        #expect(try pauses { $0.play(); $0.settings.run = MediaRunConditions(stopping: true) } == plainPause)
+        #expect(try pauses { $0.play(); $0.settings.run = MediaRunConditions(shuttingDown: true) } == plainPause)
+    }
+
+    @Test func aStreamThatStoppedLongAgoPausesButOneThatStoppedJustNowDoesNot() throws {
+        let stale = try Rig()
+        stale.play()
+        stale.controller.audioEvent(.outputStopped)
+        stale.timers.now += 3.5
+        stale.controller.didEnterBackground()
+        #expect(stale.controller.phase == .paused)
+        let fresh = try Rig()
+        fresh.play()
+        fresh.controller.audioEvent(.outputStopped)
+        fresh.timers.now += 2.5
+        fresh.controller.didEnterBackground()
+        #expect(fresh.controller.phase == .media)
+    }
+
+    @Test func aGuestPausedForSpaceKeepsNoMedia() async throws {
+        let rig = try Rig()
+        rig.play()
+        #expect(rig.controller.beginSpacePause())
+        rig.clearCalls()
+        rig.controller.didEnterBackground()
+        #expect(rig.calls == ["hold", "audio(paused)"])
+        #expect(rig.controller.phase == .paused)
+    }
+
+    // MARK: Media that was paused at the edge
+
+    @Test func pausedMediaWithACardPausesAfterTurningTheScreenOff() throws {
+        let rig = try Rig()
+        rig.play()
+        rig.controller.mediaSessionDidChange(musicSession(state: 2))
+        rig.controller.audioEvent(.outputReleased)
+        rig.timers.now += 60
+        rig.clearCalls()
+        rig.controller.didEnterBackground()
+        #expect(rig.calls == [
+            "arm-hold(1.5)", "power-key", "wait-display-off", "hold", "audio(paused)", "quiesce(background,wait)",
+        ])
+        #expect(rig.controller.phase == .paused)
+        #expect(rig.markerArmed)
+        #expect(rig.clock.isPaused)
+    }
+
+    @Test func aCardOlderThanTenMinutesIsPlainPause() throws {
+        let rig = try Rig()
+        rig.play()
+        rig.controller.mediaSessionDidChange(musicSession(state: 2))
+        rig.controller.audioEvent(.outputReleased)
+        rig.timers.now += 601
+        rig.clearCalls()
+        rig.controller.didEnterBackground()
+        #expect(rig.calls == plainPause)
+    }
+
+    @Test func aPausedSessionThatNeverPlayedHasNoCardToKeep() throws {
+        let rig = try Rig()
+        rig.controller.mediaSessionDidChange(musicSession(state: 2))
+        rig.controller.didEnterBackground()
+        #expect(rig.calls == plainPause)
+    }
+
+    // MARK: The return
+
+    @Test func theReturnFromKeptMediaRestoresWhatTheEdgeChanged() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.clearCalls()
+        rig.controller.willEnterForeground()
+        // Full speed first; the output plays as before; the hold goes; the
+        // screen, which needs the GPU and a running guest, comes last, and
+        // the microphone with it. No resume: the guest never paused.
+        #expect(rig.calls == ["throttle(false)", "trim(false)", "audio(front)", "release", "power-key", "mic(open)"])
+        #expect(rig.controller.phase == .foreground)
+        #expect(!rig.markerArmed)
+        #expect(rig.controller.guestIsAwake)
+    }
+
+    @Test func theReturnAfterTheMediaEndedResumesTheGuestThenRestores() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.controller.mediaSessionDidChange(musicSession(state: 2))
+        rig.timers.advance(by: 11)
+        #expect(rig.controller.phase == .paused)
+        rig.clearCalls()
+        rig.controller.willEnterForeground()
+        #expect(rig.calls == ["audio(front)", "release", "resume"])
+        #expect(rig.markerArmed)
+        rig.effects.pendingResume?()
+        #expect(rig.calls == ["audio(front)", "release", "resume", "power-key", "mic(open)"])
+        #expect(!rig.markerArmed)
+        #expect(!rig.clock.isPaused)
+    }
+
+    @Test func thePauseModeReturnSetsTheOutputBackToFront() throws {
+        let rig = try Rig(mode: .pause)
+        rig.controller.didEnterBackground()
+        rig.clearCalls()
+        rig.controller.willEnterForeground()
+        #expect(rig.calls == ["audio(front)", "release", "resume"])
+    }
+
+    @Test func aControllerWithNoMediaIsAsItWas() throws {
+        let log = Log()
+        let effects = PauseFake(log)
+        let marker = PauseMarker(url: FileManager.default.temporaryDirectory
+            .appendingPathComponent("andarium-no-media-\(UUID().uuidString)/pause.json"))
+        let controller = PauseController(effects: effects, marker: marker, spaceWait: { _ in })
+        controller.guestDidStart()
+        controller.mediaSessionDidChange(musicSession())
+        controller.audioEvent(.outputStarted)
+        controller.audioEvent(.interruptionBegan)
+        controller.remoteCommand(.play)
+        controller.didEnterBackground()
+        #expect(log.calls == ["hold", "quiesce(background,wait)"])
+        #expect(controller.mediaState == MediaState())
+        #expect(controller.phase == .paused)
+        controller.willEnterForeground()
+        #expect(log.calls == ["hold", "quiesce(background,wait)", "release", "resume"])
+    }
+}
+
+// MARK: Behind the edge
+
+@MainActor
+struct PauseMediaGraceTests {
+    @Test func theGuestPausesTenSecondsAfterTheMediaStops() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.clearCalls()
+        rig.controller.mediaSessionDidChange(musicSession(state: 2))
+        #expect(rig.calls == ["task:media-grace"])
+        rig.timers.advance(by: 9.9)
+        #expect(rig.controller.phase == .media)
+        #expect(!rig.calls.contains { $0.hasPrefix("quiesce") })
+        rig.timers.advance(by: 0.2)
+        // Full speed first, so that the quiesce is not throttled; the sink
+        // lets go of the session; the storage is written back with the whole
+        // budget; the assertion ends after it.
+        #expect(rig.calls == [
+            "task:media-grace", "throttle(false)", "trim(false)", "audio(paused)", "quiesce(media ended,wait)",
+            "task-end:media-grace",
+        ])
+        #expect(rig.controller.phase == .paused)
+        #expect(rig.clock.isPaused)
+        #expect(rig.markerArmed)
+        #expect(rig.timers.pending == 0)
+    }
+
+    @Test func theQuiesceGetsTheWholeBudgetFromItsOwnStart() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.controller.mediaSessionDidChange(musicSession(state: 2))
+        let began = DispatchTime.now()
+        rig.timers.advance(by: 11)
+        let deadline = try #require(rig.effects.quiesceDeadlines.last ?? nil)
+        #expect(deadline >= began + PauseController.edgeBudget)
+        #expect(deadline <= began + PauseController.edgeBudget + .milliseconds(150))
+    }
+
+    @Test func bufferingAndConnectingGetTwentyFiveSeconds() throws {
+        for waiting in [AndroidPlayback.buffering, AndroidPlayback.connecting] {
+            let rig = try Rig()
+            rig.leaveWhilePlaying()
+            rig.controller.mediaSessionDidChange(musicSession(state: waiting))
+            rig.controller.audioEvent(.outputReleased)
+            rig.timers.advance(by: 24.9)
+            #expect(rig.controller.phase == .media, "\(waiting)")
+            rig.timers.advance(by: 0.2)
+            #expect(rig.controller.phase == .paused, "\(waiting)")
+        }
+    }
+
+    @Test func mediaThatPlaysAgainEndsTheGrace() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.controller.mediaSessionDidChange(musicSession(state: 2))
+        rig.timers.advance(by: 6)
+        rig.clearCalls()
+        rig.controller.mediaSessionDidChange(musicSession(state: 3))
+        #expect(rig.calls == ["task-end:media-grace"])
+        rig.timers.advance(by: 60)
+        #expect(rig.controller.phase == .media)
+        #expect(!rig.calls.contains { $0.hasPrefix("quiesce") })
+    }
+
+    @Test func repeatedLooksDoNotMoveTheEndOfTheGrace() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.controller.mediaSessionDidChange(musicSession(state: 2))
+        rig.timers.advance(by: 5)
+        rig.controller.mediaSessionDidChange(musicSession(state: 2))
+        rig.controller.audioEvent(.outputReleased)
+        rig.timers.advance(by: 4.9)
+        #expect(rig.controller.phase == .media)
+        rig.timers.advance(by: 0.2)
+        #expect(rig.controller.phase == .paused)
+        #expect(rig.calls.filter { $0 == "task:media-grace" }.count == 1)
+    }
+
+    @Test func aGraceThatBecomesLongerCountsFromTheLoss() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.controller.audioEvent(.outputReleased)
+        // Lost at once; ten seconds, since the session plays.
+        rig.timers.advance(by: 6)
+        rig.controller.mediaSessionDidChange(musicSession(state: AndroidPlayback.buffering))
+        rig.timers.advance(by: 18.9)
+        #expect(rig.controller.phase == .media)
+        rig.timers.advance(by: 0.2)
+        #expect(rig.controller.phase == .paused)
+    }
+
+    @Test func aGraceThatBecomesShorterCountsFromTheLoss() throws {
+        let rig = try Rig()
+        rig.play(musicSession(state: AndroidPlayback.buffering))
+        rig.controller.didEnterBackground()
+        rig.controller.audioEvent(.outputReleased)
+        rig.timers.advance(by: 12)
+        #expect(rig.controller.phase == .media)
+        // It has already waited longer than the shorter grace allows.
+        rig.controller.mediaSessionDidChange(musicSession(state: 2))
+        rig.timers.advance(by: 0.1)
+        #expect(rig.controller.phase == .paused)
+    }
+
+    @Test func aReleasedOutputStartsTheGrace() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.clearCalls()
+        rig.controller.audioEvent(.outputReleased)
+        #expect(rig.calls == ["task:media-grace"])
+        rig.timers.advance(by: 10.1)
+        #expect(rig.controller.phase == .paused)
+    }
+
+    @Test func aStoppedStreamHasThreeSecondsBeforeTheGraceStarts() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.clearCalls()
+        rig.controller.audioEvent(.outputStopped)
+        rig.timers.advance(by: 2.9)
+        #expect(rig.calls.isEmpty)
+        rig.timers.advance(by: 0.3)
+        #expect(rig.calls == ["task:media-grace"])
+        // The guest pauses about thirteen seconds after the sound stopped.
+        rig.timers.advance(by: 9.7)
+        #expect(rig.controller.phase == .media)
+        rig.timers.advance(by: 0.3)
+        #expect(rig.controller.phase == .paused)
+    }
+
+    @Test func aStreamThatStartsAgainInTheWindowCancelsTheLook() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.controller.audioEvent(.outputStopped)
+        rig.timers.advance(by: 1)
+        rig.controller.audioEvent(.outputStarted)
+        rig.timers.advance(by: 60)
+        #expect(rig.controller.phase == .media)
+        #expect(!rig.calls.contains("task:media-grace"))
+    }
+
+    @Test func sixtySecondsOfSilenceStartTheGraceAndSoundEndsIt() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.clearCalls()
+        rig.controller.audioEvent(.silence)
+        #expect(rig.calls == ["task:media-grace"])
+        rig.timers.advance(by: 5)
+        rig.controller.audioEvent(.sound)
+        #expect(rig.calls == ["task:media-grace", "task-end:media-grace"])
+        rig.timers.advance(by: 60)
+        #expect(rig.controller.phase == .media)
+    }
+
+    @Test func aStreamThatReopensDuringTheGraceDoesNotEndIt() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.controller.audioEvent(.silence)
+        rig.clearCalls()
+        // A stream opening is not sound: the guest that reopens it inside
+        // the grace is quiesced when the grace runs out.
+        rig.timers.advance(by: 4)
+        rig.controller.audioEvent(.outputStopped)
+        rig.controller.audioEvent(.outputStarted)
+        rig.timers.advance(by: 4)
+        rig.controller.audioEvent(.outputReleased)
+        rig.controller.audioEvent(.outputStarted)
+        #expect(rig.controller.phase == .media)
+        #expect(!rig.calls.contains("task-end:media-grace"))
+        rig.timers.advance(by: 2.1)
+        #expect(rig.controller.phase == .paused)
+        #expect(rig.calls.contains("quiesce(media ended,wait)"))
+    }
+
+    @Test func aStreamAudibleFromItsFirstSampleReplacingASilentOneEndsTheGrace() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.controller.audioEvent(.silence)
+        rig.timers.advance(by: 3)
+        rig.controller.audioEvent(.outputStopped)
+        rig.controller.audioEvent(.outputStarted)
+        rig.clearCalls()
+        // The replacing stream is audible: the runtime says sound at once.
+        rig.timers.advance(by: 3)
+        rig.controller.audioEvent(.sound)
+        #expect(rig.calls == ["task-end:media-grace"])
+        rig.timers.advance(by: 120)
+        #expect(rig.controller.phase == .media)
+        #expect(!rig.calls.contains { $0.hasPrefix("quiesce") })
+    }
+
+    @Test func musicAfterAMutedGameIsKeptOnceItsSoundIsReported() throws {
+        let rig = try Rig()
+        // A muted game's stream was reported silent in front and released.
+        rig.play(musicSession(package: "com.example.game", usage: 1))
+        rig.controller.audioEvent(.silence)
+        rig.controller.audioEvent(.outputStopped)
+        rig.controller.audioEvent(.outputReleased)
+        rig.timers.advance(by: 300)
+        // Music plays on a stream that opens later; the runtime says sound at
+        // its first audible period, and the person leaves.
+        rig.play(musicSession())
+        rig.controller.audioEvent(.sound)
+        rig.timers.advance(by: 10)
+        rig.controller.didEnterBackground()
+        #expect(rig.controller.phase == .media)
+        rig.timers.advance(by: 120)
+        #expect(rig.controller.phase == .media)
+        // Without the sound event the output is still the muted game's.
+        let silent = try Rig()
+        silent.play(musicSession(package: "com.example.game"))
+        silent.controller.audioEvent(.silence)
+        silent.controller.audioEvent(.outputReleased)
+        silent.play(musicSession())
+        silent.controller.didEnterBackground()
+        #expect(silent.controller.phase == .paused)
+    }
+
+    @Test func anEdgeAtTheBoundaryOfTheSoundWindowStillEndsWithTheGrace() throws {
+        let rig = try Rig()
+        rig.play()
+        rig.controller.audioEvent(.outputStopped)
+        rig.timers.now += 3
+        rig.controller.didEnterBackground()
+        #expect(rig.controller.phase == .media)
+        // The stream qualified at the boundary; nothing else will look again.
+        rig.timers.advance(by: 60)
+        #expect(rig.controller.phase == .paused)
+    }
+
+    @Test func theSoundWindowMayEndWhileTheEdgeWaitsForTheScreen() throws {
+        let rig = try Rig()
+        rig.play()
+        rig.controller.audioEvent(.outputStopped)
+        rig.timers.now += 2
+        // The wait for the screen takes the rest of the window.
+        rig.media.onWait = { rig.timers.now += 2 }
+        rig.controller.didEnterBackground()
+        #expect(rig.controller.phase == .media)
+        #expect(rig.calls.last == "task:media-grace")
+    }
+
+    @Test func aRunThatStopsBehindTheEdgeStartsTheGrace() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.clearCalls()
+        rig.settings.run = MediaRunConditions(shuttingDown: true)
+        rig.controller.mediaSessionDidChange(musicSession())
+        #expect(rig.calls == ["task:media-grace"])
+    }
+
+    @Test func theVerdictIsAvailableToTheApplication() throws {
+        let rig = try Rig()
+        #expect(rig.controller.mediaVerdict == .refuse(.noSession))
+        rig.play()
+        #expect(rig.controller.mediaVerdict == .keep)
+        rig.controller.audioEvent(.silence)
+        #expect(rig.controller.mediaVerdict == .refuse(.silent))
+    }
+
+    @Test func theGuestCanBeAskedInTheForegroundAndWhileKept() throws {
+        let rig = try Rig()
+        #expect(rig.controller.guestCanBeAsked && rig.controller.guestIsAwake)
+        rig.leaveWhilePlaying()
+        #expect(rig.controller.guestCanBeAsked)
+        #expect(!rig.controller.guestIsAwake)
+        rig.controller.mediaSessionDidChange(musicSession(state: 2))
+        rig.timers.advance(by: 11)
+        #expect(!rig.controller.guestCanBeAsked)
+    }
+
+    // MARK: Interruptions and routes
+
+    @Test func anInterruptionInTheForegroundPausesAndItsEndPlaysAgain() throws {
+        let rig = try Rig()
+        rig.play()
+        rig.clearCalls()
+        rig.controller.audioEvent(.interruptionBegan)
+        #expect(rig.calls == ["dispatch(pause)"])
+        rig.controller.audioEvent(.interruptionEnded(shouldResume: true))
+        #expect(rig.calls == ["dispatch(pause)", "dispatch(play)"])
+    }
+
+    @Test func anInterruptionThatShouldNotResumeDoesNot() throws {
+        let rig = try Rig()
+        rig.play()
+        rig.controller.audioEvent(.interruptionBegan)
+        rig.clearCalls()
+        rig.controller.audioEvent(.interruptionEnded(shouldResume: false))
+        #expect(rig.calls.isEmpty)
+        // And the end that follows is nobody's to answer.
+        rig.controller.audioEvent(.interruptionEnded(shouldResume: true))
+        #expect(rig.calls.isEmpty)
+    }
+
+    @Test func anInterruptionOfNothingThatPlaysChangesNothing() throws {
+        let rig = try Rig()
+        rig.controller.mediaSessionDidChange(musicSession(state: 2))
+        rig.controller.audioEvent(.interruptionBegan)
+        rig.controller.audioEvent(.interruptionEnded(shouldResume: true))
+        #expect(rig.calls.isEmpty)
+        let game = try Rig()
+        game.play(musicSession(usage: 14))
+        game.controller.audioEvent(.interruptionBegan)
+        #expect(game.calls.isEmpty)
+    }
+
+    @Test func anInterruptionBehindTheEdgePausesTheGuestAtOnceUnderAnAssertion() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.clearCalls()
+        rig.controller.audioEvent(.interruptionBegan)
+        #expect(rig.calls == [
+            "dispatch(pause)", "task:media-quiesce", "throttle(false)", "trim(false)", "audio(paused)",
+            "quiesce(interruption,wait)", "task-end:media-quiesce",
+        ])
+        #expect(rig.controller.phase == .paused)
+        #expect(rig.timers.pending == 0)
+    }
+
+    @Test func itsEndWakesTheGuestFirstThenPlays() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.controller.audioEvent(.interruptionBegan)
+        rig.clearCalls()
+        rig.controller.audioEvent(.interruptionEnded(shouldResume: true))
+        // It waits a moment for another interruption that may follow at once.
+        #expect(rig.calls.isEmpty)
+        rig.timers.advance(by: 0.6)
+        #expect(rig.calls == ["task:media-remote", "audio(media)", "resume"])
+        rig.effects.pendingResume?()
+        #expect(rig.calls.last == "dispatch(play)")
+        rig.controller.audioEvent(.outputStarted)
+        #expect(rig.controller.phase == .media)
+    }
+
+    @Test func anEndThatANewerInterruptionOvertookDoesNotWakeAndQuiesceTheGuest() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.controller.audioEvent(.interruptionBegan)
+        rig.clearCalls()
+        rig.controller.audioEvent(.interruptionEnded(shouldResume: true))
+        rig.controller.audioEvent(.interruptionBegan)
+        rig.timers.advance(by: 5)
+        #expect(rig.calls.isEmpty)
+        #expect(rig.controller.phase == .paused)
+        // The newer interruption's end is the one that plays.
+        rig.controller.audioEvent(.interruptionEnded(shouldResume: true))
+        rig.timers.advance(by: 0.6)
+        #expect(rig.calls == ["task:media-remote", "audio(media)", "resume"])
+    }
+
+    @Test func anEndThatArrivesBeforeTheForegroundResumeFinishesStillPlays() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.controller.audioEvent(.interruptionBegan)
+        rig.controller.willEnterForeground()
+        #expect(!rig.controller.guestCanBeAsked)
+        rig.clearCalls()
+        rig.controller.audioEvent(.interruptionEnded(shouldResume: true))
+        // The guest is still coming back: nothing can be asked of it yet.
+        #expect(rig.calls.isEmpty)
+        rig.effects.pendingResume?()
+        #expect(rig.calls.filter { $0 == "dispatch(play)" }.count == 1)
+        #expect(rig.media.dispatchedTo.last == "com.example.music")
+        // And only once.
+        rig.controller.audioEvent(.interruptionEnded(shouldResume: true))
+        #expect(rig.calls.filter { $0 == "dispatch(play)" }.count == 1)
+    }
+
+    @Test func anEndThatWaitedBehindTheEdgeAndFiresAfterTheReturnStillPlays() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.controller.audioEvent(.interruptionBegan)
+        rig.controller.audioEvent(.interruptionEnded(shouldResume: true))
+        rig.controller.willEnterForeground()
+        rig.clearCalls()
+        rig.timers.advance(by: 0.6)
+        #expect(rig.calls.isEmpty)
+        rig.effects.pendingResume?()
+        #expect(rig.calls.filter { $0 == "dispatch(play)" }.count == 1)
+    }
+
+    @Test func aNewInterruptionWhileTheEndWaitsForTheResumeInheritsIt() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.controller.audioEvent(.interruptionBegan)
+        rig.controller.willEnterForeground()
+        rig.controller.audioEvent(.interruptionEnded(shouldResume: true))
+        rig.controller.audioEvent(.interruptionBegan)
+        rig.clearCalls()
+        rig.effects.pendingResume?()
+        // The newer interruption has not ended: nothing plays yet.
+        #expect(!rig.calls.contains("dispatch(play)"))
+        rig.controller.audioEvent(.interruptionEnded(shouldResume: true))
+        #expect(rig.calls.filter { $0 == "dispatch(play)" }.count == 1)
+    }
+
+    @Test func aPauseOrStopAfterTheEndCancelsThePlayWaitingForTheResume() throws {
+        for command in [RemoteCommand.pause, .stop] {
+            let rig = try Rig()
+            rig.play(musicSession(actions: [.play, .pause, .stop]))
+            rig.controller.didEnterBackground()
+            rig.controller.audioEvent(.interruptionBegan)
+            rig.controller.willEnterForeground()
+            rig.controller.audioEvent(.interruptionEnded(shouldResume: true))
+            // The person asks for it to stay paused before the guest is back.
+            rig.controller.remoteCommand(command)
+            rig.clearCalls()
+            rig.effects.pendingResume?()
+            #expect(!rig.calls.contains("dispatch(play)"), "\(command)")
+        }
+    }
+
+    @Test func aPauseAfterTheEndCancelsTheWaitBehindTheEdgeToo() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.controller.audioEvent(.interruptionBegan)
+        rig.controller.audioEvent(.interruptionEnded(shouldResume: true))
+        rig.controller.remoteCommand(.pause)
+        rig.clearCalls()
+        rig.timers.advance(by: 5)
+        #expect(rig.calls.isEmpty)
+        #expect(rig.timers.pending == 0)
+    }
+
+    @Test func aRouteLostAfterTheEndCancelsThePlayToo() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.controller.audioEvent(.interruptionBegan)
+        rig.controller.willEnterForeground()
+        rig.controller.audioEvent(.interruptionEnded(shouldResume: true))
+        // Headphones unplugged before the guest is back: nothing plays by
+        // itself afterwards.
+        rig.controller.audioEvent(.routeLost)
+        rig.clearCalls()
+        rig.effects.pendingResume?()
+        #expect(!rig.calls.contains("dispatch(play)"))
+    }
+
+    @Test func aPlayLeftWaitingForTheResumeIsDroppedAtTheNextBackgroundEdge() throws {
+        // The person returns and leaves again before the resume finishes, with
+        // the session paused: the resume that finishes in the paused phase must
+        // not leave the Play for an unrelated return an hour later.
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.controller.audioEvent(.interruptionBegan)
+        rig.controller.willEnterForeground()
+        rig.controller.audioEvent(.interruptionEnded(shouldResume: true))
+        rig.controller.mediaSessionDidChange(musicSession(state: 2))
+        rig.controller.didEnterBackground()
+        rig.effects.pendingResume?()
+        rig.timers.advance(by: 3_600)
+        rig.clearCalls()
+        rig.controller.willEnterForeground()
+        rig.effects.pendingResume?()
+        #expect(!rig.calls.contains("dispatch(play)"))
+        #expect(rig.media.ops.filter { $0 == .play }.isEmpty)
+    }
+
+    @Test func aPlayWaitingForTheResumeIsDroppedAtAnEdgeEvenIfTheGuestIsBackSoon() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.controller.audioEvent(.interruptionBegan)
+        rig.controller.willEnterForeground()
+        rig.controller.audioEvent(.interruptionEnded(shouldResume: true))
+        // Out and back again inside the resume window.
+        rig.controller.didEnterBackground()
+        rig.controller.willEnterForeground()
+        rig.clearCalls()
+        rig.effects.pendingResume?()
+        #expect(!rig.calls.contains("dispatch(play)"))
+    }
+
+    @Test func aWaitingPlayIsSpentByTheResumeItWaitedFor() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.controller.audioEvent(.interruptionBegan)
+        rig.controller.willEnterForeground()
+        rig.controller.audioEvent(.interruptionEnded(shouldResume: true))
+        rig.effects.pendingResume?()
+        #expect(rig.media.ops.filter { $0 == .play }.count == 1)
+        // A later interruption that is pausing nothing, and a later resume,
+        // play nothing by that end.
+        rig.controller.mediaSessionDidChange(musicSession(state: 2))
+        rig.controller.audioEvent(.outputStopped)
+        rig.timers.now += 60
+        rig.controller.audioEvent(.interruptionBegan)
+        rig.controller.audioEvent(.interruptionEnded(shouldResume: true))
+        #expect(rig.media.ops.filter { $0 == .play }.count == 1)
+    }
+
+    @Test func anInterruptionDoesNotReplayMusicThePersonAlreadyPaused() throws {
+        // The person paused in the Android app: the stream stopped and was
+        // released, and the session was not read again, so it still says
+        // PLAYING. Ten minutes later a call comes and goes.
+        let rig = try Rig()
+        rig.play()
+        rig.controller.audioEvent(.outputStopped)
+        rig.controller.audioEvent(.outputReleased)
+        rig.timers.now += 600
+        rig.clearCalls()
+        rig.controller.audioEvent(.interruptionBegan)
+        rig.controller.audioEvent(.interruptionEnded(shouldResume: true))
+        rig.timers.advance(by: 5)
+        #expect(rig.calls.isEmpty)
+        // Nor does a lost route send a pause to what does not play.
+        rig.controller.audioEvent(.routeLost)
+        #expect(rig.calls.isEmpty)
+        // And behind the edge the guest stays as the edge left it.
+        let behind = try Rig()
+        behind.play()
+        behind.controller.audioEvent(.outputStopped)
+        behind.controller.audioEvent(.outputReleased)
+        behind.controller.didEnterBackground()
+        behind.timers.advance(by: 600)
+        behind.clearCalls()
+        behind.controller.audioEvent(.interruptionBegan)
+        behind.controller.audioEvent(.interruptionEnded(shouldResume: true))
+        behind.timers.advance(by: 5)
+        #expect(behind.calls.isEmpty)
+    }
+
+    @Test func aFreshReadOfAPlayingSessionIsEvidenceItPlays() throws {
+        let rig = try Rig()
+        rig.play()
+        rig.controller.audioEvent(.outputStopped)
+        rig.controller.audioEvent(.outputReleased)
+        rig.timers.now += 600
+        // The session is read again after the stream ended and still plays
+        // (buffering, say): it is playing, and the interruption pauses it.
+        rig.controller.mediaSessionDidChange(musicSession(state: AndroidPlayback.buffering))
+        rig.clearCalls()
+        rig.controller.audioEvent(.interruptionBegan)
+        #expect(rig.calls == ["dispatch(pause)"])
+        rig.controller.audioEvent(.interruptionEnded(shouldResume: true))
+        #expect(rig.calls == ["dispatch(pause)", "dispatch(play)"])
+    }
+
+    @Test func anInterruptionRightAfterTheStreamReleasedStillQuiescesTheGuest() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.controller.audioEvent(.outputReleased)
+        rig.clearCalls()
+        // The session still says PLAYING: the interruption stops it at once.
+        rig.controller.audioEvent(.interruptionBegan)
+        #expect(rig.calls.contains("dispatch(pause)"))
+        #expect(rig.calls.contains("quiesce(interruption,wait)"))
+        #expect(rig.controller.phase == .paused)
+        let front = try Rig()
+        front.play()
+        front.controller.audioEvent(.outputReleased)
+        front.clearCalls()
+        front.controller.audioEvent(.interruptionBegan)
+        #expect(front.calls == ["dispatch(pause)"])
+        let route = try Rig()
+        route.play()
+        route.controller.audioEvent(.outputReleased)
+        route.clearCalls()
+        route.controller.audioEvent(.routeLost)
+        #expect(route.calls == ["dispatch(pause)"])
+    }
+
+    @Test func anInterruptionThatNeverEndedDoesNotPlayLaterMediaByItself() throws {
+        // In front: the first interruption paused the media and its end never
+        // came; the person paused again; a later interruption found nothing
+        // playing, so its end plays nothing.
+        let rig = try Rig()
+        rig.play()
+        rig.controller.audioEvent(.interruptionBegan)
+        rig.controller.mediaSessionDidChange(musicSession(state: 2))
+        rig.controller.audioEvent(.outputStopped)
+        rig.timers.now += 10
+        rig.clearCalls()
+        rig.controller.audioEvent(.interruptionBegan)
+        rig.controller.audioEvent(.interruptionEnded(shouldResume: true))
+        rig.timers.advance(by: 5)
+        #expect(rig.calls.isEmpty)
+        // And behind the edge, where the guest is paused already.
+        let behind = try Rig()
+        behind.leaveWhilePlaying()
+        behind.controller.audioEvent(.interruptionBegan)
+        behind.timers.now += 10
+        behind.clearCalls()
+        behind.controller.audioEvent(.interruptionBegan)
+        behind.controller.audioEvent(.interruptionEnded(shouldResume: true))
+        behind.timers.advance(by: 5)
+        #expect(behind.calls.isEmpty)
+    }
+
+    @Test func anInterruptionPlaysOnlyTheSessionItPaused() throws {
+        let front = try Rig()
+        front.play()
+        front.controller.audioEvent(.interruptionBegan)
+        front.controller.mediaSessionDidChange(musicSession(package: "com.example.other", state: 2))
+        front.clearCalls()
+        front.controller.audioEvent(.interruptionEnded(shouldResume: true))
+        #expect(front.calls.isEmpty)
+        let behind = try Rig()
+        behind.leaveWhilePlaying()
+        behind.controller.audioEvent(.interruptionBegan)
+        // Another app's media is the session when the interruption ends.
+        behind.play(musicSession(package: "com.example.other"))
+        behind.clearCalls()
+        behind.controller.audioEvent(.interruptionEnded(shouldResume: true))
+        behind.timers.advance(by: 1)
+        #expect(behind.calls.isEmpty)
+        #expect(behind.media.dispatchedTo == ["com.example.music"])
+    }
+
+    @Test func anInterruptionThatEndsInThePauseModeWakesNothing() throws {
+        let rig = try Rig()
+        rig.play()
+        rig.controller.audioEvent(.interruptionBegan)
+        rig.settings.mode = .pause
+        rig.controller.didEnterBackground()
+        rig.clearCalls()
+        rig.controller.audioEvent(.interruptionEnded(shouldResume: true))
+        #expect(rig.calls.isEmpty)
+    }
+
+    @Test func aRouteLostPausesWhileAnythingPlays() throws {
+        let rig = try Rig()
+        rig.play()
+        rig.clearCalls()
+        rig.controller.audioEvent(.routeLost)
+        #expect(rig.calls == ["dispatch(pause)"])
+        // Not an interruption: nothing plays again by itself.
+        rig.controller.audioEvent(.interruptionEnded(shouldResume: true))
+        #expect(rig.calls == ["dispatch(pause)"])
+    }
+
+    @Test func aRouteLostBehindTheEdgePausesAndTheGraceFollows() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.clearCalls()
+        rig.controller.audioEvent(.routeLost)
+        #expect(rig.calls == ["dispatch(pause)"])
+        rig.controller.mediaSessionDidChange(musicSession(state: 2))
+        rig.timers.advance(by: 10.1)
+        #expect(rig.controller.phase == .paused)
+    }
+
+    @Test func aRouteLostWhileNothingPlaysSaysNothing() throws {
+        let rig = try Rig()
+        rig.controller.audioEvent(.routeLost)
+        #expect(rig.calls.isEmpty)
+    }
+}
+
+// MARK: Remote commands
+
+@MainActor
+struct PauseMediaRemoteTests {
+    /// The guest paused at the edge with a card kept: the sound stopped, the
+    /// session says paused, and the app is out of the foreground.
+    private func pausedBehindTheEdge(_ rig: Rig) {
+        rig.leaveWhilePlaying()
+        rig.controller.mediaSessionDidChange(musicSession(state: 2))
+        rig.timers.advance(by: 11)
+        rig.clearCalls()
+    }
+
+    @Test func aCommandInTheForegroundGoesStraightToTheSession() throws {
+        let rig = try Rig()
+        rig.play()
+        rig.clearCalls()
+        rig.controller.remoteCommand(.togglePlayPause)
+        rig.controller.remoteCommand(.nextTrack)
+        #expect(rig.calls == ["dispatch(pause)", "dispatch(next)"])
+    }
+
+    @Test func aCommandWhileKeptGoesStraightToTheSession() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.clearCalls()
+        rig.controller.remoteCommand(.previousTrack)
+        #expect(rig.calls == ["dispatch(previous)"])
+    }
+
+    @Test func aCommandTheSessionDoesNotOfferGoesNowhere() throws {
+        let rig = try Rig()
+        rig.play(musicSession(actions: [.play, .pause]))
+        rig.clearCalls()
+        rig.controller.remoteCommand(.nextTrack)
+        rig.controller.remoteCommand(.stop)
+        rig.controller.remoteCommand(.changePlaybackPosition(seconds: 4))
+        #expect(rig.calls.isEmpty)
+    }
+
+    @Test func thePauseModeAnswersNoCommand() throws {
+        let rig = try Rig(mode: .pause)
+        rig.play()
+        rig.clearCalls()
+        rig.controller.remoteCommand(.pause)
+        #expect(rig.calls.isEmpty)
+    }
+
+    @Test func aPlayWakesThePausedGuestAndWaitsForTheOutput() throws {
+        let rig = try Rig()
+        pausedBehindTheEdge(rig)
+        rig.controller.remoteCommand(.play)
+        // The assertion first; the sink claims the session before the guest
+        // wakes; the microphone is closed, as behind any edge.
+        #expect(rig.calls == ["task:media-remote", "audio(media)", "resume"])
+        #expect(rig.controller.phase == .paused)
+        #expect(!rig.controller.guestCanBeAsked)
+        rig.effects.pendingResume?()
+        #expect(rig.calls.last == "dispatch(play)")
+        #expect(!rig.clock.isPaused)
+        rig.clearCalls()
+        rig.controller.audioEvent(.outputStarted)
+        // The audio mode keeps the application running: the guest is kept as
+        // at the edge, and its grace waits on the session read.
+        #expect(rig.calls == ["task-end:media-remote", "trim(true)", "throttle(true)", "task:media-grace"])
+        #expect(rig.controller.phase == .media)
+        rig.controller.mediaSessionDidChange(musicSession())
+        #expect(rig.calls.last == "task-end:media-grace")
+        rig.timers.advance(by: 60)
+        #expect(rig.controller.phase == .media)
+    }
+
+    @Test func aPlayThatNeverStartsPausesTheGuestAgainAfterEightSeconds() throws {
+        let rig = try Rig()
+        pausedBehindTheEdge(rig)
+        rig.controller.remoteCommand(.play)
+        rig.effects.pendingResume?()
+        rig.clearCalls()
+        rig.timers.advance(by: 7.9)
+        #expect(rig.calls.isEmpty)
+        rig.timers.advance(by: 0.2)
+        // The assertion stays until the quiesce has been asked.
+        #expect(rig.calls == ["audio(paused)", "quiesce(media did not start,wait)", "task-end:media-remote"])
+        #expect(rig.controller.phase == .paused)
+        #expect(rig.clock.isPaused)
+        #expect(rig.timers.pending == 0)
+    }
+
+    @Test func aPauseOrStopToAPausedGuestIsAlreadyDone() throws {
+        let rig = try Rig()
+        pausedBehindTheEdge(rig)
+        rig.controller.remoteCommand(.pause)
+        rig.controller.remoteCommand(.stop)
+        #expect(rig.calls.isEmpty)
+    }
+
+    @Test func otherCommandsWakeThePausedGuestToo() throws {
+        let rig = try Rig()
+        pausedBehindTheEdge(rig)
+        rig.controller.remoteCommand(.nextTrack)
+        #expect(rig.calls == ["task:media-remote", "audio(media)", "resume"])
+        rig.effects.pendingResume?()
+        #expect(rig.calls.last == "dispatch(next)")
+    }
+
+    @Test func commandsThatArriveWhileTheGuestWakesWaitInOrderAndAreBounded() throws {
+        let rig = try Rig()
+        pausedBehindTheEdge(rig)
+        rig.controller.remoteCommand(.play)
+        rig.controller.remoteCommand(.nextTrack)
+        rig.controller.remoteCommand(.previousTrack)
+        for _ in 0..<20 { rig.controller.remoteCommand(.nextTrack) }
+        rig.effects.pendingResume?()
+        let dispatched = rig.calls.filter { $0.hasPrefix("dispatch") }
+        #expect(Array(dispatched.prefix(3)) == ["dispatch(play)", "dispatch(next)", "dispatch(previous)"])
+        #expect(dispatched.count == 4)
+        // Once the guest is back a command goes straight on.
+        rig.clearCalls()
+        rig.controller.remoteCommand(.togglePlayPause)
+        #expect(rig.calls == ["dispatch(play)"])
+    }
+
+    @Test func aGuestWokenTwiceAtOnceResumesOnce() throws {
+        let rig = try Rig()
+        pausedBehindTheEdge(rig)
+        rig.controller.remoteCommand(.play)
+        rig.controller.remoteCommand(.play)
+        #expect(rig.calls.filter { $0 == "resume" }.count == 1)
+    }
+
+    @Test func aSkipAfterALongQuiescedStayCountsOnlyWhatPlayed() throws {
+        let rig = try Rig()
+        // The bridge says 1:00 while the output is released; the person leaves
+        // and the guest pauses for four minutes.
+        rig.play(musicSession(
+            actions: [.seekTo], positionMs: 60_000, updatedMs: 0, durationMs: 3_600_000, source: .bridge))
+        rig.controller.audioEvent(.outputStopped)
+        rig.controller.audioEvent(.outputReleased)
+        rig.controller.didEnterBackground()
+        #expect(rig.controller.phase == .paused)
+        rig.timers.advance(by: 240)
+        rig.controller.willEnterForeground()
+        rig.effects.pendingResume?()
+        rig.controller.audioEvent(.outputStarted)
+        rig.clearCalls()
+        rig.controller.remoteCommand(.skipForward(seconds: 15))
+        #expect(rig.media.ops == [.seek(positionMs: 75_000)])
+    }
+
+    @Test func everyCommandNamesTheSessionItGoesTo() throws {
+        let rig = try Rig()
+        rig.play(musicSession(package: "com.example.player"))
+        rig.controller.remoteCommand(.nextTrack)
+        #expect(rig.media.dispatchedTo == ["com.example.player"])
+        let kept = try Rig()
+        kept.play(musicSession(package: "com.example.player"))
+        kept.controller.didEnterBackground()
+        kept.controller.remoteCommand(.pause)
+        kept.controller.audioEvent(.routeLost)
+        #expect(kept.media.dispatchedTo == ["com.example.player", "com.example.player"])
+    }
+
+    @Test func aCommandQueuedForOneSessionIsNotSentToAnother() throws {
+        let rig = try Rig()
+        pausedBehindTheEdge(rig)
+        rig.controller.remoteCommand(.play)
+        // Another app's session takes over while the guest wakes.
+        rig.controller.mediaSessionDidChange(musicSession(package: "com.example.other", state: 2))
+        rig.clearCalls()
+        rig.effects.pendingResume?()
+        #expect(!rig.calls.contains { $0.hasPrefix("dispatch") })
+        #expect(rig.media.dispatchedTo.isEmpty)
+    }
+
+    @Test func aCommandIsResolvedAgainWhereItGoesOut() throws {
+        let rig = try Rig()
+        // The session offered Play when the command came and offers only Pause
+        // when it goes out.
+        pausedBehindTheEdge(rig)
+        rig.controller.remoteCommand(.play)
+        rig.controller.mediaSessionDidChange(musicSession(state: 2, actions: [.pause]))
+        rig.clearCalls()
+        rig.effects.pendingResume?()
+        #expect(!rig.calls.contains { $0.hasPrefix("dispatch") })
+    }
+
+    @Test func theOutputStartingBeforeTheResumeFinishesKeepsTheQueuedPlay() throws {
+        let rig = try Rig()
+        pausedBehindTheEdge(rig)
+        rig.controller.remoteCommand(.play)
+        rig.controller.audioEvent(.outputStarted)
+        #expect(rig.controller.phase == .paused)
+        rig.clearCalls()
+        rig.effects.pendingResume?()
+        #expect(rig.calls.filter { $0 == "dispatch(play)" }.count == 1)
+        // The guest plays, so it is kept as at the edge, and no timeout runs.
+        #expect(rig.controller.phase == .media)
+        rig.controller.mediaSessionDidChange(musicSession())
+        rig.timers.advance(by: 30)
+        #expect(!rig.calls.contains { $0.hasPrefix("quiesce") })
+    }
+
+    @Test func aCommandToAGuestThatIsBeingResumedIsNotSent() throws {
+        let rig = try Rig()
+        rig.controller.mediaSessionDidChange(musicSession(state: 2))
+        rig.controller.didEnterBackground()
+        rig.controller.willEnterForeground()
+        #expect(!rig.controller.guestCanBeAsked)
+        rig.clearCalls()
+        rig.controller.remoteCommand(.play)
+        #expect(rig.calls.isEmpty)
+        rig.effects.pendingResume?()
+        rig.clearCalls()
+        rig.controller.remoteCommand(.play)
+        #expect(rig.calls == ["dispatch(play)"])
+    }
+
+    @Test func aPlayWhileShuttingDownWakesNothing() throws {
+        let rig = try Rig()
+        pausedBehindTheEdge(rig)
+        rig.settings.run = MediaRunConditions(shuttingDown: true)
+        rig.controller.remoteCommand(.play)
+        rig.controller.audioEvent(.interruptionEnded(shouldResume: true))
+        #expect(rig.calls.isEmpty)
+        let stopping = try Rig()
+        pausedBehindTheEdge(stopping)
+        stopping.settings.run = MediaRunConditions(stopping: true)
+        stopping.controller.remoteCommand(.play)
+        #expect(stopping.calls.isEmpty)
+    }
+
+    @Test func aRunThatStartsStoppingWhileTheGuestWakesGetsNoCommand() throws {
+        let rig = try Rig()
+        pausedBehindTheEdge(rig)
+        rig.controller.remoteCommand(.play)
+        rig.settings.run = MediaRunConditions(shuttingDown: true)
+        rig.clearCalls()
+        rig.effects.pendingResume?()
+        #expect(!rig.calls.contains { $0.hasPrefix("dispatch") })
+    }
+
+    @Test func theToggleOfAPausedSessionThatOffersOnlyPauseWakesNothing() throws {
+        let rig = try Rig()
+        rig.play(musicSession(actions: [.pause]))
+        rig.controller.didEnterBackground()
+        rig.controller.mediaSessionDidChange(musicSession(state: 2, actions: [.pause]))
+        rig.timers.advance(by: 11)
+        rig.clearCalls()
+        rig.controller.remoteCommand(.togglePlayPause)
+        #expect(rig.calls.isEmpty)
+    }
+
+    @Test func theToggleOfAPausedCardThatTheGuestStillCallsPlayingPlays() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        // The sound stopped and the grace ran out, but the cached session
+        // still says PLAYING.
+        rig.controller.audioEvent(.outputStopped)
+        rig.timers.advance(by: 20)
+        #expect(rig.controller.phase == .paused)
+        #expect(rig.controller.mediaState.session?.state == AndroidPlayback.playing)
+        rig.clearCalls()
+        rig.controller.remoteCommand(.togglePlayPause)
+        #expect(rig.calls == ["task:media-remote", "audio(media)", "resume"])
+        rig.effects.pendingResume?()
+        #expect(rig.calls.last == "dispatch(play)")
+        #expect(rig.media.dispatchedTo == ["com.example.music"])
+    }
+
+    @Test func noCardNoWake() throws {
+        let rig = try Rig()
+        pausedBehindTheEdge(rig)
+        rig.timers.now += 601
+        rig.controller.remoteCommand(.play)
+        #expect(rig.calls.isEmpty)
+    }
+
+    @Test func aGuestPausedForPlainPauseWithNoMediaIsNotWoken() throws {
+        let rig = try Rig(mode: .pause)
+        rig.play()
+        rig.controller.didEnterBackground()
+        rig.clearCalls()
+        rig.controller.remoteCommand(.play)
+        #expect(rig.calls.isEmpty)
+    }
+
+    @Test func aGuestPausedForSpaceIsNeverWokenByACommand() async throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        #expect(rig.controller.beginSpacePause())
+        _ = await rig.controller.settleSpacePause()
+        rig.clearCalls()
+        rig.controller.remoteCommand(.play)
+        rig.controller.audioEvent(.interruptionEnded(shouldResume: true))
+        #expect(rig.calls.isEmpty)
+    }
+
+    @Test func theReturnWhileTheGuestWakesDropsTheCommandsAndRestoresAfterIt() throws {
+        let rig = try Rig()
+        pausedBehindTheEdge(rig)
+        rig.controller.remoteCommand(.play)
+        rig.clearCalls()
+        rig.controller.willEnterForeground()
+        #expect(rig.calls == ["task-end:media-remote", "audio(front)", "release"])
+        rig.effects.pendingResume?()
+        #expect(!rig.calls.contains("dispatch(play)"))
+        #expect(rig.calls.suffix(2) == ["power-key", "mic(open)"])
+        #expect(rig.controller.phase == .foreground)
+        rig.timers.advance(by: 30)
+        #expect(!rig.calls.contains { $0.hasPrefix("quiesce") })
+    }
+}
+
+// MARK: The other lifecycle paths
+
+@MainActor
+struct PauseMediaLifecycleTests {
+    @Test func aSpacePauseBehindTheEdgeEndsTheMediaPhaseAndKeepsTheHold() async throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.controller.mediaSessionDidChange(musicSession(state: 2))
+        rig.clearCalls()
+        #expect(rig.controller.beginSpacePause())
+        #expect(rig.calls == ["task-end:media-grace", "throttle(false)", "trim(false)", "audio(paused)"])
+        #expect(rig.controller.phase == .paused)
+        #expect(rig.clock.isPaused)
+        let outcome = await rig.controller.settleSpacePause()
+        #expect(outcome == .held)
+        #expect(rig.calls.contains("suspend(low space,resident)"))
+        #expect(!rig.calls.contains { $0.hasPrefix("quiesce") })
+        rig.timers.advance(by: 60)
+        #expect(!rig.calls.contains { $0.hasPrefix("quiesce") })
+
+        // The return leaves it paused, and the person's resume brings the
+        // screen and the microphone back.
+        rig.clearCalls()
+        rig.controller.willEnterForeground()
+        #expect(rig.calls == ["audio(front)", "release"])
+        rig.effects.resumesAtOnce = true
+        let began = rig.controller.resumeFromSpacePause(finished: {})
+        #expect(began)
+        #expect(rig.calls == ["audio(front)", "release", "resume", "power-key", "mic(open)"])
+    }
+
+    @Test func aSpacePauseBeginsOnlyWhereTheGuestRuns() async throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.controller.mediaSessionDidChange(musicSession(state: 2))
+        rig.timers.advance(by: 11)
+        #expect(rig.controller.phase == .paused)
+        #expect(!rig.controller.beginSpacePause())
+    }
+
+    @Test func terminationBehindTheEdgeWritesBackUnthrottled() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.clearCalls()
+        rig.controller.willTerminate()
+        #expect(rig.calls == ["throttle(false)", "trim(false)", "quiesce(terminating,wait)"])
+        #expect(!rig.markerArmed)
+    }
+
+    @Test func theRunEndingBehindTheEdgeCancelsEverythingAndForgetsTheMedia() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.controller.mediaSessionDidChange(musicSession(state: 2))
+        rig.clearCalls()
+        rig.controller.guestDidEnd()
+        // What the phase did to the host is given back before it is
+        // forgotten: the microphone opens and the audio mode goes to front.
+        #expect(rig.calls == ["task-end:media-grace", "throttle(false)", "trim(false)", "mic(open)", "audio(front)"])
+        #expect(rig.controller.mediaState == MediaState())
+        #expect(rig.controller.phase == .paused)
+        rig.timers.advance(by: 60)
+        #expect(!rig.calls.contains { $0.hasPrefix("quiesce") })
+        #expect(rig.timers.pending == 0)
+    }
+
+    @Test func aGuestThatRestartsBehindTheEdgeIsThrottledAndTrimmedAgain() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.clearCalls()
+        rig.controller.guestDidRestart()
+        // And nothing of the old kernel's media counts: the grace waits for
+        // fresh evidence.
+        #expect(rig.calls == ["trim(true)", "throttle(true)", "mic(closed)", "task:media-grace"])
+        let front = try Rig()
+        front.controller.guestDidRestart()
+        #expect(front.calls.isEmpty)
+    }
+
+    @Test func aGuestThatRestartedIsNotKeptOnTheOldKernelsPlayback() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.controller.guestDidRestart()
+        #expect(rig.controller.mediaState == MediaState())
+        rig.timers.advance(by: 1_200)
+        #expect(rig.controller.phase == .paused)
+        #expect(rig.calls.contains("quiesce(media ended,wait)"))
+    }
+
+    @Test func aGuestThatRestartedAndPlaysAgainWithinTheGraceIsKept() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.controller.guestDidRestart()
+        rig.timers.advance(by: 6)
+        rig.play()
+        rig.timers.advance(by: 600)
+        #expect(rig.controller.phase == .media)
+        #expect(!rig.calls.contains { $0.hasPrefix("quiesce") })
+    }
+
+    @Test func aWokenGuestThatRestartsBeforeItsOutputStartsStillEndsInAQuiesce() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.controller.mediaSessionDidChange(musicSession(state: 2))
+        rig.timers.advance(by: 11)
+        rig.controller.remoteCommand(.play)
+        rig.effects.pendingResume?()
+        rig.clearCalls()
+        // The woken guest restarts itself before any sound.
+        rig.controller.guestDidRestart()
+        #expect(rig.controller.phase == .media)
+        #expect(rig.timers.pending > 0)
+        rig.timers.advance(by: 120)
+        #expect(rig.controller.phase == .paused)
+        #expect(rig.calls.contains("quiesce(media ended,wait)"))
+        #expect(rig.clock.isPaused)
+        #expect(rig.timers.pending == 0)
+        // The same, with the restart while the guest is still resuming.
+        let early = try Rig()
+        early.leaveWhilePlaying()
+        early.controller.mediaSessionDidChange(musicSession(state: 2))
+        early.timers.advance(by: 11)
+        early.controller.remoteCommand(.play)
+        early.controller.guestDidRestart()
+        early.timers.advance(by: 120)
+        early.effects.pendingResume?()
+        #expect(early.controller.phase == .paused)
+        #expect(early.calls.contains("quiesce(media ended,wait)"))
+        #expect(!early.calls.contains("dispatch(play)"))
+    }
+
+    @Test func aWokenGuestThatRestartsAndPlaysAgainIsKept() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.controller.mediaSessionDidChange(musicSession(state: 2))
+        rig.timers.advance(by: 11)
+        rig.controller.remoteCommand(.play)
+        rig.effects.pendingResume?()
+        rig.controller.guestDidRestart()
+        rig.timers.advance(by: 5)
+        rig.play()
+        rig.timers.advance(by: 600)
+        #expect(rig.controller.phase == .media)
+    }
+
+    @Test func aRestartDropsWhatWaitedForTheOldGuest() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.controller.audioEvent(.interruptionBegan)
+        rig.controller.audioEvent(.interruptionEnded(shouldResume: true))
+        rig.controller.guestDidRestart()
+        rig.clearCalls()
+        rig.timers.advance(by: 5)
+        #expect(rig.calls.isEmpty)
+        let woken = try Rig()
+        woken.leaveWhilePlaying()
+        woken.controller.mediaSessionDidChange(musicSession(state: 2))
+        woken.timers.advance(by: 11)
+        woken.controller.remoteCommand(.play)
+        woken.controller.guestDidRestart()
+        woken.clearCalls()
+        woken.effects.pendingResume?()
+        #expect(!woken.calls.contains("dispatch(play)"))
+    }
+
+    @Test func terminatingEndsAllTrafficToTheGuest() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.controller.willTerminate()
+        rig.clearCalls()
+        #expect(!rig.controller.guestCanBeAsked)
+        rig.controller.remoteCommand(.pause)
+        rig.controller.audioEvent(.routeLost)
+        rig.controller.audioEvent(.interruptionBegan)
+        rig.timers.advance(by: 30)
+        #expect(rig.calls.isEmpty)
+        #expect(rig.media.dispatchedTo.isEmpty)
+        // A guest paused behind the edge is not woken by a Play either.
+        let paused = try Rig()
+        paused.leaveWhilePlaying()
+        paused.controller.mediaSessionDidChange(musicSession(state: 2))
+        paused.timers.advance(by: 11)
+        paused.controller.willTerminate()
+        paused.clearCalls()
+        paused.controller.remoteCommand(.play)
+        paused.controller.audioEvent(.interruptionEnded(shouldResume: true))
+        paused.timers.advance(by: 5)
+        #expect(paused.calls.isEmpty)
+        // In front too.
+        let front = try Rig()
+        front.play()
+        front.controller.willTerminate()
+        front.clearCalls()
+        front.controller.remoteCommand(.pause)
+        front.controller.audioEvent(.routeLost)
+        #expect(front.calls.isEmpty)
+    }
+
+    @Test func aGuestThatEndedCannotBeAsked() throws {
+        let rig = try Rig()
+        rig.play()
+        #expect(rig.controller.guestCanBeAsked)
+        rig.controller.guestDidEnd()
+        #expect(!rig.controller.guestCanBeAsked)
+        rig.clearCalls()
+        rig.controller.remoteCommand(.pause)
+        #expect(rig.calls.isEmpty)
+    }
+
+    @Test func aRunEndedBehindTheGraceStillTellsTheOutputItIsInFront() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.controller.mediaSessionDidChange(musicSession(state: 2))
+        rig.timers.advance(by: 11)
+        #expect(rig.controller.phase == .paused)
+        rig.clearCalls()
+        rig.controller.guestDidEnd()
+        #expect(rig.calls == ["mic(open)", "audio(front)"])
+    }
+
+    @Test func theMediaPhaseSurvivesNothingWhenAGuestRunsAfterTheEnd() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.controller.guestDidEnd()
+        rig.clearCalls()
+        rig.controller.guestDidStart()
+        rig.controller.willEnterForeground()
+        #expect(!rig.calls.contains("power-key"))
+    }
+
+    @Test func aSpacePauseThatLeavesTheGuestRunningInFrontRestoresTheScreenAndMicrophone() async throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        #expect(rig.controller.beginSpacePause())
+        rig.controller.willEnterForeground()
+        rig.effects.readings = (0..<64).map { UInt64($0) * 100_000_000 }
+        rig.effects.resumesAtOnce = true
+        rig.clearCalls()
+        let outcome = await rig.controller.settleSpacePause()
+        #expect(outcome == .running)
+        #expect(rig.calls.suffix(2) == ["power-key", "mic(open)"])
+    }
+
+    @Test func aQuickReturnAndLeaveAgainStartsTheMediaPhaseAgain() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.controller.willEnterForeground()
+        rig.clearCalls()
+        rig.controller.didEnterBackground()
+        // The screen was turned on again at the return, so it goes off again.
+        #expect(rig.calls == [
+            "audio(media)", "arm-hold(1.5)", "power-key", "wait-display-off", "hold", "flush-wait",
+            "trim(true)", "throttle(true)", "mic(closed)",
+        ])
+    }
+
+    @Test func losingFocusStillOnlyFlushes() throws {
+        let rig = try Rig()
+        rig.play()
+        rig.controller.willResignActive()
+        #expect(rig.calls == ["flush"])
+    }
+}
+
+// MARK: The sequences of the reviews
+
+/// Each of the reviews' sequences, on the controller, so that the whole path
+/// is exercised: the machine's decision, the effects and their order.
+@MainActor
+struct PauseMediaSequenceTests {
+    private func full(
+        package: String = "com.example.music", state: Int = AndroidPlayback.playing
+    ) -> MediaSession {
+        musicSession(
+            package: package, state: state, actions: [.play, .pause, .stop, .skipToNext, .skipToPrevious])
+    }
+
+    private func dispatches(_ rig: Rig) -> [String] { rig.calls.filter { $0.hasPrefix("dispatch") } }
+
+    /// Interrupted behind the edge with the stream gone, the end came and the
+    /// guest woke for it (the settle passed, the resume is outstanding).
+    private func wakingForTheEnd(_ rig: Rig) {
+        rig.play(full())
+        rig.controller.didEnterBackground()
+        rig.controller.audioEvent(.interruptionBegan)
+        rig.controller.audioEvent(.outputReleased)
+        rig.controller.audioEvent(.interruptionEnded(shouldResume: true))
+        rig.timers.advance(by: 0.7)
+    }
+
+    // MARK: N7, N8, N9
+
+    @Test func aPauseOrStopWhileTheEndsPlayWakesTheGuestCancelsThePlay() throws {
+        for command in [RemoteCommand.pause, .stop] {
+            let rig = try Rig()
+            wakingForTheEnd(rig)
+            #expect(rig.calls.contains("resume"))
+            rig.controller.remoteCommand(command)
+            rig.clearCalls()
+            rig.effects.pendingResume?()
+            // Nothing is asked of Android, and the guest pauses again.
+            #expect(dispatches(rig).isEmpty, "\(command)")
+            #expect(rig.calls.contains("quiesce(media did not start,wait)"), "\(command)")
+            #expect(rig.controller.phase == .paused)
+            #expect(rig.timers.pending == 0)
+        }
+    }
+
+    @Test func aPlayThenAPauseDuringTheWakeSendsNeitherInTheWrongOrder() throws {
+        let rig = try Rig()
+        rig.play(full())
+        rig.controller.didEnterBackground()
+        rig.controller.mediaSessionDidChange(full(state: 2))
+        rig.timers.advance(by: 11)
+        rig.controller.remoteCommand(.play)
+        rig.controller.remoteCommand(.pause)
+        rig.clearCalls()
+        rig.effects.pendingResume?()
+        #expect(dispatches(rig).isEmpty)
+        #expect(rig.controller.phase == .paused)
+    }
+
+    @Test func aPauseAfterAnEarlyStartStillEndsTheWake() throws {
+        // The output started before the resume returned (a Play of the
+        // person's own); a Stop behind it goes out after what was asked.
+        let rig = try Rig()
+        rig.play(full())
+        rig.controller.didEnterBackground()
+        rig.controller.mediaSessionDidChange(full(state: 2))
+        rig.timers.advance(by: 11)
+        rig.controller.remoteCommand(.nextTrack)
+        rig.controller.mediaSessionDidChange(full())
+        rig.controller.audioEvent(.outputStarted)
+        rig.controller.remoteCommand(.stop)
+        rig.clearCalls()
+        rig.effects.pendingResume?()
+        // D4: Next was asked first and goes out, then the Stop.
+        #expect(dispatches(rig) == ["dispatch(next)", "dispatch(stop)"])
+    }
+
+    @Test func aStaleSettleTimerCannotWakeTheGuestAfterAForegroundVisit() throws {
+        // N9: the end behind the edge, a visit of 0.1 s, out again 0.2 s later.
+        let rig = try Rig()
+        rig.play(full())
+        rig.controller.didEnterBackground()
+        rig.controller.audioEvent(.interruptionBegan)
+        rig.controller.mediaSessionDidChange(full(state: 2))
+        rig.controller.audioEvent(.interruptionEnded(shouldResume: true))
+        rig.timers.advance(by: 0.1)
+        rig.controller.willEnterForeground()
+        rig.timers.advance(by: 0.2)
+        rig.controller.didEnterBackground()
+        rig.clearCalls()
+        rig.timers.advance(by: 0.6)
+        rig.effects.pendingResume?()
+        rig.timers.advance(by: 30)
+        #expect(!rig.calls.contains("resume"))
+        #expect(dispatches(rig).isEmpty)
+        #expect(rig.timers.pending == 0)
+    }
+
+    // MARK: The stale session
+
+    @Test func aFrameThatRepeatsTheSessionAfterTheReleaseAuthorisesNothingTenMinutesLater() throws {
+        for foreground in [true, false] {
+            let rig = try Rig()
+            rig.play(full())
+            if !foreground { rig.controller.didEnterBackground() }
+            rig.controller.audioEvent(.outputStopped)
+            rig.controller.audioEvent(.outputReleased)
+            rig.timers.advance(by: 0.2)
+            rig.controller.mediaSessionDidChange(full())
+            rig.timers.advance(by: 600)
+            if !foreground { rig.controller.willEnterForeground(); rig.effects.pendingResume?() }
+            rig.clearCalls()
+            rig.controller.audioEvent(.interruptionBegan)
+            rig.controller.audioEvent(.interruptionEnded(shouldResume: true))
+            rig.controller.audioEvent(.routeLost)
+            rig.timers.advance(by: 5)
+            #expect(dispatches(rig).isEmpty, "foreground \(foreground)")
+        }
+    }
+
+    @Test func aFirstBufferingFrameIsEnoughForARouteLostBeforeAnyStream() throws {
+        // N11.
+        let rig = try Rig()
+        rig.controller.mediaSessionDidChange(full(state: AndroidPlayback.buffering))
+        rig.timers.advance(by: 0.4)
+        rig.controller.audioEvent(.routeLost)
+        #expect(dispatches(rig) == ["dispatch(pause)"])
+    }
+
+    @Test func anInterruptionFifteenSecondsIntoABufferingGraceQuiescesAndPlaysAgain() throws {
+        // N12.
+        let rig = try Rig()
+        rig.play(full())
+        rig.controller.didEnterBackground()
+        rig.controller.mediaSessionDidChange(full(state: AndroidPlayback.buffering))
+        rig.controller.audioEvent(.outputStopped)
+        rig.controller.audioEvent(.outputReleased)
+        rig.timers.advance(by: 15)
+        #expect(rig.controller.phase == .media)
+        rig.clearCalls()
+        rig.controller.audioEvent(.interruptionBegan)
+        #expect(rig.calls.contains("dispatch(pause)"))
+        #expect(rig.calls.contains("quiesce(interruption,wait)"))
+        #expect(rig.controller.phase == .paused)
+        rig.clearCalls()
+        rig.controller.audioEvent(.interruptionEnded(shouldResume: true))
+        rig.timers.advance(by: 0.7)
+        #expect(rig.calls.contains("resume"))
+    }
+
+    @Test func anInterruptionDuringAGraceOfAPausedSessionQuiescesAndPlaysNothingAfter() throws {
+        let rig = try Rig()
+        rig.play(full())
+        rig.controller.didEnterBackground()
+        rig.controller.mediaSessionDidChange(full(state: 2))
+        rig.controller.audioEvent(.outputStopped)
+        rig.controller.audioEvent(.outputReleased)
+        rig.clearCalls()
+        rig.controller.audioEvent(.interruptionBegan)
+        #expect(rig.calls.contains("quiesce(interruption,wait)"))
+        #expect(!rig.calls.contains("dispatch(pause)"))
+        rig.controller.audioEvent(.interruptionEnded(shouldResume: true))
+        rig.timers.advance(by: 5)
+        #expect(!rig.calls.contains("resume"))
+    }
+
+    // MARK: A background interruption of a waking guest, a space pause of one
+
+    @Test func anInterruptionWhileTheGuestWakesQuiescesItAndSendsNoPlayIntoTheCall() throws {
+        // LB1.
+        let rig = try Rig()
+        rig.play(full())
+        rig.controller.didEnterBackground()
+        rig.controller.mediaSessionDidChange(full(state: 2))
+        rig.timers.advance(by: 11)
+        rig.controller.remoteCommand(.play)
+        rig.clearCalls()
+        rig.controller.audioEvent(.interruptionBegan)
+        #expect(rig.controller.phase == .paused)
+        rig.effects.pendingResume?()
+        #expect(dispatches(rig).isEmpty)
+        // The guest is paused again once the resume has returned.
+        #expect(rig.calls.contains("quiesce(interruption,wait)"))
+        #expect(rig.timers.pending == 0)
+    }
+
+    @Test func aSpacePauseWhileTheGuestWakesEndsTheWake() async throws {
+        // LB2.
+        let rig = try Rig()
+        rig.play(full())
+        rig.controller.didEnterBackground()
+        rig.controller.mediaSessionDidChange(full(state: 2))
+        rig.timers.advance(by: 11)
+        rig.controller.remoteCommand(.play)
+        rig.clearCalls()
+        #expect(rig.controller.beginSpacePause())
+        #expect(rig.controller.isPausedForSpace)
+        #expect(rig.calls == ["task-end:media-remote", "audio(paused)"])
+        rig.effects.pendingResume?()
+        #expect(dispatches(rig).isEmpty)
+        rig.timers.advance(by: 30)
+        #expect(!rig.calls.contains { $0.hasPrefix("quiesce") })
+    }
+
+    // MARK: R1, R3, R5, R11
+
+    @Test func aFrameOfAnEarlierGuestRunIsNotCurrent() throws {
+        // R1.
+        let rig = try Rig()
+        rig.play(full())
+        rig.controller.didEnterBackground()
+        let before = rig.controller.guestRun
+        rig.controller.guestDidRestart()
+        #expect(rig.controller.guestRun != before)
+        // The new guest plays something that is not media; the old bridge's
+        // frame arrives late.
+        rig.controller.audioEvent(.outputStarted)
+        rig.controller.mediaSessionDidChange(full(), uptimeMs: nil, guestRun: before)
+        #expect(rig.controller.mediaState.session == nil)
+        rig.timers.advance(by: 11)
+        #expect(rig.controller.phase == .paused)
+        #expect(rig.calls.contains("quiesce(media ended,wait)"))
+    }
+
+    @Test func aFrameOfTheCurrentRunIsTaken() throws {
+        let rig = try Rig()
+        rig.play(full())
+        rig.controller.didEnterBackground()
+        rig.controller.guestDidRestart()
+        rig.controller.audioEvent(.outputStarted)
+        rig.controller.mediaSessionDidChange(full())
+        rig.timers.advance(by: 60)
+        #expect(rig.controller.phase == .media)
+    }
+
+    @Test func aResumeThatReturnsAfterItsRunEndedOnlyArrives() throws {
+        // R3: a resume asked of the old run returns while the new guest's own
+        // resume is outstanding. It must not make the new guest awake.
+        let rig = try Rig()
+        rig.controller.didEnterBackground()
+        rig.controller.willEnterForeground()
+        let old = rig.effects.pendingResume
+        rig.controller.guestDidEnd()
+        rig.controller.guestDidStart()
+        rig.controller.didEnterBackground()
+        rig.controller.willEnterForeground()
+        #expect(!rig.controller.guestIsAwake)
+        rig.controller.mediaSessionDidChange(full(state: AndroidPlayback.buffering))
+        rig.controller.audioEvent(.routeLost)
+        rig.clearCalls()
+        old?()
+        #expect(!rig.controller.guestIsAwake)
+        #expect(dispatches(rig).isEmpty)
+        rig.effects.pendingResume?()
+        #expect(rig.controller.guestIsAwake)
+        #expect(dispatches(rig) == ["dispatch(pause)"])
+    }
+
+    @Test func aRecoveryIsDroppedWhenAnotherSessionIsSelected() throws {
+        // R5.
+        let rig = try Rig()
+        wakingForTheEnd(rig)
+        rig.effects.pendingResume?()
+        #expect(dispatches(rig).contains("dispatch(play)"))
+        // The person selects another session, paused, and another interruption
+        // begins, and ends with the permission to resume.
+        let other = full(package: "com.example.b", state: 2)
+        rig.controller.mediaSessionDidChange(other)
+        rig.clearCalls()
+        rig.controller.audioEvent(.interruptionBegan)
+        rig.controller.willEnterForeground()
+        rig.effects.pendingResume?()
+        rig.controller.audioEvent(.interruptionEnded(shouldResume: true))
+        rig.timers.advance(by: 5)
+        #expect(rig.media.dispatchedTo.filter { $0 == "com.example.b" }.isEmpty)
+    }
+
+    @Test func aBufferingGraceThatARestartShortensKeepsItsOriginalDeadline() throws {
+        // R11: the grace of a buffering session is 25 s from the loss; the
+        // restart makes it 10 s from the same loss, not from the restart.
+        let rig = try Rig()
+        rig.play(full())
+        rig.controller.didEnterBackground()
+        rig.controller.mediaSessionDidChange(full(state: AndroidPlayback.buffering))
+        rig.controller.audioEvent(.outputStopped)
+        rig.controller.audioEvent(.outputReleased)
+        rig.timers.advance(by: 9)
+        rig.controller.guestDidRestart()
+        rig.timers.advance(by: 0.9)
+        #expect(rig.controller.phase == .media)
+        rig.timers.advance(by: 0.2)
+        #expect(rig.controller.phase == .paused)
+    }
+
+    // MARK: D1 to D7
+
+    @Test func anInterruptionDoesNotReplayWhatThePersonPausedBeforeAndroidSaidSo() throws {
+        // D1.
+        let rig = try Rig()
+        rig.play(full())
+        rig.controller.remoteCommand(.pause)
+        rig.controller.audioEvent(.interruptionBegan)
+        rig.controller.mediaSessionDidChange(full(state: 2))
+        rig.clearCalls()
+        rig.controller.audioEvent(.interruptionEnded(shouldResume: true))
+        rig.timers.advance(by: 5)
+        #expect(dispatches(rig).isEmpty)
+        // The same behind the edge.
+        let behind = try Rig()
+        behind.play(full())
+        behind.controller.didEnterBackground()
+        behind.controller.remoteCommand(.pause)
+        behind.controller.audioEvent(.interruptionBegan)
+        behind.controller.audioEvent(.interruptionEnded(shouldResume: true))
+        behind.clearCalls()
+        behind.timers.advance(by: 5)
+        #expect(!behind.calls.contains("resume"))
+    }
+
+    @Test func anInterruptionThatNeverPausedThePlayerAuthorisesNoPlay() throws {
+        // D2: it began while the guest resumed, a PAUSED frame came, then the
+        // end, then the resume returned.
+        let rig = try Rig()
+        rig.controller.didEnterBackground()
+        rig.controller.willEnterForeground()
+        rig.controller.mediaSessionDidChange(full(state: AndroidPlayback.buffering))
+        rig.controller.audioEvent(.interruptionBegan)
+        rig.controller.mediaSessionDidChange(full(state: 2))
+        rig.controller.audioEvent(.interruptionEnded(shouldResume: true))
+        rig.clearCalls()
+        rig.effects.pendingResume?()
+        #expect(dispatches(rig).isEmpty)
+        // Not even when the Pause was owed and the session still plays.
+        let again = try Rig()
+        again.controller.didEnterBackground()
+        again.controller.willEnterForeground()
+        again.controller.mediaSessionDidChange(full())
+        again.controller.audioEvent(.outputStarted)
+        again.controller.audioEvent(.interruptionBegan)
+        again.controller.audioEvent(.interruptionEnded(shouldResume: true))
+        again.clearCalls()
+        again.effects.pendingResume?()
+        #expect(dispatches(again).isEmpty)
+    }
+
+    @Test func aPauseOwedAfterARouteLostDuringAResumeSurvivesTheBackgroundEdge() throws {
+        // D3.
+        let rig = try Rig()
+        rig.controller.didEnterBackground()
+        rig.controller.willEnterForeground()
+        rig.controller.mediaSessionDidChange(full())
+        rig.controller.audioEvent(.outputStarted)
+        rig.controller.audioEvent(.routeLost)
+        rig.clearCalls()
+        rig.controller.didEnterBackground()
+        // Playback is not kept on the speaker: no keep, no measures.
+        #expect(!rig.calls.contains("trim(true)"))
+        #expect(rig.controller.phase == .paused)
+        rig.effects.pendingResume?()
+        #expect(rig.calls.contains("quiesce(background,wait)"))
+        #expect(rig.controller.phase == .paused)
+    }
+
+    @Test func aPauseOwedAfterARouteLostIsSentWhenTheResumeReturnsInFront() throws {
+        let rig = try Rig()
+        rig.controller.didEnterBackground()
+        rig.controller.willEnterForeground()
+        rig.controller.mediaSessionDidChange(full())
+        rig.controller.audioEvent(.outputStarted)
+        rig.controller.audioEvent(.routeLost)
+        rig.controller.audioEvent(.outputStopped)
+        rig.controller.audioEvent(.outputReleased)
+        // The resume takes a minute: the evidence is long past, the session
+        // still says it plays, and the Pause is owed all the same.
+        rig.timers.advance(by: 60)
+        rig.clearCalls()
+        rig.effects.pendingResume?()
+        #expect(dispatches(rig) == ["dispatch(pause)"])
+    }
+
+    @Test func aPauseWithNoPauseOfferedIsAStopAndWithNeitherTheGuestIsQuiesced() throws {
+        // D7, in front and behind the edge.
+        let stopOnly = try Rig()
+        stopOnly.play(musicSession(actions: [.stop]))
+        stopOnly.controller.audioEvent(.routeLost)
+        #expect(dispatches(stopOnly) == ["dispatch(stop)"])
+
+        let behind = try Rig()
+        behind.play(musicSession(actions: [.stop]))
+        behind.controller.didEnterBackground()
+        behind.clearCalls()
+        behind.controller.audioEvent(.routeLost)
+        #expect(dispatches(behind) == ["dispatch(stop)"])
+
+        let neither = try Rig()
+        neither.play(musicSession(actions: []))
+        neither.controller.didEnterBackground()
+        neither.clearCalls()
+        neither.controller.audioEvent(.routeLost)
+        #expect(dispatches(neither).isEmpty)
+        #expect(neither.calls.contains("quiesce(route lost,wait)"))
+        #expect(neither.controller.phase == .paused)
+
+        // In front nothing more is done: the person sees the screen.
+        let front = try Rig()
+        front.play(musicSession(actions: []))
+        front.clearCalls()
+        front.controller.audioEvent(.routeLost)
+        #expect(front.calls.isEmpty)
+    }
+
+    // MARK: D5, D6
+
+    @Test func aSoundDeviceResetEndsASilenceThroughTheSoundTheRuntimeReports() throws {
+        let rig = try Rig()
+        rig.play(full())
+        rig.controller.audioEvent(.silence)
+        // The device is reset: the runtime reports SOUND while a silence is in
+        // force, and the stream that starts next is sounding.
+        rig.controller.audioEvent(.outputReleased)
+        rig.controller.audioEvent(.sound)
+        rig.controller.audioEvent(.outputStarted)
+        rig.controller.didEnterBackground()
+        #expect(rig.controller.phase == .media)
+    }
+
+    @Test func aGuestThatStartsAfterTheApplicationLeftIsPausedAtOnce() throws {
+        // D6.
+        let rig = try Rig()
+        rig.controller.guestDidEnd()
+        rig.controller.didEnterBackground()
+        rig.clearCalls()
+        rig.controller.guestDidStart()
+        #expect(rig.calls == ["hold", "audio(paused)", "quiesce(background,wait)"])
+        #expect(rig.controller.phase == .paused)
+        #expect(rig.markerArmed)
+        #expect(rig.clock.isPaused)
+        // The return resumes it as any paused guest.
+        rig.clearCalls()
+        rig.controller.willEnterForeground()
+        #expect(rig.calls == ["audio(front)", "release", "resume"])
+    }
+}
