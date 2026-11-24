@@ -170,6 +170,12 @@ final class FakePorts implements EdgesPorts {
                 shape.bodyRadiusTop, shape.bodyRadiusBottom, shape.bodyPadding, mode.width, mode.height);
     }
 
+    /**
+     * The shape of an overlay of the framework that is enabled at a lower priority than the helper's (the image's corner
+     * emulation): what the display shows when no slot of the helper with files is enabled to override it; null for none.
+     */
+    EdgesShape.Shape emulation;
+
     EdgesVerifier.Observed observe() {
         if (onRead != null) {
             Runnable once = onRead;
@@ -183,7 +189,9 @@ final class FakePorts implements EdgesPorts {
                 enabled = slot;
             }
         }
-        if (enabled == null) {
+        if (enabled == null && emulation != null) {
+            out = EdgesVerifier.expected(reshaped(emulation, display), rotation);
+        } else if (enabled == null) {
             out = new EdgesVerifier.Observed();
             out.rotation = rotation;
             boolean flipped = (rotation & 1) != 0;

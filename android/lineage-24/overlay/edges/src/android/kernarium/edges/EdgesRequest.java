@@ -79,6 +79,11 @@ final class EdgesRequest {
             this.pad = pad;
         }
 
+        /** Whether the body asks for nothing: no cutout, no radius and no padding, which is what a display shows with no overlay. */
+        boolean flat() {
+            return top == null && band == null && rt == 0 && rb == 0 && pad == 0;
+        }
+
         /** The body re-serialized from its values: no leading zeros, the default anchor left out. */
         String canonical() {
             StringBuilder out = new StringBuilder(64);

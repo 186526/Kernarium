@@ -1076,20 +1076,92 @@ public final class EdgesEngineTest {
         same(commits, thrown.ports.commitTimes.size(), "neither commits");
         check(thrown.ports.slots().enabled(slot) && thrown.ports.slots.get(slot).empty, "the slot with the empty files is still enabled");
         check(EdgesVerifier.mismatch(thrown.shapeOf(Rig.FLAT), thrown.ports.displayNow()) == null, "and the display shows the flat shape");
-        // A failed verification of another body rolls back onto the empty slot: the display is still the flat shape the record says.
-        thrown.ports.forcedMismatch = "no";
+        // A failed verification of another body rolls back onto the empty slot: the display is still the flat shape the record says, and
+        // the rollback's own read of it (the record says flat only when the display shows it) finds it so. The trial fails by what the
+        // display shows while its slot is on, not by a verdict that would fail every read.
+        final String trialSlot = slot.equals(EdgesEngine.SLOT_A) ? EdgesEngine.SLOT_B : EdgesEngine.SLOT_A;
+        thrown.ports.perturb = observed -> {
+            FakePorts.FakeSlot candidate = thrown.ports.slots.get(trialSlot);
+            if (candidate != null && candidate.enabled) {
+                observed.padding += 9;
+            }
+        };
         thrown.later(6000);
         same("error:verify", thrown.apply(Rig.ISLAND), "another body that does not verify");
         check(thrown.ports.enabledSlot().equals(slot), "the rollback is onto the slot with the empty files");
         check(EdgesVerifier.mismatch(thrown.shapeOf(Rig.FLAT), thrown.ports.displayNow()) == null, "which shows the flat shape");
         same(canonical(Rig.FLAT), thrown.durable.goodBody(), "and the record says the flat body");
         // A body that verifies goes to the other slot and the empty one is disabled: the display is that body's shape.
-        thrown.ports.forcedMismatch = null;
+        thrown.ports.perturb = null;
         thrown.later(6000);
         same("applied", thrown.apply(Rig.ISLAND_RIGHT), "another body that verifies");
         check(!thrown.ports.slots().enabled(slot) && !slot.equals(thrown.ports.enabledSlot()), "it is in the other slot, and the empty one is disabled");
         check(EdgesVerifier.mismatch(thrown.shapeOf(Rig.ISLAND_RIGHT), thrown.ports.displayNow()) == null, "the display shows its shape");
         thrown.invariants("a flat body over empty files", true);
+    }
+
+    /**
+     * Codex review 5, M3: a rollback onto a flat body is recorded as restored only when the display shows the flat shape. An overlay
+     * with empty files adds nothing, so the display shows what lies under it, which is the flat shape only when nothing else
+     * does: a corner emulation of the image that is enabled at a lower priority shows through it, and through nothing but an
+     * intact flat overlay it is hidden. The order: the flat shape is in force, a non-flat body is on trial in the other slot, the
+     * emulation is enabled while that body is shown, and the trial fails.
+     */
+    private static void flatRollbackIsVerified() {
+        String flatBody = canonical(Rig.FLAT);
+        for (boolean crashed : new boolean[] {false, true}) {
+            for (boolean empty : new boolean[] {false, true}) {
+                String what = (empty ? "empty" : "intact") + " flat files, rollback " + (crashed ? "finished by a restart" : "in the request");
+                Rig rig = new Rig();
+                same("applied", rig.apply(Rig.FLAT), "the flat body is applied (" + what + ")");
+                String flat = rig.durable.goodSlot();
+                String trialSlot = flat.equals(EdgesEngine.SLOT_A) ? EdgesEngine.SLOT_B : EdgesEngine.SLOT_A;
+                if (empty) {
+                    rig.hardStop(flat);
+                }
+                rig.later(6000);
+                // The non-flat body does not verify (its padding is not what it asked for) while it is the slot that is on, and the
+                // image's emulation appears at the first wait of its verification.
+                rig.ports.perturb = observed -> {
+                    FakePorts.FakeSlot candidate = rig.ports.slots.get(trialSlot);
+                    if (candidate != null && candidate.enabled) {
+                        observed.padding += 9;
+                    }
+                };
+                rig.ports.onPoll = () -> rig.ports.emulation = rig.shapeOf(Rig.CORNERS);
+                if (crashed) {
+                    rig.ports.crashAfter = "commit";
+                    rig.ports.crashOccurrence = 2;
+                    check(rig.sendKilled("a", Rig.ISLAND), "the process is stopped right after the rollback's commit (" + what + ")");
+                    rig.ports.crashAfter = null;
+                    rig.restart();
+                    rig.engine.reconcile();
+                    rig.cold = false;
+                } else {
+                    same("error:verify", rig.apply(Rig.ISLAND), "the non-flat body failed its trial (" + what + ")");
+                }
+                rig.ports.perturb = null;
+                rig.ports.onPoll = null;
+                check(rig.ports.slots().enabled(flat) && !rig.ports.slots().enabled(trialSlot), "the flat slot is back and the trial's is off (" + what + ")");
+                boolean shows = EdgesVerifier.mismatch(rig.shapeOf(Rig.FLAT), rig.ports.displayNow()) == null;
+                same(!empty, shows, "the display shows the flat shape only through intact files (" + what + ")");
+                if (empty) {
+                    check(!flatBody.equals(rig.durable.goodBody()), "the flat body is not recorded as in force over a display that does not show it (" + what + ")");
+                    rig.send("c", Rig.FLAT);
+                    same("lost", rig.state(), "a check of the flat body says lost (" + what + ")");
+                } else {
+                    same(flatBody, rig.durable.goodBody(), "the flat body is recorded as restored (" + what + ")");
+                    rig.send("c", Rig.FLAT);
+                    same("applied", rig.state(), "a check of the flat body says applied (" + what + ")");
+                }
+                // The flat body asked for again is shown in the end: kept when it holds, installed in the other slot when it does not.
+                rig.later(6000);
+                same("applied", rig.apply(Rig.FLAT), "the flat body applied again (" + what + ")");
+                check(EdgesVerifier.mismatch(rig.shapeOf(Rig.FLAT), rig.ports.displayNow()) == null, "and the display shows the flat shape (" + what + ")");
+                same(flatBody, rig.durable.goodBody(), "recorded as in force (" + what + ")");
+                rig.invariants("a flat rollback, " + what, true);
+            }
+        }
     }
 
     /** The same disagreements by the other ways a display can differ from the record. */
@@ -1237,6 +1309,7 @@ public final class EdgesEngineTest {
         bootAfterAHardStop();
         bootDisagreements();
         flatBodyOverEmptyFiles();
+        flatRollbackIsVerified();
         bootReadsOncePerBoot();
         bootReadIsBounded();
         repairAfterAHardStop();

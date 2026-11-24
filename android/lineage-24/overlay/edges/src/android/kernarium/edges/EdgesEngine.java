@@ -594,8 +594,8 @@ final class EdgesEngine {
                 ? trial.previous : null;
         String disable = slots.enabled(trial.candidate) ? trial.candidate : null;
         if (enable == null && disable == null) {
-            EdgesState.Tx tx = settled(state.tx(), slots, trial.previous, trial.previousBody).clearTrial().clearFallback()
-                    .done(now, boot);
+            EdgesState.Tx tx = settled(state.tx(), slots, trial.previous, restoredBody(slots, trial.previous, trial.previousBody))
+                    .clearTrial().clearFallback().done(now, boot);
             record(tx, outcome);
             boolean ok = tx.answer(answer).commit();
             return new Settle(ok ? Status.SETTLED : Status.FAILED, ok && answer != null);
@@ -633,9 +633,34 @@ final class EdgesEngine {
             boolean ok = post.phase(NEEDS_ROLLBACK).done(done, boot).answer(answer).commit();
             return new Settle(Status.FAILED, ok && answer != null);
         }
-        settled(post, after, trial.previous, trial.previousBody).clearTrial().clearFallback().done(done, boot);
+        settled(post, after, trial.previous, restoredBody(after, trial.previous, trial.previousBody)).clearTrial().clearFallback()
+                .done(done, boot);
         boolean ok = post.answer(answer).commit();
         return new Settle(ok ? Status.SETTLED : Status.FAILED, ok && answer != null);
+    }
+
+    /**
+     * The body to record for the slot a rollback put back: the one it held, except that a flat body is recorded only when the
+     * display shows it. A flat shape adds nothing to the display, so a slot whose files are empty (a hard stop that came before they
+     * were written back) shows nothing of it, and what lies under the helper's overlays shows instead: an emulation of the image at a
+     * lower priority is hidden by an intact flat overlay and shown through an empty one. A slot left with no body in force says
+     * nothing is known of it, and the next request installs its body anew. Another body is not read here: a later check or boot
+     * reads the display for it.
+     */
+    private String restoredBody(EdgesPorts.Slots live, String previous, String previousBody) {
+        if (previous == null || previousBody == null || !live.enabled(previous)) {
+            return previousBody;
+        }
+        try {
+            EdgesRequest.Body parsed = EdgesRequest.parseBody(previousBody.split(" ", -1), 0);
+            if (parsed == null || !parsed.flat()) {
+                return previousBody;
+            }
+            EdgesVerifier.Target target = target(parsed, ports.display());
+            return target != null && ports.check(target, CHECK_MILLIS).shown() ? previousBody : null;
+        } catch (RuntimeException e) {
+            return null;
+        }
     }
 
     /** A disable of every slot that was sent and may or may not have reached the overlay manager. */
