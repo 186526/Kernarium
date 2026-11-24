@@ -21,6 +21,7 @@
 // app, so the hooks do.
 
 #include "audio_background.hpp"
+#include "audio_session.hpp"
 #include "capture_source.hpp"
 #include "ios_session_notifications.hpp"
 #include "period_clock.hpp"
@@ -33,6 +34,8 @@
 #import <Foundation/Foundation.h>
 #import <objc/runtime.h>
 
+#include <dlfcn.h>
+#include <mach/mach.h>
 #include <poll.h>
 #include <unistd.h>
 
@@ -93,6 +96,18 @@ std::atomic<int> activationsToFail {};
 // How long the system takes to give the session back, in milliseconds.
 std::atomic<int> activationDelay {};
 std::atomic<std::uint64_t> scheduledPeriods {};
+// The next activation to reach the system stays inside the call, holding the
+// session's lock with it, until the test lets it go.
+std::atomic<bool> holdNextActivation {};
+std::atomic<bool> insideHeldActivation {};
+std::atomic<bool> letHeldActivationGo {};
+// The next activation posts the beginning of an interruption before it
+// returns, as the system does when another app takes the session meanwhile.
+std::atomic<bool> beginInsideNextActivation {};
+// The next probe buffer the output makes for a recovery (the only buffer of
+// 256 frames) posts the beginning of an interruption: the thread that takes
+// the session back has been decided on and not yet started.
+std::atomic<bool> beginInsideNextProbe {};
 
 // The output route of the engines. An engine made while it is down, or alive
 // when it goes, reports no format and cannot start for the rest of its life,
@@ -329,6 +344,16 @@ void installHooks()
             id session, BOOL active, NSError* __autoreleasing* error) {
           if (active) {
               ++activations;
+              if (holdNextActivation.exchange(false)) {
+                  insideHeldActivation = true;
+                  const auto limit =
+                      std::chrono::steady_clock::now() + 10s;
+                  while (!letHeldActivationGo.load() &&
+                      std::chrono::steady_clock::now() < limit)
+                      std::this_thread::sleep_for(1ms);
+              }
+              if (beginInsideNextActivation.exchange(false))
+                  postInterruptionBegan();
               if (const auto delay = activationDelay.load(); delay > 0)
                   std::this_thread::sleep_for(std::chrono::milliseconds(delay));
               if (activationsToFail.load() > 0) {
@@ -375,6 +400,19 @@ void installHooks()
           return done;
         }));
 
+    Method probe = class_getInstanceMethod([AVAudioPCMBuffer class],
+        @selector(initWithPCMFormat:frameCapacity:));
+    using Probe = id (*)(id, SEL, AVAudioFormat*, AVAudioFrameCount);
+    static const auto probeOriginal =
+        reinterpret_cast<Probe>(method_getImplementation(probe));
+    method_setImplementation(probe, imp_implementationWithBlock(
+        ^id(id buffer, AVAudioFormat* format, AVAudioFrameCount capacity) {
+          if (capacity == 256 && beginInsideNextProbe.exchange(false))
+              postInterruptionBegan();
+          return probeOriginal(buffer,
+              @selector(initWithPCMFormat:frameCapacity:), format, capacity);
+        }));
+
     Method schedule = class_getInstanceMethod([AVAudioPlayerNode class],
         @selector(scheduleBuffer:completionCallbackType:completionHandler:));
     using Schedule = void (*)(id, SEL, AVAudioPCMBuffer*,
@@ -391,6 +429,109 @@ void installHooks()
               buffer, type, handler);
         }));
 }
+
+// Whether a thread of the process other than the caller waits on a mutex,
+// which here is only the session's lock: it is blocked in the kernel, in the
+// system call that parks a thread on a mutex (the thread's state says waiting,
+// and where it waits says on what). A thread that another thread's work
+// dispatched cannot be named, so it is found by where it is blocked.
+[[nodiscard]] bool aThreadWaitsOnAMutex()
+{
+    thread_act_array_t threads {};
+    mach_msg_type_number_t count = 0;
+    if (task_threads(mach_task_self(), &threads, &count) != KERN_SUCCESS)
+        return false;
+    const thread_act_t self = mach_thread_self();
+    bool found = false;
+    for (mach_msg_type_number_t index = 0; index < count; ++index) {
+        const thread_act_t thread = threads[index];
+        if (!found && thread != self) {
+            thread_basic_info_data_t info;
+            mach_msg_type_number_t infoCount = THREAD_BASIC_INFO_COUNT;
+            if (thread_info(thread, THREAD_BASIC_INFO,
+                    reinterpret_cast<thread_info_t>(&info), &infoCount) ==
+                    KERN_SUCCESS &&
+                info.run_state == TH_STATE_WAITING &&
+                thread_suspend(thread) == KERN_SUCCESS) {
+                arm_thread_state64_t state;
+                mach_msg_type_number_t stateCount = ARM_THREAD_STATE64_COUNT;
+                const auto got = thread_get_state(thread, ARM_THREAD_STATE64,
+                    reinterpret_cast<thread_state_t>(&state), &stateCount);
+                (void)thread_resume(thread);
+                Dl_info where {};
+                if (got == KERN_SUCCESS &&
+                    dladdr(reinterpret_cast<const void*>(
+                               arm_thread_state64_get_pc(state)), &where) != 0 &&
+                    where.dli_sname != nullptr &&
+                    std::strstr(where.dli_sname, "psynch_mutexwait") != nullptr)
+                    found = true;
+            }
+        }
+        (void)mach_port_deallocate(mach_task_self(), thread);
+    }
+    (void)mach_port_deallocate(mach_task_self(), self);
+    (void)vm_deallocate(mach_task_self(),
+        reinterpret_cast<vm_address_t>(threads), count * sizeof(thread_act_t));
+    return found;
+}
+
+[[nodiscard]] bool untilAThreadWaitsOnAMutex(std::chrono::milliseconds limit)
+{
+    const auto deadline = std::chrono::steady_clock::now() + limit;
+    while (std::chrono::steady_clock::now() < deadline) {
+        if (aThreadWaitsOnAMutex())
+            return true;
+        std::this_thread::sleep_for(2ms);
+    }
+    return false;
+}
+
+// The output's own claim, activated again from another thread and held inside
+// the system call with the session's lock: whatever asks for the session
+// meanwhile queues behind it. It is the playback client's, so the category
+// does not change, and its need is the one the output already has.
+class HeldActivation final {
+public:
+    // `releaseAfter` gives the playback client's need back when it lets go,
+    // for a test in which the output holds no claim of its own.
+    explicit HeldActivation(bool releaseAfter = false)
+        : releaseAfter_(releaseAfter)
+    {
+        insideHeldActivation = false;
+        letHeldActivationGo = false;
+        holdNextActivation = true;
+        thread_ = std::thread([] {
+            (void)uml::audio::session::acquire(
+                uml::audio::session::Client::playback, {});
+        });
+        const auto limit = std::chrono::steady_clock::now() + 5s;
+        while (!insideHeldActivation.load() &&
+            std::chrono::steady_clock::now() < limit)
+            std::this_thread::sleep_for(1ms);
+    }
+
+    ~HeldActivation() { let(); }
+
+    HeldActivation(const HeldActivation&) = delete;
+    HeldActivation& operator=(const HeldActivation&) = delete;
+
+    [[nodiscard]] bool inside() const { return insideHeldActivation.load(); }
+
+    void let()
+    {
+        letHeldActivationGo = true;
+        if (thread_.joinable()) {
+            thread_.join();
+            if (releaseAfter_)
+                uml::audio::session::release(
+                    uml::audio::session::Client::playback);
+        }
+    }
+
+private:
+    bool releaseAfter_ {};
+    std::thread thread_;
+};
 
 // The lines the sink writes to stderr over a span.
 class StderrCapture final {
@@ -550,14 +691,23 @@ public:
 
     [[nodiscard]] bool open()
     {
+        return openUnstarted() && sink_.start();
+    }
+
+    // The stream is set up and holds its first periods; the guest has not
+    // started it.
+    [[nodiscard]] bool openUnstarted()
+    {
         if (!sink_.configure({.bufferBytes = periodBytes * 4,
                 .periodBytes = periodBytes, .sampleRate = 48000,
                 .channels = channels, .bytesPerSample = 2}) ||
             !sink_.prepare())
             return false;
         fill();
-        return sink_.start();
+        return true;
     }
+
+    [[nodiscard]] bool startOpened() { return sink_.start(); }
 
     // What the guest does when it closes the stream.
     void close()
@@ -1951,8 +2101,8 @@ using uml::audio::BackgroundMode;
 /* The media mode keeps the audio session when the guest releases its stream,
  * as Android's output does after a few seconds without sound, so that the
  * guest's next stream needs no new activation from the background. The
- * session goes back when the guest is quiesced, and when the mode leaves with
- * no stream. */
+ * session goes back when the host holds the guest, when the device is reset,
+ * and when the mode leaves with no stream. */
 void theMediaModeKeepsTheSessionAcrossAStreamRelease()
 {
     routeComesBack();
@@ -1997,29 +2147,30 @@ void theMediaModeKeepsTheSessionAcrossAStreamRelease()
     check(deactivations.load() == gone,
         "the session is kept across the second release too");
 
-    // The guest is quiesced: nothing is kept for it. The guest released its
-    // stream before it suspended and its empty rings are disabled, so no
-    // reset of the device follows: the quiesce is what tells the output.
-    background->quiesced();
+    // The host holds the guest (the process's runtime does at a confirmed
+    // suspension). The guest released its stream before it suspended and its
+    // empty rings are disabled, so no reset of the device follows: the hold is
+    // what tells the output, and nothing is kept for the guest.
+    check(background->beginHold(), "the host's hold begins");
     stream.idle(300ms);
     check(deactivations.load() > gone,
-        "a quiesce with no stream left gives the audio session back");
+        "a hold with no stream left gives the audio session back");
     gone = deactivations.load();
     taken = activations.load();
-    check(stream.open(), "the guest's stream opens after the quiesce");
+    background->endHold();
+    stream.idle(300ms);
+    check(activations.load() == taken + 1 && deactivations.load() == gone,
+        "the end of the hold takes the media mode's session again",
+        std::to_string(activations.load() - taken) + " activations");
+    taken = activations.load();
+    check(stream.open(), "the guest's stream opens after the hold");
     seen = stream.window(300ms, 600ms);
-    check(seen.playing() && activations.load() == taken + 1,
-        "and asks for the session it no longer holds", seen.text());
-    // A quiesce that finds a stream running cuts nothing off: that stream's
-    // own release or the device's reset gives the session back.
-    background->quiesced();
-    seen = stream.window(300ms, 600ms);
-    check(seen.playing() && deactivations.load() == gone,
-        "a quiesce under a running stream leaves it playing", seen.text());
+    check(seen.playing() && activations.load() == taken,
+        "and plays on the session the end of the hold took", seen.text());
     stream.close();
     stream.reset();
     check(deactivations.load() > gone,
-        "and the device's reset gives the session back");
+        "the device's reset gives the session back");
 
     // A remote Play asks for the mode again before the guest wakes: the
     // session lost with the quiesce is claimed first.
@@ -2373,6 +2524,492 @@ void pausedToMediaDuringAnInterruptionClaimsNothingFromTheOtherApp()
     guest.pump(200ms);
 }
 
+/* T5.1 An end of an interruption that waits in the output's queue when the
+ * host pauses it is not acted on: the output takes nothing back, so no thread
+ * starts for it. The same end without the pause starts one. */
+void anEndQueuedBeforeAPauseStartsNoWorker()
+{
+    for (const bool pause : {true, false}) {
+        routeComesBack();
+        otherAudioPlaying = false;
+        const auto background = std::make_shared<AudioBackground>();
+        Stream stream(background);
+        check(stream.open(), "the stream opens before the interruption");
+        auto seen = stream.window(300ms, 600ms);
+        check(seen.playing(), "the stream plays before the interruption",
+            seen.text());
+        otherAudioPlaying = true;
+        postInterruptionBegan();
+        seen = stream.window(400ms, 800ms);
+        check(seen.muted(), "an interruption mutes the stream", seen.text());
+
+        otherAudioPlaying = false;
+        const auto taken = activations.load();
+        // The end is queued, and the device thread has not looked at it.
+        postInterruptionEnded(true);
+        if (pause)
+            background->setMode(BackgroundMode::paused);
+        stream.pause();
+        stream.idle(1500ms);
+        if (pause) {
+            check(activations.load() == taken,
+                "an end that waited for a pause starts no worker and takes no "
+                "session",
+                std::to_string(activations.load() - taken) + " activations");
+        } else {
+            check(activations.load() == taken + 1,
+                "control: the same end with no pause takes the session back "
+                "once",
+                std::to_string(activations.load() - taken) + " activations");
+        }
+        background->setMode(BackgroundMode::front);
+        stream.close();
+        stream.idle(200ms);
+    }
+
+    // The same end, with the output holding no claim of its own and the
+    // session's lock held by another activation: a thread started for the end
+    // would queue on it, and none does.
+    routeComesBack();
+    otherAudioPlaying = true;
+    const auto background = std::make_shared<AudioBackground>();
+    Stream stream(background);
+    postInterruptionBegan();
+    stream.idle(100ms);
+    check(stream.open(), "a stream opens during an interruption");
+    auto seen = stream.window(300ms, 600ms);
+    check(seen.muted(), "it is muted and holds no session", seen.text());
+    otherAudioPlaying = false;
+    {
+        HeldActivation held(true);
+        check(held.inside(), "an activation is held inside the system call");
+        postInterruptionEnded(true);
+        background->setMode(BackgroundMode::paused);
+        const auto begun = std::chrono::steady_clock::now();
+        stream.pause();
+        stream.idle(300ms);
+        check(std::chrono::steady_clock::now() - begun < 3s &&
+                !aThreadWaitsOnAMutex(),
+            "no thread was started for an end that waited for a pause");
+        held.let();
+    }
+    background->setMode(BackgroundMode::front);
+    stream.close();
+    stream.idle(200ms);
+}
+
+/* T5.2 The thread that takes the session back is queued on the session's lock
+ * behind another activation when the world moves: an interruption begins, or
+ * the host pauses the output. Its guard is asked after the lock is taken, so
+ * it makes no activation, and the output hands back muted or paused. With no
+ * move it activates. The move comes only once a thread is shown blocked on
+ * the mutex. */
+void aWorkerQueuedOnTheSessionIsSupersededWhenTheWorldMoves()
+{
+    enum class Move { interruption, pause, none };
+    for (const Move move : {Move::interruption, Move::pause, Move::none}) {
+        routeComesBack();
+        otherAudioPlaying = false;
+        const auto background = std::make_shared<AudioBackground>();
+        DeviceGuest guest(3600, background);
+        check(guest.open(), "the stream opens before the interruption");
+        auto seen = guest.window(500ms, 1000ms);
+        check(seen.playing(), "the stream plays before the interruption",
+            seen.text());
+        otherAudioPlaying = true;
+        postInterruptionBegan();
+        seen = guest.window(400ms, 800ms);
+        check(seen.muted(), "an interruption mutes the stream", seen.text());
+
+        otherAudioPlaying = false;
+        std::uint64_t taken = 0;
+        {
+            HeldActivation held;
+            check(held.inside(), "an activation is held inside the system call");
+            taken = activations.load();
+            postInterruptionEnded(true);
+            guest.pump(150ms);
+            check(untilAThreadWaitsOnAMutex(5s),
+                "the thread that takes the session back waits on the lock");
+            if (move == Move::interruption) {
+                otherAudioPlaying = true;
+                postInterruptionBegan();
+            } else if (move == Move::pause) {
+                background->setMode(BackgroundMode::paused);
+            }
+            held.let();
+        }
+        guest.pump(1000ms);
+        switch (move) {
+        case Move::interruption:
+            seen = guest.window(100ms, 800ms);
+            check(activations.load() == taken && seen.muted(),
+                "an interruption that began while the thread waited leaves "
+                "the output muted, with no activation",
+                seen.text() + "; " + std::to_string(activations.load() - taken) +
+                    " activations");
+            otherAudioPlaying = false;
+            postInterruptionEnded(true);
+            seen = guest.window(recoveryLimit + 1500ms, 1000ms);
+            check(seen.playing() && activations.load() > taken,
+                "the output plays once that interruption ends", seen.text());
+            break;
+        case Move::pause:
+            seen = guest.window(100ms, 800ms);
+            check(activations.load() == taken && seen.scheduled == 0 &&
+                    seen.nominal(),
+                "a pause that came while the thread waited plays nothing and "
+                "makes no activation",
+                seen.text() + "; " + std::to_string(activations.load() - taken) +
+                    " activations");
+            background->setMode(BackgroundMode::front);
+            seen = guest.window(1000ms, 1000ms);
+            check(seen.playing(), "the output plays when the pause ends",
+                seen.text());
+            break;
+        case Move::none:
+            seen = guest.window(1500ms, 1000ms);
+            check(seen.playing() && activations.load() > taken,
+                "control: with nothing moved the thread activates and the "
+                "output plays",
+                seen.text() + "; " + std::to_string(activations.load() - taken) +
+                    " activations");
+            break;
+        }
+        guest.close();
+        background->setMode(BackgroundMode::front);
+        guest.pump(200ms);
+    }
+}
+
+/* An interruption that begins between the decision to take the session back
+ * and the start of the thread that does it leaves the output muted with no
+ * activation: the thread asks under the epoch the decision was taken at, never
+ * a fresher one. */
+void anInterruptionBetweenTheDecisionAndTheThreadsStartSupersedesIt()
+{
+    for (const bool begin : {true, false}) {
+        routeComesBack();
+        otherAudioPlaying = false;
+        const auto background = std::make_shared<AudioBackground>();
+        DeviceGuest guest(3600, background);
+        check(guest.open(), "the stream opens before the interruption");
+        auto seen = guest.window(500ms, 1000ms);
+        check(seen.playing(), "the stream plays before the interruption",
+            seen.text());
+        otherAudioPlaying = true;
+        postInterruptionBegan();
+        seen = guest.window(400ms, 1000ms);
+        check(seen.muted(), "an interruption mutes the stream", seen.text());
+
+        otherAudioPlaying = false;
+        const auto taken = activations.load();
+        beginInsideNextProbe = begin;
+        if (begin)
+            otherAudioPlaying = true;
+        postInterruptionEnded(true);
+        guest.pump(1000ms);
+        beginInsideNextProbe = false;
+        if (begin) {
+            seen = guest.window(100ms, 1000ms);
+            check(activations.load() == taken && seen.muted(),
+                "the interruption that began before the thread started "
+                "leaves the output muted, with no activation",
+                seen.text() + "; " + std::to_string(activations.load() - taken) +
+                    " activations");
+            otherAudioPlaying = false;
+            postInterruptionEnded(true);
+            seen = guest.window(recoveryLimit + 1500ms, 1000ms);
+            check(seen.playing() && activations.load() > taken,
+                "the output plays once that interruption ends", seen.text());
+        } else {
+            seen = guest.window(1500ms, 1000ms);
+            check(seen.playing() && activations.load() > taken,
+                "control: with nothing begun the thread activates and the "
+                "output plays",
+                seen.text());
+        }
+        guest.close();
+        guest.pump(200ms);
+    }
+}
+
+/* The host's hold that begins while the thread that takes the session back is
+ * at work is not settled until that thread has given up: it takes no session
+ * after the hold, and the guest is paced. The output holds no claim of its
+ * own here, so that the thread is the only thing that could take one. */
+void aHoldIsNotSettledWhileAThreadTakesTheSessionBack()
+{
+    routeComesBack();
+    otherAudioPlaying = true;
+    const auto background = std::make_shared<AudioBackground>();
+    DeviceGuest guest(3600, background);
+    postInterruptionBegan();
+    guest.pump(100ms);
+    check(guest.open(), "the stream opens during an interruption");
+    auto seen = guest.window(300ms, 1000ms);
+    check(seen.muted(), "it is muted and holds no session", seen.text());
+
+    otherAudioPlaying = false;
+    std::uint64_t taken = 0;
+    {
+        HeldActivation held(true);
+        check(held.inside(), "an activation is held inside the system call");
+        taken = activations.load();
+        postInterruptionEnded(true);
+        guest.pump(150ms);
+        check(untilAThreadWaitsOnAMutex(5s),
+            "the thread that takes the session back waits on the lock");
+        check(background->beginHold(), "the host's hold begins");
+        guest.pump(100ms);
+        check(!background->holdSettled(),
+            "the hold is not settled while that thread still waits for the "
+            "session");
+        held.let();
+    }
+    bool settled = false;
+    const auto limit = std::chrono::steady_clock::now() + 3s;
+    while (!settled && std::chrono::steady_clock::now() < limit) {
+        settled = background->holdSettled();
+        if (!settled)
+            guest.pump(10ms);
+    }
+    check(settled, "the hold settles once the thread has given up");
+    seen = guest.window(100ms, 1000ms);
+    check(activations.load() == taken && seen.scheduled == 0 && seen.nominal(),
+        "the thread took no session after the hold, and the guest keeps its "
+        "rate",
+        seen.text() + "; " + std::to_string(activations.load() - taken) +
+            " activations");
+    background->endHold();
+    seen = guest.window(1500ms, 1000ms);
+    check(seen.playing(), "the output plays when the hold ends", seen.text());
+    guest.close();
+    guest.pump(200ms);
+}
+
+/* T5.3 A recovery whose engine does not start gives the session back when the
+ * output is handed back, in the media mode too, and a media request repeated
+ * while it ran claims nothing after it. A recovery whose engine starts keeps
+ * the claim and plays. */
+void aRecoveryWhoseEngineFailsEndsTheClaimAndNothingClaimsAfterIt()
+{
+    for (const bool fails : {true, false}) {
+        StderrCapture lines;
+        routeComesBack();
+        otherAudioPlaying = false;
+        const auto background = std::make_shared<AudioBackground>();
+        background->setMode(BackgroundMode::media);
+        Stream stream(background);
+        check(stream.open(), "the stream opens in the media mode");
+        auto seen = stream.window(300ms, 600ms);
+        check(seen.playing(), "the stream plays in the media mode", seen.text());
+        otherAudioPlaying = true;
+        postInterruptionBegan();
+        seen = stream.window(400ms, 800ms);
+        check(seen.muted(), "an interruption mutes the stream", seen.text());
+
+        otherAudioPlaying = false;
+        startsToFail = fails ? 2 : 0;
+        const auto taken = activations.load();
+        const auto gone = deactivations.load();
+        // The recovery's own activation is held inside the system call, so
+        // that the host's request comes while the thread is still at work.
+        insideHeldActivation = false;
+        letHeldActivationGo = false;
+        holdNextActivation = true;
+        postInterruptionEnded(true);
+        const auto begun = std::chrono::steady_clock::now();
+        while (!insideHeldActivation.load() &&
+            std::chrono::steady_clock::now() - begun < recoveryLimit + 1500ms)
+            stream.pump(20ms);
+        check(insideHeldActivation.load() && activations.load() == taken + 1,
+            "the recovery's activation is under way",
+            std::to_string(activations.load() - taken) + " activations");
+        // The host asks for the media mode again while the recovery runs.
+        background->setMode(BackgroundMode::media);
+        stream.pump(100ms);
+        letHeldActivationGo = true;
+        stream.idle(1500ms);
+        startsToFail = 0;
+        if (fails) {
+            check(deactivations.load() == gone + 1,
+                "the session went back once, when the failed output was "
+                "handed back",
+                std::to_string(deactivations.load() - gone) + " deactivations");
+            check(activations.load() == taken + 1,
+                "and the repeated media request claimed nothing after it",
+                std::to_string(activations.load() - taken) + " activations");
+            check(!stream.healthy(), "the stream failed");
+            const auto text = lines.finish();
+            check(text.find("Audio output unavailable") != std::string::npos,
+                "and the fault is reported", text);
+        } else {
+            check(deactivations.load() == gone &&
+                    activations.load() == taken + 1,
+                "control: an engine that starts keeps the claim",
+                std::to_string(activations.load() - taken) + " activations, " +
+                    std::to_string(deactivations.load() - gone) +
+                    " deactivations");
+            seen = stream.window(300ms, 800ms);
+            check(seen.playing(), "and plays", seen.text());
+            (void)lines.finish();
+        }
+        stream.close();
+        background->setMode(BackgroundMode::front);
+        stream.idle(200ms);
+    }
+}
+
+/* T5.4 An idle media pre-claim during whose activation an interruption
+ * begins is given back in the same pass, with no further input: the claim it
+ * made is not good. The pre-claim without the interruption keeps it. */
+void anIdlePreClaimThatTheWorldMovedDuringIsGivenBackAtOnce()
+{
+    for (const bool begin : {true, false}) {
+        routeComesBack();
+        otherAudioPlaying = false;
+        const auto background = std::make_shared<AudioBackground>();
+        Stream stream(background);
+        const auto taken = activations.load();
+        const auto gone = deactivations.load();
+        beginInsideNextActivation = begin;
+        background->setMode(BackgroundMode::media);
+        stream.idle(500ms);
+        check(activations.load() == taken + 1, "the pre-claim activated once",
+            std::to_string(activations.load() - taken) + " activations");
+        if (begin) {
+            check(deactivations.load() == gone + 1,
+                "the claim it made was given back at once, with the session "
+                "no longer deactivated by anyone else",
+                std::to_string(deactivations.load() - gone) + " deactivations");
+            stream.idle(500ms);
+            check(activations.load() == taken + 1,
+                "and nothing was claimed again behind the interruption");
+            postInterruptionEnded(true);
+            stream.idle(200ms);
+        } else {
+            check(deactivations.load() == gone,
+                "control: with no interruption the claim is kept");
+        }
+        background->setMode(BackgroundMode::front);
+        stream.idle(200ms);
+    }
+}
+
+/* T5.5 A media start whose thread queues on the session's lock behind another
+ * activation takes no session when an interruption begins meanwhile: it is
+ * the epoch the start decided at that the guard checks. The stream is muted
+ * and plays when that interruption ends. */
+void aStartQueuedOnTheSessionIsSupersededByAnInterruption()
+{
+    routeComesBack();
+    otherAudioPlaying = false;
+    const auto background = std::make_shared<AudioBackground>();
+    background->setMode(BackgroundMode::media);
+    Stream stream(background);
+    stream.idle(300ms);
+    // The guest's device was reset: the claim the pre-claim made is gone, so
+    // the start has to ask for the session.
+    stream.reset();
+    stream.idle(100ms);
+
+    check(stream.openUnstarted(), "the stream is set up");
+    bool opened = false;
+    std::uint64_t taken = 0;
+    {
+        HeldActivation held;
+        check(held.inside(), "an activation is held inside the system call");
+        taken = activations.load();
+        std::thread device([&] { opened = stream.startOpened(); });
+        check(untilAThreadWaitsOnAMutex(5s),
+            "the thread that starts the stream waits on the lock");
+        otherAudioPlaying = true;
+        postInterruptionBegan();
+        held.let();
+        device.join();
+    }
+    check(opened, "the start returns");
+    auto seen = stream.window(300ms, 800ms);
+    check(activations.load() == taken && seen.muted(),
+        "the interruption that began while the start waited leaves it muted, "
+        "with no activation",
+        seen.text() + "; " + std::to_string(activations.load() - taken) +
+            " activations");
+    otherAudioPlaying = false;
+    postInterruptionEnded(true);
+    seen = stream.window(recoveryLimit, 1000ms);
+    check(seen.playing(), "the stream plays once that interruption ends",
+        seen.text());
+    stream.close();
+    background->setMode(BackgroundMode::front);
+    stream.idle(200ms);
+}
+
+/* T6.2 The host's hold, with a media claim retained: a START with no hold
+ * leaves the claim in place and plays at the rate of audio with no activation.
+ * Under the hold a START plays nothing, the session has gone back before the
+ * hold is settled, and the end of the hold takes it once and plays. */
+void aHoldPausesAMediaStreamAndItsEndTakesTheSessionOnce()
+{
+    for (const bool hold : {false, true}) {
+        routeComesBack();
+        otherAudioPlaying = false;
+        const auto background = std::make_shared<AudioBackground>();
+        background->setMode(BackgroundMode::media);
+        DeviceGuest guest(3600, background);
+        check(guest.open(), "the guest's stream opens in the media mode");
+        auto seen = guest.window(500ms, 1000ms);
+        check(seen.playing(), "the guest plays", seen.text());
+        guest.close();
+        const auto taken = activations.load();
+        const auto gone = deactivations.load();
+        if (!hold) {
+            check(guest.open(), "control: the guest starts again");
+            seen = guest.window(300ms, 1500ms);
+            check(seen.playing() && seen.nominal() && guest.errors() == 0,
+                "the periods completed played at the rate of audio",
+                seen.text());
+            check(activations.load() == taken && deactivations.load() == gone,
+                "and nothing was asked of the session",
+                std::to_string(activations.load() - taken) + " activations");
+        } else {
+            check(background->beginHold(), "the host's hold begins");
+            check(guest.open(), "the guest starts under the hold");
+            bool settled = false;
+            std::uint64_t goneWhenSettled = 0;
+            const auto limit = std::chrono::steady_clock::now() + 3s;
+            while (!settled && std::chrono::steady_clock::now() < limit) {
+                if (background->holdSettled()) {
+                    settled = true;
+                    goneWhenSettled = deactivations.load();
+                } else {
+                    guest.pump(10ms);
+                }
+            }
+            check(settled, "the hold settles");
+            check(goneWhenSettled > gone,
+                "the session had gone back before the hold was settled",
+                std::to_string(goneWhenSettled - gone) + " deactivations");
+            seen = guest.window(300ms, 1500ms);
+            check(seen.scheduled == 0 && seen.nominal() && guest.errors() == 0,
+                "nothing plays under the hold and the guest keeps its rate",
+                seen.text());
+            check(activations.load() == taken, "and nothing took the session");
+            background->endHold();
+            seen = guest.window(500ms, 1500ms);
+            check(activations.load() == taken + 1,
+                "the end of the hold takes the session once",
+                std::to_string(activations.load() - taken) + " activations");
+            check(seen.playing() && seen.nominal() && guest.errors() == 0,
+                "and the stream plays at the rate of audio", seen.text());
+        }
+        guest.close();
+        background->setMode(BackgroundMode::front);
+        guest.pump(200ms);
+    }
+}
+
 /* With no argument every test runs; with names, only those (after the first
  * output's), so that one case can be run alone as often as a flaky one needs. */
 int main(int argc, char** argv)
@@ -2415,6 +3052,14 @@ int main(int argc, char** argv)
         {"aModeSetBeforeTheOutputExistsIsInForceFromItsFirstUse", aModeSetBeforeTheOutputExistsIsInForceFromItsFirstUse},
         {"aMediaRequestAheadOfAResetClaimsNothingBehindIt", aMediaRequestAheadOfAResetClaimsNothingBehindIt},
         {"pausedToMediaDuringAnInterruptionClaimsNothingFromTheOtherApp", pausedToMediaDuringAnInterruptionClaimsNothingFromTheOtherApp},
+        {"anEndQueuedBeforeAPauseStartsNoWorker", anEndQueuedBeforeAPauseStartsNoWorker},
+        {"aWorkerQueuedOnTheSessionIsSupersededWhenTheWorldMoves", aWorkerQueuedOnTheSessionIsSupersededWhenTheWorldMoves},
+        {"anInterruptionBetweenTheDecisionAndTheThreadsStartSupersedesIt", anInterruptionBetweenTheDecisionAndTheThreadsStartSupersedesIt},
+        {"aHoldIsNotSettledWhileAThreadTakesTheSessionBack", aHoldIsNotSettledWhileAThreadTakesTheSessionBack},
+        {"aRecoveryWhoseEngineFailsEndsTheClaimAndNothingClaimsAfterIt", aRecoveryWhoseEngineFailsEndsTheClaimAndNothingClaimsAfterIt},
+        {"anIdlePreClaimThatTheWorldMovedDuringIsGivenBackAtOnce", anIdlePreClaimThatTheWorldMovedDuringIsGivenBackAtOnce},
+        {"aStartQueuedOnTheSessionIsSupersededByAnInterruption", aStartQueuedOnTheSessionIsSupersededByAnInterruption},
+        {"aHoldPausesAMediaStreamAndItsEndTakesTheSessionOnce", aHoldPausesAMediaStreamAndItsEndTakesTheSessionOnce},
     };
     @autoreleasepool {
         installHooks();

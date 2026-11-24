@@ -96,30 +96,47 @@ The mode is applied on the device thread, and setting it wakes that thread.
   same way. When the mode ends under a running stream, the output starts as the
   guest's own start would, with every check that has.
 - `media` keeps the audio session when the guest releases its stream or sets it
-  up again, until a quiesce confirms the guest asleep (the runtime tells the
-  hub, `quiesced()`; a guest that released its stream sends the device no
-  reset), the device is reset, the output fails or the mode leaves with no
-  stream. A guest that restarts its stream after Android's output standby
-  reuses the claim and needs no new activation, which the system may refuse an
-  application in the background. Setting the mode again claims a session the
-  quiesce took, which is how the application prepares the output for a remote
-  command before it wakes the guest. While another app holds the session
-  (an interruption) nothing is claimed; the stream's start takes it back once
-  that app lets go.
+  up again, until the host holds the guest, the device is reset, the output
+  fails or the mode leaves with no stream. A guest that restarts its stream
+  after Android's output standby reuses the claim and needs no new
+  activation, which the system may refuse an application in the background.
+  Setting the mode again, and the end of a hold, take a session the output no
+  longer holds, which is how the application prepares the output for a remote
+  command before it wakes the guest. While another app holds the session (an
+  interruption) nothing is claimed; the stream's start takes it back once that
+  app lets go.
 
-The hub keeps what the host asks as an ordered list (the mode, and the
-quiesce), and the output applies it in that order on the device thread. A
-device reset ends the guest the earlier requests were about: the mode they set
-stays, their other effects do not happen. An output made later starts from the
-mode in force, with none of the history. A mode change that arrives while the
-thread that takes the session back is running waits for the engine's
-hand-back, so the clock keeps serving the guest. Entering `paused` stops the
-output's I/O, holds the periods it had on the device's clock, and only then
-gives the session back.
+The hub keeps levels, not a history: the mode with the number of times the
+application set it, and the host's hold (the generation of the latest hold and
+whether it is on). The output reads them on the device thread at every turn,
+and a setting wakes that thread, so the latest word is the one acted on. A
+device reset ends the guest the earlier requests were about: the mode stays,
+and a request that was not yet applied does not claim a session behind the
+reset. An output made later starts from the mode in force. A mode change that
+arrives while the thread that takes the session back is running waits for the
+engine's hand-back, so the clock keeps serving the guest. Entering `paused`
+ends that thread, stops the output's I/O, holds the periods it had on the
+device's clock, and only then gives the session back.
 
-`SessionLease` (`session_lease.hpp`) is the output's claim on the session and
-holds these rules, over a port the Apple output backs with
-`audio_session.hpp`.
+The host's hold is the process's runtime telling the output that the guest is
+confirmed asleep (`runtime/guest_hold_participant.hpp`): from its begin, after
+the suspension is confirmed and before the guest's files are flushed, to its
+end, after the guest is brought back, the output behaves as paused whatever the
+mode. The runtime's fence accepts a moment only when the hub says it is
+settled: no thread of the device is inside a call, its construction or its
+teardown, and an attached device has acknowledged the hold in force, which it
+does at the end of a call once the output holds no claim on the session and no
+thread that could take one.
+
+`output_claim.hpp` is the output's claim on the session and the rules for
+changing it, over a port the Apple output backs with `audio_session.hpp`. A
+claim is good while the session's epoch, which the output's notification
+threads advance when the system takes or deactivates the session, is the one
+the activation was decided at; every activation is decided from the inputs read
+at one moment and the session layer asks its guard before each system call, so
+that an activation does not start once the epoch, the mode or the hold moved.
+A claim that is no longer good and serves no stream is given back, and giving
+the session back never activates it.
 
 ## Activity
 
@@ -152,6 +169,35 @@ returns promptly.
 - The system's interruptions and route changes are not events of the hub: the
   application observes them from iOS, and the output acts on them as described
   under Interruptions on iOS.
+
+## Limits
+
+- The hub knows nothing of interruptions or routes; the application learns
+  them from iOS.
+- Guest media that an interruption paused resumes only on iOS's end notice with
+  "should resume"; the output's own unmute after the other app stops covers a
+  running stream only.
+- An activation can still begin after an interruption, a pause or a hold has
+  started, in the window from the guard's last load to the system call of
+  `setActive`, or as that call itself, which has no wall-clock bound; a success
+  is given back by the plan or at the hand-back, and a refusal is treated as
+  one.
+- SILENT and SOUND describe the periods the guest gave a running stream, and up
+  to one buffer of them can be cut by a stop before it is heard.
+- A media-services reset is handled as the application handles it; the output
+  adds nothing.
+- A guest that suspends itself keeps the media claim until the host holds it.
+- A hold fails, as holds fail, and keeps the guest's files locked, when the
+  sound thread stays inside a device call for the whole budget of the hold, as
+  an activation or a recovery (one activation and up to two engine starts) can;
+  the output stays paused until the resume.
+- An end notice posted while the process is suspended reaches the application
+  only when iOS runs it again.
+- The output state read when an interruption begins is the state at that read.
+- A guest crash that freezes the sound thread keeps the claim until the process
+  ends.
+- The hold gives back the playback client only; a microphone the application
+  left on keeps its own claim on the shared session.
 
 ## Capture
 

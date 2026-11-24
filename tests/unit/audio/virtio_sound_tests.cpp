@@ -2005,7 +2005,16 @@ void theBackgroundWakesTheDeviceWhileItLives()
         require(fixture.clock->notifyCount == 1);
         background->setMode(uml::audio::BackgroundMode::media);
         require(fixture.clock->notifyCount == 2);
-        require(background->sequence() == 2);
+        require(background->modeWord().sets == 2);
+        // A hold is a wake too, once; ending one that is not on is none.
+        require(background->beginHold());
+        require(fixture.clock->notifyCount == 3);
+        require(!background->beginHold());
+        require(fixture.clock->notifyCount == 3);
+        background->endHold();
+        require(fixture.clock->notifyCount == 4);
+        background->endHold();
+        require(fixture.clock->notifyCount == 4);
     }
     // The device is gone, and with it the wake-up; the mode still holds.
     background->setMode(uml::audio::BackgroundMode::paused);

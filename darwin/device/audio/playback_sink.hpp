@@ -73,6 +73,17 @@ public:
         std::uint64_t requestId,
         std::span<const std::uint8_t> pcm) = 0;
     virtual void handleEvents() = 0;
+    /* Called by the device at the end of each call into it, with the
+     * generation of the host's hold when one is on: whether the output has
+     * applied that hold and holds nothing the hold must wait for (no claim on
+     * the audio session, no thread taking one). An output that holds nothing
+     * ever is always quiet. */
+    [[nodiscard]] virtual bool quietUnderHold(
+        std::uint64_t generation) noexcept
+    {
+        (void)generation;
+        return true;
+    }
     [[nodiscard]] virtual bool takeCompletion(
         PlaybackCompletion& completion) = 0;
 };

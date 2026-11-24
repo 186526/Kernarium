@@ -1050,7 +1050,11 @@ front, paused and media modes, and `set_audio_activity_callback`). Both belong t
 the process and not to a boot: a setting made between two guests reaches the
 next. Paused plays nothing and holds no audio session while the device paces the
 guest on its clock, so the system can suspend the application; media keeps the
-audio session across a release of the stream until the guest is quiesced. The
+audio session across a release of the stream until the host holds the guest.
+From the host's hold on a guest confirmed asleep to its resume the output
+behaves as paused; the runtime's one participant (see the hold below) begins
+and ends that hold, and the hold is accepted only when the device's thread is
+outside every call and has acknowledged it. The
 events are the stream's start, stop and release, a minute of digital silence and
 the sound that ends it; they come in order on the sound thread, and the loader
 queues each to the main queue. The application observes the interruptions of

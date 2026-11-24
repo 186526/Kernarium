@@ -65,17 +65,18 @@ enum class ActivityEvent : std::uint8_t {
 /* Digital silence is reported after this many frames (60 s at 48 kHz). */
 inline constexpr std::uint64_t silenceFrames = 60ULL * 48000ULL;
 
-/* The mode and the activity channel between the host application and the
- * guest's sound device, which live as long as the process: the application
- * sets the mode and the observer, the device and the output read the mode and
- * report to the observer.
+/* The mode, the host's hold and the activity channel between the host
+ * application and the guest's sound device, which live as long as the process:
+ * the application sets the mode and the observer, the process's runtime
+ * begins and ends the hold while the guest is quiesced, and the device and the
+ * output read them and report to the observer.
  *
- * What the application tells the output is kept as a short list of commands,
- * which the output applies on its own thread in the order they were given: a
- * mode, and that the guest was quiesced. A mode set before a quiesce and one
- * set after it are different requests (the second claims the session the
- * first's quiesce gave back), so they are not merged. A repeat of the same
- * kind with nothing between is merged.
+ * Everything the application and the runtime tell the output is a level, one
+ * word each, that the output reads on its own thread at every turn: the mode
+ * (the latest call wins, and how many calls were made), and the hold (the
+ * generation of the host's latest hold and whether it is on). The output
+ * answers a hold with an acknowledgment of its generation, and `busy` says
+ * that the device's thread is inside a call that the host's hold must not stop.
  *
  * Own it with std::make_shared. The setters are for any thread. report() is
  * for the thread of the device that owns the output, which reports in the
@@ -84,38 +85,20 @@ class AudioBackground final {
 public:
     using Observer = std::function<void(ActivityEvent event, int detail)>;
 
-    /* One thing the application told the output. */
-    struct Command final {
-        enum class Kind : std::uint8_t {
-            // The output's behaviour in the background is `mode` from now on.
-            mode,
-            // The guest was quiesced: nothing of its is left for the output
-            // to keep, so the audio session goes back.
-            quiesced,
-        };
-
-        Kind kind {Kind::mode};
+    /* The mode in force and how many times the application has set it: a
+     * count that moved says the application asked again, which for the media
+     * mode asks for the session. Front and no calls until the first. */
+    struct ModeWord final {
         BackgroundMode mode {BackgroundMode::front};
-        std::uint64_t sequence {};
+        std::uint64_t sets {};
     };
 
-    /* The commands not yet taken, oldest first. A list that overflows loses
-     * its oldest; the mode in force is kept apart, so the output still ends in
-     * the right mode. */
-    struct Commands final {
-        static constexpr std::size_t capacity = 16;
-
-        std::array<Command, capacity> items {};
-        std::size_t count {};
-    };
-
-    /* The mode in force, and the sequence of the last command: what an output
-     * that starts now accounts for without replaying the history. `set` is
-     * false until the application has told the output anything. */
-    struct Snapshot final {
-        BackgroundMode mode {BackgroundMode::front};
-        std::uint64_t sequence {};
-        bool set {};
+    /* The host's hold on the guest: the generation of the latest hold, and
+     * whether it is on. A hold that ends and begins again is a new
+     * generation. */
+    struct Hold final {
+        std::uint64_t generation {};
+        bool on {};
     };
 
     /* The guest's output state as the device last published it: the stream
@@ -148,47 +131,139 @@ public:
     /* Sets the mode and wakes the output, which applies it on its own thread. */
     void setMode(BackgroundMode mode) noexcept
     {
-        push({.kind = Command::Kind::mode, .mode = mode}, mode);
+        auto word = mode_.load(std::memory_order_acquire);
+        while (!mode_.compare_exchange_weak(word,
+            (((word >> 8U) + 1U) << 8U) | static_cast<std::uint64_t>(mode),
+            std::memory_order_acq_rel)) {
+        }
+        wake();
     }
 
-    /* The guest was quiesced, and no stream of it is left to keep the session
-     * for. The application calls it once its quiesce has succeeded. */
-    void quiesced() noexcept
+    [[nodiscard]] ModeWord modeWord() const noexcept
     {
-        push({.kind = Command::Kind::quiesced}, std::nullopt);
-    }
-
-    [[nodiscard]] Snapshot snapshot() const noexcept
-    {
-        const std::lock_guard lock(commandLock_);
-        return {.mode = mode_, .sequence = sequence_, .set = sequence_ != 0};
+        const auto word = mode_.load(std::memory_order_acquire);
+        return {static_cast<BackgroundMode>(word & 0xffU), word >> 8U};
     }
 
     [[nodiscard]] BackgroundMode mode() const noexcept
     {
-        return snapshot().mode;
+        return modeWord().mode;
     }
 
-    /* The sequence of the last command: cheap, for the output's every turn. */
-    [[nodiscard]] std::uint64_t sequence() const noexcept
+    [[nodiscard]] Hold hold() const noexcept
     {
-        return latest_.load(std::memory_order_acquire);
+        const auto word = hold_.load(std::memory_order_acquire);
+        return {word >> 1U, (word & 1U) != 0};
     }
 
-    /* The commands after the sequence `applied`, oldest first; `applied`
-     * becomes the sequence of the last one. */
-    [[nodiscard]] Commands take(std::uint64_t& applied) const noexcept
+    /* The host's hold begins: the guest is confirmed asleep, and from here to
+     * the hold's end the output behaves as paused. False when a hold was on
+     * already. For the thread that quiesces the guest. */
+    [[nodiscard]] bool beginHold() noexcept
     {
-        Commands taken;
-        const std::lock_guard lock(commandLock_);
-        for (std::size_t index = 0; index < count_; ++index) {
-            const auto& command = list_[(first_ + index) % Commands::capacity];
-            if (command.sequence > applied)
-                taken.items[taken.count++] = command;
+        auto word = hold_.load(std::memory_order_acquire);
+        do {
+            if ((word & 1U) != 0)
+                return false;
+        } while (!hold_.compare_exchange_weak(
+            word, (((word >> 1U) + 1U) << 1U) | 1U,
+            std::memory_order_acq_rel));
+        wake();
+        return true;
+    }
+
+    /* The host's hold ends; the output behaves as the mode says again. */
+    void endHold() noexcept
+    {
+        auto word = hold_.load(std::memory_order_acquire);
+        do {
+            if ((word & 1U) == 0)
+                return;
+        } while (!hold_.compare_exchange_weak(
+            word, word & ~std::uint64_t {1}, std::memory_order_acq_rel));
+        wake();
+    }
+
+    /* The output's answer to a hold: it has applied this generation, holds no
+     * claim on the audio session and has no thread that could take one. For
+     * the device's thread, at the end of a call. */
+    void acknowledgeHold(std::uint64_t generation) noexcept
+    {
+        holdAck_.store(generation, std::memory_order_seq_cst);
+    }
+
+    /* Whether the host's hold may stop the device's thread now. It reads
+     * atomics only, so it can be asked with every thread of the guest stopped:
+     * the device's thread is inside no call that the hold must not stop, and,
+     * for a device that is attached, it has acknowledged the hold in force. */
+    [[nodiscard]] bool holdSettled() const noexcept
+    {
+        if (busy_.load(std::memory_order_seq_cst) != 0)
+            return false;
+        if (!attached_.load(std::memory_order_seq_cst))
+            return true;
+        const auto word = hold_.load(std::memory_order_seq_cst);
+        return (word & 1U) == 0 ||
+            holdAck_.load(std::memory_order_seq_cst) == (word >> 1U);
+    }
+
+    /* An interval the host's hold must not stop the device's thread in: a
+     * call into the device, the device's construction or its teardown. Only
+     * the device's thread opens one. Empty without a hub. */
+    class HoldBusy final {
+    public:
+        HoldBusy() noexcept = default;
+        explicit HoldBusy(AudioBackground* hub) noexcept
+            : hub_(hub)
+        {
+            if (hub_ != nullptr)
+                hub_->busy_.fetch_add(1, std::memory_order_seq_cst);
         }
-        applied = std::max(applied, sequence_);
-        return taken;
-    }
+        explicit HoldBusy(const std::shared_ptr<AudioBackground>& hub) noexcept
+            : HoldBusy(hub.get())
+        {
+        }
+        HoldBusy(const HoldBusy&) = delete;
+        HoldBusy& operator=(const HoldBusy&) = delete;
+        ~HoldBusy()
+        {
+            if (hub_ != nullptr)
+                hub_->busy_.fetch_sub(1, std::memory_order_seq_cst);
+        }
+
+    private:
+        AudioBackground* hub_ {};
+    };
+
+    /* The interval of a device's teardown: made with the device, entered at
+     * the first statement of its destructor and left when the last member is
+     * gone. Holds its own reference to the hub. */
+    class TeardownBusy final {
+    public:
+        explicit TeardownBusy(std::shared_ptr<AudioBackground> hub) noexcept
+            : hub_(std::move(hub))
+        {
+        }
+        TeardownBusy(const TeardownBusy&) = delete;
+        TeardownBusy& operator=(const TeardownBusy&) = delete;
+        ~TeardownBusy()
+        {
+            if (armed_)
+                hub_->busy_.fetch_sub(1, std::memory_order_seq_cst);
+        }
+
+        void arm() noexcept
+        {
+            if (hub_ && !armed_) {
+                hub_->busy_.fetch_add(1, std::memory_order_seq_cst);
+                armed_ = true;
+            }
+        }
+
+    private:
+        std::shared_ptr<AudioBackground> hub_;
+        bool armed_ {};
+    };
 
     /* Sets, or with an empty function clears, the one observer. Once it
      * returns, no call of the previous observer is running or will start, so
@@ -212,26 +287,21 @@ public:
         }
     }
 
-    /* The output's wake-up for a command. An output that attaches after the
-     * application has told the process anything is woken at once, so that it
-     * applies the mode in force (a saved media request claims the session)
-     * though no stream will ask it to. */
+    /* The output's wake-up for a command or a hold. */
     void setWaker(std::shared_ptr<const Waker> waker)
     {
-        const auto fresh = waker;
-        {
-            const std::lock_guard lock(wakerLock_);
-            waker_ = std::move(waker);
-        }
-        if (fresh && sequence() != 0)
-            fresh->notify();
+        const std::lock_guard lock(wakerLock_);
+        waker_ = std::move(waker);
+        attached_.store(waker_ != nullptr, std::memory_order_seq_cst);
     }
 
     void clearWaker(const Waker* expected)
     {
         const std::lock_guard lock(wakerLock_);
-        if (waker_.get() == expected)
+        if (waker_.get() == expected) {
             waker_.reset();
+            attached_.store(false, std::memory_order_seq_cst);
+        }
     }
 
 private:
@@ -241,33 +311,8 @@ private:
             (static_cast<std::uint64_t>(activity.silence) << 8U);
     }
 
-    std::atomic<std::uint64_t> activity_ {
-        pack({ActivityEvent::released, ActivityEvent::sound})};
-
-    void push(Command command, std::optional<BackgroundMode> mode) noexcept
+    void wake() noexcept
     {
-        {
-            const std::lock_guard lock(commandLock_);
-            command.sequence = ++sequence_;
-            if (mode)
-                mode_ = *mode;
-            // Nothing between two commands of a kind: the later one stands
-            // for both.
-            const bool merged = count_ != 0 &&
-                list_[(first_ + count_ - 1) % Commands::capacity].kind ==
-                    command.kind;
-            if (merged) {
-                list_[(first_ + count_ - 1) % Commands::capacity] = command;
-            } else {
-                if (count_ == Commands::capacity) {
-                    first_ = (first_ + 1) % Commands::capacity;
-                    --count_;
-                }
-                list_[(first_ + count_) % Commands::capacity] = command;
-                ++count_;
-            }
-            latest_.store(sequence_, std::memory_order_release);
-        }
         std::shared_ptr<const Waker> waker;
         {
             const std::lock_guard lock(wakerLock_);
@@ -277,13 +322,15 @@ private:
             waker->notify();
     }
 
-    mutable std::mutex commandLock_;
-    std::array<Command, Commands::capacity> list_ {};
-    std::size_t first_ {};
-    std::size_t count_ {};
-    std::uint64_t sequence_ {};
-    BackgroundMode mode_ {BackgroundMode::front};
-    std::atomic<std::uint64_t> latest_ {};
+    std::atomic<std::uint64_t> activity_ {
+        pack({ActivityEvent::released, ActivityEvent::sound})};
+    // The mode in the low 8 bits, how many times it was set above.
+    std::atomic<std::uint64_t> mode_ {};
+    // The hold's generation shifted left once, with whether it is on.
+    std::atomic<std::uint64_t> hold_ {};
+    std::atomic<std::uint64_t> holdAck_ {};
+    std::atomic<int> busy_ {};
+    std::atomic<bool> attached_ {};
     std::mutex observerLock_;
     Observer observer_;
     std::mutex wakerLock_;

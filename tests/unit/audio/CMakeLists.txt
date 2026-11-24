@@ -29,11 +29,15 @@ target_include_directories(uml_audio_session_category_tests PRIVATE
 uml_add_unit_test(NAME audio-session-category
     COMMAND uml_audio_session_category_tests LABELS audio)
 
-# So are the background mode, the activity channel and what the mode does with
-# the audio session, over a fake session.
+# So are the background mode, the host's hold, the activity channel and what
+# the output's plan does with the audio session, over a fake session, and the
+# real fence against the hub's settled condition.
 add_executable(uml_audio_background_hold_tests background_hold_tests.cpp)
 target_include_directories(uml_audio_background_hold_tests PRIVATE
-    ${PROJECT_SOURCE_DIR}/darwin/device/audio)
+    ${PROJECT_SOURCE_DIR}/darwin/device/audio
+    ${PROJECT_SOURCE_DIR}/tests/unit/runtime)
+target_link_libraries(uml_audio_background_hold_tests PRIVATE
+    UML::RuntimeThreadFence)
 uml_add_unit_test(NAME audio-background-hold
     COMMAND uml_audio_background_hold_tests LABELS audio)
 
@@ -44,6 +48,20 @@ if(TARGET uml_audio_device)
     target_link_libraries(uml_virtio_sound_tests PRIVATE UML::AudioDevice)
     uml_add_unit_test(NAME virtio-sound-protocol COMMAND uml_virtio_sound_tests
         LABELS audio)
+
+    # The host's hold against the real device: the production fence over the
+    # production factory's idle device, and a device that is inside its
+    # construction, a call or its teardown. The binary stops threads of its own
+    # process, so it runs alone.
+    add_executable(uml_audio_background_hold_device_tests
+        background_hold_device_tests.cpp)
+    target_include_directories(uml_audio_background_hold_device_tests PRIVATE
+        ${PROJECT_SOURCE_DIR}/tests/unit/runtime)
+    target_link_libraries(uml_audio_background_hold_device_tests PRIVATE
+        UML::AudioDevice UML::RuntimeThreadFence)
+    uml_add_unit_test(NAME audio-background-hold-device
+        COMMAND uml_audio_background_hold_device_tests LABELS audio
+        TIMEOUT 240)
 
     # The Microphone setting, the capture source behind it and the ring
     # between the audio thread and the device, all over fakes: nothing here

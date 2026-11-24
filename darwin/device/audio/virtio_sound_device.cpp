@@ -104,7 +104,8 @@ VirtioSoundDevice::VirtioSoundDevice(
     std::unique_ptr<CaptureSource> capture,
     std::shared_ptr<PeriodClock> clock,
     std::shared_ptr<AudioBackground> background)
-    : sink_(std::move(sink))
+    : teardown_(background)
+    , sink_(std::move(sink))
     , capture_(std::move(capture))
     , clock_(std::move(clock))
     , background_(std::move(background))
@@ -115,14 +116,37 @@ VirtioSoundDevice::VirtioSoundDevice(
         throw std::invalid_argument("Virtio Sound requires a capture source");
     if (!clock_)
         throw std::invalid_argument("Virtio Sound requires a period clock");
-    if (background_)
+    if (background_) {
         background_->setWaker(clock_);
+        // A new device holds no claim and has no thread that could take one,
+        // so a hold in force is applied as it stands.
+        if (const auto hold = background_->hold(); hold.on)
+            background_->acknowledgeHold(hold.generation);
+    }
 }
 
 VirtioSoundDevice::~VirtioSoundDevice()
 {
+    teardown_.arm();
     if (background_)
         background_->clearWaker(clock_.get());
+}
+
+/* At the end of every call into the device: a hold in force is acknowledged
+ * when the output has applied it. */
+void VirtioSoundDevice::endCall() const noexcept
+{
+    if (!background_)
+        return;
+    const auto hold = background_->hold();
+    if (hold.on && sink_->quietUnderHold(hold.generation))
+        background_->acknowledgeHold(hold.generation);
+}
+
+bool VirtioSoundDevice::answersKicksBeforeRunning() const noexcept
+{
+    const Call call(*this);
+    return true;
 }
 
 /* Publishes the output's state, then reports the event: the application that
@@ -183,21 +207,25 @@ void VirtioSoundDevice::countGiven(bool silent) noexcept
 
 const char* VirtioSoundDevice::name() const noexcept
 {
+    const Call call(*this);
     return "Virtio Sound";
 }
 
 std::uint64_t VirtioSoundDevice::features() const noexcept
 {
+    const Call call(*this);
     return 0;
 }
 
 std::size_t VirtioSoundDevice::queueCount() const noexcept
 {
+    const Call call(*this);
     return protocol::queueCount;
 }
 
 std::vector<std::uint8_t> VirtioSoundDevice::configuration() const
 {
+    const Call call(*this);
     const protocol::Configuration configuration {
         .jacks = 0,
         .streams = protocol::streamCount,
@@ -212,6 +240,7 @@ void VirtioSoundDevice::writeConfiguration(
     std::uint32_t,
     std::span<const std::uint8_t> bytes)
 {
+    const Call call(*this);
     if (!bytes.empty())
         throw std::runtime_error("Virtio Sound configuration is read-only");
 }
@@ -447,6 +476,7 @@ uml::virtio::VhostUserQueueResult VirtioSoundDevice::processQueue(
     std::span<const std::uint8_t> request,
     std::size_t responseCapacity)
 {
+    const Call call(*this);
     switch (index) {
     case protocol::controlQueue:
         return processControl(request, responseCapacity);
@@ -463,6 +493,7 @@ uml::virtio::VhostUserQueueResult VirtioSoundDevice::processQueue(
 
 void VirtioSoundDevice::reset() noexcept
 {
+    const Call call(*this);
     // The output is back to released and sound in one publication, and then
     // the stream ends as the guest would end it.
     const bool running = state_ == StreamState::running;
@@ -496,11 +527,13 @@ void VirtioSoundDevice::reset() noexcept
 
 int VirtioSoundDevice::eventDescriptor() const noexcept
 {
+    const Call call(*this);
     return clock_->descriptor();
 }
 
 void VirtioSoundDevice::drainEventSource()
 {
+    const Call call(*this);
     clock_->drain();
     const auto now = clock_->now();
     // A deadline that has passed has fired; one still ahead is still armed,
@@ -517,6 +550,7 @@ void VirtioSoundDevice::drainEventSource()
 bool VirtioSoundDevice::takeQueueCompletion(
     uml::virtio::VhostUserQueueCompletion& completion)
 {
+    const Call call(*this);
     releasePacedTransfers(clock_->now());
     for (;;) {
         std::uint32_t latencyBytes {};

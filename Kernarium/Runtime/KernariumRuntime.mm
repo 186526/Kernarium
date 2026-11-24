@@ -68,6 +68,7 @@
 #include "options.hpp"
 #include "start_refusal.hpp"
 #include "runtime/execution_engine.hpp"
+#include "runtime/guest_hold_participant.hpp"
 #include "runtime/guest_memory_budget.hpp"
 #include "runtime/memory_pressure_response.hpp"
 #include "runtime/session_record.hpp"
@@ -395,11 +396,30 @@ const std::shared_ptr<uml::audio::MicrophoneSwitch>& microphoneSwitch()
 
 /* The sound's mode and its activity channel live as long as the process too,
  * so a setting made between two boots, or before the first, reaches the device
- * of any boot. The output follows the mode from its first period. */
+ * of any boot. The output follows the mode from its first period. The hub is
+ * also what the library's hold on a quiesced guest asks, through the one slot
+ * the runtime has for it: the library's threads are stopped only at a moment
+ * when the output holds no claim on the audio session. */
 const std::shared_ptr<uml::audio::AudioBackground>& audioBackground()
 {
-    static const auto& instance = *new std::shared_ptr<uml::audio::AudioBackground>(
-        std::make_shared<uml::audio::AudioBackground>());
+    static const auto& instance = *[] {
+        auto* const hub = new std::shared_ptr<uml::audio::AudioBackground>(
+            std::make_shared<uml::audio::AudioBackground>());
+        static const uml::runtime::GuestHoldParticipant participant {
+            .context = hub->get(),
+            .begin = [](void* context) noexcept {
+                return static_cast<uml::audio::AudioBackground*>(context)->beginHold();
+            },
+            .settled = [](void* context) noexcept {
+                return static_cast<const uml::audio::AudioBackground*>(context)->holdSettled();
+            },
+            .end = [](void* context) noexcept {
+                static_cast<uml::audio::AudioBackground*>(context)->endHold();
+            },
+        };
+        uml::runtime::set_guest_hold_participant(&participant);
+        return hub;
+    }();
     return instance;
 }
 
@@ -2859,16 +2879,11 @@ int quiesceGuest(bool resident, kernarium_runtime_settle* settle)
      * is away. */
     lifecycle.quiesce();
     std::lock_guard lock(emulatorLifecycleMutex);
-    return kernarium::settle::runObserved(settle, activeEmulator,
+    return kernarium::settle::run(settle, activeEmulator,
         [resident](uml_emulator* emulator, uml_emulator_settle* report) {
             return resident ? uml_emulator_quiesce_resident(emulator, report)
                             : uml_emulator_quiesce(emulator, report);
-        },
-        /* The guest is confirmed asleep, so no stream of it can continue: the
-         * audio session its media mode kept goes back. The guest releases its
-         * stream before it suspends, and a guest with no stream left sends the
-         * device no reset, so this is the only point that ends the claim. */
-        [] { audioBackground()->quiesced(); });
+        });
 }
 
 int runtimeQuiesce(kernarium_runtime_settle* settle)

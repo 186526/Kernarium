@@ -1,16 +1,21 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "audio_background.hpp"
+#include "output_claim.hpp"
 #include "require.hpp"
-#include "session_lease.hpp"
+#include "thread_fence.hpp"
+#include "thread_nap.hpp"
+#include "wait_until.hpp"
 
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <cstdlib>
+#include <functional>
 #include <memory>
 #include <mutex>
+#include <pthread.h>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -22,32 +27,17 @@ namespace {
 using uml::audio::ActivityEvent;
 using uml::audio::AudioBackground;
 using uml::audio::BackgroundMode;
-using uml::audio::SessionLease;
+using uml::audio::Claim;
+using uml::audio::Conditions;
+using uml::audio::OutputPlan;
+using uml::audio::PlanEffects;
+using uml::audio::PlanInput;
+using uml::audio::SessionPort;
+using uml::audio::session::Acquired;
+using uml::audio::session::Guard;
 using uml::testing::require;
 
 using namespace std::chrono_literals;
-
-/* The audio session as the tests see it: the calls, in order, and whether the
- * system grants it. */
-class FakeSession final : public uml::audio::SessionPort {
-public:
-    bool acquire() noexcept override
-    {
-        calls.push_back("acquire");
-        return grant;
-    }
-
-    void release() noexcept override { calls.push_back("release"); }
-
-    [[nodiscard]] bool called(std::initializer_list<const char*> expected) const
-    {
-        return std::vector<std::string>(expected.begin(), expected.end()) ==
-            calls;
-    }
-
-    std::vector<std::string> calls;
-    bool grant {true};
-};
 
 class CountingWaker final : public uml::audio::Waker {
 public:
@@ -55,30 +45,25 @@ public:
     mutable std::atomic<unsigned> count {};
 };
 
+/* ---- The hub: levels the application and the runtime set. ---- */
+
 void theBackgroundStartsInFrontAndKeepsTheModeInForce()
 {
     AudioBackground background;
     require(background.mode() == BackgroundMode::front);
-    require(background.sequence() == 0);
-    require(!background.snapshot().set);
+    require(background.modeWord().sets == 0);
     background.setMode(BackgroundMode::media);
     require(background.mode() == BackgroundMode::media);
-    require(background.sequence() == 1);
-    require(background.snapshot().set);
-    // The same mode again is a new command: it asks the output to claim the
-    // session again.
+    require(background.modeWord().sets == 1);
+    // The same mode again is a call too: it asks the output for the session
+    // again.
     background.setMode(BackgroundMode::media);
-    require(background.sequence() == 2);
+    require(background.modeWord().sets == 2);
     background.setMode(BackgroundMode::paused);
-    require(background.snapshot().mode == BackgroundMode::paused);
-    require(background.sequence() == 3);
+    require(background.modeWord().mode == BackgroundMode::paused);
     background.setMode(BackgroundMode::front);
-    require(background.snapshot().mode == BackgroundMode::front);
-    require(background.sequence() == 4);
-    // A quiesce is a command too, and leaves the mode alone.
-    background.quiesced();
-    require(background.snapshot().mode == BackgroundMode::front);
-    require(background.sequence() == 5);
+    require(background.modeWord().mode == BackgroundMode::front &&
+        background.modeWord().sets == 4);
 
     require(uml::audio::validBackgroundMode(0));
     require(uml::audio::validBackgroundMode(2));
@@ -86,72 +71,24 @@ void theBackgroundStartsInFrontAndKeepsTheModeInForce()
     require(!uml::audio::validBackgroundMode(3));
 }
 
-/* A mode set before the guest was quiesced and one set after it are different
- * requests: the output applies them in the order they were given. */
-void commandsReachTheOutputInTheOrderTheyWereGiven()
-{
-    using Kind = AudioBackground::Command::Kind;
-    AudioBackground background;
-    std::uint64_t applied = 0;
-    require(background.take(applied).count == 0);
-
-    background.setMode(BackgroundMode::media);
-    background.quiesced();
-    background.setMode(BackgroundMode::media);
-    auto taken = background.take(applied);
-    require(taken.count == 3);
-    require(taken.items[0].kind == Kind::mode &&
-        taken.items[0].mode == BackgroundMode::media);
-    require(taken.items[1].kind == Kind::quiesced);
-    require(taken.items[2].kind == Kind::mode &&
-        taken.items[2].mode == BackgroundMode::media);
-    require(applied == background.sequence());
-    // Taken once.
-    require(background.take(applied).count == 0);
-
-    // Nothing between two commands of a kind: the later one stands for both.
-    background.setMode(BackgroundMode::paused);
-    background.setMode(BackgroundMode::front);
-    background.quiesced();
-    background.quiesced();
-    taken = background.take(applied);
-    require(taken.count == 2);
-    require(taken.items[0].kind == Kind::mode &&
-        taken.items[0].mode == BackgroundMode::front);
-    require(taken.items[1].kind == Kind::quiesced);
-
-    // A list that overflows loses its oldest and keeps the last, and the mode
-    // in force stays right.
-    for (int index = 0; index < 100; ++index) {
-        background.setMode(index % 2 == 0 ? BackgroundMode::media
-                                          : BackgroundMode::paused);
-        background.quiesced();
-    }
-    background.setMode(BackgroundMode::front);
-    taken = background.take(applied);
-    require(taken.count == AudioBackground::Commands::capacity);
-    require(taken.items[taken.count - 1].kind == Kind::mode &&
-        taken.items[taken.count - 1].mode == BackgroundMode::front);
-    require(background.mode() == BackgroundMode::front);
-    for (std::size_t index = 1; index < taken.count; ++index)
-        require(taken.items[index].sequence > taken.items[index - 1].sequence);
-}
-
-/* An output that starts later accounts for what was set before it, by its mode
- * alone: it does not replay the history of the earlier guests. */
-void anOutputThatStartsLaterStartsFromTheModeInForce()
+/* A hold has generations: one that ends and begins again is a new one, and a
+ * hold that is on is not begun again. */
+void aHoldHasGenerations()
 {
     AudioBackground background;
+    require(!background.hold().on && background.hold().generation == 0);
+    require(background.beginHold());
+    require(background.hold().on && background.hold().generation == 1);
+    require(!background.beginHold());
+    require(background.hold().generation == 1);
+    background.endHold();
+    require(!background.hold().on && background.hold().generation == 1);
+    background.endHold();
+    require(background.beginHold());
+    require(background.hold().on && background.hold().generation == 2);
+    // The mode is not the hold's: both stand.
     background.setMode(BackgroundMode::media);
-    background.quiesced();
-    background.setMode(BackgroundMode::paused);
-    const auto snapshot = background.snapshot();
-    require(snapshot.set && snapshot.mode == BackgroundMode::paused);
-    auto applied = snapshot.sequence;
-    require(background.take(applied).count == 0);
-    background.setMode(BackgroundMode::front);
-    const auto taken = background.take(applied);
-    require(taken.count == 1 && taken.items[0].mode == BackgroundMode::front);
+    require(background.hold().on && background.mode() == BackgroundMode::media);
 }
 
 void aSettingWakesTheOutputThatRegistered()
@@ -160,14 +97,17 @@ void aSettingWakesTheOutputThatRegistered()
     const auto waker = std::make_shared<CountingWaker>();
     const auto other = std::make_shared<CountingWaker>();
     background.setMode(BackgroundMode::media);
-    require(waker->count == 0);
-    // An output that attaches after something was set is woken at once, so
-    // that it applies the mode in force though no stream will ask it to.
+    // An output that attaches is not woken: it looks at the levels with its
+    // first call.
     background.setWaker(waker);
-    require(waker->count == 1);
+    require(waker->count == 0);
     background.setMode(BackgroundMode::paused);
+    require(waker->count == 1);
+    require(background.beginHold());
     require(waker->count == 2);
-    background.quiesced();
+    require(!background.beginHold());
+    require(waker->count == 2);
+    background.endHold();
     require(waker->count == 3);
     // Only the waker that registered may withdraw it.
     background.clearWaker(other.get());
@@ -176,12 +116,6 @@ void aSettingWakesTheOutputThatRegistered()
     background.clearWaker(waker.get());
     background.setMode(BackgroundMode::media);
     require(waker->count == 4);
-
-    // Nothing was set: a new output has nothing to apply and is not woken.
-    AudioBackground untouched;
-    const auto fresh = std::make_shared<CountingWaker>();
-    untouched.setWaker(fresh);
-    require(fresh->count == 0);
 }
 
 void reportsReachTheObserverInOrder()
@@ -266,253 +200,568 @@ void replacingTheObserverWaitsForACallInProgress()
     require(replaced);
 }
 
-void inFrontEveryEndOfAStreamGivesTheSessionBack()
+/* ---- What the host's hold waits for. ---- */
+
+/* The device's thread is inside no call, and for a device that is attached it
+ * has acknowledged the hold in force. */
+void aHoldIsSettledOnlyWithTheDeviceIdleAndAcknowledged()
 {
-    FakeSession session;
-    SessionLease lease(session);
-    require(lease.mode() == BackgroundMode::front);
-    require(lease.acquire());
-    require(lease.held());
-    lease.streamEnded();
-    require(!lease.held());
-    require(lease.acquire());
-    lease.release();
-    require(session.called({"acquire", "release", "acquire", "release"}));
-}
-
-void theMediaModeKeepsTheSessionUntilTheGuestIsQuiesced()
-{
-    FakeSession session;
-    SessionLease lease(session);
-    // Media mode with nothing held claims the session at once.
-    const auto change = lease.setMode(BackgroundMode::media, false);
-    require(!change.silence && !change.resume);
-    require(lease.held());
-    require(session.called({"acquire"}));
-
-    // The guest's stream is released and set up again (Android's output
-    // standby, and the guest's next stream): the session stays, and the
-    // claim is reused instead of being asked for again.
-    lease.streamEnded();
-    require(lease.held());
-    require(lease.acquire());
-    lease.streamEnded();
-    require(lease.held());
-    require(session.called({"acquire"}));
-
-    // The guest is quiesced, or the device reset: it goes back.
-    lease.release();
-    require(!lease.held());
-    require(session.called({"acquire", "release"}));
-}
-
-/* A claim the media mode holds is reused by an ordinary restart; one the system
- * took, or the lease gave back, is asked for again; and a lease in front asks
- * every time, as it always did. */
-void aHeldMediaClaimIsReusedByAnOrdinaryRestart()
-{
-    FakeSession session;
-    SessionLease lease(session);
-    (void)lease.setMode(BackgroundMode::media, false);
-    for (int restart = 0; restart < 3; ++restart) {
-        require(lease.acquire());
-        lease.streamEnded();
+    AudioBackground background;
+    const auto waker = std::make_shared<CountingWaker>();
+    // No device: nothing to wait for.
+    require(background.holdSettled());
+    background.setWaker(waker);
+    // No hold: nothing to acknowledge.
+    require(background.holdSettled());
+    require(background.beginHold());
+    require(!background.holdSettled());
+    background.acknowledgeHold(background.hold().generation - 1);
+    require(!background.holdSettled());
+    background.acknowledgeHold(background.hold().generation);
+    require(background.holdSettled());
+    {
+        const AudioBackground::HoldBusy busy(&background);
+        require(!background.holdSettled());
+        {
+            const AudioBackground::HoldBusy nested(&background);
+            require(!background.holdSettled());
+        }
+        require(!background.holdSettled());
     }
-    require(session.called({"acquire"}));
-
-    // A refusal now would not matter: nothing is asked.
-    session.grant = false;
-    require(lease.acquire());
-    require(lease.held());
-    session.grant = true;
-
-    // An interruption took the session: the claim is gone, and the next start
-    // asks again.
-    lease.lost();
-    require(!lease.held());
-    require(lease.acquire());
-    require(session.called({"acquire", "acquire"}));
-
-    FakeSession front;
-    SessionLease inFront(front);
-    require(inFront.acquire());
-    require(inFront.acquire());
-    require(front.called({"acquire", "acquire"}));
+    require(background.holdSettled());
+    // A hold that ends and begins again is a new generation, which waits for
+    // its own acknowledgment.
+    background.endHold();
+    require(background.beginHold());
+    require(!background.holdSettled());
+    background.acknowledgeHold(background.hold().generation);
+    require(background.holdSettled());
+    // An empty scope is none.
+    const AudioBackground::HoldBusy none;
+    require(background.holdSettled());
+    // A device that is not attached owes no acknowledgment: it has no output
+    // that could take the session.
+    background.endHold();
+    require(background.beginHold());
+    require(!background.holdSettled());
+    background.clearWaker(waker.get());
+    require(background.holdSettled());
+    // A device that goes away with its thread inside its teardown is busy
+    // until the end of it, attached or not.
+    {
+        AudioBackground::TeardownBusy teardown(std::shared_ptr<AudioBackground>(
+            &background, [](AudioBackground*) {}));
+        require(background.holdSettled());
+        teardown.arm();
+        require(!background.holdSettled());
+    }
+    require(background.holdSettled());
 }
 
-/* While the output waits out an interruption, a media request claims nothing
- * (the app that holds the session keeps it); the start that follows asks. */
-void aMediaRequestDuringAnInterruptionClaimsNothing()
+/* A thread the host's hold may stop (its name says so), put where the test
+ * wants it: outside every call, or inside one that holds `busy` open, with or
+ * without the device still attached. */
+class HeldThread final {
+public:
+    enum class Place { between, insideBusy, insideBusyDetached };
+
+    HeldThread(AudioBackground& hub, std::shared_ptr<const uml::audio::Waker> waker)
+        : hub_(hub)
+        , waker_(std::move(waker))
+        , thread_([this] { run(); })
+    {
+        go(Place::between);
+    }
+
+    HeldThread(const HeldThread&) = delete;
+    HeldThread& operator=(const HeldThread&) = delete;
+
+    ~HeldThread()
+    {
+        stop_.store(true);
+        thread_.join();
+    }
+
+    void go(Place place)
+    {
+        wanted_.store(place);
+        require(uml::testing::waitUntil(
+                    [&] { return at_.load() == place; }, 5s),
+            "the thread did not reach its place");
+    }
+
+private:
+    void run()
+    {
+        (void)::pthread_setname_np("uml-test-hold");
+        while (!stop_.load()) {
+            const auto wanted = wanted_.load();
+            if (wanted == Place::between) {
+                at_.store(Place::between);
+                uml::testing::nap(200);
+                continue;
+            }
+            if (wanted == Place::insideBusyDetached)
+                hub_.clearWaker(waker_.get());
+            // Inside a call that the hold must not stop the thread in.
+            const AudioBackground::HoldBusy busy(&hub_);
+            at_.store(wanted);
+            while (!stop_.load() && wanted_.load() == wanted)
+                uml::testing::nap(200);
+            at_.store(Place::between);
+        }
+    }
+
+    AudioBackground& hub_;
+    std::shared_ptr<const uml::audio::Waker> waker_;
+    std::atomic<bool> stop_ {};
+    std::atomic<Place> wanted_ {Place::between};
+    std::atomic<Place> at_ {Place::insideBusy};
+    std::thread thread_;
+};
+
+/* The production fence, with a thread that its hold stops wherever the test
+ * puts it, takes the moment only when the hub says it is settled. */
+bool settled(void* context) noexcept
 {
-    FakeSession session;
-    SessionLease lease(session);
-    (void)lease.setMode(BackgroundMode::paused, true);
-    session.calls.clear();
-    const auto change = lease.setMode(BackgroundMode::media, true, false);
-    require(change.resume);
-    require(!lease.held());
-    require(session.calls.empty());
-    require(lease.acquire());
-    require(session.called({"acquire"}));
+    return static_cast<const AudioBackground*>(context)->holdSettled();
 }
 
-/* A device reset keeps the host's setting but none of the earlier requests'
- * effects. */
-void aRememberedModeDoesNothing()
+void theFenceAcceptsOnlyAMomentTheHubSettled()
 {
-    FakeSession session;
-    SessionLease lease(session);
-    lease.remember(BackgroundMode::media);
-    require(lease.mode() == BackgroundMode::media);
-    require(!lease.held());
-    require(session.calls.empty());
+    AudioBackground background;
+    const auto waker = std::make_shared<CountingWaker>();
+    background.setWaker(waker);
+    require(background.beginHold());
+    const auto generation = background.hold().generation;
+    background.acknowledgeHold(generation);
+    {
+        // (a) Inside a call, attached and acknowledged: never accepted, and
+        // the fence evaluated the condition and was refused.
+        HeldThread thread(background, waker);
+        thread.go(HeldThread::Place::insideBusy);
+        uml::runtime::ThreadFence fence;
+        require(!fence.hold(300, &settled, &background));
+        require(fence.report().unsettled > 0,
+            "the fence did not evaluate the condition");
+        thread.go(HeldThread::Place::between);
+        require(fence.hold(1000, &settled, &background),
+            "the same thread outside a call was refused");
+        fence.release();
+    }
+    {
+        // (b) Inside a call that detached the device (its teardown): the same.
+        background.setWaker(waker);
+        HeldThread thread(background, waker);
+        thread.go(HeldThread::Place::insideBusyDetached);
+        uml::runtime::ThreadFence fence;
+        require(!fence.hold(300, &settled, &background));
+        require(fence.report().unsettled > 0);
+        thread.go(HeldThread::Place::between);
+        require(fence.hold(1000, &settled, &background));
+        fence.release();
+    }
+    {
+        // (c) Outside a call and not acknowledged: refused until it is.
+        background.setWaker(waker);
+        background.endHold();
+        require(background.beginHold());
+        HeldThread thread(background, waker);
+        uml::runtime::ThreadFence fence;
+        require(!fence.hold(300, &settled, &background));
+        require(fence.report().unsettled > 0);
+        background.acknowledgeHold(background.hold().generation);
+        require(fence.hold(1000, &settled, &background),
+            "an acknowledged hold outside a call was refused");
+        fence.release();
+    }
 }
 
-void askingForTheMediaModeAgainClaimsALostSession()
+/* ---- The output's claim and plan, over a fake session. ---- */
+
+/* The session as the system would see it: a call counts only when the guard
+ * lets it through, and `beforeCheck` / `afterCheck` run where the epoch can
+ * move: just before the guard is asked, and after it said yes. */
+class FakePort final : public SessionPort {
+public:
+    Acquired acquire(Guard guard) noexcept override
+    {
+        ++attempts;
+        if (beforeCheck)
+            beforeCheck();
+        if (!guard())
+            return Acquired::superseded;
+        if (afterCheck)
+            afterCheck();
+        if (next == Acquired::activated)
+            ++activations;
+        return next;
+    }
+
+    void release() noexcept override
+    {
+        ++releases;
+        if (log != nullptr)
+            log->push_back("release");
+    }
+
+    Acquired next {Acquired::activated};
+    unsigned attempts {};
+    unsigned activations {};
+    unsigned releases {};
+    std::function<void()> beforeCheck;
+    std::function<void()> afterCheck;
+    std::vector<std::string>* log {};
+};
+
+class RecordingEffects final : public PlanEffects {
+public:
+    void settleWorker() override { log.push_back("settleWorker"); }
+    void silence() override { log.push_back("silence"); }
+    void endInterruption(bool advised) override
+    {
+        log.push_back(advised ? "end(1)" : "end(0)");
+    }
+    void endWhilePaused(bool advised) override
+    {
+        log.push_back(advised ? "endPaused(1)" : "endPaused(0)");
+    }
+    void restart() override { log.push_back("restart"); }
+
+    std::vector<std::string> log;
+};
+
+struct Rig final {
+    Rig()
+    {
+        port.log = &effects.log;
+    }
+
+    PlanInput in(BackgroundMode effective) const
+    {
+        PlanInput input;
+        input.effective = effective;
+        input.decided = epoch.load();
+        return input;
+    }
+
+    /* One look: the plan runs from the inputs. */
+    bool run(const PlanInput& input)
+    {
+        return plan.run(input, claim, effects);
+    }
+
+    /* The output at media with the session, as a pre-claim leaves it. */
+    void inMedia()
+    {
+        auto input = in(BackgroundMode::media);
+        input.modeSet = true;
+        require(!run(input));
+        require(claim.good() && port.activations == 1);
+        effects.log.clear();
+        port.log->clear();
+    }
+
+    std::atomic<std::uint64_t> epoch {};
+    AudioBackground hub;
+    Conditions conditions {epoch, &hub};
+    FakePort port;
+    Claim claim {port, conditions};
+    OutputPlan plan;
+    RecordingEffects effects;
+};
+
+using Log = std::vector<std::string>;
+
+void aGoodClaimIsReusedOnlyWhenTheMediaModeAsksFor()
 {
-    FakeSession session;
-    SessionLease lease(session);
-    (void)lease.setMode(BackgroundMode::media, false);
-    require(session.called({"acquire"}));
-    // Held: the same mode again asks for nothing.
-    (void)lease.setMode(BackgroundMode::media, false);
-    require(session.called({"acquire"}));
-    // The guest was quiesced; a remote Play asks for the mode again before
-    // the guest wakes, and the session is claimed first.
-    lease.release();
-    (void)lease.setMode(BackgroundMode::media, false);
-    require(session.called({"acquire", "release", "acquire"}));
-    require(lease.held());
-
-    // The system refuses: nothing is held, and the guest's own start asks
-    // again.
-    lease.release();
-    session.grant = false;
-    (void)lease.setMode(BackgroundMode::media, false);
-    require(!lease.held());
-    session.grant = true;
-    require(lease.acquire());
-    require(lease.held());
+    Rig rig;
+    require(rig.claim.use(false, 0) == Acquired::activated);
+    require(rig.port.attempts == 1 && rig.claim.good());
+    require(rig.claim.use(true, 0) == Acquired::activated);
+    require(rig.port.attempts == 1, "a good claim was asked for again");
+    require(rig.claim.use(false, 0) == Acquired::activated);
+    require(rig.port.attempts == 2, "front reuses nothing");
+    // A claim the epoch has left behind is not reused.
+    ++rig.epoch;
+    require(!rig.claim.good() && rig.claim.held());
+    require(rig.claim.use(true, rig.epoch.load()) == Acquired::activated);
+    require(rig.port.attempts == 3 && rig.claim.good());
 }
 
-void leavingTheMediaModeGivesTheSessionBackOnlyWithNoStreamLeft()
+/* An activation decided at an epoch is not made once the epoch moved: the
+ * session layer calls the guard before its system call, and the guard says no. */
+void anActivationDecidedBeforeTheEpochMovedIsNotMade()
+{
+    Rig rig;
+    const auto decided = rig.epoch.load();
+    rig.port.beforeCheck = [&] { ++rig.epoch; };
+    require(rig.claim.use(false, decided) == Acquired::superseded);
+    require(rig.port.activations == 0 && !rig.claim.held(),
+        "a superseded activation reached the system");
+    // The control: nothing moved.
+    rig.port.beforeCheck = nullptr;
+    require(rig.claim.use(false, rig.epoch.load()) == Acquired::activated);
+    require(rig.port.activations == 1 && rig.claim.good());
+    // A claim already held stays held, and no longer good.
+    rig.port.beforeCheck = [&] { ++rig.epoch; };
+    require(rig.claim.use(false, rig.epoch.load()) == Acquired::superseded);
+    require(rig.claim.held() && !rig.claim.good());
+}
+
+void aHoldOrAPauseSupersedesAnActivation()
 {
     {
-        FakeSession session;
-        SessionLease lease(session);
-        (void)lease.setMode(BackgroundMode::media, false);
-        const auto change = lease.setMode(BackgroundMode::front, false);
-        require(!change.silence && !change.resume);
-        require(!lease.held());
-        require(session.called({"acquire", "release"}));
+        Rig rig;
+        require(rig.hub.beginHold());
+        require(rig.claim.use(false, 0) == Acquired::superseded);
+        require(rig.port.activations == 0);
+        rig.hub.endHold();
+        require(rig.claim.use(false, 0) == Acquired::activated);
     }
     {
-        // A stream that is prepared or runs needs the session in front too,
-        // and gives it back when it ends, as in front.
-        FakeSession session;
-        SessionLease lease(session);
-        (void)lease.setMode(BackgroundMode::media, true);
-        (void)lease.setMode(BackgroundMode::front, true);
-        require(lease.held());
-        require(session.called({"acquire"}));
-        lease.streamEnded();
-        require(!lease.held());
-        require(session.called({"acquire", "release"}));
+        Rig rig;
+        rig.hub.setMode(BackgroundMode::paused);
+        require(rig.claim.use(false, 0) == Acquired::superseded);
+        require(rig.port.activations == 0);
+        rig.hub.setMode(BackgroundMode::media);
+        require(rig.claim.use(false, 0) == Acquired::activated);
     }
 }
 
-void aPausedOutputHoldsNoSessionAndNeverAsksForOne()
+void aRefusedActivationLeavesAHeldClaimNotGood()
 {
-    FakeSession session;
-    SessionLease lease(session);
-    require(lease.acquire());
-    session.calls.clear();
-
-    // The output stops, and only then does the session go back.
-    auto change = lease.setMode(BackgroundMode::paused, true, true, [&] {
-        session.calls.push_back("silence");
-    });
-    require(change.silence && !change.resume);
-    require(lease.paused());
-    require(!lease.held());
-    require(session.called({"silence", "release"}));
-    session.calls = {"release"};
-
-    // A paused lease does not ask the system, whoever asks.
-    require(!lease.acquire());
-    require(!lease.held());
-    require(session.called({"release"}));
-    lease.streamEnded();
-    // Paused again: nothing changes.
-    change = lease.setMode(BackgroundMode::paused, true);
-    require(!change.silence && !change.resume);
-    require(session.calls.size() == 2);
-    session.calls.clear();
-
-    // Leaving the pause asks the output to play again; the session is not
-    // taken for it (the output's own start does that), except in media.
-    change = lease.setMode(BackgroundMode::front, true);
-    require(change.resume && !change.silence);
-    require(!lease.held());
-    require(session.calls.empty());
-    require(lease.acquire());
-
-    lease.release();
-    (void)lease.setMode(BackgroundMode::paused, true);
-    session.calls.clear();
-    change = lease.setMode(BackgroundMode::media, true);
-    require(change.resume && !change.silence);
-    require(lease.held());
-    require(session.called({"acquire"}));
+    Rig rig;
+    require(rig.claim.use(false, 0) == Acquired::activated);
+    rig.port.next = Acquired::refused;
+    require(rig.claim.use(false, 0) == Acquired::refused);
+    require(rig.claim.held() && !rig.claim.good(),
+        "the session layer still counts the claim, which is not good");
+    rig.claim.release();
+    require(rig.port.releases == 1 && !rig.claim.held());
+    rig.claim.release();
+    require(rig.port.releases == 1, "a claim not held was given back");
 }
 
-void aPausedOutputReleasesASessionAThreadTookForIt()
+/* Row a: paused, and not before. */
+void pausedEndsTheWorkerSilencesAndGivesTheSessionBackInThatOrder()
 {
-    FakeSession session;
-    SessionLease lease(session);
-    // A thread that took the session back for the output hands it over.
-    lease.adopt();
-    require(lease.held());
-    (void)lease.setMode(BackgroundMode::paused, true);
-    require(!lease.held());
-    require(session.called({"release"}));
-
-    // The media mode's claim goes too.
-    FakeSession media;
-    SessionLease kept(media);
-    (void)kept.setMode(BackgroundMode::media, true);
-    (void)kept.setMode(BackgroundMode::paused, true, true, [&] {
-        media.calls.push_back("silence");
-    });
-    require(!kept.held());
-    require(media.called({"acquire", "silence", "release"}));
+    Rig rig;
+    rig.inMedia();
+    require(!rig.run(rig.in(BackgroundMode::paused)));
+    require(rig.effects.log == Log({"settleWorker", "silence", "release"}));
+    require(!rig.claim.held());
+    // Paused again: nothing more.
+    rig.effects.log.clear();
+    require(!rig.run(rig.in(BackgroundMode::paused)));
+    require(rig.effects.log.empty());
+    // A hold is paused too, whatever the mode: the level, not the plan, says so.
+    Rig held;
+    held.inMedia();
+    require(held.hub.beginHold());
+    require(held.conditions.effective() == BackgroundMode::paused);
 }
 
-void aGuestThatPlaysPausesAndPlaysAgainInTheMediaMode()
+/* Row e: an end is acted on as the mode allows. */
+void anEndIsActedOnAsTheModeAllows()
 {
-    FakeSession session;
-    SessionLease lease(session);
-    (void)lease.setMode(BackgroundMode::media, false);
-    // The guest plays, pauses (the output's standby releases the stream),
-    // starts again after a long gap, pauses, and is quiesced.
-    require(lease.acquire());
-    lease.streamEnded();
-    require(lease.acquire());
-    lease.streamEnded();
-    lease.release();
-    require(session.called({"acquire", "release"}));
+    Rig rig;
+    auto input = rig.in(BackgroundMode::front);
+    input.endPending = true;
+    input.resumeAdvised = true;
+    require(!rig.run(input));
+    require(rig.effects.log == Log({"end(1)"}));
+    rig.effects.log.clear();
+    input.resumeAdvised = false;
+    require(!rig.run(input));
+    require(rig.effects.log == Log({"end(0)"}));
+    rig.effects.log.clear();
+    input.effective = BackgroundMode::paused;
+    input.resumeAdvised = true;
+    require(!rig.run(input));
+    require(rig.effects.log == Log({"settleWorker", "silence", "endPaused(1)"}));
+}
 
-    // Without the mode, every release gives the session back, and each start
-    // takes it again from the background.
-    FakeSession front;
-    SessionLease inFront(front);
-    require(inFront.acquire());
-    inFront.streamEnded();
-    require(inFront.acquire());
-    inFront.streamEnded();
-    inFront.release();
-    require(front.called({"acquire", "release", "acquire", "release",
-        "release"}));
+/* Row b: no longer paused under a running stream. */
+void leavingPausedRestartsARunningStream()
+{
+    Rig rig;
+    require(!rig.run(rig.in(BackgroundMode::paused)));
+    rig.effects.log.clear();
+    auto input = rig.in(BackgroundMode::front);
+    require(!rig.run(input));
+    require(rig.effects.log.empty(), "a stream that does not run was restarted");
+    require(!rig.run(rig.in(BackgroundMode::paused)));
+    rig.effects.log.clear();
+    input.running = true;
+    require(!rig.run(input));
+    require(rig.effects.log == Log({"restart"}));
+    // Once.
+    rig.effects.log.clear();
+    require(!rig.run(input));
+    require(rig.effects.log.empty());
+}
+
+/* Row c: media to front keeps the session while a stream lives. */
+void leavingMediaGivesTheSessionBackOnlyWithNoStreamLeft()
+{
+    {
+        Rig rig;
+        rig.inMedia();
+        require(!rig.run(rig.in(BackgroundMode::front)));
+        require(rig.port.releases == 1 && !rig.claim.held());
+    }
+    {
+        Rig rig;
+        rig.inMedia();
+        auto input = rig.in(BackgroundMode::front);
+        input.streamLive = true;
+        require(!rig.run(input));
+        require(rig.port.releases == 0 && rig.claim.held());
+    }
+}
+
+/* Row d: the media pre-claim, at an edge. */
+void theMediaPreClaimIsMadeAtAnEdgeAndNotInsideAnInterruption()
+{
+    {
+        Rig rig;
+        auto input = rig.in(BackgroundMode::media);
+        input.modeSet = true;
+        require(!rig.run(input));
+        require(rig.port.activations == 1 && rig.claim.good());
+        // Looking again claims nothing more.
+        input.modeSet = false;
+        require(!rig.run(input));
+        require(rig.port.attempts == 1);
+        // The application asks again, and the claim is good: no call.
+        input.modeSet = true;
+        require(!rig.run(input));
+        require(rig.port.attempts == 1);
+    }
+    {
+        // An interruption in force, or another app playing: nothing claimed.
+        Rig rig;
+        auto input = rig.in(BackgroundMode::media);
+        input.modeSet = true;
+        input.interrupted = true;
+        require(!rig.run(input));
+        Rig other;
+        auto second = other.in(BackgroundMode::media);
+        second.modeSet = true;
+        second.otherAudioPlaying = true;
+        require(!other.run(second));
+        require(rig.port.attempts == 0 && other.port.attempts == 0);
+    }
+    {
+        // A refusal is not asked again until the next edge.
+        Rig rig;
+        rig.port.next = Acquired::refused;
+        auto input = rig.in(BackgroundMode::media);
+        input.modeSet = true;
+        require(!rig.run(input));
+        input.modeSet = false;
+        require(!rig.run(input));
+        require(rig.port.attempts == 1);
+        input.modeSet = true;
+        require(!rig.run(input));
+        require(rig.port.attempts == 2);
+    }
+}
+
+/* A pre-claim whose guard said no is asked again, once, from fresh inputs. */
+void aSupersededPreClaimIsDecidedAgain()
+{
+    Rig rig;
+    bool first = true;
+    rig.port.beforeCheck = [&] {
+        if (std::exchange(first, false))
+            ++rig.epoch;
+    };
+    auto input = rig.in(BackgroundMode::media);
+    input.modeSet = true;
+    require(rig.run(input), "the superseded activation was not reported");
+    require(rig.port.activations == 0);
+    // The caller reads its inputs again: the same edge is still owed.
+    input = rig.in(BackgroundMode::media);
+    require(!rig.run(input));
+    require(rig.port.activations == 1 && rig.claim.good());
+}
+
+/* Row f: a claim that is no longer good, with no stream to serve, goes back,
+ * with no activation asked for. */
+void aStaleClaimWithNoStreamIsGivenBackInEveryMode()
+{
+    for (const auto mode : {BackgroundMode::front, BackgroundMode::media}) {
+        Rig rig;
+        require(rig.claim.use(false, 0) == Acquired::activated);
+        ++rig.epoch;
+        auto input = rig.in(mode);
+        input.interrupted = true;
+        require(!rig.run(input));
+        require(rig.port.releases == 1 && !rig.claim.held());
+        require(rig.port.attempts == 1, "the release asked for the session");
+    }
+    // Controls: a good claim, and a stream that lives, keep it.
+    Rig good;
+    require(good.claim.use(false, 0) == Acquired::activated);
+    require(!good.run(good.in(BackgroundMode::front)));
+    require(good.port.releases == 0);
+    Rig live;
+    require(live.claim.use(false, 0) == Acquired::activated);
+    ++live.epoch;
+    auto input = live.in(BackgroundMode::front);
+    input.streamLive = true;
+    require(!live.run(input));
+    require(live.port.releases == 0 && live.claim.held());
+}
+
+/* The pre-claim whose activation succeeds while a begin or a hold arrived: the
+ * same plan gives it back, with no further input. */
+void aPreClaimThatSucceedsAfterTheEpochMovedIsGivenBackInTheSamePlan()
+{
+    Rig rig;
+    rig.port.afterCheck = [&] { ++rig.epoch; };
+    auto input = rig.in(BackgroundMode::media);
+    input.modeSet = true;
+    require(!rig.run(input));
+    require(rig.port.activations == 1 && rig.port.releases == 1 &&
+        !rig.claim.held());
+    // The control: the epoch stands.
+    Rig control;
+    auto again = control.in(BackgroundMode::media);
+    again.modeSet = true;
+    require(!control.run(again));
+    require(control.port.releases == 0 && control.claim.good());
+    // And the edge is not owed again: a new one is needed.
+    rig.port.afterCheck = nullptr;
+    again = rig.in(BackgroundMode::media);
+    require(!rig.run(again));
+    require(rig.port.attempts == 1);
+}
+
+/* A reset leaves what the application set and none of its effects, and the
+ * edge a superseded pre-claim still owed is one of them. */
+void aResetClaimsNothingBehindItself()
+{
+    Rig rig;
+    bool first = true;
+    rig.port.beforeCheck = [&] {
+        if (std::exchange(first, false))
+            ++rig.epoch;
+    };
+    auto input = rig.in(BackgroundMode::media);
+    input.modeSet = true;
+    require(rig.run(input));
+    require(rig.port.attempts == 1 && rig.port.activations == 0);
+    rig.plan.forget(BackgroundMode::media);
+    require(!rig.run(rig.in(BackgroundMode::media)));
+    require(rig.port.attempts == 1, "a request the reset ended claimed");
+    // The application's next call is a new edge.
+    input = rig.in(BackgroundMode::media);
+    input.modeSet = true;
+    require(!rig.run(input));
+    require(rig.port.activations == 1);
 }
 
 } // namespace
@@ -520,20 +769,24 @@ void aGuestThatPlaysPausesAndPlaysAgainInTheMediaMode()
 int main()
 {
     theBackgroundStartsInFrontAndKeepsTheModeInForce();
-    commandsReachTheOutputInTheOrderTheyWereGiven();
-    anOutputThatStartsLaterStartsFromTheModeInForce();
+    aHoldHasGenerations();
     aSettingWakesTheOutputThatRegistered();
     reportsReachTheObserverInOrder();
     replacingTheObserverWaitsForACallInProgress();
-    inFrontEveryEndOfAStreamGivesTheSessionBack();
-    theMediaModeKeepsTheSessionUntilTheGuestIsQuiesced();
-    aHeldMediaClaimIsReusedByAnOrdinaryRestart();
-    aMediaRequestDuringAnInterruptionClaimsNothing();
-    aRememberedModeDoesNothing();
-    askingForTheMediaModeAgainClaimsALostSession();
-    leavingTheMediaModeGivesTheSessionBackOnlyWithNoStreamLeft();
-    aPausedOutputHoldsNoSessionAndNeverAsksForOne();
-    aPausedOutputReleasesASessionAThreadTookForIt();
-    aGuestThatPlaysPausesAndPlaysAgainInTheMediaMode();
+    aHoldIsSettledOnlyWithTheDeviceIdleAndAcknowledged();
+    theFenceAcceptsOnlyAMomentTheHubSettled();
+    aGoodClaimIsReusedOnlyWhenTheMediaModeAsksFor();
+    anActivationDecidedBeforeTheEpochMovedIsNotMade();
+    aHoldOrAPauseSupersedesAnActivation();
+    aRefusedActivationLeavesAHeldClaimNotGood();
+    pausedEndsTheWorkerSilencesAndGivesTheSessionBackInThatOrder();
+    anEndIsActedOnAsTheModeAllows();
+    leavingPausedRestartsARunningStream();
+    leavingMediaGivesTheSessionBackOnlyWithNoStreamLeft();
+    theMediaPreClaimIsMadeAtAnEdgeAndNotInsideAnInterruption();
+    aSupersededPreClaimIsDecidedAgain();
+    aStaleClaimWithNoStreamIsGivenBackInEveryMode();
+    aPreClaimThatSucceedsAfterTheEpochMovedIsGivenBackInTheSamePlan();
+    aResetClaimsNothingBehindItself();
     return EXIT_SUCCESS;
 }

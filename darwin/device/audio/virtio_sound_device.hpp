@@ -46,16 +46,34 @@ public:
         std::size_t responseCapacity) override;
     void reset() noexcept override;
     // Starting the output takes tens of milliseconds on the host.
-    [[nodiscard]] bool answersKicksBeforeRunning() const noexcept override
-    {
-        return true;
-    }
+    [[nodiscard]] bool answersKicksBeforeRunning() const noexcept override;
     [[nodiscard]] int eventDescriptor() const noexcept override;
     void drainEventSource() override;
     [[nodiscard]] bool takeQueueCompletion(
         uml::virtio::VhostUserQueueCompletion& completion) override;
 
 private:
+    /* A call into the device, which the host's hold on the guest does not stop
+     * the device's thread in: the device is busy for its length, and at its
+     * end tells the hub whether the output has applied the hold. */
+    class Call final {
+    public:
+        explicit Call(const VirtioSoundDevice& device) noexcept
+            : device_(device)
+            , busy_(device.background_)
+        {
+        }
+        Call(const Call&) = delete;
+        Call& operator=(const Call&) = delete;
+        ~Call() { device_.endCall(); }
+
+    private:
+        const VirtioSoundDevice& device_;
+        AudioBackground::HoldBusy busy_;
+    };
+
+    void endCall() const noexcept;
+
     enum class StreamState : std::uint8_t {
         unconfigured,
         configured,
@@ -110,6 +128,9 @@ private:
         preparedSilent_.reset();
     }
 
+    // First, so that it is destroyed last: the device's teardown is busy from
+    // the first statement of its destructor to the end of it.
+    AudioBackground::TeardownBusy teardown_;
     std::unique_ptr<PlaybackSink> sink_;
     std::unique_ptr<CaptureSource> capture_;
     std::shared_ptr<PeriodClock> clock_;

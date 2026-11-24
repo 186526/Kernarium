@@ -1199,22 +1199,23 @@ enum {
     KERNARIUM_RUNTIME_AUDIO_BACKGROUND_PAUSED = 1,
     /* The guest keeps playing media: the output keeps the audio session
      * across a release of the stream, and takes it at once if it is not held
-     * and no other app has it, until a quiesce confirms the guest asleep, the
+     * and no other app has it, until the host holds the guest asleep, the
      * device is reset, the output fails or the mode leaves with no stream. A
      * guest that restarts its stream after Android's output standby then
      * needs no new activation, which the system can refuse an application in
-     * the background; the claim it holds is reused, not asked for again. */
+     * the background; the claim it holds is reused, not asked for again. The
+     * output takes the session again when the host resumes the guest. */
     KERNARIUM_RUNTIME_AUDIO_BACKGROUND_MEDIA = 2,
 };
 /* Sets the mode (a KERNARIUM_RUNTIME_AUDIO_BACKGROUND_ value) and returns 0,
  * or -EINVAL for another value (nothing changes). It applies on the sound
  * thread, which it wakes, so the call itself does not wait for a stream. The
  * setting stays with the process and a guest that starts later follows it.
- * Several calls in a row apply in the order they were made, and a quiesce
- * that confirms the guest asleep falls between them at its place. Setting the
- * media mode again claims an audio session that a quiesce took, which is how
- * the application readies the output for a remote command before the guest
- * wakes. It never asks the system for anything the output could not
+ * The output follows the latest call; from a quiesce that confirms the guest
+ * asleep to the resume it behaves as paused whatever the mode. Setting the
+ * media mode again claims an audio session the output does not hold, which is
+ * how the application readies the output for a remote command before the
+ * guest wakes. It never asks the system for anything the output could not
  * already do, and it does not touch the microphone: the application closes
  * the microphone through set_microphone. */
 typedef int (*kernarium_runtime_set_audio_background_function)(int mode);

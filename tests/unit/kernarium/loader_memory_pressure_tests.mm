@@ -459,42 +459,6 @@ void envelopeTests()
     /* No report asked for: the library is still called. */
     calls = 0;
     check(run(nullptr, fakeHandle(), library) == 0 && calls == 1, "a call without a report did not reach the library");
-
-    /* What observes a quiesce hears of it only when nothing of the guest can
-     * still run: the library confirmed it suspended, or no guest runs. */
-    int asleep = 0;
-    const auto heard = [&] { ++asleep; };
-    const auto reporting = [](uint32_t suspension, int result) {
-        return [suspension, result](uml_emulator*, uml_emulator_settle* given) {
-            given->guest_suspension = static_cast<decltype(given->guest_suspension)>(suspension);
-            return result;
-        };
-    };
-    report = blankReport();
-    check(runObserved(&report, fakeHandle(), reporting(UML_EMULATOR_GUEST_SUSPENSION_SUSPENDED, 0), heard) == 0 &&
-            asleep == 1 && report.guest_suspension == KERNARIUM_RUNTIME_GUEST_SUSPENSION_SUSPENDED,
-        "a guest confirmed asleep was not reported to the observer");
-    check(runObserved(nullptr, fakeHandle(), reporting(UML_EMULATOR_GUEST_SUSPENSION_SUSPENDED, 0), heard) == 0 &&
-            asleep == 2,
-        "a confirmed suspension was not observed without a report");
-    check(runObserved(&report, fakeHandle(), reporting(UML_EMULATOR_GUEST_SUSPENSION_NOT_SUSPENDED, 0), heard) == 0 &&
-            asleep == 2,
-        "a guest that did not suspend was reported asleep");
-    check(runObserved(&report, fakeHandle(), reporting(UML_EMULATOR_GUEST_SUSPENSION_NOT_ASKED, 0), heard) == 0 &&
-            asleep == 2,
-        "a guest that was not asked to suspend was reported asleep");
-    check(runObserved(&report, fakeHandle(), reporting(UML_EMULATOR_GUEST_SUSPENSION_SUSPENDED, -UML_EMULATOR_INVALID_ARGUMENT), heard) ==
-                -UML_EMULATOR_INVALID_ARGUMENT &&
-            asleep == 2,
-        "a failed call was reported asleep");
-    report.struct_size = sizeof(report) - 1U;
-    check(runObserved(&report, fakeHandle(), reporting(UML_EMULATOR_GUEST_SUSPENSION_SUSPENDED, 0), heard) == -EINVAL &&
-            asleep == 2,
-        "a refused call was reported asleep");
-    report = blankReport();
-    check(runObserved(&report, nullptr, library, heard) == 0 && asleep == 3, "no guest was not reported as asleep");
-    check(run(&report, fakeHandle(), reporting(UML_EMULATOR_GUEST_SUSPENSION_SUSPENDED, 0)) == 0 && asleep == 3,
-        "a call with no observer was observed");
 }
 
 void gateTests()
