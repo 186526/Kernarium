@@ -467,8 +467,11 @@ on what waits for it, a handler replaced from inside its call or by a storm of
 replacements, the query, the mode's forwarding), `kernarium-loader-publish` (the
 forwarder registered once, before the runtime is callable, and a handler set
 while a runtime is being selected), `kernarium-loader-api-table` (a table
-without the query is refused) and `kernarium-settle-plumbing` (the quiesce that
-confirms the guest asleep) and, where the sound device produces them, by
+without the query is refused), by the participant cases of `emulator-lifecycle`
+(`theParticipant*` and `theHoldEndsWithTheEmulatorThatBeganIt`: when the hold
+begins and ends against the guest's threads, the RAM, the wake, a hand-back and
+the emulator that began it) and, where
+the sound device produces them, by
 `virtio-sound-protocol` (the events, the silence count and the query read while
 the device runs), `audio-background-hold` (the output's rules and the hub's
 hold, over fakes) and `audio-background-hold-device` (the host's hold against
