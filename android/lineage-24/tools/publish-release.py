@@ -29,6 +29,7 @@ from release_common import (  # noqa: E402
     PRODUCT_FAMILY,
     RELEASE_ID_RE,
     SCHEMA_VERSION,
+    boot_options_of,
     error,
     fail,
     parse_env,
@@ -478,6 +479,11 @@ def main() -> None:
             ("ro.build.version.security_patch", "ro.system.build.version.security_patch"),
             "security patch level",
         )
+        # What a start of the image can take beyond the ordinary one, as the image
+        # itself says: the verifier required the init file that turns the host's
+        # safe-mode argument into Android's safe mode, and the manifest names the
+        # option only because that file is in the image.
+        boot_options = boot_options_of(archive.namelist())
         # The ABIs the image enables, in its own preference order.
         abi_list = [
             abi.strip()
@@ -603,6 +609,7 @@ def main() -> None:
                     "release_config": aosp_metadata["LINEAGE24_RELEASE_CONFIG"],
                     "abi_list": abi_list,
                     **({"display_edges": display_edges} if display_edges is not None else {}),
+                    **({"boot_options": boot_options} if boot_options else {}),
                 },
                 "source": {**source, "routes": source_routes},
                 "kernel": {

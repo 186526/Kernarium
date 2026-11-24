@@ -213,6 +213,15 @@ enum {
  * Kernarium is unchanged. The runtime never takes a ramdisk from any other
  * file: a request for root against a release that carries none fails the run
  * with -UML_EMULATOR_INVALID_ARGUMENT, and recovery keeps its own ramdisk. A
+ * Linux guest ignores the field.
+ *
+ * android_safe_mode (runtime API 47) asks for the safe start: a nonzero value
+ * adds androidboot.kernarium.safe_mode=1 to the run's first boot when that boot
+ * is not recovery, and to no restart of the run. A release whose image carries
+ * the init file for it (its manifest's android.boot_options names "safe_mode")
+ * turns the argument into Android's own safe mode for that boot, in which
+ * Magisk turns its modules and Zygisk off; any other release ignores it. Zero,
+ * and a request whose struct_size does not cover the field, add nothing. A
  * Linux guest ignores the field. */
 typedef struct kernarium_runtime_boot {
     uint32_t struct_size;
@@ -242,6 +251,7 @@ typedef struct kernarium_runtime_boot {
     const char* android_ethernet_mac;
     uint32_t android_aot_disabled;
     uint32_t android_root;
+    uint32_t android_safe_mode;
 } kernarium_runtime_boot;
 
 /* What a launch's host GPU budget comes to, as the runtime evaluates it for

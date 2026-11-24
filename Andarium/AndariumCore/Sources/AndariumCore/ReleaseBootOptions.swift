@@ -1,0 +1,48 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import Foundation
+
+/// What the Android release this copy carries says its start can take beyond
+/// the ordinary one: the manifest's optional `android.boot_options`, a list of
+/// distinct names the publisher derives from the image. A release made before
+/// an option has no such list, and the application offers nothing for it.
+public struct ReleaseBootOptions: Equatable, Sendable {
+    /// The release turns the host's one-shot safe-mode argument
+    /// (`androidboot.kernarium.safe_mode=1`) into Android's own safe mode, in
+    /// which Magisk keeps its modules and Zygisk off: the application offers
+    /// "Start in safe mode" only then.
+    public var safeMode: Bool
+
+    /// The manifest's name for `safeMode`.
+    public static let safeModeName = "safe_mode"
+
+    /// The most names a list holds.
+    static let limit = 8
+
+    public init(safeMode: Bool = false) {
+        self.safeMode = safeMode
+    }
+
+    /// The options the manifest's `android.boot_options` names. A name this
+    /// reader does not know is ignored, as a release may carry options of a
+    /// later application. A list that is no list of 1 to 8 distinct strings
+    /// states nothing: a malformed list is no support.
+    public init(manifest: Data) {
+        guard let object = try? JSONSerialization.jsonObject(with: manifest) as? [String: Any],
+            let android = object["android"] as? [String: Any],
+            let names = android["boot_options"] as? [Any],
+            (1...Self.limit).contains(names.count)
+        else {
+            self.init()
+            return
+        }
+        var seen: Set<String> = []
+        for name in names {
+            guard let name = name as? String, seen.insert(name).inserted else {
+                self.init()
+                return
+            }
+        }
+        self.init(safeMode: seen.contains(Self.safeModeName))
+    }
+}

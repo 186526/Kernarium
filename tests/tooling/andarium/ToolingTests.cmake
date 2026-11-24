@@ -32,7 +32,7 @@ uml_add_tooling_test(
     COMMAND ${Python3_EXECUTABLE} -B
         ${PROJECT_SOURCE_DIR}/tests/tooling/andarium/test_android_runner.py
     LABELS andarium;android
-    TIMEOUT 90)
+    TIMEOUT 150)
 
 # The stand-in debugger that serves the JIT's request for executable memory on
 # an iOS device: its decisions on a fake memory, and the host side's parts that

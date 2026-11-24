@@ -1301,7 +1301,8 @@ void appendKernelCommandLine(
         kernarium::adb::keyPrefix,
         kernarium::adb::tcpPrefix,
         kernarium::timezone::prefix,
-        uml::camera::layoutArgumentPrefix};
+        uml::camera::layoutArgumentPrefix,
+        uml::android::safeModePrefix};
     /* A run that has the installation's serial number drops the release's
      * fixed one; a run that has none leaves the release's command line as it
      * is. */
@@ -1525,6 +1526,9 @@ struct GuestRequest final {
     uml::android::BootMode androidBootMode {};
     /* Whether the guest boots the release's root ramdisk (android_root). */
     uml::android::RootMode androidRoot {};
+    /* Whether the run's first boot carries the one-shot safe-mode argument
+     * (android_safe_mode); a restart of the run never does. */
+    bool androidSafeMode {};
 #else
     std::string rootfsPath;
     std::string overlayPath;
@@ -2102,6 +2106,18 @@ private:
             request_.hostFeatures,
             cameras_.layout,
             request_.identity.serial);
+        /* The person's safe start is the run's first boot alone: a restart
+         * inside the run (Android's Restart, a reboot from Magisk) boots
+         * without it, and so does recovery. */
+        if (const auto safe = uml::android::safeModeArgument(
+                request_.androidSafeMode,
+                bootIndex.load(std::memory_order_acquire),
+                androidBoot_.kind() == uml::android::RamdiskKind::recovery);
+            !safe.empty()) {
+            arguments.emplace_back(safe);
+            std::fputs(
+                "Kernarium: the first boot starts in safe mode\n", stderr);
+        }
 #else
         /* A sealed ext4 derivative is attached read-only; the per-run /init
          * mounts either kind of image beneath the overlay. */
@@ -2560,6 +2576,7 @@ int runtimeRun(
             /* The root ramdisk is the release's own file; a release that has
              * none cannot be asked for root. */
             request.androidRoot = kernarium::androidroot::rootMode(*boot);
+            request.androidSafeMode = kernarium::androidroot::safeMode(*boot);
             if (request.androidRoot == uml::android::RootMode::on) {
                 if (!request.androidStorage->carriesRoot()) {
                     std::fputs(

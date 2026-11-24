@@ -477,6 +477,8 @@ fi
 	fail "the script that applies the host's time zone is absent"
 [[ "$PRODUCT_PACKAGES" == *" kernarium_keyboard_default_script "* ]] ||
 	fail "the script that moves an older guest to the on-screen keyboard default is absent"
+[[ "$PRODUCT_PACKAGES" == *" kernarium_safe_mode.rc "* ]] ||
+	fail "the init file that turns the host's safe-mode argument into Android's safe mode is absent"
 [[ "$PRODUCT_PACKAGES" == *" kernarium_oldapp "* ]] ||
 	fail "the shell command that lists and switches Old app compatibility is absent"
 [[ "$PRODUCT_PACKAGES" == *" kernarium_apps "* ]] ||

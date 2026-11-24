@@ -1635,6 +1635,13 @@ after each kernel start, while `sys.boot_completed` is still unset, ends the
 launch with status 3 after eight boots, and eight boots in a row restarted after
 they finished (seven restarts, each after the window) are never limited and
 power off cleanly (the loop guard, `emulator/src/restart_loop_guard.hpp`).
+`android-root-safe-mode` (integration) registers when
+`UML_ANDROID_ROOT_SAFE_MODE_RELEASE` names a release that carries root files and
+the `safe_mode` boot option: a rooted boot with a boot-breaking Magisk module
+never finishes, the same boot with the launcher's safe-start argument finishes in
+Android's safe mode with the module disabled and kept, Zygisk off, `su` working
+and no SELinux denial of `ro.sys.safemode`, and Android's own restart in the same
+run boots without the argument and keeps the module disabled.
 `android-thermal` (integration) registers when `UML_ANDROID_THERMAL_RELEASE`
 names the release: the runner plays the host application over a vsock forward
 and checks the thermal manager, the display manager's vote, SurfaceFlinger's
