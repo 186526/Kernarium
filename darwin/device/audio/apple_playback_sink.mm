@@ -1329,11 +1329,13 @@ private:
                 lock, [this] { return resumption_->finished; });
         }
         const auto outcome = resumption_->outcome;
+        const bool interruptedSince =
+            interruptions_ != resumption_->interruptions;
         collectResumption();
         // An engine that would not start ends the output, as it does when the
         // device thread finds it out itself.
         if (outcome == Resumption::Outcome::engineFailed)
-            failRecovery();
+            failRecovery(interruptedSince);
     }
 
     // Asks the thread that is taking the session back to give up, and ends
@@ -1348,11 +1350,16 @@ private:
 
     /* The engine did not start after the session came back: the output ends
      * and the session goes back, and what the host asked for while the thread
-     * ran is about the stream that ended, so it claims nothing after it. */
-    void failRecovery() noexcept
+     * ran is about the stream that ended, so it claims nothing after it. An
+     * interruption that began while the thread ran is not over because the
+     * thread failed: it keeps the session and its way back. */
+    void failRecovery(bool interruptedSince = false) noexcept
     {
         failOutput("the engine did not start after the session came back");
-        endMute();
+        if (interruptedSince)
+            endStreamMute();
+        else
+            endMute();
         forgetPendingRequests();
     }
 
@@ -1453,6 +1460,12 @@ private:
                     notifications_->configurationChanged.load(
                         std::memory_order_acquire);
                 collectResumption();
+                // An engine that did not start fails the output whatever came
+                // meanwhile: the session the thread took goes back.
+                if (outcome == Resumption::Outcome::engineFailed) {
+                    failRecovery(interruptedSince);
+                    return;
+                }
                 switch (handback(outcome, interruptedSince, changedSince)) {
                 case HandbackAction::play:
                     completeResume();

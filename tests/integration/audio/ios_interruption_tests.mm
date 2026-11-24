@@ -3114,6 +3114,73 @@ void aStartThatWaitsOnTheSessionIsRefusedByASecondInterruption()
     stream.idle(200ms);
 }
 
+/* M3 A recovery whose engine does not start, collected while a newer
+ * interruption holds the session, gives its own claim back and leaves that
+ * interruption in force: the guest's next start takes no session from the app
+ * that holds it. The recovery is collected by the guest's stop in the first
+ * arm and by the output's own event in the second. */
+void aRecoveryThatFailsDuringANewerInterruptionLeavesThatInterruptionInForce()
+{
+    for (const bool byStop : {true, false}) {
+        StderrCapture lines;
+        routeComesBack();
+        otherAudioPlaying = false;
+        const auto background = std::make_shared<AudioBackground>();
+        Stream stream(background);
+        check(stream.open(), "the stream opens");
+        auto seen = stream.window(300ms, 600ms);
+        check(seen.playing(), "the stream plays", seen.text());
+        otherAudioPlaying = true;
+        postInterruptionBegan();
+        seen = stream.window(400ms, 800ms);
+        check(seen.muted(), "an interruption mutes the stream", seen.text());
+
+        otherAudioPlaying = false;
+        startsToFail = 2;
+        const auto gone = deactivations.load();
+        insideHeldActivation = false;
+        letHeldActivationGo = false;
+        holdNextActivation = true;
+        postInterruptionEnded(true);
+        const auto begun = std::chrono::steady_clock::now();
+        while (!insideHeldActivation.load() &&
+            std::chrono::steady_clock::now() - begun < recoveryLimit + 1500ms)
+            stream.pump(20ms);
+        check(insideHeldActivation.load(),
+            "the recovery's activation is under way");
+        // Another app takes the session while the thread is at work.
+        otherAudioPlaying = true;
+        postInterruptionBegan();
+        stream.pump(100ms);
+        letHeldActivationGo = true;
+        if (byStop) {
+            // The thread ends and nothing looks at it: the guest's stop does.
+            std::this_thread::sleep_for(500ms);
+            stream.pause();
+        } else {
+            stream.idle(1000ms);
+        }
+        startsToFail = 0;
+        check(deactivations.load() == gone + 1,
+            "the failed recovery's claim went back once",
+            std::to_string(deactivations.load() - gone) + " deactivations");
+        const auto taken = activations.load();
+        check(stream.resume(), "the guest starts the stream again");
+        stream.idle(500ms);
+        check(activations.load() == taken,
+            "the start took no session from the app that holds it",
+            std::to_string(activations.load() - taken) + " activations");
+        otherAudioPlaying = false;
+        postInterruptionEnded(true);
+        seen = stream.window(recoveryLimit + 1000ms, 1000ms);
+        check(seen.playing(), "the stream plays once that interruption ends",
+            seen.text());
+        (void)lines.finish();
+        stream.close();
+        stream.idle(200ms);
+    }
+}
+
 /* With no argument every test runs; with names, only those (after the first
  * output's), so that one case can be run alone as often as a flaky one needs. */
 int main(int argc, char** argv)
@@ -3166,6 +3233,7 @@ int main(int argc, char** argv)
         {"aHoldPausesAMediaStreamAndItsEndTakesTheSessionOnce", aHoldPausesAMediaStreamAndItsEndTakesTheSessionOnce},
         {"aStopThatFollowsAnEndLeavesNoRecoveryForTheHoldToWaitFor", aStopThatFollowsAnEndLeavesNoRecoveryForTheHoldToWaitFor},
         {"aStartThatWaitsOnTheSessionIsRefusedByASecondInterruption", aStartThatWaitsOnTheSessionIsRefusedByASecondInterruption},
+        {"aRecoveryThatFailsDuringANewerInterruptionLeavesThatInterruptionInForce", aRecoveryThatFailsDuringANewerInterruptionLeavesThatInterruptionInForce},
     };
     @autoreleasepool {
         installHooks();
