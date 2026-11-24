@@ -571,7 +571,9 @@ struct NoticeCard: View {
                 .frame(width: 28)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
+                // A short place (the cover of a folding phone) never cuts the title short.
                 Text(title.keepingTogether).font(.subheadline.weight(.semibold))
+                    .fixedSize(horizontal: false, vertical: true)
                 Text(text.keepingTogether)
                     .font(.footnote)
                     .foregroundStyle(.secondary)

@@ -184,6 +184,28 @@ struct EntitlementNoticeScreenTests {
         #expect(element(containing: "How to fix", in: controller.view) == nil)
     }
 
+    /// A place shorter than the card (Welcome on the cover of a folding phone)
+    /// squeezes what has no fixed height; the title is not cut short to one line.
+    @Test func aShortPlaceDoesNotCutTheTitleShort() async throws {
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        func height(of place: CGFloat) async throws -> CGFloat {
+            let card = NoticeCard(
+                symbol: "memorychip", color: .orange, title: EntitlementNotice.both.title,
+                text: EntitlementNotice.both.text(deviceName: "iPhone")
+            )
+            .frame(width: 330, height: place, alignment: .top)
+            let controller = UIHostingController(rootView: card)
+            lease.window.rootViewController = controller
+            controller.view.layoutIfNeeded()
+            let found = await eventually { element(containing: "Installed without two memory", in: controller.view) }
+            return try #require(found, "the card is up: is application accessibility on in this Simulator?").accessibilityFrame.height
+        }
+        let roomy = try await height(of: 600)
+        let short = try await height(of: 60)
+        #expect(short >= roomy - 1, "the card is \(short) points in a short place and \(roomy) in a tall one")
+    }
+
     @Test func aSessionShowsNoCard() async throws {
         let model = model(Self.missingBoth)
         model.phase = .running(.normal)
