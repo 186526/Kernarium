@@ -306,6 +306,18 @@ struct HomeView: View {
                 title: String(localized: "System image updated"),
                 text: String(localized: "Andarium system image is updated to \(ReleaseLabel.revision(of: release)). The next start finishes the update and takes a little longer.")
             )
+            // A guest that boots Magisk is told once to take a snapshot first.
+            if model.rootUpdateNoticeIsShown(to: release) {
+                NoticeCard(
+                    symbol: RootRow.symbol, color: .orange,
+                    title: RootWords.updateTitle, text: RootWords.updateText,
+                    action: NoticeAction(
+                        label: RootWords.takeSnapshot, identifier: "root-update-take-snapshot",
+                        perform: { model.takeSnapshotBeforeRootedUpdate() }),
+                    onClose: { withAnimation { model.closeRootUpdateNotice(for: release) } }
+                )
+                .accessibilityIdentifier("home-root-update-notice")
+            }
         case .unfinishedUpdate(let release, let canRetry, let canRestore):
             UnfinishedUpdateCard(release: release, canRetry: canRetry, canRestore: canRestore)
         case .blocked(let reason):

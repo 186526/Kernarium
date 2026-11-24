@@ -138,6 +138,60 @@ extension AppModel {
         persistNow()
     }
 
+    // MARK: The rooted update notice
+
+    /// Whether Home's "Root is on" card stands under "System image updated"
+    /// for the update to `release`: the notice itself is up (a restored older
+    /// snapshot says the update itself), and the start that follows boots
+    /// Magisk, whose modules can hide what the update changes or keep Android
+    /// from starting. The close button keeps it away for that release.
+    func rootUpdateNoticeIsShown(to release: String) -> Bool {
+        guard updateNoticeIsShown, let guest else { return false }
+        return guest.bootsRooted(mode: .normal, releaseCarriesRoot: rootAvailable)
+            && guest.root.updateNoticeClosed != release
+    }
+
+    /// The card's close button, and a snapshot taken while it is up.
+    func closeRootUpdateNotice(for release: String) {
+        guard guest != nil, guest?.root.updateNoticeClosed != release else { return }
+        guest?.root.updateNoticeClosed = release
+        persistNow()
+    }
+
+    /// The card's "Take snapshot…": the Snapshots sheet opens and raises its
+    /// own Take prompt once the listing is read and Take is allowed.
+    func takeSnapshotBeforeRootedUpdate() {
+        snapshots.takeWhenReady = true
+        sheet = .snapshots
+    }
+
+    /// A snapshot was taken: the card that asked for one has nothing left to say.
+    func rootSnapshotTaken() {
+        guard case let .update(_, release) = plan, rootUpdateNoticeIsShown(to: release) else { return }
+        closeRootUpdateNotice(for: release)
+    }
+
+    // MARK: The Magisk app after Magisk's own uninstall
+
+    /// Home's "Magisk app / Not in Android / Reinstall" row: root is on and
+    /// not paused, and the last start with root found the app absent and left
+    /// it out (`RootState.appAbsentKept`).
+    var rootAppReinstallOffered: Bool {
+        guard rootAvailable, let root = guest?.root else { return false }
+        return root.on && !root.paused && root.appAbsentKept
+    }
+
+    /// The row's Reinstall: what the application remembers of the app is
+    /// forgotten and Android starts through the Start button's path, whose
+    /// Magisk app step then puts the official app in and opens it.
+    func reinstallMagiskApp() {
+        guard rootAppReinstallOffered else { return }
+        guest?.root.forgetApp()
+        rootPeriod &+= 1
+        persistNow()
+        start(.normal)
+    }
+
     /// The report entry for a bug report. The ramdisk of the last boot is the
     /// record's: this run's when one has begun, the previous session's before.
     func rootReportEntry() -> BugReportArchive.Entry? {
@@ -195,10 +249,16 @@ extension AppModel {
         guard bootRun == run, rootPeriod == period, !Task.isCancelled else { return }
         switch outcome {
         case .notNeeded:
+            // The guest could not say: what the last answer was stays.
             break
+        case .appPresent:
+            foundApp(absentKept: false)
+        case .absentKept:
+            foundApp(absentKept: true)
         case let .installed(learned):
             // Only the app's own bookkeeping is added to the state as it is now.
             guest?.root.adoptApp(from: learned)
+            guest?.root.appAbsentKept = false
             persistNow()
         case let .failed(learned):
             guest?.root.adoptApp(from: learned)
@@ -206,6 +266,14 @@ extension AppModel {
             rootAppInstalling = false
             alert = AppAlert(title: RootWords.appFailedTitle, message: RootWords.appFailedMessage)
         }
+    }
+
+    /// What the step found of the app, kept for Home's Magisk app row; saved
+    /// only when it changes.
+    private func foundApp(absentKept: Bool) {
+        guard guest?.root.on == true, guest?.root.appAbsentKept != absentKept else { return }
+        guest?.root.appAbsentKept = absentKept
+        persistNow()
     }
 
     /// Puts the release's Magisk app in the guest over the application's adb

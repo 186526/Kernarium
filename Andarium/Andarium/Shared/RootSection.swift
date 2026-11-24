@@ -6,7 +6,9 @@ import SwiftUI
 // MARK: Root
 
 /// Root access (Magisk) for the guest: one row with a switch and a note under
-/// it, in a section of its own after Capabilities. It is shown only while the
+/// it, in a section of its own after Capabilities. Under the switch, a row for
+/// the Magisk app appears when the last start with root found it absent
+/// (`RootState.appAbsentKept`), with Reinstall. It is shown only while the
 /// release this copy carries has root (`AppModel.rootAvailable`), so a copy
 /// without it has no trace of the feature. The switch applies at the next
 /// start; Home is only shown while Android is stopped.
@@ -17,6 +19,15 @@ struct RootSection: View {
         if model.guest != nil, model.rootAvailable {
             HomeSection(title: RootWords.sectionTitle) {
                 RootRow()
+                if model.rootAppReinstallOffered {
+                    RowDivider()
+                    SystemRow(
+                        symbol: "arrow.down.app.fill", title: RootWords.stepTitle, subtitle: RootWords.appAbsent,
+                        button: SystemRowButton(
+                            title: RootWords.reinstall, identifier: "home-root-reinstall",
+                            accessibilityName: RootWords.reinstallName, accessibilityHint: RootWords.reinstallHint,
+                            action: { model.reinstallMagiskApp() }))
+                }
             } footer: {
                 SectionNote(RootWords.note)
             }

@@ -1978,7 +1978,12 @@ final class AppModel {
             bootTracker = BootTracker()
             bootStartedUnfinished = driver?.firstBootPending() ?? false
             beginLocationRun()
-            slowStart.begin(at: clock(), kind: kind, firstBootPending: bootStartedUnfinished)
+            // Whether this start asks for the Magisk ramdisk. Nothing of it is
+            // saved: which ramdisk a boot used is the runtime's record of that
+            // boot (`SessionRecord.ramdisk`).
+            let rooted = guest?.bootsRooted(
+                mode: mode, releaseCarriesRoot: rootAvailable, withoutRootOnce: withoutRoot) ?? false
+            slowStart.begin(at: clock(), kind: kind, firstBootPending: bootStartedUnfinished, rooted: rooted)
             // The record the file holds now is not the run's: the runtime rewrites it for the run, after this.
             bootRecord = BootRecordBinding(
                 processID: Int(ProcessInfo.processInfo.processIdentifier),
@@ -1992,12 +1997,8 @@ final class AppModel {
             if case let .update(from, _) = plan { bootFrom = from } else { bootFrom = nil }
             rootAppInstalling = false
             bootRun &+= 1
-            // Whether this start asks for the Magisk ramdisk. Nothing of it is
-            // saved: which ramdisk a boot used is the runtime's record of that
-            // boot (`SessionRecord.ramdisk`).
             if let current = guest {
-                guest?.root.startRooted = current.bootsRooted(
-                    mode: mode, releaseCarriesRoot: rootAvailable, withoutRootOnce: withoutRoot)
+                guest?.root.startRooted = rooted
                 // "Start without root" is the person's answer to a stopped start.
                 if withoutRoot, current.root.attention == .stoppedStart { guest?.root.attention = nil }
             }

@@ -43,7 +43,11 @@ final class RootUITests: XCTestCase {
         let toggle = rootSwitch(app)
         XCTAssertTrue(toggle.waitForExistence(timeout: 20), "no Root row")
         XCTAssertEqual(toggle.value as? String, "0")
-        XCTAssertTrue(app.staticTexts["Apps you allow in Magisk can run as root. Takes effect at the next start."].exists)
+        // The whole sentence is past the 128 characters an identifier query may have.
+        XCTAssertTrue(
+            app.staticTexts.matching(NSPredicate(format: "label ENDSWITH %@", "not with Uninstall in the Magisk app.")).firstMatch.exists,
+            "the note does not say to turn root off here")
+        XCTAssertFalse(app.buttons["home-root-reinstall"].exists, "a guest that found nothing absent has the Magisk app row")
         XCTAssertFalse(app.staticTexts["Paused after a failed start"].exists)
         // Capabilities is above it and Backup below it, in the order VoiceOver reads.
         let capabilities = app.staticTexts["Capabilities"].firstMatch
@@ -193,6 +197,76 @@ final class RootUITests: XCTestCase {
         // The start leaves Home, and a start without root has no Magisk app step.
         XCTAssertTrue(app.staticTexts["Start was stopped"].firstMatch.waitForNonExistence(timeout: 10), "the card stayed")
         XCTAssertFalse(app.staticTexts["Magisk app"].exists)
+    }
+
+    @MainActor
+    func testTheRootedUpdateCardSitsUnderTheUpdateCardAndAsksForASnapshot() {
+        let app = launch("home-root-update-notice")
+        let update = app.staticTexts["System image updated"].firstMatch
+        XCTAssertTrue(update.waitForExistence(timeout: 20), "no update card")
+        let title = app.staticTexts["Root is on"].firstMatch
+        XCTAssertTrue(title.exists, "no Root is on card")
+        XCTAssertLessThan(update.frame.minY, title.frame.minY, "the card is not under the update card")
+        let take = app.buttons["Take snapshot…"].firstMatch
+        XCTAssertTrue(take.exists && take.isHittable, "Take snapshot… cannot be reached")
+        take.tap()
+        // The Snapshots sheet opens with its own Take prompt raised.
+        let prompt = app.alerts["Take snapshot"]
+        XCTAssertTrue(prompt.waitForExistence(timeout: 20), "the sheet did not raise the Take prompt")
+        XCTAssertTrue(prompt.buttons["Cancel"].exists)
+        prompt.buttons["Cancel"].tap()
+        XCTAssertTrue(prompt.waitForNonExistence(timeout: 5))
+        // Cancelling takes nothing: the card is still there once the sheet is closed.
+        app.buttons["snapshots-done"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["Root is on"].firstMatch.waitForExistence(timeout: 10), "the card went without a snapshot")
+    }
+
+    @MainActor
+    func testTakingTheSnapshotThePromptAsksForClosesTheCard() {
+        let app = launch("home-root-update-notice")
+        XCTAssertTrue(app.staticTexts["Root is on"].firstMatch.waitForExistence(timeout: 20))
+        app.buttons["Take snapshot…"].firstMatch.tap()
+        let prompt = app.alerts["Take snapshot"]
+        XCTAssertTrue(prompt.waitForExistence(timeout: 20))
+        prompt.buttons["Take"].tap()
+        XCTAssertTrue(prompt.waitForNonExistence(timeout: 10))
+        let done = app.buttons["snapshots-done"].firstMatch
+        XCTAssertTrue(done.waitForExistence(timeout: 10))
+        done.tap()
+        XCTAssertTrue(app.staticTexts["Root is on"].firstMatch.waitForNonExistence(timeout: 10), "the card stayed after a snapshot")
+        XCTAssertTrue(app.staticTexts["System image updated"].firstMatch.exists, "the update card went with it")
+    }
+
+    @MainActor
+    func testTheRootedUpdateCardCanBeClosedAndTheUpdateCardStays() {
+        let app = launch("home-root-update-notice")
+        let title = app.staticTexts["Root is on"].firstMatch
+        XCTAssertTrue(title.waitForExistence(timeout: 20))
+        app.buttons["Dismiss"].firstMatch.tap()
+        XCTAssertTrue(title.waitForNonExistence(timeout: 5), "the close button left the card")
+        XCTAssertTrue(app.staticTexts["System image updated"].firstMatch.exists)
+    }
+
+    @MainActor
+    func testAnUpdateOfAGuestWithoutRootHasNoRootCard() {
+        let app = launch("home-update")
+        XCTAssertTrue(app.staticTexts["System image updated"].firstMatch.waitForExistence(timeout: 20))
+        XCTAssertFalse(app.staticTexts["Root is on"].exists)
+        XCTAssertFalse(app.buttons["Take snapshot…"].exists)
+    }
+
+    @MainActor
+    func testTheMagiskAppRowOffersReinstallAndReinstallStartsAndroid() {
+        let app = launch("home-root-reinstall")
+        let reinstall = app.buttons["home-root-reinstall"].firstMatch
+        XCTAssertTrue(reinstall.waitForExistence(timeout: 20), "no Reinstall button")
+        XCTAssertTrue(app.staticTexts["Not in Android"].exists)
+        XCTAssertEqual(reinstall.label, "Reinstall Magisk app", "VoiceOver names the button for the app")
+        XCTAssertTrue(reinstall.isHittable)
+        // The row is under the switch.
+        XCTAssertLessThan(rootSwitch(app).frame.minY, reinstall.frame.minY)
+        reinstall.tap()
+        XCTAssertTrue(app.staticTexts["Startup"].firstMatch.waitForExistence(timeout: 20), "Android did not start")
     }
 
     /// A row of the acknowledgements list, found by its name whatever the row

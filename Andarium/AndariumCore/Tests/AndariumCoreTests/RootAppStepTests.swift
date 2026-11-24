@@ -137,7 +137,7 @@ struct RootAppStepTests {
         let outcome = await RootAppStep.run(
             shell: shell, release: release, state: state,
             installing: { await showed.bump() }, install: { Issue.record("installed a current app") })
-        #expect(outcome == .notNeeded)
+        #expect(outcome == .appPresent)
         let shown = await showed.value
         #expect(shown == 0, "no step is shown for a boot that installs nothing")
         #expect(shell.commands == [MagiskApp.probeCommand])
@@ -170,7 +170,7 @@ struct RootAppStepTests {
             let outcome = await RootAppStep.run(
                 shell: shell, release: release, state: rooted,
                 installing: { await showed.bump() }, install: { Issue.record("a newer app was installed over") })
-            #expect(outcome == .notNeeded, "boot \(boot)")
+            #expect(outcome == .appPresent, "boot \(boot)")
             let shown = await showed.value
             #expect(shown == 0, "boot \(boot)")
             #expect(shell.commands == [MagiskApp.probeCommand], "boot \(boot)")
@@ -206,6 +206,17 @@ struct RootAppStepTests {
         #expect(outcome == .absentKept)
         let shown = await showed.value
         #expect(shown == 0)
+    }
+
+    @Test func aPresentAppOfAnyVersionIsFoundWhereverTheRuleLeavesItAlone() async {
+        var state = rooted
+        state.appVersionCode = 31_100
+        for line in ["package:com.topjohnwu.magisk versionCode:31100\n", "package:com.topjohnwu.magisk versionCode:32000\n"] {
+            let outcome = await RootAppStep.run(
+                shell: shell(line), release: release, state: state,
+                installing: { Issue.record("installed again") }, install: { Issue.record("installed again") })
+            #expect(outcome == .appPresent, Comment(rawValue: line))
+        }
     }
 
     @Test func aGuestThatCannotBeAskedIsNoFindingOfAnAbsentApp() async {

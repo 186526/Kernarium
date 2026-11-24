@@ -3176,25 +3176,25 @@
         }
       }
     },
-    "Apps you allow in Magisk can run as root. Takes effect at the next start." : {
-      "comment" : "Note under the Root section.",
+    "Apps you allow in Magisk can run as root. Takes effect at the next start. Turn root off here, not with Uninstall in the Magisk app." : {
+      "comment" : "Note under the Root section. Magisk's own button is Uninstall (アンインストール, 卸载, 解除安裝).",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Magiskで許可したアプリがrootで動作できます。次回の起動から有効です。"
+            "value" : "Magiskで許可したアプリがrootで動作できます。次回の起動から有効です。rootをオフにするにはここを使い、Magiskアプリの“アンインストール”は使わないでください。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "你在Magisk中允许的应用可以以Root身份运行。下次启动时生效。"
+            "value" : "你在Magisk中允许的应用可以以Root身份运行。下次启动时生效。请在此处关闭Root，不要使用Magisk应用中的“卸载”。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "你在Magisk中允許的應用程式可以以Root身分執行。下次啟動時生效。"
+            "value" : "你在Magisk中允許的應用程式可以以Root身分執行。下次啟動時生效。請在此處關閉Root，不要使用Magisk應用程式中的「解除安裝」。"
           }
         }
       }
@@ -6982,6 +6982,29 @@
         }
       }
     },
+    "Magisk modules can hide files the update changes, or keep Android from starting. Take a snapshot first so you can go back." : {
+      "comment" : "Text of the Root is on card: a snapshot before an update of a virtual machine that starts with root.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Magiskモジュールが、アップデートで変更されるファイルを隠したり、Androidの起動を妨げたりすることがあります。元に戻せるように、先にスナップショットを作成してください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Magisk模块可能会遮盖此次更新所更改的文件，或导致Android无法启动。请先创建快照，以便恢复。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Magisk模組可能會遮蓋此次更新所變更的檔案，或導致Android無法啟動。請先建立快照，以便回復。"
+          }
+        }
+      }
+    },
     "Manage" : {
       "comment" : "Button that opens the list of snapshots.",
       "localizations" : {
@@ -7846,6 +7869,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "未匯入"
+          }
+        }
+      }
+    },
+    "Not in Android" : {
+      "comment" : "Line under the Magisk app row on Home: the official app is not installed in the virtual machine.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidにありません"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "不在Android中"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "不在Android中"
           }
         }
       }
@@ -8829,6 +8875,52 @@
         }
       }
     },
+    "Reinstall" : {
+      "comment" : "Button on the Magisk app row on Home: starts Android and installs the official Magisk app.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "再インストール"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重新安装"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重新安裝"
+          }
+        }
+      }
+    },
+    "Reinstall Magisk app" : {
+      "comment" : "VoiceOver name of the Reinstall button on the Magisk app row.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Magiskアプリを再インストール"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重新安装Magisk应用"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重新安裝Magisk應用程式"
+          }
+        }
+      }
+    },
     "Remove %@" : {
       "localizations" : {
         "ja" : {
@@ -9293,6 +9385,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Root權限"
+          }
+        }
+      }
+    },
+    "Root is on" : {
+      "comment" : "Title of Home's card under System image updated, for a virtual machine that starts with root.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "rootはオンです"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Root已开启"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Root已開啟"
           }
         }
       }
@@ -10513,6 +10628,29 @@
         }
       }
     },
+    "Starts Android and installs the official Magisk app" : {
+      "comment" : "VoiceOver hint of the Reinstall button on the Magisk app row.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidを起動し、公式のMagiskアプリをインストールします"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "启动Android并安装官方Magisk应用"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "啟動Android並安裝官方Magisk應用程式"
+          }
+        }
+      }
+    },
     "Starts services" : {
       "localizations" : {
         "ja" : {
@@ -11007,6 +11145,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "建立快照"
+          }
+        }
+      }
+    },
+    "Take snapshot…" : {
+      "comment" : "Button on the Root is on card: opens Snapshots with the prompt that takes one.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "スナップショットを作成…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "创建快照…"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "建立快照…"
           }
         }
       }

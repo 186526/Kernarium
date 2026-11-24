@@ -16,7 +16,8 @@ import SwiftUI
 /// for it (`NoGoogleNotice.showsOnBoot`).
 ///
 /// A start that has run for three minutes (`SlowStart`; eight for a first
-/// start and the first after an update) without reaching Android puts a notice
+/// start and for the first after an update, unless that one boots Magisk)
+/// without reaching Android puts a notice
 /// above the steps: what the screen is waiting for, the step and the time, Stop
 /// (which asks first) and, where Send feedback is compiled in, Send feedback.
 /// The boot goes on behind it, and it goes away when the boot completes. There
