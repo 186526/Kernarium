@@ -219,6 +219,9 @@ extension Sim {
                 let waiting = before.ghost.heldAtEnd && before.ghost.endedYes
                 if waiting {
                     ghost.held = before.ghost.frame?.package
+                    // The claim it inherits stands on the Pause that was sent
+                    // for the interruption whose end it overtook.
+                    observed.paused = before.observed.paused
                 } else if before.ghost.userPlay, !ghost.personPaused {
                     ghost.held = ghost.frame?.package
                 } else {
@@ -321,7 +324,7 @@ extension Sim {
         // A Play that the machine sent for an interruption's end, behind the
         // edge, is a playback in flight; a guest that is quiesced, or one that
         // starts, ends, or restarts, has none.
-        if !ghost.userPlay, !before.front, ghost.live {
+        if event == .resumeReturns, !before.front, ghost.live {
             for case .dispatch(.play, let package) in effects { ghost.playSent = (package, now) }
         }
         settleDebts(effects)

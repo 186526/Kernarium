@@ -519,6 +519,22 @@ struct MediaReviewReplayTests {
         #expect(sim.machine.heldPackage == nil, "an interruption holds a session that nothing paused for it")
     }
 
+    /// Soak 51M: an interruption that overtakes the end of one still waiting
+    /// inherits its claim, and with it the Pause that was sent for it, so
+    /// that the end of the second plays the session the first paused.
+    @Test func soak51AnInterruptionThatOvertakesAWaitingEndInheritsTheFirstsPause() {
+        let sim = replay([.aPlay, .intBegan, .enterBackground, .intEndedYes, .intBegan, .enterForeground, .intEndedYes,
+                          .resumeReturns])
+        #expect(count(sim, .play, to: Frames.a) == 1, "the session that the first interruption paused was not played again")
+    }
+
+    /// Soak 51M: the Play that the person's command left behind the edge is in
+    /// flight like an interruption's: a second interruption pauses it.
+    @Test func soak51AnInterruptionOverAPlayThatAFastCommandLeftInFlightPausesIt() {
+        let sim = replay([.aPlay, .cmdNext, .intBegan, .enterBackground, .intEndedYes, .wait4, .resumeReturns, .intBegan])
+        #expect(count(sim, .pause, to: Frames.a) == 2, "the second interruption did not pause the Play in flight")
+    }
+
     // MARK: Found by the long random walks
 
     @Test func soakAPauseAskedTwiceWhileTheGuestWakesGoesOutOnce() {
