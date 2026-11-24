@@ -17,9 +17,9 @@ final class TranslatedLibrariesUITests: XCTestCase {
     }
 
     @MainActor
-    private func launch(_ screen: String) -> XCUIApplication {
+    private func launch(_ screen: String, _ arguments: [String] = []) -> XCUIApplication {
         let app = XCUIApplication()
-        app.launchArguments = previewTestLanguage + ["-screen", screen]
+        app.launchArguments = previewTestLanguage + ["-screen", screen] + arguments
         app.launch()
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 20), "\(screen) did not open")
         return app
@@ -111,7 +111,9 @@ final class TranslatedLibrariesUITests: XCTestCase {
 
     @MainActor
     func testTheRowIsBetweenTheHundredAndTwentyHertzRowAndJit() {
-        let app = launch("home-aot")
+        // A 12.9- or 13-inch iPad at its native size, its default, is not offered 120 Hz
+        // (`AppModel.highRefreshOffered`); at 1.5 every Simulator's display is.
+        let app = launch("home-aot", ["-displayScale", "1.5"])
         let toggle = app.switches[Self.identifier].firstMatch
         reveal(toggle, in: app)
         let refresh = app.switches["home-high-refresh-switch"].firstMatch
