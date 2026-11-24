@@ -32,6 +32,8 @@ struct JitExecutorDiagnosticsOptions final {
 	 */
 	std::optional<std::size_t> direct_link_capacity;
 	std::optional<std::size_t> indirect_link_capacity;
+	/* Caps the saved-word arena, in words, the same way. */
+	std::optional<std::size_t> saved_word_capacity;
 };
 
 struct JitCacheValidationDiagnostics final {
@@ -42,6 +44,7 @@ struct JitCacheValidationDiagnostics final {
 	std::uint64_t validation_faults{};
 	std::uint64_t validation_sequence_races{};
 	std::uint64_t cache_replacements{};
+	std::uint64_t saved_word_shortfalls{};
 	std::uint64_t arena_resets{};
 	std::uint64_t link_table_resets{};
 	std::uint64_t direct_link_refusals{};

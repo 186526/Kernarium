@@ -35,10 +35,6 @@ constexpr std::uint32_t system_call = 0xd400'0001U;
 
 static_assert(sizeof(arm64::CacheSet) ==
               arm64::cache_ways * sizeof(arm64::CompiledBlock));
-static_assert(sizeof(arm64::CacheSet) <
-              arm64::cache_ways *
-                  (sizeof(arm64::CompiledBlock) +
-                   arm64::maximum_saved_guest_word_bytes));
 
 [[nodiscard]] constexpr std::uint32_t
 move_immediate(unsigned destination, unsigned immediate) noexcept
@@ -542,6 +538,7 @@ void arena_reset_discards_saved_validation_words()
 		JitExecutorDiagnosticsOptions{
 			.reuse_validated_stale_blocks = true,
 			.code_arena_size = 16U * 1024U,
+			.saved_word_capacity = 4,
 		}};
 	StaticGuestMemory memory;
 	arm64::CpuState cpu{};
@@ -559,13 +556,71 @@ void arena_reset_discards_saved_validation_words()
 	require(diagnostics.arena_resets == 1);
 	const auto translations = diagnostics.translations;
 	const auto attempts = diagnostics.validation_attempts;
+	/* The arena held four words, so the blocks before the reset ran out of
+	 * them; the block that triggered the reset is the first after it. */
+	const auto shortfalls = diagnostics.saved_word_shortfalls;
+	require(shortfalls > 0);
 
-	cpu.pc = base;
-	require(run_once(executor, memory, generation, cpu).event ==
-		::uml::cpu::EngineEvent::system_call);
+	for (std::size_t block = 0; block < 3; ++block) {
+		cpu.pc = base + block * sizeof(std::uint32_t);
+		require(run_once(executor, memory, generation, cpu).event ==
+			::uml::cpu::EngineEvent::system_call);
+	}
 	diagnostics = executor.cache_validation_diagnostics();
-	require(diagnostics.translations == translations + 1U);
+	require(diagnostics.translations == translations + 3U);
 	require(diagnostics.validation_attempts == attempts);
+	/* The saved words of the discarded blocks went with them: the four
+	 * blocks since the reset fill the arena exactly, so none of them ran
+	 * out of words. An arena that kept its words across the reset would
+	 * refuse them all. */
+	require(diagnostics.saved_word_shortfalls == shortfalls);
+}
+
+void full_saved_word_arena_runs_blocks_unvalidated()
+{
+	constexpr unsigned long generation = 8112;
+	constexpr std::uint64_t base = 0xa8'0000;
+	constexpr auto page = DARWIN_UML_GUEST_PAGE_SIZE;
+	/* Three one-instruction blocks on the first page; the arena holds the
+	 * words of two. The unrelated change below is on the second page. */
+	JitBacking backing{2};
+	for (std::size_t block = 0; block < 3; ++block)
+		backing.put32(block * 4U, system_call);
+	JitMapping mapping{generation, base, backing, 2};
+	JitExecutor executor{
+		JitExecutorOptions{},
+		JitExecutorDiagnosticsOptions{.saved_word_capacity = 2}};
+	StaticGuestMemory memory;
+	arm64::CpuState cpu{};
+	const auto run_block = [&](std::size_t block) {
+		cpu.pc = base + block * 4U;
+		const auto run = run_once(executor, memory, generation, cpu);
+		require(run.event == ::uml::cpu::EngineEvent::system_call);
+		require(run.executed == 1);
+	};
+	for (std::size_t block = 0; block < 3; ++block)
+		run_block(block);
+	auto diagnostics = executor.cache_validation_diagnostics();
+	require(diagnostics.translations == 3);
+	require(diagnostics.saved_word_shortfalls == 1);
+
+	darwin_uml_static_vm_invalidate_code(base + page);
+	run_block(0);
+	run_block(1);
+	diagnostics = executor.cache_validation_diagnostics();
+	require(diagnostics.translations == 3);
+	require(diagnostics.validation_attempts == 2);
+	require(diagnostics.validation_hits == 2);
+
+	/* A block with no saved words cannot be proved unchanged, so the stale
+	 * lookup translates it again, exactly as for a changed block. */
+	run_block(2);
+	diagnostics = executor.cache_validation_diagnostics();
+	require(diagnostics.translations == 4);
+	require(diagnostics.validation_attempts == 3);
+	require(diagnostics.validation_hits == 2);
+	require(diagnostics.validation_mismatches == 1);
+	require(diagnostics.saved_word_shortfalls == 2);
 }
 
 void arena_reset_recompiles_link_descriptors()
@@ -1009,6 +1064,7 @@ int main()
 	exited_address_spaces_do_not_exhaust_link_tables();
 	cache_replacement_keeps_validation_metadata_bounded();
 	arena_reset_discards_saved_validation_words();
+	full_saved_word_arena_runs_blocks_unvalidated();
 	arena_reset_recompiles_link_descriptors();
 	reordered_words_cannot_hide_behind_a_digest_collision();
 	stale_sequence_control_reports_avoided_translation_work();

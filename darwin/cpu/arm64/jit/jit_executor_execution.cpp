@@ -388,6 +388,8 @@ template <bool Aot>
 JitExecutor::Implementation::tracked_store_function(CompiledBlock &block, StaticGuestMemory &memory) {
   if (block.tracked_function != nullptr)
     return block.tracked_function;
+  if (block.saved_guest_words == nullptr)
+    return nullptr;
 
   std::array<std::uint32_t, maximum_block_instructions> instructions{};
   for (std::size_t index = 0; index < block.instruction_count; ++index) {
@@ -396,6 +398,9 @@ JitExecutor::Implementation::tracked_store_function(CompiledBlock &block, Static
             std::as_writable_bytes(std::span{&instructions[index], 1})))
       return nullptr;
   }
+  if (!holds_saved_words(block, std::as_bytes(std::span{instructions}.first(
+                                    block.instruction_count))))
+    return nullptr;
   compile_arena_.reset();
   JitCompiler compiler{nullptr, nullptr, true, nullptr, &compile_arena_};
   compiler.set_translation_mode(translation_key_mode(block.key));

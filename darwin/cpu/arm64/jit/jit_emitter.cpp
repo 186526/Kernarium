@@ -345,6 +345,18 @@ void Arm64Emitter::prologue() {
 
 void Arm64Emitter::epilogue() {
     /*
+     * Every exit of a translation leaves through these words, so the first
+     * exit emits them and each later one branches to that copy. The
+     * registers and the result are already in place when it does, and a
+     * linked edge never comes here, so a chain gains no instruction.
+     */
+    if (epilogue_label_ != unbound) {
+      branch(epilogue_label_);
+      return;
+    }
+    epilogue_label_ = make_label();
+    bind(epilogue_label_);
+    /*
      * Leave streaming mode before returning to C++; after a terminal
      * helper's own leave this finds nothing to do. It keeps x0, the result.
      * A helper may have changed x15, which AAPCS64 does not preserve, so

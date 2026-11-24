@@ -183,6 +183,8 @@ private:
   FlagClobber flag_clobber_{};
   std::uint8_t sme_host_mode_{};
   bool extended_frame_{};
+  /* The one copy of the epilogue, once an exit has emitted it. */
+  Label epilogue_label_{unbound};
 };
 
 [[nodiscard]] constexpr std::size_t

@@ -115,8 +115,21 @@ private:
     bool native_fp{};
   };
 
+  /* The block's tracked variant, built from its code in memory when first
+   * needed. Null when that code is not what the block was translated from
+   * (see holds_saved_words), or the variant cannot be stored. */
   [[nodiscard]] JitFunction
   tracked_store_function(CompiledBlock &block, StaticGuestMemory &memory);
+  /* Whether `fetched`, the block's guest bytes read again, are the saved
+   * words its validation holds. A block that kept no words (the arena was
+   * full) has nothing to compare with, so no variant built from memory can
+   * be shown to be its own: it would keep running after the code under it
+   * changed back, and it would be prepared with the block's floating-point
+   * metadata, not its own. Such a block never has a tracked variant, and the
+   * first instruction runs as its own translation. */
+  [[nodiscard]] static bool
+  holds_saved_words(const CompiledBlock &block,
+                    std::span<const std::byte> fetched) noexcept;
   /* The tracked variant of `block`, stored in the tracked-store arena, when
    * `compiled` (the block's code built again from memory with tracking on,
    * `guest_units` units of the key's ISA) is the same translation: its
@@ -234,13 +247,14 @@ private:
   [[nodiscard]] CompiledBlock *find(unsigned long generation,
                                     std::uint64_t changes, std::uint64_t key,
                                     StaticGuestMemory &memory);
-  [[nodiscard]] CacheSlot replacement(unsigned long generation,
-                                      std::uint64_t changes,
-                                      std::uint64_t key);
+  [[nodiscard]] CompiledBlock *replacement(unsigned long generation,
+                                           std::uint64_t changes,
+                                           std::uint64_t key);
   /* Stores a translation as the cache slot's block. `guest_words` is copied
-   * to the executor's fallback slab as the block's validation words. The
-   * block counts `instruction_count` instructions and validates `units` guest
-   * units: words for A64 and A32, halfwords for T32. */
+   * to the executor's saved-word arena as the block's validation words, or
+   * left out when the arena is full. The block counts `instruction_count`
+   * instructions and covers `units` guest units: words for A64 and A32,
+   * halfwords for T32. */
   CompiledBlock &store_native(unsigned long generation, std::uint64_t changes,
                               std::uint64_t key, JitFunction function,
                               std::uintptr_t internal_entry,
@@ -284,9 +298,11 @@ private:
   JitCacheExecutorLease cache_lease_;
   JitCacheGeometry geometry_;
   std::unique_ptr<BlockCache> block_cache_;
-  /* Allocated without value-initializing the word payload: a translation
-   * touches only its cache slot's words. */
-  std::shared_ptr<SavedGuestWordSet[]> fallback_saved_guest_words_;
+  /* The saved guest words of the blocks stored since the cache was cleared,
+   * one after another and allocated without value-initializing them. */
+  std::size_t saved_words_capacity_{};
+  std::unique_ptr<std::uint32_t[]> saved_words_;
+  std::size_t saved_words_used_{};
   JitBlockLink empty_link_;
   JitBlockLinkTable links_;
   JitIndirectLinkTable indirect_links_;

@@ -131,6 +131,10 @@ struct JitIndirectTarget final {
 inline constexpr std::size_t jit_indirect_target_bits = 12;
 inline constexpr std::size_t jit_indirect_target_count =
     std::size_t{1} << jit_indirect_target_bits;
+/* The table's bytes, which an executor allocates when it first runs AArch32
+ * code and the cache geometry charges to every executor's budget. */
+inline constexpr std::size_t jit_indirect_target_bytes =
+    jit_indirect_target_count * sizeof(JitIndirectTarget);
 
 /* The epoch of a translation context in the bits no AArch32 key uses (a key
  * is at most 34 bits and carries the ISA in bits 62 and 63). */

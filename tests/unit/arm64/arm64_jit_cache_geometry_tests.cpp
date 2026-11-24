@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+#include "cpu/arm64/jit/jit_cache.hpp"
 #include "cpu/arm64/jit/jit_cache_geometry.hpp"
 #include "cpu/arm64/jit/jit_arena.hpp"
 #include "cpu/arm64/jit/jit_linking.hpp"
@@ -130,6 +131,61 @@ void representative_geometry_remains_stable_and_bounded()
  * takes min(cap, budget / executors), and a budget beyond the caps is not
  * allocated. Nothing in it names a platform.
  */
+void saved_words_are_charged_by_set_and_the_arena_takes_the_rest()
+{
+	/* The device budget: 256 MiB over four vCPUs. */
+	const auto geometry = arm64::derive_jit_cache_geometry(256U * mib, 4);
+	require(geometry.valid() && geometry.total_bytes() <= 64U * mib,
+		"device geometry was rejected");
+	require(geometry.saved_guest_word_bytes() ==
+			geometry.cache_sets * arm64::saved_guest_word_bytes_per_set,
+		"saved words were not charged for every set");
+	/* The sets stay what a fixed record of 1 KiB a way gave (8192 at 64 MiB)
+	 * and the arena has the bytes those records no longer take. */
+	require(geometry.cache_sets == 8192,
+		"device geometry changed its set count");
+	/* In a build with ahead-of-time code the process's budget gives what the
+	 * AOT tables take first (the charge, zero without them); the arena takes
+	 * at least 42/64 of the rest, which is more than 42 MiB at 64 MiB. */
+	const auto budget_after_the_charge =
+		(256U * mib - arm64::jit_cache_aot_charge(256U * mib, 4)) / 4U;
+	require(geometry.arena_bytes * 64U > budget_after_the_charge * 42U,
+		"the arena did not take what the saved words left");
+	/* Every set the geometry adds is charged for its cache set and its saved
+	 * words. */
+	auto doubled = geometry;
+	doubled.cache_sets *= 2;
+	require(doubled.total_bytes() - geometry.total_bytes() >=
+			geometry.cache_sets *
+				(sizeof(arm64::CacheSet) +
+				 arm64::saved_guest_word_bytes_per_set),
+		"a set was not charged for its saved words");
+	/* Every set count the budgets reach keeps its saved words charged. */
+	for (const auto executors : std::array{1U, 2U, 3U, 4U, 8U}) {
+		const auto spread =
+			arm64::derive_jit_cache_geometry(256U * mib, executors);
+		require(spread.valid() &&
+				spread.saved_guest_word_bytes() ==
+					spread.cache_sets *
+						arm64::saved_guest_word_bytes_per_set &&
+				spread.total_bytes() <= 256U * mib / executors,
+			"saved words were not charged at an executor count");
+	}
+}
+
+/* An executor allocates its AArch32 indirect-target table when it first runs
+ * AArch32 code (4,096 records of 16 bytes), apart from the cache's tables, so
+ * the budget carries it per executor. The smallest budget one executor
+ * accepts is what the README quotes; it moves by the table's bytes if the
+ * charge is dropped, and the README moves with it. */
+void the_aarch32_target_table_is_charged()
+{
+	require(arm64::jit_indirect_target_bytes == 4096U * 16U,
+		"the AArch32 indirect-target table changed size");
+	require(arm64::minimum_jit_cache_budget_per_executor() == 825944U,
+		"the smallest one-executor budget is not the README's");
+}
+
 void the_budget_splits_by_executor_count_alone()
 {
 	constexpr auto cap = arm64::default_jit_cache_budget_per_executor;
@@ -539,6 +595,8 @@ int main()
 	try {
 		geometry_respects_every_supported_executor_count();
 		representative_geometry_remains_stable_and_bounded();
+		saved_words_are_charged_by_set_and_the_arena_takes_the_rest();
+		the_aarch32_target_table_is_charged();
 		the_budget_splits_by_executor_count_alone();
 		the_aot_tables_are_charged_only_where_the_budget_funds_them();
 		publication_is_an_atomic_first_valid_pair();

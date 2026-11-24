@@ -34,10 +34,12 @@ constexpr unsigned default_executors = 1;
 /* Shares of the per-executor budget. The block cache and its saved guest words
  * decide how much of the working set stays resident, the arena decides how
  * much translated code survives before a reset discards the cache, and the
- * link tables only have to cover the blocks the cache can hold.
+ * link tables only have to cover the blocks the cache can hold. A set costs a
+ * CacheSet and its words' share, so the lookup share keeps the set counts the
+ * cache had when each set carried a fixed record of 1 KiB.
  */
 constexpr std::size_t share_denominator = 100;
-constexpr std::size_t lookup_share = 30;
+constexpr std::size_t lookup_share = 13;
 constexpr std::size_t arena_share = 45;
 constexpr std::size_t tracked_store_share = 8;
 
@@ -163,6 +165,11 @@ bool JitCacheGeometry::valid() const noexcept
 		tracked_store_arena_bytes != 0;
 }
 
+std::size_t JitCacheGeometry::saved_guest_word_bytes() const noexcept
+{
+	return cache_sets * saved_guest_word_bytes_per_set;
+}
+
 std::size_t JitCacheGeometry::total_bytes() const noexcept
 {
 	std::size_t total = 0;
@@ -176,15 +183,20 @@ std::size_t JitCacheGeometry::total_bytes() const noexcept
 	checked_add(total, sizeof(BlockCache) + allocation_allowance);
 	checked_add_product(total, cache_sets, sizeof(CacheSet));
 	checked_add(total, allocation_allowance);
-	/* The saved-word slab has one combined array/control allocation. */
-	checked_add_product(total, cache_sets, sizeof(SavedGuestWordSet));
-	checked_add(total, saved_guest_word_slab_allocation_allowance);
+	/* The saved-word arena is one allocation. */
+	checked_add(total, saved_guest_word_bytes());
+	checked_add(total, allocation_allowance);
 	/* Direct and indirect records and their indexes occupy writable data.
 	 * Activation lists are intrusive; their context heads are inline state.
 	 */
 	checked_add(total, JitBlockLinkTable::allocation_bytes(block_links));
 	checked_add(total,
 		JitIndirectLinkTable::allocation_bytes(indirect_links));
+	/* The AArch32 indirect-target table is one allocation, made when the
+	 * executor first runs AArch32 code, apart from the indirect-site table
+	 * above. */
+	checked_add(total, jit_indirect_target_bytes);
+	checked_add(total, allocation_allowance);
 	/* The compile arena's storage is one allocation. */
 	checked_add(total, compile_arena_bytes);
 	checked_add(total, allocation_allowance);
@@ -294,7 +306,7 @@ JitCacheGeometry derive_geometry(std::size_t total_bytes,
 		return {};
 	const auto budget = std::min(per_executor_bytes, available);
 
-	const auto per_set = sizeof(CacheSet) + sizeof(SavedGuestWordSet);
+	const auto per_set = sizeof(CacheSet) + saved_guest_word_bytes_per_set;
 	const auto lookup_bytes = share_of(budget, lookup_share);
 	auto sets = std::clamp(
 		std::bit_floor(lookup_bytes / per_set),
