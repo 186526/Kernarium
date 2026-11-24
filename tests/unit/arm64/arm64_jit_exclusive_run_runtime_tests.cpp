@@ -538,6 +538,47 @@ void a_stale_key_is_cleared_on_return(bool tracked) {
 }
 
 /*
+ * A CLREX ends its block. The vCPU's reservation ends with the monitor, and
+ * the executor ends it when a block returns, so the words after the CLREX run
+ * as ordinary code and not as the store-tracked variant that a reservation
+ * calls for. The block holds the CLREX alone, in the plain and the tracked
+ * translation; the words after it follow at once.
+ */
+void clrex_ends_its_block(bool tracked) {
+  constexpr std::uint32_t clrex = 0xd503'3f5fU;
+  const auto add_x1 = add_sub_immediate(true, false, false, 1, 1, 1);
+  const auto add_x2 = add_sub_immediate(true, false, false, 2, 2, 2);
+  const std::array<std::uint32_t, 4> guest{clrex, add_x1, add_x2, system_call};
+  const auto compiled = tracked ? jit_test::compile_tracked_block(0x2f00'0000U, guest)
+                                : jit_test::compile_block(0x2f00'0000U, guest);
+  require(compiled.guest_instructions == 1U);
+
+  Machine machine{static_cast<unsigned long>(tracked ? 10'515U : 10'514U),
+                  0x3c8'0000U, tracked};
+  machine.code(0, std::span{guest});
+  machine.code(0x200, {load_exclusive(3, false, 5, 6), load_x(7, 6),
+                       system_call});
+  machine.put(machine.data(), 0U);
+  machine.begin();
+  auto cpu = start(machine.base() + 0x200U, {{6, machine.data()}});
+  std::size_t executed = 0;
+  require(machine.block(cpu, executed) == EngineEvent::continued);
+  require(executed == 1U && cpu.exclusive_size == 8U);
+  require(jit_test::exclusive_monitor_state_for_testing().active_reservations != 0U);
+  /* The CLREX returns alone, the reservation is over, and the rest runs on. */
+  cpu.pc = machine.base();
+  require(machine.block(cpu, executed) == EngineEvent::continued);
+  require(executed == 1U && cpu.pc == machine.base() + 4U);
+  require(cpu.exclusive_size == 0U && cpu.exclusive_key == 0U);
+  require(jit_test::exclusive_monitor_state_for_testing().active_reservations ==
+          (tracked ? 1U : 0U));
+  std::size_t retired = 0;
+  require(machine.run(cpu, retired) == EngineEvent::system_call);
+  require(cpu.registers[1] == 1U && cpu.registers[2] == 2U);
+  machine.end();
+}
+
+/*
  * Every class of word a run may hold, against the semantic path: the same
  * program and state run once through the fused block and once single-stepped,
  * and the registers, the flags and the memory must agree. A side exit is taken
@@ -704,6 +745,7 @@ int main() {
     every_word_class_matches_the_semantic_path(tracked);
     a_fused_run_ends_the_whole_monitor(tracked);
     a_stale_key_is_cleared_on_return(tracked);
+    clrex_ends_its_block(tracked);
   }
   return 0;
 }

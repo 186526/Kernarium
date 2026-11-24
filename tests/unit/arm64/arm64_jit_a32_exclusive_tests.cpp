@@ -981,6 +981,36 @@ void monitor_ends_as_a_whole(unsigned long generation) {
   require(fixture.read32(0) == 6U);
 }
 
+constexpr std::uint32_t arm_mov_r1_1 = 0xe3a0'1001U;
+constexpr std::uint32_t arm_mov_r2_2 = 0xe3a0'2002U;
+
+/* A CLREX ends its block: the vCPU's reservation is over, so the executor
+ * must see the block return and end the reservation, and the code after the
+ * CLREX does not run as the store-tracked variant a reservation calls for. */
+void clrex_ends_its_block(unsigned long generation) {
+  Fixture fixture{generation};
+  fixture.code32(0, {arm_clrex, arm_mov_r1_1, arm_mov_r2_2, arm_svc});
+  // The Thumb CLREX is the 32-bit word f3bf 8f2f.
+  fixture.code16(0x40, {0xf3bf, 0x8f2f, 0x2101, 0x2202, 0xdf00});
+  std::vector<std::byte> arm_bytes(4 * 4);
+  fixture.read_code(0, arm_bytes);
+  require(::uml::cpu::arm64::jit::testing::compile_a32_block(
+              key::a32_key(code_base), arm_bytes)
+              .code.guest_instructions == 1U);
+  std::vector<std::byte> thumb_bytes(5 * 2);
+  fixture.read_code(0x40, thumb_bytes);
+  require(::uml::cpu::arm64::jit::testing::compile_a32_block(
+              key::t32_key(code_base + 0x40), thumb_bytes)
+              .code.guest_instructions == 1U);
+
+  auto cpu = Fixture::task(false);
+  Stepper stepper{fixture, cpu.pc};
+  require(stepper.block(cpu) == EngineEvent::continued);
+  require(stepper.executed == 1U && cpu.registers[1] == 0U);
+  require(stepper.block(cpu) == EngineEvent::system_call);
+  require(cpu.registers[1] == 1U && cpu.registers[2] == 2U);
+}
+
 /* While another vCPU holds a software reservation, every store is tracked and
  * a fused run takes its tracked variant. The variant fuses the same run: the
  * block retires its instructions at once, makes no helper call and leaves no
@@ -1079,6 +1109,7 @@ int main() {
   two_threads_through_kuser_cmpxchg(0x1a32'040a);
   ordinary_store_beats_the_reservation(0x1a32'0408);
   monitor_ends_as_a_whole(0x1a32'0490);
+  clrex_ends_its_block(0x1a32'0491);
   tracked_variant_fuses_the_run(0x1a32'0492, false);
   tracked_variant_fuses_the_run(0x1a32'0493, true);
   tracked_variant_has_the_blocks_stores(0x1a32'0494);
