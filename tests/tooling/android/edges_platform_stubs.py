@@ -30,7 +30,7 @@ STUBS = {
     'android/app/job/JobParameters.java':
         'package android.app.job; public class JobParameters { public int getJobId(){return 0;} }',
     'android/app/job/JobScheduler.java':
-        'package android.app.job; public abstract class JobScheduler { public static final int RESULT_SUCCESS=1; public abstract int schedule(JobInfo j); public abstract JobInfo getPendingJob(int id); }',
+        'package android.app.job; public abstract class JobScheduler { public static final int RESULT_SUCCESS=1; public abstract int schedule(JobInfo j); public abstract JobInfo getPendingJob(int id); public abstract void cancel(int id); }',
     'android/app/job/JobService.java':
         'package android.app.job; public abstract class JobService extends android.content.Context { public final void jobFinished(JobParameters p, boolean r){} public abstract boolean onStartJob(JobParameters p); public abstract boolean onStopJob(JobParameters p); }',
     'android/content/BroadcastReceiver.java':

@@ -1556,7 +1556,7 @@ class KillInATrialTests(unittest.TestCase):
 
     BASE = "top=0,28,189,73 bottom=322,68 rt=124 rb=124 pad=37"
 
-    def run_the_check(self, answers: list[str], *, root: bool = False):
+    def run_the_check(self, answers: list[str], *, root: bool = False, answer_after: float = 6.0):
         """check_kill_in_trial against a guest on a scripted clock. `answers` are the final states the restarted helper gives
         to the request that was killed, in turn; "silent" is no answer within the wait. Returns (events, requests, crashes,
         commits, clock, run): the time of each request, of each crash and of each commit (the base shape's and those of an
@@ -1566,6 +1566,7 @@ class KillInATrialTests(unittest.TestCase):
         requests: list[tuple[float, str]] = []
         crashes: list[float] = []
         commits: list[float] = []
+        waits: list[tuple[float, float]] = []
         answers = list(answers)
         notes: list[str] = []
 
@@ -1597,7 +1598,8 @@ class KillInATrialTests(unittest.TestCase):
                 return runner.Answered("x", 1, None, 0.1, f"v=1 n=x g=2 d=0a829a34 s={state}", clock.now)
 
             def wait(self, request_id, generation, started, seconds):
-                clock.sleep(6.0)  # the helper is started again by the system, finds the request and answers it
+                waits.append((started, seconds))
+                clock.sleep(answer_after)  # the helper is started again by its wake, finds the request and answers it
                 state = answers.pop(0)
                 events.append("wait " + state)
                 if state == "silent":
@@ -1635,7 +1637,33 @@ class KillInATrialTests(unittest.TestCase):
         finally:
             runner.restart, runner.settles_to, runner.overlays, runner.time = saved
         return types.SimpleNamespace(events=events, requests=requests, crashes=crashes, commits=commits, clock=clock, notes=notes,
-                                     failure=failure, edges=edges)
+                                     failure=failure, edges=edges, waits=waits)
+
+    def test_the_answer_is_judged_on_the_stated_bound_from_the_kill(self) -> None:
+        result = self.run_the_check(["refused:quarantined"])
+        self.assertEqual(len(result.waits), 1)
+        started, seconds = result.waits[0]
+        # The wait ends the stated bound after the kill, not a fixed time after the request: the job scheduler's restart of the
+        # job (which does not always come) is not what the check relies on, the helper's own wake is.
+        self.assertAlmostEqual(started + seconds, result.crashes[0] + runner.RECOVERY_ANSWER_SECONDS, places=3)
+        self.assertLess(runner.RECOVERY_ANSWER_SECONDS, 30.0)
+
+    def test_the_bound_covers_the_helpers_wake_and_a_start_after_it(self) -> None:
+        text = (TESTS.parent / "android/lineage-24/overlay/edges/src/android/kernarium/edges/EdgesEngine.java").read_text()
+        wake = int(re.search(r"static final long RECOVERY_MILLIS = (\d+);", text).group(1)) / 1000.0
+        slack = 1.0  # the job's override deadline (EdgesJobService.WAKE_SLACK_MILLIS)
+        self.assertGreaterEqual(runner.RECOVERY_ANSWER_SECONDS, 2 * (wake + slack))
+
+    def test_an_answer_after_the_bound_fails_the_check_and_names_it(self) -> None:
+        result = self.run_the_check(["silent", "applied"])
+        self.assertIsNotNone(result.failure)
+        self.assertIn(f"within {runner.RECOVERY_ANSWER_SECONDS:g} s of the kill", str(result.failure))
+
+    def test_the_note_says_how_long_after_the_kill_the_answer_came(self) -> None:
+        result = self.run_the_check(["refused:quarantined"], answer_after=9.0)
+        self.assertIsNone(result.failure)
+        self.assertIn("answered 9.0 s after the kill", result.notes[-1])
+        self.assertIn(f"bound {runner.RECOVERY_ANSWER_SECONDS:g} s", result.notes[-1])
 
     def test_the_check_says_how_it_kills_and_ends_at_the_quarantine(self) -> None:
         result = self.run_the_check(["refused:quarantined"])

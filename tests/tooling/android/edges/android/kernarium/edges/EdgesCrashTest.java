@@ -14,6 +14,10 @@ import java.util.function.Consumer;
  * spacing, a ledger that covers the display's changes, one final answer per request, no slot enabled that is not in
  * force, nothing left owed, no body quarantined that did not earn it, and after an off no shape comes back.
  *
+ * <p>Each kill is also made one that the scheduler does not answer: nothing starts the next process but the wake that the run
+ * armed before it took anything, at the time it asked for. That process takes the request the key still holds to its final
+ * answer, with no notification, and the invariants hold after it all the same.
+ *
  * <p>Each kill is also made the stop of the whole machine: the next start is a new boot, and the overlays that were
  * listed have lost their files, the first, the second or both (the writeback did not happen before the stop), or hold
  * the files of their earlier registration. The boot's answer is then never "applied" for a body whose shape the display
@@ -109,6 +113,36 @@ public final class EdgesCrashTest {
         return ops;
     }
 
+    /**
+     * The process was killed and the scheduler starts nothing: the wake that the run armed is due at the time it asked for, the
+     * next process is started by it alone, and the request that the key holds has its final answer when it has run, with no
+     * wake left armed, whatever step the first process died at.
+     */
+    private static void recoveredByTheWake(Rig rig, String when) {
+        long armed = rig.ports.recoveryAt;
+        String line = rig.ports.request;
+        String id = line.substring(line.indexOf("n=") + 2, line.indexOf(" g="));
+        if (armed < 0) {
+            // The process died after its last effect, the wake taken back: the run had ended, and the answer is final.
+            check(rig.ports.answer.contains("n=" + id + " ") && !rig.ports.answer.endsWith("s=pending"),
+                    when + ": a run that took its wake back has answered: " + rig.ports.answer);
+            // Whatever it left owed is for the next start, as after any kill.
+            rig.restart();
+            rig.ports.clock += 1000;
+            rig.engine.reconcile();
+            return;
+        }
+        check(armed == rig.ports.recoveryArmedAt + EdgesEngine.RECOVERY_MILLIS,
+                when + ": the wake is due after the stated time, from when the run began");
+        rig.restart();
+        rig.ports.clock = Math.max(rig.ports.clock, armed);
+        rig.engine.wake();
+        String answer = rig.ports.answer;
+        check(answer.contains("n=" + id + " ") && !answer.endsWith("s=pending") && !answer.isEmpty(),
+                when + ": the request has its final answer after the wake: " + answer);
+        check(rig.ports.recoveryAt == -1, when + ": the wake that ran has taken its own back");
+    }
+
     /** How many effects the operation has when nothing kills it. */
     private static int effects(Op op) {
         Rig rig = new Rig();
@@ -126,8 +160,9 @@ public final class EdgesCrashTest {
         {{EdgesEngine.SLOT_A}, {}}, {{EdgesEngine.SLOT_B}, {}}, {{EdgesEngine.SLOT_A, EdgesEngine.SLOT_B}, {}},
         {{}, {EdgesEngine.SLOT_A}}, {{}, {EdgesEngine.SLOT_B}}, {{}, {EdgesEngine.SLOT_A, EdgesEngine.SLOT_B}}};
 
-    private static void killedAt(Op op, int prior, int point, String[][] stop) {
+    private static void killedAt(Op op, int prior, int point, String[][] stop, boolean viaWake) {
         String when = op.name + " after " + prior + " changes, killed after effect " + point
+                + (viaWake ? ", the scheduler does not start the helper again, its wake does" : "")
                 + (stop == null ? "" : ", the machine stopped, files lost: " + String.join("+", stop[0])
                         + ", files of the earlier overlay: " + String.join("+", stop[1]));
         Rig rig = new Rig();
@@ -164,7 +199,10 @@ public final class EdgesCrashTest {
         rig.store.killer = null;
         rig.ports.killer = null;
         int logAtKill = rig.ports.log.size();
-        if (stop == null) {
+        if (stop == null && viaWake) {
+            recoveredByTheWake(rig, when);
+            rig.ports.clock += 1000;
+        } else if (stop == null) {
             rig.restart();
             rig.ports.clock += 1000;
             rig.engine.reconcile();
@@ -219,8 +257,9 @@ public final class EdgesCrashTest {
                 int points = effects(op);
                 for (int point = 1; point <= points; point++) {
                     for (String[][] stop : STOPS) {
-                        killedAt(op, prior, point, stop);
+                        killedAt(op, prior, point, stop, false);
                     }
+                    killedAt(op, prior, point, null, true);
                 }
             }
         }

@@ -103,6 +103,16 @@ interface EdgesPorts {
     /** Registers a slot with the shape's five resources, in a transaction of its own. Registration enables nothing. */
     void register(String slot, EdgesShape.Shape shape) throws EdgesException;
 
+    /**
+     * Asks the platform to wake the helper in about this long, and replaces a wake asked for before. A run asks for it before
+     * it takes anything: the platform holds it, so that a process that dies in the run is not the only thing that can start the
+     * next one.
+     */
+    void armRecovery(long millis);
+
+    /** Takes that wake back, when the run that asked for it has ended. */
+    void disarmRecovery();
+
     /** Registers the display listener of a verification; call it before the commit. */
     Verification beginVerification();
 

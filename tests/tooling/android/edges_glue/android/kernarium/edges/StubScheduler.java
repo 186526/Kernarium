@@ -30,6 +30,12 @@ final class StubScheduler extends JobScheduler {
     }
 
     @Override
+    public void cancel(int id) {
+        Recorder.add("cancel " + id);
+        pending.remove(id);
+    }
+
+    @Override
     public JobInfo getPendingJob(int id) {
         return pending.contains(id) ? new JobInfo.Builder(id, null).build() : null;
     }

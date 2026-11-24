@@ -400,8 +400,13 @@ repaired in the overlay manager. The helper's state is one file in device-protec
 storage, replaced atomically, and a result is answered only after the write that
 records it succeeded: when the write fails the host sees no final answer and keeps
 the safe area. Work that the ledger holds back, a rollback or an off, is
-completed when the window allows, and a timer job wakes the helper for it. At
-most one overlay change runs in 5 s and 12 in 10 minutes, rollbacks included
+completed when the window allows, and a timer job wakes the helper for it. A run
+asks the job scheduler for a timer job before it takes anything (`RECOVERY_MILLIS`, 8 s
+later) and takes it back when it ends, so a process that dies in a run is not left to
+the scheduler's restart of the request job, which does not always come: the timer starts
+the next process, which settles the trial that the death left (its body is quarantined)
+and answers the request the key holds, within 20 s of the death when the death was in
+the trial. At most one overlay change runs in 5 s and 12 in 10 minutes, rollbacks included
 (a trial keeps room for its rollback, so 11 changes verify in a window), and only
 the system user's process acts: the host checks that no other user runs before
 it grows its screen.

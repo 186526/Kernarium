@@ -18,6 +18,12 @@ import android.util.Log;
  * system refuses to persist a job with a content trigger). A change before the successor was armed is in the key when
  * the run reads it, and one after it fires the successor, so no change falls between.
  *
+ * <p>A run that dies is not left to the job scheduler's restart of its job, which does not always come: before a run takes
+ * anything the engine asks for a timer job (under one of two alternating ids, as the wake-ups below) that is due
+ * {@link EdgesEngine#RECOVERY_MILLIS} later, and takes it back when the run has ended. A process that died in the run leaves
+ * that job with the scheduler, which starts the helper when it is due; the helper then settles what the dead run left and
+ * takes the request the key still holds, as a wake-up does.
+ *
  * <p>Work the helper owes, a rollback or an off that the ledger holds back until the oldest change leaves its window,
  * is not waiting for a request: after each run the helper asks the engine how long it is until that work may go, and a
  * timer job (again under one of two alternating ids) wakes it then, and again for as long as something is owed.
@@ -29,6 +35,9 @@ public final class EdgesJobService extends JobService {
     /** The timer jobs that wake the helper for work it owes, which take turns in the same way. */
     static final int WAKE_ID_A = 7303;
     static final int WAKE_ID_B = 7304;
+    /** The timer jobs that recover a run that does not end, which take turns in the same way. */
+    static final int RECOVERY_ID_A = 7305;
+    static final int RECOVERY_ID_B = 7306;
     /** The least delays the job scheduler allows for a content trigger. */
     private static final long UPDATE_DELAY_MILLIS = 500;
     private static final long MAXIMUM_DELAY_MILLIS = 1000;
@@ -44,12 +53,20 @@ public final class EdgesJobService extends JobService {
     /** The wake-up job that runs, or 0: the next one is armed under the other id, which never stops it. */
     private static volatile int runningWake;
 
+    /** The recovery job that runs, or 0, and the id this process armed its own under, or 0. */
+    private static volatile int runningRecovery;
+    private static volatile int armedRecovery;
+
     static int successor(int id) {
         return id == JOB_ID_A ? JOB_ID_B : JOB_ID_A;
     }
 
     static boolean isWake(int id) {
         return id == WAKE_ID_A || id == WAKE_ID_B;
+    }
+
+    static boolean isRecovery(int id) {
+        return id == RECOVERY_ID_A || id == RECOVERY_ID_B;
     }
 
     /** Whether this process is the system user's, the only one that arms the job or runs it. */
@@ -114,6 +131,35 @@ public final class EdgesJobService extends JobService {
     }
 
     /**
+     * Asks for the timer job that recovers the run that is about to begin, due in {@code millis} (and a second later at
+     * the latest), under the id the recovery job that runs, if one does, does not hold. Replaces the job this process
+     * armed before. True when the job scheduler accepted it; a run goes on without it when it did not.
+     */
+    static boolean armRecovery(Context context, long millis) {
+        if (!inSystemUser()) {
+            return false;
+        }
+        int id = runningRecovery == RECOVERY_ID_A ? RECOVERY_ID_B : RECOVERY_ID_A;
+        JobInfo job = new JobInfo.Builder(id, new ComponentName(context, EdgesJobService.class))
+                .setMinimumLatency(millis)
+                .setOverrideDeadline(millis + WAKE_SLACK_MILLIS)
+                .setPersisted(false)
+                .build();
+        boolean accepted = submit(context.getSystemService(JobScheduler.class), job);
+        armedRecovery = accepted ? id : 0;
+        return accepted;
+    }
+
+    /** Takes back the job this process armed, unless it is the one that runs (which ends itself). */
+    static void disarmRecovery(Context context) {
+        int id = armedRecovery;
+        armedRecovery = 0;
+        if (id != 0 && id != runningRecovery && inSystemUser()) {
+            context.getSystemService(JobScheduler.class).cancel(id);
+        }
+    }
+
+    /**
      * Makes sure a watch exists: leaves a job that is scheduled or running alone, because arming over one that runs
      * would stop it, and schedules the first id otherwise. True when a watch exists afterwards.
      */
@@ -136,8 +182,12 @@ public final class EdgesJobService extends JobService {
         }
         final Context context = getApplicationContext();
         final int id = params.getJobId();
-        if (isWake(id)) {
-            runningWake = id;
+        if (isWake(id) || isRecovery(id)) {
+            if (isWake(id)) {
+                runningWake = id;
+            } else {
+                runningRecovery = id;
+            }
             EdgesApplier.execute(() -> {
                 boolean again = true;
                 try {
@@ -147,7 +197,11 @@ public final class EdgesJobService extends JobService {
                 } catch (RuntimeException e) {
                     Log.e(EdgesApplier.TAG, "a wake-up failed", e);
                 } finally {
-                    runningWake = 0;
+                    if (isWake(id)) {
+                        runningWake = 0;
+                    } else {
+                        runningRecovery = 0;
+                    }
                     jobFinished(params, again);
                 }
             });
@@ -177,7 +231,7 @@ public final class EdgesJobService extends JobService {
 
     @Override
     public boolean onStopJob(JobParameters params) {
-        if (isWake(params.getJobId())) {
+        if (isWake(params.getJobId()) || isRecovery(params.getJobId())) {
             // A wake-up that was stopped did not settle what was owed: it is run again.
             return true;
         }

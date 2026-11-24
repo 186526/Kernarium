@@ -1288,8 +1288,97 @@ public final class EdgesEngineTest {
         both.invariants("both slots lost", true);
     }
 
+    // ---- a run that dies is woken for
+
+    private static int indexOf(java.util.List<String> log, String prefix, String contains) {
+        for (int i = 0; i < log.size(); i++) {
+            if (log.get(i).startsWith(prefix) && log.get(i).contains(contains)) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    /**
+     * A run arms a wake before it takes anything and takes it back when it has ended, so that a process that dies in the
+     * run is not left with a request pending until a boot: the wake is armed before `pending` and the first commit, and
+     * is gone after the final answer; a bare notification and a wake-up arm and take it back as well.
+     */
+    private static void recoveryWake() {
+        Rig rig = new Rig();
+        same(-1L, rig.ports.recoveryAt, "no wake before a run");
+        // The run settles what a crash left itself (a reconcile of its own is nested in it and asks for nothing more).
+        rig.cold = false;
+        rig.send("a", ISLAND);
+        same("applied", rig.state(), "the apply");
+        java.util.List<String> log = rig.ports.log;
+        int armed = indexOf(log, "armRecovery", "");
+        int pending = indexOf(log, "answer", "s=pending");
+        int commit = indexOf(log, "commit", "");
+        int finalAnswer = indexOf(log, "answer", "s=applied");
+        int disarmed = indexOf(log, "disarmRecovery", "");
+        check(armed >= 0 && armed < pending && pending < commit && commit < finalAnswer && finalAnswer < disarmed,
+                "the wake is armed before `pending` and the first commit and taken back after the final answer: " + log);
+        same("armRecovery " + EdgesEngine.RECOVERY_MILLIS, log.get(armed), "the wake is asked for after the stated time");
+        same(-1L, rig.ports.recoveryAt, "a run that ended has taken its wake back");
+        same(1, rig.ports.recoveryArms, "one wake for one run");
+        // A notification that changes nothing, and a wake-up, are runs too.
+        rig.engine.run();
+        same(-1L, rig.ports.recoveryAt, "a bare notification has taken its wake back");
+        rig.engine.wake();
+        same(-1L, rig.ports.recoveryAt, "a wake-up has taken its wake back");
+        same(rig.ports.recoveryArms, rig.ports.recoveryDisarms, "every wake asked for was taken back");
+        rig.invariants("a run's wake", true);
+        // Another user's process arms nothing.
+        Rig other = new Rig();
+        other.ports.user = 10;
+        other.ports.request = "v=1 n=00000001 g=1 m=a " + ISLAND;
+        other.engine.run();
+        same(0, other.ports.recoveryArms, "a process outside the system user arms no wake");
+    }
+
+    /**
+     * The process that took a request dies and the scheduler does not start it again: the wake the run armed is the only thing
+     * that starts the next, and it ends the request. Killed right after `pending` the request is taken as it was and applied;
+     * killed in its trial the shape that was in force is back and the body is quarantined, as with a restart by the scheduler.
+     */
+    private static void deathWithoutTheSchedulersRestart() {
+        String[] kills = {"answer", "commit"};
+        String[] finals = {"applied", "refused:quarantined"};
+        for (int k = 0; k < kills.length; k++) {
+            Rig rig = new Rig();
+            same("applied", rig.apply(ISLAND), "the shape in force before");
+            rig.later(6000);
+            Killer killer = rig.killer();
+            killer.killOn = kills[k];
+            check(rig.sendKilled("a", ISLAND_RIGHT), "the process was killed on " + kills[k]);
+            String line = rig.ports.request;
+            long armed = rig.ports.recoveryAt;
+            check(armed >= 0, "a wake is armed when the process died on " + kills[k] + ": " + rig.ports.answer);
+            same(rig.ports.recoveryArmedAt + EdgesEngine.RECOVERY_MILLIS, armed, "the wake is due after the stated time");
+            check(rig.ports.answer.endsWith("s=pending"), "the request is pending when the process died: " + rig.ports.answer);
+            rig.restart();
+            rig.ports.clock = armed;
+            rig.engine.wake();
+            check(rig.ports.answer.contains("n=" + line.substring(line.indexOf("n=") + 2, line.indexOf(" g="))),
+                    "the answer is the request's: " + rig.ports.answer);
+            same(finals[k], rig.state(), "the wake ends the request that the dead process took (killed on " + kills[k] + ")");
+            same(-1L, rig.ports.recoveryAt, "and takes its wake back");
+            rig.mayBeQuarantined.add(canonical(ISLAND_RIGHT));
+            rig.invariants("a death without the scheduler's restart", true);
+            if (k == 1) {
+                same(canonical(ISLAND), rig.durable.goodBody(), "the shape that was in force is back");
+                check(rig.quarantined(ISLAND_RIGHT), "the body whose trial was interrupted is quarantined");
+            } else {
+                same(canonical(ISLAND_RIGHT), rig.durable.goodBody(), "the shape that was asked for is in force");
+            }
+        }
+    }
+
     public static void main(String[] args) throws IOException {
         answeredId();
+        recoveryWake();
+        deathWithoutTheSchedulersRestart();
         checks();
         checkKeepsTheRecord();
         slotsPlan();

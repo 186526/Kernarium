@@ -222,8 +222,42 @@ final class FakePorts implements EdgesPorts {
         return answer;
     }
 
+    /**
+     * The clock at which the wake that recovers a run that does not end is due, or -1 when none is armed; the clock at which it was
+     * asked for; and how often it was asked for and taken back.
+     */
+    long recoveryAt = -1;
+    long recoveryArmedAt = -1;
+    int recoveryArms;
+    int recoveryDisarms;
+
+    @Override
+    public void armRecovery(long millis) {
+        recoveryAt = clock + millis;
+        recoveryArmedAt = clock;
+        recoveryArms++;
+        event("armRecovery " + millis);
+    }
+
+    @Override
+    public void disarmRecovery() {
+        recoveryAt = -1;
+        recoveryDisarms++;
+        event("disarmRecovery");
+    }
+
     @Override
     public void writeAnswer(String line) {
+        if (line.endsWith("s=pending") && recoveryAt < 0) {
+            violations.add("a request was taken (pending) with no wake armed for the run that takes it: " + line);
+        }
+        // The handling of a check only reads, from its `pending` to its final answer; what a run settles before it takes the request
+        // (a reconcile that finishes what a crash left) is not the check's.
+        if (line.endsWith("s=pending")) {
+            readOnly = request != null && request.contains(" m=c ");
+        } else if (!line.startsWith("v=1 n=boot ")) {
+            readOnly = false;
+        }
         answer = line;
         answers.add(line);
         answerClocks.add(clock);

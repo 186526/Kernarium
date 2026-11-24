@@ -1203,6 +1203,11 @@ KILL_HOLDS = (0.25, 0.4, 0.6)
 # the helper starts its trial at once and the kill lands in it, not in the wait for the spacing.
 CRASH_SPACING_SECONDS = 65.0
 TRIAL_WINDOW_MARGIN_SECONDS = 1.0
+# The stated bound of a death: the helper asks for a wake RECOVERY_MILLIS (8 s, EdgesEngine) after a run begins and takes it back when
+# the run ends, so a request whose process died is answered by the process that wake starts, with no help from the job scheduler's
+# restart of the job. The wake runs within a second of its time and the next process starts and settles the trial in seconds: a
+# request that a kill landed in the trial of has its final answer within this long of the kill.
+RECOVERY_ANSWER_SECONDS = 20.0
 
 
 def has_su(guest: "base.Guest") -> bool:
@@ -1246,10 +1251,11 @@ def leave_no_request_unanswered(run: Run, base_body: str) -> None:
 
 def check_kill_in_trial(run: Run) -> None:
     """The helper is killed a moment after `pending` shows, inside the trial of a request that came when the commit spacing had
-    passed; the helper that the system starts again restores the previous shape and quarantines the body, and answers the
-    request that was killed with `refused:quarantined`. One kill proves it; a kill that missed the trial (the request was
-    applied) is followed by another, at least CRASH_SPACING_SECONDS later, up to the number of KILL_HOLDS. Every request
-    this check writes is answered."""
+    passed; the helper that its wake starts (the job scheduler's restart of the killed job is not relied on: it does not always
+    come) restores the previous shape and quarantines the body, and answers the request that was killed with
+    `refused:quarantined`, within RECOVERY_ANSWER_SECONDS of the kill. One kill proves it; a kill that missed the trial (the
+    request was applied) is followed by another, at least CRASH_SPACING_SECONDS later, up to the number of KILL_HOLDS. Every
+    request this check writes is answered."""
     if run.display.name != "phone":
         return
     restart(run)
@@ -1280,18 +1286,21 @@ def check_kill_in_trial(run: Run) -> None:
         killer.join(timeout=40)
         crashed_at = killed.get("at", time.monotonic())
         try:
-            # The helper is started again by the system, finds the request still pending and answers it.
-            answered = run.edges.wait(request_id, generation, started, 120.0)
+            # The helper is started again by the wake the dead run left with the job scheduler, finds the request still pending
+            # and answers it, within the stated bound of the kill.
+            answered = run.edges.wait(request_id, generation, started, crashed_at + RECOVERY_ANSWER_SECONDS - started)
         except Failure as problem:
             leave_no_request_unanswered(run, base_body)
-            raise Failure(f"kill {attempt + 1}: the request that was killed was not answered after the helper was killed "
-                          f"(no answer): {problem}") from problem
+            raise Failure(f"kill {attempt + 1}: the request that was killed was not answered within {RECOVERY_ANSWER_SECONDS:g} s "
+                          f"of the kill, by the wake the helper left for it (no answer): {problem}") from problem
         if answered.state == "refused:quarantined":
             settles_to(run.guest, expected_for(base_body, run.display))
             slots = overlays(run.guest)
             kills = attempt + 1
+            after = (answered.seen_at if answered.seen_at is not None else time.monotonic()) - crashed_at
             run.note(f"kill in a trial ({kills} kill{'s' if kills != 1 else ''}): quarantined, the previous shape is back "
-                     f"({sum(slots.values())} slot enabled, {time.monotonic() - began:.0f} s from the base shape)")
+                     f"(answered {after:.1f} s after the kill, bound {RECOVERY_ANSWER_SECONDS:g} s; "
+                     f"{sum(slots.values())} slot enabled, {time.monotonic() - began:.0f} s from the base shape)")
             return
         last = answered.line
         if answered.state == "applied":

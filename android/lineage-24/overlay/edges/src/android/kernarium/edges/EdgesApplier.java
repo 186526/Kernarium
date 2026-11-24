@@ -99,6 +99,18 @@ final class EdgesApplier implements EdgesPorts {
     }
 
     @Override
+    public void armRecovery(long millis) {
+        if (!EdgesJobService.armRecovery(context, millis)) {
+            Log.e(TAG, "the wake that recovers a run was not scheduled");
+        }
+    }
+
+    @Override
+    public void disarmRecovery() {
+        EdgesJobService.disarmRecovery(context);
+    }
+
+    @Override
     public int userId() {
         return UserHandle.myUserId();
     }

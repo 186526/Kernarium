@@ -36,6 +36,7 @@ public final class EdgesModelTest {
     private static long hardStops;
     private static long lostAtBoot;
     private static long staleAtBoot;
+    private static long wakeRestarts;
 
     private static String body(int i) {
         return "top=" + (i % 60) + ",28,189,73 bottom=322,68 rt=" + (100 + i / 60) + " rb=124 pad=37";
@@ -51,6 +52,8 @@ public final class EdgesModelTest {
         final Random random;
         /** Decides the hard stops alone, so that the events of the other traces are the same with or without them. */
         final Random stops;
+        /** Decides alone whether a killed process is started again by the scheduler or only by its wake. */
+        final Random deaths;
         final Killer killer;
         final List<String> history = new ArrayList<>();
         final String name;
@@ -68,6 +71,7 @@ public final class EdgesModelTest {
             this.name = "trace " + index;
             this.random = new Random(SEED + index * 7919L);
             this.stops = new Random(SEED ^ (index * 104729L + 1));
+            this.deaths = new Random(SEED ^ (index * 1299709L + 3));
             rig.ports.commitLatency = 150;
             killer = rig.killer();
         }
@@ -96,6 +100,8 @@ public final class EdgesModelTest {
          */
         boolean operation(Runnable work) {
             killedNow = false;
+            // A write that fails (it may have been armed before a reboot) leaves a request unanswered on purpose: the host times out.
+            final boolean faulty = failureSeen || storeFaultArmed();
             if (storeFaultArmed()) {
                 noteTheOpenRequest();
             }
@@ -114,13 +120,32 @@ public final class EdgesModelTest {
                     }
                     noteTheOpenRequest();
                     clearScripts();
+                    final long armed = rig.ports.recoveryAt;
+                    final boolean open = requestIsOpen();
+                    final boolean viaWake = deaths.nextBoolean();
+                    if (open && !faulty) {
+                        check(armed >= 0, "a request left open by a death has a wake armed: " + rig.ports.answer);
+                        check(armed == rig.ports.recoveryArmedAt + EdgesEngine.RECOVERY_MILLIS, "the wake is due after the stated time");
+                    }
                     rig.restart();
                     rig.ports.clock += random.nextInt(2000);
-                    next = () -> {
-                        rig.engine.reconcile();
-                        rig.cold = false;
-                        rig.engine.run();
-                    };
+                    if (viaWake && armed >= 0) {
+                        // The scheduler starts nothing: the wake that the dead run armed is the next process, when it is due.
+                        say("the scheduler does not start the helper again, its wake does");
+                        wakeRestarts++;
+                        rig.ports.clock = Math.max(rig.ports.clock, armed);
+                        final boolean mustEnd = open && !faulty && !storeFaultArmed();
+                        next = () -> {
+                            rig.engine.wake();
+                            rig.cold = false;
+                            check(!mustEnd || !requestIsOpen(), "the wake ends the request the dead process took: " + rig.ports.answer);
+                        };
+                    } else {
+                        next = () -> {
+                            rig.cold = false;
+                            rig.engine.run();
+                        };
+                    }
                 }
             }
             throw new AssertionError(when() + ": the process is killed six times over");
@@ -139,6 +164,24 @@ public final class EdgesModelTest {
             if (parsed.error == null && parsed.mode == 'a' && !parsed.isOff()) {
                 rig.mayBeQuarantined.add(parsed.canonical());
             }
+        }
+
+        /** Whether the key holds a request that has no final answer yet. */
+        boolean requestIsOpen() {
+            String line = rig.ports.request;
+            if (line == null || line.isEmpty()) {
+                return false;
+            }
+            EdgesRequest.Parsed parsed = EdgesRequest.parse(line);
+            if (parsed.error != null) {
+                return false;
+            }
+            for (String answer : rig.ports.answers) {
+                if (answer.contains("n=" + parsed.id + " ") && !answer.endsWith("s=pending")) {
+                    return false;
+                }
+            }
+            return true;
         }
 
         boolean storeFaultArmed() {
@@ -385,10 +428,7 @@ public final class EdgesModelTest {
                     break;
             }
             operation(() -> {
-                if (rig.cold) {
-                    rig.engine.reconcile();
-                    rig.cold = false;
-                }
+                rig.cold = false;
                 rig.engine.run();
             });
         }
@@ -548,9 +588,10 @@ public final class EdgesModelTest {
             run(index, false);
         }
         System.out.println(checks + " checks, " + TRACES + " traces, " + events + " events, " + kills + " kills, " + reboots + " reboots, "
-                + hardStops + " hard stops, " + lostAtBoot + " boots of a lost shape, " + staleAtBoot + " of a stale one");
+                + hardStops + " hard stops, " + lostAtBoot + " boots of a lost shape, " + staleAtBoot + " of a stale one, " + wakeRestarts
+                + " deaths that only the wake answered");
         if (events < (long) TRACES * STEPS || kills < 1000 || reboots < 1000 || hardStops < 300 || lostAtBoot < 100
-                || staleAtBoot < 20) {
+                || staleAtBoot < 20 || wakeRestarts < 1000) {
             throw new AssertionError("the traces reach what they are meant to: " + events + " events, " + kills + " kills, " + reboots
                     + " reboots, " + hardStops + " hard stops, " + lostAtBoot + " boots of a lost shape, " + staleAtBoot
                     + " of a stale one");

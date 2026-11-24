@@ -44,6 +44,15 @@ final class EdgesEngine {
     static final int MAXIMUM_ROUNDS = 8;
     /** How long owed work that the ledger allows waits before it is tried again. */
     static final long RETRY_MILLIS = 60000;
+    /**
+     * How long after a run begins the helper is woken if the run has not ended. The run asks for that wake before it takes
+     * anything and takes it back when it ends, so a process that dies in the run (a kill, a crash) leaves the wake, which the
+     * job scheduler holds, and not the scheduler's restart of the job, to start the next one. That one settles what the dead
+     * run left and takes the request the key still holds. A request that the dead process took is therefore answered, as the
+     * next process's own verification says, at most {@code RECOVERY_MILLIS} plus the wake's slack of one second (see
+     * {@link EdgesJobService}) after the run began, and the next process's own time to start and settle.
+     */
+    static final long RECOVERY_MILLIS = 8000;
 
     private static final EdgesState.Phase OFF = EdgesState.Phase.OFF;
     private static final EdgesState.Phase ACTIVE = EdgesState.Phase.ACTIVE;
@@ -131,6 +140,21 @@ final class EdgesEngine {
         this.state = state;
     }
 
+    /** An entry point begins: the wake that recovers a run that does not end is asked for first, before anything else is done. */
+    private void begin() {
+        ports.armRecovery(RECOVERY_MILLIS);
+    }
+
+    /**
+     * An entry point ended. The wake is taken back only when the run ended: a process that died never gets here, and an
+     * exception that left the run unfinished leaves the wake, which then settles what is left.
+     */
+    private void end(boolean ended) {
+        if (ended) {
+            ports.disarmRecovery();
+        }
+    }
+
     /** Whether this process may arm the job and act: only the system user's does. */
     boolean shouldAct() {
         return ports.userId() == 0;
@@ -154,9 +178,16 @@ final class EdgesEngine {
         if (!shouldAct()) {
             return;
         }
-        reconcile();
-        if (armed) {
-            answerBoot();
+        begin();
+        boolean ended = false;
+        try {
+            reconcile();
+            if (armed) {
+                answerBoot();
+            }
+            ended = true;
+        } finally {
+            end(ended);
         }
     }
 
@@ -169,11 +200,18 @@ final class EdgesEngine {
         if (!shouldAct()) {
             return;
         }
-        if (!reconciled) {
-            reconcile();
-        }
-        if (armed) {
-            answerBoot();
+        begin();
+        boolean ended = false;
+        try {
+            if (!reconciled) {
+                reconcile();
+            }
+            if (armed) {
+                answerBoot();
+            }
+            ended = true;
+        } finally {
+            end(ended);
         }
     }
 
@@ -294,10 +332,17 @@ final class EdgesEngine {
         if (!shouldAct()) {
             return;
         }
-        if (!reconciled) {
-            reconcile();
+        begin();
+        boolean ended = false;
+        try {
+            if (!reconciled) {
+                reconcile();
+            }
+            requests();
+            ended = true;
+        } finally {
+            end(ended);
         }
-        requests();
     }
 
     /**
@@ -308,15 +353,22 @@ final class EdgesEngine {
         if (!shouldAct()) {
             return;
         }
-        if (!reconciled) {
-            reconcile();
-        } else {
-            checkDoubt();
-            if (settle().status == Status.SETTLED) {
-                sync();
+        begin();
+        boolean ended = false;
+        try {
+            if (!reconciled) {
+                reconcile();
+            } else {
+                checkDoubt();
+                if (settle().status == Status.SETTLED) {
+                    sync();
+                }
             }
+            requests();
+            ended = true;
+        } finally {
+            end(ended);
         }
-        requests();
     }
 
     /**

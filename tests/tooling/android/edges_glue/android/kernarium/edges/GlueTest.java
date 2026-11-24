@@ -86,7 +86,18 @@ public final class GlueTest {
         check(done.await(20, TimeUnit.SECONDS), "the worker finished");
     }
 
+    /** What the glue did, without the timer jobs that recover a run: {@link #recovery} is the scenario that holds those. */
     private static List<String> events() {
+        List<String> kept = new java.util.ArrayList<>();
+        for (String event : Recorder.EVENTS) {
+            if (!event.matches("(schedule|cancel) " + "(" + EdgesJobService.RECOVERY_ID_A + "|" + EdgesJobService.RECOVERY_ID_B + ")( after \\d+)?")) {
+                kept.add(event);
+            }
+        }
+        return kept;
+    }
+
+    private static List<String> rawEvents() {
         return Arrays.asList(Recorder.EVENTS.toArray(new String[0]));
     }
 
@@ -481,6 +492,65 @@ public final class GlueTest {
         }
     }
 
+    private static final String ARM_A = "schedule " + EdgesJobService.RECOVERY_ID_A + " after " + EdgesEngine.RECOVERY_MILLIS;
+    private static final String ARM_B = "schedule " + EdgesJobService.RECOVERY_ID_B + " after " + EdgesEngine.RECOVERY_MILLIS;
+
+    /**
+     * A run asks the job scheduler for a timer job before it takes anything, and takes it back when it ended, so that a process
+     * that dies in the run leaves the job: the next process is not left to the scheduler's restart of the content job. The
+     * timer takes turns between two ids, so that the one that runs is never stopped by the next run's.
+     */
+    private static void recovery() throws InterruptedException, java.io.IOException {
+        reset(0);
+        EdgesJobService service = new EdgesJobService();
+        service.onStartJob(new JobParameters(EdgesJobService.JOB_ID_A));
+        drain();
+        same(Arrays.asList("schedule " + EdgesJobService.JOB_ID_B, ARM_A, "cancel " + EdgesJobService.RECOVERY_ID_A,
+                "jobFinished " + EdgesJobService.JOB_ID_A + " false"), rawEvents(),
+                "a run asks for the recovery timer after the watch is secured and takes it back before it is released");
+        // A request in the key: the timer is armed before `pending` and taken back after the final answer.
+        Recorder.EVENTS.clear();
+        Settings.Global.request = "v=1 n=0a0b0c0d g=1 m=c off";
+        service.onStartJob(new JobParameters(EdgesJobService.JOB_ID_B));
+        drain();
+        same(Arrays.asList("schedule " + EdgesJobService.JOB_ID_A, ARM_A, "answer v=1 n=0a0b0c0d g=1 d=off s=pending",
+                "answer v=1 n=0a0b0c0d g=1 d=off s=off", "cancel " + EdgesJobService.RECOVERY_ID_A,
+                "jobFinished " + EdgesJobService.JOB_ID_B + " false"), rawEvents(), "armed before `pending`, taken back after the answer");
+        check(!scheduler.pending.contains(EdgesJobService.RECOVERY_ID_A), "and nothing is left with the scheduler");
+        // A run that fails leaves the timer, which settles what is left.
+        reset(0);
+        Settings.Global.onRead = () -> {
+            throw new IllegalStateException("the setting is gone");
+        };
+        new EdgesJobService().onStartJob(new JobParameters(EdgesJobService.JOB_ID_A));
+        drain();
+        check(scheduler.pending.contains(EdgesJobService.RECOVERY_ID_A), "a run that failed leaves its timer: " + rawEvents());
+        // The timer fires: the helper is started for it, takes the request the key holds, and arms the other id for itself.
+        reset(0);
+        Settings.Global.request = "v=1 n=0a0b0c0d g=1 m=c off";
+        scheduler.pending.add(EdgesJobService.RECOVERY_ID_A);
+        check(new EdgesJobService().onStartJob(new JobParameters(EdgesJobService.RECOVERY_ID_A)), "the recovery job runs");
+        drain();
+        same(Arrays.asList(ARM_B, "answer v=1 n=0a0b0c0d g=1 d=off s=pending", "answer v=1 n=0a0b0c0d g=1 d=off s=off",
+                "cancel " + EdgesJobService.RECOVERY_ID_B, "jobFinished " + EdgesJobService.RECOVERY_ID_A + " false"), rawEvents(),
+                "the recovery job takes the request, never stops itself, and finishes");
+        check(scheduler.pending.contains(EdgesJobService.RECOVERY_ID_A), "it did not cancel the job that runs");
+        check(new EdgesJobService().onStopJob(new JobParameters(EdgesJobService.RECOVERY_ID_B)), "a stopped recovery job runs again");
+        // In another user nothing is armed or run; a refused timer is not an error that stops the run.
+        reset(10);
+        check(!EdgesJobService.armRecovery(Context.application, EdgesEngine.RECOVERY_MILLIS), "no timer in another user");
+        check(!new EdgesJobService().onStartJob(new JobParameters(EdgesJobService.RECOVERY_ID_A)), "nor a recovery job that runs there");
+        drain();
+        same(Arrays.asList(), rawEvents(), "and nothing is asked of the scheduler");
+        reset(0);
+        scheduler.refuse = true;
+        Settings.Global.request = "v=1 n=0a0b0c0d g=1 m=c off";
+        EdgesApplier.engine(Context.application).run();
+        check(SystemProperties.values.get(EdgesApplier.ANSWER_PROPERTY) != null
+                && SystemProperties.values.get(EdgesApplier.ANSWER_PROPERTY).endsWith("s=off"),
+                "a request is answered though the scheduler refuses the timer: " + SystemProperties.values);
+    }
+
     public static void main(String[] args) throws InterruptedException, java.io.IOException, ReflectiveOperationException {
         guard();
         successor();
@@ -488,6 +558,7 @@ public final class GlueTest {
         stop();
         boot();
         wake();
+        recovery();
         readsOneDisplayState();
         readsGeometryAndPaddingOfOneState();
         checkTimeIncludesSetUp();

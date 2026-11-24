@@ -140,7 +140,7 @@ final class Rig {
         return EdgesRequest.digest(canonical(body));
     }
 
-    /** Sends a request: the next id, the key set, the job run. A check runs read-only once the process has reconciled. */
+    /** Sends a request: the next id, the key set, the job run. The handling of a check is read-only (see {@link FakePorts#writeAnswer}). */
     String send(String mode, String body) {
         if (!body.equals("off")) {
             String canonical = canonical(body);
@@ -148,11 +148,8 @@ final class Rig {
         }
         String id = String.format("%08x", ++ids);
         ports.request = "v=1 n=" + id + " g=" + ids + " m=" + mode + " " + body;
-        if (cold) {
-            engine.reconcile();
-            cold = false;
-        }
-        ports.readOnly = mode.equals("c");
+        // A new process settles what a crash left inside the run itself: its own entry point asks for the wake first.
+        cold = false;
         try {
             engine.run();
         } finally {
