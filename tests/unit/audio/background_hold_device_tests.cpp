@@ -6,6 +6,8 @@
 #include "audio_background.hpp"
 #include "capture_source.hpp"
 #include "in_process_service.hpp"
+#include "microphone_authorization.hpp"
+#include "microphone_switch.hpp"
 #include "period_clock.hpp"
 #include "playback_sink.hpp"
 #include "require.hpp"
@@ -22,6 +24,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
+#include <functional>
 #include <memory>
 #include <span>
 #include <thread>
@@ -129,6 +132,40 @@ private:
     std::shared_ptr<Gates> gates_;
 };
 
+/* A waker whose destruction waits for the test. The microphone switch
+ * destroys the one it held when the capture source registers its own, under
+ * its lock and inside the source's constructor: the place the factory builds
+ * the source, before the device exists. */
+class BlockingWaker final : public uml::audio::Waker {
+public:
+    explicit BlockingWaker(std::shared_ptr<Gates> gates)
+        : gates_(std::move(gates))
+    {
+    }
+
+    ~BlockingWaker() override { gates_->construction.passIfArmed(); }
+
+    void notify() const noexcept override {}
+
+private:
+    std::shared_ptr<Gates> gates_;
+};
+
+/* The microphone's permission, which nothing here asks for. */
+class UnaskedAuthorization final : public uml::platform::MicrophoneAuthorization {
+public:
+    [[nodiscard]] uml::platform::MicrophonePermission permission()
+        const noexcept override
+    {
+        return uml::platform::MicrophonePermission::undetermined;
+    }
+
+    void request(
+        std::function<void(uml::platform::MicrophonePermission)>) override
+    {
+    }
+};
+
 /* The production factory's device, idle and attached: the host begins its
  * hold and the real fence takes the moment within its budget, which a device
  * that stayed busy for its whole life would never allow. */
@@ -231,6 +268,48 @@ void aDeviceInsideConstructionACallOrTeardownIsNeverAccepted()
     hub->endHold();
 }
 
+/* The factory itself opens the construction's busy interval, before the sink
+ * and the microphone source exist: the device has no waker on the hub yet and
+ * would otherwise count as idle and detached, so the fence could stop the
+ * thread inside the capture source's constructor with the microphone switch's
+ * lock held. The test stops the production factory's thread there. */
+void theProductionFactorysConstructionIsBusyBeforeTheDeviceExists()
+{
+    const auto hub = std::make_shared<AudioBackground>();
+    const auto gates = std::make_shared<Gates>();
+    const auto microphone = std::make_shared<uml::audio::MicrophoneSwitch>(
+        std::make_shared<UnaskedAuthorization>());
+    microphone->setWaker(std::make_shared<BlockingWaker>(gates));
+    uml::audio::ServiceOptions options;
+    options.output = uml::audio::OutputMode::null;
+    options.microphone = microphone;
+    options.background = hub;
+    require(hub->beginHold());
+
+    gates->construction.arm();
+    std::unique_ptr<uml::gpu::InProcessVhostUserService> service;
+    std::thread starter([&] { service = uml::audio::makeInProcessService(options); });
+    require(waitUntil([&] { return gates->construction.arrived(); }, 5s),
+        "the factory never reached the microphone switch");
+    {
+        uml::runtime::ThreadFence fence;
+        require(!fence.hold(300, &settled, hub.get()),
+            "the factory's thread was accepted before its device existed");
+        require(fence.report().unsettled > 0,
+            "the fence did not evaluate the condition");
+    }
+    gates->construction.let();
+    starter.join();
+    {
+        uml::runtime::ThreadFence fence;
+        require(fence.hold(5000, &settled, hub.get()),
+            "the device the factory built was never accepted");
+        fence.release();
+    }
+    hub->endHold();
+    service->stop();
+}
+
 /* A device that comes up while a hold is in force has applied it: it holds no
  * claim on the session and no thread that could take one, so it says so
  * before it makes a single call. */
@@ -267,6 +346,7 @@ int main()
     const uml::testing::Watchdog watchdog {"the hold against the device", 120s};
     theIdleDeviceOfTheProductionFactoryIsAcceptedByTheRealFence();
     aDeviceInsideConstructionACallOrTeardownIsNeverAccepted();
+    theProductionFactorysConstructionIsBusyBeforeTheDeviceExists();
     aDeviceBuiltUnderAHoldAcknowledgesItAtConstruction();
     return EXIT_SUCCESS;
 }
