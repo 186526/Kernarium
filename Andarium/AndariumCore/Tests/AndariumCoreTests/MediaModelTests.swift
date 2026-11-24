@@ -530,7 +530,8 @@ enum Explorer {
         parts.append("p\(media.position != nil)\(media.position?.isAdvancing ?? false)")
         parts.append("pp\(m.personPaused != nil)")
         let ledger = m.ledger.entries.filter { entry in entry.expires.map { sim.now <= $0 } ?? true }
-        parts.append("up\(ledger.isEmpty ? "-" : ledger.map { "\($0.owed.origin)\($0.owed.target.package.suffix(1))\($0.owed.ending)\($0.expires.map { Int((max($0 - sim.now, 0) * 10).rounded()) } ?? -1)" }.joined(separator: ","))")
+        // Each claim of an entry has its own deadline.
+        parts.append("up\(ledger.isEmpty ? "-" : ledger.map { entry in "\(entry.owed.target.package.suffix(1))" + entry.claims.map { "\($0.owed.origin)\($0.owed.ending)\($0.expires.map { Int((max($0 - sim.now, 0) * 10).rounded()) } ?? -1)" }.joined(separator: "+") }.joined(separator: ","))")
         for kind in BackgroundMediaMachine.TimerKind.allCases {
             if let armed = sim.world.timers[kind] { parts.append("t\(kind)\(remaining(armed.due, sim.now))") }
         }

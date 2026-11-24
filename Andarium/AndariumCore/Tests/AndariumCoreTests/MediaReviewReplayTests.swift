@@ -740,6 +740,23 @@ struct MediaReviewReplayTests {
         #expect(count(sim, .stop, to: Frames.a) == 1, "the route loss's Stop was not sent")
     }
 
+    /// S2 with the wait: the route's authority to end the playback with a
+    /// Stop lasts its bound, and merging it into the interruption's Pause
+    /// keeps that deadline. The session that offers only Stop 15 s later is
+    /// not stopped for a claim that asked for a Pause.
+    @Test func finalTheStopFallbackOfARouteLossLapsesAlthoughItMergedWithAPause() {
+        let sim = replay([.enterBackground, .enterForeground, .aPlay, .intBegan, .aNoActions, .routeLost, .resumeReturns,
+                          .wait15, .aStopOnly])
+        #expect(count(sim, .stop, to: Frames.a) == 0, "a Stop went out after the route's authority to ask for it expired")
+    }
+
+    /// And inside the bound the fallback still serves.
+    @Test func finalTheStopFallbackOfARouteLossStandsWithinItsBound() {
+        let sim = replay([.enterBackground, .enterForeground, .aPlay, .intBegan, .aNoActions, .routeLost, .resumeReturns,
+                          .wait4, .aStopOnly])
+        #expect(count(sim, .stop, to: Frames.a) == 1, "the route loss's Stop was not sent within its bound")
+    }
+
     /// S3: a Pause that waited in the wake is for the session it was asked
     /// of: another session selected in between, and the first selected again,
     /// owes nothing.

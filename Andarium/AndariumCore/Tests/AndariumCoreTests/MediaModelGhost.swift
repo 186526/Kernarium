@@ -366,8 +366,13 @@ extension Sim {
         for effect in effects {
             switch effect {
             case .dispatch(let op, let package) where op == .pause || op == .stop:
-                if !ghost.debts.contains(where: { $0.package == package }) {
+                let asked = ghost.debts.filter { $0.package == package }
+                if asked.isEmpty {
                     fail("I4: \(op) to \(package), which nothing asked to end")
+                } else if !asked.contains(where: { op == .pause ? $0.needs != .stop : $0.needs != .pause }) {
+                    // What a claim asks is the operation it names, or either
+                    // for a route that nothing else could end.
+                    fail("I4: \(op) to \(package), which asked for the other")
                 }
                 observed.paused = true
                 ghost.debts.removeAll { $0.package == package }

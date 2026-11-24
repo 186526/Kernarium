@@ -168,10 +168,42 @@ struct BackgroundMediaMachine {
     /// loss that nothing could end expires: it keeps the next edge from
     /// leaving the guest running for a short while only.
     struct Ledger: Equatable, Sendable {
+        /// What is owed to one session is one entry, made of the claims that
+        /// were merged into it. Each claim keeps its own deadline: a route
+        /// loss that nothing could end lapses after its bound even though a
+        /// claim without one (an interruption's Pause) keeps the entry, and
+        /// the entry then asks for what the claims that remain ask for.
         struct Entry: Equatable, Sendable {
-            var owed: OwedPause
+            struct Claim: Equatable, Sendable {
+                var owed: OwedPause
+                var expires: Double?
+            }
+
+            private(set) var claims: [Claim]
             var at: Double
-            var expires: Double?
+
+            init(owed: OwedPause, at: Double, expires: Double?) {
+                claims = [Claim(owed: owed, expires: expires)]
+                self.at = at
+            }
+
+            /// The claims as one, in the order they came.
+            var owed: OwedPause { claims.dropFirst().reduce(claims[0].owed) { $0.merged(with: $1.owed) } }
+            /// When the entry lapses: never while a claim has no deadline.
+            var expires: Double? {
+                claims.contains { $0.expires == nil } ? nil : claims.compactMap(\.expires).max()
+            }
+
+            fileprivate mutating func merge(_ owed: OwedPause, at time: Double, expires: Double?) {
+                claims.append(Claim(owed: owed, expires: expires))
+                at = min(at, time)
+            }
+
+            /// Drops the claims whose deadline passed; false when none is left.
+            fileprivate mutating func lapse(at now: Double) -> Bool {
+                claims.removeAll { claim in claim.expires.map { now > $0 } ?? false }
+                return !claims.isEmpty
+            }
         }
 
         private(set) var entries: [Entry] = []
@@ -184,15 +216,11 @@ struct BackgroundMediaMachine {
             return entries.first { $0.owed.target.package == package }?.owed
         }
 
-        /// Owes `owed`: what is already owed to the same session is one claim
-        /// with it, and the claim that lapses stays so only if every claim in
-        /// it does.
+        /// Owes `owed`: what is already owed to the same session is one entry
+        /// with it, each claim in it lapsing on its own deadline.
         mutating func owe(_ owed: OwedPause, at: Double, expires: Double? = nil) {
             if let index = entries.firstIndex(where: { $0.owed.target == owed.target }) {
-                let known = entries[index]
-                entries[index] = Entry(
-                    owed: known.owed.merged(with: owed), at: min(known.at, at),
-                    expires: known.expires.flatMap { first in expires.map { max(first, $0) } })
+                entries[index].merge(owed, at: at, expires: expires)
             } else {
                 entries.append(Entry(owed: owed, at: at, expires: expires))
             }
@@ -208,7 +236,9 @@ struct BackgroundMediaMachine {
         mutating func discharge() { entries.removeAll() }
 
         mutating func expire(at now: Double) {
-            entries.removeAll { entry in entry.expires.map { now > $0 } ?? false }
+            for index in entries.indices.reversed() where !entries[index].lapse(at: now) {
+                entries.remove(at: index)
+            }
         }
 
         /// A frame of Android's session came: what was owed to another
