@@ -345,6 +345,9 @@ struct Sim {
             staleRun = runId
             runId += 1
             effects = feed(.guestDidRestart)
+            // The resumes asked of the old kernel are its own.
+            orphans += outstanding
+            outstanding = []
         case .end:
             guard ghost.live else { return false }
             staleRun = runId

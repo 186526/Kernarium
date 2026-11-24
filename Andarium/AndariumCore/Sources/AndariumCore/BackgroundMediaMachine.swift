@@ -754,7 +754,11 @@ struct BackgroundMediaMachine {
     /// knew of the old kernel's media holds: its session, its output and what
     /// waited for it are forgotten, and a guest kept running behind its screen
     /// needs fresh evidence within the grace period to be kept. What the
-    /// policy applied belonged to the old kernel too: it is applied again.
+    /// policy applied belonged to the old kernel too: it is applied again. So
+    /// do the resumes asked of the old kernel: the new kernel runs, whatever
+    /// they return and whether they return at all, and the quiesce of a guest
+    /// that the evidence does not keep is bound by its grace period, not by a
+    /// resume that may never come back.
     private mutating func guestDidRestart() {
         guard guestRunning else { return }
         runGeneration += 1
@@ -763,19 +767,33 @@ struct BackgroundMediaMachine {
         personPaused = nil
         ledger.discharge()
         switch run {
-        case .backgroundMedia(let grace, let resuming):
+        case .foreground(.resuming, .none):
+            resumeFloor = resumeGeneration
+            run = .foreground(resume: .awake, space: .none)
+            setClockPaused(false)
+            setMarker(false)
+            restoreForegroundMedia()
+        case .backgroundMedia(let grace, _):
+            resumeFloor = resumeGeneration
             cancelTimer(.outputRecheck)
+            setClockPaused(false)
             applyMeasures()
             if microphoneClosed { out.append(.setMicClosed(true)) }
-            enterRestartGrace(from: grace, resuming: resuming)
-        case .backgroundWaking(let stage, _, _, let resuming):
+            enterRestartGrace(from: grace, resuming: 0)
+        case .backgroundWaking:
+            resumeFloor = resumeGeneration
             cancelTimer(.remoteStartWait)
             endAssertion(.mediaRemote)
-            var outstanding = resuming
-            if case .resuming = stage { outstanding += 1 }
+            setClockPaused(false)
             applyMeasures()
             if microphoneClosed { out.append(.setMicClosed(true)) }
-            enterRestartGrace(from: .keeping, resuming: outstanding)
+            enterRestartGrace(from: .keeping, resuming: 0)
+        case .backgroundPaused(.none, _, let owed?):
+            // The guest runs behind the edge, and its quiesce no longer waits
+            // for a resume of the old kernel.
+            resumeFloor = resumeGeneration
+            emitOwedQuiesce(owed)
+            run = .backgroundPaused(space: .none, resuming: 0, owedQuiesce: nil)
         default:
             break
         }

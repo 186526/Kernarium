@@ -180,7 +180,7 @@ struct MediaReviewReplayTests {
     }
 
     @Test func codexI10AGraceThatEndsAlwaysDeliversItsQuiesce() {
-        var sim = replay([.enterBackground, .enterForeground, .aPlay, .started, .enterBackground, .restart, .wait15])
+        var sim = replay([.enterBackground, .enterForeground, .aPlay, .started, .enterBackground, .stopped, .wait15])
         // The resume that is outstanding keeps the quiesce owed, and an
         // assertion keeps the process scheduled until it is issued.
         #expect(!sim.world.assertions.isEmpty)
@@ -412,24 +412,28 @@ struct MediaReviewReplayTests {
         #expect(sim.violations.isEmpty, "\(sim.violations)")
     }
 
-    // MARK: Open items: the required behaviour, marked as known issues
+    // MARK: Closed open items
     //
-    // Each test states what the rulings require. Where the machine does not do
-    // it yet, the expectation sits in `withKnownIssue`, so the suite stays green
-    // and the gap is visible; when the machine is fixed the known issue fails
-    // as "not recorded" and the wrapper goes. Production is not changed here.
+    // The rulings' required behaviour, once recorded as known issues and now
+    // ordinary tests.
 
     /// Codex I10, the exact seven inputs and no eighth: the restarted guest's
-    /// grace ends, and the guest is quiesced then, not when a resume that is
-    /// still outstanding returns (or never).
-    @Test func openI10TheRestartedGuestIsQuiescedWhenItsGraceEnds() {
-        let sim = run([.enterBackground, .enterForeground, .aPlay, .started, .enterBackground, .restart, .wait15],
-                      logging: true)
+    /// grace ends, and the guest is quiesced then, not when a resume of the old
+    /// kernel that is still outstanding returns (or never).
+    @Test func i10TheRestartedGuestIsQuiescedWhenItsGraceEnds() {
+        var sim = replay([.enterBackground, .enterForeground, .aPlay, .started, .enterBackground, .restart],
+                         logging: true)
+        let before = quiesces(sim)
+        #expect(!sim.world.guestSuspended)
+        let applied = sim.apply(.wait15)
+        #expect(applied)
+        #expect(quiesces(sim) == before + 1, "no quiesce for the restarted guest 15 s after the restart")
+        #expect(sim.world.guestSuspended)
         #expect(sim.violations.isEmpty, "\(sim.violations)")
-        withKnownIssue("open: the quiesce owed to an outstanding resume has no deadline (I10, unbounded wait)") {
-            #expect(quiesces(sim) == 1, "no quiesce for the restarted guest 15 s after the restart")
-            #expect(sim.world.guestSuspended)
-        }
+        // What the old kernel's resume returns changes nothing.
+        let late = sim.apply(.oldResumeReturns)
+        #expect(late)
+        #expect(sim.violations.isEmpty, "\(sim.violations)")
     }
 
     /// Codex's causation order: the I8 prefix, the person returns before the
