@@ -65,3 +65,19 @@ public enum EntitlementNotice: Equatable, Sendable {
         }
     }
 }
+
+/// The bug report's one line about what this installation was signed with:
+/// each capability and its status, in English whatever the interface language.
+/// The same words end the feedback mail's information block.
+public enum EntitlementReport {
+    /// The entry's name in the report's archive.
+    public static let name = "andarium/entitlements.txt"
+
+    public static func entry(_ entitlements: MemoryEntitlements) -> BugReportArchive.Entry {
+        .init(name: name, data: Data(text(entitlements).utf8))
+    }
+
+    public static func text(_ entitlements: MemoryEntitlements) -> String {
+        entitlements.reportLine + "\n"
+    }
+}

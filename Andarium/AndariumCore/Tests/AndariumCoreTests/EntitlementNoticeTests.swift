@@ -147,3 +147,22 @@ struct EntitlementNoticeTests {
         #expect(host.memoryEntitlements == missing)
     }
 }
+
+struct EntitlementReportTests {
+    @Test func theEntryIsOneEnglishLineNamingEachCapabilityWithItsStatus() {
+        let missing = MemoryEntitlements(increasedMemoryLimit: .missing, extendedVirtualAddressing: .present)
+        let entry = EntitlementReport.entry(missing)
+        #expect(entry.name == "andarium/entitlements.txt")
+        #expect(
+            String(decoding: entry.data, as: UTF8.self)
+                == "Memory capabilities: Increased Memory Limit missing, Extended Virtual Addressing present\n")
+        #expect(String(decoding: EntitlementReport.entry(.notApplicable).data, as: UTF8.self).split(separator: "\n").count == 1)
+    }
+
+    @Test func theLineIsTheMailsLine() {
+        for state in [EntitlementStatus.notApplicable, .present, .missing, .unknown] {
+            let entitlements = MemoryEntitlements(increasedMemoryLimit: state, extendedVirtualAddressing: state)
+            #expect(EntitlementReport.text(entitlements) == entitlements.reportLine + "\n")
+        }
+    }
+}
