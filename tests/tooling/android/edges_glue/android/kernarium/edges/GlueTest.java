@@ -66,6 +66,7 @@ public final class GlueTest {
         Settings.Global.onRead = null;
         Resources.onRead = null;
         Display.afterRead = null;
+        DisplayManager.onRegister = null;
         Settings.Global.boot = 1;
         SystemClock.now = 0;
         OverlayManager.infos.clear();
@@ -429,6 +430,45 @@ public final class GlueTest {
         }
     }
 
+    /**
+     * Codex review 5, M2: the time of a check runs from the call, so the registration of its listener (a call to the display service)
+     * is spent from it. A registration that takes the whole time leaves nothing to read with: the display is not read at all, and a
+     * registration that takes part of it leaves the rest.
+     */
+    private static void checkTimeIncludesSetUp() throws ReflectiveOperationException, java.io.IOException {
+        SystemClock.runReal();
+        try {
+            EdgesApplier spent = applier();
+            Display.live = panel(0, false);
+            Display.reads = 0;
+            DisplayManager.onRegister = () -> sleepMillis(700);
+            long before = System.nanoTime();
+            EdgesVerifier.Result none = spent.check(cornersTarget(), 600);
+            long took = (System.nanoTime() - before) / 1000000;
+            same(0, Display.reads, "a listener that took the whole time leaves no read of the display");
+            check(none.inconclusive() && !none.shown(), "and no verdict on the body: " + none.text);
+            check(took < 1000, "the check ended with its set-up, " + took + " ms");
+            EdgesApplier part = applier();
+            Display.live = panel(0, false);
+            DisplayManager.onRegister = () -> sleepMillis(500);
+            before = System.nanoTime();
+            EdgesVerifier.Result mismatch = part.check(cornersTarget(), 600);
+            took = (System.nanoTime() - before) / 1000000;
+            check(!mismatch.shown(), "a display that shows the top pair is not the four corners: " + mismatch.text);
+            check(took < 900, "a check of 600 ms with 500 ms of set-up ended at " + took + " ms, not after 1.1 s");
+        } finally {
+            SystemClock.stopReal();
+        }
+    }
+
+    private static void sleepMillis(long millis) {
+        try {
+            Thread.sleep(millis);
+        } catch (InterruptedException e) {
+            throw new AssertionError(e);
+        }
+    }
+
     private static EdgesVerifier.Result verify(EdgesApplier applier, String path, EdgesVerifier.Target target, long millis) {
         if (path.equals("check")) {
             return applier.check(target, millis);
@@ -450,6 +490,7 @@ public final class GlueTest {
         wake();
         readsOneDisplayState();
         readsGeometryAndPaddingOfOneState();
+        checkTimeIncludesSetUp();
         System.out.println(checks + " checks");
         System.out.println("PASS");
     }

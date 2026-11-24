@@ -251,8 +251,14 @@ final class FakePorts implements EdgesPorts {
         return fingerprint;
     }
 
+    /** What the first read of the display's mode costs (a call to the display service): the clock moves by it. */
+    long displayMillis;
+    /** What registering a check's listener costs: it is part of the check's time, as the platform's check counts it. */
+    long setupMillis;
+
     @Override
     public EdgesShape.Display display() {
+        clock += displayMillis;
         return display;
     }
 
@@ -493,6 +499,13 @@ final class FakePorts implements EdgesPorts {
         if (checkFails != null) {
             throw checkFails;
         }
-        return judge(target, timeoutMillis, true);
+        // The time of a check runs from the call, so the listener's registration is spent from it; none is left to read with when
+        // it took all of it.
+        long left = timeoutMillis - setupMillis;
+        clock += setupMillis;
+        if (left <= 0) {
+            return EdgesVerifier.Result.inconclusive("the display was not read: the time was spent in setting up");
+        }
+        return judge(target, left, true);
     }
 }

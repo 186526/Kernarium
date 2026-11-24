@@ -31,9 +31,11 @@ final class EdgesEngine {
     /** The longest a check waits for the display to show what it checks. */
     static final long CHECK_MILLIS = 2000;
     /**
-     * The longest the boot answer waits for the display to show the recorded shape. The helper's one worker is the host's first
-     * request's too, and the host allows 3 s from its write to {@code pending}: no observation starts after this time, so the read
-     * costs at most it and one observation, a second and a bit, whatever the display's reads take.
+     * The time of the whole boot display read: the read of the display's mode, the registration of the check's listener and the
+     * observations all spend it, and no further call starts once it is out. The helper's one worker is the host's first request's
+     * too, and the host allows 3 s from its write to {@code pending}: the read costs at most this and the one call that was in
+     * flight when it ran out (a mode read, a registration or an observation, each normally tens of milliseconds), so {@code pending}
+     * is in time whenever that call takes under two seconds. A call to the display service that never returns is not covered.
      */
     static final long BOOT_READ_MILLIS = 1000;
     /** At most this many shape changes in the window of {@link EdgesState#CHURN_WINDOW_MILLIS}. */
@@ -233,17 +235,23 @@ final class EdgesEngine {
 
     /**
      * Whether the display shows the recorded body now, for the display's present mode: a check's read, with the boot's bound.
-     * It costs one read when the shape is shown, and at most {@link #BOOT_READ_MILLIS} and one more read when it is not; a read
-     * that shows the shape after that time is not taken for it.
+     * It costs one read when the shape is shown, and at most {@link #BOOT_READ_MILLIS} and the call in flight when that is out when
+     * it is not, counted from the first read of the display's mode; a read that shows the shape after that time is not taken for it,
+     * and a mode read that took all of it leaves nothing to read with.
      */
     private Read readDisplay(String body) {
         try {
+            final long start = ports.elapsedRealtime();
             EdgesRequest.Body parsed = EdgesRequest.parseBody(body.split(" ", -1), 0);
             EdgesVerifier.Target target = parsed == null ? null : target(parsed, ports.display());
             if (target == null) {
                 return Read.UNKNOWN;
             }
-            EdgesVerifier.Result result = ports.check(target, BOOT_READ_MILLIS);
+            final long left = BOOT_READ_MILLIS - (ports.elapsedRealtime() - start);
+            if (left <= 0) {
+                return Read.UNKNOWN;
+            }
+            EdgesVerifier.Result result = ports.check(target, left);
             return result.shown() ? Read.SHOWN : result.failed() ? Read.NOT_SHOWN : Read.UNKNOWN;
         } catch (RuntimeException e) {
             return Read.UNKNOWN;

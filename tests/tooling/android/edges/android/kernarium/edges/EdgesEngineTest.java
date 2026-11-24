@@ -967,6 +967,48 @@ public final class EdgesEngineTest {
         check(pendingAt >= 0, "the request is answered pending");
         check(pendingAt - written <= EdgesEngine.BOOT_READ_MILLIS + 840, "pending comes within the budget and one observation: " + (pendingAt - written));
         check(pendingAt - written <= 3000 - 1000, "with at least a second of the host's 3 s left: " + (pendingAt - written));
+        // Codex review 5, M2: the whole boot read is inside the budget, not only the polling that follows its first calls. The read of the
+        // display's mode and the registration of the check's listener are spent from it: a call that is in flight when the time runs out
+        // ends the read, and no further call starts.
+        long[][] costs = {{1400, 0, 840}, {600, 0, 840}, {0, 1400, 840}, {600, 600, 840}, {300, 300, 300}, {0, 0, 840}};
+        for (long[] cost : costs) {
+            String what = "mode read " + cost[0] + " ms, set-up " + cost[1] + " ms, observation " + cost[2] + " ms";
+            Rig timed = stopped(EdgesEngine.SLOT_A);
+            timed.ports.displayMillis = cost[0];
+            timed.ports.setupMillis = cost[1];
+            timed.ports.observeMillis = cost[2];
+            long start = timed.ports.clock;
+            timed.ports.request = "v=1 n=0000cccc g=9 m=a " + ISLAND;
+            timed.engine.onBoot();
+            long took = timed.ports.clock - start;
+            long longest = Math.max(cost[0], Math.max(cost[1], cost[2]));
+            same(LOST_AT_BOOT, timed.ports.answer, "a display that shows nothing of the shape is lost at boot (" + what + ")");
+            check(took <= EdgesEngine.BOOT_READ_MILLIS + longest,
+                    "the whole read ends within the budget and the call in flight (" + what + "): " + took + " ms");
+            timed.engine.run();
+            long first = -1;
+            for (int i = 0; i < timed.ports.answers.size(); i++) {
+                if (timed.ports.answers.get(i).startsWith("v=1 n=0000cccc") && timed.ports.answers.get(i).endsWith("s=pending")) {
+                    first = timed.ports.answerClocks.get(i);
+                    break;
+                }
+            }
+            check(first >= 0 && first - start <= EdgesEngine.BOOT_READ_MILLIS + longest + FakePorts.POLL_MILLIS,
+                    "the first pending is in the budget and the call in flight (" + what + "): " + (first - start) + " ms");
+            check(first - start <= 3000 - 500, "with at least half a second of the host's 3 s left (" + what + "): " + (first - start) + " ms");
+        }
+        // A mode read that took the whole budget leaves no read to make: not applied, and the second broadcast reads.
+        Rig spent = new Rig();
+        spent.apply(ISLAND);
+        spent.hardStop();
+        spent.ports.displayMillis = 1200;
+        spent.engine.onBoot();
+        same(LOST_AT_BOOT, spent.ports.answer, "a mode read that took the budget leaves the shape unread: lost");
+        spent.bootAnswerIsHonest("a spent budget");
+        same(0, spent.ports.count("check"), "and no check was made");
+        spent.ports.displayMillis = 0;
+        spent.engine.onBootCompleted();
+        same("v=1 n=boot g=- d=" + EdgesRequest.digest(canonical(ISLAND)) + " s=applied", spent.ports.answer, "the next broadcast reads and finds the shape");
         // The shape is intact but the display answered after the time: no applied, and the next broadcast reads again.
         Rig late = new Rig();
         late.apply(ISLAND);

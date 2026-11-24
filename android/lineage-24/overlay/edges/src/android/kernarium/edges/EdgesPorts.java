@@ -114,6 +114,9 @@ interface EdgesPorts {
      */
     void commit(String enable, String disableFirst, String disableSecond) throws EdgesException;
 
-    /** Whether the display shows the target now, waiting up to the timeout for it. */
+    /**
+     * Whether the display shows the target now, waiting up to the timeout for it. The time runs from the call: what the check does
+     * to begin (registering its listener) is spent from it, and none is left to read with when that took it all.
+     */
     EdgesVerifier.Result check(EdgesVerifier.Target target, long timeoutMillis);
 }

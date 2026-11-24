@@ -185,7 +185,9 @@ public class RoundedCorner {
 public class DisplayManager {
     public interface DisplayListener { void onDisplayAdded(int i); void onDisplayRemoved(int i); void onDisplayChanged(int i); }
     public android.view.Display getDisplay(int i) { return new android.view.Display(); }
-    public void registerDisplayListener(DisplayListener l, android.os.Handler h) { }
+    /** Runs as a listener is registered: a call to the display service that takes time. */
+    public static Runnable onRegister;
+    public void registerDisplayListener(DisplayListener l, android.os.Handler h) { if (onRegister != null) { onRegister.run(); } }
     public void unregisterDisplayListener(DisplayListener l) { }
 }""",
     'android/content/res/Resources.java': """package android.content.res;

@@ -275,27 +275,32 @@ final class EdgesVerifier {
     }
 
     /**
-     * Waits up to {@code timeoutMillis} for a display to show a target, and returns the {@link Tracker}'s verdict. The loop of
-     * {@link EdgesPorts.Verification#await}, with its clock, its read and its wait handed in so that a test runs it on a clock
-     * that reads and waits move.
-     *
-     * <p>The time is kept across the reads. The first read is always made; no other starts once the time is out (at the time itself
-     * for a verification, before it for a strict poll), and a second read of a torn reading is made only while there is time.
-     * So a poll ends at most one read after its time, whatever the reads cost. A {@code strict} poll is a check's or the boot's,
-     * which someone waits for: a matching read that ends after the time is no answer (it is inconclusive, never the shape). A
-     * verification, which no one waits for at that moment, takes the shape it reads.
+     * Waits up to {@code timeoutMillis} from now for a display to show a target: {@link #pollUntil} with the time that far on.
      */
     static Result poll(Target target, java.util.function.Supplier<Observed> display, java.util.function.LongSupplier clock,
             Waiter waiter, long timeoutMillis, boolean strict) {
-        final long deadline = clock.getAsLong() + timeoutMillis;
+        return pollUntil(target, display, clock, waiter, clock.getAsLong() + timeoutMillis, strict);
+    }
+
+    /**
+     * Waits until {@code deadline} (on the clock's time) for a display to show a target, and returns the {@link Tracker}'s verdict. The
+     * loop of {@link EdgesPorts.Verification#await}, with its clock, its read and its wait handed in so that a test runs it on a clock
+     * that reads and waits move.
+     *
+     * <p>The time is kept across the reads. No read starts once the time is out (at the time itself for a verification, before it for a
+     * strict poll), the first included: a deadline that was spent before the poll began leaves nothing to read, and a second read of a
+     * torn reading is made only while there is time. So a poll ends at most one read after its time, whatever the reads cost. A
+     * {@code strict} poll is a check's or the boot's, which someone waits for: a matching read that ends after the time is no answer (it
+     * is inconclusive, never the shape). A verification, which no one waits for at that moment, takes the shape it reads.
+     */
+    static Result pollUntil(Target target, java.util.function.Supplier<Observed> display, java.util.function.LongSupplier clock,
+            Waiter waiter, long deadline, boolean strict) {
         final Tracker tracker = new Tracker(target);
-        boolean first = true;
         while (true) {
             long now = clock.getAsLong();
-            if (!first && (strict ? now >= deadline : now > deadline)) {
+            if (strict ? now >= deadline : now > deadline) {
                 return tracker.onTimeout(now);
             }
-            first = false;
             Result result = tracker.step(display, now, () -> {
                 long at = clock.getAsLong();
                 return strict ? at < deadline : at <= deadline;

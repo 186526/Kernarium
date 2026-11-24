@@ -255,10 +255,12 @@ final class EdgesApplier implements EdgesPorts {
 
     @Override
     public EdgesVerifier.Result check(EdgesVerifier.Target target, long timeoutMillis) {
+        // The time runs from the call: registering the listener is a call to the display service and is spent from it.
+        final long deadline = SystemClock.elapsedRealtime() + timeoutMillis;
         DisplayVerification verification = new DisplayVerification();
         try {
             // Someone waits for a check: a read that matches after its time is no answer.
-            return verification.poll(target, timeoutMillis, true);
+            return verification.pollUntil(target, deadline, true);
         } finally {
             verification.close();
         }
@@ -355,13 +357,13 @@ final class EdgesApplier implements EdgesPorts {
 
         @Override
         public EdgesVerifier.Result await(EdgesVerifier.Target target, long timeoutMillis) {
-            return poll(target, timeoutMillis, false);
+            return pollUntil(target, SystemClock.elapsedRealtime() + timeoutMillis, false);
         }
 
-        /** The loop of {@link EdgesVerifier#poll}, with the display's own reads and the wait that a display change ends. */
-        EdgesVerifier.Result poll(EdgesVerifier.Target target, long timeoutMillis, boolean strict) {
-            EdgesVerifier.Result result = EdgesVerifier.poll(target, () -> observe(), SystemClock::elapsedRealtime, this::pause,
-                    timeoutMillis, strict);
+        /** The loop of {@link EdgesVerifier#pollUntil}, with the display's own reads and the wait that a display change ends. */
+        EdgesVerifier.Result pollUntil(EdgesVerifier.Target target, long deadline, boolean strict) {
+            EdgesVerifier.Result result = EdgesVerifier.pollUntil(target, () -> observe(), SystemClock::elapsedRealtime, this::pause,
+                    deadline, strict);
             if (!result.shown()) {
                 Log.w(TAG, "verification ended: " + result.text);
             }
