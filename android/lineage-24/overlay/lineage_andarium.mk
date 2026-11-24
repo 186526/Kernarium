@@ -581,6 +581,12 @@ PRODUCT_PACKAGES += kernarium_time_zone_script
 # an older release created with it on. It runs from system_ext in a core domain of its own.
 PRODUCT_PACKAGES += kernarium_keyboard_default_script
 
+# The host's "Start in safe mode" passes androidboot.kernarium.safe_mode=1 on the
+# first boot of a run. This init file turns it into ro.sys.safemode, which is both
+# Android's safe-mode switch (apps the person installed do not start) and the one
+# Magisk reads to turn its modules and Zygisk off. Nothing is written to disk by it.
+PRODUCT_PACKAGES += kernarium_safe_mode.rc
+
 # Old app compatibility is a choice per application (persist.sys.kernarium.oldapp.<package>,
 # typed by sepolicy/system_ext/private/kernarium_oldapp_prop.te). The adb shell user lists the
 # applications it can apply to and sets the choice with this command, which Andarium runs; it is

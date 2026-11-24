@@ -1979,6 +1979,7 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                           reclaim_variant: str | None = None,
                           time_zone_variant: str | None = None,
                           keyboard_default_variant: str | None = None,
+                          safe_mode_variant: str | None = None,
                           oldswitch_variant: str | None = None,
                           appshell_variant: str | None = None,
                           icons_variant: str | None = None,
@@ -2688,6 +2689,33 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                         keyboard_rc = keyboard_rc.replace(old, new)
                 if keyboard_default_variant != "missing-rc":
                     archive.writestr("SYSTEM_EXT/etc/init/kernarium_keyboard_default.rc", keyboard_rc)
+                # The init file that turns the host's safe-mode argument into Android's safe mode: the
+                # tracked one, and the ways it can go wrong.
+                safe_mode_rc = (
+                    verifier.parents[1] / "overlay/tools/kernarium_safe_mode.rc"
+                ).read_text()
+                for variant, (old, new) in {
+                    "no-condition": ("on early-init && property:ro.boot.kernarium.safe_mode=1",
+                                     "on early-init"),
+                    "other-event": ("on early-init &&", "on boot &&"),
+                    "other-argument": ("property:ro.boot.kernarium.safe_mode=1",
+                                       "property:ro.boot.kernarium.other=1"),
+                    "no-command": ("    setprop ro.sys.safemode 1\n", ""),
+                    "other-value": ("setprop ro.sys.safemode 1", "setprop ro.sys.safemode 0"),
+                    "persistent": ("setprop ro.sys.safemode 1", "setprop persist.sys.safemode 1"),
+                    "second-command": ("    setprop ro.sys.safemode 1\n",
+                                       "    setprop ro.sys.safemode 1\n    setprop persist.sys.safemode 1\n"),
+                    "service": ("    setprop ro.sys.safemode 1\n",
+                                "    setprop ro.sys.safemode 1\nservice other /system/bin/true\n    oneshot\n"),
+                    "import": ("on early-init", "import /system_ext/etc/init/other.rc\non early-init"),
+                    "quoted": ("setprop ro.sys.safemode 1", '"setprop" ro.sys.safemode 1'),
+                }.items():
+                    if safe_mode_variant == variant:
+                        if old not in safe_mode_rc:
+                            fail(f"the safe mode init file lacks '{old}' for the {variant} variant")
+                        safe_mode_rc = safe_mode_rc.replace(old, new)
+                if safe_mode_variant != "missing-rc":
+                    archive.writestr("SYSTEM_EXT/etc/init/kernarium_safe_mode.rc", safe_mode_rc)
                 # The shell command of Old app compatibility: the tracked wrapper script, and a jar whose
                 # code holds the command's class (a build may strip the code into the odex instead).
                 oldapp_wrapper = (
@@ -4949,6 +4977,17 @@ def verify_target_files_fixtures(verifier: Path) -> None:
             ("reclaim-missing-call", {"reclaim_variant": "missing-call"}),
             ("reclaim-missing-fd", {"reclaim_variant": "missing-fd"}),
             ("reclaim-missing-fifo", {"reclaim_variant": "missing-fifo"}),
+            ("missing-safe-mode-rc", {"safe_mode_variant": "missing-rc"}),
+            ("safe-mode-without-the-argument-condition", {"safe_mode_variant": "no-condition"}),
+            ("safe-mode-at-another-event", {"safe_mode_variant": "other-event"}),
+            ("safe-mode-for-another-argument", {"safe_mode_variant": "other-argument"}),
+            ("safe-mode-without-the-command", {"safe_mode_variant": "no-command"}),
+            ("safe-mode-sets-another-value", {"safe_mode_variant": "other-value"}),
+            ("safe-mode-sets-the-persistent-property", {"safe_mode_variant": "persistent"}),
+            ("safe-mode-runs-a-second-command", {"safe_mode_variant": "second-command"}),
+            ("safe-mode-declares-a-service", {"safe_mode_variant": "service"}),
+            ("safe-mode-imports-another-file", {"safe_mode_variant": "import"}),
+            ("safe-mode-quotes-the-command", {"safe_mode_variant": "quoted"}),
             ("missing-time-zone-script", {"time_zone_variant": "missing-script"}),
             ("missing-time-zone-rc", {"time_zone_variant": "missing-rc"}),
             ("time-zone-missing-service", {"time_zone_variant": "missing-service"}),
@@ -6059,6 +6098,30 @@ def verify_target_files_fixtures(verifier: Path) -> None:
              "does not allow system_server kernarium_reclaim_boot_apps fd use"),
             ("reclaim-missing-fifo-cause", {"reclaim_variant": "missing-fifo"},
              "does not allow system_server kernarium_reclaim_boot_apps fifo_file write"),
+            ("missing-safe-mode-rc-cause", {"safe_mode_variant": "missing-rc"},
+             "required entries are missing: .*SYSTEM_EXT/etc/init/kernarium_safe_mode.rc"),
+            ("safe-mode-without-the-condition-cause", {"safe_mode_variant": "no-condition"},
+             "is not the one action 'on early-init && property:ro.boot.kernarium.safe_mode=1'"),
+            ("safe-mode-without-the-command-cause", {"safe_mode_variant": "no-command"},
+             "with the one command 'setprop ro.sys.safemode 1'"),
+            ("safe-mode-second-command-cause", {"safe_mode_variant": "second-command"},
+             "is not the one action"),
+            ("safe-mode-service-cause", {"safe_mode_variant": "service"}, "is not the one action"),
+            # Nothing else sets the property: an image that set it always would be in safe mode at every boot.
+            ("image-sets-the-safe-mode-property", {"entries": {
+                "SYSTEM_EXT/etc/build.prop": b"ro.sys.safemode=1\n"}},
+             "SYSTEM_EXT/etc/build.prop sets ro.sys.safemode=1: only the host's one-shot safe-mode argument"),
+            ("image-sets-the-safe-mode-property-false", {"entries": {
+                "VENDOR/build.prop": b"ro.sys.safemode=0\n"}},
+             "VENDOR/build.prop sets ro.sys.safemode=0"),
+            ("init-sets-the-safe-mode-property", {"entries": {
+                "SYSTEM/etc/init/early-safe-mode.rc":
+                    b"on early-init\n    setprop ro.sys.safemode 1\n"}},
+             "early-safe-mode.rc sets ro.sys.safemode: only SYSTEM_EXT/etc/init/kernarium_safe_mode.rc does"),
+            ("vendor-init-sets-the-safe-mode-property", {"entries": {
+                "VENDOR/etc/init/safe.rc":
+                    b'on early-init\n    "setprop" ro.sys.safemode 1\n'}},
+             "safe.rc sets ro.sys.safemode"),
             ("missing-time-zone-script-cause", {"time_zone_variant": "missing-script"},
              "required entries are missing: .*SYSTEM_EXT/bin/kernarium_time_zone.sh"),
             ("missing-time-zone-rc-cause", {"time_zone_variant": "missing-rc"},
@@ -10358,9 +10421,54 @@ def verify_package_assertions(android_root: Path) -> None:
         "kernarium_reclaim_boot_apps_script",
         "kernarium_time_zone_script",
         "kernarium_keyboard_default_script",
+        "kernarium_safe_mode.rc",
     ):
         if package not in present:
             fail(f"build-aosp.sh does not assert that {package} is present")
+
+
+def verify_safe_mode(android_root: Path) -> None:
+    """The host's safe-mode argument becomes Android's safe mode through one platform init file on system_ext,
+    which the product installs and the producer asserts; no other file of the overlay sets the property."""
+    verifier = load_tool(android_root / "tools/verify-target-files.py")
+    tools = android_root / "overlay/tools"
+    rc = tools / "kernarium_safe_mode.rc"
+    text = rc.read_text()
+    if not text.startswith("# SPDX-License-Identifier: Apache-2.0\n"):
+        fail("kernarium_safe_mode.rc must carry the overlay's Apache-2.0 header")
+    code = [
+        " ".join(line.split())
+        for line in text.splitlines()
+        if line.strip() and not line.lstrip().startswith("#")
+    ]
+    if code != verifier.SAFE_MODE_LINES:
+        fail(f"kernarium_safe_mode.rc is not what the verifier requires: {code}")
+    if verifier.SAFE_MODE_RC != "SYSTEM_EXT/etc/init/kernarium_safe_mode.rc":
+        fail("the verifier looks for the safe mode init file elsewhere than system_ext")
+    package = re.search(
+        r'prebuilt_etc \{\n    name: "kernarium_safe_mode.rc",\n    src: "kernarium_safe_mode.rc",\n'
+        r'    sub_dir: "init",\n    system_ext_specific: true,\n\}',
+        (tools / "Android.bp").read_text(),
+    )
+    if package is None:
+        fail("Android.bp does not install kernarium_safe_mode.rc into system_ext's init directory")
+    product = (android_root / "overlay/lineage_andarium.mk").read_text()
+    if not re.search(r"^PRODUCT_PACKAGES \+= kernarium_safe_mode\.rc$", product, re.M):
+        fail("the product does not install kernarium_safe_mode.rc")
+    # ro.sys.safemode is set by that one file alone: not by the vendor's init file, nor by any product property.
+    for path in sorted((android_root / "overlay").rglob("*")):
+        if not path.is_file() or path == rc or path.suffix in (".png", ".webp", ".jar", ".apk"):
+            continue
+        try:
+            content = path.read_text()
+        except UnicodeDecodeError:
+            continue
+        if re.search(r"(setprop\s+ro\.sys\.safemode|^\s*ro\.sys\.safemode\s*=|ro\.sys\.safemode=)", content, re.M):
+            fail(f"{path.relative_to(android_root)} sets ro.sys.safemode, which only kernarium_safe_mode.rc may")
+    # The manifest names the option the image takes through this file.
+    common = load_tool(android_root / "tools/release_common.py")
+    if common.BOOT_OPTION_ENTRIES != {"safe_mode": verifier.SAFE_MODE_RC}:
+        fail("release_common names a safe_mode boot option for another file than the verifier requires")
 
 
 def verify_keyboard_default(android_root: Path) -> None:
@@ -11707,6 +11815,7 @@ def main() -> None:
     verify_sms_holder(android_root)
     verify_time_zone(android_root)
     verify_keyboard_default(android_root)
+    verify_safe_mode(android_root)
     verify_default_wallpaper(android_root)
     verify_setup_wizard_flow(android_root)
     verify_launcher_layouts(android_root)
