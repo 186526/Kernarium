@@ -3130,6 +3130,73 @@ void aStartThatWaitsOnTheSessionIsRefusedByASecondInterruption()
     stream.idle(200ms);
 }
 
+/* N1 The start of M2, with the host pausing the output while it waits for the
+ * session: the pause is applied by the start's own second look, so the output
+ * is paused when the start returns, and it enters no mute whatever the second
+ * interruption says. A paused output has no mute to take the session back
+ * from, so the end of that interruption starts no recovery, not even one that
+ * the pause rejects: with the session's lock held by another activation, no
+ * thread queues behind it for as long as the output is paused. */
+void aPauseDuringAStartThatASecondInterruptionRefusesLeavesNoRecoveryRunning()
+{
+    routeComesBack();
+    otherAudioPlaying = true;
+    const auto background = std::make_shared<AudioBackground>();
+    Stream stream(background);
+    postInterruptionBegan();
+    stream.idle(100ms);
+    otherAudioPlaying = false;
+    check(stream.openUnstarted(), "the stream is set up");
+    bool opened = false;
+    std::uint64_t taken = 0;
+    StderrCapture lines;
+    {
+        HeldActivation held;
+        check(held.inside(), "an activation is held inside the system call");
+        taken = activations.load();
+        std::thread device([&] { opened = stream.startOpened(); });
+        check(untilAThreadWaitsOnAMutex(5s),
+            "the thread that starts the stream waits on the lock");
+        otherAudioPlaying = true;
+        postInterruptionBegan();
+        background->setMode(BackgroundMode::paused);
+        held.let();
+        device.join();
+    }
+    check(opened, "the start returns");
+    stream.idle(200ms);
+    check(StderrCapture::count(lines.finish(), "Audio muted") == 0,
+        "a paused output is not muted by the interruption that refused the "
+        "start");
+    // The interruption ends, with its hint clear, and the output stays paused.
+    otherAudioPlaying = false;
+    postInterruptionEnded(true);
+    bool recovering = false;
+    {
+        HeldActivation held;
+        check(held.inside(), "an activation is held inside the system call");
+        const auto limit = std::chrono::steady_clock::now() + 2500ms;
+        while (!recovering && std::chrono::steady_clock::now() < limit) {
+            stream.idle(10ms);
+            recovering = aThreadWaitsOnAMutex();
+        }
+        check(!recovering,
+            "no thread was started to take the session back for a paused "
+            "output");
+        held.let();
+    }
+    stream.idle(300ms);
+    check(activations.load() == taken + 1,
+        "the paused output took no session of its own (one activation is "
+        "the held one)",
+        std::to_string(activations.load() - taken) + " activations");
+    background->setMode(BackgroundMode::front);
+    auto seen = stream.window(recoveryLimit, 1000ms);
+    check(seen.playing(), "the stream plays once the pause ends", seen.text());
+    stream.close();
+    stream.idle(200ms);
+}
+
 /* M3 A recovery whose engine does not start, collected while a newer
  * interruption holds the session, gives its own claim back and leaves that
  * interruption in force: the guest's next start takes no session from the app
@@ -3388,6 +3455,7 @@ int main(int argc, char** argv)
         {"aHoldPausesAMediaStreamAndItsEndTakesTheSessionOnce", aHoldPausesAMediaStreamAndItsEndTakesTheSessionOnce},
         {"aStopThatFollowsAnEndLeavesNoRecoveryForTheHoldToWaitFor", aStopThatFollowsAnEndLeavesNoRecoveryForTheHoldToWaitFor},
         {"aStartThatWaitsOnTheSessionIsRefusedByASecondInterruption", aStartThatWaitsOnTheSessionIsRefusedByASecondInterruption},
+        {"aPauseDuringAStartThatASecondInterruptionRefusesLeavesNoRecoveryRunning", aPauseDuringAStartThatASecondInterruptionRefusesLeavesNoRecoveryRunning},
         {"aRecoveryThatFailsDuringANewerInterruptionLeavesThatInterruptionInForce", aRecoveryThatFailsDuringANewerInterruptionLeavesThatInterruptionInForce},
         {"aRecoveryThePauseCancelledPlaysNothingWhenItIsHandedBack", aRecoveryThePauseCancelledPlaysNothingWhenItIsHandedBack},
         {"aFinalReleaseGivesBackAMediaClaimThatWentStale", aFinalReleaseGivesBackAMediaClaimThatWentStale},

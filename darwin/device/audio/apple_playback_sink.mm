@@ -2070,6 +2070,11 @@ private:
                 const auto interruptions = interruptions_;
 #endif
                 refresh(false);
+                // The look applied a pause or a hold that arrived meanwhile,
+                // which ends any mute: a paused output is not muted and asks
+                // for no session, whatever began with it.
+                if (effective_ == BackgroundMode::paused)
+                    return Take::paused;
 #if TARGET_OS_IPHONE
                 // An interruption began meanwhile and has not ended: the
                 // session is that app's, whatever the one before said, and
