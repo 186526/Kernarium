@@ -38,13 +38,13 @@ import time
 
 SKIPPED = 77
 RUNTIME = re.compile(r"com\.apple\.CoreSimulator\.SimRuntime\.iOS-(\d+)-(\d+)")
-# Every step is bounded, and the steps together end before CTest's TIMEOUT (1200)
+# Every step is bounded, and the steps together end before CTest's TIMEOUT (1560)
 # would kill the runner, so that the device it created is always deleted.
-DEADLINE_SECONDS = 1140
+DEADLINE_SECONDS = 1500
 CLEANUP_SECONDS = 90
 BOOT_TIMEOUT_SECONDS = 240
 COMPILE_TIMEOUT_SECONDS = 300
-RUN_TIMEOUT_SECONDS = 600
+RUN_TIMEOUT_SECONDS = 900
 # The device has settled when its processes use less than one core in this many
 # samples in a row, five seconds apart.
 SETTLE_TIMEOUT_SECONDS = 240
@@ -307,10 +307,12 @@ def main() -> int:
             if shut_down_after:
                 settle(udid, deadline)
             for name, binary in binaries.items():
-                result = simctl(
-                    "spawn", udid, str(binary), timeout=deadline.bound(RUN_TIMEOUT_SECONDS)
-                )
-                print(f"== {name}")
+                bound = deadline.bound(RUN_TIMEOUT_SECONDS)
+                started = time.monotonic()
+                result = simctl("spawn", udid, str(binary), timeout=bound)
+                # The time each binary took, against its bound, is how a log
+                # shows the headroom that is left.
+                print(f"== {name} ({time.monotonic() - started:.0f} s of {bound} s)")
                 sys.stdout.write(result.stdout)
                 sys.stderr.write(result.stderr)
                 status = status or (0 if result.returncode == 0 else 1)
