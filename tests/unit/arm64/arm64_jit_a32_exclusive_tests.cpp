@@ -17,6 +17,7 @@
 #include "cpu/arm64/jit/jit_exclusive_run.hpp"
 #include "cpu/arm64/jit/jit_executor.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
@@ -1067,6 +1068,9 @@ struct Shape final {
   /* The block holds a host load-exclusive and store-exclusive, between which
    * no word touches memory. */
   bool host_pair{true};
+  /* Some start leaves the run, which is then discarded and runs the
+   * load-exclusive again one instruction at a time. */
+  bool may_leave{false};
   /* The base register r0 and the register r6, which the programs that open
    * a reservation of their own use. */
   std::uint32_t r0{data_base};
@@ -1090,14 +1094,20 @@ void load_program(Fixture &fixture, const Shape &shape) {
     const std::vector<std::uint32_t> &words) {
   using ::uml::cpu::arm64::exclusive_run_word_kind;
   using ::uml::cpu::arm64::ExclusiveRunWord;
+  // LDXP and LDAXP, STXP and STLXP of the doubleword run.
+  const auto is_load = [](std::uint32_t word) {
+    return exclusive_run_word_kind(word) == ExclusiveRunWord::load_exclusive ||
+           (word & 0xbfff'0000U) == 0x887f'0000U;
+  };
+  const auto is_store = [](std::uint32_t word) {
+    return exclusive_run_word_kind(word) == ExclusiveRunWord::store_exclusive ||
+           (word & 0xbfe0'0000U) == 0x8820'0000U;
+  };
   std::size_t index = 0;
-  while (index < words.size() &&
-         exclusive_run_word_kind(words[index]) !=
-             ExclusiveRunWord::load_exclusive)
+  while (index < words.size() && !is_load(words[index]))
     ++index;
   for (++index; index < words.size(); ++index) {
-    if (exclusive_run_word_kind(words[index]) ==
-        ExclusiveRunWord::store_exclusive)
+    if (is_store(words[index]))
       return true;
     // The load/store group of the instruction set.
     if ((words[index] & 0x0a00'0000U) == 0x0800'0000U)
@@ -1182,13 +1192,17 @@ void fused_matches_semantic(unsigned long generation, const Shape &shape,
       Outcome fused;
       for (unsigned attempt = 0; attempt < 16U; ++attempt) {
         fused = run_outcome(fixture, native, start(state), state.memory);
-        if (fused.same_state(semantic) && fused.first_block >= block)
+        if (fused.same_state(semantic) &&
+            (shape.may_leave || fused.first_block >= block))
           break;
       }
-      if (!fused.same_state(semantic) || fused.first_block < block) {
-        std::fprintf(stderr, "memory %x r1 %x nzcv %x tracked %d block %zu\n",
-                     state.memory, state.r1, state.nzcv, tracked,
-                     fused.first_block);
+      if (!fused.same_state(semantic) ||
+          (!shape.may_leave && fused.first_block < block)) {
+        std::fprintf(stderr,
+                     "program %lx memory %x r1 %x nzcv %x tracked %d block "
+                     "%zu of %zu\n",
+                     generation, state.memory, state.r1, state.nzcv, tracked,
+                     fused.first_block, block);
         for (unsigned r = 0; r < 15U; ++r)
           if (fused.registers[r] != semantic.registers[r])
             std::fprintf(stderr, "  r%u fused %llx semantic %llx\n", r,
@@ -1199,7 +1213,8 @@ void fused_matches_semantic(unsigned long generation, const Shape &shape,
                      semantic.nzcv, fused.memory, semantic.memory,
                      fused.retired, semantic.retired);
       }
-      require(fused.same_state(semantic) && fused.first_block >= block);
+      require(fused.same_state(semantic) &&
+              (shape.may_leave || fused.first_block >= block));
     }
   }
 }
@@ -1357,6 +1372,118 @@ void atomic_pair_load_matches_semantic(unsigned long generation) {
   thumb({0xe8d0, 0x237f, 0xf3bf, 0x8f2f, 0xdf00}, 0, 0x6000'0000U, false);
 }
 
+
+/* ---- The doubleword run ---------------------------------------------------*/
+
+constexpr std::uint32_t arm_strexd_r4_r2_r3 = 0xe1a0'4f92U;
+constexpr std::uint32_t arm_strexd_r4_r6_r7 = 0xe1a0'4f96U;
+constexpr std::uint32_t arm_cmp_r4_0 = 0xe354'0000U;
+constexpr std::uint32_t arm_cmp_r2_r1 = 0xe152'0001U;
+constexpr std::uint32_t arm_mrs_r5_apsr = 0xe10f'5000U;
+
+/* ldrexd r2, r3, [r0]; <middle>; strexd r4, <regs>, [r0]; [mrs r5]; cmp r4,
+ * #0; bne loop; svc. */
+[[nodiscard]] Shape arm_pair_shape(std::initializer_list<std::uint32_t> middle,
+                                   bool observe, bool other_regs = false) {
+  Shape shape;
+  shape.host_pair = true;
+  shape.arm = {arm_ldrexd_r2_r3};
+  shape.arm.insert(shape.arm.end(), middle);
+  shape.arm.push_back(other_regs ? arm_strexd_r4_r6_r7 : arm_strexd_r4_r2_r3);
+  if (observe)
+    shape.arm.push_back(arm_mrs_r5_apsr);
+  shape.arm.push_back(arm_cmp_r4_0);
+  shape.arm.push_back(arm_branch(ne, static_cast<int>(shape.arm.size()), 0));
+  shape.arm.push_back(arm_svc);
+  return shape;
+}
+
+[[nodiscard]] Shape thumb_pair_shape(std::initializer_list<std::uint16_t> middle,
+                                     bool observe, bool other_regs = false) {
+  Shape shape;
+  shape.thumb = true;
+  shape.halves = {0xe8d0, 0x237f}; // ldrexd r2, r3, [r0]
+  shape.halves.insert(shape.halves.end(), middle);
+  // strexd r4, r2, r3, [r0] or strexd r4, r6, r7, [r0]
+  shape.halves.insert(shape.halves.end(),
+                      {0xe8c0, other_regs ? std::uint16_t{0x6774}
+                                          : std::uint16_t{0x2374}});
+  if (observe)
+    shape.halves.insert(shape.halves.end(), {0xf3ef, 0x8500}); // mrs r5, apsr
+  shape.halves.push_back(0x2c00); // cmp r4, #0
+  shape.halves.push_back(
+      thumb_branch(ne, static_cast<int>(shape.halves.size()), 0));
+  shape.halves.push_back(0xdf00);
+  return shape;
+}
+
+/* LDREXD, the arithmetic of a 64-bit value in two registers, STREXD: the
+ * counter of a 64-bit statistic, a 64-bit negate, a 64-bit swap. The carry
+ * runs from the low word to the high one through the host flags the first
+ * leaves, or from the guest's flags when an ADC opens the run. */
+void doubleword_runs_fuse(unsigned long generation) {
+  unsigned long id = generation;
+  const auto both = [&](auto make, std::size_t block) {
+    for (const bool observe : {false, true}) {
+      fused_matches_semantic(id, make(observe), block + (observe ? 1U : 0U));
+      id += 2;
+    }
+  };
+  using Words = std::initializer_list<std::uint32_t>;
+  const auto arm_run = [&](Words middle, std::size_t block,
+                           bool other_regs = false) {
+    both([&](bool o) { return arm_pair_shape(middle, o, other_regs); }, block);
+  };
+  arm_run({}, 4);
+  arm_run({0xe292'2001U, 0xe2a3'3000U}, 6); // adds r2, r2, #1; adc r3, r3, #0
+  arm_run({0xe252'2001U, 0xe2c3'3000U}, 6); // subs r2, r2, #1; sbc r3, r3, #0
+  arm_run({0xe092'2001U, 0xe2a3'3000U}, 6); // adds r2, r2, r1; adc r3, r3, #0
+  arm_run({0xe2a2'2001U}, 5);               // adc r2, r2, #1: the guest's carry
+  arm_run({0xe0b2'2001U, 0xe2a3'3000U}, 6); // adcs r2, r2, r1; adc r3, r3, #0
+  arm_run({0xe0d2'2001U, 0xe2c3'3000U}, 6); // sbcs r2, r2, r1; sbc r3, r3, #0
+  arm_run({0xe272'2000U, 0xe2e3'3000U}, 6); // rsbs r2, r2, #0; rsc r3, r3, #0
+  arm_run({0xe3a0'2005U, 0xe3a0'3007U}, 6); // mov r2, #5; mov r3, #7
+  arm_run({0xe182'2001U, 0xe023'3001U}, 6); // orr r2, r2, r1; eor r3, r3, r1
+  arm_run({0xe1a0'2003U}, 5);               // mov r2, r3
+  // The store takes other registers than the load's: the new value built
+  // from the old one.
+  arm_run({0xe292'6001U, 0xe2a3'7000U}, 6, true); // adds r6, r2, #1; adc r7, r3, #0
+  arm_run({0xe1a0'6002U, 0xe1a0'7003U}, 6, true); // mov r6, r2; mov r7, r3
+  const auto thumb_run = [&](std::initializer_list<std::uint16_t> middle,
+                             std::size_t block, bool other_regs = false) {
+    both([&](bool o) { return thumb_pair_shape(middle, o, other_regs); },
+         block);
+  };
+  thumb_run({}, 4);
+  thumb_run({0x3201, 0xf143, 0x0300}, 6);         // adds r2, #1; adc.w r3, r3, #0
+  thumb_run({0x3a01, 0xf163, 0x0300}, 6);         // subs r2, #1; sbc.w r3, r3, #0
+  thumb_run({0x1852, 0x414b}, 6);                 // adds r2, r2, r1; adcs r3, r1
+  thumb_run({0xf142, 0x0201}, 5);                 // adc.w r2, r2, #1
+  thumb_run({0x2205, 0x2307}, 6);                 // movs r2, #5; movs r3, #7
+  // Under a condition on the store, and with a branch out of the run.
+  const auto program = [&](std::vector<std::uint32_t> words, std::size_t block) {
+    Shape shape;
+    shape.may_leave = true;
+    shape.arm = std::move(words);
+    fused_matches_semantic(id, shape, block);
+    id += 2;
+  };
+  // ldrexd; cmp r2, r1; strexdeq r4, r6, r7: the compare-and-swap.
+  program({arm_ldrexd_r2_r3, arm_cmp_r2_r1, 0x01a0'4f96U, arm_svc}, 3);
+  // ldrexd; cmp r2, r1; bne out; strexd; retry.
+  program({arm_ldrexd_r2_r3, arm_cmp_r2_r1, arm_branch(ne, 2, 6),
+           arm_strexd_r4_r6_r7, arm_cmp_r4_0, arm_branch(ne, 5, 0), arm_svc},
+          6);
+  // Not doubleword aligned, not mapped: the single instruction's faults.
+  for (const std::uint32_t r0 : {data_base + 4U, data_base + 1U, 0x6000'0000U}) {
+    Shape shape = arm_pair_shape({0xe292'2001U, 0xe2a3'3000U}, false);
+    shape.finishes = false;
+    shape.r0 = r0;
+    fused_matches_semantic(id, shape, 0);
+    id += 2;
+  }
+}
+
 /* A CLREX ends its block: the vCPU's reservation is over, so the executor
  * must see the block return and end the reservation, and the code after the
  * CLREX does not run as the store-tracked variant a reservation calls for. */
@@ -1458,6 +1585,71 @@ void tracked_variant_has_the_blocks_stores(unsigned long generation) {
 
 } // namespace
 
+/* A 64-bit counter two threads increment with LDREXD, ADDS, ADC, STREXD, and
+ * a third that reads it with LDREXD and CLREX: the host monitor holds the
+ * doubleword whole, so no increment is lost, and a read never sees the low
+ * word of one value with the high word of another across the carry. */
+void two_threads_count_a_doubleword(unsigned long generation) {
+  Fixture fixture{generation};
+  fixture.code32(0, {arm_ldrexd_r2_r3, 0xe292'2001U, 0xe2a3'3000U,
+                     0xe1a0'6f92U, 0xe356'0000U, arm_branch(ne, 5, 0),
+                     0xe254'4001U, arm_branch(ne, 7, 0), arm_svc});
+  fixture.code32(64, {arm_ldrexd_r2_r3, arm_clrex, arm_svc});
+  constexpr std::uint32_t start_low = 0xffff'ff00U;
+  fixture.data32(0, start_low);
+  fixture.data32(4, 0);
+  constexpr unsigned iterations = 20000;
+  constexpr std::uint64_t final_value =
+      std::uint64_t{start_low} + 2U * iterations;
+  std::atomic<bool> go{false};
+  std::atomic<unsigned> done{0};
+  const auto worker = [&] {
+    const auto engine = Fixture::new_engine();
+    auto cpu = Fixture::task(false);
+    cpu.registers[0] = data_base;
+    cpu.registers[4] = iterations;
+    while (!go.load())
+      std::this_thread::yield();
+    for (;;) {
+      const auto result = fixture.run_on(*engine, cpu, 1u << 20);
+      if (result.reason == ExitReason::system_call)
+        break;
+      require(result.reason == ExitReason::instruction_budget ||
+              result.reason == ExitReason::interrupt);
+    }
+    ++done;
+  };
+  std::atomic<std::uint64_t> reads{0};
+  const auto reader = [&] {
+    const auto engine = Fixture::new_engine();
+    while (!go.load())
+      std::this_thread::yield();
+    std::uint64_t last = 0;
+    while (done.load() < 2U) {
+      auto cpu = Fixture::task(false, 64);
+      cpu.registers[0] = data_base;
+      const auto result = fixture.run_on(*engine, cpu, 1u << 20);
+      require(result.reason == ExitReason::system_call);
+      const std::uint64_t value =
+          (cpu.registers[3] << 32U) | cpu.registers[2];
+      require(value >= std::max(last, std::uint64_t{start_low}));
+      require(value <= final_value);
+      last = value;
+      ++reads;
+    }
+  };
+  BigThread first{worker};
+  BigThread second{worker};
+  BigThread third{reader};
+  go = true;
+  first.join();
+  second.join();
+  third.join();
+  require(done == 2 && reads.load() != 0);
+  require(fixture.read32(0) == static_cast<std::uint32_t>(final_value));
+  require(fixture.read32(4) == static_cast<std::uint32_t>(final_value >> 32));
+}
+
 int main() {
   const uml::testing::RuntimeTestRoute runtime_route;
   require(jit_available() == 1);
@@ -1485,6 +1677,8 @@ int main() {
   clrex_ends_its_block(0x1a32'0491);
   flag_setting_middles_fuse(0x1a32'1000);
   atomic_pair_load_matches_semantic(0x1a32'2000);
+  doubleword_runs_fuse(0x1a32'3000);
+  two_threads_count_a_doubleword(0x1a32'4000);
   tracked_variant_fuses_the_run(0x1a32'0492, false);
   tracked_variant_fuses_the_run(0x1a32'0493, true);
   tracked_variant_has_the_blocks_stores(0x1a32'0494);
