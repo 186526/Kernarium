@@ -1197,6 +1197,29 @@
         }
       }
     },
+    "Installed with" : {
+      "comment" : "The label of the menu in the sheet's header that names the tool Andarium was installed with (AltStore, SideStore and so on): it reads before the tool's name, as Installed with SideStore, and is the menu's VoiceOver name.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "インストール方法"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "安装方式"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "安裝方式"
+          }
+        }
+      }
+    },
     "It couldn’t be copied. Check the free space on this %@, then try again." : {
       "comment" : "The text of that alert. The %@ is iPhone or iPad.",
       "localizations" : {
@@ -1404,6 +1427,29 @@
         }
       }
     },
+    "Not chosen" : {
+      "comment" : "The row of that menu that names no tool, the one it starts on, and what the menu shows and VoiceOver reads while no tool is chosen.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未選択"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未选择"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未選擇"
+          }
+        }
+      }
+    },
     "Not supported, not shown" : {
       "comment" : "What a file of the bug report is that is packed in a way this reader does not support, under its name and size.",
       "localizations" : {
@@ -1538,6 +1584,52 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "僅在虛擬機器執行時可用"
+          }
+        }
+      }
+    },
+    "Optional. Choose the tool you installed Andarium with." : {
+      "comment" : "What VoiceOver says after the name of that menu: naming a tool is optional, and Send does not wait for it.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "任意です。Andariumのインストールに使ったツールを選択します。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "可选。选择安装Andarium所用的工具。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "選填。選擇安裝Andarium所用的工具。"
+          }
+        }
+      }
+    },
+    "Other" : {
+      "comment" : "The last row of that menu, for a way of installing Andarium that is none of the tools listed. The tools' own names are never translated.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "その他"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "其他"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "其他"
           }
         }
       }

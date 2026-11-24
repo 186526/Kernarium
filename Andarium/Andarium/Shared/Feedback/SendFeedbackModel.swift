@@ -54,6 +54,10 @@ final class SendFeedbackModel {
 
     /// What is written and attached; `state` adds what the app says live.
     var form: SendFeedbackForm
+    /// The tool the person installed Andarium with, as the picker shows it: the last one chosen on this
+    /// device until another is, nil when none was. It goes into the mail's information block and is
+    /// never needed to send.
+    private(set) var installMethod: SendFeedbackInstallMethod?
     private(set) var thumbnails: [UUID: UIImage] = [:]
     /// The overlay of a file that cannot be used where it is while it is copied;
     /// the sheet draws it over itself. The Simulator preview sets it for a capture.
@@ -102,6 +106,7 @@ final class SendFeedbackModel {
         folder = staging.makeFolder()
         scopes = SendFeedbackScopes(system: app.feedbackServices.files)
         form = SendFeedbackForm(mailAvailable: app.feedbackServices.canSendMail(), running: app.virtualMachineRuns)
+        installMethod = app.feedbackServices.installPreference.method
     }
 
     deinit {
@@ -137,7 +142,17 @@ final class SendFeedbackModel {
     /// The basic information the mail ends with; once the mail is sent, the block it went with.
     var information: SendFeedbackInformation {
         if form.sent, let mailedInformation { return mailedInformation }
-        return app.feedbackInformation()
+        var information = app.feedbackInformation()
+        information.installMethod = installMethod
+        return information
+    }
+
+    /// The person chose how Andarium was installed, or nothing: the block says it and the next sheet offers
+    /// it again. Only the choice is kept on the device; nothing is asked of it before Send.
+    func chooseInstallMethod(_ method: SendFeedbackInstallMethod?) {
+        guard !closed, !form.sent else { return }
+        installMethod = method
+        app.feedbackServices.installPreference.keep(method)
     }
 
     /// Mail can come back when the person adds an account in iOS Settings, and

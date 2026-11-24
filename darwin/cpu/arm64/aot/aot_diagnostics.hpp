@@ -64,6 +64,24 @@ struct Stats final {
 	std::uint64_t mops_slow{};
 	std::uint64_t mops_fault{};
 	std::uint64_t mops_illegal{};
+	/* Page-crossing accesses performed in the refill thunk's frames. */
+	std::uint64_t cross_done{};
+	std::uint64_t svc_exits{};
+	/* Runs of accesses off one base, those that would cross a page and their
+	 * members, in a layout that counts them (rewrite.py --count-runs); in
+	 * one that counts tags (--count-tags) the same three fields hold the
+	 * accesses, the tagged ones and the changes between tagged and
+	 * untagged. */
+	std::uint64_t run_leaders{};
+	std::uint64_t run_crossings{};
+	std::uint64_t run_members{};
+	/* One entry in sixteen is timed by the thread's CPU time: how many were,
+	 * the longest in nanoseconds, and how many took over 50 and 500
+	 * microseconds. */
+	std::uint64_t entry_timed{};
+	std::uint64_t entry_nanos_max{};
+	std::uint64_t entry_over_50us{};
+	std::uint64_t entry_over_500us{};
 	/* What binder lookups answered: hit, uncovered, not_ready, poisoned,
 	 * unverified, no_entry, stale, mutable_page. */
 	std::array<std::uint64_t, 8> finds{};
