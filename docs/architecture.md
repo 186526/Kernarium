@@ -492,9 +492,10 @@ that still misses completes in software with one host compare-and-swap of the
 recorded values. The JIT's semantic path keeps a software reservation (versions
 of 16-byte host granules), so a store to the reserved granule, including the
 kernel's futex and SWP emulation, fails the store-exclusive. The JIT runs an
-A64 or AArch32 pair it fuses on the host's own monitor, and a side exit of a
-fused run rolls back to the guest state at the load-exclusive, which then
-executes on the software reservation; no exit clears the monitor and continues.
+A64 or AArch32 pair it fuses (a doubleword pair included) on the host's own
+monitor, and a side exit of a fused run rolls back to the guest state at the
+load-exclusive, which then executes on the software reservation; no exit clears
+the monitor and continues.
 Only a host interruption of a natively fused pair fails its store-exclusive,
 never systematically, so a loop that meets the architecture's progress
 conditions makes progress. The monitor ends at a store-exclusive, a CLREX, an exception and a
