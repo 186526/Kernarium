@@ -688,6 +688,12 @@ one has no AOT target, and the gadget executor compiles none of its hooks. The
 framework is text and read-only tables only:
 no data segment, no relocation, no executable allocation, so its pages are
 clean and file-backed and one copy serves every process at any load bias.
+The blob's layout is checked twice: the runtime admits its directory once, and
+only for a header, library records and page-digest hash that lie in order
+inside the blob, name only libraries and pages it holds and leave the hash a
+free slot; the artifact check (`verify`) also reads every library's entry
+table, so that no group names code outside its unit. The runtime does not read
+the tables before the guest runs.
 `darwin/cpu/arm64/aot` is a gadget-kind CPU component whose only caller is
 `GadgetExecutor::run_aot`; it includes no engine and reaches memory only
 through the executor's TLB and `StaticGuestMemory::fetch`.
@@ -793,17 +799,44 @@ through the executor's TLB and `StaticGuestMemory::fetch`.
   it misaligned ends the entry after it commits, so the engine's check
   applies to every SP-based access.
 - Exit: whatever the framework does not inline stops with committed state and
-  the engine runs exactly that instruction, so faults, system calls, signals
-  and debugger exits are the engine's own. When such an instruction faults,
+  the engine runs exactly that instruction, so faults, signals and debugger
+  exits are the engine's own. An SVC leaves by an exit of its own, at the next
+  instruction, and the executor reports the system call as the engine's
+  gadget does. When such an instruction faults,
   the engine also runs it again where the guest resumes, without entering
-  rewritten code for it. An entry runs at most the engine's chaining limit, plus one unpaid run of
-  at most `RUN_LIMIT` (32) instructions and two more (the differential test's
-  `entry_bound`), and the executor goes on into the next entry only while
-  nothing the dispatcher checks has changed (the interrupt, mapping and
-  code-change sequences, SVCR, the FPCR trap enables), so interrupts and
-  shootdowns are noticed as they are in the engine. The limit counts
-  instructions, not bytes or time: one memory copy or set is one instruction
-  here as it is in the engine.
+  rewritten code for it. The entries of one dispatch run at most 16384
+  instructions in all (four times the engine's chaining limit of 4096),
+  counted as the budget they paid plus, for each entry, the unpaid run of at
+  most `RUN_LIMIT` (32) instructions it may have started with, and then the
+  last entry's own unpaid run and two more: 16418, the differential test's
+  `entry_bound`, which runs the worst shape (two unpaid prefixes in separate
+  mappings, then a loop) and holds the instructions that ran to it. A call
+  that ran any entry returns to the dispatcher for its poll, whatever it
+  reported, and does not go on into the engine's own block. The
+  executor goes on into the next entry only while nothing
+  the dispatcher checks has changed (the interrupt, mapping and code-change
+  sequences, SVCR, the FPCR trap enables). What waits for the vCPU to return
+  to its dispatcher therefore waits up to that many instructions: interrupt
+  and signal delivery, the quiesce a mapping change or shootdown runs, and the
+  stop token. The limit counts instructions, not bytes or time: one memory
+  copy or set is one instruction here as it is in the engine.
+- Count: the instructions an entry reports are the budget it spent, exact only
+  in the diagnostic layouts that count each instruction. A charge point pays
+  for the run that follows it before the run executes, so an entry that
+  leaves early (a system call, a fault, an instruction the engine steps)
+  reports the paid rest of the run as retired, up to `RUN_LIMIT` for each
+  charge point on its path (a guest `ret` pays 33), and an instruction the
+  engine then steps is counted again by the step. A landing at a word that
+  is not a charge point pays nothing, which leaves the instructions of its
+  run (at most `RUN_LIMIT`) out of the count. A dispatch that ran an entry
+  reports at least one, except one that ends at a stepped instruction that
+  does not retire (a fault, an illegal instruction), which reports what it
+  paid: 0 after an unpaid prefix. One dispatch never reports more than the
+  entry bound. The count ends the dispatch slice (the bound above charges the
+  unpaid runs the count leaves out); single step, signal frames, the
+  exclusive monitor and the guest's timers do not read it, so a difference
+  from the engine's count moves only when the vCPU returns to the dispatcher.
+  The differential test pins the number of each path on which they differ.
 - Admission: an address whose entries keep retiring too few instructions to
   repay the cost of entering and leaving is left to the engine, and is
   entered again from time to time to find out whether it has become worth
@@ -816,14 +849,21 @@ through the executor's TLB and `StaticGuestMemory::fetch`.
   through the executor on a miss (a scalar of more than one byte indexes the
   entry by its last byte and compares the tag with its first, so a page
   crossing misses; a stack access with an immediate offset inside one aligned
-  16-byte granule cannot cross a page and is probed by its first byte);
+  16-byte granule cannot cross a page and is probed by its first byte). A
+  miss on a load or store of general or vector registers (one register or a
+  pair, any offset or writeback) that crosses a page is performed by the
+  host routine from the registers the refill thunk saved, once both pages
+  translate for the access, and the code goes on at the next instruction on
+  the same page; any other crossing access, and one whose pages do not
+  translate, is the engine's;
   ordered accesses, the LSE atomic operations
   and compare-and-swap run as the host's own instruction on naturally aligned
   addresses. Advanced SIMD structure loads and stores (LD1 to LD4, ST1 to
   ST4, the lane forms and LDnR) run as the host's own instruction on the
   host address of the guest bytes when both ends are in pages the probe
-  holds. A page-crossing access, an unaligned address, an SP base, a pair
-  and an exclusive are the engine's. The epilogue of CPY, CPYF and SET (the
+  holds. An unaligned address, an SP base, a pair and an exclusive are the
+  engine's, as is a page-crossing access the refill routine does not
+  perform. The epilogue of CPY, CPYF and SET (the
   engine's option B, `darwin/cpu/arm64/detail/memory_copy_set.hpp`) runs in
   rewritten code for a small forward copy or set inside mapped pages; every
   other case calls the engine's own routine on the same registers. A fault,

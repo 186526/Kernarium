@@ -3440,10 +3440,41 @@ GadgetExecutor::run_block_body(
 #endif
 
 #if UML_AOT
-/* One AOT call runs at most as many instructions as the engine chains
- * between two returns to its dispatcher, which bounds how long a vCPU goes
- * without polling for an interrupt. */
-constexpr std::uint64_t aot_entry_budget = 4096;
+/* The instructions the entry loop runs before it returns to the dispatcher:
+ * four times the engine's chaining limit (4096), counted as the budget the
+ * entries paid plus, for each entry, the unpaid run it may have started with
+ * (RUN_LIMIT, 32: an entry that lands at a word that is not a charge point
+ * pays nothing for the instructions up to the next one). The last entry may
+ * run to the end of what it was given, one unpaid run and two instructions
+ * more, so 16384 + 32 + 2 bounds how long a vCPU goes without polling,
+ * however many entries the loop makes: a call that ran any of them returns
+ * to the dispatcher, whatever it reported, and does not fall through to the
+ * engine's own block. Whatever waits for that return waits
+ * this long: interrupt and signal delivery, the quiesce of a mapping change
+ * or shootdown, and the stop token. 16418 instructions are tens of
+ * microseconds, against the milliseconds of a timer tick or an audio
+ * period.
+ *
+ * The count an entry reports, and so `total` and what the dispatcher sums, is
+ * the budget the entry spent, exact only in the layouts that count each
+ * instruction (UML_AOT_COUNT_RETIRED). A charge point pays for the run that
+ * follows it before the run executes, so an entry that leaves early (a system
+ * call, a fault, an instruction the engine steps) reports the paid rest of
+ * the run as retired, up to RUN_LIMIT for each charge point on its path (a
+ * guest RET pays 33), and an instruction the engine then steps is counted
+ * again by the step. A landing at a word that is not a charge point pays
+ * nothing, which leaves the instructions of its run (at most RUN_LIMIT) out
+ * of the count. A call that ran an entry reports at least one, except one
+ * that ends at a stepped instruction that does not retire (a fault, an
+ * illegal instruction), which reports what it paid: 0 after an unpaid
+ * prefix. One entry of a call may report 0 after an unpaid run. The
+ * count ends the dispatch slice, and nothing the guest can observe reads it,
+ * so a difference from the engine's count moves only the point at which the
+ * vCPU returns to the dispatcher. The differential test pins the number of
+ * each such path. */
+constexpr std::uint64_t aot_entry_budget = 16384;
+/* The unpaid run an entry may start with, rewrite.py's RUN_LIMIT. */
+constexpr std::uint64_t aot_unpaid_run = 32;
 /* Entering and leaving rewritten code costs about what the engine takes for
  * half this many instructions, and an instruction in rewritten code still
  * costs a fraction of an engine instruction, so an entry pays only above the
@@ -3526,7 +3557,15 @@ std::optional<::uml::cpu::EngineEvent> GadgetExecutor::run_aot(
 	 * (cpu.code_sequence_seen) and the loop leaves when either has moved
 	 * since, so a change published after that read cannot go unseen. */
 	arm64::aot::note_run_start();
+	/* What the entries reported, and what they are charged against the
+	 * bound of aot_entry_budget: that and, for each entry, the unpaid run it
+	 * may have started with, and the instructions the engine stepped. */
 	std::size_t total = 0;
+	std::size_t spent = 0;
+	/* Whether an entry ran an instruction (or the engine stepped one) in
+	 * this call; an entry that ends where it began having reported nothing
+	 * did not. */
+	bool advanced = false;
 	const auto first = cpu.pc;
 	for (;;) {
 		/* An open exclusive monitor (the JIT records it in
@@ -3597,20 +3636,37 @@ std::optional<::uml::cpu::EngineEvent> GadgetExecutor::run_aot(
 		cpu.access_fp_state();
 		cpu.gadget_indirect_miss = nullptr;
 		const auto result = arm64::aot::enter(cpu, tlb_, hit,
-			aot_entry_budget - total,
+			aot_entry_budget - spent,
 			aot_->binder.cross(generation, code_changes));
 		total += static_cast<std::size_t>(result.retired);
+		spent += static_cast<std::size_t>(result.retired) + aot_unpaid_run;
 		if (shorty.pc != start) {
 			shorty.pc = start;
 			shorty.streak = 0;
 			shorty.skipped = 0;
 		}
 		if (result.retired < aot_short_entry &&
-		    result.reason != arm64::aot::Reason::step) {
+		    result.reason != arm64::aot::Reason::step &&
+		    result.reason != arm64::aot::Reason::svc) {
 			if (shorty.streak < 255U)
 				++shorty.streak;
 		} else {
 			shorty.streak = 0;
+		}
+		if (result.reason == arm64::aot::Reason::svc) {
+			/* The system call the rewritten code left at: the PC is
+			 * the instruction after it, the way the engine's own
+			 * gadget leaves it, and the SVC has retired. The count is
+			 * the entry's (see aot_entry_budget): a paid run includes
+			 * the call, and a run that nothing paid for reports 0, the
+			 * second of two calls in a row among them, so the call is
+			 * floored at the one instruction it is. */
+			cpu.gadget_indirect_miss = nullptr;
+			executed = total != 0 ? total : 1;
+#if UML_AOT_DIAGNOSTICS
+			diag::note_dispatch(finds, entries);
+#endif
+			return ::uml::cpu::EngineEvent::system_call;
 		}
 		if (result.reason == arm64::aot::Reason::step) {
 			/* The engine runs the one instruction the rewritten code
@@ -3622,6 +3678,8 @@ std::optional<::uml::cpu::EngineEvent> GadgetExecutor::run_aot(
 			const auto event = step_aot(cpu, memory, stepped);
 			arm64::aot::step_end(began);
 			total += stepped;
+			spent += stepped;
+			advanced = true;
 			if (event != ::uml::cpu::EngineEvent::continued) {
 				if (event == ::uml::cpu::EngineEvent::memory_fault)
 					aot_->retry_pc = cpu.pc;
@@ -3651,12 +3709,14 @@ std::optional<::uml::cpu::EngineEvent> GadgetExecutor::run_aot(
 			give_up = diag::EngineReason::no_progress;
 #endif
 			break;
+		} else {
+			advanced = true;
 		}
 		/* What run_block checks on entry is rechecked here before the
 		 * next entry; any change returns to it. */
 		const auto now = darwin_uml_static_vm_execution_context_sequences(
 			execution_context_);
-		if (total >= aot_entry_budget || single_step_ ||
+		if (spent >= aot_entry_budget || single_step_ ||
 		    now.execution_interrupt != 0U ||
 		    now.code_changes != code_changes ||
 		    now.mapping_changes != mapping_changes ||
@@ -3666,7 +3726,12 @@ std::optional<::uml::cpu::EngineEvent> GadgetExecutor::run_aot(
 			break;
 	}
 	if (total == 0) {
-		if (cpu.pc == first) {
+		/* A call that ran nothing leaves the instruction to the engine. One
+		 * that ran unpaid entries (a cycle of them can come back to where
+		 * it began with nothing reported) returns for the dispatcher's poll
+		 * instead: the engine block that would follow runs up to its own
+		 * chain limit more before anything is read. */
+		if (cpu.pc == first && !advanced) {
 #if UML_AOT_DIAGNOSTICS
 			diag::note_engine_dispatch(aot_->binder, generation, first,
 				give_up);

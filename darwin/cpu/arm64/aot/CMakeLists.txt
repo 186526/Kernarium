@@ -201,6 +201,11 @@ if(UML_AOT_SOURCE STREQUAL "image")
         # The default layout is the product's.
         if(UML_AOT_COUNT_RETIRED)
             list(APPEND _uml_aot_generated_args --count-retired)
+            if(UML_AOT_COUNT_RUNS)
+                list(APPEND _uml_aot_generated_args --count-runs)
+            elseif(UML_AOT_COUNT_TAGS)
+                list(APPEND _uml_aot_generated_args --count-tags)
+            endif()
         endif()
         set(_uml_aot_fixture ${_uml_aot_dir}/fixture/libaotfixture.so)
         set(_uml_aot_oat_fixture ${_uml_aot_dir}/fixture/boot-fixture.oat)
@@ -337,7 +342,7 @@ endif()
 # source with them instead (UML_AOT_RUNTIME_TARGET names the one a composition
 # links); tests that exercise the switches use only that one.
 function(_uml_aot_add_runtime TARGET DIAGNOSTICS)
-    add_library(${TARGET} OBJECT aot_runtime.cpp)
+    add_library(${TARGET} OBJECT aot_runtime.cpp aot_cross_access.cpp)
     uml_declare_architecture_target(${TARGET} cpu gadget)
     target_link_libraries(${TARGET}
         PUBLIC uml_arm64_aot_framework
