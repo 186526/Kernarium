@@ -508,7 +508,8 @@ enum Explorer {
         }
         parts.append("p\(media.position != nil)\(media.position?.isAdvancing ?? false)")
         parts.append("pp\(m.personPaused != nil)")
-        parts.append("up\(m.unpaid.flatMap { $0.expires.map { sim.now <= $0 } ?? true ? $0 : nil }.map { "\($0.owed.origin)\($0.owed.target.package.suffix(1))\($0.expires != nil)\(exact(sim.now - $0.at, cap: 11))" } ?? "-")")
+        let ledger = m.ledger.entries.filter { entry in entry.expires.map { sim.now <= $0 } ?? true }
+        parts.append("up\(ledger.isEmpty ? "-" : ledger.map { "\($0.owed.origin)\($0.owed.target.package.suffix(1))\($0.expires != nil)\(exact(sim.now - $0.at, cap: 11))" }.joined(separator: ","))")
         for kind in BackgroundMediaMachine.TimerKind.allCases {
             if let armed = sim.world.timers[kind] { parts.append("t\(kind)\(remaining(armed.due, sim.now))") }
         }

@@ -40,7 +40,7 @@ import Foundation
 ///   command that is queued or does not fit, or a return to the foreground
 ///   carries it on; it ends when it is sent, or when the person asks for a
 ///   Play, the session changes or Android says it no longer plays. A Pause
-///   that the session cannot be asked for stays unpaid until it can (`Unpaid`).
+///   that the session cannot be asked for stays unpaid until it can (`Ledger`).
 /// - A guest paused behind the edge with a card that is kept wakes for a
 ///   remote command and waits `remoteStartWait` for its output.
 /// - A quiesce asked while a resume is outstanding is owed until that resume
@@ -153,16 +153,71 @@ struct BackgroundMediaMachine {
         var endedAt: Double
     }
 
-    /// A Pause that was owed and could not be sent although the guest could
-    /// be asked: the session offered none (yet), or the setting did not pass
-    /// media. It is sent as soon as it can be, and ends only then, or when the
-    /// session stops playing, changes, plays afresh, or the person asks for a
-    /// Play. A route loss that nothing could end expires: it keeps the next
-    /// edge from leaving the guest running for a short while only.
-    struct Unpaid: Equatable, Sendable {
-        var owed: OwedPause
-        var at: Double
-        var expires: Double?
+    /// What the guest owes the media, one claim per session and run: the
+    /// Pause or Stop that an interruption, the route or the person asked for
+    /// and that has not gone out. A claim is sent as soon as the guest can be
+    /// asked and the session offers a way, and ends only then, when the guest
+    /// is paused (the quiesce ends the playback), or when the session stops
+    /// playing, changes, plays afresh, or the person asks for a Play. A route
+    /// loss that nothing could end expires: it keeps the next edge from
+    /// leaving the guest running for a short while only.
+    struct Ledger: Equatable, Sendable {
+        struct Entry: Equatable, Sendable {
+            var owed: OwedPause
+            var at: Double
+            var expires: Double?
+        }
+
+        private(set) var entries: [Entry] = []
+
+        var isEmpty: Bool { entries.isEmpty }
+
+        /// What is owed to `package` (the claims on one session are one).
+        func owed(for package: String?) -> OwedPause? {
+            guard let package else { return nil }
+            return entries.first { $0.owed.target.package == package }?.owed
+        }
+
+        /// Owes `owed`: what is already owed to the same session is one claim
+        /// with it, and the claim that lapses stays so only if every claim in
+        /// it does.
+        mutating func owe(_ owed: OwedPause, at: Double, expires: Double? = nil) {
+            if let index = entries.firstIndex(where: { $0.owed.target == owed.target }) {
+                let known = entries[index]
+                entries[index] = Entry(
+                    owed: known.owed.merged(with: owed), at: min(known.at, at),
+                    expires: known.expires.flatMap { first in expires.map { max(first, $0) } })
+            } else {
+                entries.append(Entry(owed: owed, at: at, expires: expires))
+            }
+        }
+
+        /// A Pause or Stop went out to `package`: nothing more is owed to it.
+        mutating func settle(package: String) {
+            entries.removeAll { $0.owed.target.package == package }
+        }
+
+        /// The guest is paused or ended, or the person asked for a Play:
+        /// nothing is owed to anyone.
+        mutating func discharge() { entries.removeAll() }
+
+        mutating func expire(at now: Double) {
+            entries.removeAll { entry in entry.expires.map { now > $0 } ?? false }
+        }
+
+        /// A frame of Android's session came: what was owed to another
+        /// session, to one that plays afresh or to one that no longer plays is
+        /// no longer owed.
+        mutating func cancel(selected package: String?, playing: Bool, playsAfresh: Bool) {
+            entries.removeAll { $0.owed.target.package != package || playsAfresh || !playing }
+        }
+
+        /// An interruption's claim that was never sent is dropped by its end.
+        mutating func dropInterruption() -> Bool {
+            let before = entries.count
+            entries.removeAll { $0.owed.origin == .interruption }
+            return entries.count != before
+        }
     }
 
     enum Resume: Equatable, Sendable {
@@ -302,8 +357,8 @@ struct BackgroundMediaMachine {
     /// playback a route loss ended: what an interruption does next does not
     /// make it theirs to resume.
     private(set) var personPaused: String?
-    /// What was owed to the media and not paid (`Unpaid`).
-    private(set) var unpaid: Unpaid?
+    /// What was owed to the media and not paid (`Ledger`).
+    private(set) var ledger = Ledger()
 
     private var env = Environment()
     private var now = 0.0
@@ -479,7 +534,7 @@ struct BackgroundMediaMachine {
         out = []
         // A route loss that nothing could end is carried for a short bound,
         // whichever input comes first after it.
-        if let expires = unpaid?.expires, now > expires { unpaid = nil }
+        ledger.expire(at: now)
         switch input {
         case .guestDidStart: guestDidStart()
         case .guestDidEnd: guestDidEnd()
@@ -499,7 +554,7 @@ struct BackgroundMediaMachine {
         case .spaceRetryWake: spaceRetryWake()
         case .look: syncBackgroundMedia()
         }
-        payUnpaid()
+        payLedger()
         media.held = heldPackage
         let effects = out
         out = []
@@ -592,7 +647,7 @@ struct BackgroundMediaMachine {
         else { return false }
         out.append(.dispatch(op, package: package))
         // What ends the playback pays a route loss that was carried.
-        if op == .pause || op == .stop, unpaid?.owed.target.package == package { unpaid = nil }
+        if op == .pause || op == .stop { ledger.settle(package: package) }
         return true
     }
 
@@ -619,13 +674,13 @@ struct BackgroundMediaMachine {
         reason: String, resuming: Int, wait: Bool = true, pause: OwedPause? = nil
     ) -> OwedQuiesce? {
         media.quiesced(at: now)
-        let unpaidBefore = unpaid?.owed
+        let unpaidBefore = ledger.owed(for: media.session?.package)
         setClockPaused(true)
         guard resuming == 0 else {
             beginAssertion(.mediaQuiesce)
             return OwedQuiesce(reason: reason, pause: Self.either(pause, unpaidBefore))
         }
-        unpaid = nil
+        ledger.discharge()
         emitQuiesce(reason: reason, wait: wait)
         return nil
     }
@@ -647,7 +702,7 @@ struct BackgroundMediaMachine {
         resumeFloor = resumeGeneration
         media.reset()
         personPaused = nil
-        unpaid = nil
+        ledger.discharge()
         interruption = .none
         screenTurnedOff = false
         openMicrophone()
@@ -681,7 +736,7 @@ struct BackgroundMediaMachine {
         emitAudio(.front)
         media.reset()
         personPaused = nil
-        unpaid = nil
+        ledger.discharge()
         runGeneration += 1
         resumeFloor = resumeGeneration
         if wasSpacePaused {
@@ -704,7 +759,7 @@ struct BackgroundMediaMachine {
         cancelInterruption()
         media.reset()
         personPaused = nil
-        unpaid = nil
+        ledger.discharge()
         switch run {
         case .foreground(.resuming(let inFlight, let generation, _), let space):
             run = .foreground(resume: .resuming(inFlight: inFlight, generation: generation, owed: nil), space: space)
@@ -834,9 +889,11 @@ struct BackgroundMediaMachine {
     /// Whether a route loss that was not paid still stands for the session
     /// that plays.
     private func unpaidLossStands() -> Bool {
-        guard let unpaid, unpaid.owed.origin == .routeLoss, let session = media.session else { return false }
-        if let expires = unpaid.expires, now > expires { return false }
-        return session.package == unpaid.owed.target.package && session.isPlaying
+        guard let session = media.session, session.isPlaying else { return false }
+        return ledger.entries.contains { entry in
+            entry.owed.origin == .routeLoss && entry.owed.target.package == session.package
+                && entry.expires.map { now <= $0 } ?? true
+        }
     }
 
     private mutating func turnScreenOff() {
@@ -972,7 +1029,7 @@ struct BackgroundMediaMachine {
         endAssertion(.mediaGrace)
         endAssertion(.mediaRemote)
         endAssertion(.mediaQuiesce)
-        unpaid = nil
+        ledger.discharge()
         run = .terminated(inForeground: front, gpuHeld: held)
     }
 
@@ -1022,7 +1079,7 @@ struct BackgroundMediaMachine {
                     let owed = OwedPause(
                         target: Target(package: queued.package, run: runGeneration), origin: .person,
                         ending: queued.command == .stop ? .stop : .pause)
-                    unpaid = Unpaid(owed: Self.either(unpaid?.owed, owed) ?? owed, at: now, expires: nil)
+                    ledger.owe(owed, at: now)
                 }
             }
             if startedEarly { promoteWakingToMedia() } else { armTimer(.remoteStartWait, after: Self.remoteStartWait) }
@@ -1064,7 +1121,7 @@ struct BackgroundMediaMachine {
                 paused = deliver(owed, to: session)
             }
             // What the session offers no way to end stands unpaid.
-            if !paused { unpaid = Unpaid(owed: owed, at: now, expires: nil) }
+            if !paused { ledger.owe(owed, at: now) }
         }
         switch interruption {
         case .awaitingForegroundResume(let recovery, let expected):
@@ -1097,9 +1154,7 @@ struct BackgroundMediaMachine {
         let package = session?.package
         let playsAfresh = !oldPlaying && (session?.isPlaying ?? false)
         if let paused = personPaused, package != paused || playsAfresh { personPaused = nil }
-        if let pending = unpaid, package != pending.owed.target.package || playsAfresh || session?.isPlaying != true {
-            unpaid = nil
-        }
+        ledger.cancel(selected: package, playing: session?.isPlaying == true, playsAfresh: playsAfresh)
         switch interruption {
         case .interrupted(let target):
             if package != target.package || playsAfresh { interruption = .none }
@@ -1148,16 +1203,14 @@ struct BackgroundMediaMachine {
 
     /// What is unpaid is paid as soon as the guest can be asked and the session
     /// offers a way: after any input, whatever it was.
-    private mutating func payUnpaid() {
-        guard let pending = unpaid else { return }
-        if let expires = pending.expires, now > expires {
-            unpaid = nil
-            return
+    private mutating func payLedger() {
+        ledger.expire(at: now)
+        guard guestCanBeAsked, let session = media.session else { return }
+        for entry in ledger.entries
+        where entry.owed.target.package == session.package && entry.owed.target.run == runGeneration
+            && (session.isPlaying || entry.owed.origin == .person) {
+            deliver(entry.owed, to: session)
         }
-        guard guestCanBeAsked, let session = media.session, session.package == pending.owed.target.package,
-              pending.owed.target.run == runGeneration, session.isPlaying || pending.owed.origin == .person
-        else { return }
-        deliver(pending.owed, to: session)
     }
 
     private mutating func audioEvent(_ event: AudioEvent) {
@@ -1229,7 +1282,7 @@ struct BackgroundMediaMachine {
         } else if plays {
             cancelInterruption()
             personPaused = nil
-            unpaid = nil
+            ledger.discharge()
             // A later Play supersedes what was owed to the pause before it.
             switch run {
             case .foreground(.resuming(let inFlight, let generation, _?), let space):
@@ -1373,7 +1426,7 @@ struct BackgroundMediaMachine {
         switch run {
         case .foreground(let resume, .none):
             cancelInterruption()
-            unpaid = nil
+            ledger.discharge()
             out.append(.beginSpacePauser)
             media.quiesced(at: now)
             setClockPaused(true)
@@ -1387,7 +1440,7 @@ struct BackgroundMediaMachine {
             cancelTimer(.outputRecheck)
             endAssertion(.mediaGrace)
             cancelInterruption()
-            unpaid = nil
+            ledger.discharge()
             removeMeasures()
             emitAudio(.paused)
             out.append(.beginSpacePauser)
@@ -1398,7 +1451,7 @@ struct BackgroundMediaMachine {
             cancelTimer(.remoteStartWait)
             endAssertion(.mediaRemote)
             cancelInterruption()
-            unpaid = nil
+            ledger.discharge()
             emitAudio(.paused)
             out.append(.beginSpacePauser)
             media.quiesced(at: now)
@@ -1615,11 +1668,7 @@ struct BackgroundMediaMachine {
         default:
             // A Pause that the session could not be asked for yet is no more
             // sent than one that waits for a resume.
-            if let pending = unpaid, pending.owed.origin == .interruption {
-                unpaid = nil
-                return true
-            }
-            return false
+            return ledger.dropInterruption()
         }
     }
 
@@ -1640,7 +1689,7 @@ struct BackgroundMediaMachine {
             if wasActive, let session, let owed, !endPlayback(of: session), env.mode.passesMediaThrough,
                effectiveRun.allowsMedia {
                 // Nothing could end it: it stands for the next edge.
-                unpaid = Unpaid(owed: owed, at: now, expires: now + Self.carriedLossBound)
+                ledger.owe(owed, at: now, expires: now + Self.carriedLossBound)
             }
         case .backgroundMedia:
             if wasActive, let session, !endPlayback(of: session) {
@@ -1655,7 +1704,7 @@ struct BackgroundMediaMachine {
                 } else {
                     // Nothing can end it: it stands for the next edge. What
                     // was owed before stays owed.
-                    unpaid = Unpaid(owed: owed, at: now, expires: now + Self.carriedLossBound)
+                    ledger.owe(owed, at: now, expires: now + Self.carriedLossBound)
                 }
             }
         case .backgroundWaking(.resuming(let startedEarly, let queue, _, let cancelled), let origin, let wake, let resuming):
