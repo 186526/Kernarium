@@ -359,7 +359,12 @@ JitCompiler::Action JitCompiler::emit_instruction(std::uint32_t instruction, std
       emitter_.store_x(8, 15, offsetof(CpuState, exclusive_value2));
       emitter_.store_x(8, 15, offsetof(CpuState, exclusive_version));
       emitter_.store_w(8, 15, offsetof(CpuState, exclusive_size));
-      return Action::keep_going;
+      /* The monitor is over: the block ends here, so that the executor, which
+       * ends the vCPU's reservation when a block returns, does so before the
+       * code after the CLREX runs, and not as the store-tracked variant the
+       * reservation calls for. A linked successor takes the chain on. */
+      emit_direct_branch(pc + sizeof(std::uint32_t), resulting_count);
+      return Action::terminate;
     }
     if (emit_primary_hint(instruction) ||
         (instruction & 0xffd8'f000U) == 0xd500'2000U)

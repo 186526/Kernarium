@@ -93,15 +93,22 @@ host's own monitor when the words between are at most four register-only
 instructions (move wide, add and subtract, logical, in immediate and register
 forms) and conditional branches that leave the run, and the executor's fetch
 reaches the store (`jit_exclusive_run.hpp` judges the words, one decoder for
-the fetch and for the compiler). Each guest register the run touches has a
-scratch host copy, taken before the load and written back after the store, so
-the host interval holds nothing but the run's own words. A branch that leaves
-discards the attempt: the load-exclusive re-executes on the software
-reservation and the guest takes the branch from there, so no exit clears the
-monitor and continues. The tracked-store variant fuses the same runs and
-records the store's range only after a host store that succeeded. A run the
-decoder or the pool of seven scratch registers cannot take is a block of one
-semantic instruction. `jit_compiler_exclusive_run.cpp` states what fuses.
+the fetch and for the compiler; the fetch reads on across at most one page
+boundary). A pair (LDXP with STXP, eight or sixteen bytes) is one such run over
+two registers. Each guest register the run touches has a scratch host copy,
+taken before the load and written back after the store, so the host interval
+holds nothing but the run's own words; a run may write a register it also
+reads, never the base. A branch that leaves discards the attempt: the
+load-exclusive re-executes on the software reservation and the guest takes the
+branch from there, so no exit clears the monitor and continues. The
+tracked-store variant fuses the same runs and records the store's range only
+after a host store that succeeded. A run the decoder or the pool of seven
+scratch registers cannot take is a block of one semantic instruction.
+`jit_compiler_exclusive_run.cpp` states what fuses.
+
+A CLREX ends its block, so the executor ends the vCPU's software reservation
+before the words after it run, and a fused run's end clears the monitor's key
+with its size.
 
 ## Ahead-of-time code
 
@@ -156,10 +163,14 @@ family's lowering; these contracts span them.
   register of a core register as scratch. An unlinked translation (the
   tracked-store variant, a single instruction) loads at first use and writes
   back at every exit.
-- At the start of a block a load-exclusive, up to four register instructions and
-  the store-exclusive on the same address become one host load-exclusive and
-  store-exclusive, so the guest's monitor is the host's
-  (`a32_compiler_exclusive.cpp` says what fuses and what it declines).
+- At the start of a block a load-exclusive, up to four register instructions
+  (flag-setting forms and ADC, SBC and RSC included) and the store-exclusive on
+  the same address become one host load-exclusive and store-exclusive, so the
+  guest's monitor is the host's; a doubleword run (LDREXD with STREXD) uses a
+  host exclusive pair, and LDREXD followed by CLREX is one atomic host load that
+  opens no reservation. The tracked-store variant fuses the same runs in a
+  window of scratch hosts (`a32_compiler_exclusive.cpp` says what fuses and
+  what it declines).
 - What the lowering declines leaves the block through
   `uml_arm64_jit_a32_execute`, a terminal helper that runs the one instruction
   in the AArch32 semantic library over the TLB, with the library's fault

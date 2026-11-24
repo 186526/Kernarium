@@ -152,10 +152,12 @@ void JitCompiler::emit_misalignment_check(unsigned address, std::size_t alignmen
  * back to the load, whose semantic re-execution arms the monitor afresh. An
  * ordinary store of the guest's own leaves it standing (see the monitor
  * contract in docs/architecture.md); reservation versions fail a
- * store-exclusive that a store to the reserved granule has beaten.
+ * store-exclusive that a store to the reserved granule has beaten. The key
+ * goes with the size: a monitor with no size holds no key.
  */
 void JitCompiler::clear_local_exclusive_monitor() {
     emitter_.store_b(31, 15, offsetof(CpuState, exclusive_size));
+    emitter_.store_x(31, 15, offsetof(CpuState, exclusive_key));
   }
 
 [[nodiscard]] JitCompiler::Action JitCompiler::emit_exclusive_memory(std::uint32_t instruction,

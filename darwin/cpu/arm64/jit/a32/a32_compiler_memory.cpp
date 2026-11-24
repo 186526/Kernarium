@@ -223,9 +223,11 @@ void A32Compiler::track_direct_store(unsigned address, std::size_t size) {
 
 /* Ends the software monitor where the guest's pair ends: a CLREX and the
  * store-exclusive of a fused run. An ordinary store of the guest's own leaves
- * it standing (the monitor contract in docs/architecture.md). */
+ * it standing (the monitor contract in docs/architecture.md). The key goes
+ * with the size: a monitor with no size holds no key. */
 void A32Compiler::clear_exclusive_monitor() {
   emitter_.store_b(31, 15, offsetof(CpuState, exclusive_size));
+  emitter_.store_x(31, 15, offsetof(CpuState, exclusive_key));
 }
 
 // ---------------------------------------------------------------------------
@@ -569,7 +571,9 @@ A32Compiler::Flow A32Compiler::emit_table(const Transfer &transfer) {
 // ---------------------------------------------------------------------------
 // Exclusives.
 
-A32Compiler::Flow A32Compiler::emit_exclusive(const Transfer &) {
+A32Compiler::Flow A32Compiler::emit_exclusive(const Transfer &transfer) {
+  if (try_atomic_pair_load(transfer))
+    return Flow::next;
   return emit_through_helper();
 }
 
