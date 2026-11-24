@@ -146,6 +146,10 @@ struct Sim {
     /// the search, which copies a `Sim` per state.
     var logEffects = false
     var effectLog: [M.Effect] = []
+    /// For the tests of the oracles themselves: effects the next input's
+    /// output is given besides what the machine emitted, so that an oracle is
+    /// judged against an output it must refuse. Empty in the search.
+    var injected: [M.Effect] = []
 
     /// Whether a guest is running that can be asked something: the history
     /// says it lives, the world's effects have not suspended it and no resume
@@ -169,18 +173,32 @@ struct Sim {
         env.displayActive = world.display
         let before = machine
         let askableBefore = askable
+        let spacePausedBefore = world.spacePauser
         // A new kernel runs; the inputs say so, not the machine.
         switch input {
         case .guestDidStart, .guestDidRestart, .guestDidEnd: world.guestSuspended = false
         default: break
         }
-        let effects = machine.handle(input, env: env, at: now)
+        var effects = machine.handle(input, env: env, at: now)
+        if !injected.isEmpty {
+            effects.insert(contentsOf: injected, at: 0)
+            injected = []
+        }
         if logEffects { effectLog += effects }
-        absorb(effects, before: before, input: input, askableBefore: askableBefore)
+        absorb(effects, before: before, input: input, askableBefore: askableBefore, spacePausedBefore: spacePausedBefore)
         return effects
     }
 
-    private mutating func absorb(_ effects: [M.Effect], before: M, input: M.Input, askableBefore: Bool) {
+    /// The session the inputs have selected when this input is taken: the
+    /// frame it carries, or the one the history holds.
+    private func selectedPackage(by input: M.Input) -> String? {
+        if case .mediaSession(let session, _, let run) = input, run == runId { return session?.package }
+        return ghost.frame?.package
+    }
+
+    private mutating func absorb(
+        _ effects: [M.Effect], before: M, input: M.Input, askableBefore: Bool, spacePausedBefore: Bool
+    ) {
         for (index, effect) in effects.enumerated() {
             switch effect {
             case .holdGPU:
@@ -252,7 +270,7 @@ struct Sim {
                 dispatched.append((op, package))
                 if !env.mode.passesMediaThrough { fail("I4: dispatch in a mode that passes nothing") }
                 if !env.run.allowsMedia { fail("I4: dispatch while the run forbids media") }
-                if before.isSpacePaused { fail("I4: dispatch to a guest paused for space") }
+                if spacePausedBefore { fail("I4: dispatch to a guest paused for space") }
                 if !ghost.live { fail("I4: dispatch with no guest") }
                 // The guest can be asked when it was awake before the input or
                 // is awake at the effect (the world's own level, in the
@@ -261,7 +279,7 @@ struct Sim {
                 if !(askableBefore || askable) {
                     fail("I4: dispatch while the guest cannot be asked (suspended \(world.guestSuspended), \(outstanding.count) resumes outstanding)")
                 }
-                if machine.media.session?.package != package { fail("I4: dispatch to a package that is not the session's") }
+                if selectedPackage(by: input) != package { fail("I4: dispatch to a package that is not the session's") }
             }
         }
     }
@@ -522,6 +540,7 @@ enum Explorer {
         parts.append("g\(g.live)\(g.outputRunning)\(g.silent)\(g.personPaused)\(g.beganSinceStart)\(g.cancelSinceBegan)\(g.endedYes)\(sim.observed.paused)\(g.userPlay)\(g.selectedOtherSinceBegan)\(g.beganPackage?.suffix(1) ?? "-")")
         parts.append("ga\(g.anchorMs != nil)\(g.advancing)\(exact(sim.now - g.renewedAt, cap: 26))\(g.outputRunning ? 0 : exact(sim.now - g.stoppedAt, cap: 26))\(exact(sim.now - g.windowFrom, cap: 4))\(g.clock != nil)")
         parts.append("gc\(g.cardPackage?.suffix(1) ?? "-")\(exact(sim.now - g.cardAt, cap: 604))e\(g.endedYes ? exact(sim.now - g.endedAt, cap: 6) : 0)")
+        parts.append("gh\(g.held?.suffix(1) ?? "-")\(g.heldAtEnd)\(g.playSent.map { "\($0.package.suffix(1))\(exact(sim.now - $0.at, cap: 9))" } ?? "-")")
         parts.append("gd\(g.debts.map { "\($0.package.suffix(1))\($0.kind)\($0.undeliverable)\(exact(sim.now - $0.since, cap: 11))" })")
         parts.append("pv\(sim.previous == .aBuffer)")
         return ModelKey(text: parts.joined(separator: "|"))

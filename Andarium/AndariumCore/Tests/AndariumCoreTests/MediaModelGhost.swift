@@ -83,6 +83,9 @@ struct Ghost {
     var endedAt = -1e9
     var beganPackage: String?
     var selectedOtherSinceBegan = false
+    /// The person's Play (or a command that wakes the guest) waits in a wake
+    /// behind the edge: it has not gone out and has not been withdrawn by a
+    /// quiesce, the return to the front or the person's own Pause.
     var userPlay = false
     /// The package whose media sounded last, and when: its card.
     var cardPackage: String?
@@ -123,10 +126,22 @@ struct Ghost {
         return now - renewedAt <= bound || now - stoppedAt <= bound
     }
 
-    /// Whether a Play sent behind the edge still waits for its output.
+    /// Whether a Play sent behind the edge still waits for its output, of the
+    /// session it was sent to: the Play of one session says nothing of the
+    /// playback of another that was selected since.
     func playPending(at now: Double) -> Bool {
-        guard live, !outputRunning, let playSent else { return false }
+        guard live, !outputRunning, let playSent, frame?.package == playSent.package else { return false }
         return now - playSent.at <= Self.playWait
+    }
+
+    /// A Play that went out (an interruption's end, or the person's) is
+    /// spent: it ends the recovery that waited for it, and what the person's
+    /// Play had waiting. A second Play needs a second end.
+    mutating func consumePlay() {
+        userPlay = false
+        endedYes = false
+        held = nil
+        heldAtEnd = false
     }
 
     /// What an interruption pauses: the media that plays on current evidence,
@@ -261,7 +276,9 @@ extension Sim {
             personDebt(mode: before.env.mode, stop: event == .cmdStop, audible: liveBefore)
         case .some(.cmdToggle):
             // What plays is sound that reaches the output: a silent one does
-            // not, and a toggle then asks for the Play.
+            // not, and a toggle then asks for the Play. (A Play pressed in
+            // front goes out at once or goes nowhere: it waits only behind
+            // the edge.)
             if before.ghost.sounds(at: before.now), ghost.frame?.playing == true {
                 // A toggle of what plays asks for a Pause. Where the session
                 // offers none, nothing is sent and nothing is paused: only
@@ -274,18 +291,20 @@ extension Sim {
                 }
             } else {
                 ghost.personPaused = false
-                ghost.userPlay = true
+                ghost.userPlay = wasLive && !before.front
                 ghost.debts.removeAll()
             }
         case .some(.cmdPlay):
             ghost.personPaused = false
-            ghost.userPlay = true
+            ghost.userPlay = wasLive && !before.front
             ghost.debts.removeAll()
         case .some(.cmdNext), .some(.cmdSkip):
-            ghost.userPlay = true
+            ghost.userPlay = wasLive && !before.front
         case .some(.enterForeground):
-            // The wait of a woken guest for its output ends with the return.
+            // The wait of a woken guest for its output ends with the return,
+            // and so does what waited in the wake.
             ghost.playSent = nil
+            ghost.userPlay = false
         case .some(.enterBackground):
             // A recovery that waited for a foreground does not outlive it.
             if before.front { ghost.endedYes = false }
@@ -356,6 +375,8 @@ extension Sim {
                 observed.paused = true
                 ghost.debts.removeAll()
                 ghost.playSent = nil
+                // The guest that is suspended takes nothing more from its wake.
+                ghost.userPlay = false
             default:
                 break
             }

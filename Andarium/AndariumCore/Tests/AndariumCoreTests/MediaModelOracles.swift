@@ -17,7 +17,11 @@ import Foundation
 // compares the output under test with itself (the shape checks of I12, the
 // resume count, the position and the unchanged-state checks) or with the
 // world (I1, I3, the suspension), or selects which events apply (the
-// space-pause refusals, which the shell asks the machine first).
+// space-pause refusals, which the shell asks the machine first). Two of those
+// reads are deliberate: I3's expected level takes the quiesce assertion as the
+// sign of a quiesce that is owed (I8 judges from the inputs when it must be
+// there), and the suspension level the effects build is the physical fact the
+// decision to quiesce is judged against (I10 at the edge, the debts).
 
 enum Oracles {
     enum Cause { case event(Ev), timerFired }
@@ -67,6 +71,7 @@ enum Oracles {
         // An automatic Play is the end of an interruption that paused the
         // session, and only that.
         if hasPlay, !isUserCommand(ev) { checkAutomaticPlay(&after, dispatches: dispatches, cause: "\(ev)") }
+        if hasPlay, isUserCommand(ev) { after.ghost.consumePlay() }
 
         // A route loss while the media plays on current evidence ends it, when
         // the guest can be asked: debts carry what it cannot do now.
@@ -106,6 +111,19 @@ enum Oracles {
             if !after.world.guestSuspended, !owed { after.fail("I8: a background interruption did not quiesce") }
         }
 
+        // I10 at the edge, from the history alone: the guest is kept for
+        // media that plays (sound reaches the output of a session that plays),
+        // unless something owed to the session or a pause for space ends it.
+        // The machine's phase after the edge is not consulted; its effects
+        // are: no quiesce asked, none owed.
+        if ev == .enterBackground, before.front, before.ghost.live, before.env.mode == .media, !before.world.spacePauser,
+           before.ghost.sounds(at: before.now), let frame = before.ghost.frame, frame.playing,
+           !before.ghost.debts.contains(where: { $0.package == frame.package }) {
+            let quiesced = effects.contains { if case .quiesce = $0 { true } else { false } }
+                || after.world.assertions.contains(.mediaQuiesce)
+            if quiesced { after.fail("I10: the edge quiesced a guest whose media plays") }
+        }
+
         // R1: a frame of an earlier run is not current.
         if ev == .staleFrame {
             if !effects.isEmpty || machine.media != before.machine.media { after.fail("R1: a stale frame was taken") }
@@ -136,7 +154,13 @@ enum Oracles {
     private static func checkAutomaticPlay(_ sim: inout Sim, dispatches: [(AndroidMediaOp, String)], cause: String) {
         guard let play = dispatches.first(where: { $0.0 == .play }) else { return }
         let ghost = sim.ghost
-        if ghost.userPlay { return }
+        // The person's Play that waited in a wake goes out as it is: it is
+        // spent, and so is any recovery that waited behind it.
+        if ghost.userPlay {
+            sim.ghost.consumePlay()
+            return
+        }
+        defer { sim.ghost.consumePlay() }
         if !ghost.endedYes { sim.fail("I6: Play (\(cause)) with no interruption end that advised resuming") }
         if ghost.cancelSinceBegan { sim.fail("I5: Play (\(cause)) after a Pause, a Stop or a route loss") }
         if !sim.observed.paused { sim.fail("D2: Play (\(cause)) for an interruption that paused nothing") }
@@ -324,6 +348,10 @@ enum Oracles {
             if let plan = NowPlayingPlan.make(state: m.media, mode: .media, now: sim.now) {
                 if (plan.playback == .playing) != playing { fail("I14: the card and the state disagree on playing") }
                 if plan.rate != rate { fail("I14: the card's rate is \(plan.rate), not \(rate)") }
+            } else if playing, MediaRule.mediaRefusal(of: m.media.session!) == nil {
+                // Sound reaches the output of a session that is local media:
+                // it has its card, whatever the machine's own classifier says.
+                fail("I14: the history says \(frame.package) plays, and no card is offered")
             }
         }
         // And the card is the history's: sound that reached the output, of the
@@ -334,6 +362,12 @@ enum Oracles {
             // A card is never kept that the history never sounded (the model's
             // windows differ by the sound window at most).
             if kept, !expected, !sim.ghost.sounds(at: sim.now) { fail("I14: a card kept for \(session.package) that the history says is gone") }
+            // And the other way: sound that reached the output of this
+            // session within the retention (less the sound window the two
+            // windows may differ by) leaves its card kept.
+            let stands = sim.ghost.cardPackage == session.package
+                && sim.now - sim.ghost.cardAt <= Ghost.cardRetention - Ghost.soundWindow
+            if stands, !kept { fail("I14: the card of \(session.package) is gone, and the history says it sounded \(sim.now - sim.ghost.cardAt) s ago") }
         }
         // I11: a position that does not advance stands still.
         if let position = m.media.position, !position.isAdvancing {

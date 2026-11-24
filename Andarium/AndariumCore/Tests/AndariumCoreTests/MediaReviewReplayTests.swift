@@ -34,6 +34,20 @@ struct MediaReviewReplayTests {
         return sim
     }
 
+    /// What the oracles say when the last event's output also carries
+    /// `injected` (`Sim.injected`): an oracle judged against an output it must
+    /// refuse. The events before it are the machine's own, and clean.
+    private func violations(of events: [Ev], injecting injected: [Sim.M.Effect]) -> [String] {
+        var sim = Sim.started()
+        for (index, event) in events.enumerated() {
+            if index == events.count - 1 { sim.injected = injected }
+            let applied = sim.apply(event)
+            #expect(applied, "\(event) was not applicable")
+            if index < events.count - 1 { #expect(sim.violations.isEmpty, "\(sim.violations) before the injection") }
+        }
+        return sim.violations
+    }
+
     /// The quiesces the machine asked of the runtime, in the effect log.
     private func quiesces(_ sim: Sim) -> Int { quiesces(sim.effectLog) }
 
@@ -734,5 +748,39 @@ struct MediaReviewReplayTests {
                           .resumeReturns, .aSeek])
         // The one Pause is the interruption's own.
         #expect(count(sim, .pause, to: Frames.a) == 1, "a Pause that nothing asked of this playback went out")
+    }
+
+    // MARK: The oracles judge what they must refuse
+
+    /// A Play that went out behind the edge is a playback in flight of that
+    /// session only: the interruption that begins over another session within
+    /// the wait has nothing to pause there, so a Pause to it is nobody's.
+    @Test func finalAPauseToAnotherSessionIsNotAuthorisedByThePendingPlayOfTheFirst() {
+        let events: [Ev] = [.aPlay, .started, .aPause, .enterBackground, .cmdPlay, .resumeReturns, .bPause, .intBegan]
+        #expect(count(replay(events), .pause) == 0, "the machine itself paused the other session")
+        let found = violations(of: events, injecting: [.dispatch(.pause, package: Frames.b)])
+        #expect(!found.isEmpty, "a Pause to a session that was not the pending Play's was accepted")
+    }
+
+    /// An end that sent its Play has spent its claim: the interruption that
+    /// begins next, with the session still reporting paused, paused nothing,
+    /// and its end owes no second Play.
+    @Test func finalASecondPlayAfterTheFirstEndsRecoveryWasSpentIsRefused() {
+        let events: [Ev] = [.aPlay, .started, .intBegan, .aPause, .intEndedYes, .intBegan, .intEndedYes]
+        let sim = replay(events)
+        #expect(count(sim, .play, to: Frames.a) == 1, "the machine itself played twice")
+        let found = violations(of: events, injecting: [.dispatch(.play, package: Frames.a)])
+        #expect(!found.isEmpty, "a second Play for a spent recovery was accepted")
+    }
+
+    /// The person's Play that waited in the wake never went out: the
+    /// interruption's quiesce was owed, the person returned and withdrew it,
+    /// and a Play at the return is the end's, which paused nothing.
+    @Test func finalAPlayAtTheReturnIsNotTheOneThePersonAskedForBehindTheEdge() {
+        let events: [Ev] = [.aPlay, .started, .aPause, .enterBackground, .cmdPlay, .intBegan, .intEndedYes,
+                            .enterForeground, .resumeReturns]
+        #expect(count(replay(events), .play) == 0, "the machine itself played")
+        let found = violations(of: events, injecting: [.dispatch(.play, package: Frames.a)])
+        #expect(!found.isEmpty, "a Play for an interruption that paused nothing was accepted after the person's Play")
     }
 }
