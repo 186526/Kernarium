@@ -183,8 +183,19 @@ public final class PauseController {
     isolated deinit {
         for entry in timerHandles.values { entry.handle.cancel() }
         for handle in assertionHandles.values { handle.cancel() }
-        for continuation in spaceRetries.values { continuation.resume(returning: false) }
+        answerSpaceRetries()
         spaceRetryRequest?.resume(returning: false)
+    }
+
+    /// The retry's wake waits for a resume that the runtime may never return
+    /// (the guest ended meanwhile): a pause that ends answers every wait of
+    /// it, so no retry stays suspended behind a callback that does not come.
+    /// The retry then sees its pause is not its own and returns nil; a
+    /// callback that does come later finds nothing to answer.
+    private func answerSpaceRetries() {
+        let waiting = spaceRetries
+        spaceRetries = [:]
+        for continuation in waiting.values { continuation.resume(returning: false) }
     }
 
     // MARK: Lifecycle
@@ -395,6 +406,7 @@ public final class PauseController {
             space.begin()
         case .endSpacePauser:
             space.end()
+            answerSpaceRetries()
         case .resumeSpacePauser(let generation):
             let finished = spaceResumeFinished
             spaceResumeFinished = nil
@@ -402,6 +414,7 @@ public final class PauseController {
                 self?.resumeFinished(generation)
                 finished?()
             }
+            answerSpaceRetries()
         case .setTrim(let enabled):
             media?.effects.setPageCacheTrimming(enabled)
         case .setThrottle(let enabled):
