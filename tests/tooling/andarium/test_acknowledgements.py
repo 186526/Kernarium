@@ -148,7 +148,7 @@ class TranslatedLibrariesTests(unittest.TestCase):
         self.assertEqual(self.project["parent"], "android")
         self.assertEqual(self.project["requires_framework"], ack.AOT_FRAMEWORK)
         self.assertEqual(self.project["name"], ROW_TITLE)
-        self.assertEqual(len(self.project["texts"]), 30)
+        self.assertEqual(len(self.project["texts"]), 31)
         titles = [notice["title"] for notice in self.project["texts"]]
         self.assertTrue(all(title.strip() for title in titles))
         self.assertEqual(titles, sorted(titles, key=str.lower))
