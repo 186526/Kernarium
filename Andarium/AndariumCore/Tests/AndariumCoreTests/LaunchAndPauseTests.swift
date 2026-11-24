@@ -320,6 +320,39 @@ struct PauseControllerTests {
         #expect(controller.guestIsAwake && told == 1)
     }
 
+    /// The old guest's resume returns after the guest that replaced it started
+    /// awake in front: the machine refuses the completion, and the guest that
+    /// is awake did not just wake, so nobody is told.
+    @Test func anOldGuestsResumeThatReturnsAfterTheNewGuestStartedAwakeSaysNothing() throws {
+        let (controller, effects, _) = try makeController()
+        var told = 0
+        controller.onGuestAwake = { told += 1 }
+        controller.guestDidStart()
+        controller.didEnterBackground()
+        controller.willEnterForeground()
+        let oldResume = effects.pendingResume
+        controller.guestDidEnd()
+        controller.guestDidStart()
+        #expect(controller.guestIsAwake)
+        oldResume?()
+        #expect(controller.guestIsAwake && told == 0, "the new guest was announced awake by the old guest's resume")
+    }
+
+    /// A resume that finishes inside the call that asked for it (the runtime's
+    /// queue may run it at once) is processed behind the edge that asked for
+    /// it, and the guest it leaves awake is announced then, once.
+    @Test func aResumeThatFinishesAtOnceSaysTheGuestIsAwakeOnce() throws {
+        let (controller, effects, _) = try makeController()
+        effects.resumesAtOnce = true
+        var awakeWhenTold: [Bool] = []
+        controller.onGuestAwake = { awakeWhenTold.append(controller.guestIsAwake) }
+        controller.guestDidStart()
+        controller.didEnterBackground()
+        controller.willEnterForeground()
+        #expect(controller.guestIsAwake)
+        #expect(awakeWhenTold == [true], "the guest woke inside the edge and nobody was told")
+    }
+
     @Test func nothingHappensWithoutAGuest() throws {
         let (controller, effects, marker) = try makeController()
         controller.willResignActive()
@@ -666,6 +699,20 @@ struct PauseControllerTests {
         #expect(!controller.guestIsAwake && awakeWhenTold.isEmpty)
         effects.pendingResume?()
         #expect(awakeWhenTold == [true])
+    }
+
+    @Test func aSpaceResumeThatFinishesAtOnceSaysTheGuestIsAwakeOnce() async throws {
+        let (controller, effects, _) = try makeController()
+        effects.readings = Self.still
+        var awakeWhenTold: [Bool] = []
+        controller.onGuestAwake = { awakeWhenTold.append(controller.guestIsAwake) }
+        controller.guestDidStart()
+        controller.beginSpacePause()
+        _ = await controller.settleSpacePause()
+        effects.resumesAtOnce = true
+        #expect(controller.resumeFromSpacePause {})
+        #expect(controller.guestIsAwake)
+        #expect(awakeWhenTold == [true], "the guest woke inside the person's resume and nobody was told")
     }
 
     @Test func aSpacePauseIsResumedOnlyOnce() async throws {

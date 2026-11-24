@@ -330,11 +330,12 @@ public final class PauseController {
 
     // MARK: Carrying out
 
-    /// A resume returned: the machine settles what waited for it, and whoever
-    /// put work off for want of an awake guest is told when the guest is.
+    /// A resume returned: the machine settles what waited for it. Whoever put
+    /// work off for want of an awake guest is told when the completion is
+    /// processed (`step`), not here, where it may only be queued behind the
+    /// input whose effects are still being carried out.
     private func resumeFinished(_ generation: Int) {
         feed(.resumeCompleted(generation: generation))
-        if guestIsAwake { onGuestAwake?() }
     }
 
     private func feed(_ input: BackgroundMediaMachine.Input) {
@@ -362,6 +363,7 @@ public final class PauseController {
 
     private func step(_ input: BackgroundMediaMachine.Input, at now: Double) {
         let deadline = DispatchTime.now() + Self.edgeBudget
+        let wasAwake = machine.guestIsAwake
         let result = machine.handle(input, env: environment(for: input), at: now)
         var waited = false
         for effect in result {
@@ -369,6 +371,10 @@ public final class PauseController {
         }
         // The wait for the screen may have outlasted the sound window.
         if waited { queued.append((.look, media?.now() ?? 0)) }
+        // A completion the machine accepted that leaves the guest of this run
+        // awake, and only that: one of an earlier run changes nothing, and a
+        // guest that was awake already did not just wake.
+        if case .resumeCompleted = input, !wasAwake, machine.guestIsAwake { onGuestAwake?() }
     }
 
     /// Returns whether it waited for the display.
