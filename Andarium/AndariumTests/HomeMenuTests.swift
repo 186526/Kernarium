@@ -128,8 +128,14 @@ struct HomeMenuTests {
         }
         try #require(shown, "the toolbar shows a menu")
         try await Task.sleep(for: .milliseconds(500))
-        let top = ToolbarProbe.elements(in: lease.window)
-        let buttons = top.filter { $0.traits.contains(.button) && $0.top < 100 }
+        // The bar: the band at the top of the window and, where the system stands the bar's buttons
+        // in a column outside the safe area (the folding iPhone's cover: the strip beside the camera,
+        // below the status bar), that column.
+        let window = lease.window
+        let safe = UIAccessibility.convertToScreenCoordinates(window.bounds.inset(by: window.safeAreaInsets), in: window)
+        let top = ToolbarProbe.elements(in: window, above: .infinity)
+            .filter { $0.top < 100 || $0.object.accessibilityFrame.minX >= safe.maxX }
+        let buttons = top.filter { $0.traits.contains(.button) }
         let onMac = ProcessInfo.processInfo.isiOSAppOnMac
         #expect(
             !buttons.isEmpty && buttons.allSatisfy { onMac ? $0.label.lowercased() == "info" : $0.label == "Info" },
