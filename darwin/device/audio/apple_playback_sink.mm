@@ -1459,11 +1459,24 @@ private:
                 const bool changedSince =
                     notifications_->configurationChanged.load(
                         std::memory_order_acquire);
+                // The host paused the output while the thread was at work.
+                const bool cancelled = resumption_->cancelled.load(
+                    std::memory_order_acquire);
                 collectResumption();
                 // An engine that did not start fails the output whatever came
                 // meanwhile: the session the thread took goes back.
                 if (outcome == Resumption::Outcome::engineFailed) {
                     failRecovery(interruptedSince);
+                    return;
+                }
+                // The pause is applied before any of the guest's audio goes
+                // to the player: the plan stops the output and gives the
+                // session back. A pause that has ended since leaves the stream
+                // muted, and the next poll takes the session again.
+                if (cancelled) {
+                    nextHintPoll_ = now;
+                    refresh();
+                    armMute();
                     return;
                 }
                 switch (handback(outcome, interruptedSince, changedSince)) {

@@ -3181,6 +3181,71 @@ void aRecoveryThatFailsDuringANewerInterruptionLeavesThatInterruptionInForce()
     }
 }
 
+/* M5 A recovery the host cancelled by pausing the output, handed back after
+ * the pause was observed, schedules none of the guest's periods and starts no
+ * player: the output goes quiet before the guest's audio is touched. Without
+ * the pause the same recovery plays, which is the control. */
+void aRecoveryThePauseCancelledPlaysNothingWhenItIsHandedBack()
+{
+    for (const bool pause : {true, false}) {
+        routeComesBack();
+        otherAudioPlaying = false;
+        const auto background = std::make_shared<AudioBackground>();
+        DeviceGuest guest(3600, background);
+        check(guest.open(), "the stream opens before the interruption");
+        auto seen = guest.window(500ms, 1000ms);
+        check(seen.playing(), "the stream plays before the interruption",
+            seen.text());
+        otherAudioPlaying = true;
+        postInterruptionBegan();
+        seen = guest.window(400ms, 800ms);
+        check(seen.muted(), "an interruption mutes the stream", seen.text());
+
+        otherAudioPlaying = false;
+        insideHeldActivation = false;
+        letHeldActivationGo = false;
+        holdNextActivation = true;
+        postInterruptionEnded(true);
+        const auto begun = std::chrono::steady_clock::now();
+        while (!insideHeldActivation.load() &&
+            std::chrono::steady_clock::now() - begun < recoveryLimit + 1500ms)
+            guest.pump(20ms);
+        check(insideHeldActivation.load(),
+            "the recovery's activation is under way");
+        const auto before = scheduledPeriods.load();
+        if (pause) {
+            background->setMode(BackgroundMode::paused);
+            guest.pump(150ms);
+        }
+        letHeldActivationGo = true;
+        guest.pump(1500ms);
+        const auto scheduled = scheduledPeriods.load() - before;
+        if (pause) {
+            // The recovery's own silence for the first cycle may reach the
+            // player; none of the guest's periods do.
+            check(scheduled <= 1,
+                "a recovery cancelled by the pause schedules none of the "
+                "guest's periods",
+                std::to_string(scheduled) + " scheduled");
+            seen = guest.window(100ms, 800ms);
+            check(seen.scheduled == 0 && seen.nominal() && guest.errors() == 0,
+                "nothing plays under the pause and the guest keeps its rate",
+                seen.text());
+            background->setMode(BackgroundMode::front);
+            seen = guest.window(1000ms, 1000ms);
+            check(seen.playing(), "the output plays when the pause ends",
+                seen.text());
+        } else {
+            check(scheduled > 4,
+                "control: the same recovery without a pause plays",
+                std::to_string(scheduled) + " scheduled");
+        }
+        guest.close();
+        background->setMode(BackgroundMode::front);
+        guest.pump(200ms);
+    }
+}
+
 /* With no argument every test runs; with names, only those (after the first
  * output's), so that one case can be run alone as often as a flaky one needs. */
 int main(int argc, char** argv)
@@ -3234,6 +3299,7 @@ int main(int argc, char** argv)
         {"aStopThatFollowsAnEndLeavesNoRecoveryForTheHoldToWaitFor", aStopThatFollowsAnEndLeavesNoRecoveryForTheHoldToWaitFor},
         {"aStartThatWaitsOnTheSessionIsRefusedByASecondInterruption", aStartThatWaitsOnTheSessionIsRefusedByASecondInterruption},
         {"aRecoveryThatFailsDuringANewerInterruptionLeavesThatInterruptionInForce", aRecoveryThatFailsDuringANewerInterruptionLeavesThatInterruptionInForce},
+        {"aRecoveryThePauseCancelledPlaysNothingWhenItIsHandedBack", aRecoveryThePauseCancelledPlaysNothingWhenItIsHandedBack},
     };
     @autoreleasepool {
         installHooks();
