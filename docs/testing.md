@@ -468,7 +468,11 @@ mock data, `Andarium` the device application,
 hosted in `Andarium` and runs on an iPad, in the Simulator and as an iPad app on
 an Apple silicon Mac (`xcodebuild test -scheme Andarium -only-testing:AndariumTests
 FEEDBACK_ADDRESS=feedback@example.com FOLLOW_X_HANDLE=example_handle UPDATE_SOURCE_HOST=example.com UPDATE_SOURCE_PATH=/source.json`;
-the scheme without the filter also runs `AndariumUITests`). The scheme runs the
+the scheme without the filter also runs `AndariumUITests`). The Simulator needs
+its `ApplicationAccessibilityEnabled` preference on
+(`xcrun simctl spawn <udid> defaults write com.apple.Accessibility
+ApplicationAccessibilityEnabled -bool true`; a reboot clears it), or the suites
+that read the accessibility tree fail and say so. The scheme runs the
 bundle's suites one at a time, because they share the application's one window
 and its main actor. A row that asserts
 what an iPad app on a Mac does not do (accessibility activation of an alert's
