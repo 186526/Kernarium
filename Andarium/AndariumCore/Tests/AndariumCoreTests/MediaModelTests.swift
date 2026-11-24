@@ -452,7 +452,7 @@ enum Explorer {
         case .foreground(let resume, let space):
             switch resume {
             case .awake: parts.append("Fa\(space)")
-            case .resuming(let n, _, let owed): parts.append("Fr\(n)\(owed.map { "\($0.origin)\($0.target.package.suffix(1))\($0.ending)" } ?? "-")\(space)")
+            case .resuming(let n, _): parts.append("Fr\(n)\(space)")
             }
         case .backgroundPaused(let space, let n, let owed):
             parts.append("P\(space)\(n)\(owed.map { "\($0.reason)\($0.pause.map { "\($0.origin)\($0.target.package.suffix(1))\($0.ending)" } ?? "-")" } ?? "-")")
@@ -509,7 +509,7 @@ enum Explorer {
         parts.append("p\(media.position != nil)\(media.position?.isAdvancing ?? false)")
         parts.append("pp\(m.personPaused != nil)")
         let ledger = m.ledger.entries.filter { entry in entry.expires.map { sim.now <= $0 } ?? true }
-        parts.append("up\(ledger.isEmpty ? "-" : ledger.map { "\($0.owed.origin)\($0.owed.target.package.suffix(1))\($0.expires != nil)\(exact(sim.now - $0.at, cap: 11))" }.joined(separator: ","))")
+        parts.append("up\(ledger.isEmpty ? "-" : ledger.map { "\($0.owed.origin)\($0.owed.target.package.suffix(1))\($0.owed.ending)\($0.expires.map { Int((max($0 - sim.now, 0) * 10).rounded()) } ?? -1)" }.joined(separator: ","))")
         for kind in BackgroundMediaMachine.TimerKind.allCases {
             if let armed = sim.world.timers[kind] { parts.append("t\(kind)\(remaining(armed.due, sim.now))") }
         }

@@ -208,8 +208,11 @@ struct BackgroundMediaMachine {
         /// A frame of Android's session came: what was owed to another
         /// session, to one that plays afresh or to one that no longer plays is
         /// no longer owed.
-        mutating func cancel(selected package: String?, playing: Bool, playsAfresh: Bool) {
-            entries.removeAll { $0.owed.target.package != package || playsAfresh || !playing }
+        @discardableResult
+        mutating func cancel(selected package: String?, playing: Bool, playsAfresh: Bool) -> Bool {
+            let cancelled = entries.filter { $0.owed.target.package != package || playsAfresh || !playing }
+            entries.removeAll { entry in cancelled.contains(entry) }
+            return cancelled.contains { $0.owed.origin == .interruption }
         }
 
         /// An interruption's claim that was never sent is dropped by its end.
@@ -222,7 +225,7 @@ struct BackgroundMediaMachine {
 
     enum Resume: Equatable, Sendable {
         case awake
-        case resuming(inFlight: Int, generation: Int, owed: OwedPause?)
+        case resuming(inFlight: Int, generation: Int)
     }
 
     enum Grace: Equatable, Sendable {
@@ -411,7 +414,7 @@ struct BackgroundMediaMachine {
     /// Resumes asked and not yet returned.
     var resumesInFlight: Int {
         switch run {
-        case .foreground(.resuming(let inFlight, _, _), _): inFlight
+        case .foreground(.resuming(let inFlight, _), _): inFlight
         case .backgroundPaused(_, let resuming, _): resuming
         case .backgroundMedia(_, let resuming): resuming
         case .backgroundWaking(.resuming, _, _, let resuming): resuming + 1
@@ -761,8 +764,6 @@ struct BackgroundMediaMachine {
         personPaused = nil
         ledger.discharge()
         switch run {
-        case .foreground(.resuming(let inFlight, let generation, _), let space):
-            run = .foreground(resume: .resuming(inFlight: inFlight, generation: generation, owed: nil), space: space)
         case .backgroundMedia(let grace, let resuming):
             cancelTimer(.outputRecheck)
             applyMeasures()
@@ -834,9 +835,11 @@ struct BackgroundMediaMachine {
     /// with the Pause carried to its quiesce.
     private mutating func leaveForeground(resume: Resume, space: SpaceState, gpuAlreadyHeld: Bool) {
         var resuming = 0
-        var owed: OwedPause?
-        if case .resuming(let inFlight, _, let pending) = resume { (resuming, owed) = (inFlight, pending) }
-        if space == .none, env.mode == .media, owed == nil {
+        if case .resuming(let inFlight, _) = resume { resuming = inFlight }
+        // A Pause that the guest still owes while it resumes is carried to the
+        // quiesce, and refuses the keep.
+        let owedWhileResuming = resuming > 0 && media.session.flatMap { ledger.owed(for: $0.package) } != nil
+        if space == .none, env.mode == .media, !owedWhileResuming {
             // A route loss that nothing could end is not the media to keep.
             let lost = unpaidLossStands()
             var refused = false
@@ -880,7 +883,7 @@ struct BackgroundMediaMachine {
             // The quiesce ends what plays, and so pays the Pause the guest
             // owed; if the person comes back before it is issued, that Pause
             // is owed again.
-            pending = suspend(reason: "background", resuming: resuming, pause: owed)
+            pending = suspend(reason: "background", resuming: resuming)
         }
         run = .backgroundPaused(space: space, resuming: resuming, owedQuiesce: pending)
         setMarker(true)
@@ -922,7 +925,7 @@ struct BackgroundMediaMachine {
             removeMeasures()
             emitAudio(.front)
             out.append(.releaseGPU)
-            returnToForeground(resuming: resuming, owed: nil)
+            returnToForeground(resuming: resuming)
         case .backgroundWaking(let stage, _, _, let resuming):
             cancelTimer(.remoteStartWait)
             endAssertion(.mediaRemote)
@@ -937,7 +940,8 @@ struct BackgroundMediaMachine {
                 // ended or the Pause waited in its queue.
                 owed = Self.either(cancelled?.pause, queuedEnd(queue))
             }
-            returnToForeground(resuming: outstanding, owed: owed)
+            if let owed { ledger.owe(owed, at: now) }
+            returnToForeground(resuming: outstanding)
         case .backgroundPaused(let space, let resuming, let owedQuiesce):
             var settling: Recovery?
             if case .settlingBackground(let recovery) = interruption {
@@ -952,12 +956,13 @@ struct BackgroundMediaMachine {
             if space == .none {
                 var generation = resumeGeneration
                 var outstanding = resuming
-                var owedPause: OwedPause?
                 if let owedQuiesce {
                     // The guest was never suspended: the resume it waits for
                     // is the only one needed, and what the quiesce stood for
                     // is a Pause that is still owed.
-                    owedPause = owedQuiesce.pause
+                    if let pause = owedQuiesce.pause, ledger.owed(for: pause.target.package) == nil {
+                        ledger.owe(pause, at: now)
+                    }
                     endAssertion(.mediaQuiesce)
                 } else {
                     resumeGeneration += 1
@@ -965,13 +970,13 @@ struct BackgroundMediaMachine {
                     outstanding += 1
                     out.append(.resumeGuest(generation: generation))
                 }
-                run = .foreground(resume: .resuming(inFlight: outstanding, generation: generation, owed: owedPause), space: .none)
+                run = .foreground(resume: .resuming(inFlight: outstanding, generation: generation), space: .none)
                 if let settling { interruption = .awaitingForegroundResume(settling, generation: generation) }
             } else {
                 if resuming == 0 { setMarker(false) }
                 run = .foreground(
                     resume: resuming > 0
-                        ? .resuming(inFlight: resuming, generation: resumeGeneration, owed: nil) : .awake,
+                        ? .resuming(inFlight: resuming, generation: resumeGeneration) : .awake,
                     space: .paused)
             }
         case .foreground, .noGuest(true, _), .terminated:
@@ -987,9 +992,9 @@ struct BackgroundMediaMachine {
 
     /// The guest ran behind the edge: it is back in front as soon as the
     /// resumes still outstanding return.
-    private mutating func returnToForeground(resuming: Int, owed: OwedPause?) {
+    private mutating func returnToForeground(resuming: Int) {
         if resuming > 0 {
-            run = .foreground(resume: .resuming(inFlight: resuming, generation: resumeGeneration, owed: owed), space: .none)
+            run = .foreground(resume: .resuming(inFlight: resuming, generation: resumeGeneration), space: .none)
         } else {
             run = .foreground(resume: .awake, space: .none)
             restoreForegroundMedia()
@@ -1038,16 +1043,16 @@ struct BackgroundMediaMachine {
     private mutating func resumeCompleted(_ generation: Int) {
         guard generation > resumeFloor else { return }
         switch run {
-        case .foreground(.resuming(let inFlight, let latest, let owed), let space):
+        case .foreground(.resuming(let inFlight, let latest), let space):
             let remaining = max(inFlight - 1, 0)
             guard remaining == 0 else {
-                run = .foreground(resume: .resuming(inFlight: remaining, generation: latest, owed: owed), space: space)
+                run = .foreground(resume: .resuming(inFlight: remaining, generation: latest), space: space)
                 return
             }
             run = .foreground(resume: .awake, space: space)
             if space == .none { setClockPaused(false) }
             setMarker(false)
-            if space == .none { settleAfterForegroundResume(latest: latest, owed: owed) }
+            if space == .none { settleAfterForegroundResume(latest: latest) }
             if space == .none { restoreForegroundMedia() }
         case .backgroundWaking(.resuming(let startedEarly, let queue, let autoPlay, let cancelled), let origin, let wake, let resuming):
             guard generation == wake else {
@@ -1112,17 +1117,12 @@ struct BackgroundMediaMachine {
     /// The last foreground resume returned: what the guest owed goes out, and
     /// the Play that an interruption's end waited for if this is the resume it
     /// waited for.
-    private mutating func settleAfterForegroundResume(latest: Int, owed: OwedPause?) {
-        var paused = false
-        if let owed, owed.target.run == runGeneration, let session = media.session,
-           session.package == owed.target.package, session.isPlaying || owed.origin == .person {
-            switch owed.origin {
-            case .interruption, .person, .routeLoss:
-                paused = deliver(owed, to: session)
-            }
-            // What the session offers no way to end stands unpaid.
-            if !paused { ledger.owe(owed, at: now) }
-        }
+    private mutating func settleAfterForegroundResume(latest: Int) {
+        let package = media.session?.package
+        let owed = package.flatMap { ledger.owed(for: $0) }
+        payLedger()
+        // What the session offers no way to end stays in the ledger.
+        let paused = owed != nil && package.flatMap { ledger.owed(for: $0) } == nil
         switch interruption {
         case .awaitingForegroundResume(let recovery, let expected):
             interruption = .none
@@ -1154,7 +1154,12 @@ struct BackgroundMediaMachine {
         let package = session?.package
         let playsAfresh = !oldPlaying && (session?.isPlaying ?? false)
         if let paused = personPaused, package != paused || playsAfresh { personPaused = nil }
-        ledger.cancel(selected: package, playing: session?.isPlaying == true, playsAfresh: playsAfresh)
+        // An interruption whose Pause Android did without paused nothing, and
+        // its end plays nothing.
+        if ledger.cancel(selected: package, playing: session?.isPlaying == true, playsAfresh: playsAfresh),
+           case .interrupted = interruption {
+            interruption = .none
+        }
         switch interruption {
         case .interrupted(let target):
             if package != target.package || playsAfresh { interruption = .none }
@@ -1166,13 +1171,6 @@ struct BackgroundMediaMachine {
         // What was owed to a session is not owed to another, nor to one that
         // plays afresh, nor to one that Android says no longer plays.
         switch run {
-        case .foreground(.resuming(let inFlight, let generation, let owed?), let space):
-            if package != owed.target.package || playsAfresh || session?.isPlaying != true {
-                run = .foreground(resume: .resuming(inFlight: inFlight, generation: generation, owed: nil), space: space)
-                // An interruption whose Pause Android did without paused
-                // nothing, and its end plays nothing.
-                if owed.origin == .interruption, case .interrupted = interruption { interruption = .none }
-            }
         case .backgroundPaused(let space, let resuming, var owedQuiesce?):
             if let pause = owedQuiesce.pause, package != pause.target.package || playsAfresh || session?.isPlaying != true {
                 owedQuiesce.pause = nil
@@ -1285,8 +1283,6 @@ struct BackgroundMediaMachine {
             ledger.discharge()
             // A later Play supersedes what was owed to the pause before it.
             switch run {
-            case .foreground(.resuming(let inFlight, let generation, _?), let space):
-                run = .foreground(resume: .resuming(inFlight: inFlight, generation: generation, owed: nil), space: space)
             case .backgroundPaused(let space, let resuming, var owedQuiesce?) where owedQuiesce.pause != nil:
                 owedQuiesce.pause = nil
                 run = .backgroundPaused(space: space, resuming: resuming, owedQuiesce: owedQuiesce)
@@ -1350,11 +1346,9 @@ struct BackgroundMediaMachine {
         _ session: MediaSession?, _ command: RemoteCommand, _ owed: OwedPause?, offered: Bool
     ) -> Bool {
         switch run {
-        case .foreground(.resuming(let inFlight, let generation, let previous), .none):
+        case .foreground(.resuming, .none):
             guard offered, let owed else { return false }
-            run = .foreground(
-                resume: .resuming(inFlight: inFlight, generation: generation, owed: previous.map { $0.merged(with: owed) } ?? owed),
-                space: .none)
+            ledger.owe(owed, at: now)
             return true
         case .backgroundMedia(_, let resuming) where resuming > 0:
             guard offered, let owed else { return false }
@@ -1430,11 +1424,7 @@ struct BackgroundMediaMachine {
             out.append(.beginSpacePauser)
             media.quiesced(at: now)
             setClockPaused(true)
-            var kept = resume
-            if case .resuming(let inFlight, let generation, _) = resume {
-                kept = .resuming(inFlight: inFlight, generation: generation, owed: nil)
-            }
-            run = .foreground(resume: kept, space: .paused)
+            run = .foreground(resume: resume, space: .paused)
         case .backgroundMedia(_, let resuming):
             cancelTimer(.grace)
             cancelTimer(.outputRecheck)
@@ -1487,11 +1477,11 @@ struct BackgroundMediaMachine {
     private mutating func resumeFromSpacePause() {
         guard canResumeFromSpacePause, case .foreground(let resume, .paused) = run else { return }
         var existing = 0
-        if case .resuming(let inFlight, _, _) = resume { existing = inFlight }
+        if case .resuming(let inFlight, _) = resume { existing = inFlight }
         resumeGeneration += 1
         out.append(.resumeSpacePauser(generation: resumeGeneration))
         run = .foreground(
-            resume: .resuming(inFlight: existing + 1, generation: resumeGeneration, owed: nil), space: .none)
+            resume: .resuming(inFlight: existing + 1, generation: resumeGeneration), space: .none)
     }
 
     /// The pauser's retry wakes the guest before it suspends it again. The
@@ -1504,9 +1494,9 @@ struct BackgroundMediaMachine {
         switch run {
         case .foreground(let resume, .paused):
             var existing = 0
-            if case .resuming(let inFlight, _, _) = resume { existing = inFlight }
+            if case .resuming(let inFlight, _) = resume { existing = inFlight }
             run = .foreground(
-                resume: .resuming(inFlight: existing + 1, generation: resumeGeneration, owed: nil), space: .paused)
+                resume: .resuming(inFlight: existing + 1, generation: resumeGeneration), space: .paused)
         case .backgroundPaused(.paused, let resuming, let owedQuiesce):
             run = .backgroundPaused(space: .paused, resuming: resuming + 1, owedQuiesce: owedQuiesce)
         default:
@@ -1556,18 +1546,18 @@ struct BackgroundMediaMachine {
             } else if let overtaken {
                 interruption = .interrupted(overtaken)
             }
-        case .foreground(.resuming(let inFlight, let generation, let previous), .none):
-            var owed = previous
+        case .foreground(.resuming, .none):
             if let owedPause {
                 // What was owed to the session stays one Pause; the person's
                 // or the route's claim keeps its name, and no recovery is
                 // armed under it.
-                owed = previous.map { $0.merged(with: owedPause) } ?? owedPause
-                if authorised, owed?.origin == .interruption { interruption = .interrupted(owedPause.target) }
+                ledger.owe(owedPause, at: now)
+                if authorised, ledger.owed(for: owedPause.target.package)?.origin == .interruption {
+                    interruption = .interrupted(owedPause.target)
+                }
             } else if let overtaken {
                 interruption = .interrupted(overtaken)
             }
-            run = .foreground(resume: .resuming(inFlight: inFlight, generation: generation, owed: owed), space: .none)
         case .backgroundMedia:
             var armed: Target?
             if wasActive, let session, env.mode.passesMediaThrough {
@@ -1639,7 +1629,7 @@ struct BackgroundMediaMachine {
         case .foreground(.awake, .none), .backgroundMedia:
             interruption = .none
             send(.play, to: target.package)
-        case .foreground(.resuming(_, let generation, _), .none):
+        case .foreground(.resuming(_, let generation), .none):
             interruption = .awaitingForegroundResume(recovery, generation: generation)
         case .backgroundPaused(.none, _, _):
             guard env.mode == .media else {
@@ -1658,9 +1648,6 @@ struct BackgroundMediaMachine {
     /// plays again. Returns whether it was owed.
     private mutating func dropOwedInterruptionPause() -> Bool {
         switch run {
-        case .foreground(.resuming(let inFlight, let generation, let owed?), let space) where owed.origin == .interruption:
-            run = .foreground(resume: .resuming(inFlight: inFlight, generation: generation, owed: nil), space: space)
-            return true
         case .backgroundPaused(let space, let resuming, var owedQuiesce?) where owedQuiesce.pause?.origin == .interruption:
             owedQuiesce.pause = nil
             run = .backgroundPaused(space: space, resuming: resuming, owedQuiesce: owedQuiesce)
@@ -1695,17 +1682,12 @@ struct BackgroundMediaMachine {
             if wasActive, let session, !endPlayback(of: session) {
                 quiesceFromMedia(reason: "route lost", pause: owed)
             }
-        case .foreground(.resuming(let inFlight, let generation, let previous), .none):
+        case .foreground(.resuming, .none):
             if let owed, env.mode.passesMediaThrough {
-                if offers(.pause) || offers(.stop) {
-                    run = .foreground(
-                        resume: .resuming(inFlight: inFlight, generation: generation, owed: previous.map { $0.merged(with: owed) } ?? owed),
-                        space: .none)
-                } else {
-                    // Nothing can end it: it stands for the next edge. What
-                    // was owed before stays owed.
-                    ledger.owe(owed, at: now, expires: now + Self.carriedLossBound)
-                }
+                // What nothing can end stands for the next edge only, and what
+                // was owed before stays owed.
+                let ends = offers(.pause) || offers(.stop)
+                ledger.owe(owed, at: now, expires: ends ? nil : now + Self.carriedLossBound)
             }
         case .backgroundWaking(.resuming(let startedEarly, let queue, _, let cancelled), let origin, let wake, let resuming):
             if startedEarly || wasActive {
