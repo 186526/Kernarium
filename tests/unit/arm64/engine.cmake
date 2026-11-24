@@ -370,9 +370,12 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
     uml_add_arm64_unit_test(jit_a32_control WITHOUT_HARNESS
         OBJECTS ${UML_ARM64_RUNTIME_TEST_OBJECTS})
     # The executor's miss, tracked-store, single-step and fetch-fault paths
-    # in both instruction sets.
+    # in both instruction sets. Its blocks without a saved copy of their words
+    # need the diagnostics variant's saved-word capacity.
     uml_add_arm64_unit_test(jit_executor_paths WITHOUT_HARNESS
-        OBJECTS ${UML_ARM64_RUNTIME_TEST_OBJECTS})
+        OBJECTS ${UML_ARM64_RUNTIME_DIAGNOSTIC_TEST_OBJECTS})
+    target_compile_definitions(uml_arm64_jit_executor_paths_tests PRIVATE
+        UML_JIT_RUNTIME_DIAGNOSTICS=1)
     uml_add_arm64_unit_test(jit_a32_vector WITHOUT_HARNESS
         OBJECTS ${UML_ARM64_COUNTING_RUNTIME_TEST_OBJECTS})
     # The AArch32 instruction corpus (aarch32_corpus/README.md) on the JIT.
@@ -520,6 +523,8 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
             UML_MEMORY_COUNT_AUDIT=1
             AOT_TEST_KERNEL_STACK_BYTES=${_uml_aot_stack_bytes}
             AOT_TEST_COUNT_RETIRED=$<BOOL:${UML_AOT_COUNT_RETIRED}>
+            AOT_TEST_COUNT_RUNS=$<BOOL:${UML_AOT_COUNT_RUNS}>
+            AOT_TEST_COUNT_TAGS=$<BOOL:${UML_AOT_COUNT_TAGS}>
             AOT_TEST_SHARED_VERDICTS=$<BOOL:${UML_AOT_SHARED_VERDICTS}>
             AOT_TEST_LIBRARIES="${_uml_aot_libraries}"
             AOT_TEST_FUNCTIONS="${_uml_aot_functions}"

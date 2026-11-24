@@ -39,6 +39,11 @@ struct JitCacheGeometry final {
 	[[nodiscard]] bool operator==(const JitCacheGeometry &) const noexcept =
 		default;
 	[[nodiscard]] bool valid() const noexcept;
+	/* The saved-word arena: the guest words each cached block keeps to be
+	 * validated exactly after an unrelated code change. It holds the words
+	 * of the blocks translated since the cache was last cleared, so it
+	 * scales with the cache's sets, not with their ways. */
+	[[nodiscard]] std::size_t saved_guest_word_bytes() const noexcept;
 	[[nodiscard]] std::size_t total_bytes() const noexcept;
 	/* The executable memory one executor of this geometry keeps: its code,
 	 * tracked-store and single-instruction arenas, each in whole 16 KiB
@@ -49,6 +54,10 @@ struct JitCacheGeometry final {
 };
 
 inline constexpr unsigned maximum_jit_cache_executors = 64;
+
+/* The saved-word arena's bytes for each cache set. A block is at most 256
+ * bytes of words, and most are a few words. */
+inline constexpr std::size_t saved_guest_word_bytes_per_set = 192U;
 
 /* The storage an executor keeps for the containers of its compilations
  * (CompileArena): charged to every executor's geometry, so it comes out of

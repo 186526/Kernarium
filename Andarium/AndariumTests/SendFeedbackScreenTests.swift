@@ -544,7 +544,7 @@ struct SendFeedbackScreenTests {
             $0.split(separator: ":").first.map(String.init)
         }
         #expect(keys == [
-            "App", "Device", "iOS", "Language", "Virtual machine", "Android", "Running", "Free space", "Thermal state",
+            "App", "Installed with", "Device", "iOS", "Language", "Virtual machine", "Android", "Running", "Free space", "Thermal state",
             "Frame rate limit when hot",
         ])
         #expect(!request.body.contains(NSHomeDirectory()))

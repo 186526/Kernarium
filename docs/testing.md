@@ -492,7 +492,8 @@ fail on it. `SnapshotsModelTests` and `SnapshotWordsTests` check the snapshot
 screens' flows, refusals and words on a fake driver. `SendFeedbackScreenTests`,
 `SendFeedbackStartLogTests` (the sheet's tip and start log during a start),
 `SendFeedbackAskScreenTests` (Send's question about a bug report and the
-pages of its row) and
+pages of its row), `SendFeedbackInstallMethodScreenTests` (the installation
+picker, its mail line and its kept choice) and
 `SendFeedbackFilesScreenTests` (files from Files: the copy-mode picker and its
 copies, kept until their row goes or the sheet closes, the copy of a file that
 cannot be mapped, the access held and stopped once) exist only in a
@@ -746,7 +747,9 @@ the Acknowledgements resource (`andarium-acknowledgements`), the ignore rule tha
 keeps every developer-owned `*.local.xcconfig` of Andarium out of Git
 (`andarium-local-config-ignore`), Send feedback's receiver setting
 (`andarium-feedback-receiver-setting`: the feature in Debug and Release exactly
-when a receiver is named, and never in the preview), the copy-mode document pickers
+when a receiver is named, and never in the preview), the bug report form's
+installation dropdown (`andarium-install-method-form`: the tools of Send
+feedback's installation picker, in its order), the copy-mode document pickers
 (`andarium-document-pickers`), what any archive of Release must satisfy
 beyond its embedded artifacts (`andarium-release-archive`: the profile link to
 X, the Send feedback receiver, the build host's paths and debug map, test bundles and linked test
@@ -924,7 +927,14 @@ blocker in every one of them.
   kernel's write, which names the address or the frame it holds. The runs use the
   product's code layout; `UML_AOT_COUNT_RETIRED=ON` rewrites the libraries to
   count each instruction an entry runs, which checks the budget's bound
-  exactly (`arm64-aot-tools` builds that layout on the generated library in
+  exactly (`UML_AOT_COUNT_RUNS=ON` on top of it also counts the runs of
+  accesses off one base register and those whose bytes cross a page;
+  `UML_AOT_COUNT_TAGS=ON` instead counts the accesses with a tag in the
+  address's top byte and the changes between tagged and untagged; the first
+  access of an entry has no previous one). In these layouts an instruction is
+  counted once, where it completes: one that starts again after the TLB was
+  refilled, and one the engine runs, give back what the entry counted
+  (`arm64-aot-tools` builds that layout on the generated library in
   every run, so it cannot stop assembling unnoticed).
   A generated library holds the forms of the ordered, atomic, memory copy and
   set, and Advanced SIMD structure classes. Each form runs from random

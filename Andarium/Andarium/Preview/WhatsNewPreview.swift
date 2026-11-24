@@ -4,10 +4,11 @@ import AndariumCore
 import UIKit
 
 /// The release notes and the stored record of the preview's What's New
-/// screens. The notes of builds 16, 12, 11 and 9 are the bundled ones; those
-/// of builds 5 and 4 are made up, to stand in for releases a person skipped
-/// (the application bundles notes from build 9 on). A device keeps the record
-/// in its defaults.
+/// screens. The notes of builds 17, 16, 12, 11 and 9 are the bundled ones
+/// (build 17's are the next release's, which a build 16 lists in Info and does
+/// not announce); those of builds 5 and 4 are made up, to stand in for releases
+/// a person skipped (the application bundles notes from build 9 on). A device
+/// keeps the record in its defaults.
 enum WhatsNewPreview {
     /// The build the preview's What's New screens run.
     static let currentBuild = 16

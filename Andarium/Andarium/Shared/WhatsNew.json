@@ -1,5 +1,20 @@
 [
   {
+    "build": 17,
+    "version": "1.2 (17)",
+    "entries": [
+      {
+        "id": "send-feedback",
+        "title": "Send feedback",
+        "text": "Email the developer from the Info menu on Home, or from Settings while the virtual machine runs, with screenshots and a bug report if you like.",
+        "symbol": "envelope.fill",
+        "requirement": {
+          "feature": "sendFeedback"
+        }
+      }
+    ]
+  },
+  {
     "build": 16,
     "version": "1.1 (16)",
     "entries": [
