@@ -469,7 +469,7 @@ enum Explorer {
             case .resuming(let early, let queue, let auto, let cancelled):
                 let ends = cancelled ? "x" : "-"
                 parts.append("Wr\(n)\(early)\(queue.map { "\($0.command)\($0.package.suffix(1))" })\(auto.map { "\($0.target.package.suffix(1))\(exact(sim.now - $0.endedAt, cap: 6))" } ?? "-")\(ends)\(origin)")
-            case .waitingForOutput: parts.append("Ww\(n)\(origin)")
+            case .waitingForOutput(let played): parts.append("Ww\(n)\(origin)\(played)")
             }
         case .terminated: parts.append("T")
         }

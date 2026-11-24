@@ -91,7 +91,7 @@ enum Oracles {
                 after.fail("N11: BUFFERING then a route loss sent no Pause")
             }
         }
-        if ev == .intBegan, !before.ghost.evidence(at: before.now), dispatches.contains(where: { $0.0 == .pause }) {
+        if ev == .intBegan, !before.ghost.pausable(at: before.now), dispatches.contains(where: { $0.0 == .pause }) {
             after.fail("I9: an interruption with no current evidence paused the session")
         }
 

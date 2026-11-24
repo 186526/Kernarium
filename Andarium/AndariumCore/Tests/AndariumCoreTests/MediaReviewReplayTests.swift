@@ -479,6 +479,46 @@ struct MediaReviewReplayTests {
         #expect(count(sim, .pause, to: Frames.a) == 1, "the person's Pause did not reach the playing session")
     }
 
+    /// W1, found at depth 7 once an interruption held the card of a session
+    /// that only buffered: a second interruption that begins while the guest
+    /// that an interruption's end woke waits for the output of the Play that
+    /// went out pauses that Play, and its own end may play again.
+    @Test func w1AnInterruptionOverTheRecoveryPlayThatWaitsForItsOutputPausesIt() {
+        for events in [
+            [Ev.aBuffer, .intBegan, .enterBackground, .intEndedYes, .wait06, .resumeReturns, .intBegan],
+            [.aPlay, .started, .enterBackground, .intBegan, .intEndedYes, .wait06, .resumeReturns, .intBegan],
+        ] {
+            let sim = replay(events)
+            #expect(count(sim, .play, to: Frames.a) == 1, "the recovery's Play did not go out")
+            #expect(count(sim, .pause, to: Frames.a) == 2, "the second interruption did not pause the Play in flight")
+            if case .interrupted = sim.machine.interruption {} else { Issue.record("the second interruption holds no claim") }
+        }
+    }
+
+    /// W1, the other half: a woken guest whose recovery was too old for its
+    /// Play has no playback in flight, and an interruption pauses nothing.
+    @Test func w1AnInterruptionOverAWakeWhoseRecoveryWasTooOldPausesNothing() {
+        let sim = replay([.aBuffer, .intBegan, .enterBackground, .intEndedYes, .wait15, .resumeReturns, .intBegan])
+        #expect(count(sim, .play, to: Frames.a) == 0)
+        #expect(count(sim, .pause, to: Frames.a) == 1, "a Pause went out for a playback nothing asked for")
+    }
+
+    /// W2, found at depth 7: the person's Play (or a toggle that plays) ends
+    /// the claim of the interruption whose recovery waits in the wake, though
+    /// the setting meanwhile passes nothing to Android.
+    @Test func w2APersonsPlayEndsTheRecoveryThatWaitsInTheWakeWhateverTheSetting() {
+        let sim = replay([.aPlay, .intBegan, .enterBackground, .intEndedYes, .wait06, .modePause, .cmdToggle])
+        #expect(sim.machine.heldPackage == nil, "the card is still held for an interruption that was ended by the person")
+    }
+
+    /// W3, found at depth 7: a Play of the person that waits in the wake for a
+    /// session that is no longer the selected one is nothing for an
+    /// interruption to claim; the session selected again later is not held.
+    @Test func w3AnInterruptionClaimsOnlyAQueuedPlayOfTheSelectedSession() {
+        let sim = replay([.aPlay, .intBegan, .enterBackground, .cmdPlay, .bPause, .intBegan, .aPause])
+        #expect(sim.machine.heldPackage == nil, "an interruption holds a session that nothing paused for it")
+    }
+
     // MARK: Found by the long random walks
 
     @Test func soakAPauseAskedTwiceWhileTheGuestWakesGoesOutOnce() {

@@ -249,8 +249,9 @@ struct BackgroundMediaMachine {
         /// meanwhile: the completion pays what the ledger owes, pauses the
         /// guest, and the commands behind it never go out.
         case resuming(startedEarly: Bool, queue: [PendingCommand], autoPlay: Recovery?, cancelled: Bool)
-        /// The commands went out; the output has `remoteStartWait`.
-        case waitingForOutput
+        /// The commands went out; the output has `remoteStartWait`. `played`
+        /// says that a Play went out, so that the session is about to play.
+        case waitingForOutput(played: Bool)
     }
 
     /// What an interruption's end may do, and the one place it is recorded.
@@ -1072,7 +1073,7 @@ struct BackgroundMediaMachine {
                 return
             }
             if resuming == 0 { setClockPaused(false) }
-            run = .backgroundWaking(stage: .waitingForOutput, origin: origin, generation: wake, resuming: resuming)
+            run = .backgroundWaking(stage: .waitingForOutput(played: false), origin: origin, generation: wake, resuming: resuming)
             if cancelled {
                 // Only the session that was ended is ended again: another
                 // that plays now is none of this wake's business.
@@ -1083,10 +1084,16 @@ struct BackgroundMediaMachine {
                 quiesceFromWaking(reason: "media did not start")
                 return
             }
+            var played = false
             if let autoPlay, recoveryStands(autoPlay), media.cardIsKept(at: now) {
-                send(.play, to: autoPlay.target.package)
+                played = send(.play, to: autoPlay.target.package)
             }
-            for queued in queue { send(queued.command, to: queued.package) }
+            for queued in queue where send(queued.command, to: queued.package) {
+                if queued.command == .play || queued.command == .togglePlayPause { played = true }
+            }
+            if played {
+                run = .backgroundWaking(stage: .waitingForOutput(played: true), origin: origin, generation: wake, resuming: resuming)
+            }
             if startedEarly { promoteWakingToMedia() } else { armTimer(.remoteStartWait, after: Self.remoteStartWait) }
         case .backgroundPaused(let space, let resuming, let owedQuiesce):
             let remaining = max(resuming - 1, 0)
@@ -1100,9 +1107,9 @@ struct BackgroundMediaMachine {
             let remaining = max(resuming - 1, 0)
             run = .backgroundMedia(grace: grace, resuming: remaining)
             if remaining == 0 { setClockPaused(false) }
-        case .backgroundWaking(.waitingForOutput, let origin, let wake, let resuming):
+        case .backgroundWaking(.waitingForOutput(let played), let origin, let wake, let resuming):
             let remaining = max(resuming - 1, 0)
-            run = .backgroundWaking(stage: .waitingForOutput, origin: origin, generation: wake, resuming: remaining)
+            run = .backgroundWaking(stage: .waitingForOutput(played: played), origin: origin, generation: wake, resuming: remaining)
             if remaining == 0 { setClockPaused(false) }
         default:
             break
@@ -1277,7 +1284,13 @@ struct BackgroundMediaMachine {
             cancelInterruption()
             personPaused = nil
             ledger.discharge()
-            // A later Play supersedes what was owed to the pause before it.
+            // The person's Play replaces the one that waited in the wake for an
+            // interruption's end, whether or not it can be passed on.
+            if case .backgroundWaking(.resuming(let startedEarly, let queue, .some, let cancelled), let origin, let wake, let resuming) = run {
+                run = .backgroundWaking(
+                    stage: .resuming(startedEarly: startedEarly, queue: queue, autoPlay: nil, cancelled: cancelled || queue.isEmpty),
+                    origin: origin, generation: wake, resuming: resuming)
+            }
         }
         guard env.mode.passesMediaThrough, let session = media.session else { return }
         switch run {
@@ -1554,17 +1567,23 @@ struct BackgroundMediaMachine {
                 if !cancelled {
                     if let autoPlay {
                         armed = autoPlay.target
-                    } else if let play = queue.first(where: { $0.command == .play || $0.command == .togglePlayPause }) {
+                    } else if let play = queue.first(where: {
+                        ($0.command == .play || $0.command == .togglePlayPause) && $0.package == session?.package
+                    }) {
+                        // A Play for a session that is not the selected one
+                        // goes nowhere when the wake completes.
                         armed = Target(package: play.package, run: runGeneration)
                     }
                     // The Play that waits was not sent: the quiesce the wake
                     // owes is all that pauses the guest.
                     awaitsQuiesce = armed != nil
                 }
-            case .waitingForOutput:
+            case .waitingForOutput(let played):
                 if let session, env.mode.passesMediaThrough {
+                    // A guest woken for this session's recovery whose Play went
+                    // out has a playback in flight to pause.
                     var woken = false
-                    if case .interruption(let package) = origin { woken = package == session.package }
+                    if case .interruption(let package) = origin { woken = package == session.package && played }
                     if wasActive || woken {
                         send(.pause, to: session.package)
                         if session.package != personPaused { armed = Target(package: session.package, run: runGeneration) }

@@ -93,12 +93,18 @@ struct Ghost {
     /// interruption ended advising to resume while it held it.
     var held: String?
     var heldAtEnd = false
+    /// A Play that an interruption's end sent behind the edge, and when: the
+    /// session is about to play until the output answers or `playWait` ends.
+    var playSent: (package: String, at: Double)?
 
     static let duration = 3_600_000.0
     static let soundWindow = 3.0
     static let cardRetention = 600.0
     /// How old the end of an interruption may be when its Play is sent.
     static let recoveryAge = 5.0
+    /// How long a woken guest has to start the output of the Play it was woken
+    /// for.
+    static let playWait = 8.0
 
     func positionMs(at now: Double) -> Double? {
         guard let anchorMs else { return nil }
@@ -116,6 +122,17 @@ struct Ghost {
         let bound = frame.waiting ? 25.0 : 10.0
         return now - renewedAt <= bound || now - stoppedAt <= bound
     }
+
+    /// Whether a Play sent behind the edge still waits for its output.
+    func playPending(at now: Double) -> Bool {
+        guard live, !outputRunning, let playSent else { return false }
+        return now - playSent.at <= Self.playWait
+    }
+
+    /// What an interruption pauses: the media that plays on current evidence,
+    /// and the playback a Play behind the edge has asked for and not yet
+    /// started.
+    func pausable(at now: Double) -> Bool { evidence(at: now) || playPending(at: now) }
 
     /// Whether sound reaches the output at `now`.
     func sounds(at now: Double) -> Bool {
@@ -182,7 +199,7 @@ extension Sim {
             ghost.beganPackage = ghost.frame?.package
             ghost.selectedOtherSinceBegan = false
             observed.paused = false
-            if wasLive, before.env.mode == .media, before.ghost.evidence(at: before.now),
+            if wasLive, before.env.mode == .media, before.ghost.pausable(at: before.now),
                let frame = ghost.frame, frame.offersPause {
                 // An interruption pauses what plays on current evidence and
                 // offers a Pause, whoever paused it before (the frame may not
@@ -190,7 +207,7 @@ extension Sim {
                 ghost.debts.append(Debt(package: frame.package, kind: .interruption, needs: .pause, since: now, undeliverable: false))
                 // What the interruption paused it holds, unless the person had.
                 ghost.held = ghost.personPaused ? nil : frame.package
-            } else if wasLive, before.env.mode == .media, before.ghost.evidence(at: before.now), let frame = ghost.frame {
+            } else if wasLive, before.env.mode == .media, before.ghost.pausable(at: before.now), let frame = ghost.frame {
                 // A session that offers no Pause is paused by the quiesce of a
                 // guest behind the edge; it is held all the same.
                 ghost.held = ghost.personPaused ? nil : frame.package
@@ -301,6 +318,12 @@ extension Sim {
             ghost.cardPackage = package
             ghost.cardAt = now
         }
+        // A Play that the machine sent for an interruption's end, behind the
+        // edge, is a playback in flight; a guest that is quiesced, or one that
+        // starts, ends, or restarts, has none.
+        if !ghost.userPlay, !before.front, ghost.live {
+            for case .dispatch(.play, let package) in effects { ghost.playSent = (package, now) }
+        }
         settleDebts(effects)
     }
 
@@ -326,6 +349,7 @@ extension Sim {
             case .quiesce, .beginSpacePauser:
                 observed.paused = true
                 ghost.debts.removeAll()
+                ghost.playSent = nil
             default:
                 break
             }
