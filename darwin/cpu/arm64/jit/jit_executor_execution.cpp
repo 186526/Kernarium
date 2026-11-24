@@ -597,6 +597,10 @@ void JitExecutor::Implementation::reconcile_reservation(CpuState &cpu) noexcept 
         &cpu, std::memory_order_seq_cst);
     return;
   }
+  /* No size, no key: whatever ended the monitor without the key (the
+   * generated code ends it with both), a vCPU that holds no monitor holds
+   * none visible to what asks. */
+  cpu.exclusive_key = 0;
   if (store_participant_.reservation_cpu.load(
           std::memory_order_seq_cst) != &cpu)
     return;

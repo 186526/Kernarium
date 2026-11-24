@@ -494,6 +494,50 @@ void faults_are_the_semantic_paths(bool tracked) {
 }
 
 /*
+ * The monitor ends as a whole. A fused run replaces the software reservation
+ * an unfused load-exclusive opened before it, and ends it with its store, so
+ * the vCPU is left with no size and no key: nothing that asks whether the
+ * vCPU holds a monitor (the executor's reconciliation, an entry into
+ * ahead-of-time code) may meet a stale one. A key with no size is cleared at
+ * the next return to the executor whatever left it.
+ */
+void a_fused_run_ends_the_whole_monitor(bool tracked) {
+  Machine machine{static_cast<unsigned long>(tracked ? 10'511U : 10'510U),
+                  0x3c0'0000U, tracked};
+  machine.code(0, {shape_j1.words[0], shape_j1.words[1], shape_j1.words[2],
+                   shape_j1.words[3], shape_j1.words[4], system_call});
+  /* An unfused load-exclusive: the word after it is no word of a run. */
+  machine.code(0x200, {load_exclusive(3, false, 5, 6), load_x(7, 6),
+                       system_call});
+  machine.put(machine.data(), 0U);
+  machine.begin();
+  auto cpu = start(machine.base() + 0x200U,
+                   {{6, machine.data()}, {19, machine.data()}});
+  std::size_t executed = 0;
+  require(machine.block(cpu, executed) == EngineEvent::continued);
+  require(executed == 1U && cpu.exclusive_size == 8U &&
+          cpu.exclusive_key != 0U);
+  cpu.pc = machine.base();
+  require(machine.block(cpu, executed) == EngineEvent::continued);
+  require(executed >= 5U);
+  require(cpu.exclusive_size == 0U && cpu.exclusive_key == 0U);
+  machine.end();
+}
+
+void a_stale_key_is_cleared_on_return(bool tracked) {
+  Machine machine{static_cast<unsigned long>(tracked ? 10'513U : 10'512U),
+                  0x3c4'0000U, tracked};
+  machine.code(0, {nop, nop, system_call});
+  machine.begin();
+  auto cpu = start(machine.base(), {});
+  cpu.exclusive_key = machine.base() + page;
+  std::size_t retired = 0;
+  require(machine.run(cpu, retired) == EngineEvent::system_call);
+  require(cpu.exclusive_size == 0U && cpu.exclusive_key == 0U);
+  machine.end();
+}
+
+/*
  * Every class of word a run may hold, against the semantic path: the same
  * program and state run once through the fused block and once single-stepped,
  * and the registers, the flags and the memory must agree. A side exit is taken
@@ -658,6 +702,8 @@ int main() {
     a_run_beyond_the_pool_declines(tracked);
     faults_are_the_semantic_paths(tracked);
     every_word_class_matches_the_semantic_path(tracked);
+    a_fused_run_ends_the_whole_monitor(tracked);
+    a_stale_key_is_cleared_on_return(tracked);
   }
   return 0;
 }

@@ -892,6 +892,95 @@ void ordinary_store_beats_the_reservation(unsigned long generation) {
   require(fixture.read32(0) == 20000);
 }
 
+
+/* ---- The monitor ends as a whole, and CLREX ends the block --------------- */
+
+constexpr std::uint32_t arm_clrex = 0xf57f'f01fU;
+constexpr std::uint32_t arm_ldr_r5_r0 = 0xe590'5000U; // ldr r5, [r0]
+
+/* One block of an executor over `fixture`'s address space. */
+struct Stepper final {
+  Stepper(Fixture &fixture, std::uint64_t pc)
+      : generation{fixture.generation()} {
+    require(executor.begin_execution(generation, pc));
+  }
+  ~Stepper() { executor.end_execution(); }
+  EngineEvent block(arm64::CpuState &cpu) {
+    executed = 0;
+    return executor.run_a32_block(cpu, memory, generation, executed);
+  }
+  ::uml::cpu::arm64::JitExecutor executor;
+  ::uml::memory::StaticGuestMemory memory;
+  unsigned long generation;
+  std::size_t executed{};
+};
+
+/* The words that end the monitor name the key as well as the size: a store of
+ * zero to each. */
+[[nodiscard]] bool clears_the_key(const std::vector<std::uint32_t> &words) {
+  constexpr std::uint32_t clear_key =
+      0xf900'0000U |
+      static_cast<std::uint32_t>(offsetof(arm64::CpuState, exclusive_key) / 8U)
+          << 10U |
+      (15U << 5U) | 31U; // str xzr, [x15, #exclusive_key]
+  for (const auto word : words)
+    if (word == clear_key)
+      return true;
+  return false;
+}
+
+/* An unfused load-exclusive opens a software reservation, which a CLREX
+ * ends; the store of a fused run ends the monitor too. Whichever ends it, the
+ * vCPU is left with no size and no key. */
+void monitor_ends_as_a_whole(unsigned long generation) {
+  Fixture fixture{generation};
+  constexpr std::size_t clrex_offset = 0x40;
+  constexpr std::size_t loop_offset = 0x80;
+  constexpr int loop_word = loop_offset / 4;
+  // The word after the load is no word of a run: the load is one helper.
+  fixture.code32(0, {arm_ldrex_r2, arm_ldr_r5_r0, arm_svc});
+  fixture.code32(clrex_offset, {arm_clrex, arm_svc});
+  fixture.code32(loop_offset,
+                 {arm_ldrex_r2, arm_add_r2_1, arm_strex_r3_r2, arm_cmp_r3_0,
+                  arm_branch(ne, loop_word + 4, loop_word), arm_svc});
+  fixture.data32(0, 5);
+
+  // The generated code ends the key with the size, in both.
+  std::vector<std::byte> bytes(2 * 4);
+  fixture.read_code(clrex_offset, bytes);
+  require(clears_the_key(::uml::cpu::arm64::jit::testing::compile_a32_block(
+                             key::a32_key(code_base + clrex_offset), bytes)
+                             .code.words));
+  bytes.resize(6 * 4);
+  fixture.read_code(loop_offset, bytes);
+  const auto fused = ::uml::cpu::arm64::jit::testing::compile_a32_block(
+      key::a32_key(code_base + loop_offset), bytes);
+  require(fused.code.guest_instructions == 5U && clears_the_key(fused.code.words));
+
+  auto cpu = Fixture::task(false);
+  cpu.registers[0] = data_base;
+  Stepper stepper{fixture, cpu.pc};
+  // A reservation, ended by CLREX.
+  require(stepper.block(cpu) == EngineEvent::continued);
+  require(stepper.executed == 1U && cpu.exclusive_size == 4U &&
+          cpu.exclusive_key != 0U);
+  cpu.pc = key::a32_key(code_base + clrex_offset);
+  const auto cleared = stepper.block(cpu);
+  require(cleared == EngineEvent::continued ||
+          cleared == EngineEvent::system_call);
+  require(cpu.exclusive_size == 0U && cpu.exclusive_key == 0U);
+  // The host store may fail now and then, as any may; each attempt ends the
+  // monitor whether it did or not.
+  for (unsigned attempt = 0; attempt < 16U && fixture.read32(0) != 6U;
+       ++attempt) {
+    cpu.pc = key::a32_key(code_base + loop_offset);
+    require(stepper.block(cpu) == EngineEvent::continued);
+    require(stepper.executed == 5U);
+    require(cpu.exclusive_size == 0U && cpu.exclusive_key == 0U);
+  }
+  require(fixture.read32(0) == 6U);
+}
+
 } // namespace
 
 int main() {
@@ -917,6 +1006,7 @@ int main() {
   two_threads_count_exactly(0x1a32'0407);
   two_threads_through_kuser_cmpxchg(0x1a32'040a);
   ordinary_store_beats_the_reservation(0x1a32'0408);
+  monitor_ends_as_a_whole(0x1a32'0490);
   std::puts("arm64-jit-a32-exclusive: ok");
   return 0;
 }
