@@ -798,6 +798,17 @@ class ProducerTests(unittest.TestCase):
             plain.release, plain_staging, json.loads((plain.release / "release-manifest.json").read_text()))
         self.assertFalse((plain_staging / "root").exists())
 
+    def test_the_manifest_names_a_boot_option_only_where_the_image_takes_it(self) -> None:
+        carried = ["SYSTEM/build.prop", "SYSTEM_EXT/etc/init/kernarium_safe_mode.rc"]
+        self.assertEqual(release_common.boot_options_of(carried), ["safe_mode"])
+        self.assertEqual(release_common.boot_options_of(iter(carried)), ["safe_mode"])
+        # An image without the file claims nothing, whatever else it holds: the key is then left out.
+        for entries in ([], ["SYSTEM/build.prop"], ["SYSTEM/etc/init/kernarium_safe_mode.rc"],
+                        ["VENDOR/etc/init/kernarium_safe_mode.rc", "SYSTEM_EXT/etc/init/kernarium_safe_mode.rc/"]):
+            self.assertEqual(release_common.boot_options_of(entries), [], entries)
+        self.assertEqual(
+            release_common.BOOT_OPTION_ENTRIES, {"safe_mode": "SYSTEM_EXT/etc/init/kernarium_safe_mode.rc"})
+
     def test_the_publisher_needs_root_files_or_an_explicit_choice_not_to(self) -> None:
         base = [
             "--aosp-source", "/a", "--kernel-artifact", "/k", "--target-files", "/t", "--disk-dir", "/d",

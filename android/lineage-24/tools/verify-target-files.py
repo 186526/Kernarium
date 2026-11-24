@@ -208,6 +208,21 @@ VENDOR_MULTILIB_PROPERTIES = {
 }
 
 
+# "Start in safe mode": the host passes androidboot.kernarium.safe_mode=1 on the first boot of a run
+# (ro.boot.kernarium.safe_mode in the guest), and one platform init file turns it into ro.sys.safemode, which
+# is Android's own safe-mode switch and the property Magisk reads to turn its modules and Zygisk off. It is a
+# system_ext file because ro.sys.safemode is a system-internal property that vendor_init may not set. The file
+# is exactly one action, and nothing else sets the property: an image that set it always would be in safe
+# mode at every boot.
+SAFE_MODE_RC = "SYSTEM_EXT/etc/init/kernarium_safe_mode.rc"
+SAFE_MODE_PROPERTY = "ro.sys.safemode"
+SAFE_MODE_ARGUMENT_PROPERTY = "ro.boot.kernarium.safe_mode"
+SAFE_MODE_LINES = [
+    f"on early-init && property:{SAFE_MODE_ARGUMENT_PROPERTY}=1",
+    f"setprop {SAFE_MODE_PROPERTY} 1",
+]
+
+
 REQUIRED_ENTRIES = {
     "VENDOR/bin/hw/android.hardware.sensors-service.multihal",
     "VENDOR/etc/sensors/hals.conf",
@@ -273,6 +288,7 @@ REQUIRED_ENTRIES = {
     "SYSTEM_EXT/etc/init/kernarium_time_zone.rc",
     "SYSTEM_EXT/bin/kernarium_keyboard_default.sh",
     "SYSTEM_EXT/etc/init/kernarium_keyboard_default.rc",
+    SAFE_MODE_RC,
     "SYSTEM_EXT/bin/kernarium_oldapp",
     "SYSTEM_EXT/framework/kernarium_oldapp.jar",
     "SYSTEM_EXT/bin/kernarium_apps",
@@ -1622,6 +1638,7 @@ def check_boot_policy(
         ),
         read_small(archive, infos["SYSTEM_EXT/bin/kernarium_keyboard_default.sh"]),
     )
+    check_safe_mode(archive, infos)
     check_oldapp_switch(
         read_small(archive, infos[OLDAPP_WRAPPER]),
         read_small(archive, infos[OLDAPP_JAR]),
@@ -3329,6 +3346,31 @@ def init_commands(text: str) -> list[list[str]]:
         index += 1
     end_command()
     return commands
+
+
+def check_safe_mode(archive: zipfile.ZipFile, infos: dict[str, zipfile.ZipInfo]) -> None:
+    """The one init file that sets ro.sys.safemode does so once, for the host's argument, and no other init
+    file sets it (build.prop is checked with every property file)."""
+    payload = read_small(archive, infos[SAFE_MODE_RC]).decode("utf-8", errors="strict")
+    lines = [
+        " ".join(line.split())
+        for line in payload.splitlines()
+        if line.strip() and not line.lstrip().startswith("#")
+    ]
+    if lines != SAFE_MODE_LINES:
+        fail(
+            f"{SAFE_MODE_RC} is not the one action {SAFE_MODE_LINES[0]!r} with the one command "
+            f"{SAFE_MODE_LINES[1]!r}: {lines}"
+        )
+    for name in sorted(infos):
+        if name == SAFE_MODE_RC or infos[name].is_dir() or not name.endswith(".rc"):
+            continue
+        for command in init_commands(read_small(archive, infos[name]).decode("utf-8", errors="replace")):
+            if len(command) >= 2 and command[0] == "setprop" and command[1] == SAFE_MODE_PROPERTY:
+                fail(
+                    f"{name} sets {SAFE_MODE_PROPERTY}: only {SAFE_MODE_RC} does, for the host's one-shot "
+                    "safe-mode argument"
+                )
 
 
 def check_motion_properties_in_init(archive: zipfile.ZipFile, infos: dict[str, zipfile.ZipInfo]) -> None:
@@ -6570,6 +6612,11 @@ def check_property_file(archive: zipfile.ZipFile, info: zipfile.ZipInfo) -> None
             fail(
                 f"{info.filename} sets {key}={value}: a vendor overlay theme enables overlays at "
                 "boot, and the navigation mode overlays are the platform's to choose"
+            )
+        if key == SAFE_MODE_PROPERTY:
+            fail(
+                f"{info.filename} sets {key}={value}: only the host's one-shot safe-mode argument sets it, "
+                "and an image that set it always would start in Android's safe mode at every boot"
             )
         if key == MOTION_ORIENTATION_PROPERTY:
             fail(

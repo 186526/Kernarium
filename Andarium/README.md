@@ -961,6 +961,24 @@ address space holds, so this is a fallback.
   when an absent Magisk app is installed again (`RootInstallRule`), what becomes
   of the app when root is off (`RootOffRule`), and what a failed start with root
   does to the switch (`RootFallbackRule`).
+  Where the carried release's manifest lists the `safe_mode` boot option
+  (`ReleaseBootOptions`: its image has the init file the option names), the
+  stopped and paused Root cards, and the unfinished-update card when no Root
+  card is up and the update can be tried again, offer Start in safe mode after
+  one confirmation. It answers a pause or a stop as Try with root again and Start
+  without root do and goes through Start's path, so an unfinished update is
+  tried again: Magisk's ramdisk, with the run's first boot asking Android for
+  its safe mode (`android_safe_mode`, runtime API 47; never saved, so a restart
+  and any later start boot as usual), in which Magisk keeps its modules and
+  Zygisk off until the person turns them on in the Magisk app. A release
+  without the option has no such button. The Magisk app step waits for the next
+  boot, as Android's safe mode does not open the app, and a start with root that
+  is an update offers Stop after the ordinary patience. Before an update of a
+  rooted guest, a "Root is on" card under the update card offers a snapshot and
+  closes for that release (`RootState.updateNoticeClosed`). When the last start
+  with root found the Magisk app absent and left it out
+  (`RootState.appAbsentKept`), the Root section shows a Magisk app row with
+  Reinstall, which starts Android with the app's record forgotten.
 - **Input.** The shared [GuestHost input](../GuestHost/README.md) maps up to
   ten fingers onto the guest's display; the hardware keyboard and mouse are
   the next item. A touch the system takes over reaches

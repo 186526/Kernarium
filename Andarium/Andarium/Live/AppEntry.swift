@@ -240,6 +240,8 @@ struct AppEntry {
             // row is not shown and a start boots the release's own ramdisk.
             runtime.rootRelease = carried?.root
             model.rootAvailable = carried?.root != nil
+            // "Start in safe mode" is offered only where the image turns the argument on.
+            model.rootSafeModeAvailable = carried?.root != nil && carried?.bootOptions.safeMode == true
             model.driver = runtime
             // A start with root that the last session's record shows ended
             // before Android booted was found before there was a driver.
@@ -612,6 +614,8 @@ enum SystemFolder {
         /// What the release holds for root (`RootRelease`), nil for none: the
         /// manifest's `root` object with both files in `root/`.
         var root: RootRelease?
+        /// What the manifest says a start can take beyond the ordinary one.
+        var bootOptions = ReleaseBootOptions()
     }
 
     static func release(in folder: URL) throws -> Release {
@@ -631,6 +635,8 @@ enum SystemFolder {
         let actual = UInt64((try? folder.appendingPathComponent(systemDisk).resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
         guard actual == declared else { throw Problem.sizeDiffers(declared: declared, actual: actual) }
         let manifestData = try Data(contentsOf: folder.appendingPathComponent(manifest))
-        return Release(identity: identity, root: RootRelease.carried(in: folder, manifest: manifestData))
+        return Release(
+            identity: identity, root: RootRelease.carried(in: folder, manifest: manifestData),
+            bootOptions: ReleaseBootOptions(manifest: manifestData))
     }
 }
