@@ -674,6 +674,16 @@ void every_word_class_matches_the_semantic_path(bool tracked) {
       {{logical_register(true, 2, true, 6, 3, 4, 1, 4)}},
       {{logical_register(true, 3, false, 6, 3, 4)}},
       {{logical_register(false, 3, true, 6, 3, 4)}},
+      /* A register the run reads and writes, then stores: the shadow takes
+       * the write, the guest's register is published after the store. */
+      {{logical_register(true, 1, false, 6, 6, 3)}},
+      {{add_sub_register(true, true, false, 6, 6, 9)},
+       {add_sub_register(true, true, true, 31, 3, 6)},
+       {0x5400'0001U, true},
+       {add_sub_register(true, true, false, 6, 9, 4)}},
+      {{logical_register(true, 1, false, 7, 7, 3)},
+       {add_sub_immediate(true, false, false, 6, 7, 1)}},
+
       /* The zero register as a source, a destination and a status. */
       {{logical_register(true, 1, false, 6, 31, 3)}},
       {{add_sub_register(true, false, false, 6, 3, 31)}},

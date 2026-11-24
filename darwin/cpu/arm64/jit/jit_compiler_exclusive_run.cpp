@@ -192,8 +192,11 @@ analyze_exclusive_run(std::span<const std::uint32_t> instructions,
       run.order[run.touched++] = guest;
     }
   };
-  /* A register the run reads before it writes keeps its value for the
-   * rollback only if the run never writes it before the store. */
+  /* A register the run reads is loaded into its shadow before the load, and a
+   * write goes to the shadow alone: the guest's register keeps its value in
+   * CpuState until the store, so a discarded attempt finds the registers as
+   * they were whatever the run did to a copy. Only the base is kept as it is:
+   * the translated address of the run is its own. */
   const auto read = [&](unsigned guest) {
     if (guest == 31U)
       return;
@@ -206,7 +209,7 @@ analyze_exclusive_run(std::span<const std::uint32_t> instructions,
   const auto write = [&](unsigned guest) {
     if (guest == 31U)
       return true;
-    if (run.live_in[guest])
+    if (run.live_in[guest] && guest == run.base)
       return false;
     touch(guest);
     run.written[guest] = true;
