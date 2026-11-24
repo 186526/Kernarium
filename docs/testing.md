@@ -460,14 +460,21 @@ runtime's own answer to memory pressure and the reports of it are checked by
 `runtime-memory-pressure-response`, `runtime-memory-pressure-exit` (a report
 after `exit()` destroyed ordinary statics), `kernarium-memory-pressure` and
 `kernarium-loader-memory-pressure` with its `-exit` case, with no memory pressure
-raised on the machine. The audio activity events and the background mode the
-runtime API carries are checked in the loader by `kernarium-loader-audio-activity`
-(delivery on the main queue in order, the bound on what waits for it, the mode's
-forwarding), `kernarium-loader-publish` (a handler set while a runtime is being
-selected) and `kernarium-settle-plumbing` (the quiesce that confirms the guest
-asleep) and, where the sound device produces them, by `audio-background-hold`
-and `virtio-sound-protocol`. The output's own handling of the modes on iOS is in
-`apple-audio-interruption`, whose binary runs only the cases named on its command line.
+raised on the machine. The audio activity events, the activity query and the
+background mode the runtime API carries are checked in the loader by
+`kernarium-loader-audio-activity` (delivery on the main queue in order, the bound
+on what waits for it, a handler replaced from inside its call or by a storm of
+replacements, the query, the mode's forwarding), `kernarium-loader-publish` (the
+forwarder registered once, before the runtime is callable, and a handler set
+while a runtime is being selected), `kernarium-loader-api-table` (a table
+without the query is refused) and `kernarium-settle-plumbing` (the quiesce that
+confirms the guest asleep) and, where the sound device produces them, by
+`virtio-sound-protocol` (the events, the silence count and the query read while
+the device runs), `audio-background-hold` (the output's rules and the hub's
+hold, over fakes) and `audio-background-hold-device` (the host's hold against
+the real device). The output's own handling of the modes, the claim and the
+hold on iOS is in `apple-audio-interruption`, whose binary runs only the cases
+named on its command line.
 
 The application builds with Xcode (`AndariumPreview` is the Simulator build with
 mock data, `Andarium` the device application,
