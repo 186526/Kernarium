@@ -102,6 +102,9 @@ public final class PauseController {
     /// foreground and no resume is still under way. Opening a connection to a
     /// guest that is being resumed races a frozen kernel.
     public var guestIsAwake: Bool { phase == .foreground && resumesInFlight == 0 && !guestPaused }
+    /// Runs when a resume has finished and the guest can be asked something
+    /// again: whoever put work off for want of an awake guest does it now.
+    public var onGuestAwake: (@MainActor () -> Void)?
     private let effects: any PauseEffects
     private let marker: PauseMarker
     /// Stops while the guest is paused, so timers on the guest's running time
@@ -259,6 +262,7 @@ public final class PauseController {
         resumesInFlight = max(resumesInFlight - 1, 0)
         if !guestPaused, resumesInFlight == 0 { runClock?.resume() }
         disarmWhenSettled()
+        if guestIsAwake { onGuestAwake?() }
     }
 
     private func disarmWhenSettled() {

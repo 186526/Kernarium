@@ -89,7 +89,8 @@ struct AndroidOperationTests {
     }
 
     /// A report the driver finishes though the person cancelled (the cancel came
-    /// as it completed) is not offered, and its file does not stay behind.
+    /// as it completed) is not offered, and its file does not stay behind. The
+    /// Send feedback sheet starts the same work and shares the rule.
     @Test func aCancelledReportIsNotOfferedAndItsFileGoes() async throws {
         let (model, driver) = running()
         let file = try stagedFile()
@@ -628,11 +629,131 @@ struct AdbOverNetworkModelTests {
         await model.refreshUsbDebugging()
         driver.address = nil
         model.setAdbOverNetwork(true)
-        #expect(model.session.adb && model.session.adbAddress == nil)
+        // With no Wi-Fi address the listener still runs, for the apps on the device itself.
+        #expect(model.session.adb && driver.listening && model.session.adbProblem == nil)
+        #expect(model.session.adbAddress == nil)
         driver.address = "198.51.100.8"
         #expect(await eventually { model.session.adbAddress == "198.51.100.8" })
         driver.address = nil
         #expect(await eventually { model.session.adbAddress == nil })
+        model.setAdbOverNetwork(false)
+    }
+
+    @Test func aListenerThatEndedOnItsOwnIsOpenedAgainWhileTheApplicationIsActive() async {
+        let (model, driver) = running()
+        await model.refreshUsbDebugging()
+        model.setAdbOverNetwork(true)
+        #expect(driver.starts == 1 && driver.listening)
+        // A listener that is up is left alone.
+        model.reopenAdbListenerIfLost()
+        #expect(driver.starts == 1)
+        // iOS ends the listening socket while Andarium is away: nothing is
+        // opened until it is active again, and then at once.
+        model.applicationActive = false
+        driver.endListenerByItself()
+        model.reopenAdbListenerIfLost()
+        #expect(driver.starts == 1 && model.session.adb, "the switch stays on and nothing opens while inactive")
+        model.applicationActive = true
+        #expect(driver.starts == 2 && driver.listening && model.session.adb && model.session.adbProblem == nil)
+        // It ends while the application is active: told by the bridge.
+        driver.endListenerByItself()
+        model.reopenAdbListenerIfLost()
+        #expect(driver.starts == 3 && driver.listening)
+        // Nothing is opened for a switch that is off.
+        model.setAdbOverNetwork(false)
+        model.reopenAdbListenerIfLost()
+        #expect(driver.starts == 3 && !driver.listening)
+    }
+
+    /// Android powers off: the runtime's thread publishes the run's end before
+    /// the model's completion is queued, so a failed listener's reopen that
+    /// was queued first finds a model that still says the guest runs. The
+    /// run's own state refuses it, or the port is bound for a guest that is
+    /// gone until the completion closes it.
+    @Test func noListenerIsOpenedForARunWhoseThreadHasReturned() async {
+        let (model, driver) = running()
+        await model.refreshUsbDebugging()
+        model.setAdbOverNetwork(true)
+        #expect(driver.starts == 1 && driver.listening)
+        driver.endListenerByItself()
+        driver.endRun()
+        model.reopenAdbListenerIfLost()
+        #expect(driver.starts == 1 && !driver.listening, "a listener was bound for an ended run")
+        #expect(model.session.adb && model.session.adbProblem == nil, "the model has not been told yet")
+        // Only the completion changes the model's state.
+        model.runEnded(RunEnd(result: 0), uptimeSeconds: 60)
+        #expect(!model.session.adb && !driver.listening && driver.starts == 1)
+    }
+
+    /// The same, with the end published after the model has looked and
+    /// before the listener is opened: the look and the open are one step of
+    /// the driver, so the end is either before it, and nothing is opened, or
+    /// after it, and the completion closes what was.
+    @Test func noListenerBeginsToBeOpenedAfterTheRunsEndIsPublished() async {
+        let (model, driver) = running()
+        await model.refreshUsbDebugging()
+        model.setAdbOverNetwork(true)
+        driver.endListenerByItself()
+        driver.afterListeningIsRead = {
+            driver.afterListeningIsRead = nil
+            driver.endRun()
+        }
+        model.reopenAdbListenerIfLost()
+        #expect(driver.starts == 1 && !driver.listening, "a bind began after the run's end was published")
+        model.runEnded(RunEnd(result: 0), uptimeSeconds: 60)
+        #expect(!model.session.adb && !driver.listening && driver.starts == 1)
+        // A listener bound while the run lived, whose end is published later,
+        // is the normal case: the completion closes it.
+        let (second, live) = running()
+        await second.refreshUsbDebugging()
+        second.setAdbOverNetwork(true)
+        live.endListenerByItself()
+        second.reopenAdbListenerIfLost()
+        #expect(live.starts == 2 && live.listening)
+        live.endRun()
+        second.runEnded(RunEnd(result: 0), uptimeSeconds: 60)
+        #expect(!second.session.adb && !live.listening && live.starts == 2)
+    }
+
+    /// The listener was lost while Andarium slept. Activation comes before the
+    /// guest's asynchronous resume has run, and a listener opened then would
+    /// accept clients for a guest that is not awake: it waits for the driver
+    /// to say the guest is, and is opened then.
+    @Test func aLostListenerIsOpenedOnlyOnceTheGuestIsAwake() async {
+        let (model, driver) = running()
+        await model.refreshUsbDebugging()
+        model.setAdbOverNetwork(true)
+        model.applicationActive = false
+        driver.endListenerByItself()
+        driver.guestAwake = false
+        model.applicationActive = true
+        #expect(driver.starts == 1 && !driver.listening, "a listener was bound while the guest was being resumed")
+        #expect(model.session.adb && model.session.adbProblem == nil)
+        // Nothing the model is told on its own opens it either.
+        model.reopenAdbListenerIfLost()
+        #expect(driver.starts == 1 && !driver.listening)
+        // The resume has finished: the driver says so.
+        driver.guestAwake = true
+        model.reopenAdbListenerIfLost()
+        #expect(driver.starts == 2 && driver.listening && model.session.adb && model.session.adbProblem == nil)
+        model.setAdbOverNetwork(false)
+    }
+
+    @Test func aListenerThatCannotBeOpenedAgainSwitchesItOffAndSaysWhy() async {
+        let (model, driver) = running()
+        await model.refreshUsbDebugging()
+        model.setAdbOverNetwork(true)
+        driver.endListenerByItself()
+        driver.startError = AdbError.io(EADDRINUSE)
+        model.reopenAdbListenerIfLost()
+        #expect(!model.session.adb && !driver.listening)
+        #expect(model.session.adbProblem == "Port 5555 is already in use on this device.")
+        driver.endListenerByItself()
+        model.setAdbOverNetwork(true)
+        #expect(!model.session.adb, "the same error stops the next start too")
+        driver.startError = nil
+        model.setAdbOverNetwork(true)
+        #expect(model.session.adb && model.session.adbProblem == nil)
         model.setAdbOverNetwork(false)
     }
 

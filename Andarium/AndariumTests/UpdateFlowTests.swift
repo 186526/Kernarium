@@ -2,6 +2,7 @@
 import AndariumCore
 import AndariumCoreTestSupport
 import Foundation
+import GuestHostCore
 import Testing
 @testable import Andarium
 
@@ -38,6 +39,9 @@ final class StubDriver: RuntimeDriver {
     /// What the data disk holds now; a test sets it as a run would.
     var diskUsedBytes: UInt64 = 0
     func measuredUsedBytes() -> UInt64 { diskUsedBytes }
+    /// The values that tell this installation apart, as a run's driver knows them.
+    var identifiers = GuestIdentifiers.none
+    func guestIdentifiers() -> GuestIdentifiers { identifiers }
     /// How many times the model asked to stop the start under way.
     private(set) var guestStops = 0
     func stopGuest() { guestStops += 1 }
@@ -399,6 +403,31 @@ final class StubDriver: RuntimeDriver {
         connectedComputers = 0
     }
     func localNetworkAddress() -> String? { address }
+    /// Runs after the model has read whether the listener is open: the last
+    /// thing it looks at before it asks for another.
+    var afterListeningIsRead: (() -> Void)?
+    var adbListening: Bool {
+        let value = listening
+        afterListeningIsRead?()
+        return value
+    }
+    /// The run, which the runtime's thread ends (`endRun`) before the model
+    /// is told, and the guest, which is not awake while it is resumed.
+    let run = RunStop()
+    var guestAwake = true
+    func endRun() { run.end() }
+    /// As the runtime opens it: for a live run with an awake guest, inside the
+    /// run's lock, which the end waits for.
+    func reopenAdbOverNetwork() throws -> Bool {
+        guard guestAwake else { return false }
+        return try run.whileLive {
+            try startAdbOverNetwork()
+            return true
+        } ?? false
+    }
+    /// The listener ends on its own, as iOS can end a listening socket while
+    /// the application is suspended.
+    func endListenerByItself() { listening = false }
 }
 
 /// The update, interrupted-update (Start retries, Restore, Erase) and
