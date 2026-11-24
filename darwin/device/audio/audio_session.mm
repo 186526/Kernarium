@@ -124,37 +124,62 @@ bool holds(AVAudioSession* session, const CategoryPlan& plan) noexcept
         session.categoryOptions == heldOptions;
 }
 
+enum class Applied : std::uint8_t {
+    done,
+    failed,
+    superseded,
+};
+
 /* Sets the category the current clients need, when the session does not hold
- * it, and activates the session. */
-bool apply() noexcept
+ * it, and sends the preferred cycle; with `activate`, then activates the
+ * session. The guard is asked before each system call, and the activation is
+ * the statement right after its last answer. */
+Applied apply(const Guard& guard, bool activate) noexcept
 {
     @try {
         AVAudioSession* session = [AVAudioSession sharedInstance];
         NSError* error = nil;
         const bool recording = captureNeeds;
         const CategoryPlan wanted = categoryPlan(recording, !bluetoothRefused);
-        if (!holds(session, wanted) && !setCategory(session, wanted, &error)) {
-            // The microphone worked before the Bluetooth options, and a
-            // session that refuses them must not cost the guest it.
-            static bool reported = false;
-            const CategoryPlan fallback = categoryPlan(recording, false);
-            if (!recording || bluetoothRefused ||
-                (!holds(session, fallback) &&
-                    !setCategory(session, fallback, &error)))
-                return false;
-            bluetoothRefused = true;
-            if (!std::exchange(reported, true)) {
-                std::fprintf(stderr,
-                    "Audio session refused the Bluetooth microphone options; "
-                    "the guest records from the built-in microphone\n");
+        if (!holds(session, wanted)) {
+            if (!guard())
+                return Applied::superseded;
+            if (!setCategory(session, wanted, &error)) {
+                // The microphone worked before the Bluetooth options, and a
+                // session that refuses them must not cost the guest it.
+                static bool reported = false;
+                const CategoryPlan fallback = categoryPlan(recording, false);
+                if (!recording || bluetoothRefused)
+                    return Applied::failed;
+                if (!holds(session, fallback)) {
+                    if (!guard())
+                        return Applied::superseded;
+                    if (!setCategory(session, fallback, &error))
+                        return Applied::failed;
+                }
+                bluetoothRefused = true;
+                if (!std::exchange(reported, true)) {
+                    std::fprintf(stderr,
+                        "Audio session refused the Bluetooth microphone "
+                        "options; the guest records from the built-in "
+                        "microphone\n");
+                }
             }
         }
         // Only a preference: a session that keeps another cycle still plays.
-        if (const double cycle = preferredCycle(); cycle > 0.0)
+        if (const double cycle = preferredCycle(); cycle > 0.0) {
+            if (!guard())
+                return Applied::superseded;
             (void)[session setPreferredIOBufferDuration:cycle error:&error];
-        return [session setActive:YES error:&error];
+        }
+        if (!activate)
+            return Applied::done;
+        if (!guard())
+            return Applied::superseded;
+        return [session setActive:YES error:&error] ? Applied::done
+                                                     : Applied::failed;
     } @catch (NSException*) {
-        return false;
+        return Applied::failed;
     }
 }
 
@@ -169,9 +194,9 @@ bool otherAudioPlaying() noexcept
     }
 }
 
-bool acquire(Client client) noexcept
+Acquired acquire(Client client, Guard guard) noexcept
 {
-    const std::lock_guard guard(lock);
+    const std::lock_guard held(lock);
     bool& needs = client == Client::capture ? captureNeeds : playbackNeeds;
     const bool before = needs;
     needs = true;
@@ -180,10 +205,17 @@ bool acquire(Client client) noexcept
     // the session does not.
     if (client == Client::capture)
         bluetoothRefused = false;
-    if (apply())
-        return true;
+    switch (apply(guard, true)) {
+    case Applied::done:
+        return Acquired::activated;
+    case Applied::superseded:
+        needs = before;
+        return Acquired::superseded;
+    case Applied::failed:
+        break;
+    }
     needs = before;
-    return false;
+    return Acquired::refused;
 }
 
 void release(Client client) noexcept
@@ -191,7 +223,9 @@ void release(Client client) noexcept
     const std::lock_guard guard(lock);
     (client == Client::capture ? captureNeeds : playbackNeeds) = false;
     if (playbackNeeds || captureNeeds) {
-        (void)apply();
+        // The client that remains holds the session; what changed for it is
+        // the category it needs, and giving this one back activates nothing.
+        (void)apply({}, false);
         return;
     }
     @try {
@@ -207,7 +241,19 @@ void release(Client client) noexcept
 void preferIoCycle(Client client, double seconds) noexcept
 {
     const std::lock_guard guard(lock);
+    const double before = preferredCycle();
     (client == Client::capture ? captureCycle : playbackCycle) = seconds;
+    // A session a client holds runs at the new cycle now, not at the next
+    // activation, which a held claim may never make.
+    const double cycle = preferredCycle();
+    if (!(playbackNeeds || captureNeeds) || cycle == before || cycle <= 0.0)
+        return;
+    @try {
+        NSError* error = nil;
+        (void)[[AVAudioSession sharedInstance] setPreferredIOBufferDuration:cycle
+                                                                      error:&error];
+    } @catch (NSException*) {
+    }
 }
 
 #else
@@ -219,9 +265,9 @@ bool otherAudioPlaying() noexcept
 
 void preferIoCycle(Client, double) noexcept {}
 
-bool acquire(Client) noexcept
+Acquired acquire(Client, Guard) noexcept
 {
-    return true;
+    return Acquired::activated;
 }
 
 void release(Client) noexcept {}

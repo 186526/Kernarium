@@ -397,7 +397,8 @@ class PlaybackSessionPort final : public SessionPort {
 public:
     [[nodiscard]] bool acquire() noexcept override
     {
-        return session::acquire(session::Client::playback);
+        return session::acquire(session::Client::playback, {}) ==
+            session::Acquired::activated;
     }
 
     void release() noexcept override

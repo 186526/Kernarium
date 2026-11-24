@@ -3,7 +3,8 @@
 """Build the Apple playback sink and the Apple microphone for the iOS Simulator
 and run their interruption tests there.
 
-ios_interruption_tests.mm plays through the sink, and ios_microphone_tests.mm
+ios_interruption_tests.mm plays through the sink, ios_session_tests.mm drives the
+session layer's acquire and release, and ios_microphone_tests.mm
 starts the microphone over hooked AVFAudio (no real input, no permission
 prompt); each posts the audio-session notifications iOS posts when another app
 interrupts the session and prints one PASS or FAIL line per check. This runner
@@ -15,7 +16,7 @@ create unless --device names one. --legacy-session-notifications posts what
 systems before iOS 27 post for an interruption, which a deployment target below
 27 can build and an iOS 26 runtime can run. A new device keeps
 several cores busy for about two minutes after it boots, so the tests start
-once its processes have settled. The runner passes when both tests do, and
+once its processes have settled. The runner passes when every test does, and
 exits 77, which CTest reports as skipped, when the host has no iOS Simulator
 runtime at the deployment target.
 """
@@ -241,6 +242,7 @@ def main() -> int:
             sink / "apple_microphone_input.mm",
             sink / "apple_microphone_tap.mm",
         ],
+        "session_tests": [here / "ios_session_tests.mm"],
     }
     with tempfile.TemporaryDirectory(prefix="uml-audio-interruption-") as scratch:
         created = False
