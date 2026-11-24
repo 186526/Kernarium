@@ -225,6 +225,14 @@ enum class NetworkNotice : std::uint8_t {
 
 void set_network_notice(NetworkNotice notice) noexcept;
 
+/* Reads whether this process was signed with the two capabilities a guest's
+ * memory needs (platform/apple/os_process_entitlements.hpp), once, before the
+ * first run of the process reserves address space of its own, and keeps one
+ * line the memory slot carries from then on: the decision and the readings it
+ * was made from, words and numbers only. A later call changes nothing; a
+ * record begun before the first call has no such line. Any thread. */
+void capture_process_entitlements() noexcept;
+
 /* What a call that settles the guest's storage ended with, for the storage
  * slot. `kind` is the call; `storage` is what the guest confirmed of its own
  * writeback, and `suspension` whether the call put it to sleep. */
