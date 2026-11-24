@@ -27,9 +27,16 @@ JitExecutor::Implementation::Implementation(
 )
     : cache_lease_{std::move(lease)}, geometry_{cache_lease_.geometry()},
       block_cache_{std::make_unique<BlockCache>(geometry_.cache_sets)},
-      fallback_saved_guest_words_{
-          std::make_shared_for_overwrite<SavedGuestWordSet[]>(
-              geometry_.cache_sets)},
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+      saved_words_capacity_{diagnostic_table_capacity(
+          diagnostics.saved_word_capacity,
+          geometry_.saved_guest_word_bytes() / sizeof(std::uint32_t))},
+#else
+      saved_words_capacity_{geometry_.saved_guest_word_bytes() /
+                            sizeof(std::uint32_t)},
+#endif
+      saved_words_{std::make_unique_for_overwrite<std::uint32_t[]>(
+          saved_words_capacity_)},
       empty_link_{.guest_pc = 1},
 #if UML_JIT_RUNTIME_DIAGNOSTICS
       links_{diagnostic_table_capacity(diagnostics.direct_link_capacity,
@@ -54,10 +61,6 @@ JitExecutor::Implementation::Implementation(
       single_instruction_arena_{single_instruction_arena_size},
       compile_arena_{compile_arena_bytes},
 #if UML_JIT_RUNTIME_DIAGNOSTICS
-      shared_publication_context_{diagnostics.shared_publication_context},
-      before_shared_publication_{diagnostics.before_shared_publication},
-#endif
-#if UML_JIT_RUNTIME_DIAGNOSTICS
       reuse_validated_stale_blocks_{
           diagnostics.reuse_validated_stale_blocks},
 #endif
@@ -65,7 +68,6 @@ JitExecutor::Implementation::Implementation(
   // Leave at least 16 KiB of the fixed 64 KiB executor allowance for its
   // allocation and publication-registry bookkeeping in every build flavor.
   static_assert(sizeof(Implementation) <= sizeof(Tlb) + 48U * 1024U);
-  relocated_link_pointers_.reserve(maximum_block_instructions);
   tlb_.unaligned_atomics = host_capabilities_.has(ArmFeature::lse2);
 #if UML_JIT_RUNTIME_DIAGNOSTICS
   cache_validation_diagnostics_.direct_link_table_capacity =
@@ -73,8 +75,6 @@ JitExecutor::Implementation::Implementation(
   indirect_link_diagnostics_.table_capacity = indirect_links_.capacity();
 #endif
   register_jit_store_participant(store_participant_);
-  if (cache_lease_.shared_translations())
-    SharedTranslationCache::instance().add_executor();
 }
 
 JitExecutor::Implementation::~Implementation() {
@@ -82,8 +82,6 @@ JitExecutor::Implementation::~Implementation() {
     arm64::restore_native_fp_environment(*current_cpu_);
   release_current_reservation();
   unregister_jit_store_participant(store_participant_);
-  if (cache_lease_.shared_translations())
-    SharedTranslationCache::instance().remove_executor();
   darwin_uml_static_vm_execution_context_destroy(execution_context_);
 }
 

@@ -274,14 +274,10 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
     target_link_libraries(uml_arm64_jit_memory_preparation_tests PRIVATE
         uml_cpu_jit_component)
 
-    foreach(JIT_CACHE_TEST IN ITEMS cache_geometry shared_translation_cache)
-        uml_add_arm64_unit_test(jit_${JIT_CACHE_TEST} WITHOUT_HARNESS NO_OBJECTS
-            LABELS tsan)
-        target_link_libraries(uml_arm64_jit_${JIT_CACHE_TEST}_tests PRIVATE
-            uml_cpu_jit_component)
-    endforeach()
-    target_link_libraries(uml_arm64_jit_shared_translation_cache_tests PRIVATE
-        uml_test_allocation_failure)
+    uml_add_arm64_unit_test(jit_cache_geometry WITHOUT_HARNESS NO_OBJECTS
+        LABELS tsan)
+    target_link_libraries(uml_arm64_jit_cache_geometry_tests PRIVATE
+        uml_cpu_jit_component)
 
     uml_add_arm64_unit_test(jit_executor_pool WITHOUT_HARNESS
         OBJECTS ${UML_ARM64_RUNTIME_DIAGNOSTIC_TEST_OBJECTS} LABELS tsan)
@@ -307,11 +303,9 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
             exclusive_completion
             exclusive_run_fetch
             exclusive_run_runtime
-            exclusive_run_contention
-            shared_tier_off)
+            exclusive_run_contention)
         set(_jit_test_objects ${UML_ARM64_RUNTIME_TEST_OBJECTS})
-        if(JIT_TEST STREQUAL "cache_validation" OR
-           JIT_TEST STREQUAL "shared_tier_off")
+        if(JIT_TEST STREQUAL "cache_validation")
             set(_jit_test_objects ${UML_ARM64_RUNTIME_DIAGNOSTIC_TEST_OBJECTS})
         endif()
         uml_add_arm64_unit_test(jit_${JIT_TEST} NAME arm64-jit-${JIT_TEST}
@@ -319,10 +313,6 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
     endforeach()
     target_compile_definitions(uml_arm64_jit_cache_validation_tests PRIVATE
         UML_JIT_RUNTIME_DIAGNOSTICS=1)
-    target_compile_definitions(uml_arm64_jit_shared_tier_off_tests PRIVATE
-        UML_JIT_RUNTIME_DIAGNOSTICS=1)
-    target_link_libraries(uml_arm64_jit_cache_validation_tests PRIVATE
-        uml_test_allocation_failure)
     set_property(TEST arm64-jit-publication_gate APPEND PROPERTY LABELS tsan)
 
     # The C entry points the guest kernel calls live in the guest selector.
@@ -380,9 +370,12 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
     uml_add_arm64_unit_test(jit_a32_control WITHOUT_HARNESS
         OBJECTS ${UML_ARM64_RUNTIME_TEST_OBJECTS})
     # The executor's miss, tracked-store, single-step and fetch-fault paths
-    # in both instruction sets.
+    # in both instruction sets. Its blocks without a saved copy of their words
+    # need the diagnostics variant's saved-word capacity.
     uml_add_arm64_unit_test(jit_executor_paths WITHOUT_HARNESS
-        OBJECTS ${UML_ARM64_RUNTIME_TEST_OBJECTS})
+        OBJECTS ${UML_ARM64_RUNTIME_DIAGNOSTIC_TEST_OBJECTS})
+    target_compile_definitions(uml_arm64_jit_executor_paths_tests PRIVATE
+        UML_JIT_RUNTIME_DIAGNOSTICS=1)
     uml_add_arm64_unit_test(jit_a32_vector WITHOUT_HARNESS
         OBJECTS ${UML_ARM64_COUNTING_RUNTIME_TEST_OBJECTS})
     # The AArch32 instruction corpus (aarch32_corpus/README.md) on the JIT.

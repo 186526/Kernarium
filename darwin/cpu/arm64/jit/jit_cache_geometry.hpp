@@ -14,24 +14,17 @@ class JitExecutor;
 /*
  * How much retained host memory the JIT cache may spend, and how it is
  * divided. This covers every allocation made eagerly for an admitted
- * executor and every canonical entry retained by the process-global shared
- * translation cache. Compiler results beyond the executor's compile arena and
- * rejected publication candidates remain transient caller scratch rather than
- * cache-owned storage.
+ * executor. Compiler results beyond the executor's compile arena remain
+ * transient caller scratch rather than cache-owned storage.
  *
  * The total is chosen and every per-executor structure is derived from it
  * (G135), so retained JIT memory stays bounded however many guest CPUs run.
  *
  * The budget is a whole-process figure. Each expected executor, one per guest
- * CPU, receives a bounded private working-set cache of min(cap, budget /
- * executors), and the process-global shared translation cache receives what
- * is left when that is at least `minimum_shared_translation_tier_bytes`.
- * Below that floor, or with a single executor, there is no shared tier: no
- * executor looks up, publishes to or takes a lock of one. What it would have
- * held is the private caches' while they are below their cap (budget /
- * executors is their figure), and is not allocated while they are at it.
- * The rule depends on the budget and the executor count alone, so every
- * platform splits the same way. The whole budget defaults to half of guest
+ * CPU, receives a private cache of min(cap, budget / executors); a budget
+ * beyond the executors' caps is not allocated. The rule depends on the budget
+ * and the executor count alone, so every platform splits the same way. The
+ * whole budget defaults to half of guest
  * memory, which the emulator reads from the guest's own `mem=` argument.
  * `--jit-cache-budget=` overrides the whole budget and
  * `--jit-executor-cache-budget=` may lower the private per-executor cap.
@@ -46,6 +39,11 @@ struct JitCacheGeometry final {
 	[[nodiscard]] bool operator==(const JitCacheGeometry &) const noexcept =
 		default;
 	[[nodiscard]] bool valid() const noexcept;
+	/* The saved-word arena: the guest words each cached block keeps to be
+	 * validated exactly after an unrelated code change. It holds the words
+	 * of the blocks translated since the cache was last cleared, so it
+	 * scales with the cache's sets, not with their ways. */
+	[[nodiscard]] std::size_t saved_guest_word_bytes() const noexcept;
 	[[nodiscard]] std::size_t total_bytes() const noexcept;
 	/* The executable memory one executor of this geometry keeps: its code,
 	 * tracked-store and single-instruction arenas, each in whole 16 KiB
@@ -57,42 +55,27 @@ struct JitCacheGeometry final {
 
 inline constexpr unsigned maximum_jit_cache_executors = 64;
 
+/* The saved-word arena's bytes for each cache set. A block is at most 256
+ * bytes of words, and most are a few words. */
+inline constexpr std::size_t saved_guest_word_bytes_per_set = 192U;
+
 /* The storage an executor keeps for the containers of its compilations
  * (CompileArena): charged to every executor's geometry, so it comes out of
  * the code arena and the budget stays what it was. A compilation that needs
  * more takes transient heap storage for the excess. */
 inline constexpr std::size_t compile_arena_bytes = 64U * 1024U;
 
-/* Private caches are L1 working sets in front of the process-global canonical
- * translation cache. Their complete retained geometry, not merely the block
- * lookup array, is capped at 256 MiB per executor. The shared tier receives all
- * remaining budget and grows with guest memory.
+/* An executor's complete retained geometry, not merely the block lookup
+ * array, is capped at 256 MiB.
  */
 inline constexpr std::size_t default_jit_cache_budget_per_executor =
 	256U * 1024U * 1024U;
 
-/* The host-only override may lower the private working set for diagnosis. It
- * cannot grow one executor beyond the production 256 MiB ceiling; after that
- * ceiling is funded, only the shared tier grows with guest memory.
+/* The host-only override may lower an executor's cache for diagnosis. It
+ * cannot grow one executor beyond the production 256 MiB ceiling.
  */
 inline constexpr std::size_t maximum_jit_cache_budget_per_executor =
 	256U * 1024U * 1024U;
-
-/* A small fixed accounting reservation covers the lazy shard directory even
- * before the first shard receives an entry.
- */
-inline constexpr std::size_t minimum_shared_translation_cache_bytes =
-	64U * 1024U;
-
-/* The least the shared translation tier may hold. A tier smaller than this
- * serves too little of the translations that executors repeat to repay the
- * lookups, publications, locks and reclaim sweeps it costs, so it is not
- * created at all.
- */
-inline constexpr std::size_t minimum_shared_translation_tier_bytes =
-	768U * 1024U * 1024U;
-static_assert(minimum_shared_translation_tier_bytes >=
-	minimum_shared_translation_cache_bytes);
 
 /* Publishes one indivisible whole-process budget and executor-count pair.
  * Called during startup, before any executor exists. The first valid pair wins,
@@ -122,16 +105,6 @@ static_assert(minimum_shared_translation_tier_bytes >=
 	std::size_t per_executor_bytes =
 		default_jit_cache_budget_per_executor) noexcept;
 
-/* Process-global share retained after every executor's private cache has been
- * funded: the budget less that of the executors' geometries, when at least
- * minimum_shared_translation_tier_bytes and with two or more executors.
- * Zero means the tier is off, or the whole-process pair is invalid.
- */
-[[nodiscard]] std::size_t derive_shared_translation_cache_budget(
-	std::size_t total_bytes, unsigned executors,
-	std::size_t per_executor_bytes =
-		default_jit_cache_budget_per_executor) noexcept;
-
 /* Smallest accounted per-executor payload that can construct usable cache and
  * arena resources. A whole-process budget must provide at least this much to
  * every executor.
@@ -139,16 +112,12 @@ static_assert(minimum_shared_translation_tier_bytes >=
 [[nodiscard]] std::size_t
 minimum_jit_cache_budget_per_executor() noexcept;
 
-/* Exact minimum whole-process budget: every executor's minimum, and no tier. */
+/* Exact minimum whole-process budget: every executor's minimum. */
 [[nodiscard]] std::size_t
 minimum_jit_cache_budget(unsigned executors) noexcept;
 
 /* The per-executor geometry derived from the published budget. */
 [[nodiscard]] JitCacheGeometry jit_cache_geometry() noexcept;
-
-/* Shared-cache share belonging to the published process configuration, zero
- * when the tier is off. */
-[[nodiscard]] std::size_t jit_shared_translation_cache_budget() noexcept;
 
 /* An executor lease is acquired before any cache or arena allocation. At
  * most the configured executor count may be live. Managed emulator runs keep
@@ -173,12 +142,6 @@ public:
 	{
 		return geometry_;
 	}
-	/* Whether the published budget funds a shared translation tier. An
-	 * executor of a lease without one never touches the tier. */
-	[[nodiscard]] bool shared_translations() const noexcept
-	{
-		return shared_translations_;
-	}
 
 private:
 	friend class JitExecutor;
@@ -190,7 +153,6 @@ private:
 
 	JitCacheGeometry geometry_{};
 	bool admitted_{};
-	bool shared_translations_{};
 };
 
 /* Emulator runs take a process-wide session before entering a JIT-capable

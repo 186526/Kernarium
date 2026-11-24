@@ -61,8 +61,8 @@ public:
     std::size_t word;
     std::uint64_t value;
     unsigned destination;
-    /* Set only for executor-owned link pointers, which a reusing executor
-     * must rewrite. See JitRelocation in jit_runtime_contract.hpp.
+    /* Set only for executor-owned link pointers, which the arena rewrites
+     * as it stores the code. See JitRelocation in jit_runtime_contract.hpp.
      */
     bool relocatable{};
     JitRelocationKind kind{};
@@ -146,20 +146,13 @@ public:
   [[nodiscard]] std::span<const std::uint32_t> finish();
 
   /* Valid after finish(). Empty when the translation embedded no executor
-   * owned pointer; see relocatable() for the case where one could not be
-   * recorded.
+   * owned pointer. A pointer that a cold MOV-wide stub materializes (a
+   * translation large enough to put the literal pool outside imm19 reach)
+   * records none: it spans instruction immediates, not one slot.
    */
   [[nodiscard]] std::span<const JitRelocation> relocations() const noexcept {
     return relocations_;
   }
-
-  /* False when a link pointer had to be materialized by a cold MOV-wide stub
-   * instead of a literal pool slot, which happens only for translations large
-   * enough to put the pool outside imm19 reach. Those cannot be reused by
-   * another executor, because the pointer is spread across instruction
-   * immediates rather than sitting in one relocatable slot.
-   */
-  [[nodiscard]] bool relocatable() const noexcept { return relocatable_; }
 
   /* Valid after finish(): the words before the literal pool's padding and
    * data, which no branch reaches. */
@@ -181,7 +174,6 @@ private:
   jit::ArenaVector<Patch> patches_;
   jit::ArenaVector<StablePointerPatch> literal_patches_;
   jit::ArenaVector<JitRelocation> relocations_;
-  bool relocatable_{true};
   std::size_t executable_words_{};
   std::size_t literal_range_words_{};
   bool valid_{true};
@@ -191,6 +183,8 @@ private:
   FlagClobber flag_clobber_{};
   std::uint8_t sme_host_mode_{};
   bool extended_frame_{};
+  /* The one copy of the epilogue, once an exit has emitted it. */
+  Label epilogue_label_{unbound};
 };
 
 [[nodiscard]] constexpr std::size_t

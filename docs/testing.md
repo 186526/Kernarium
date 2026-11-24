@@ -429,15 +429,32 @@ the Simulator has no camera and `simctl privacy` cannot grant or revoke one, so
 the denied, restricted and absent states are shown by the preview
 (`-systemCamera` asks the Simulator's own permission).
 
+The notice that Android asked for the location while Location is off is held
+by `LocationNoticeTests` and `LocationReportTests` (`AndariumCoreTests`: when
+it comes and for which cause, once in a run, how long it stays and what the time
+away does to that, the confirmation after Turn On, the count of requests and
+the report's three lines with no position in them), by the hosted
+`LocationNoticeModelTests` (the model on a fake iOS permission and a clock the
+test moves: Turn On asks iOS as Home's switch does, a restart of Android is a
+new run, what VoiceOver is told, the bug report's `andarium/location.txt`, every
+word in every language and none saying GPS, and the notice drawn in a window),
+`SettingsOrderTests` (no Location row in the session's Settings) and by
+`LocationNoticeUITests` of `AndariumPreviewUITests`, which show each state. No
+test reads a real location.
+
 The session's notices stack in one column: the hosted `SessionNoticesTests`
 check their order, their place clear of the statistics capsule and the side keys,
 the scrolling of a column taller than its room and that the application shows
 nothing for memory pressure (no notice on screen, none of its words in any
 language), `NoticeBackingTests` that the notices' words reach 4.5:1 on their
 opaque card in both appearances and with Increase Contrast, that so do the
-words on their buttons, and that none of the six, nor the card that says
-Android is paused for lack of space, is drawn over glass (read from the
-layers a window draws), and
+words on their buttons (the white words on the prominent buttons of the screen
+reader card and the busy card, and the words on the busy card's Cancel, read
+from the pixels the window draws), that the column keeps the
+shadow of the cards it scrolls in view, and that none of the seven notices, nor
+any of the three cards over Android's screen (the space card, the screen reader
+card and the busy card), is drawn over glass (read from the layers a window
+draws), and
 `FoldSessionHostingTests` checks a notice in every pose's HUD. The
 runtime's own answer to memory pressure and the reports of it are checked by
 `runtime-memory-pressure-response`, `runtime-memory-pressure-exit` (a report
@@ -457,7 +474,7 @@ mock data, `Andarium` the device application,
 [targets](../Andarium/README.md#targets)); `AndariumTests` is
 hosted in `Andarium` and runs on an iPad, in the Simulator and as an iPad app on
 an Apple silicon Mac (`xcodebuild test -scheme Andarium -only-testing:AndariumTests
-FOLLOW_X_HANDLE=example_handle UPDATE_SOURCE_HOST=example.com UPDATE_SOURCE_PATH=/source.json`;
+FEEDBACK_ADDRESS=feedback@example.com FOLLOW_X_HANDLE=example_handle UPDATE_SOURCE_HOST=example.com UPDATE_SOURCE_PATH=/source.json`;
 the scheme without the filter also runs `AndariumUITests`). The scheme runs the
 bundle's suites one at a time, because they share the application's one window
 and its main actor. A row that asserts
@@ -468,7 +485,8 @@ tests run on an iOS 26 and an iOS 27 Simulator; a row that asserts what only
 iOS 27 does (an alert's preferred action, a toolbar button's inner label, a
 popover card's width, a sheet's custom detent on the iPad, the rows an iPad
 shows at once) expects the earlier system's value or leaves that case out below
-iOS 27; from iOS 27 it asserts the full value. The scheme's Test action pins English, so the tests that read the
+iOS 27; from iOS 27 it asserts the full value. The gate for an Andarium change also runs
+`AndariumTests` on an iPhone Duo Simulator, and `AndariumPreviewUITests` there for a change that concerns the fold's layout. The scheme's Test action pins English, so the tests that read the
 application's words do not depend on the language of the device;
 `LocalizationTests` names a lost pin and looks each language up by name, and
 the language a `-testLanguage` run asks for fails only the tests that read the
@@ -478,8 +496,17 @@ checks the file calls the guest's snapshots use (clone, private size, extent
 map, backup attribute) on a small sparse file and prints their answers on a
 `SNAPSHOT_FILE_APIS` line; a device reports a refused call there and does not
 fail on it. `SnapshotsModelTests` and `SnapshotWordsTests` check the snapshot
-screens' flows, refusals and words on a fake driver. `FollowXRowTests` needs
-the example value of its own, `FOLLOW_X_HANDLE=example_handle`
+screens' flows, refusals and words on a fake driver. `SendFeedbackScreenTests`,
+`SendFeedbackStartLogTests` (the sheet's tip and start log during a start),
+`SendFeedbackAskScreenTests` (Send's question about a bug report and the
+pages of its row) and
+`SendFeedbackFilesScreenTests` (files from Files: the copy-mode picker and its
+copies, kept until their row goes or the sheet closes, the copy of a file that
+cannot be mapped, the access held and stopped once) exist only in a
+build with `FEEDBACK_ADDRESS=feedback@example.com` on the command line, as the
+command above has it ([Send feedback](../Andarium/README.md#send-feedback)); a
+run without it does not build them. `FollowXRowTests` needs the example value of
+its own, `FOLLOW_X_HANDLE=example_handle`
 ([Follow developer on X](../Andarium/README.md#follow-developer-on-x)).
 `AppUpdateNoticeTests` host Home, the detail and Info with the update notice on a
 fake store: the card first among the notices, the tools offered only when installed
@@ -489,7 +516,9 @@ and the keys the build writes (`UPDATE_SOURCE_HOST=example.com` and
 `UPDATE_SOURCE_PATH=/source.json`: [Update notice](../Andarium/README.md#update-notice));
 `UpdateNoticeUITests` of `AndariumPreviewUITests` tap the same screens in the
 preview, where a made-up version file is read by the real rules.
-`HomePlainInfoTests` checks that Home's toolbar holds the plain Info button.
+`HomeMenuTests` (Home's toolbar menu) exist with Send feedback, and
+`HomePlainInfoTests` (the plain Info button) only without it
+([Home toolbar menu](../Andarium/README.md#home-toolbar-menu)).
 `TranslatedLibrariesRowTests` and `TranslatedLibrariesUITests` (of
 `AndariumPreviewUITests`) check Home's AOT row: there only in a build that
 carries the translated-code framework, below JIT in the same section, on by
@@ -502,7 +531,16 @@ read the golden bytes of the text message channel and its payload, which the gue
 service's tests read too, and run the exchange over socket pairs and a scripted
 system (deadline, cancellation); the hosted `TextMessageTests` play the bar over a
 fake driver: every state, the durable notice at each point where a session can end,
-and what VoiceOver has been told.
+and what VoiceOver has been told, and the keyboard notifications of a floating
+keyboard over Send; the hosted `UndockedKeyboardReaderTests` replay the reader's
+notifications and guide (a keyboard dragged back down to the guide's band, and the
+focused field it is never asked to reload: one that is composing, or not the bar's).
+`TextBarKeyboardTests` (`AndariumCoreTests`) hold where the bar
+goes for each keyboard frame, and `TextBarKeyboardUITests` (`AndariumPreviewUITests`)
+float and dock the iPad Simulator's own keyboard and check that no control of the bar
+is under what shows of it, keys, suggestions and handle, in portrait and landscape at
+its default place, the middle, the top and the bottom edge, and after the screen
+turns with it parked high.
 `RootAppStepTests` and `MagiskAppOpeningTests` (`AndariumCoreTests`) play the
 Magisk app step on a scripted guest: the install rule, and the opening of the app
 after it (the commands, the bounded wait for user 0's unlock, the retries, and an
@@ -511,11 +549,12 @@ play the step through the model.
 `AndariumCoreTests` holds the state of the no-Google-apps notice (the panel
 on a first start and on the retry of a first Android boot that did not finish,
 and nothing else) as pure logic.
-`NoGoogleNoticeScreenTests` host the real boot screen for it (the panel reached
-on those starts and gone with the boot, the starts that show none, the words in
-each language), and `NoGoogleNoticeUITests` boot a real first start and reach
-the panel (see the UI-test target below).
-The picker and the guest's display are stand-ins. The hosted tests
+`NoGoogleNoticeScreenTests` host the real boot screen and Send feedback sheet
+for it (the panel reached on those starts and gone with the boot, the starts
+that show none, the line opening and closing in place and coming back with each
+sheet, the words in each language), and `NoGoogleNoticeUITests` boot a real first start and reach the
+line (see the UI-test target below).
+The Mail composer, the picker and the guest's display are stand-ins. The hosted tests
 share the application's one key window: a test that replaces its root view
 controller or connects a window takes it with `HostWindow.take()`, and none
 opens the system's Settings or another app. The bundle's principal class
@@ -543,10 +582,11 @@ is injected there; the real turns are checked on an iPhone.
 the test moves, so no test waits three minutes: when the notice comes (also for
 a start whose boot line never comes, the case it is for), what Stop asks of the
 runtime (after the dialog's answer) and the stopped end screen's words, the
-later notice and plain title of a first start, Stop alone and its size (the
-application's ordinary 44 points at the default text size, no less at any
-size), that the alert takes the appearance of the screen under it, and that the
-notice goes with the boot.
+later notice and plain title of a first start, the controls with and without
+the feedback receiver and their size (the application's ordinary 44 points at the
+default text size, no less at any size), that the sheet the notice opens outlives the boot, that
+the alert and the sheet take the appearance of the screen under them, the
+Boot line of the information block, and that the notice goes with the boot.
 `StartHandoverTests` run the real runtime object with the files' preparation
 held, and check that a stopped start's preparation is the only one at a time,
 that what changes the files waits for it and is not overtaken by a start asked
@@ -603,7 +643,12 @@ creates a virtual machine in the Simulator and starts it for real, so it needs
 the Simulator Android runtime packaged and the system image staged
 ([Build](../Andarium/README.md#build)), and it takes about a minute to reach
 Android (the test allows ten minutes to create the machine and 25 for the
-boot). `AddToHomeUITests` (`ANDARIUM_ANDROID_APPS_PROBE`, a played list of
+boot). Its other test, in a build with Send feedback, reaches the Send feedback
+line from a probe session's Settings. `FeedbackAskUITests` (the same build) adds
+`ANDARIUM_FEEDBACK_PROBE` to the probe session, which gives the sheet mail that can be
+sent, a composer stand-in and the preview's bug report, and walks Send's
+question, Create bug report, the pages of the report's row and Send without
+bug report. `AddToHomeUITests` (`ANDARIUM_ANDROID_APPS_PROBE`, a played list of
 Android apps) walks Settings > Apps > Add to Home Screen to the guide and presses
 Apple's Shortcuts button: Shortcuts opens on Andarium's page with a tile for each
 app. The feature is offered from iOS 27: on an iOS 26 Simulator those walks are
@@ -659,7 +704,10 @@ Resolution following the switch turned through its row, and the rotation
 rule. `TheRealDisplay` reads the iPhone Duo Simulator's own display in the pose
 a harness put it in (`TEST_RUNNER_ANDARIUM_FOLD_POSE`; a harness outside the
 repository poses the Simulator, which no Xcode control does) and checks nothing
-without it. `WholeScreenSwitchTests` check that Home's row is there only
+without it. The preview UI tests of the side keys read the same variable: the
+cover and the standing deck (`turned-book`) hold the keys in an always open rail,
+every other pose and device on an edge, and a Duo run without it skips what
+depends on the layout. `WholeScreenSwitchTests` check that Home's row is there only
 where the display folds, after Resolution and with a machine to start, and that
 VoiceOver reaches it as its one switch; `WholeScreenUITests`
 (`AndariumPreviewUITests`) read the same in the preview's accessibility tree:
@@ -703,10 +751,12 @@ a launch silencing haptics silences it, on both model paths of a launch, is
 held by the hosted `LaunchEnvironmentTests` and `CapabilitiesFlowTests`),
 the Acknowledgements resource (`andarium-acknowledgements`), the ignore rule that
 keeps every developer-owned `*.local.xcconfig` of Andarium out of Git
-(`andarium-local-config-ignore`), the copy-mode document pickers
+(`andarium-local-config-ignore`), Send feedback's receiver setting
+(`andarium-feedback-receiver-setting`: the feature in Debug and Release exactly
+when a receiver is named, and never in the preview), the copy-mode document pickers
 (`andarium-document-pickers`), what any archive of Release must satisfy
 beyond its embedded artifacts (`andarium-release-archive`: the profile link to
-X, the build host's paths and debug map, test bundles and linked test
+X, the Send feedback receiver, the build host's paths and debug map, test bundles and linked test
 support) and the stand-in
 debugger that serves the JIT's request for executable memory on a device
 (`andarium-ios-jit-debugger`). The JIT's region route has host tests that run
@@ -1180,13 +1230,20 @@ its patch series and the target-files verifier's constants name the same
 settings and values; what the application then does is the image's to show.
 `guest-android-disks` (integration) boots the Linux test guest on a release
 and a data disk the library created. `gnss-hal-nmea`, `gnss-hal-policy`,
-`gnss-hal-engine`, `gnss-hal-entry` and `gnss-hal-callbacks` (unit) compile the
+`gnss-hal-engine`, `gnss-hal-entry`, `gnss-hal-callbacks` and `gnss-hal-device`
+(unit) compile the
 guest GNSS HAL's headers
 ([Location](../android/lineage-24/README.md#location)) against the host
 writer's own epochs: the reading of the stream, the reporting rules, the
 session and the AIDL entry points, with a pipe for the receiver and a counting
 wakelock, and with a framework callback that does not answer, so that no entry
 point waits for one and what the framework hears is the delivery contract's.
+`gnss-hal-device` reads the host device's own bytes in the driver's 256-byte
+buffers through the parser and the report pacer, while the host withdraws a
+position or steps its clock. `guest-gnss-holds-fix` runs the test-only launcher
+`uml-darwin-gnss-test`, the only one that takes `--location=silent:`
+(`launcher-gnss-test-location`; `launcher-host-device-refusals` shows the
+product launcher refuses it).
 
 A release candidate is qualified on its image, opt-in, on every engine that
 runs Android (the Mac gadgets and JIT engines, the iPad gadgets). A `SIGILL`

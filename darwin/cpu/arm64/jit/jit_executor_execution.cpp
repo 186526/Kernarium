@@ -154,125 +154,103 @@ inline constexpr std::uint64_t key_state_bits =
       record_fetch_fault(memory);
       return Event::memory_fault;
     }
-    /*
-     * Another executor may already have decoded and emitted exactly these
-     * guest words at exactly this PC. Reuse that work by copying its
-     * translation and rewriting the link pointers for this executor's own
-     * tables; the host code, arena and link records all stay private.
-     */
     const auto fetched = std::span{instructions}.first(count);
-    auto *shared = install_shared_translation(
-        generation, sequences.code_changes, cpu.pc, mode, fetched);
-    if (shared != nullptr) {
-      block = shared;
-    } else {
-      compile_arena_.reset();
-      JitCompiler compiler{
-          this, &Implementation::resolve_block_link, false,
-          &Implementation::resolve_indirect_link, &compile_arena_
+    compile_arena_.reset();
+    JitCompiler compiler{
+        this, &Implementation::resolve_block_link, false,
+        &Implementation::resolve_indirect_link, &compile_arena_
+    };
+    compiler.set_translation_mode(mode);
+    // Compile once on a miss. Speculatively lowering the whole block a
+    // second time for GPR residency delays cold multi-process workloads.
+    const auto compiled = compiler.compile(cpu.pc, fetched);
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+    cache_validation_diagnostics_.direct_link_refusals +=
+        compiled.direct_link_refusals;
+    cache_validation_diagnostics_.indirect_link_refusals +=
+        compiled.indirect_link_refusals;
+#endif
+    {
+      const auto valid_compilation = [&](const auto &candidate) {
+        return !candidate.words.empty() && candidate.guest_instructions != 0 &&
+               candidate.guest_instructions <= instructions.size() &&
+               valid_link_state_metadata(candidate.accesses_fp_state,
+                                         candidate.native_fp);
       };
-      compiler.set_translation_mode(mode);
-      // Compile once on a miss. Speculatively lowering the whole block a
-      // second time for GPR residency delays cold multi-process workloads.
-      const auto compiled = compiler.compile(cpu.pc, fetched);
+      const auto install_compilation =
+          [&](const auto &candidate,
+              const jit::detail::ExecutableArena::StoredBlock &stored) {
+        const auto internal_entry =
+            reinterpret_cast<std::uintptr_t>(stored.code) +
+            candidate.internal_entry_word * sizeof(std::uint32_t);
+        return &store_native(
+            generation, sequences.code_changes, key,
+            sign_jit_function<JitFunction>(stored.code), internal_entry,
+            stored.target_link, candidate.relocations,
+            stored.direct_link_refusals,
+            std::span{instructions}.first(candidate.guest_instructions),
+            candidate.guest_instructions, candidate.guest_instructions,
+            candidate.memory_write_mask, candidate.direct_memory_write_mask,
+            candidate.accesses_fp_state, candidate.link_target_safe,
+            candidate.native_fp,
+            candidate.guest_illegal
+        );
+      };
+      if (!valid_compilation(compiled))
+        return run_single_instruction(cpu, instructions[0], executed);
+      /* Link records are keyed by address-space generation and leave only
+       * with the whole cache, so exited address spaces keep theirs. A site
+       * refused by a table that holds records recycles the cache, as a
+       * full arena or direct-link table does, instead of publishing an
+       * unlinked block. */
+      jit::detail::ExecutableArena::StoredBlock stored{.links_exhausted = true};
+      if (compiled.indirect_link_refusals == 0 || indirect_links_.size() == 0)
+        stored = arena_.store_block(
+            key, compiled.words,
+            compiled.relocations, {}, links_, empty_link_, generation);
+      if (stored) {
+        block = install_compilation(compiled, stored);
+      } else {
 #if UML_JIT_RUNTIME_DIAGNOSTICS
-      cache_validation_diagnostics_.direct_link_refusals +=
-          compiled.direct_link_refusals;
-      cache_validation_diagnostics_.indirect_link_refusals +=
-          compiled.indirect_link_refusals;
+        if (stored.links_exhausted)
+          ++cache_validation_diagnostics_.link_table_resets;
+        else
+          ++cache_validation_diagnostics_.arena_resets;
 #endif
-      {
-        const auto valid_compilation = [&](const auto &candidate) {
-          return !candidate.words.empty() && candidate.guest_instructions != 0 &&
-                 candidate.guest_instructions <= instructions.size() &&
-                 valid_link_state_metadata(candidate.accesses_fp_state,
-                                           candidate.native_fp);
-        };
-        const auto install_compilation =
-            [&](const auto &candidate,
-                const jit::detail::ExecutableArena::StoredBlock &stored,
-                const std::shared_ptr<const SharedTranslation> &translation) {
-          const auto internal_entry =
-              reinterpret_cast<std::uintptr_t>(stored.code) +
-              candidate.internal_entry_word * sizeof(std::uint32_t);
-          auto saved_guest_words =
-              translation == nullptr
-                  ? std::shared_ptr<const std::uint32_t[]>{}
-                  : translation->guest_words;
-          return &store_native(
-              generation, sequences.code_changes, key,
-              sign_jit_function<JitFunction>(stored.code), internal_entry,
-              stored.target_link, candidate.relocations,
-              stored.direct_link_refusals,
-              std::span{instructions}.first(candidate.guest_instructions),
-              std::move(saved_guest_words), candidate.guest_instructions,
-              candidate.guest_instructions,
-              candidate.memory_write_mask, candidate.direct_memory_write_mask,
-              candidate.accesses_fp_state, candidate.link_target_safe,
-              candidate.native_fp,
-              candidate.guest_illegal
-          );
-        };
-        if (!valid_compilation(compiled))
-          return run_single_instruction(cpu, instructions[0], executed);
-        /* Link records are keyed by address-space generation and leave only
-         * with the whole cache, so exited address spaces keep theirs. A site
-         * refused by a table that holds records recycles the cache, as a
-         * full arena or direct-link table does, instead of publishing an
-         * unlinked block. */
-        jit::detail::ExecutableArena::StoredBlock stored{.links_exhausted = true};
-        if (compiled.indirect_link_refusals == 0 || indirect_links_.size() == 0)
-          stored = arena_.store_block(
-              key, compiled.words,
-              compiled.relocations, {}, links_, empty_link_, generation);
-        if (stored) {
-          auto shared =
-              publish_shared_translation(cpu.pc, mode, fetched, compiled);
-          block = install_compilation(compiled, stored, shared);
-        } else {
-#if UML_JIT_RUNTIME_DIAGNOSTICS
-          if (stored.links_exhausted)
-            ++cache_validation_diagnostics_.link_table_resets;
-          else
-            ++cache_validation_diagnostics_.arena_resets;
-#endif
-          clear_cache();
-          arena_.reset();
+        clear_cache();
+        arena_.reset();
 
-          /*
-           * Indirect PIC operands are absolute pointers into the descriptor
-           * table. clear_cache() invalidates that storage, so the retry must
-           * be freshly lowered rather than copying its stale site pointer.
-           * Direct descriptors are regenerated in the private link table.
-           */
-          /* The first compiler is still alive, so the arena is not emptied
-           * under its containers: the retry's compiler takes what is left of
-           * it and the heap beyond that. */
-          JitCompiler retry_compiler{
-              this, &Implementation::resolve_block_link, false,
-              &Implementation::resolve_indirect_link, &compile_arena_
-          };
-          retry_compiler.set_translation_mode(mode);
-          const auto retry_compiled = retry_compiler.compile(
-              cpu.pc, std::span{instructions}.first(count));
+        /*
+         * Indirect PIC operands are absolute pointers into the descriptor
+         * table. clear_cache() invalidates that storage, so the retry must
+         * be freshly lowered rather than copying its stale site pointer.
+         * Direct descriptors are regenerated in the private link table.
+         */
+        /* The first compiler is still alive, so the arena is not emptied
+         * under its containers: the retry's compiler takes what is left of
+         * it and the heap beyond that. */
+        JitCompiler retry_compiler{
+            this, &Implementation::resolve_block_link, false,
+            &Implementation::resolve_indirect_link, &compile_arena_
+        };
+        retry_compiler.set_translation_mode(mode);
+        const auto retry_compiled = retry_compiler.compile(
+            cpu.pc, std::span{instructions}.first(count));
 #if UML_JIT_RUNTIME_DIAGNOSTICS
-          cache_validation_diagnostics_.direct_link_refusals +=
-              retry_compiled.direct_link_refusals;
-          cache_validation_diagnostics_.indirect_link_refusals +=
-              retry_compiled.indirect_link_refusals;
+        cache_validation_diagnostics_.direct_link_refusals +=
+            retry_compiled.direct_link_refusals;
+        cache_validation_diagnostics_.indirect_link_refusals +=
+            retry_compiled.indirect_link_refusals;
 #endif
-          if (!valid_compilation(retry_compiled))
-            return run_single_instruction(cpu, instructions[0], executed);
-          stored = arena_.store_block(
-              key, retry_compiled.words,
-              retry_compiled.relocations, {}, links_, empty_link_,
-              generation);
-          if (!stored)
-            return run_single_instruction(cpu, instructions[0], executed);
-          auto shared = publish_shared_translation(cpu.pc, mode, fetched,
-                                                   retry_compiled);
-          block = install_compilation(retry_compiled, stored, shared);
-        }
+        if (!valid_compilation(retry_compiled))
+          return run_single_instruction(cpu, instructions[0], executed);
+        stored = arena_.store_block(
+            key, retry_compiled.words,
+            retry_compiled.relocations, {}, links_, empty_link_,
+            generation);
+        if (!stored)
+          return run_single_instruction(cpu, instructions[0], executed);
+        block = install_compilation(retry_compiled, stored);
       }
     }
   }
@@ -367,6 +345,8 @@ inline constexpr std::uint64_t key_state_bits =
 JitExecutor::Implementation::tracked_store_function(CompiledBlock &block, StaticGuestMemory &memory) {
   if (block.tracked_function != nullptr)
     return block.tracked_function;
+  if (block.saved_guest_words == nullptr)
+    return nullptr;
 
   std::array<std::uint32_t, maximum_block_instructions> instructions{};
   for (std::size_t index = 0; index < block.instruction_count; ++index) {
@@ -375,6 +355,9 @@ JitExecutor::Implementation::tracked_store_function(CompiledBlock &block, Static
             std::as_writable_bytes(std::span{&instructions[index], 1})))
       return nullptr;
   }
+  if (!holds_saved_words(block, std::as_bytes(std::span{instructions}.first(
+                                    block.instruction_count))))
+    return nullptr;
   compile_arena_.reset();
   JitCompiler compiler{nullptr, nullptr, true, nullptr, &compile_arena_};
   compiler.set_translation_mode(translation_key_mode(block.key));

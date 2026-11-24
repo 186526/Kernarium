@@ -808,8 +808,7 @@ void JitCompilerFamilies::emit_linked_exit(std::uint64_t target,
     /* No resolver deliberately selects fully unlinked code. A configured
      * resolver returning null means its stable table refused this target,
      * currently because that table reached capacity. The fallback remains
-     * correct executor-private code, but it is observably degraded and must
-     * not become the canonical shared translation for these guest bytes.
+     * correct executor-private code, but it is observably degraded.
      */
     direct_link_refusals_ += link_resolver_ != nullptr;
     store_pc(target);

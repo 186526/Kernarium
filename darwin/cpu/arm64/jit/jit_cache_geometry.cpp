@@ -31,10 +31,12 @@ constexpr unsigned default_executors = 1;
 /* Shares of the per-executor budget. The block cache and its saved guest words
  * decide how much of the working set stays resident, the arena decides how
  * much translated code survives before a reset discards the cache, and the
- * link tables only have to cover the blocks the cache can hold.
+ * link tables only have to cover the blocks the cache can hold. A set costs a
+ * CacheSet and its words' share, so the lookup share keeps the set counts the
+ * cache had when each set carried a fixed record of 1 KiB.
  */
 constexpr std::size_t share_denominator = 100;
-constexpr std::size_t lookup_share = 30;
+constexpr std::size_t lookup_share = 13;
 constexpr std::size_t arena_share = 45;
 constexpr std::size_t tracked_store_share = 8;
 
@@ -67,8 +69,6 @@ constexpr std::size_t allocation_allowance = 64U;
  * registry backing that is populated during construction.
  */
 constexpr std::size_t executor_state_allocation_allowance = 64U * 1024U;
-constexpr std::size_t maximum_relocated_link_pointers =
-	maximum_block_instructions;
 
 struct JitCacheBudget final {
 	std::size_t total_bytes{};
@@ -162,6 +162,11 @@ bool JitCacheGeometry::valid() const noexcept
 		tracked_store_arena_bytes != 0;
 }
 
+std::size_t JitCacheGeometry::saved_guest_word_bytes() const noexcept
+{
+	return cache_sets * saved_guest_word_bytes_per_set;
+}
+
 std::size_t JitCacheGeometry::total_bytes() const noexcept
 {
 	std::size_t total = 0;
@@ -175,18 +180,19 @@ std::size_t JitCacheGeometry::total_bytes() const noexcept
 	checked_add(total, sizeof(BlockCache) + allocation_allowance);
 	checked_add_product(total, cache_sets, sizeof(CacheSet));
 	checked_add(total, allocation_allowance);
-	/* The saved-word slab has one combined array/control allocation. */
-	checked_add_product(total, cache_sets, sizeof(SavedGuestWordSet));
-	checked_add(total, saved_guest_word_slab_allocation_allowance);
+	/* The saved-word arena is one allocation. */
+	checked_add(total, saved_guest_word_bytes());
+	checked_add(total, allocation_allowance);
 	/* Direct and indirect records and their indexes occupy writable data.
 	 * Activation lists are intrusive; their context heads are inline state.
 	 */
 	checked_add(total, JitBlockLinkTable::allocation_bytes(block_links));
 	checked_add(total,
 		JitIndirectLinkTable::allocation_bytes(indirect_links));
-	/* Shared materialization retains this bounded pointer scratch capacity. */
-	checked_add_product(total, maximum_relocated_link_pointers,
-		sizeof(std::uintptr_t));
+	/* The AArch32 indirect-target table is one allocation, made when the
+	 * executor first runs AArch32 code, apart from the indirect-site table
+	 * above. */
+	checked_add(total, jit_indirect_target_bytes);
 	checked_add(total, allocation_allowance);
 	/* The compile arena's storage is one allocation. */
 	checked_add(total, compile_arena_bytes);
@@ -245,14 +251,13 @@ JitCacheGeometry derive_jit_cache_geometry(std::size_t total_bytes,
 	    per_executor_bytes > maximum_jit_cache_budget_per_executor)
 		return {};
 	const auto minimum = minimum_jit_cache_budget_per_executor();
-	/* The private caches take the whole budget up to their cap. What the cap
-	 * leaves is the shared tier's, if it is large enough to exist. */
+	/* The caches take the whole budget up to their cap. */
 	const auto available = total_bytes / executors;
 	if (minimum > per_executor_bytes || minimum > available)
 		return {};
 	const auto budget = std::min(per_executor_bytes, available);
 
-	const auto per_set = sizeof(CacheSet) + sizeof(SavedGuestWordSet);
+	const auto per_set = sizeof(CacheSet) + saved_guest_word_bytes_per_set;
 	const auto lookup_bytes = share_of(budget, lookup_share);
 	auto sets = std::clamp(
 		std::bit_floor(lookup_bytes / per_set),
@@ -356,21 +361,6 @@ JitCacheGeometry derive_jit_cache_geometry(std::size_t total_bytes,
 	return geometry;
 }
 
-std::size_t derive_shared_translation_cache_budget(
-	std::size_t total_bytes, unsigned executors,
-	std::size_t per_executor_bytes) noexcept
-{
-	const auto geometry = derive_jit_cache_geometry(
-		total_bytes, executors, per_executor_bytes);
-	/* One executor has nobody to share with. */
-	if (!geometry.valid() || executors < 2U ||
-	    geometry.total_bytes() > total_bytes / executors)
-		return 0;
-	const auto remainder =
-		total_bytes - geometry.total_bytes() * executors;
-	return remainder >= minimum_shared_translation_tier_bytes ? remainder : 0;
-}
-
 std::size_t minimum_jit_cache_budget_per_executor() noexcept
 {
 	return minimum_geometry().total_bytes();
@@ -393,15 +383,6 @@ JitCacheGeometry jit_cache_geometry() noexcept
 	std::lock_guard lock{registry.mutex};
 	const auto budget = published_budget_locked(registry);
 	return derive_jit_cache_geometry(
-		budget.total_bytes, budget.executors, budget.per_executor_bytes);
-}
-
-std::size_t jit_shared_translation_cache_budget() noexcept
-{
-	auto &registry = budget_registry();
-	std::lock_guard lock{registry.mutex};
-	const auto budget = published_budget_locked(registry);
-	return derive_shared_translation_cache_budget(
 		budget.total_bytes, budget.executors, budget.per_executor_bytes);
 }
 
@@ -431,9 +412,6 @@ JitCacheExecutorLease::JitCacheExecutorLease(Admission admission) noexcept
 			budget.per_executor_bytes);
 		if (!geometry_.valid())
 			return;
-		shared_translations_ = derive_shared_translation_cache_budget(
-			budget.total_bytes, budget.executors,
-			budget.per_executor_bytes) != 0;
 		++registry.live_executors;
 		admitted_ = true;
 	}
@@ -460,12 +438,10 @@ JitCacheExecutorLease::~JitCacheExecutorLease()
 
 JitCacheExecutorLease::JitCacheExecutorLease(
 	JitCacheExecutorLease &&other) noexcept
-	: geometry_{other.geometry_}, admitted_{other.admitted_},
-	  shared_translations_{other.shared_translations_}
+	: geometry_{other.geometry_}, admitted_{other.admitted_}
 {
 	other.geometry_ = {};
 	other.admitted_ = false;
-	other.shared_translations_ = false;
 }
 
 JitCacheRunSession::JitCacheRunSession() noexcept

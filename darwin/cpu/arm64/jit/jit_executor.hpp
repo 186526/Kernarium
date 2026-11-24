@@ -24,8 +24,6 @@ using JitExecutorOptions = ::uml::cpu::EngineConfiguration;
 
 #if UML_JIT_RUNTIME_DIAGNOSTICS
 struct JitExecutorDiagnosticsOptions final {
-	using BeforeSharedPublication = void (*)(void *) noexcept;
-
 	bool reuse_validated_stale_blocks{true};
 	/* Zero selects the ordinary production arena size. */
 	std::size_t code_arena_size{};
@@ -34,11 +32,8 @@ struct JitExecutorDiagnosticsOptions final {
 	 */
 	std::optional<std::size_t> direct_link_capacity;
 	std::optional<std::size_t> indirect_link_capacity;
-	/* Test-support-only boundary after the compiler and capacity preflight but
-	 * before the first opportunistic publication allocation. Production
-	 * executor objects preprocess this complete diagnostics structure out. */
-	void *shared_publication_context{};
-	BeforeSharedPublication before_shared_publication{};
+	/* Caps the saved-word arena, in words, the same way. */
+	std::optional<std::size_t> saved_word_capacity;
 };
 
 struct JitCacheValidationDiagnostics final {
@@ -49,10 +44,9 @@ struct JitCacheValidationDiagnostics final {
 	std::uint64_t validation_faults{};
 	std::uint64_t validation_sequence_races{};
 	std::uint64_t cache_replacements{};
+	std::uint64_t saved_word_shortfalls{};
 	std::uint64_t arena_resets{};
 	std::uint64_t link_table_resets{};
-	std::uint64_t private_validation_word_installs{};
-	std::uint64_t shared_validation_word_installs{};
 	std::uint64_t direct_link_refusals{};
 	std::uint64_t indirect_link_refusals{};
 	std::uint64_t target_link_refusals{};

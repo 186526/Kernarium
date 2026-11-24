@@ -290,6 +290,35 @@ void frame_shape_saves_and_restores_host_chain_registers() {
           "persistent linked-block epilogue changed");
 }
 
+void exits_share_one_epilogue() {
+  constexpr std::uint64_t pc = 0x5a00'8000;
+  constexpr std::array guest{
+      0xb400'0040U, // cbz x0, #8
+      0xd400'0001U, // svc #0
+  };
+  const auto compiled = jit_test::compile_block(pc, guest);
+  const auto code = std::span<const std::uint32_t>{compiled.words}.first(
+      compiled.executable_words);
+  constexpr std::uint32_t ret = 0xd65f'03c0U;
+  constexpr std::uint32_t store_budget = 0xf900'0274U; // str x20, [x19]
+  /* The block's two exits restore the frame in one place. */
+  require(count_word(code, ret) == 1 && count_word(code, store_budget) == 1,
+          "exits repeat the frame epilogue");
+  const auto release = static_cast<std::size_t>(
+      std::find(code.begin(), code.end(), ret) - code.begin());
+  require(release >= 4 && code[release - 4] == store_budget,
+          "epilogue does not begin at the budget store");
+  std::size_t branches_to_it = 0;
+  for (std::size_t index = 0; index < code.size(); ++index) {
+    if ((code[index] & 0xfc00'0000U) != 0x1400'0000U)
+      continue;
+    const auto target = immediate_branch_target(code[index], index);
+    branches_to_it += target.has_value() &&
+        *target == static_cast<std::int64_t>(release - 4U);
+  }
+  require(branches_to_it >= 1, "a later exit does not reach the epilogue");
+}
+
 void memory_base_x8_loads_from_cpu_state() {
   constexpr std::uint64_t pc = 0x5a00'4000;
   constexpr std::array guest{
@@ -478,6 +507,7 @@ int main() {
   two_pointer_literals_use_the_fixed_capacity_pool();
   two_out_of_range_literals_use_independent_cold_fallbacks();
   frame_shape_saves_and_restores_host_chain_registers();
+  exits_share_one_epilogue();
   memory_base_x8_loads_from_cpu_state();
   direct_success_path_has_scheduled_remaining_budget();
   conditional_arms_each_use_the_persistent_path();

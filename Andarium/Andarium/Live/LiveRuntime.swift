@@ -77,6 +77,9 @@ final class LiveRuntime: RuntimeDriver {
     private let cameraDirectory: URL?
     /// The guest's adb key, made before the start that boots with it.
     private var adbIdentity: AdbKeyStore.Identity?
+    /// The time zone the run's guest was booted with, which the person may
+    /// have left since (`guestIdentifiers`).
+    private var bootTimeZone: String?
     /// What this run puts in the names of its imports' partial files, new at
     /// every start and at every restart of the guest inside the run
     /// (`GuestRunMark`).
@@ -281,6 +284,10 @@ final class LiveRuntime: RuntimeDriver {
         let effects = LivePauseEffects()
         pauseEffects = effects
         pause = PauseController(effects: effects, marker: marker, runClock: clock)
+        // A listener that was lost while the guest slept is opened again once
+        // the guest is awake, which is later than the application's
+        // activation.
+        pause.onGuestAwake = { [weak self] in self?.model?.reopenAdbListenerIfLost() }
         // The boot screen counts a start by the guest's running time, not by
         // the wall clock: neither a span in the background nor a correction of
         // the date moves it.
@@ -295,7 +302,6 @@ final class LiveRuntime: RuntimeDriver {
         // wanted (the model decides when); the path monitor calls back for a
         // change of the path alone.
         model.networkWatcher = NetworkAccessWatcher(source: SystemNetworkPathSource())
-        hostLocation.deliver = { [weak self] fix in self?.location.deliver(fix) }
         model.location = LocationController(model: model, source: hostLocation.access) { [weak self] in
             self?.updateLocation()
         }
@@ -303,7 +309,10 @@ final class LiveRuntime: RuntimeDriver {
         // and again when it stops; the loader delivers each event on the main
         // queue.
         kernarium_runtime_loader_set_location_receiver_handler { @Sendable [weak self] powered in
-            MainActor.assumeIsolated { self?.location.receiverPower(powered) }
+            MainActor.assumeIsolated {
+                self?.location.receiverPower(powered)
+                self?.model?.locationReceiverChanged(powered)
+            }
         }
         // The camera is read once, when the guest starts; the runtime says
         // what the host is doing for it (the notice for other apps sharing the
@@ -392,6 +401,12 @@ final class LiveRuntime: RuntimeDriver {
 
     func measuredUsedBytes() -> UInt64 {
         storage.measuredUsedBytes()
+    }
+
+    func guestIdentifiers() -> GuestIdentifiers {
+        GuestIdentifiers.reading(
+            identityFile: InstanceFiles(directory: storage.locations.directory).identity,
+            adbKey: adbIdentity?.publicKeyLine, timeZones: [bootTimeZone, GuestTimeZone.current()].compactMap { $0 })
     }
 
     /// The update's Restore: after the snapshot operation under way, as a
@@ -701,6 +716,7 @@ final class LiveRuntime: RuntimeDriver {
         // The zone the host is in now, read at every start: the guest follows
         // it while its own automatic time zone is on.
         let timeZone = GuestTimeZone.current()
+        bootTimeZone = timeZone
         let sessionRecordPath = sessionRecord?.path
         // What this start chose, beside the runtime's record of the session, for
         // a bug report to say.
@@ -1046,8 +1062,13 @@ final class LiveRuntime: RuntimeDriver {
     // MARK: ADB over network
 
     /// The listener on the network addresses, whose every connection is
-    /// joined to a fresh stream to the guest's adbd.
-    private let network = AdbNetworkBridge(opener: VsockConnector())
+    /// joined to a fresh stream to the guest's adbd. A listener that ends on
+    /// its own is opened again by the model while the application is active.
+    private lazy var network = AdbNetworkBridge(
+        opener: VsockConnector(),
+        onListenerEnded: { [weak self] in
+            Task { @MainActor in self?.model?.reopenAdbListenerIfLost() }
+        })
 
     func startAdbOverNetwork() throws {
         try network.start()
@@ -1055,6 +1076,21 @@ final class LiveRuntime: RuntimeDriver {
 
     func stopAdbOverNetwork() {
         network.stop()
+    }
+
+    var adbListening: Bool { network.isListening }
+
+    /// The run's own thread publishes its end (`RunStop.end`) before the main
+    /// actor hears of it, and a resume that is under way has not woken the
+    /// guest: neither gets a listener. The bind is made inside the run's
+    /// lock, which the end waits for, so no bind begins after the end is
+    /// published.
+    func reopenAdbOverNetwork() throws -> Bool {
+        guard runActive, pause.guestIsAwake, let stop = runStop else { return false }
+        return try stop.whileLive {
+            try network.start()
+            return true
+        } ?? false
     }
 
     func localNetworkAddress() -> String? {
@@ -1124,7 +1160,8 @@ final class LiveRuntime: RuntimeDriver {
 
     func guestRestarted(_ event: GuestRestartEvent) {
         print("Andarium: \(event)")
-        guard case .began = event, let model else { return }
+        guard case let .began(restartCount) = event, let model else { return }
+        model.guestRestartsCounted(restartCount)
         // The boot that follows is another one: it ends an update only by
         // reaching sys.boot_completed itself, and its console is read afresh.
         reachedBootCompleted = false
@@ -1795,6 +1832,9 @@ final class LiveRuntime: RuntimeDriver {
             }),
             (UIApplication.willTerminateNotification, { $0.pause.willTerminate() }),
             (UIApplication.didBecomeActiveNotification, { $0.didBecomeActive() }),
+            // The wall clock was set: what the location session judged by it
+            // is in doubt (`LocationSession.clockChanged`).
+            (.NSSystemClockDidChange, { $0.location.clockChanged() }),
         ]
         observers = edges.map { name, edge in
             NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
@@ -1810,6 +1850,9 @@ final class LiveRuntime: RuntimeDriver {
     private func didBecomeActive() {
         print(ConsoleReport.application(active: true))
         active = true
+        // What iOS allows now is read before anything starts from the old
+        // grant: updating the guest's rotation also sets the location session.
+        model?.location?.refresh()
         updateGuestRotation()
         if normalRun {
             thermalMonitor.refresh()
@@ -1823,7 +1866,6 @@ final class LiveRuntime: RuntimeDriver {
         // room while Andarium was away: the screen says what is free now.
         if model.spacePause != nil { model.spacePause?.freeBytes = free }
         model.microphone?.refresh()
-        model.location?.refresh()
         model.camera?.refresh()
     }
 

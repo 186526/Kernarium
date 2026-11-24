@@ -8,7 +8,6 @@
 #include "jit_executor.hpp"
 #include "jit_publication.hpp"
 #include "jit_runtime_contract.hpp"
-#include "jit_shared_translations.hpp"
 
 #include <array>
 #include <cstddef>
@@ -99,8 +98,21 @@ private:
     bool native_fp{};
   };
 
+  /* The block's tracked variant, built from its code in memory when first
+   * needed. Null when that code is not what the block was translated from
+   * (see holds_saved_words), or the variant cannot be stored. */
   [[nodiscard]] JitFunction
   tracked_store_function(CompiledBlock &block, StaticGuestMemory &memory);
+  /* Whether `fetched`, the block's guest bytes read again, are the saved
+   * words its validation holds. A block that kept no words (the arena was
+   * full) has nothing to compare with, so no variant built from memory can
+   * be shown to be its own: it would keep running after the code under it
+   * changed back, and it would be prepared with the block's floating-point
+   * metadata, not its own. Such a block never has a tracked variant, and the
+   * first instruction runs as its own translation. */
+  [[nodiscard]] static bool
+  holds_saved_words(const CompiledBlock &block,
+                    std::span<const std::byte> fetched) noexcept;
   /* The tracked variant of `block`, stored in the tracked-store arena, when
    * `compiled` (the block's code built again from memory with tracking on,
    * `guest_units` units of the key's ISA) is the same translation: its
@@ -210,39 +222,6 @@ private:
       refresh_link(block);
   }
 
-  [[nodiscard]] SharedTranslationCache::CodegenProfile
-  shared_codegen_profile(std::uint8_t mode) const noexcept;
-  /* Rewrites a shared translation's link pointers to this executor's tables.
-   * False when a link record could not be obtained, in which case the
-   * translation's code shape does not match what this executor can run and it
-   * must compile for itself.
-   */
-  [[nodiscard]] std::optional<SharedTranslationMaterializationFailure>
-  materialize_shared_translation(const SharedTranslation &translation);
-  /* Installs the shared translation of the fetched `guest_words` at `pc`
-   * (an A64 PC, or an AArch32 key with mode 0), or returns null. The words
-   * are the fetched prefix, any padding included, and the translation's
-   * identity is a prefix of them. */
-  [[nodiscard]] CompiledBlock *install_shared_translation(
-      unsigned long generation, std::uint64_t changes, std::uint64_t pc,
-      std::uint8_t mode, std::span<const std::uint32_t> guest_words);
-  /* Publishes the translation to the shared tier, keyed by `pc` (an A64 PC,
-   * or an AArch32 key with mode 0) and the fetched words its identity
-   * covers; null when it cannot be shared. The first form is the A64 one:
-   * the identity is the translation's instructions, a word each. In the
-   * second, `validation_words` are the elements that hold `guest_word_count`
-   * units of the key's ISA, halfwords for T32. */
-  [[nodiscard]] std::shared_ptr<const SharedTranslation>
-  publish_shared_translation(
-      std::uint64_t pc, std::uint8_t mode,
-      std::span<const std::uint32_t> guest_words,
-      const JitCompiler::Result &compiled);
-  [[nodiscard]] std::shared_ptr<const SharedTranslation>
-  publish_shared_translation(
-      std::uint64_t pc, std::uint8_t mode,
-      std::span<const std::uint32_t> validation_words,
-      std::size_t guest_word_count, const JitCompiler::Result &compiled);
-
   [[nodiscard]] JitCacheValidationResult validate_stale_block(
       const CompiledBlock &block, std::uint64_t changes,
       StaticGuestMemory &memory);
@@ -251,14 +230,14 @@ private:
   [[nodiscard]] CompiledBlock *find(unsigned long generation,
                                     std::uint64_t changes, std::uint64_t key,
                                     StaticGuestMemory &memory);
-  [[nodiscard]] CacheSlot replacement(unsigned long generation,
-                                      std::uint64_t changes,
-                                      std::uint64_t key);
-  /* Stores a translation as the cache slot's block. `guest_words` holds the
-   * validation words kept in the executor's fallback slab when the
-   * translation has none of its own (`saved_guest_words` empty). The block
-   * counts `instruction_count` instructions and validates `units` guest
-   * units: words for A64 and A32, halfwords for T32. */
+  [[nodiscard]] CompiledBlock *replacement(unsigned long generation,
+                                           std::uint64_t changes,
+                                           std::uint64_t key);
+  /* Stores a translation as the cache slot's block. `guest_words` is copied
+   * to the executor's saved-word arena as the block's validation words, or
+   * left out when the arena is full. The block counts `instruction_count`
+   * instructions and covers `units` guest units: words for A64 and A32,
+   * halfwords for T32. */
   CompiledBlock &store_native(unsigned long generation, std::uint64_t changes,
                               std::uint64_t key, JitFunction function,
                               std::uintptr_t internal_entry,
@@ -266,8 +245,6 @@ private:
                               std::span<const JitRelocation> relocations,
                               std::size_t direct_link_refusals,
                               std::span<const std::uint32_t> guest_words,
-                              std::shared_ptr<const std::uint32_t[]>
-                                  saved_guest_words,
                               std::size_t instruction_count,
                               std::size_t units,
                               std::uint64_t memory_write_mask,
@@ -304,11 +281,11 @@ private:
   JitCacheExecutorLease cache_lease_;
   JitCacheGeometry geometry_;
   std::unique_ptr<BlockCache> block_cache_;
-  /* Allocated without value-initializing the word payload. Private
-   * translations touch only their cache slots; shared translations retain
-   * the global immutable owner and leave these pages uncommitted.
-   */
-  std::shared_ptr<SavedGuestWordSet[]> fallback_saved_guest_words_;
+  /* The saved guest words of the blocks stored since the cache was cleared,
+   * one after another and allocated without value-initializing them. */
+  std::size_t saved_words_capacity_{};
+  std::unique_ptr<std::uint32_t[]> saved_words_;
+  std::size_t saved_words_used_{};
   JitBlockLink empty_link_;
   JitBlockLinkTable links_;
   JitIndirectLinkTable indirect_links_;
@@ -343,10 +320,6 @@ private:
   std::uint64_t stamp_{};
   std::array<JitStoreRange, maximum_block_instructions>
       tracked_store_ranges_{};
-  /* Link pointers resolved for a reused translation, applied by the arena as
-   * it stores the code.
-   */
-  std::vector<std::uintptr_t> relocated_link_pointers_;
   JitStoreParticipant store_participant_;
   /*
    * The thread-local cells that each run of a block sets and restores (the
@@ -381,9 +354,6 @@ private:
 #if UML_JIT_RUNTIME_DIAGNOSTICS
   JitCacheValidationDiagnostics cache_validation_diagnostics_{};
   JitIndirectLinkDiagnostics indirect_link_diagnostics_{};
-  void *shared_publication_context_{};
-  JitExecutorDiagnosticsOptions::BeforeSharedPublication
-      before_shared_publication_{};
 #endif
   PendingIndirect pending_indirect_{};
   bool preempted_{};

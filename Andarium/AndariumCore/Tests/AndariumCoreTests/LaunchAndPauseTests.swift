@@ -291,6 +291,35 @@ struct PauseControllerTests {
         #expect(controller.guestIsAwake)
     }
 
+    @Test func theGuestSaysItIsAwakeOnlyOnceItsResumeHasFinished() throws {
+        let (controller, effects, _) = try makeController()
+        var awakeWhenTold: [Bool] = []
+        controller.onGuestAwake = { awakeWhenTold.append(controller.guestIsAwake) }
+        controller.guestDidStart()
+        controller.didEnterBackground()
+        controller.willEnterForeground()
+        // The application is back and the guest is not: work that waits for
+        // the guest waits for this, not for the application.
+        #expect(!controller.guestIsAwake && awakeWhenTold.isEmpty)
+        effects.pendingResume?()
+        #expect(awakeWhenTold == [true])
+    }
+
+    @Test func aResumeThatFinishesAfterTheApplicationLeftAgainSaysNothing() throws {
+        let (controller, effects, _) = try makeController()
+        var told = 0
+        controller.onGuestAwake = { told += 1 }
+        controller.guestDidStart()
+        controller.didEnterBackground()
+        controller.willEnterForeground()
+        controller.didEnterBackground()
+        effects.pendingResume?()
+        #expect(!controller.guestIsAwake && told == 0)
+        controller.willEnterForeground()
+        effects.pendingResume?()
+        #expect(controller.guestIsAwake && told == 1)
+    }
+
     @Test func nothingHappensWithoutAGuest() throws {
         let (controller, effects, marker) = try makeController()
         controller.willResignActive()
@@ -570,6 +599,20 @@ struct PauseControllerTests {
         // An edge treats the guest as any running one again.
         controller.willResignActive()
         #expect(effects.calls == ["resume", "flush"])
+    }
+
+    @Test func theGuestSaysItIsAwakeWhenTheSpacePauseEnds() async throws {
+        let (controller, effects, _) = try makeController()
+        effects.readings = Self.still
+        var awakeWhenTold: [Bool] = []
+        controller.onGuestAwake = { awakeWhenTold.append(controller.guestIsAwake) }
+        controller.guestDidStart()
+        controller.beginSpacePause()
+        _ = await controller.settleSpacePause()
+        #expect(controller.resumeFromSpacePause {})
+        #expect(!controller.guestIsAwake && awakeWhenTold.isEmpty)
+        effects.pendingResume?()
+        #expect(awakeWhenTold == [true])
     }
 
     @Test func aSpacePauseIsResumedOnlyOnce() async throws {
