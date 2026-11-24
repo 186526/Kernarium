@@ -605,6 +605,29 @@
         }
       }
     },
+    "How to fix" : {
+      "comment" : "The button of Home's notice about a missing capability; it opens the project's notes on sideloading.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "対処方法"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "如何解决"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "如何解決"
+          }
+        }
+      }
+    },
     "If an app looks broken, swipe it away in Recents and open it again." : {
       "comment" : "Recents is Android's list of recent apps inside the virtual machine; use the virtual machine's own name for it.",
       "localizations" : {
@@ -628,6 +651,52 @@
         }
       }
     },
+    "Installed without %@" : {
+      "comment" : "The title of Home's notice that this copy of Andarium was installed without one of the two capabilities its memory needs. The argument is Apple's English name of the capability, kept in every language.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@なしでインストールされています"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "安装时缺少%@"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "安裝時缺少%@"
+          }
+        }
+      }
+    },
+    "Installed without two memory capabilities" : {
+      "comment" : "The title of Home's notice that this copy of Andarium was installed without both capabilities its memory needs.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "メモリに関する2つの機能なしでインストールされています"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "安装时缺少两项内存功能"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "安裝時缺少兩項記憶體功能"
+          }
+        }
+      }
+    },
     "iOS ended Andarium" : {
       "comment" : "Title of Home's card after iOS ended Andarium because the memory it used came near the limit.",
       "localizations" : {
@@ -647,6 +716,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "iOS結束了Andarium"
+          }
+        }
+      }
+    },
+    "iOS gives this copy of Andarium less memory on this %@, so Android gets less memory and iOS may close Andarium while the virtual machine runs. Reinstalling with a tool that keeps %@ fixes this." : {
+      "comment" : "Arguments: device name (iPhone or iPad), then Apple's English name of Increased Memory Limit, kept in every language.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この%1$@では、このAndariumにiOSが割り当てるメモリが少なくなるため、Androidが使えるメモリも少なくなり、仮想マシンの実行中にiOSがAndariumを終了することがあります。%2$@を保持するツールでインストールし直すと解決します。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在此%1$@上，iOS给这个Andarium副本分配的内存较少，因此Android可用的内存也较少，虚拟机运行时iOS可能会关闭Andarium。使用能保留%2$@的工具重新安装即可解决。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在此%1$@上，iOS給這個Andarium副本分配的記憶體較少，因此Android可用的記憶體也較少，虛擬機器執行時iOS可能會關閉Andarium。使用能保留%2$@的工具重新安裝即可解決。"
           }
         }
       }
@@ -811,6 +903,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "需要A14或更新的晶片"
+          }
+        }
+      }
+    },
+    "Opens the sideloading notes on GitHub." : {
+      "comment" : "The VoiceOver hint of the How to fix button.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "GitHubでサイドロードの説明を開きます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在GitHub上打开旁加载说明。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在GitHub上打開側載說明。"
           }
         }
       }
@@ -1106,6 +1221,52 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "此Andarium拷貝不含系統。"
+          }
+        }
+      }
+    },
+    "This copy of Andarium has little address space on this %@, so the virtual machine can have only a little memory. %@ needs a paid Apple developer account." : {
+      "comment" : "Arguments: device name (iPhone or iPad), then Apple's English name of Extended Virtual Addressing, kept in every language.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この%1$@では、このAndariumのアドレス空間が小さいため、仮想マシンが使えるメモリはわずかです。%2$@には、有料のApple Developerアカウントが必要です。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在此%1$@上，这个Andarium副本的地址空间很小，因此虚拟机只能使用很少的内存。%2$@需要付费的Apple开发者账户。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在此%1$@上，這個Andarium副本的位址空間很小，因此虛擬機器只能使用很少的記憶體。%2$@需要付費的Apple開發者帳號。"
+          }
+        }
+      }
+    },
+    "This copy of Andarium lacks %@ and %@. On this %@ the virtual machine can have only a little memory, and iOS may close Andarium while it runs. Reinstalling with a paid Apple developer account fixes both." : {
+      "comment" : "Arguments: Apple's English names of Increased Memory Limit and of Extended Virtual Addressing, kept in every language, then the device name (iPhone or iPad).",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このAndariumには%1$@と%2$@がありません。この%3$@では、仮想マシンが使えるメモリはわずかで、実行中にiOSがAndariumを終了することがあります。有料のApple Developerアカウントでインストールし直すと、どちらも解決します。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这个Andarium副本缺少%1$@和%2$@。在此%3$@上，虚拟机只能使用很少的内存，运行时iOS可能会关闭Andarium。使用付费的Apple开发者账户重新安装即可解决这两个问题。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "這個Andarium副本缺少%1$@和%2$@。在此%3$@上，虛擬機器只能使用很少的記憶體，執行時iOS可能會關閉Andarium。使用付費的Apple開發者帳號重新安裝即可解決這兩個問題。"
           }
         }
       }

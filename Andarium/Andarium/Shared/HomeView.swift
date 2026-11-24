@@ -252,6 +252,9 @@ struct HomeView: View {
                 text: DeviceRequirement.explanation(deviceName: model.host.name)
             )
         }
+        // It explains the memory row of Virtual machine just below, so it
+        // comes right after the chip card.
+        EntitlementNoticeCard()
         if let restored = model.restoredSnapshot {
             NoticeCard(
                 symbol: "clock.arrow.circlepath", color: .accentColor,
@@ -505,6 +508,11 @@ struct WelcomeView: View {
                 )
                 .frame(maxWidth: 400)
                 .padding(.top, 20)
+            }
+            if model.entitlementNoticeShowing != nil {
+                EntitlementNoticeCard()
+                    .frame(maxWidth: 400)
+                    .padding(.top, 20)
             }
             Button {
                 model.sheet = .create
