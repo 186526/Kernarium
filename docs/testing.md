@@ -1711,6 +1711,17 @@ a critical region the layer opened except that region's release, and models whic
 critical gets raise a thread's flip count: movable arrays and uncompressed
 strings do, large and non-moving arrays and compressed strings do not), the
 allocator arena, the ELF relocation scan and the page protection window.
+`android-getdents` (integration) registers when `UML_ANDROID_GETDENTS_RELEASE`
+names a release built with route `p0036` of the patch routes
+([README](../android/lineage-24/README.md#android-product)): a 32-bit probe
+application of its own (`getdents_probe_apk.py`, native code built for armeabi-v7a
+with the host's `clang++` and `ld.lld`) lists its task directory with `getdents64`
+and then with the old `getdents` call (ARM 141) in its own process, and passes only
+when both return the entries. Where the app seccomp policy lacks the call the
+process ends with SIGSYS and the runner names the platform's crash report and the
+kernel's audit record; the accepted release predates the route and fails.
+`android17-getdents-runner` (tooling) runs the package (manifest, DEX file, armv7
+build), the verdicts, the steps and the route's one-line patch without a guest.
 `android-camera` (integration) registers when `UML_ANDROID_CAMERA_RELEASE`
 names the release: the runner boots it with the launcher's synthetic camera
 (`--camera=synthetic|blocked`, `--camera-profile=`) and a layout on the vendor
