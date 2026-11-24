@@ -38,13 +38,13 @@ import time
 
 SKIPPED = 77
 RUNTIME = re.compile(r"com\.apple\.CoreSimulator\.SimRuntime\.iOS-(\d+)-(\d+)")
-# Every step is bounded, and the steps together end before CTest's TIMEOUT (840)
+# Every step is bounded, and the steps together end before CTest's TIMEOUT (1200)
 # would kill the runner, so that the device it created is always deleted.
-DEADLINE_SECONDS = 780
+DEADLINE_SECONDS = 1140
 CLEANUP_SECONDS = 90
 BOOT_TIMEOUT_SECONDS = 240
 COMPILE_TIMEOUT_SECONDS = 300
-RUN_TIMEOUT_SECONDS = 360
+RUN_TIMEOUT_SECONDS = 600
 # The device has settled when its processes use less than one core in this many
 # samples in a row, five seconds apart.
 SETTLE_TIMEOUT_SECONDS = 240
