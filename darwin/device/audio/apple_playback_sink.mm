@@ -2075,10 +2075,13 @@ private:
     }
 
     /* A stream ended or was set up again: the session goes back, unless the
-     * media mode keeps it until the guest is quiesced. */
+     * media mode keeps it until the guest is quiesced. A claim that is no
+     * longer good is not kept in any mode: no stream is left to serve and
+     * nothing else would give it back. */
     void streamEnded() noexcept
     {
-        if (effective_ != BackgroundMode::media)
+        if (effective_ != BackgroundMode::media ||
+            (claim_.held() && !claim_.good()))
             claim_.release();
     }
 

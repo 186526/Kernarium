@@ -709,6 +709,22 @@ public:
 
     [[nodiscard]] bool startOpened() { return sink_.start(); }
 
+    // The stream is prepared and holds no period.
+    [[nodiscard]] bool openPrepared()
+    {
+        return sink_.configure({.bufferBytes = periodBytes * 4,
+                   .periodBytes = periodBytes, .sampleRate = 48000,
+                   .channels = channels, .bytesPerSample = 2}) &&
+            sink_.prepare();
+    }
+
+    // What the guest does when it releases a stream that never started.
+    void releaseOnly()
+    {
+        sink_.release();
+        collect(true);
+    }
+
     // What the guest does when it closes the stream.
     void close()
     {
@@ -3246,6 +3262,49 @@ void aRecoveryThePauseCancelledPlaysNothingWhenItIsHandedBack()
     }
 }
 
+/* M6 The final release of a media stream whose claim the system ended while
+ * the stream was only prepared gives the stale claim back; with the claim
+ * still good the media mode keeps it, which is the control. */
+void aFinalReleaseGivesBackAMediaClaimThatWentStale()
+{
+    for (const bool stale : {true, false}) {
+        routeComesBack();
+        otherAudioPlaying = false;
+        const auto background = std::make_shared<AudioBackground>();
+        background->setMode(BackgroundMode::media);
+        Stream stream(background);
+        const auto taken = activations.load();
+        stream.idle(300ms);
+        check(activations.load() == taken + 1,
+            "the media request claimed the session once",
+            std::to_string(activations.load() - taken) + " activations");
+        check(stream.openPrepared(), "a stream is prepared with no period");
+        if (stale) {
+            otherAudioPlaying = true;
+            postInterruptionBegan();
+            stream.idle(300ms);
+            otherAudioPlaying = false;
+            postInterruptionEnded(true);
+            stream.idle(300ms);
+        }
+        const auto gone = deactivations.load();
+        // The guest's release is the last thing the output hears: no wake
+        // follows, so nothing but the release itself can give the claim back.
+        stream.releaseOnly();
+        if (stale) {
+            check(deactivations.load() == gone + 1,
+                "the final release gave back the claim the system had ended",
+                std::to_string(deactivations.load() - gone) + " deactivations");
+        } else {
+            check(deactivations.load() == gone,
+                "control: a claim that is still good is kept in the media mode",
+                std::to_string(deactivations.load() - gone) + " deactivations");
+        }
+        background->setMode(BackgroundMode::front);
+        stream.idle(300ms);
+    }
+}
+
 /* With no argument every test runs; with names, only those (after the first
  * output's), so that one case can be run alone as often as a flaky one needs. */
 int main(int argc, char** argv)
@@ -3300,6 +3359,7 @@ int main(int argc, char** argv)
         {"aStartThatWaitsOnTheSessionIsRefusedByASecondInterruption", aStartThatWaitsOnTheSessionIsRefusedByASecondInterruption},
         {"aRecoveryThatFailsDuringANewerInterruptionLeavesThatInterruptionInForce", aRecoveryThatFailsDuringANewerInterruptionLeavesThatInterruptionInForce},
         {"aRecoveryThePauseCancelledPlaysNothingWhenItIsHandedBack", aRecoveryThePauseCancelledPlaysNothingWhenItIsHandedBack},
+        {"aFinalReleaseGivesBackAMediaClaimThatWentStale", aFinalReleaseGivesBackAMediaClaimThatWentStale},
     };
     @autoreleasepool {
         installHooks();
