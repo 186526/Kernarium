@@ -21,8 +21,10 @@ import json
 import os
 import pathlib
 import random
+import re
 import socket
 import stat
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -654,25 +656,54 @@ class AndroidRunnerTests(unittest.TestCase):
         self.assertEqual([x["launch_state"] for x in launches],
                          ["COLD", "COLD"])
 
-    def assert_launch_ends_boot(self, outcome: Outcome, state: str,
-                                problem: str) -> None:
+    def kept_files(self, number: int) -> list[str]:
+        return [f"launch-settings-{number}-{name}.txt"
+                for name in ("start", "logcat", "logcat-g")]
+
+    def assert_evidence_kept(self, outcome: Outcome, problem: str,
+                             number: int, state: str) -> dict[str, str]:
+        """The failed launch's own files are named in its problem."""
         self.assertEqual(outcome.status, 1)
         summary = outcome.summary
         self.assertEqual(summary["status"], "failed")
-        self.assertEqual(summary["problems"], [problem])
-        launches = summary["workload"]["launches"]
+        files = self.kept_files(number)
+        self.assertEqual(summary["problems"],
+                         [f"{problem}; kept {', '.join(files)}"])
+        (artifact,) = outcome.artifacts.iterdir()
+        self.assertEqual(sorted(p.name for p in artifact.glob("launch-*")),
+                         sorted(files))
+        kept = {name: (artifact / name).read_text() for name in files}
+        start, logcat, sizes = (kept[name] for name in files)
+        # What the guest answered to the start, what its log showed, and the
+        # size of its buffers: nothing of the run's own host or device.
+        self.assertIn("TotalTime: 321", start)
+        self.assertEqual("LaunchState:" in start, state != "NONE")
+        self.assertIn("START u0 {cmp=com.android.settings/.Settings}", logcat)
+        self.assertIn("main: ring buffer is 256 KiB", sizes)
+        return kept
+
+    def assert_launch_ends_boot(self, outcome: Outcome, state: str,
+                                problem: str) -> None:
+        number = 1 if state == "NONE" else 2
+        kept = self.assert_evidence_kept(outcome, problem, number, state)
+        self.assertIn(f"LaunchState: {state}" if state != "NONE"
+                      else "Status: ok", kept[self.kept_files(number)[0]])
+        launches = outcome.summary["workload"]["launches"]
         # The launch is recorded, the workload ends there, and the guest is
         # not left to idle for the marker of a launch that has none.
-        self.assertEqual(len(launches), 2 if state != "NONE" else 1)
+        self.assertEqual(len(launches), number)
         self.assertEqual(launches[-1]["launch_state"],
                          None if state == "NONE" else state)
         self.assertIsNone(launches[-1]["seconds"])
         adb = outcome.tool("adb")
         last_start = max(i for i, c in enumerate(adb)
                          if c["args"][-1].startswith("am start"))
+        # One read of the log for the evidence and one of its buffer sizes,
+        # no poll.
         self.assertEqual(
-            [c["args"] for c in adb[last_start + 1:] if "logcat" in c["args"]],
-            [])
+            [c["args"][2:] for c in adb[last_start + 1:]
+             if "logcat" in c["args"]],
+            [["logcat", "-d", "-v", "epoch"], ["logcat", "-g"]])
         self.assertEqual(
             len([c for c in adb if c["args"][-1].startswith("am start")]),
             len(launches))
@@ -691,6 +722,47 @@ class AndroidRunnerTests(unittest.TestCase):
         outcome = self.run_launches(2, "NONE")
         self.assert_launch_ends_boot(
             outcome, "NONE", "launch 1 of settings reported no launch state")
+
+    def test_a_cold_launch_without_its_marker_keeps_the_log_it_polled(
+            self) -> None:
+        outcome = self.run_launches(3, "COLD,NOMARK")
+        kept = self.assert_evidence_kept(
+            outcome, "launch 2 of settings gave no complete time", 2, "COLD")
+        start, logcat, _ = (kept[name] for name in self.kept_files(2))
+        self.assertIn("LaunchState: COLD", start)
+        # The last poll: the START line is there and the marker is not.
+        self.assertNotIn("Displayed", logcat.split("START u0")[-1])
+        self.assertEqual(
+            len(outcome.summary["workload"]["launches"]), 2)
+
+    def test_a_run_with_complete_launches_keeps_no_launch_files(self) -> None:
+        outcome = self.run_launches(2, "")
+        self.assertEqual(outcome.status, 0, outcome.err)
+        (artifact,) = outcome.artifacts.iterdir()
+        self.assertEqual(list(artifact.glob("launch-*")), [])
+
+    def test_the_kept_log_is_bounded_and_named_by_app_and_launch(self) -> None:
+        class Guest:
+            def run(self, *arguments: str, **_: object):
+                text = "x" * (3 * runner.LAUNCH_LOGCAT_TAIL)
+                return subprocess.CompletedProcess(
+                    arguments, 0, text if "-d" in arguments else "buffers\n",
+                    "")
+        app = runner.launch_suite.App(
+            "odd/name", "odd.pkg/.Main", re.compile("x"), 1)
+        with tempfile.TemporaryDirectory() as directory:
+            kept = runner.keep_launch_evidence(
+                Guest(), pathlib.Path(directory), app, 4,
+                {"start": "Status: ok\n"})
+            self.assertEqual(kept, ["launch-odd_name-4-start.txt",
+                                    "launch-odd_name-4-logcat.txt",
+                                    "launch-odd_name-4-logcat-g.txt"])
+            sizes = {name: len((pathlib.Path(directory) / name).read_bytes())
+                     for name in kept}
+        self.assertEqual(sizes["launch-odd_name-4-logcat.txt"],
+                         runner.LAUNCH_LOGCAT_TAIL)
+        self.assertEqual(sizes["launch-odd_name-4-logcat-g.txt"],
+                         len("buffers\n"))
 
 
 if __name__ == "__main__":
