@@ -163,7 +163,11 @@ ANDROID_KEYS = {
 }
 # Releases published after the ABI list was added carry it; earlier ones do not,
 # and still validate. The host shows it as the architectures the image enables.
-ANDROID_OPTIONAL_KEYS = {"abi_list"}
+# `display_edges` is the version of the display edges protocol the image's helper
+# speaks (ro.kernarium.display_edges); an image without the helper records none,
+# and the host then keeps the safe area.
+ANDROID_OPTIONAL_KEYS = {"abi_list", "display_edges"}
+DISPLAY_EDGES_VERSIONS = range(1, 10)
 ABI_NAME_RE = re.compile(r"[a-z0-9_]+(?:-[a-z0-9_]+)*")
 SOURCE_KEYS = {
     "manifest_repository",
@@ -285,18 +289,27 @@ def validate_manifest(value: object) -> dict:
     require_string(manifest["published_at_utc"], "publication timestamp")
 
     android = manifest["android"]
-    if isinstance(android, dict) and "abi_list" in android:
-        abi_list = android["abi_list"]
-        if (
-            not isinstance(abi_list, list)
-            or not 1 <= len(abi_list) <= 8
-            or any(
-                not isinstance(abi, str) or ABI_NAME_RE.fullmatch(abi) is None
-                for abi in abi_list
-            )
-            or len(set(abi_list)) != len(abi_list)
-        ):
-            fail("android.abi_list is not a list of distinct ABI names")
+    if isinstance(android, dict):
+        if "abi_list" in android:
+            abi_list = android["abi_list"]
+            if (
+                not isinstance(abi_list, list)
+                or not 1 <= len(abi_list) <= 8
+                or any(
+                    not isinstance(abi, str) or ABI_NAME_RE.fullmatch(abi) is None
+                    for abi in abi_list
+                )
+                or len(set(abi_list)) != len(abi_list)
+            ):
+                fail("android.abi_list is not a list of distinct ABI names")
+        if "display_edges" in android:
+            version = android["display_edges"]
+            if (
+                isinstance(version, bool)
+                or not isinstance(version, int)
+                or version not in DISPLAY_EDGES_VERSIONS
+            ):
+                fail("android.display_edges is not an integer from 1 to 9")
         android = {
             key: item for key, item in android.items()
             if key not in ANDROID_OPTIONAL_KEYS
