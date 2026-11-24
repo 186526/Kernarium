@@ -2032,14 +2032,15 @@ private:
                 return Take::refused;
             if (pass == 0) {
 #if TARGET_OS_IPHONE
-                const bool interrupted = interrupted_;
+                const auto interruptions = interruptions_;
 #endif
                 refresh(false);
 #if TARGET_OS_IPHONE
-                // Another app took the session meanwhile: it is that app's,
-                // and the output asks again when the system or the hint says
-                // it is free.
-                if (interrupted_ && !interrupted)
+                // An interruption began meanwhile and has not ended: the
+                // session is that app's, whatever the one before said, and
+                // the output asks again when the system or the hint says it
+                // is free.
+                if (interrupted_ && interruptions_ != interruptions)
                     return Take::refused;
 #endif
             }

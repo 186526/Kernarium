@@ -3068,6 +3068,52 @@ void aStopThatFollowsAnEndLeavesNoRecoveryForTheHoldToWaitFor()
     }
 }
 
+/* M2 A start that waits on the session's lock while an interruption that was
+ * already absorbed ends in its hint and a second one begins takes no session:
+ * the second beginning owns the stream, whatever the first one's hint said
+ * when the start looked. The stream is muted and plays when that interruption
+ * ends. */
+void aStartThatWaitsOnTheSessionIsRefusedByASecondInterruption()
+{
+    routeComesBack();
+    otherAudioPlaying = true;
+    const auto background = std::make_shared<AudioBackground>();
+    Stream stream(background);
+    postInterruptionBegan();
+    stream.idle(100ms);
+    // The first interruption has not ended, but its hint is clear: the start
+    // asks for the session at once.
+    otherAudioPlaying = false;
+    check(stream.openUnstarted(), "the stream is set up");
+    bool opened = false;
+    std::uint64_t taken = 0;
+    {
+        HeldActivation held;
+        check(held.inside(), "an activation is held inside the system call");
+        taken = activations.load();
+        std::thread device([&] { opened = stream.startOpened(); });
+        check(untilAThreadWaitsOnAMutex(5s),
+            "the thread that starts the stream waits on the lock");
+        otherAudioPlaying = true;
+        postInterruptionBegan();
+        held.let();
+        device.join();
+    }
+    check(opened, "the start returns");
+    auto seen = stream.window(300ms, 800ms);
+    check(activations.load() == taken && seen.muted(),
+        "the second interruption leaves the start muted, with no activation",
+        seen.text() + "; " + std::to_string(activations.load() - taken) +
+            " activations");
+    otherAudioPlaying = false;
+    postInterruptionEnded(true);
+    seen = stream.window(recoveryLimit, 1000ms);
+    check(seen.playing(), "the stream plays once that interruption ends",
+        seen.text());
+    stream.close();
+    stream.idle(200ms);
+}
+
 /* With no argument every test runs; with names, only those (after the first
  * output's), so that one case can be run alone as often as a flaky one needs. */
 int main(int argc, char** argv)
@@ -3119,6 +3165,7 @@ int main(int argc, char** argv)
         {"aStartQueuedOnTheSessionIsSupersededByAnInterruption", aStartQueuedOnTheSessionIsSupersededByAnInterruption},
         {"aHoldPausesAMediaStreamAndItsEndTakesTheSessionOnce", aHoldPausesAMediaStreamAndItsEndTakesTheSessionOnce},
         {"aStopThatFollowsAnEndLeavesNoRecoveryForTheHoldToWaitFor", aStopThatFollowsAnEndLeavesNoRecoveryForTheHoldToWaitFor},
+        {"aStartThatWaitsOnTheSessionIsRefusedByASecondInterruption", aStartThatWaitsOnTheSessionIsRefusedByASecondInterruption},
     };
     @autoreleasepool {
         installHooks();
