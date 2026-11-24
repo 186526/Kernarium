@@ -358,7 +358,22 @@ connection lines and its failed stills) against the golden slots there, which
 `runtime-stall-record` and `runtime-session-record` check the runtime's writers
 against, and that the record quotes no identity value (`runtime-session-record`);
 and the notice that iOS denies the network, from the path's mapping to
-the watcher's start and stop on a fake path source);
+the watcher's start and stop on a fake path source; and the background media
+logic: a guest's stored background mode, the rule of what counts as media
+playback (a vector for each condition and each expected case), the Now Playing
+plan with the sanitiser of the guest's text, the parser of `dumpsys
+media_session` against the golden inputs in `tests/unit/andarium/fixtures`
+and against broken, truncated and oversized text, the pause controller's
+media phase on fake effects and timers, `PauseShellTests`, which judge the
+controller's shell on a double that holds resumes and delivers a withdrawn timer
+late, and `MediaModelTests`, which runs every sequence of up to six lifecycle,
+media, audio and time events through the pure state machine behind that
+controller and checks its invariants and oracles after each (the oracles read a
+history of the inputs and the world the effects built, never what the
+machine decided), with random walks of
+eight to sixteen events over the same alphabet (`MEDIA_MODEL_SOAK` runs many
+more), a pair of audio levels merged away, and the sequences the reviews and the
+search once found replayed by name);
 `andarium-motion-protocol`, `andarium-device-orientation`,
 `andarium-haptics-protocol`, `andarium-haptics-player`,
 `andarium-thermal-protocol` (the MODERATE record included),
@@ -468,7 +483,11 @@ mock data, `Andarium` the device application,
 hosted in `Andarium` and runs on an iPad, in the Simulator and as an iPad app on
 an Apple silicon Mac (`xcodebuild test -scheme Andarium -only-testing:AndariumTests
 FEEDBACK_ADDRESS=feedback@example.com FOLLOW_X_HANDLE=example_handle UPDATE_SOURCE_HOST=example.com UPDATE_SOURCE_PATH=/source.json`;
-the scheme without the filter also runs `AndariumUITests`). The scheme runs the
+the scheme without the filter also runs `AndariumUITests`). The Simulator needs
+its `ApplicationAccessibilityEnabled` preference on
+(`xcrun simctl spawn <udid> defaults write com.apple.Accessibility
+ApplicationAccessibilityEnabled -bool true`; a reboot clears it), or the suites
+that read the accessibility tree fail and say so. The scheme runs the
 bundle's suites one at a time, because they share the application's one window
 and its main actor. A row that asserts
 what an iPad app on a Mac does not do (accessibility activation of an alert's
@@ -510,16 +529,24 @@ and the keys the build writes (`UPDATE_SOURCE_HOST=example.com` and
 `UPDATE_SOURCE_PATH=/source.json`: [Update notice](../Andarium/README.md#update-notice));
 `UpdateNoticeUITests` of `AndariumPreviewUITests` tap the same screens in the
 preview, where a made-up version file is read by the real rules.
+`EntitlementNoticeScreenTests` check Home's and Welcome's card for a memory
+capability the signing lacks (each state, How to fix reaching the project's
+page, no close button, Start possible, none in a session or in the Simulator),
+`platform-process-entitlements` the decision over every combination of the
+system's measurements and the signature's keys and the reader of the
+signature's blob.
 `HomeMenuTests` (Home's toolbar menu) exist with Send feedback, and
 `HomePlainInfoTests` (the plain Info button) only without it
 ([Home toolbar menu](../Andarium/README.md#home-toolbar-menu)).
 `TranslatedLibrariesRowTests` and `TranslatedLibrariesUITests` (of
 `AndariumPreviewUITests`) check Home's AOT row: there only in a build that
-carries the translated-code framework, below JIT in the same section, on by
-default and the person's choice, dimmed with its reason while the next start
-runs on JIT, and what a start states to the runtime; `TranslatedLibrariesTests`
+carries the translated-code framework, above JIT in the same section, on by
+default and the person's choice, working the same while the next start runs on
+JIT, and what a start states to the runtime; `TranslatedLibrariesTests`
 (`AndariumCoreTests`) the preference, the start decision and the start record
-the bug report carries.
+the bug report carries, with its engine line and the earlier layout it still
+reads. `LaunchEnvironmentTests` holds `ANDARIUM_AOT`, the harness setting that
+states the row for a run.
 `GuestSmsTests`, `GuestSmsChannelTests` and `TextMessageNoticeTests` (`AndariumCoreTests`)
 read the golden bytes of the text message channel and its payload, which the guest
 service's tests read too, and run the exchange over socket pairs and a scripted
@@ -893,7 +920,9 @@ blocker in every one of them.
   and its `check-unit` says nothing about the differential of ahead-of-time
   code (a tree with an artifact has the component only where a launch selects
   it for the release the artifact was made from). `arm64-aot-selection` runs
-  where a build has the component: on by default, off by `DARWIN_UML_AOT=0`, and a launch's word beats
+  where a build has the component, through the engine factory the runtime
+  uses (`arm64-aot-selection-jit-component` makes the choice in a composition
+  of the JIT component alone): on by default, off by `DARWIN_UML_AOT=0`, and a launch's word beats
   the environment, and it binds the launch to the release (the same release is
   on; another release ID, manifest digest or system-partition digest is off
   under `auto` and fails under `on`; a launch that states no release has no
@@ -906,6 +935,26 @@ blocker in every one of them.
   checks that the next session can take the component;
   `emulator-options` holds the `--aot=` and `--aot-release=` parsing and
   `android-release-identity` the launcher's reading of the release identity.
+  The same differential binary runs against the JIT executor
+  (`--executor jit`): `arm64-aot-differential-jit` runs the fixture library
+  with every row, `arm64-aot-jit-boundary` the rows of the JIT host (the entry
+  refused while a reservation is held, a step resolved in the call that found
+  it and run as one block whatever its links say, a step whose block cannot be
+  built keeping the count of the entries before it, a step after a spent
+  budget held to the dispatch bound (the JIT's block of 64 included), the
+  system call's count, a written FPCR read again, an SME mode and an AArch32
+  key left to the JIT, a pooled executor's choice) and
+  `arm64-aot-jit-exclusive` the vCPUs that hold a reservation (an exclusive
+  pair the JIT does not fuse among them) or copy memory beside rewritten code.
+  `arm64-aot-binder-ring` holds the page states of a binder to its ring at
+  three capacities, the instances a wrapping ring retires with the page slots
+  and cross entries that named them, and the bytes its tables map to the
+  charge a JIT run's budget pays; `arm64-jit-cache-geometry` holds that charge
+  to its formula and to the budget that funds it (the 64-vCPU default guest is
+  the JIT's alone), and `runtime-unfunded-budget-refuses-aot-on`,
+  `runtime-unfunded-budget-is-jit-alone` and
+  `runtime-gadgets-take-aot-whatever-the-jit-budget` hold the launch to the
+  same decision.
   `aot-archive-switch` (tooling) selects the accepted artifact for each Apple
   product on an installed fixture under both values of the descriptor's
   archive switch, and fails a module whose yes/no predicate is turned round.
@@ -913,7 +962,9 @@ blocker in every one of them.
   (another release, partition, blob, tool or library list). The differential runs functions of every rewritten library through
   the gadget engine with and without ahead-of-time code and requires the same
   guest state, memory, ending event and exception syndrome, and the same
-  registers, flags, vector registers and memory at every fault. The unhappy
+  registers, flags, vector registers and memory at every fault, and checks
+  that a series of entries stops at its cap of entries and within the
+  instruction bound the cap and the budget give. The unhappy
   paths are part of it:
   single step, the preemption bound, two load biases, other or changed bytes
   (including one changed bit anywhere in a page whose 64-bit digest is made
@@ -1024,7 +1075,8 @@ blocker in every one of them.
   among them, which runs the boot image's compiled code), the guest probe
   (faults inside rewritten libz code, text patched at run time), the debug
   rows and the share rows, and requires every command to succeed with
-  identical output; `run_aot_guest.py` lists what each part judges. With
+  identical output; `aot-guest-workloads-jit` does the same on the JIT
+  engine; `run_aot_guest.py` lists what each part judges. With
   `UML_AOT_DIAGNOSTICS` the AOT arm must also have entered the main boot
   oats when the framework translates boot code.
   The debug rows (`aot_guest_debug.cpp`, `debug_rows.py`) compare what a
@@ -1464,6 +1516,25 @@ port has been quiet for the idle window. The stand-ins make public only what the
 platform's public API has, and a row lists it, so that a call of a hidden member
 fails there as it does in the image build. `Delivery` and `HostService` (the
 broadcasts, the inbox, the handoff and the socket calls) need a built image.
+`android17-edges-helper` (tooling; skipped without a JDK) holds the display edges
+helper's package contract (one job service and one boot receiver, neither
+exported, two permissions, no shared uid; the allowlist and module; the domain, the
+one property type and the line that selects the domain), compiles its platform-free
+logic and runs it on a plain JVM against the golden file the host's tests read too
+(`tests/unit/andarium/fixtures/edges-golden.txt`) and a fake overlay manager,
+display, clock and state file, with the engine killed after each effect of each
+operation (also as a stop of the whole machine that loses the files of the listed
+overlays, after which a boot never answers `applied` for a shape the display does not
+show) and driven through fixed-seed random traces of requests, faults, kills,
+reboots, hard stops and time, and compiles its Android glue against stand-ins shaped after the
+platform's declarations; the job and boot callbacks also run against stand-ins that
+record what they are asked (their order, their user guard and the timer for work
+that is owed).
+`android17-edges-runner` (tooling) runs the guest runner's golden-file reading, its
+model of a body (checked against the file's cutout strings), its comparison, its dump
+readers against dumps captured from an Android 17 guest (`tests/tooling/android/edges_android17/`),
+its protocol over a scripted guest, the checks that must not turn one failure into the
+next one's and its parser probe's DEX without a guest.
 `android17-sms-holder` (tooling; skipped without `clang++`) compiles the holder
 daemon (`overlay/sms/listener/main.cpp`) as it is, with the flags of the image
 build, against stand-ins for the bionic pieces macOS lacks, and runs it on the
@@ -1496,6 +1567,25 @@ tests require it unsealed and movable) and the library probe of
 `guest-vdso-libc-gadgets` run as the shell user, so bionic's `clock_gettime`,
 `gettimeofday` and `time` are shown to call the `[vdso]` mapping. The probes are
 built with the host's `clang++` and `ld.lld`.
+`android-edges-<display>` (integration) registers, for each display of the golden
+file, when `UML_ANDROID_EDGES_RELEASE` names a release built with the display edges
+helper ([README](../android/lineage-24/README.md#display-edges)): the runner plays
+the host against a guest booted at that display's size, applies the display's shapes
+and compares what `dumpsys display` shows with an independent model (the helper's own
+check judges the shape again after the display turns), checks the helper's identity,
+process domain and job, runs the refusals, the duplicate and check paths (a notification
+that keeps the answered id, also after a restart, writes nothing), the commit budget, a
+kill during a trial (with `su`, or as the shell with the activity manager's crash on a
+build without it), a restart, hard stops a second after a shape was answered applied
+(every boot answer of the start and the display, cutout, corners, centres and padding,
+must agree, as the files of the overlay may be gone), and a first
+request written the moment boot completes, and
+passes every cutout string of the golden file to the framework's parser through
+`app_process`. A failed check does not stop the later ones, and any failure ends the run
+non-zero. An
+unsigned proof image qualifies the helper before a release carries it; the update
+case (the runner restarts one release over its own data) and the application-level
+readings are not in it.
 `android-sync` (integration) registers when `UML_ANDROID_SYNC_RELEASE` names the
 release: with SysRq off, a file the guest holds dirty reaches the host's data
 image once the management console's `sync` replies, and survives a hard kill of
@@ -1559,6 +1649,13 @@ after each kernel start, while `sys.boot_completed` is still unset, ends the
 launch with status 3 after eight boots, and eight boots in a row restarted after
 they finished (seven restarts, each after the window) are never limited and
 power off cleanly (the loop guard, `emulator/src/restart_loop_guard.hpp`).
+`android-root-safe-mode` (integration) registers when
+`UML_ANDROID_ROOT_SAFE_MODE_RELEASE` names a release that carries root files and
+the `safe_mode` boot option: a rooted boot with a boot-breaking Magisk module
+never finishes, the same boot with the launcher's safe-start argument finishes in
+Android's safe mode with the module disabled and kept, Zygisk off, `su` working
+and no SELinux denial of `ro.sys.safemode`, and Android's own restart in the same
+run boots without the argument and keeps the module disabled.
 `android-thermal` (integration) registers when `UML_ANDROID_THERMAL_RELEASE`
 names the release: the runner plays the host application over a vsock forward
 and checks the thermal manager, the display manager's vote, SurfaceFlinger's

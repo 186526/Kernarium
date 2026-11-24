@@ -3,6 +3,8 @@
 
 #include "console_boot_signal.hpp"
 #include "fixed_text.hpp"
+#include "guest_memory_budget.hpp"
+#include "platform/apple/os_process_entitlements.hpp"
 #include "platform/host_wait.hpp"
 
 #include <algorithm>
@@ -24,8 +26,16 @@
 #include <time.h>
 #include <unistd.h>
 
+#include <TargetConditionals.h>
+
 namespace uml::runtime {
 namespace {
+
+/* The memory slot's line about the process's signing
+ * (capture_process_entitlements): written once, then only read. */
+constexpr std::size_t entitlements_line_capacity = 384;
+char entitlements_line[entitlements_line_capacity];
+std::atomic<std::size_t> entitlements_line_size{0};
 
 /* The kernel output a record keeps: enough for a panic's message, its stack
  * and the lines before it. */
@@ -520,6 +530,9 @@ void write_memory_slot(int descriptor, bool beginning) noexcept
 		}
 	}
 	text.text("\n");
+	if (const std::size_t size =
+		    entitlements_line_size.load(std::memory_order_acquire))
+		text.text(std::string_view{entitlements_line, size}).text("\n");
 	if (const auto reader = terms_reader.load(std::memory_order_acquire)) {
 		const std::int64_t clock = steady_ms();
 		const bool read_malloc = memory_malloc_reading_due(
@@ -1991,6 +2004,33 @@ void set_network_notice(NetworkNotice notice) noexcept
 		notice_now.exchange(notice, std::memory_order_relaxed);
 	if (notice != NetworkNotice::none && notice != before)
 		notice_times.fetch_add(1, std::memory_order_relaxed);
+}
+
+void capture_process_entitlements() noexcept
+{
+	static const bool captured = [] {
+		try {
+#if TARGET_OS_OSX
+			constexpr auto where = platform::EntitlementPlatform::macos;
+#elif TARGET_OS_SIMULATOR
+			constexpr auto where = platform::EntitlementPlatform::ios_simulator;
+#else
+			constexpr auto where = platform::EntitlementPlatform::ios_device;
+#endif
+			const auto reading = platform::os_read_process_entitlements(where,
+				platform::os_limited_free_address_run(
+					guest_memory::native_window_floor_bytes));
+			const std::string line =
+				"entitlements " + platform::describe_process_entitlements(reading);
+			const std::size_t size =
+				std::min(line.size(), entitlements_line_capacity);
+			std::memcpy(entitlements_line, line.data(), size);
+			entitlements_line_size.store(size, std::memory_order_release);
+		} catch (...) {
+		}
+		return true;
+	}();
+	(void)captured;
 }
 
 void end_session_record(SessionEnd end, int status,

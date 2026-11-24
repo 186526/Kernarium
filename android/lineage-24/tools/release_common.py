@@ -163,8 +163,27 @@ ANDROID_KEYS = {
 }
 # Releases published after the ABI list was added carry it; earlier ones do not,
 # and still validate. The host shows it as the architectures the image enables.
-ANDROID_OPTIONAL_KEYS = {"abi_list"}
+# `display_edges` is the version of the display edges protocol the image's helper
+# speaks (ro.kernarium.display_edges); an image without the helper records none,
+# and the host then keeps the safe area.
+# The same holds for the boot options: the names of what a start of the image can
+# take beyond the ordinary one, which the publisher derives from the image. The
+# host offers an option only where the release names it.
+ANDROID_OPTIONAL_KEYS = {"abi_list", "display_edges", "boot_options"}
+DISPLAY_EDGES_VERSIONS = range(1, 10)
 ABI_NAME_RE = re.compile(r"[a-z0-9_]+(?:-[a-z0-9_]+)*")
+# The boot options a release may name, each with the target-files entry that makes
+# the image take it: "safe_mode" is the init file that turns the host's safe-mode
+# argument into Android's own safe mode (overlay/tools/kernarium_safe_mode.rc).
+BOOT_OPTION_ENTRIES = {"safe_mode": "SYSTEM_EXT/etc/init/kernarium_safe_mode.rc"}
+BOOT_OPTIONS = tuple(BOOT_OPTION_ENTRIES)
+
+
+def boot_options_of(entries) -> list[str]:
+    """The boot options a target-files image takes, from the names of its entries: an option is named
+    only where the file that makes the image take it is there."""
+    names = set(entries)
+    return [option for option, entry in BOOT_OPTION_ENTRIES.items() if entry in names]
 SOURCE_KEYS = {
     "manifest_repository",
     "manifest_revision",
@@ -285,18 +304,42 @@ def validate_manifest(value: object) -> dict:
     require_string(manifest["published_at_utc"], "publication timestamp")
 
     android = manifest["android"]
-    if isinstance(android, dict) and "abi_list" in android:
-        abi_list = android["abi_list"]
-        if (
-            not isinstance(abi_list, list)
-            or not 1 <= len(abi_list) <= 8
-            or any(
-                not isinstance(abi, str) or ABI_NAME_RE.fullmatch(abi) is None
-                for abi in abi_list
-            )
-            or len(set(abi_list)) != len(abi_list)
-        ):
-            fail("android.abi_list is not a list of distinct ABI names")
+    if isinstance(android, dict):
+        if "abi_list" in android:
+            abi_list = android["abi_list"]
+            if (
+                not isinstance(abi_list, list)
+                or not 1 <= len(abi_list) <= 8
+                or any(
+                    not isinstance(abi, str) or ABI_NAME_RE.fullmatch(abi) is None
+                    for abi in abi_list
+                )
+                or len(set(abi_list)) != len(abi_list)
+            ):
+                fail("android.abi_list is not a list of distinct ABI names")
+        if "display_edges" in android:
+            version = android["display_edges"]
+            if (
+                isinstance(version, bool)
+                or not isinstance(version, int)
+                or version not in DISPLAY_EDGES_VERSIONS
+            ):
+                fail("android.display_edges is not an integer from 1 to 9")
+        if "boot_options" in android:
+            boot_options = android["boot_options"]
+            if (
+                not isinstance(boot_options, list)
+                or not 1 <= len(boot_options) <= 8
+                or any(
+                    not isinstance(option, str) or option not in BOOT_OPTIONS
+                    for option in boot_options
+                )
+                or len(set(boot_options)) != len(boot_options)
+            ):
+                fail(
+                    "android.boot_options is not a list of distinct known option names "
+                    f"({', '.join(BOOT_OPTIONS)})"
+                )
         android = {
             key: item for key, item in android.items()
             if key not in ANDROID_OPTIONAL_KEYS

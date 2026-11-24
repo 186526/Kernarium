@@ -10,10 +10,10 @@ import UIKit
 /// Home's AOT row as the application draws it: the second row of the
 /// Performance section, below "120 Hz" where that is offered and above JIT;
 /// there only in a build that carries the translated-code framework; its
-/// switch is the person's choice (on for a fresh model); and while the next
-/// start runs on the JIT engine, which does not use the translated code, it is
-/// dimmed and says so. What a start states to the runtime follows the same
-/// facts.
+/// switch is the person's choice (on for a fresh model); and it works the same
+/// while the next start runs on the JIT engine, which uses the translated code
+/// as the gadget engine does. What a start states to the runtime follows the
+/// same facts.
 @MainActor
 @Suite(.serialized)
 struct TranslatedLibrariesRowTests {
@@ -220,7 +220,7 @@ struct TranslatedLibrariesRowTests {
         #expect(try #require(switches(in: controller.view).first).isOn == false)
     }
 
-    @Test func whileTheNextStartRunsOnTheJitTheRowIsDimmedAndTheSwitchDisabled() async throws {
+    @Test func whileTheNextStartRunsOnTheJitTheRowWorksAsItDoesOnGadgets() async throws {
         let lease = try await HostWindow.take()
         defer { lease.give() }
         let (model, driver) = fixture(carried: true)
@@ -228,32 +228,37 @@ struct TranslatedLibrariesRowTests {
         // The JIT is wanted and a debugger is attached: the next start runs on it.
         model.jitOn = true
         model.jitDebuggerAttached = true
-        #expect(model.jitInUseForNextStart)
         let controller = try await hosted(model, switches: 2, in: lease)
         let control = try #require(switches(in: controller.view).first)
-        #expect(!control.isEnabled)
-        // The choice itself is kept as it was.
+        #expect(control.isEnabled)
         #expect(control.isOn)
-        #expect(model.translatedLibrariesOn)
-        // VoiceOver hears the title and then the reason, as the label and so
-        // with hints off, and nothing is left to a hint that would repeat it.
-        let reason = "AOT, Not used while JIT is on."
-        let dimmed = await aotRow(in: controller.view, expecting: reason)
-        #expect(Set(dimmed.compactMap(\.accessibilityLabel)) == [reason], "\(dimmed.map(\.accessibilityLabel))")
-        #expect(dimmed.allSatisfy { ($0.accessibilityHint ?? "").isEmpty }, "the reason is also a hint")
+        // VoiceOver hears the title and then the note, as the label and so with
+        // hints off, and nothing is left to a hint that would repeat it; it is
+        // the note the row has with the JIT off.
+        let note = "AOT, Translated system libraries run faster. Turn off only to troubleshoot."
+        let row = await aotRow(in: controller.view, expecting: note)
+        #expect(Set(row.compactMap(\.accessibilityLabel)) == [note], "\(row.map(\.accessibilityLabel))")
+        #expect(row.allSatisfy { ($0.accessibilityHint ?? "").isEmpty }, "the note is also a hint")
+        #expect(!labels(in: controller.view).contains { $0.contains("Not used") })
 
-        // The JIT off, or no debugger to prepare it: the start runs on the engine
-        // that uses them, and the switch works.
+        // The switch turns the libraries off and on for the next start, on the JIT.
+        control.setOn(false, animated: false)
+        control.sendActions(for: .valueChanged)
+        #expect(await eventually { !model.translatedLibrariesOn })
+        #expect(model.jitOn, "the AOT switch changed the JIT")
+        #expect(!model.translatedLibrariesStart().statesRelease)
+        control.setOn(true, animated: false)
+        control.sendActions(for: .valueChanged)
+        #expect(await eventually { model.translatedLibrariesOn })
+
+        // The JIT off, or no debugger to prepare it: the same row.
         model.jitOn = false
         #expect(await eventually { switches(in: controller.view).first?.isEnabled == true })
-        let note = "AOT, Translated system libraries run faster. Turn off only to troubleshoot."
-        let working = await aotRow(in: controller.view, expecting: note)
-        #expect(Set(working.compactMap(\.accessibilityLabel)) == [note], "\(working.map(\.accessibilityLabel))")
-        #expect(working.allSatisfy { ($0.accessibilityHint ?? "").isEmpty }, "the note is also a hint")
+        let again = await aotRow(in: controller.view, expecting: note)
+        #expect(Set(again.compactMap(\.accessibilityLabel)) == [note], "\(again.map(\.accessibilityLabel))")
         model.jitOn = true
         driver.debuggerAttached = false
         model.refreshJit()
-        #expect(!model.jitInUseForNextStart)
         #expect(await eventually { switches(in: controller.view).first?.isEnabled == true })
     }
 
@@ -323,34 +328,36 @@ struct TranslatedLibrariesRowTests {
         #expect(await eventually { !labels(in: controller.view).contains(JitStatus.ready) })
     }
 
-    @Test func aStartThatFellBackLeavesTheRowWorkingWhileTheNoteUnderJitSaysSo() {
+    @Test func aStartThatFellBackLeavesTheRowAloneWhileTheNoteUnderJitSaysSo() {
         let (model, driver) = fixture(carried: true)
         driver.debuggerAttached = true
         model.jitOn = true
         model.jitDebuggerAttached = true
         #expect(model.jitStatus.footer == JitStatus.ready)
-        #expect(model.jitInUseForNextStart)
+        #expect(model.translatedLibrariesStart().word == .on)
         // A debugger that came late, and a start that ran without the JIT: the
-        // note says so, and so the row no longer says the JIT is in use.
+        // note under the JIT row says so, and the row's choice is what it was.
         model.jitLastStart = .failed
         #expect(model.jitStatus.footer == JitAnswer.failed.fallbackSentence)
-        #expect(!model.jitInUseForNextStart)
+        #expect(model.translatedLibrariesStart().word == .on)
         model.jitLastStart = nil
-        #expect(model.jitInUseForNextStart)
+        #expect(model.translatedLibrariesStart().word == .on)
     }
 
     @Test func theBootRequestKeepsTheReleaseOutOnlyWhileTheSwitchIsOffInABuildThatCarriesIt() {
-        func field(_ model: AppModel?, jitInUse: Bool = false) -> UInt32 {
-            LiveRuntime.aotDisabled(for: LiveRuntime.translatedLibrariesStart(of: model, jitInUse: jitInUse))
+        func field(_ model: AppModel?) -> UInt32 {
+            LiveRuntime.aotDisabled(for: LiveRuntime.translatedLibrariesStart(of: model))
         }
         let (carried, _) = fixture(carried: true)
         #expect(field(carried) == 0)
         carried.setTranslatedLibraries(false)
         #expect(field(carried) == 1)
-        // The JIT engine does not use them; the choice reaches the request as it is.
-        #expect(field(carried, jitInUse: true) == 1)
+        // Both engines use them: the JIT being on leaves the choice as it is.
+        carried.jitOn = true
+        carried.jitDebuggerAttached = true
+        #expect(field(carried) == 1)
         carried.setTranslatedLibraries(true)
-        #expect(field(carried, jitInUse: true) == 0)
+        #expect(field(carried) == 0)
         // A build without the framework launches as it always did, and so does
         // a start with no model.
         let (bare, _) = fixture(carried: false)
@@ -359,35 +366,24 @@ struct TranslatedLibrariesRowTests {
         #expect(field(nil) == 0)
     }
 
-    @Test func aBuildWithoutAJitNeverRunsOnIt() {
-        let (model, _) = fixture(carried: true)
-        // Not available: the person's wish for the JIT means nothing.
-        model.jitAvailable = false
-        model.jitOn = true
-        model.jitDebuggerAttached = true
-        #expect(!model.jitInUseForNextStart)
-    }
-
-    @Test func theLineUnderTheTitleIsTheNoteOrTheReasonItIsNotUsed() {
+    @Test func theLineUnderTheTitleIsTheNote() {
         #expect(TranslatedLibrariesWords.title == "AOT")
         #expect(
             TranslatedLibrariesWords.note == "Translated system libraries run faster. Turn off only to troubleshoot.")
-        #expect(TranslatedLibrariesWords.notUsedWithJit == "Not used while JIT is on.")
     }
 
     @Test func aStartStatesTheReleaseOnlyWhileTheSwitchIsOnInABuildThatCarriesIt() {
         let (carried, _) = fixture(carried: true)
-        #expect(carried.translatedLibrariesStart(jitInUse: false).statesRelease)
-        #expect(carried.translatedLibrariesStart(jitInUse: false).word == .on)
+        #expect(carried.translatedLibrariesStart().statesRelease)
+        #expect(carried.translatedLibrariesStart().word == .on)
         carried.setTranslatedLibraries(false)
-        #expect(!carried.translatedLibrariesStart(jitInUse: false).statesRelease)
-        #expect(carried.translatedLibrariesStart(jitInUse: false).word == .off)
-        #expect(carried.translatedLibrariesStart(jitInUse: true).word == .notUsedWithJit)
+        #expect(!carried.translatedLibrariesStart().statesRelease)
+        #expect(carried.translatedLibrariesStart().word == .off)
 
         // A build without the framework launches as it always did.
         let (bare, _) = fixture(carried: false)
         bare.setTranslatedLibraries(false)
-        #expect(bare.translatedLibrariesStart(jitInUse: false).statesRelease)
-        #expect(bare.translatedLibrariesStart(jitInUse: false).word == .unavailable)
+        #expect(bare.translatedLibrariesStart().statesRelease)
+        #expect(bare.translatedLibrariesStart().word == .unavailable)
     }
 }

@@ -338,7 +338,9 @@ report's overlay text is the app's own.
 The sheet's installation picker is optional and Send never waits for it. The
 choice is kept on the device (`andarium.feedbackInstallMethod`) until the
 neutral row is chosen again, and the information block names it on its second
-line, `Installed with: <tool>` or `Installed with: not stated`.
+line, `Installed with: <tool>` or `Installed with: not stated`; a line
+`Memory capabilities: <name> <status>, ...` after the free space says whether the
+copy has Increased Memory Limit and Extended Virtual Addressing.
 
 Send needs both a problem (the mail's subject) and details (its body); white
 space counts as empty, and a file or the start log is neither. Send stays
@@ -526,6 +528,14 @@ control out.
   a thousand positions: it labels only the round numbers of gibibytes that do
   not touch and draws the ticks that have room (`RulerThinning`), and
   VoiceOver's increment and decrement then move to the next labelled one.
+  A copy signed without Increased Memory Limit or Extended Virtual Addressing
+  gets a card on Home and Welcome naming what is missing, with a How to fix
+  button that opens the project's wiki page on sideloading
+  (`EntitlementNotice`); it has no close button, Start stays possible, a session
+  shows none, and an installation the loader cannot judge, the Simulator and a
+  Mac show nothing (`kernarium_runtime_loader_memory_entitlements`, read once at
+  launch; the mail's information block, the bug report's `andarium/entitlements.txt`
+  and the session record carry one line of the status).
 - **Storage.** A guest's files live in `Library/Guest/` of the application's
   container behind `GuestStorage`. The system disk is Android's, read-only, and
   stays in the release directory; the runtime creates the data disk `data.img`
@@ -951,6 +961,24 @@ address space holds, so this is a fallback.
   when an absent Magisk app is installed again (`RootInstallRule`), what becomes
   of the app when root is off (`RootOffRule`), and what a failed start with root
   does to the switch (`RootFallbackRule`).
+  Where the carried release's manifest lists the `safe_mode` boot option
+  (`ReleaseBootOptions`: its image has the init file the option names), the
+  stopped and paused Root cards, and the unfinished-update card when no Root
+  card is up and the update can be tried again, offer Start in safe mode after
+  one confirmation. It answers a pause or a stop as Try with root again and Start
+  without root do and goes through Start's path, so an unfinished update is
+  tried again: Magisk's ramdisk, with the run's first boot asking Android for
+  its safe mode (`android_safe_mode`, runtime API 47; never saved, so a restart
+  and any later start boot as usual), in which Magisk keeps its modules and
+  Zygisk off until the person turns them on in the Magisk app. A release
+  without the option has no such button. The Magisk app step waits for the next
+  boot, as Android's safe mode does not open the app, and a start with root that
+  is an update offers Stop after the ordinary patience. Before an update of a
+  rooted guest, a "Root is on" card under the update card offers a snapshot and
+  closes for that release (`RootState.updateNoticeClosed`). When the last start
+  with root found the Magisk app absent and left it out
+  (`RootState.appAbsentKept`), the Root section shows a Magisk app row with
+  Reinstall, which starts Android with the app's record forgotten.
 - **Input.** The shared [GuestHost input](../GuestHost/README.md) maps up to
   ten fingers onto the guest's display; the hardware keyboard and mouse are
   the next item. A touch the system takes over reaches
@@ -1097,13 +1125,19 @@ address space holds, so this is a fallback.
   release out of the launch (`android_aot_disabled`,
   [Kernarium](../Kernarium/README.md#automation-runs)) and Android runs on
   the engine alone, as in a build without the framework; a running Android is
-  not changed. While the next start runs on the JIT, which does not use the
-  translated code, the row is dimmed, its switch cannot be changed and the line
-  beneath the group says so. Each start writes what it chose beside the session
-  record (`start.txt`, `StartRecord`), kept with it at the next launch, and a
-  bug report carries both as `andarium/start-current.txt` and
-  `andarium/start-previous.txt`: `translated-libraries` is `on`, `off`,
-  `not-used-with-jit` or `unavailable` (a build without the framework). The
+  not changed. The row works the same on the JIT and on gadgets: both engines
+  run the translated code, and the AOT switch turns it off in both. A harness
+  launch starts on, and `ANDARIUM_AOT` (`1` or `0`) states the row for the
+  run, which keeps nothing. Each start writes what it chose, and the engine it
+  ran on, beside the session record (`start.txt`, `StartRecord`), kept with
+  it at the next launch, and a bug report carries both as
+  `andarium/start-current.txt` and `andarium/start-previous.txt`:
+  `translated-libraries` is `on`, `off` or `unavailable` (a build without the
+  framework), and `engine` is `jit` or `gadgets`, whichever ran: a start that
+  asked for the JIT and found no debugger says `gadgets`. A record of an
+  earlier layout (`uml-start 1`) has no `engine` line, and its
+  `translated-libraries` may say `not-used-with-jit`, the word a start on the
+  JIT used while the JIT did not use the translated code. The
   record names the process and the second of its start, and is a session's
   only when that session's record names the same process and began no earlier;
   a choice whose start left no session record is copied as
@@ -1640,8 +1674,9 @@ one pixel to a point) is read where it is not stated.
 for iOS's thermal state in the Simulator and in automation; only `critical`
 reaches the guest as heat. `ANDARIUM_HEAT_LIMIT` (`1` or `0`) states
 Settings' "When hot" for the run: `0` tells the guest nothing of the heat.
-`ANDARIUM_HIGH_REFRESH` (`1` or `0`) states Home's "120 Hz" for the run. A
-UI test's probe session (`ANDARIUM_INPUT_PROBE`) that states the thermal state
+`ANDARIUM_HIGH_REFRESH` (`1` or `0`) states Home's "120 Hz" for the run.
+`ANDARIUM_AOT` (`1` or `0`) states Home's AOT row for the run, which keeps
+nothing. A UI test's probe session (`ANDARIUM_INPUT_PROBE`) that states the thermal state
 runs the thermal session against a stand-in for the guest's HAL, and its log
 says what the guest would be told (`heat told <severity>`).
 `ANDARIUM_FOLLOW_ORIENTATION` (`1` or `0`) states whether the guest follows the

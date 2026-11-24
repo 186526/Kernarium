@@ -536,6 +536,77 @@ final class SnapshotsModelTests {
         #expect(s.store.takeRefusal == .busy && s.store.takeReason == nil)
     }
 
+    // MARK: The sheet opened to take one (Home's card before an update of a rooted guest)
+
+    @Test func theTakePromptRisesOnceTheListingIsReadAndTakeIsAllowed() async {
+        let s = setup([SnapshotSample.item("a")])
+        s.store.takeWhenReady = true
+        // Before the first reading nothing is allowed: nothing rises, and the ask is spent.
+        s.store.raiseTakeIfAsked()
+        #expect(!s.store.taking && !s.store.takeWhenReady)
+        s.store.takeWhenReady = true
+        await s.store.reload()
+        s.store.raiseTakeIfAsked()
+        #expect(s.store.taking && s.store.takeName.isEmpty && !s.store.takeWhenReady)
+        // It rises once: the sheet's task running again asks nothing.
+        s.store.taking = false
+        s.store.raiseTakeIfAsked()
+        #expect(!s.store.taking)
+    }
+
+    @Test func theTakePromptDoesNotRiseUnlessTheSheetWasOpenedForIt() async {
+        let s = setup([SnapshotSample.item("a")])
+        await s.store.reload()
+        s.store.raiseTakeIfAsked()
+        #expect(!s.store.taking)
+    }
+
+    @Test(arguments: [SnapshotRefusal.notShutDown, .noData, .unfinishedUpdate])
+    func aTakeThatIsRefusedRaisesNoPromptAndTheReasonLineSaysWhy(refusal: SnapshotRefusal) async {
+        let s = setup([SnapshotSample.item("a")])
+        s.driver.createRefusal = refusal
+        s.store.takeWhenReady = true
+        await s.store.reload()
+        s.store.raiseTakeIfAsked()
+        #expect(!s.store.taking && !s.store.takeWhenReady)
+        #expect(s.store.takeRefusal == refusal && s.store.takeReason?.isEmpty == false)
+    }
+
+    @Test func theAskIsForgottenWithTheGuestItWasAskedFor() async {
+        let s = setup([SnapshotSample.item("a")])
+        _ = withRuntime(s)
+        s.store.takeWhenReady = true
+        s.model.erase()
+        #expect(await until { s.model.busy == nil && s.model.guest == nil })
+        #expect(!s.store.takeWhenReady)
+    }
+
+    @Test func aSnapshotTakenWhileTheRootedUpdateCardIsUpClosesIt() async {
+        let s = setup([SnapshotSample.item("a")])
+        s.model.rootAvailable = true
+        s.model.guest?.root.setOn(true)
+        s.model.plan = .update(from: "20261108-los24-r18", to: "20261109-los24-r20")
+        #expect(s.model.rootUpdateNoticeIsShown(to: "20261109-los24-r20"))
+        await s.store.reload()
+        await s.store.take(name: "Before r20")
+        #expect(s.model.guest?.root.updateNoticeClosed == "20261109-los24-r20")
+        #expect(!s.model.rootUpdateNoticeIsShown(to: "20261109-los24-r20"))
+        // A snapshot taken with no such card up writes nothing.
+        let plain = setup([SnapshotSample.item("a")])
+        await plain.store.reload()
+        await plain.store.take(name: "x")
+        #expect(plain.model.guest?.root.updateNoticeClosed == nil)
+        // A take that failed leaves the card.
+        let refused = setup([SnapshotSample.item("a")])
+        refused.model.rootAvailable = true
+        refused.model.guest?.root.setOn(true)
+        refused.model.plan = .update(from: "20261108-los24-r18", to: "20261109-los24-r20")
+        await refused.store.reload()
+        refused.driver.nextRefusal = .notShutDown
+        await refused.store.take(name: "x")
+        #expect(refused.model.guest?.root.updateNoticeClosed == nil)
+    }
+
     // MARK: Refusals and failures
 
     @Test(arguments: SnapshotWordsTests.allRefusals)

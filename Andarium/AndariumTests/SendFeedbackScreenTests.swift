@@ -538,14 +538,18 @@ struct SendFeedbackScreenTests {
         #expect(request.body.contains("Android: r2\n"))
         #expect(request.body.contains("Running: yes, for 2 min\n"))
         #expect(request.body.contains("Free space: \(Formats.size(bytes: 41_000_000_000))\n"))
+        #expect(
+            request.body.contains(
+                "Memory capabilities: Increased Memory Limit not applicable, "
+                    + "Extended Virtual Addressing not applicable\n"))
         #expect(request.attachments.map(\.kind) == [.bugReport])
         // Only the information the block has fields for: no name, no identifier, no path.
         let keys = request.body.components(separatedBy: "\n--\n")[1].split(separator: "\n").compactMap {
             $0.split(separator: ":").first.map(String.init)
         }
         #expect(keys == [
-            "App", "Installed with", "Device", "iOS", "Language", "Virtual machine", "Android", "Running", "Free space", "Thermal state",
-            "Frame rate limit when hot",
+            "App", "Installed with", "Device", "iOS", "Language", "Virtual machine", "Android", "Running", "Free space",
+            "Memory capabilities", "Thermal state", "Frame rate limit when hot",
         ])
         #expect(!request.body.contains(NSHomeDirectory()))
         sheet.close()

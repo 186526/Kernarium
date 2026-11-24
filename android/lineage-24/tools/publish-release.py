@@ -29,6 +29,7 @@ from release_common import (  # noqa: E402
     PRODUCT_FAMILY,
     RELEASE_ID_RE,
     SCHEMA_VERSION,
+    boot_options_of,
     error,
     fail,
     parse_env,
@@ -113,6 +114,30 @@ def read_properties(archive: zipfile.ZipFile, member: str) -> dict[str, str]:
         if separator and key not in values:
             values[key] = value
     return values
+
+
+# Where the build installs the helper and the file that holds the property the product sets for it: the system_ext
+# partition's own build.prop, which the build writes beside the partition's etc files.
+DISPLAY_EDGES_APK = "SYSTEM_EXT/priv-app/KernariumEdges/KernariumEdges.apk"
+SYSTEM_EXT_PROPERTIES = "SYSTEM_EXT/etc/build.prop"
+
+
+def display_edges_version(archive: zipfile.ZipFile) -> int | None:
+    """The display edges protocol version of the image's helper, from the system_ext
+    properties the product sets (ro.kernarium.display_edges); None for an image
+    without the helper, whose manifest then records none. An image that carries the
+    helper and names no version is refused: the host would hide the option on it."""
+    names = archive.namelist()
+    text = None
+    if SYSTEM_EXT_PROPERTIES in names:
+        text = read_properties(archive, SYSTEM_EXT_PROPERTIES).get("ro.kernarium.display_edges")
+    if text is None:
+        if DISPLAY_EDGES_APK in names:
+            fail(f"the image carries {DISPLAY_EDGES_APK} but {SYSTEM_EXT_PROPERTIES} sets no ro.kernarium.display_edges")
+        return None
+    if re.fullmatch(r"[1-9]", text) is None:
+        fail(f"the image's ro.kernarium.display_edges is not a protocol version from 1 to 9: {text}")
+    return int(text)
 
 
 def property_value(values: dict[str, str], keys: tuple[str, ...], label: str) -> str:
@@ -454,6 +479,11 @@ def main() -> None:
             ("ro.build.version.security_patch", "ro.system.build.version.security_patch"),
             "security patch level",
         )
+        # What a start of the image can take beyond the ordinary one, as the image
+        # itself says: the verifier required the init file that turns the host's
+        # safe-mode argument into Android's safe mode, and the manifest names the
+        # option only because that file is in the image.
+        boot_options = boot_options_of(archive.namelist())
         # The ABIs the image enables, in its own preference order.
         abi_list = [
             abi.strip()
@@ -464,6 +494,8 @@ def main() -> None:
             ).split(",")
             if abi.strip()
         ]
+
+        display_edges = display_edges_version(archive)
 
         temporary_parent = Path(tempfile.mkdtemp(
             prefix=f".{directory_name}.", dir=release_root
@@ -576,6 +608,8 @@ def main() -> None:
                     "product": aosp_metadata["LINEAGE24_PRODUCT"],
                     "release_config": aosp_metadata["LINEAGE24_RELEASE_CONFIG"],
                     "abi_list": abi_list,
+                    **({"display_edges": display_edges} if display_edges is not None else {}),
+                    **({"boot_options": boot_options} if boot_options else {}),
                 },
                 "source": {**source, "routes": source_routes},
                 "kernel": {

@@ -240,6 +240,8 @@ struct AppEntry {
             // row is not shown and a start boots the release's own ramdisk.
             runtime.rootRelease = carried?.root
             model.rootAvailable = carried?.root != nil
+            // "Start in safe mode" is offered only where the image turns the argument on.
+            model.rootSafeModeAvailable = carried?.root != nil && carried?.bootOptions.safeMode == true
             model.driver = runtime
             // A start with root that the last session's record shows ended
             // before Android booted was found before there was a driver.
@@ -467,6 +469,9 @@ struct AppEntry {
         // A guest has every processor, at most the count the memory budget is
         // measured for; the memory policy has a row for each of those counts.
         let limit = GuestProcessorLimit.vCPUs(physicalProcessorCount: info.activeProcessorCount)
+        // What this installation was signed with is read once, here at launch,
+        // before any run has reserved address space of its own.
+        let entitlements = memoryEntitlements()
         return HostDevice(
             name: name, processorCount: limit,
             memory: memoryPolicy(processorCount: limit),
@@ -474,8 +479,19 @@ struct AppEntry {
             runsGuestGraphics: drawsGuestGraphics(),
             supportsPointer: UIDevice.current.userInterfaceIdiom != .phone,
             idiom: idiom, hasHaptics: DeviceHaptics.isAvailable,
-            hasCompass: MotionSensors().compassAvailable, hasCamera: (camera ?? .system).hasCamera
+            hasCompass: MotionSensors().compassAvailable, hasCamera: (camera ?? .system).hasCamera,
+            memoryEntitlements: entitlements
         )
+    }
+
+    /// What the loader read of the application's signing and the system's
+    /// measurements (`kernarium_runtime_loader_memory_entitlements`): not
+    /// applicable in the Simulator and on a Mac.
+    static func memoryEntitlements() -> MemoryEntitlements {
+        let read = kernarium_runtime_loader_memory_entitlements()
+        return MemoryEntitlements(
+            increasedMemoryLimit: EntitlementStatus(code: read.increased_memory_limit),
+            extendedVirtualAddressing: EntitlementStatus(code: read.extended_virtual_addressing))
     }
 
     /// The guest is drawn with Metal 4 (the A14 and later). The Simulator
@@ -598,6 +614,8 @@ enum SystemFolder {
         /// What the release holds for root (`RootRelease`), nil for none: the
         /// manifest's `root` object with both files in `root/`.
         var root: RootRelease?
+        /// What the manifest says a start can take beyond the ordinary one.
+        var bootOptions = ReleaseBootOptions()
     }
 
     static func release(in folder: URL) throws -> Release {
@@ -617,6 +635,8 @@ enum SystemFolder {
         let actual = UInt64((try? folder.appendingPathComponent(systemDisk).resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
         guard actual == declared else { throw Problem.sizeDiffers(declared: declared, actual: actual) }
         let manifestData = try Data(contentsOf: folder.appendingPathComponent(manifest))
-        return Release(identity: identity, root: RootRelease.carried(in: folder, manifest: manifestData))
+        return Release(
+            identity: identity, root: RootRelease.carried(in: folder, manifest: manifestData),
+            bootOptions: ReleaseBootOptions(manifest: manifestData))
     }
 }

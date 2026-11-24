@@ -112,7 +112,7 @@ extension XCTestCase {
 final class AccessibilityUITests: XCTestCase {
     /// Each screen with what it shows once it is up, which the audit waits for.
     private static let screens: [(name: String, ready: String)] = [
-        ("welcome", ""), ("home", ""), ("home-new", ""), ("home-update", ""), ("home-update-failed", ""),
+        ("welcome", ""), ("welcome-entitlements", ""), ("home-entitlements", ""), ("home", ""), ("home-new", ""), ("home-update", ""), ("home-update-failed", ""),
         ("home-blocked", ""), ("home-ended", ""), ("home-memory-warning", ""), ("home-mic-denied", ""),
         ("home-aot", ""), ("home-aot-off", ""), ("home-aot-jit", ""),
         ("create", ""), ("resize", ""), ("system-edit", ""), ("info", ""), ("info-acknowledgements", ""),
@@ -149,11 +149,19 @@ final class AccessibilityUITests: XCTestCase {
     /// Swipes up on the list a sheet draws, by its own frame, not the application's:
     /// on a folding iPhone's inner display the application's frame is not the window's
     /// (it is 669 by 951 points in a window of 951 by 669), so a swipe from its centre
-    /// can start off the sheet and scroll nothing.
+    /// can start off the sheet and scroll nothing. The swipe drags over most of the list
+    /// and holds before it lifts, so that where it ends decides what moves, not how fast
+    /// it lifts: Settings opens at half height and rises only past halfway, which a short
+    /// flick reaches by its speed alone, and the Simulator often loses that speed.
     @MainActor
     private func swipeListUp(in app: XCUIApplication) {
-        let list = app.collectionViews.allElementsBoundByIndex.last ?? app.tables.allElementsBoundByIndex.last
-        if let list { list.swipeUp() } else { app.swipeUp() }
+        guard let list = app.collectionViews.allElementsBoundByIndex.last ?? app.tables.allElementsBoundByIndex.last else {
+            app.swipeUp()
+            return
+        }
+        list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.8)).press(
+            forDuration: 0.05, thenDragTo: list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2)),
+            withVelocity: .default, thenHoldForDuration: 0.3)
     }
 
     /// Settings' switch for Android's screen reader, scrolled to if the sheet

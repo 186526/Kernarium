@@ -52,7 +52,8 @@ class LauncherArgumentTests(unittest.TestCase):
                 ("quiet androidboot.hw_timeout_multiplier=3", "timeout multiplier"),
                 ('"androidboot.hw_timeout_multiplier=3"', "timeout multiplier"),
                 ("quiet androidboot.lcd_density=240", "density"),
-                ("a androidboot.kernarium.adb_auth=1", "ADB authorization")):
+                ("a androidboot.kernarium.adb_auth=1", "ADB authorization"),
+                ("androidboot.kernarium.safe_mode=1", "safe start")):
             with self.subTest(argument):
                 self.refused(argument, reason)
 
@@ -64,6 +65,14 @@ class LauncherArgumentTests(unittest.TestCase):
     def test_the_root_option_is_a_bare_flag_given_once(self) -> None:
         self.assertEqual(launcher("--android-root").returncode, 0, launcher("--android-root").stdout)
         result = launcher("--android-root", "--android-root")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("only once", result.stdout)
+
+    def test_the_safe_mode_option_is_a_bare_flag_given_once(self) -> None:
+        self.assertEqual(
+            launcher("--android-safe-mode").returncode, 0,
+            launcher("--android-safe-mode").stdout)
+        result = launcher("--android-safe-mode", "--android-safe-mode")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("only once", result.stdout)
 

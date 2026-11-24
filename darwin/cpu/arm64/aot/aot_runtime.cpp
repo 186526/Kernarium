@@ -51,14 +51,17 @@ constexpr std::uint64_t page_size = 4096;
 #endif
 constexpr std::size_t max_instances = UML_AOT_INSTANCE_CAPACITY;
 static_assert(max_instances >= 1 && max_instances <= 16384);
-/* Instances are found by hash chains over this many buckets. */
-constexpr std::size_t index_buckets = 2 * max_instances;
-/* The page states cached by (page, address space): 8 per instance, at least
- * 2048. */
-constexpr std::size_t page_slots =
-	max_instances * 8 > 2048 ? max_instances * 8 : 2048;
-/* The host's page: each table of a binder starts on one. */
-constexpr std::size_t host_page = 16384;
+/* How many bytes of page states the instances of one binder may hold in all
+ * (one byte per text page of each): 1 MiB unless UML_AOT_PAGE_STATE_RING in
+ * CMake says otherwise. The binder takes the states from a ring of this size,
+ * so what the instances hold is bounded whatever their capacity. */
+#ifndef UML_AOT_PAGE_STATE_RING
+#define UML_AOT_PAGE_STATE_RING 1048576
+#endif
+constexpr std::size_t page_state_ring = UML_AOT_PAGE_STATE_RING;
+static_assert(page_state_ring % host_page_bytes == 0 &&
+	page_state_ring >= host_page_bytes);
+
 /* The verdicts of every address space of the process (shared_verdicts.hpp).
  * A verdict names a physical-page record that is never reused, so an entry
  * can outlive the address space that filed it and never be answered wrongly. */
@@ -160,6 +163,9 @@ struct Directory final {
 	std::size_t hash{};
 	std::uint32_t slots{};
 	std::uint32_t refused{};
+	/* The most text pages any library has: the least a ring of page states
+	 * must hold. */
+	std::size_t max_pages{};
 
 	[[nodiscard]] Library library(std::uint32_t index) const noexcept
 	{
@@ -273,6 +279,9 @@ namespace {
 		d.valid = blob_layout_is_sound(uml_aot_blob,
 			static_cast<std::size_t>(uml_aot_blob_end - uml_aot_blob)) &&
 			host_runs_blob();
+		if (d.valid)
+			for (std::uint32_t index = 0; index < d.libraries; ++index)
+				d.max_pages = std::max(d.max_pages, d.library(index).pages);
 		return d;
 	}();
 	return value;
@@ -412,15 +421,16 @@ std::atomic<std::uint64_t> binds{0}, verifications{0}, pages_hashed{0},
 	refill_failures{0}, cross_hits{0}, cross_misses{0}, cross_done{0},
 	svc_exits{0}, run_leaders{0}, run_crossings{0}, run_members{0},
 	entry_timed{0}, entry_nanos_max{0}, entry_over_50us{0},
-	entry_over_500us{0}, max_retired{0},
-	verify_nanos{0}, step_nanos{0}, steps_run{0}, code_bumps{0},
+	entry_over_500us{0}, max_retired{0}, max_series_entries{0},
+	max_series_instructions{0}, verify_nanos{0}, step_nanos{0},
+	steps_run{0}, code_bumps{0},
 	history_queries{0}, mops_slow{0}, mops_fault{0}, mops_illegal{0},
 	shared_hits{0}, mutable_pages{0}, epoch_rehashes{0}, stamp_queries{0},
 	instances_created{0}, instance_evictions{0}, instance_rebinds{0},
 	instance_page_bytes{0}, instance_page_bytes_peak{0}, binder_bytes{0},
 	page_lookups{0}, page_slot_fills{0}, page_slot_conflicts{0},
 	page_slots_filled{0};
-std::array<std::atomic<std::uint64_t>, 5> refusals{};
+std::array<std::atomic<std::uint64_t>, 6> refusals{};
 /* The guest addresses AOT code stepped at most: library << 40 | offset. */
 constexpr std::size_t step_slots = 32768;
 std::array<std::atomic<std::uint64_t>, step_slots> step_key{};
@@ -931,10 +941,10 @@ void write_report() noexcept
 		get(counters::audit_detail_count[3]),
 		get(counters::audit_detail_expected[3]));
 	std::fprintf(file, "refused tbi %llu sp %llu exclusive %llu fp %llu "
-		"short %llu\n",
+		"short %llu store_tracking %llu\n",
 		get(counters::refusals[0]), get(counters::refusals[1]),
 		get(counters::refusals[2]), get(counters::refusals[3]),
-		get(counters::refusals[4]));
+		get(counters::refusals[4]), get(counters::refusals[5]));
 	std::fprintf(file, "find");
 	for (std::size_t kind = 0; kind < counters::find_results.size(); ++kind)
 		std::fprintf(file, " %s %llu", find_result_name(kind),
@@ -954,7 +964,8 @@ void write_report() noexcept
 	{
 		constexpr const char *reasons[] = {"retry", "exclusive_monitor",
 			"tbi_disabled", "sp_misaligned", "fp_environment",
-			"short_entry", "not_ready", "uncovered", "poisoned",
+			"short_entry", "store_tracking", "not_ready", "uncovered",
+			"poisoned",
 			"unverified", "no_entry", "stale", "mutable_page",
 			"no_progress"};
 		for (std::size_t reason = 0; reason < counters::engine_reason_count;
@@ -1379,6 +1390,13 @@ std::optional<::uml::cpu::AotRelease> embedded_release() noexcept
 	return header_release();
 }
 
+Footprint footprint() noexcept
+{
+	return {binder_tables(max_instances, page_state_ring).total +
+			entry_state_allowance,
+		sizeof(VerdictTable)};
+}
+
 bool select(::uml::cpu::AotSelection selection,
 	const ::uml::cpu::AotRelease *release) noexcept
 {
@@ -1586,8 +1604,19 @@ void note_engine_run(std::uint64_t instructions) noexcept
 		instructions, std::memory_order_relaxed);
 }
 
-void note_dispatch(unsigned finds, unsigned enters) noexcept
+void note_dispatch(unsigned finds, unsigned enters,
+	std::uint64_t instructions) noexcept
 {
+	const auto raise = [](std::atomic<std::uint64_t> &most,
+				   std::uint64_t value) {
+		auto seen = most.load(std::memory_order_relaxed);
+		while (seen < value &&
+		       !most.compare_exchange_weak(
+			       seen, value, std::memory_order_relaxed)) {
+		}
+	};
+	raise(counters::max_series_entries, enters);
+	raise(counters::max_series_instructions, instructions);
 	counters::dispatches.fetch_add(1, std::memory_order_relaxed);
 	if (enters != 0)
 		counters::dispatches_entered.fetch_add(1, std::memory_order_relaxed);
@@ -1615,6 +1644,8 @@ Stats stats() noexcept
 	for (std::size_t i = 0; i < result.refusals.size(); ++i)
 		result.refusals[i] = get(counters::refusals[i]);
 	result.max_retired = get(counters::max_retired);
+	result.max_series_entries = get(counters::max_series_entries);
+	result.max_series_instructions = get(counters::max_series_instructions);
 	result.verify_nanos = get(counters::verify_nanos);
 	result.step_nanos = get(counters::step_nanos);
 	result.steps_run = get(counters::steps_run);
@@ -1667,7 +1698,8 @@ void reset_stats() noexcept
 		     &counters::run_crossings, &counters::run_members,
 		     &counters::entry_timed, &counters::entry_nanos_max,
 		     &counters::entry_over_50us, &counters::entry_over_500us,
-		     &counters::max_retired,
+		     &counters::max_retired, &counters::max_series_entries,
+		     &counters::max_series_instructions,
 		     &counters::verify_nanos, &counters::step_nanos,
 		     &counters::steps_run, &counters::code_bumps,
 		     &counters::history_queries, &counters::mops_slow,
@@ -1722,7 +1754,38 @@ void reset_stats() noexcept
 } // namespace diagnostics
 #endif
 
-Binder::Binder() noexcept
+namespace {
+
+/* The ring a binder takes when its limits name none: this build's. A
+ * diagnostics build also reads DARWIN_UML_AOT_PAGE_RING (bytes, whole host
+ * pages, at most this build's ring: the cache budget is charged for that
+ * much, footprint()), so that one binary runs a series of smaller rings. */
+std::size_t default_ring_bytes() noexcept
+{
+#if UML_AOT_DIAGNOSTICS
+	if (const char *const value = std::getenv("DARWIN_UML_AOT_PAGE_RING")) {
+		char *end = nullptr;
+		const auto bytes = std::strtoull(value, &end, 10);
+		if (end != value && *end == '\0' && bytes >= host_page_bytes &&
+		    bytes % host_page_bytes == 0 && bytes <= page_state_ring)
+			return static_cast<std::size_t>(bytes);
+	}
+#endif
+	return page_state_ring;
+}
+
+} // namespace
+
+Binder::Binder() noexcept : Binder{Limits{}}
+{
+}
+
+Binder::Binder(Limits limits) noexcept
+	: ring_bytes_{limits.ring_bytes != 0 ? limits.ring_bytes :
+		default_ring_bytes()},
+	  capacity_{limits.instances != 0 ? limits.instances : max_instances},
+	  index_buckets_{index_bucket_count(capacity_)},
+	  page_slots_{page_slot_count(capacity_)}
 {
 #if UML_AOT_DIAGNOSTICS
 	cross_.refill = &uml_aot_refill_diag;
@@ -1732,23 +1795,28 @@ Binder::Binder() noexcept
 	cross_.lookup = &lookup;
 	cross_.mops = &mops;
 	cross_.cross = &cross_access;
-	const auto whole = [](std::size_t bytes) {
-		return (bytes + host_page - 1) & ~(host_page - 1);
-	};
-	const auto instances_bytes = whole(max_instances * sizeof(Instance));
-	const auto heads_bytes = whole(index_buckets * sizeof(std::uint16_t));
-	const auto size = instances_bytes + heads_bytes +
-		whole(page_slots * sizeof(PageSlot));
-	void *const mapping = mmap(nullptr, size, PROT_READ | PROT_WRITE,
-		MAP_ANON | MAP_PRIVATE, -1, 0);
-	if (mapping != MAP_FAILED) {
-		auto *const base = static_cast<std::byte *>(mapping);
-		tables_ = mapping;
-		tables_size_ = size;
-		instances_ = reinterpret_cast<Instance *>(base);
-		heads_ = reinterpret_cast<std::uint16_t *>(base + instances_bytes);
-		pages_ = reinterpret_cast<PageSlot *>(
-			base + instances_bytes + heads_bytes);
+	/* The ring must hold the page states of the largest library, or an
+	 * instance of it could never be bound: the binder then has no tables and
+	 * the engine runs everything. */
+	if (capacity_ > 16384 || ring_bytes_ < directory().max_pages) {
+		ring_bytes_ = 0;
+	} else {
+		const auto layout = binder_tables(capacity_, ring_bytes_);
+		void *const mapping = mmap(nullptr, layout.total,
+			PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
+		if (mapping != MAP_FAILED) {
+			auto *const base = static_cast<std::byte *>(mapping);
+			tables_ = mapping;
+			tables_size_ = layout.total;
+			instances_ = reinterpret_cast<Instance *>(base);
+			heads_ = reinterpret_cast<std::uint16_t *>(
+				base + layout.instances);
+			pages_ = reinterpret_cast<PageSlot *>(
+				base + layout.instances + layout.heads);
+			ring_ = reinterpret_cast<std::uint8_t *>(
+				base + layout.instances + layout.heads + layout.slots);
+			ring_bytes_ = layout.ring;
+		}
 	}
 #if UML_AOT_DIAGNOSTICS
 	counters::binder_bytes.store(sizeof(Binder), std::memory_order_relaxed);
@@ -1768,15 +1836,13 @@ Binder::~Binder()
 	/* So do the page slots it filled. */
 	std::size_t filled = 0;
 	if (pages_ != nullptr)
-		for (std::size_t at = 0; at < page_slots; ++at)
+		for (std::size_t at = 0; at < page_slots_; ++at)
 			if (pages_[at].page != 0)
 				++filled;
 	counters::page_slots_filled.fetch_sub(filled, std::memory_order_relaxed);
 	const std::lock_guard guard{binders_lock()};
 	std::erase(binders(), this);
 #endif
-	for (std::size_t at = 0; at < used_; ++at)
-		std::free(instances_[at].pages);
 	if (tables_ != nullptr)
 		munmap(tables_, tables_size_);
 }
@@ -1787,23 +1853,71 @@ std::size_t Binder::tables_bytes() const noexcept
 	return tables_size_;
 }
 
+std::size_t Binder::instances_in_use() const noexcept
+{
+	std::size_t count = 0;
+	for (std::size_t at = 0; at < used_; ++at)
+		if (instances_[at].used)
+			++count;
+	return count;
+}
+
+std::size_t Binder::page_state_bytes() const noexcept
+{
+	std::size_t held = 0;
+	for (std::size_t at = 0; at < used_; ++at)
+		if (instances_[at].used)
+			held += instances_[at].page_count;
+	return held;
+}
+
+bool Binder::bind_for_test(unsigned long generation, std::uint32_t library,
+	std::uint64_t bias) noexcept
+{
+	return tables_ != nullptr && library < directory().libraries &&
+		bind_instance(generation, library, bias, 0) != nullptr;
+}
+
+bool Binder::holds_for_test(unsigned long generation, std::uint32_t library,
+	std::uint64_t bias) noexcept
+{
+	return tables_ != nullptr && find_instance(generation, library, bias) !=
+		nullptr;
+}
+
+std::uint32_t Binder::largest_library_for_test() noexcept
+{
+	const auto &dir = directory();
+	std::uint32_t best = 0;
+	for (std::uint32_t index = 0; index < dir.libraries; ++index)
+		if (dir.library(index).pages > dir.library(best).pages)
+			best = index;
+	return best;
+}
+
+std::size_t Binder::library_pages_for_test(std::uint32_t library) noexcept
+{
+	return directory().valid && library < directory().libraries ?
+		directory().library(library).pages : 0;
+}
+
 std::size_t Binder::tables_resident_bytes() const noexcept
 {
 	if (tables_ == nullptr)
 		return 0;
-	std::vector<char> in_core(tables_size_ / host_page);
+	std::vector<char> in_core(tables_size_ / host_page_bytes);
 	if (mincore(tables_, tables_size_, in_core.data()) != 0)
 		return 0;
 	std::size_t count = 0;
 	for (const char page : in_core)
 		if ((page & MINCORE_INCORE) != 0)
 			++count;
-	return count * host_page;
+	return count * host_page_bytes;
 }
 #endif
 
 std::size_t Binder::bucket_of(unsigned long generation, std::uint32_t library,
-	std::uint64_t bias) noexcept
+	std::uint64_t bias) const noexcept
 {
 	std::uint64_t key = generation;
 	for (const std::uint64_t part : {std::uint64_t{library}, bias}) {
@@ -1811,7 +1925,7 @@ std::size_t Binder::bucket_of(unsigned long generation, std::uint32_t library,
 		key *= 0xff51afd7ed558ccdULL;
 		key ^= key >> 33;
 	}
-	return static_cast<std::size_t>(key % index_buckets);
+	return static_cast<std::size_t>(key % index_buckets_);
 }
 
 Binder::Instance *Binder::find_instance(unsigned long generation,
@@ -2062,6 +2176,91 @@ void Binder::sync(void *context, unsigned long generation,
 	sync_changes_ = code_changes;
 }
 
+std::uint8_t *Binder::take_page_states(std::size_t pages, std::size_t place,
+	std::size_t &freed, bool &evicted) noexcept
+{
+	const std::size_t count = pages != 0 ? pages : 1;
+	if (ring_ == nullptr || count > ring_bytes_)
+		return nullptr;
+	if (ring_head_ + count > ring_bytes_)
+		ring_head_ = 0;
+	const auto *const low = ring_ + ring_head_;
+	const auto *const high = low + count;
+	/* Every instance whose states overlap the bytes taken, and the place the
+	 * new instance takes, whatever it held. A retired place is marked unused
+	 * first, so that one scan of the page slots clears every slot that names
+	 * any of them (a place that never held an instance is named by none). */
+	bool any = false;
+	for (std::size_t at = 0; at < used_; ++at) {
+		auto &held = instances_[at];
+		if (!held.used)
+			continue;
+		const std::uint8_t *const first = held.pages;
+		const std::uint8_t *const last = first + std::max<std::size_t>(
+			held.page_count, 1);
+		if (at != place && (last <= low || first >= high))
+			continue;
+		unlink_instance(at);
+		freed += held.page_count;
+		held.used = false;
+		held.pages = nullptr;
+		held.page_count = 0;
+		evicted = true;
+		any = true;
+	}
+	if (any)
+		for (std::size_t at = 0; at < page_slots_; ++at)
+			if (pages_[at].page != 0 && pages_[at].instance >= 0 &&
+			    !instances_[static_cast<std::size_t>(pages_[at].instance)]
+				    .used) {
+				pages_[at] = PageSlot{};
+#if UML_AOT_DIAGNOSTICS
+				counters::page_slots_filled.fetch_sub(1,
+					std::memory_order_relaxed);
+#endif
+			}
+	auto *const states = ring_ + ring_head_;
+	std::memset(states, 0, count);
+	ring_head_ += count;
+	return states;
+}
+
+Binder::Instance *Binder::bind_instance(unsigned long generation,
+	std::uint32_t library_index, std::uint64_t bias,
+	std::uint64_t code_changes) noexcept
+{
+	Instance *found = find_instance(generation, library_index, bias);
+	if (found != nullptr)
+		return found;
+	const auto library = directory().library(library_index);
+	const auto victim = next_instance_;
+	/* The page states first: with none, nothing changes. Taking them retires
+	 * every instance their bytes overlapped and the one whose place this
+	 * takes. */
+	std::size_t freed = 0;
+	bool evicted = false;
+	auto *const states = take_page_states(library.pages, victim, freed,
+		evicted);
+	if (states == nullptr)
+		return nullptr;
+	next_instance_ = (next_instance_ + 1) % capacity_;
+	note_instance(this, generation, library_index, bias, evicted, freed,
+		library.pages);
+	used_ = std::max(used_, victim + 1);
+	found = &instances_[victim];
+	*found = Instance{};
+	found->generation = generation;
+	found->library = library_index;
+	found->bias = bias;
+	found->used = true;
+	found->pages = states;
+	found->page_count = library.pages;
+	found->state_changes = code_changes;
+	link_instance(victim);
+	++epoch_;
+	return found;
+}
+
 std::int32_t Binder::resolve(::uml::memory::StaticGuestMemory &memory,
 	void *, unsigned long generation, std::uint64_t code_changes,
 	std::uint64_t page_va) noexcept
@@ -2090,46 +2289,10 @@ std::int32_t Binder::resolve(::uml::memory::StaticGuestMemory &memory,
 	const auto library = dir.library(library_index);
 	const std::uint64_t bias =
 		page_va - (library.table_base + page_index * page_size);
-	Instance *found = find_instance(generation, library_index, bias);
-	if (found == nullptr) {
-		/* The page states first: with none, nothing changes. */
-		auto *const states = static_cast<std::uint8_t *>(
-			std::calloc(library.pages != 0 ? library.pages : 1, 1));
-		if (states == nullptr)
-			return not_ready;
-		const auto victim = next_instance_;
-		next_instance_ = (next_instance_ + 1) % max_instances;
-		note_instance(this, generation, library_index, bias,
-			instances_[victim].used, instances_[victim].page_count,
-			library.pages);
-		if (instances_[victim].used) {
-			unlink_instance(victim);
-			/* No page slot may name the instance that takes this place;
-			 * a place that never held one is named by none. */
-			for (std::size_t at = 0; at < page_slots; ++at)
-				if (pages_[at].page != 0 &&
-				    pages_[at].instance == static_cast<std::int16_t>(victim)) {
-					pages_[at] = PageSlot{};
-#if UML_AOT_DIAGNOSTICS
-					counters::page_slots_filled.fetch_sub(1,
-						std::memory_order_relaxed);
-#endif
-				}
-			std::free(instances_[victim].pages);
-		}
-		used_ = std::max(used_, victim + 1);
-		found = &instances_[victim];
-		*found = Instance{};
-		found->generation = generation;
-		found->library = library_index;
-		found->bias = bias;
-		found->used = true;
-		found->pages = states;
-		found->page_count = library.pages;
-		found->state_changes = code_changes;
-		link_instance(victim);
-		++epoch_;
-	}
+	Instance *found = bind_instance(generation, library_index, bias,
+		code_changes);
+	if (found == nullptr)
+		return not_ready;
 	return found->poisoned ? none :
 		static_cast<std::int32_t>(found - instances_);
 }
@@ -2151,7 +2314,7 @@ Hit Binder::find(::uml::memory::StaticGuestMemory &memory, void *context,
 	/* Every instance of the address space is current before any is used. */
 	sync(context, generation, code_changes);
 	const auto page_va = pc & ~(page_size - 1);
-	auto &slot = pages_[((page_va >> 12) ^ generation) % page_slots];
+	auto &slot = pages_[((page_va >> 12) ^ generation) % page_slots_];
 	const auto tag = page_va | 1;
 	const auto slot_generation = static_cast<std::uint32_t>(generation);
 	bool fresh = slot.page == tag && slot.generation == slot_generation;

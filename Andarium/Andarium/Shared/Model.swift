@@ -336,19 +336,11 @@ final class AppModel {
         let status = jitStatus
         return status.readyForNextStart && !jitOn ? nil : status.footer
     }
-    /// The next start runs on the JIT engine, which does not use the translated
-    /// libraries: the JIT is on and the note under its row says it is ready
-    /// (its memory is, or can be, prepared for the guest, and no earlier start
-    /// fell back), so that this row and that note agree.
-    var jitInUseForNextStart: Bool {
-        jitAvailable && jitOn && jitStatus.readyForNextStart
-    }
     /// What a start does about the translated libraries, for the runtime's boot
-    /// request and the start record. `jitInUse` is whether this start runs on
-    /// the JIT engine.
-    func translatedLibrariesStart(jitInUse: Bool) -> TranslatedLibrariesStart {
-        TranslatedLibrariesStart(
-            buildCarries: translatedLibrariesAvailable, optionOn: translatedLibrariesOn, jitInUse: jitInUse)
+    /// request and the start record. Both engines use them, so the engine the
+    /// start runs on is no part of it.
+    func translatedLibrariesStart() -> TranslatedLibrariesStart {
+        TranslatedLibrariesStart(buildCarries: translatedLibrariesAvailable, optionOn: translatedLibrariesOn)
     }
     // JIT (Home's JIT row): the guest runs on the JIT engine when the person
     // turned it on and a debugger they attached has prepared the executable
@@ -629,6 +621,21 @@ final class AppModel {
     var rootAvailable = false
     /// The alert that asks before root is turned on is up (`Model+Root.swift`).
     var rootWarningShowing = false
+    /// The release this copy carries turns the host's safe-mode argument into
+    /// Android's safe mode (`ReleaseBootOptions`): Home offers "Start in safe
+    /// mode" only then. The device application reads it from the staged
+    /// release; nothing else sets it.
+    var rootSafeModeAvailable = false
+    /// The alert that asks before a safe start is up (`Model+Root.swift`).
+    var rootSafeStartAlertShowing = false
+    /// The boot of `bootRun` that the person started in safe mode: Android's
+    /// safe mode would not open the Magisk app, so its step waits for the next
+    /// boot (`runRootAppStep`). A restart moves `bootRun` and ends it.
+    @ObservationIgnored
+    var safeBootRun: Int?
+    /// This process's last start was a safe one, for the bug report.
+    @ObservationIgnored
+    var lastStartWasSafe = false
     /// The boot screen's Magisk app step is under way: Android has booted with
     /// root and the app is being put in the guest (`runRootAppStep`). The
     /// screen adds its fifth step only while this is set.
@@ -785,6 +792,8 @@ final class AppModel {
             UIApplication.shared.open(url)
         }
     }
+    /// Opens an address in the system's browser. A test puts its own here.
+    @ObservationIgnored var openAddress: @MainActor (URL) -> Void = { UIApplication.shared.open($0) }
     private var persistTask: Task<Void, Never>?
     /// The Android operation under way (a bug report, an install), which the
     /// overlay's Cancel stops, and the run it belongs to.
@@ -1645,6 +1654,7 @@ final class AppModel {
     func bugReportWork() -> @MainActor (@escaping @Sendable (BusyUpdate) -> Void) async throws -> URL {
         let root = rootReportEntry()
         let location = locationReportEntry()
+        let entitlements = EntitlementReport.entry(host.memoryEntitlements)
         return { [driver, diagnosticsDirectory, diagnosticsContainers, plays = playsBugReport] update in
             let file = if let driver, !plays {
                 try await driver.createBugReport(update: update)
@@ -1655,7 +1665,7 @@ final class AppModel {
             // Android's own report.
             if let diagnosticsDirectory {
                 let stalls = await driver?.guestStallFiles() ?? []
-                let guest = stalls + [root, location].compactMap { $0 }
+                let guest = stalls + [root, location, entitlements].compactMap { $0 }
                 let earlierRun = driver?.retiredAnEarlierRun ?? false
                 _ = await Task.detached(priority: .userInitiated) {
                     BugReportAttachments.attach(
@@ -1961,7 +1971,7 @@ final class AppModel {
     /// operation under way is not a reason to say anything: the start is
     /// ignored, as the screens offer none while one runs (`snapshotGate`); a
     /// rename is not one, and the start waits for it.
-    func start(_ mode: StartMode, withoutRoot: Bool = false) {
+    func start(_ mode: StartMode, withoutRoot: Bool = false, safeMode: Bool = false) {
         guard !snapshotActivity.holdsGuestFiles else { return }
         // A pause of root decided from the previous session's record and not
         // saved yet is settled first: the run's own record replaces that one.
@@ -1978,7 +1988,12 @@ final class AppModel {
             bootTracker = BootTracker()
             bootStartedUnfinished = driver?.firstBootPending() ?? false
             beginLocationRun()
-            slowStart.begin(at: clock(), kind: kind, firstBootPending: bootStartedUnfinished)
+            // Whether this start asks for the Magisk ramdisk. Nothing of it is
+            // saved: which ramdisk a boot used is the runtime's record of that
+            // boot (`SessionRecord.ramdisk`).
+            let rooted = guest?.bootsRooted(
+                mode: mode, releaseCarriesRoot: rootAvailable, withoutRootOnce: withoutRoot) ?? false
+            slowStart.begin(at: clock(), kind: kind, firstBootPending: bootStartedUnfinished, rooted: rooted)
             // The record the file holds now is not the run's: the runtime rewrites it for the run, after this.
             bootRecord = BootRecordBinding(
                 processID: Int(ProcessInfo.processInfo.processIdentifier),
@@ -1992,12 +2007,13 @@ final class AppModel {
             if case let .update(from, _) = plan { bootFrom = from } else { bootFrom = nil }
             rootAppInstalling = false
             bootRun &+= 1
-            // Whether this start asks for the Magisk ramdisk. Nothing of it is
-            // saved: which ramdisk a boot used is the runtime's record of that
-            // boot (`SessionRecord.ramdisk`).
+            // A safe start is a start with Magisk's ramdisk, with its modules off.
+            let safe = rooted && safeMode
+            safeBootRun = safe ? bootRun : nil
+            lastStartWasSafe = safe
             if let current = guest {
-                guest?.root.startRooted = current.bootsRooted(
-                    mode: mode, releaseCarriesRoot: rootAvailable, withoutRootOnce: withoutRoot)
+                guest?.root.startRooted = rooted
+                guest?.root.startSafe = safe
                 // "Start without root" is the person's answer to a stopped start.
                 if withoutRoot, current.root.attention == .stoppedStart { guest?.root.attention = nil }
             }
@@ -2007,7 +2023,11 @@ final class AppModel {
                 // root (the alert says the settings were not saved).
                 if !persistNow(), begun.root.startRooted {
                     begun.root.startRooted = false
+                    begun.root.startSafe = false
                     guest?.root.startRooted = false
+                    guest?.root.startSafe = false
+                    safeBootRun = nil
+                    lastStartWasSafe = false
                 }
                 driver.begin(guest: begun, mode: mode, kind: kind)
             }
@@ -2796,6 +2816,18 @@ final class AppModel {
         guard let watcher = networkWatcher else { return }
         networkNotice = watcher.notice
         reportNetworkDenial()
+    }
+
+    /// The notice for a capability this installation was signed without, which
+    /// Home and Welcome show; nil when nothing is missing or the installation
+    /// cannot be judged. A session shows none, and Start stays possible.
+    var entitlementNoticeShowing: EntitlementNotice? {
+        EntitlementNotice.showing(host.memoryEntitlements)
+    }
+
+    /// The notice's How to fix: the project's notes on sideloading.
+    func openSideloadingGuide() {
+        openAddress(EntitlementNotice.guideURL(in: InfoSheet.projectURL))
     }
 
     /// The denial the notice is up for now, which Home and a session show;

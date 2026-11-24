@@ -1544,8 +1544,8 @@ class CountingLayoutTests(unittest.TestCase):
                   "unit" / "arm64" /
                   "arm64_aot_differential_tests.cpp").read_text()
         match = re.search(
-            r"constexpr std::uint64_t entry_bound = entry_budget \+ (\d+) "
-            r"\+ (\d+);", source)
+            r"entry_bound\(\) noexcept\s*\{\s*return host_entry_budget\(\) "
+            r"\+ (\d+) \+ (\d+);", source)
         self.assertIsNotNone(match)
         self.assertEqual(int(match.group(1)), rewrite.RUN_LIMIT)
         # The charge point's own word and the entry's last instruction.
@@ -1560,9 +1560,31 @@ class CountingLayoutTests(unittest.TestCase):
         self.assertIsNotNone(budget)
         self.assertIsNotNone(engine)
         self.assertEqual(int(budget.group(1)), int(engine.group(1)))
-        # The executor charges each entry the unpaid run the rewriter allows.
+        # The JIT host's is its chain limit.
+        jit_budget = re.search(
+            r"constexpr std::uint64_t jit_entry_budget = (\d+);", source)
+        contract = (pathlib.Path(__file__).resolve().parents[3] / "darwin" /
+                    "cpu" / "arm64" / "jit" /
+                    "jit_runtime_contract.hpp").read_text()
+        chain = re.search(
+            r"maximum_chain_instructions = (\d+);", contract)
+        self.assertIsNotNone(jit_budget)
+        self.assertIsNotNone(chain)
+        self.assertEqual(int(jit_budget.group(1)), int(chain.group(1)))
+        # The JIT host's step is one translated block, at most the contract's.
+        step_block = re.search(
+            r"constexpr std::uint64_t jit_step_block = (\d+);", source)
+        block = re.search(
+            r"maximum_block_instructions = (\d+);", contract)
+        self.assertIsNotNone(step_block)
+        self.assertIsNotNone(block)
+        self.assertEqual(int(step_block.group(1)), int(block.group(1)))
+        # The shared entry loop charges each entry the unpaid run the rewriter
+        # allows.
+        loop = (pathlib.Path(__file__).resolve().parents[3] / "darwin" /
+                "cpu" / "arm64" / "aot" / "aot_entry_loop.hpp").read_text()
         unpaid = re.search(
-            r"constexpr std::uint64_t aot_unpaid_run = (\d+);", executor)
+            r"constexpr std::uint64_t aot_unpaid_run = (\d+);", loop)
         self.assertIsNotNone(unpaid)
         self.assertEqual(int(unpaid.group(1)), rewrite.RUN_LIMIT)
 
@@ -1597,6 +1619,194 @@ class CrossRowTests(unittest.TestCase):
             base = fixture.CROSS_AT + index * fixture.CROSS_STEP
             self.assertIsNone(causes.get(base), name)
             self.assertIsNone(causes.get(base + 4), name)
+
+
+class SeriesRowTests(unittest.TestCase):
+    """The fixture's run of instructions the engine runs, which the
+    differential starts to see a series of entries cut off at its cap."""
+
+    def test_the_tests_constants_are_the_fixtures(self) -> None:
+        root = pathlib.Path(__file__).resolve().parents[3]
+        source = (root / "tests" / "unit" / "arm64" /
+                  "arm64_aot_differential_tests.cpp").read_text()
+        at = re.search(r"constexpr std::uint64_t series_at = (0x[0-9a-f]+);",
+                       source)
+        count = re.search(r"constexpr std::size_t series_steps = (\d+);",
+                          source)
+        self.assertIsNotNone(at)
+        self.assertIsNotNone(count)
+        self.assertEqual(int(at.group(1), 16), fixture.SERIES_AT)
+        self.assertEqual(int(count.group(1)), fixture.SERIES_STEPS)
+        loop = (root / "darwin" / "cpu" / "arm64" / "aot" /
+                "aot_entry_loop.hpp").read_text()
+        cap = re.search(r"series_entries = (\d+);", loop)
+        self.assertIsNotNone(cap)
+        # More steps than the cap, or the row would not reach it.
+        self.assertGreater(fixture.SERIES_STEPS, int(cap.group(1)))
+
+    def test_every_load_is_left_to_the_engine(self) -> None:
+        elf = elf64.Elf(fixture.build())
+        library = rewrite.Library(
+            0, "/aot-test/libaotfixture.so", elf,
+            a64decode.Decoder(a64decode.DEFAULT_TABLE),
+            rewrite.read_layout(rewrite.LAYOUT_HEADER))
+        library.build([1] * ((library.table_end - library.table_base) // 4096))
+        causes = dict(library.step_list)
+        for index in range(fixture.SERIES_STEPS):
+            self.assertIsNotNone(causes.get(fixture.SERIES_AT + 4 * index),
+                                 index)
+        self.assertIsNone(causes.get(fixture.SERIES_AT +
+                                     4 * fixture.SERIES_STEPS))
+
+
+class BoundaryFunctionTests(unittest.TestCase):
+    """The fixture's system call and FPCR functions, which the JIT host's rows
+    start (arm64_aot_differential_tests.cpp, the svc_at and fpcr_at
+    constants)."""
+
+    def test_the_tests_constants_are_the_fixtures(self) -> None:
+        source = (pathlib.Path(__file__).resolve().parents[3] / "tests" /
+                  "unit" / "arm64" /
+                  "arm64_aot_differential_tests.cpp").read_text()
+        svc = re.search(r"constexpr std::uint64_t svc_at = (0x[0-9a-f]+), "
+                        r"fpcr_at = (0x[0-9a-f]+);", source)
+        self.assertIsNotNone(svc)
+        self.assertEqual(int(svc.group(1), 16), fixture.SVC_STEP_AT)
+        self.assertEqual(int(svc.group(2), 16), fixture.FPCR_AT)
+
+    def test_the_words_are_what_they_say(self) -> None:
+        code = fixture.boundary_code()
+        self.assertEqual(code[fixture.SVC_STEP_AT + 4], 0xd4000001)
+        # msr fpcr, x1 and fadd d0, d0, d1.
+        self.assertEqual(code[fixture.FPCR_AT], 0xd51b4401)
+        self.assertEqual(code[fixture.FPCR_AT + 4], 0x1e612800)
+
+
+def _differential_source() -> str:
+    return (pathlib.Path(__file__).resolve().parents[3] / "tests" / "unit" /
+            "arm64" / "arm64_aot_differential_tests.cpp").read_text()
+
+
+def _differential_constants(pattern: str) -> tuple[int, ...]:
+    found = re.search(pattern, _differential_source())
+    assert found is not None, pattern
+    return tuple(int(group, 16) for group in found.groups())
+
+
+def _stay_apart(spans) -> bool:
+    spans = sorted(spans)
+    return all(start + length <= following
+               for (start, length), (following, _) in zip(spans, spans[1:]))
+
+
+class StepFailFunctionTests(unittest.TestCase):
+    """The fixture's step that cannot be built, which the JIT host's row
+    starts (arm64_aot_differential_tests.cpp, stepfail_at)."""
+
+    def test_the_tests_constant_is_the_fixtures(self) -> None:
+        self.assertEqual(_differential_constants(
+            r"constexpr std::uint64_t stepfail_at = (0x[0-9a-f]+);"),
+            (fixture.STEPFAIL_AT,))
+
+    def test_the_step_is_a_whole_block(self) -> None:
+        code = fixture.stepfail_code()
+        self.assertEqual(code[fixture.STEPFAIL_AT], fixture.ADD_X0_X0_1)
+        loads = [code[fixture.STEPFAIL_AT + 4 * (1 + index)]
+                 for index in range(fixture.STEPFAIL_LOADS)]
+        self.assertEqual(len(set(loads)), 1)
+        self.assertEqual(code[fixture.STEPFAIL_AT +
+                              4 * (1 + fixture.STEPFAIL_LOADS)], fixture.RET)
+        # The addition and the loads fill the 64 words of a block.
+        self.assertEqual(1 + fixture.STEPFAIL_LOADS, 63)
+
+    def test_the_function_stays_apart(self) -> None:
+        self.assertTrue(_stay_apart(fixture.stepfail_functions() +
+                                    fixture.boundary_functions()))
+
+
+class UnfusedExclusiveFunctionTests(unittest.TestCase):
+    """The fixture's exclusive pair the JIT does not fuse and the plain store
+    that breaks it (the excl_unfused and excl_store constants)."""
+
+    def test_the_tests_constants_are_the_fixtures(self) -> None:
+        self.assertEqual(_differential_constants(
+            r"constexpr std::uint64_t excl_unfused = (0x[0-9a-f]+), "
+            r"excl_store = (0x[0-9a-f]+);"),
+            (fixture.EXCL_UNFUSED, fixture.EXCL_STORE))
+
+    def test_the_pair_is_unfused(self) -> None:
+        code = fixture.EXCL_CODE
+        # ldxr w3, [x2]; csel w5, w3, w3, eq; stxr w4, w5, [x2]; and the
+        # plain store the writer runs.
+        self.assertEqual(code[fixture.EXCL_UNFUSED], 0x885f7c43)
+        self.assertEqual(code[fixture.EXCL_UNFUSED + 4], 0x1a830065)
+        self.assertEqual(code[fixture.EXCL_UNFUSED + 8], 0x88047c45)
+        self.assertEqual(code[fixture.EXCL_STORE], 0xf9000041)
+
+    def test_the_functions_stay_apart(self) -> None:
+        self.assertTrue(_stay_apart(fixture.EXCL_FUNCTIONS +
+                                    fixture.boundary_functions()))
+
+
+class LinkedStepFunctionTests(unittest.TestCase):
+    """The fixture's step that ends in a direct branch to a block the JIT may
+    have linked it to (the link_at and link_next constants)."""
+
+    def test_the_tests_constants_are_the_fixtures(self) -> None:
+        self.assertEqual(_differential_constants(
+            r"constexpr std::uint64_t link_at = (0x[0-9a-f]+), "
+            r"link_next = (0x[0-9a-f]+);"),
+            (fixture.LINK_AT, fixture.LINK_NEXT))
+
+    def test_the_branch_names_the_next_function(self) -> None:
+        code = fixture.LINK_CODE
+        self.assertEqual(code[fixture.LINK_AT], fixture.ADD_X0_X0_1)
+        self.assertEqual(code[fixture.LINK_AT + 8],
+                         fixture.b(fixture.LINK_AT + 8, fixture.LINK_NEXT))
+        self.assertEqual(code[fixture.LINK_NEXT + 8], fixture.RET)
+
+    def test_the_functions_stay_apart(self) -> None:
+        self.assertTrue(_stay_apart(fixture.LINK_FUNCTIONS +
+                                    fixture.boundary_functions()))
+
+
+class LateStepFunctionTests(unittest.TestCase):
+    """The fixture's counted loop that ends at a load the engine runs, and the
+    63 instructions after it: with the load, the longest block the JIT builds
+    (the late_at constant)."""
+
+    def test_the_tests_constant_is_the_fixtures(self) -> None:
+        self.assertEqual(_differential_constants(
+            r"constexpr std::uint64_t late_at = (0x[0-9a-f]+);"),
+            (fixture.LATE_AT,))
+
+    def test_the_loop_counts_down_and_reaches_the_load(self) -> None:
+        code = fixture.LATE_CODE
+        self.assertEqual(code[fixture.LATE_AT], 0xd1000400)
+        # cbz x0 to the load, then the branch back to the loop's start.
+        self.assertEqual(code[fixture.LATE_AT + 4], 0xb4000060)
+        self.assertEqual(code[fixture.LATE_AT + 8],
+                         fixture.b(fixture.LATE_AT + 8, fixture.LATE_AT))
+        self.assertEqual(fixture.LATE_LOAD, fixture.LATE_AT + 16)
+
+    def test_the_block_at_the_load_is_as_long_as_a_block_can_be(self) -> None:
+        code = fixture.LATE_CODE
+        adds = [code[fixture.LATE_AFTER + 4 * index]
+                for index in range(fixture.LATE_ADDS)]
+        self.assertEqual(set(adds), {0x91000421})
+        self.assertEqual(code[fixture.LATE_AFTER + 4 * fixture.LATE_ADDS],
+                         fixture.RET)
+        # The load, the nop and 62 of the additions are the 64 instructions of
+        # a block.
+        self.assertEqual(code[fixture.LATE_LOAD + 4], fixture.NOP)
+        self.assertEqual(2 + (fixture.LATE_ADDS - 1), 64)
+
+    def test_the_function_stays_apart(self) -> None:
+        self.assertTrue(_stay_apart(fixture.LATE_FUNCTIONS +
+                                    fixture.boundary_functions() +
+                                    fixture.LINK_FUNCTIONS +
+                                    fixture.EXCL_FUNCTIONS +
+                                    fixture.stepfail_functions()))
 
 
 def _stp(rt, rt2, rn, offset):

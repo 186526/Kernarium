@@ -10,7 +10,10 @@ enum RootWords {
 
     static let sectionTitle: LocalizedStringKey = "Root"
     static let rowTitle = String(localized: "Root access")
-    static let note = String(localized: "Apps you allow in Magisk can run as root. Takes effect at the next start.")
+    static let note = String(
+        localized:
+            "Apps you allow in Magisk can run as root. Takes effect at the next start. Turn root off here, not with Uninstall in the Magisk app."
+    )
     /// The line under the switch while a failed start has paused root.
     static let paused = String(localized: "Paused after a failed start")
 
@@ -52,4 +55,42 @@ enum RootWords {
             "You stopped a start with root before Android finished starting. If root is the problem, start once without it."
     )
     static let startWithoutRoot = String(localized: "Start without root")
+
+    // MARK: Start in safe mode
+
+    static let safeStart = String(localized: "Start in safe mode")
+    static let safeStartTitle = String(localized: "Start in safe mode?")
+    static let safeStartMessage = String(
+        localized:
+            "Magisk turns off all its modules and Zygisk, and they stay off until you turn them on again in the Magisk app. Android also starts in its own safe mode, where apps you installed don’t open, until you restart it."
+    )
+    /// The paused and stopped cards' words where the release can start in safe mode.
+    static let pausedTextSafe = String(
+        localized:
+            "Android did not finish starting with root, so it starts without root until you choose. Start in safe mode to turn off Magisk modules, try root again, or turn it off."
+    )
+    static let stoppedTextSafe = String(
+        localized:
+            "You stopped a start with root before Android finished starting. If a Magisk module is the problem, start in safe mode; if root itself is, start once without it."
+    )
+    /// A line under the unfinished-update card's text where the start is offered.
+    static let unfinishedSafe = String(localized: "Start in safe mode tries it again with Magisk modules turned off.")
+
+    // MARK: Home's card before an update of a rooted guest
+
+    static let updateTitle = String(localized: "Root is on")
+    static let updateText = String(
+        localized:
+            "Magisk modules can hide files the update changes, or keep Android from starting. Take a snapshot first so you can go back."
+    )
+    static let takeSnapshot = String(localized: "Take snapshot…")
+
+    // MARK: The Magisk app after Magisk's own uninstall
+
+    /// The line under the row's title: the official app is not in Android.
+    static let appAbsent = String(localized: "Not in Android")
+    static let reinstall = String(localized: "Reinstall")
+    /// What VoiceOver says for the row's button, and what it does.
+    static let reinstallName = String(localized: "Reinstall Magisk app")
+    static let reinstallHint = String(localized: "Starts Android and installs the official Magisk app")
 }

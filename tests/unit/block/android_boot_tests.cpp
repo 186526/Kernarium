@@ -1181,6 +1181,39 @@ void testLcdDensity(const fs::path &directory)
 					 std::string{android::bootDevicesArgument}});
 }
 
+/* A safe start is the run's first boot alone and never recovery's: Android's own
+ * Restart leaves safe mode as it does on a phone. A release cannot set it. */
+void testSafeModeArgument(const fs::path &directory)
+{
+	const std::string argument{"androidboot.kernarium.safe_mode=1"};
+	require(argument == std::string{android::safeModePrefix} + "1");
+	require(android::safeModeArgument(true, 0U, false) == argument);
+	/* Nothing asked, nothing carried. */
+	require(android::safeModeArgument(false, 0U, false).empty());
+	/* A restart, and any boot after the first, boots as usual. */
+	for (const unsigned later : {1U, 2U, 7U})
+		require(android::safeModeArgument(true, later, false).empty());
+	/* Recovery has its own ramdisk and no Magisk. */
+	require(android::safeModeArgument(true, 0U, true).empty());
+
+	constexpr std::array<std::string_view, 2> launcherPrefixes{
+		"androidboot.kernarium.adb_auth=", android::safeModePrefix};
+	const auto path = directory / "safe-mode-command-line.txt";
+	const std::string devices = " androidboot.boot_devices=uml-blkdev.0,uml-blkdev.1\n";
+	for (const char *bad : {"androidboot.kernarium.safe_mode=1",
+				"androidboot.kernarium.safe_mode=0",
+				"\"androidboot.kernarium.safe_mode=1\""}) {
+		writeText(path, std::string{"quiet "} + bad + devices);
+		requireThrows([&] {
+			(void)android::readKernelCommandLine(path, launcherPrefixes);
+		});
+	}
+	writeText(path, "quiet androidboot.hardware=kernarium" + devices);
+	require(android::readKernelCommandLine(path, launcherPrefixes) ==
+		std::vector<std::string>{"quiet", "androidboot.hardware=kernarium",
+					 std::string{android::bootDevicesArgument}});
+}
+
 /* Every launcher gives the guest a timeout multiplier from its vCPU count.
  * A release cannot set it, apart from the `=5` that the releases published
  * before the launchers set it carry, which a launcher that sets the value
@@ -1595,6 +1628,7 @@ int main(int argc, char *argv[])
 	testRootBootImage(fixture, fresh("root-image"));
 	testStorageIsExact(fixture, fresh("exact"));
 	testLcdDensity(fresh("density"));
+	testSafeModeArgument(fresh("safe-mode"));
 	testHwTimeoutMultiplier(fresh("multiplier"));
 	testSerialNumber(fresh("serial"));
 	testQuotedGroups(fresh("quoted-groups"));

@@ -8,6 +8,9 @@
 #include "cpu/arm64/jit/jit_cache_geometry.hpp"
 #include "cpu/arm64/jit/jit_memory_preparation.hpp"
 #include "cpu/arm64/jit/jit_sme_support.hpp"
+#if UML_AOT
+#include "cpu/arm64/aot/aot_runtime.hpp"
+#endif
 
 #include <cctype>
 #include <cstdint>
@@ -59,24 +62,46 @@ void materialize_architectural_state(arm64::CpuState &cpu) noexcept
 	arm64::restore_native_fp_environment(cpu);
 }
 
+bool translation_cache_funds_aot(std::size_t total_bytes,
+	unsigned executors, std::size_t per_executor_bytes) noexcept
+{
+	return arm64::jit_cache_funds_aot(
+		total_bytes, executors, per_executor_bytes);
+}
+
 bool select_aot(AotSelection selection, const AotRelease *release) noexcept
 {
-	return arm64::detail::select_aot(selection, release);
+#if UML_AOT
+	return arm64::aot::select(selection, release);
+#else
+	(void)release;
+	return selection != AotSelection::on;
+#endif
 }
 
 void end_aot_session() noexcept
 {
-	arm64::detail::end_aot_session();
+#if UML_AOT
+	arm64::aot::end_session();
+#endif
 }
 
 int aot_choice() noexcept
 {
-	return arm64::detail::aot_choice();
+#if UML_AOT
+	return arm64::aot::choice();
+#else
+	return 0;
+#endif
 }
 
 void restore_aot_choice(int choice) noexcept
 {
-	arm64::detail::restore_aot_choice(choice);
+#if UML_AOT
+	arm64::aot::restore_choice(choice);
+#else
+	(void)choice;
+#endif
 }
 
 bool set_translation_cache_budget(std::size_t total_bytes,

@@ -37,9 +37,10 @@ inline constexpr std::uint64_t key_state_bits =
 
 } // namespace
 
-[[nodiscard]] Event JitExecutor::Implementation::run_block(CpuState &cpu, StaticGuestMemory &memory,
-                              unsigned long generation,
-                              std::size_t &executed) {
+template <bool Aot>
+[[nodiscard]] Event JitExecutor::Implementation::run_block_body(
+    CpuState &cpu, StaticGuestMemory &memory, unsigned long generation,
+    std::size_t &executed) {
   if (!cache_lease_.admitted()) {
     executed = 0;
     return Event::fatal;
@@ -133,7 +134,46 @@ inline constexpr std::uint64_t key_state_bits =
     return run_floating_exception_mode(cpu, memory, executed);
   }
 
-  auto *block = find(generation, sequences.code_changes, block_key, memory);
+#if UML_AOT
+  /* A guest in an SME mode is the JIT's alone. */
+  if constexpr (Aot) {
+    if (guest_sme_mode(cpu) == 0U) {
+      if (const auto event = run_aot_series(cpu, memory, generation, sequences,
+                                            cells, executed))
+        return *event;
+    }
+  }
+#endif
+  const auto event = run_translated_block(
+      cpu, memory, generation, sequences.code_changes, block_key,
+      pending_source, cells, false, executed);
+#if UML_AOT && UML_AOT_DIAGNOSTICS
+  if constexpr (Aot)
+    ::uml::cpu::arm64::aot::diagnostics::note_engine_run(executed);
+#endif
+  return event;
+}
+
+[[nodiscard]] Event JitExecutor::Implementation::run_block(
+    CpuState &cpu, StaticGuestMemory &memory, unsigned long generation,
+    std::size_t &executed) {
+  return run_block_body<false>(cpu, memory, generation, executed);
+}
+
+#if UML_AOT
+[[nodiscard]] Event JitExecutor::Implementation::run_aot_block(
+    CpuState &cpu, StaticGuestMemory &memory, unsigned long generation,
+    std::size_t &executed) {
+  return run_block_body<true>(cpu, memory, generation, executed);
+}
+#endif
+
+[[nodiscard]] Event JitExecutor::Implementation::run_translated_block(
+    CpuState &cpu, StaticGuestMemory &memory, unsigned long generation,
+    std::uint64_t code_changes, std::uint64_t block_key,
+    std::optional<std::uint64_t> pending_source, const ThreadCells &cells,
+    bool one_block, std::size_t &executed) {
+  auto *block = find(generation, code_changes, block_key, memory);
   if (block == nullptr) {
     const auto mode = guest_translation_mode(cpu);
     const auto key = translation_key(cpu.pc, mode);
@@ -184,7 +224,7 @@ inline constexpr std::uint64_t key_state_bits =
             reinterpret_cast<std::uintptr_t>(stored.code) +
             candidate.internal_entry_word * sizeof(std::uint32_t);
         return &store_native(
-            generation, sequences.code_changes, key,
+            generation, code_changes, key,
             sign_jit_function<JitFunction>(stored.code), internal_entry,
             stored.target_link, candidate.relocations,
             stored.direct_link_refusals,
@@ -278,7 +318,10 @@ inline constexpr std::uint64_t key_state_bits =
             link_capability(JitLinkCapability::native_fp_environment);
       }
     }
-    chain.link_selector = checked_link_selector(link_capabilities);
+    /* A selector no link record allows takes every linked exit of the block
+     * back to this function. */
+    chain.link_selector = one_block ? unlinked_chain_selector
+                                    : checked_link_selector(link_capabilities);
     const auto result = function(&cpu, &tlb_, &chain);
     debug_check_host_streaming_state(host_capabilities_);
     if (tracked_stores)
@@ -295,7 +338,7 @@ inline constexpr std::uint64_t key_state_bits =
     if (event == Event::continued && chain.indirect_miss != nullptr)
       record_pending_indirect(chain.indirect_miss,
                               chain.indirect_source_pc, cpu, generation,
-                              sequences.code_changes);
+                              code_changes);
     if (deferred_exclusive == 0U)
       reconcile_reservation(cpu);
     return event;
@@ -704,5 +747,107 @@ void JitExecutor::Implementation::prepare_links(unsigned long generation, std::u
   link_generation_ = generation;
   link_code_changes_ = changes;
 }
+
+#if UML_AOT
+namespace {
+
+/* What one series of entries may charge before it returns to the dispatcher:
+ * the JIT's own chain limit, so that rewritten code leaves a vCPU as quick to
+ * stop and to interrupt as the JIT alone. The series charges each entry what
+ * it reported and the unpaid run (RUN_LIMIT, 32) it may have started with,
+ * and the last entry may end two instructions past what it was given: a
+ * series that ends in an entry runs at most 4096 + 32 + 2 = 4130
+ * instructions (the gadget executor's bound, 16418, is four times the budget
+ * and the same slack). A series that ends in a step runs the entries that
+ * stopped inside the budget (4096 + 32) and then the step, which is a
+ * translated block of up to maximum_block_instructions (64): the bound of
+ * how long a vCPU goes without polling is 4096 + 32 + 64 = 4192. The
+ * differential test holds both (dispatch_bound()). A call that ran an
+ * entry returns to the dispatcher for the poll, whatever it reported. What
+ * the gadget executor's "fall through to the engine's block" is here is the
+ * block run_translated_block runs at the PC with its links, up to the same
+ * chain limit before anything is read: only a call that ran nothing goes on
+ * into it. A step is that block run alone (one_block, no links) in the call
+ * that found it, and the series ends after it. The count is the entries' and
+ * the step's own (executor.cpp states the contract): a call retried after its
+ * step could not be built may charge the charge point it paid before
+ * again. */
+inline constexpr std::uint64_t aot_entry_budget = maximum_chain_instructions;
+
+} // namespace
+
+/* What the series of entries (cpu/arm64/aot/aot_entry_loop.hpp) asks of this
+ * executor. */
+struct JitExecutor::Implementation::AotHost final {
+  Implementation &executor;
+  unsigned long generation;
+  const darwin_uml_static_sequences &sequences;
+  const ThreadCells &cells;
+
+  [[nodiscard]] static constexpr std::uint64_t entry_budget() noexcept {
+    return aot_entry_budget;
+  }
+  [[nodiscard]] void *execution_context() const noexcept {
+    return executor.execution_context_;
+  }
+  [[nodiscard]] bool single_step() const noexcept {
+    return executor.single_step_;
+  }
+  /* An entry stores straight to guest memory, so it runs inside the store
+   * publication of a block with direct stores. While any vCPU holds a
+   * reservation a block's stores are tracked, which rewritten code cannot
+   * do: the entry is refused and the JIT's block runs. */
+  [[nodiscard]] std::optional<::uml::cpu::arm64::aot::EnterResult> enter(
+      CpuState &cpu, const ::uml::cpu::arm64::aot::Hit &hit,
+      std::uint64_t budget,
+      const ::uml::cpu::arm64::aot::CrossTable &cross) const {
+    JitBlockPublication publication{executor.store_participant_,
+                                    *cells.store_participant};
+    if (publication.needs_tracking())
+      return std::nullopt;
+    return ::uml::cpu::arm64::aot::enter(cpu, executor.tlb_, hit, budget,
+                                         cross);
+  }
+  /* The JIT has no cheap way to run one instruction, so the block at the PC
+   * runs, and the series ends after it. */
+  [[nodiscard]] ::uml::cpu::arm64::aot::StepResult step(
+      CpuState &cpu, StaticGuestMemory &memory, std::size_t &stepped) const {
+    return {executor.resolve_aot_step(cpu, memory, generation, sequences,
+                                      cells, stepped),
+            false};
+  }
+};
+
+[[nodiscard]] std::optional<Event> JitExecutor::Implementation::run_aot_series(
+    CpuState &cpu, StaticGuestMemory &memory, unsigned long generation,
+    const darwin_uml_static_sequences &sequences, const ThreadCells &cells,
+    std::size_t &executed) {
+  if (!aot_)
+    aot_ = std::make_unique<AotState>();
+  AotHost host{*this, generation, sequences, cells};
+  return ::uml::cpu::arm64::aot::EntryLoop<AotHost>::run(
+      host, aot_->entry, cpu, memory, generation, sequences.code_changes,
+      sequences.mapping_changes, executed);
+}
+
+[[nodiscard]] Event JitExecutor::Implementation::resolve_aot_step(
+    CpuState &cpu, StaticGuestMemory &memory, unsigned long generation,
+    const darwin_uml_static_sequences &sequences, const ThreadCells &cells,
+    std::size_t &executed) {
+  executed = 0;
+  /* Rewritten code may have written the FPCR, so the trap enables are read
+   * again: with any set, the instruction runs alone, as the run's own cold
+   * path runs it. The mode of the translation is the guest's, which
+   * rewritten code leaves as it found it. */
+  if (single_step_ ||
+      (arm64::detail::enabled_exception_flags(cpu.effective_fpcr()) != 0U &&
+       (cpu.svcr & svcr_sm) == 0U))
+    return run_floating_exception_mode(cpu, memory, executed);
+  return run_translated_block(
+      cpu, memory, generation, sequences.code_changes,
+      translation_key(cpu.pc, guest_translation_mode(cpu)), std::nullopt,
+      cells, true, executed);
+}
+#endif
 
 } // namespace uml::cpu::arm64

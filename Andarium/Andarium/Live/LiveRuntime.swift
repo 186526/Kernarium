@@ -541,7 +541,7 @@ final class LiveRuntime: RuntimeDriver {
         if launchWasStopped(generation) { return }
         // The row as it stands at this start: the runtime states the release for
         // the translated libraries or leaves it out.
-        let extras = StartExtras(jit: jit, translatedLibraries: Self.translatedLibrariesStart(of: model, jitInUse: jit))
+        let extras = StartExtras(jit: jit, translatedLibraries: Self.translatedLibrariesStart(of: model))
         guard let view, let geometry else {
             end(startFailure: "the display is not ready")
             return
@@ -610,9 +610,8 @@ final class LiveRuntime: RuntimeDriver {
 
     /// What a start does about the translated libraries, from the row as it
     /// stands; a start with no model (none runs) has no framework to use.
-    static func translatedLibrariesStart(of model: AppModel?, jitInUse: Bool) -> TranslatedLibrariesStart {
-        model?.translatedLibrariesStart(jitInUse: jitInUse)
-            ?? TranslatedLibrariesStart(buildCarries: false, optionOn: true, jitInUse: jitInUse)
+    static func translatedLibrariesStart(of model: AppModel?) -> TranslatedLibrariesStart {
+        model?.translatedLibrariesStart() ?? TranslatedLibrariesStart(buildCarries: false, optionOn: true)
     }
 
     /// What the boot request says of the translated libraries
@@ -708,6 +707,9 @@ final class LiveRuntime: RuntimeDriver {
         // Root: the release's Magisk ramdisk for every normal boot of this run;
         // the model decided it before the start and wrote it with the guest.
         let rootBoot = run.mode == .normal && run.guest.root.startRooted && rootRelease != nil
+        // The person's safe start: the run's first boot asks Android for safe mode,
+        // and the runtime adds the argument to that boot alone.
+        let safeBoot = rootBoot && run.guest.root.startSafe
         let memoryMiB = UInt32(run.guest.memoryMiB)
         runMemoryMiB = run.guest.memoryMiB
         let processorCount = UInt32(run.guest.cores)
@@ -718,11 +720,13 @@ final class LiveRuntime: RuntimeDriver {
         let timeZone = GuestTimeZone.current()
         bootTimeZone = timeZone
         let sessionRecordPath = sessionRecord?.path
-        // What this start chose, beside the runtime's record of the session, for
-        // a bug report to say.
+        // What this start chose, and the engine it runs on (the JIT only when a
+        // debugger prepared its memory, which `extras.jit` says), beside the
+        // runtime's record of the session, for a bug report to say.
         if let sessionRecord {
             StartRecord(
-                translatedLibraries: extras.translatedLibraries.word, processID: Int(getpid()), at: Date())
+                translatedLibraries: extras.translatedLibraries.word, engine: extras.jit ? .jit : .gadgets,
+                processID: Int(getpid()), at: Date())
                 .write(to: sessionRecord.deletingLastPathComponent().appendingPathComponent(BugReportAttachments.startRecord))
         }
         print("Andarium: AOT \(extras.translatedLibraries.word.rawValue)")
@@ -743,7 +747,8 @@ final class LiveRuntime: RuntimeDriver {
                 width: width, height: height, dotsPerInch: dotsPerInch, memoryMiB: memoryMiB,
                 processorCount: processorCount, adbKeyLine: adbKeyLine, timeZone: timeZone,
                 sessionRecordPath: sessionRecordPath, hostFeatures: hostFeatures, cameraMode: cameraMode,
-                cameraPath: cameraPath, extras: extras, rootBoot: rootBoot
+                cameraPath: cameraPath, extras: extras, rootBoot: rootBoot,
+                safeBoot: safeBoot
             )
             stop.end()
             Task { @MainActor in self.finished(result: result) }
@@ -756,7 +761,8 @@ final class LiveRuntime: RuntimeDriver {
         view: GuestMetalView, dataDiskPath: String, releasePath: String, dataGiB: UInt32, bootMode: UInt32,
         width: UInt32, height: UInt32, dotsPerInch: UInt32, memoryMiB: UInt32,
         processorCount: UInt32, adbKeyLine: String?, timeZone: String?, sessionRecordPath: String?,
-        hostFeatures: UInt32, cameraMode: UInt32, cameraPath: String?, extras: StartExtras, rootBoot: Bool
+        hostFeatures: UInt32, cameraMode: UInt32, cameraPath: String?, extras: StartExtras, rootBoot: Bool,
+        safeBoot: Bool
     ) -> Int32 {
         dataDiskPath.withCString { dataDisk in
             releasePath.withCString { release in
@@ -802,6 +808,8 @@ final class LiveRuntime: RuntimeDriver {
                                 request.use_jit = extras.jit ? 1 : 0
                                 // The release's Magisk-patched ramdisk, or its own.
                                 request.android_root = rootBoot ? 1 : 0
+                                // The run's first boot starts in Android's safe mode (API 47).
+                                request.android_safe_mode = safeBoot ? 1 : 0
                                 return withUnsafePointer(to: &request) { kernarium_runtime_loader_run(view, $0) }
                             }
                         }

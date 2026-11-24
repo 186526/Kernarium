@@ -26,25 +26,28 @@ enum PreviewData {
     /// graphics memory of a made-up limit; a device reads all of them from the
     /// runtime's budget formula. The iPad has ten cores and offers eight vCPUs,
     /// the most the budget is measured for.
-    static func host(lowSpace: Bool, device: String? = nil) -> HostDevice {
+    static func host(lowSpace: Bool, device: String? = nil, entitlements: String? = nil) -> HostDevice {
+        let signing = memoryEntitlements(named: entitlements)
         switch device {
         case "iphone-18-pro-max":
             return HostDevice(
                 name: "iPhone", processorCount: 6, memory: iPhone18ProMaxMemory,
                 freeStorageBytes: gibibytes(lowSpace ? 1.2 : 41.6), supportsPointer: false,
-                idiom: .phone, hasHaptics: true, hasCompass: true, hasCamera: true
+                idiom: .phone, hasHaptics: true, hasCompass: true, hasCamera: true,
+                memoryEntitlements: signing
             )
         case "ipad-mini-6":
             return HostDevice(
                 name: "iPad", processorCount: 6, memory: iPadMini6Memory,
                 freeStorageBytes: gibibytes(lowSpace ? 1.2 : 118.3), idiom: .pad, hasHaptics: false,
-                hasCompass: true, hasCamera: true
+                hasCompass: true, hasCamera: true, memoryEntitlements: signing
             )
         case "mac-64-gib":
             return HostDevice(
                 name: "Mac", processorCount: 8, memory: mac64GiBMemory,
                 freeStorageBytes: gibibytes(lowSpace ? 1.2 : 412.6), idiom: .mac, hasHaptics: false,
-                hasCompass: false, hasCamera: false
+                hasCompass: false, hasCamera: false,
+                memoryEntitlements: .notApplicable
             )
         default:
             break
@@ -57,7 +60,7 @@ enum PreviewData {
                     graphicsMiB: { memory, count in budget(limitMiB: 6144, memoryMiB: memory, vCPUs: count) }
                 ),
                 freeStorageBytes: gibibytes(lowSpace ? 1.2 : 118.3), idiom: .pad, hasHaptics: false,
-                hasCompass: true, hasCamera: true
+                hasCompass: true, hasCamera: true, memoryEntitlements: signing
             )
         }
         return HostDevice(
@@ -67,8 +70,23 @@ enum PreviewData {
                 graphicsMiB: { memory, count in budget(limitMiB: 4096, memoryMiB: memory, vCPUs: count) }
             ),
             freeStorageBytes: gibibytes(lowSpace ? 1.2 : 41.6), supportsPointer: false,
-            idiom: .phone, hasHaptics: true, hasCompass: true, hasCamera: true
+            idiom: .phone, hasHaptics: true, hasCompass: true, hasCamera: true,
+            memoryEntitlements: signing
         )
+    }
+
+    /// What a launch's `-entitlements` says this installation was signed
+    /// without: "iml" (Increased Memory Limit), "eva" (Extended Virtual
+    /// Addressing) or "both"; the Simulator's own answer (nothing to lack)
+    /// otherwise. The Simulator has no signing to read, so the preview states
+    /// it, as it states the device.
+    static func memoryEntitlements(named name: String?) -> MemoryEntitlements {
+        switch name {
+        case "iml": MemoryEntitlements(increasedMemoryLimit: .missing, extendedVirtualAddressing: .present)
+        case "eva": MemoryEntitlements(increasedMemoryLimit: .present, extendedVirtualAddressing: .missing)
+        case "both": MemoryEntitlements(increasedMemoryLimit: .missing, extendedVirtualAddressing: .missing)
+        default: .notApplicable
+        }
     }
 
     /// The runtime's rows (`runtime/guest_memory_budget.hpp`) for a memory

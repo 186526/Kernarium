@@ -93,6 +93,7 @@ struct HomeView: View {
         .locationAccessAlert()
         .cameraAccessAlert()
         .rootWarningAlert()
+        .rootSafeStartAlert()
         .alert("Erase virtual machine?", isPresented: $model.confirmingErase) {
             Button("Erase virtual machine", role: .destructive) { model.erase() }
             Button("Cancel", role: .cancel) {}
@@ -252,6 +253,9 @@ struct HomeView: View {
                 text: DeviceRequirement.explanation(deviceName: model.host.name)
             )
         }
+        // It explains the memory row of Virtual machine just below, so it
+        // comes right after the chip card.
+        EntitlementNoticeCard()
         if let restored = model.restoredSnapshot {
             NoticeCard(
                 symbol: "clock.arrow.circlepath", color: .accentColor,
@@ -306,6 +310,18 @@ struct HomeView: View {
                 title: String(localized: "System image updated"),
                 text: String(localized: "Andarium system image is updated to \(ReleaseLabel.revision(of: release)). The next start finishes the update and takes a little longer.")
             )
+            // A guest that boots Magisk is told once to take a snapshot first.
+            if model.rootUpdateNoticeIsShown(to: release) {
+                NoticeCard(
+                    symbol: RootRow.symbol, color: .orange,
+                    title: RootWords.updateTitle, text: RootWords.updateText,
+                    action: NoticeAction(
+                        label: RootWords.takeSnapshot, identifier: "root-update-take-snapshot",
+                        perform: { model.takeSnapshotBeforeRootedUpdate() }),
+                    onClose: { withAnimation { model.closeRootUpdateNotice(for: release) } }
+                )
+                .accessibilityIdentifier("home-root-update-notice")
+            }
         case .unfinishedUpdate(let release, let canRetry, let canRestore):
             UnfinishedUpdateCard(release: release, canRetry: canRetry, canRestore: canRestore)
         case .blocked(let reason):
@@ -506,6 +522,11 @@ struct WelcomeView: View {
                 .frame(maxWidth: 400)
                 .padding(.top, 20)
             }
+            if model.entitlementNoticeShowing != nil {
+                EntitlementNoticeCard()
+                    .frame(maxWidth: 400)
+                    .padding(.top, 20)
+            }
             Button {
                 model.sheet = .create
             } label: {
@@ -551,6 +572,8 @@ struct NoticeCard: View {
     var action: NoticeAction?
     /// A second button beside the first (`RootNoticeCard`).
     var secondAction: NoticeAction?
+    /// A third one, for the paused card that offers a safe start.
+    var thirdAction: NoticeAction?
     /// What VoiceOver says for the close button.
     var closeLabel = String(localized: "Dismiss")
     var onClose: (() -> Void)?
@@ -563,12 +586,25 @@ struct NoticeCard: View {
                 .frame(width: 28)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
+                // A short place (the cover of a folding phone) never cuts the title short.
                 Text(title.keepingTogether).font(.subheadline.weight(.semibold))
+                    .fixedSize(horizontal: false, vertical: true)
                 Text(text.keepingTogether)
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-                if let action, let secondAction {
+                if let action, let secondAction, let thirdAction {
+                    // Three buttons share a line while all fit, and stack otherwise.
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 8) {
+                            actionButton(action); actionButton(secondAction); actionButton(thirdAction)
+                        }
+                        VStack(alignment: .leading, spacing: 8) {
+                            actionButton(action); actionButton(secondAction); actionButton(thirdAction)
+                        }
+                    }
+                    .padding(.top, 8)
+                } else if let action, let secondAction {
                     // Two buttons share a line while both fit, and stack otherwise.
                     ViewThatFits(in: .horizontal) {
                         HStack(spacing: 8) { actionButton(action); actionButton(secondAction) }
@@ -625,19 +661,50 @@ struct UnfinishedUpdateCard: View {
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
+                    if safeStartOffered {
+                        Text(RootWords.unfinishedSafe)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
                 .accessibilityElement(children: .combine)
             }
-            if canRestore {
-                Button("Restore") { Task { await model.restoreUpdate() } }
-                    .buttonStyle(.glass)
-                    .controlSize(.regular)
-                    .accessibilityIdentifier("home-update-restore")
+            if safeStartOffered || canRestore {
+                // Two buttons share a line while both fit, and stack otherwise.
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) { safeStartButton; restoreButton }
+                    VStack(alignment: .leading, spacing: 8) { safeStartButton; restoreButton }
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(14)
         .glassEffect(.regular, in: .rect(cornerRadius: 22))
+    }
+
+    /// "Start in safe mode" rides on this card only when no Root card is up
+    /// (which carries it) and the update can be tried again.
+    private var safeStartOffered: Bool {
+        canRetry && model.rootSafeStartOffered && model.rootAttention == nil
+    }
+
+    @ViewBuilder private var safeStartButton: some View {
+        if safeStartOffered {
+            Button(RootWords.safeStart) { model.askSafeStart() }
+                .buttonStyle(.glass)
+                .controlSize(.regular)
+                .accessibilityIdentifier("home-update-safe-start")
+        }
+    }
+
+    @ViewBuilder private var restoreButton: some View {
+        if canRestore {
+            Button("Restore") { Task { await model.restoreUpdate() } }
+                .buttonStyle(.glass)
+                .controlSize(.regular)
+                .accessibilityIdentifier("home-update-restore")
+        }
     }
 
     private var text: String {

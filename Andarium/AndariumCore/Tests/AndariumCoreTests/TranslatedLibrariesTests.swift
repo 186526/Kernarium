@@ -50,31 +50,48 @@ struct TranslatedLibrariesTests {
         }
     }
 
+    @Test func aHarnessLaunchThatStatesTheChoiceStartsAsStatedAndKeepsNothing() {
+        withDefaults { defaults in
+            let preference = TranslatedLibrariesPreference(defaults: defaults)
+            preference.keep(true)
+            let off = preference.launch(automated: true, stated: false)
+            #expect(!off.isOn && !off.keepsChanges)
+            let on = preference.launch(automated: true, stated: true)
+            #expect(on.isOn && !on.keepsChanges)
+            #expect(preference.isOn, "a launch changed what the person chose")
+            // A stated value decides whether or not the launch calls itself automated.
+            #expect(!preference.launch(automated: false, stated: false).isOn)
+        }
+    }
+
     // MARK: What a start states
 
     @Test func aStartStatesTheReleaseOnlyWhileTheOptionIsOnInABuildThatHasIt() {
-        for jit in [false, true] {
-            // The option is on: the release is stated, and the emulator decides
-            // whether the build's artifact fits it.
-            #expect(TranslatedLibrariesStart(buildCarries: true, optionOn: true, jitInUse: jit).statesRelease)
-            // Off, the launch leaves it out.
-            #expect(!TranslatedLibrariesStart(buildCarries: true, optionOn: false, jitInUse: jit).statesRelease)
-            // A build without the framework launches as it always did, whatever
-            // value an earlier build left stored.
-            #expect(TranslatedLibrariesStart(buildCarries: false, optionOn: true, jitInUse: jit).statesRelease)
-            #expect(TranslatedLibrariesStart(buildCarries: false, optionOn: false, jitInUse: jit).statesRelease)
-        }
+        // The option is on: the release is stated, and the emulator decides
+        // whether the build's artifact fits it. Both engines use it, so the
+        // engine a start runs on is no part of the answer.
+        #expect(TranslatedLibrariesStart(buildCarries: true, optionOn: true).statesRelease)
+        // Off, the launch leaves it out.
+        #expect(!TranslatedLibrariesStart(buildCarries: true, optionOn: false).statesRelease)
+        // A build without the framework launches as it always did, whatever
+        // value an earlier build left stored.
+        #expect(TranslatedLibrariesStart(buildCarries: false, optionOn: true).statesRelease)
+        #expect(TranslatedLibrariesStart(buildCarries: false, optionOn: false).statesRelease)
     }
 
     @Test func theRecordSaysWhatTheStartDid() {
         #expect(TranslatedLibrariesStart(buildCarries: true, optionOn: true).word == .on)
         #expect(TranslatedLibrariesStart(buildCarries: true, optionOn: false).word == .off)
-        // The JIT does not use them whatever the option says.
-        #expect(TranslatedLibrariesStart(buildCarries: true, optionOn: true, jitInUse: true).word == .notUsedWithJit)
-        #expect(TranslatedLibrariesStart(buildCarries: true, optionOn: false, jitInUse: true).word == .notUsedWithJit)
         #expect(TranslatedLibrariesStart(buildCarries: false, optionOn: true).word == .unavailable)
+        #expect(TranslatedLibrariesStart(buildCarries: false, optionOn: false).word == .unavailable)
+        // No start says the retired word the first layout used for the JIT.
+        for carries in [false, true] {
+            for option in [false, true] {
+                #expect(TranslatedLibrariesStart(buildCarries: carries, optionOn: option).word != .notUsedWithJit)
+            }
+        }
         #expect(Set(TranslatedLibrariesStart.Word.allCases.map(\.rawValue))
-            == ["on", "off", "not-used-with-jit", "unavailable"])
+            == ["on", "off", "unavailable", "not-used-with-jit"])
     }
 
     // MARK: The start record
@@ -86,8 +103,12 @@ struct TranslatedLibrariesTests {
         return directory
     }
 
-    private func start(_ word: TranslatedLibrariesStart.Word, process: Int, at seconds: Int) -> StartRecord {
-        StartRecord(translatedLibraries: word, processID: process, at: Date(timeIntervalSince1970: TimeInterval(seconds)))
+    private func start(
+        _ word: TranslatedLibrariesStart.Word, engine: StartRecord.Engine? = .gadgets, process: Int, at seconds: Int
+    ) -> StartRecord {
+        StartRecord(
+            translatedLibraries: word, engine: engine, processID: process,
+            at: Date(timeIntervalSince1970: TimeInterval(seconds)))
     }
 
     private func sessionText(process: Int, started: Int) -> String {
@@ -106,16 +127,43 @@ struct TranslatedLibrariesTests {
         let directory = try scratch()
         defer { try? FileManager.default.removeItem(at: directory) }
         let url = directory.appendingPathComponent(BugReportAttachments.startRecord)
+        for word in TranslatedLibrariesStart.Word.allCases where word != .notUsedWithJit {
+            for engine in StartRecord.Engine.allCases {
+                let record = start(word, engine: engine, process: 7, at: 100)
+                #expect(record.write(to: url))
+                #expect(StartRecord.read(at: url) == record)
+            }
+        }
+        #expect(
+            start(.off, engine: .jit, process: 7, at: 100).text
+                == "uml-start 2\ntranslated-libraries off\nengine jit\nprocess 7\nat 100\n")
+        #expect(
+            start(.on, engine: .gadgets, process: 7, at: 100).text
+                == "uml-start 2\ntranslated-libraries on\nengine gadgets\nprocess 7\nat 100\n")
+        // The second is whole, as the session record's times are.
+        let whole = StartRecord(
+            translatedLibraries: .on, engine: .gadgets, processID: 7, at: Date(timeIntervalSince1970: 100.75))
+        #expect(whole.at == Date(timeIntervalSince1970: 100))
+    }
+
+    /// The first layout had no engine line, and its word for a start on the JIT
+    /// is still read: a report of an older start parses, and a record read from
+    /// it is written back as it was.
+    @Test func aRecordOfTheFirstLayoutIsStillRead() throws {
+        let directory = try scratch()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent(BugReportAttachments.startRecord)
         for word in TranslatedLibrariesStart.Word.allCases {
-            let record = start(word, process: 7, at: 100)
+            let text = "uml-start 1\ntranslated-libraries \(word.rawValue)\nprocess 7\nat 100\n"
+            let record = try #require(StartRecord(text: text), "\(word.rawValue)")
+            #expect(record.translatedLibraries == word)
+            #expect(record.engine == nil)
+            #expect(record.text == text)
             #expect(record.write(to: url))
             #expect(StartRecord.read(at: url) == record)
         }
-        #expect(start(.off, process: 7, at: 100).text == "uml-start 1\ntranslated-libraries off\nprocess 7\nat 100\n")
-        // The second is whole, as the session record's times are.
-        let whole = StartRecord(
-            translatedLibraries: .on, processID: 7, at: Date(timeIntervalSince1970: 100.75))
-        #expect(whole.at == Date(timeIntervalSince1970: 100))
+        // The engine line belongs to the second layout: the first ignores it.
+        #expect(StartRecord(text: "uml-start 1\ntranslated-libraries on\nengine jit\nprocess 7\nat 100\n")?.engine == nil)
     }
 
     @Test func aFileThatIsNotAStartRecordIsNotOne() throws {
@@ -125,7 +173,12 @@ struct TranslatedLibrariesTests {
         #expect(StartRecord(text: "") == nil)
         #expect(StartRecord(text: "uml-start 1\n") == nil)
         #expect(StartRecord(text: "uml-start 1\ntranslated-libraries maybe\n\(identity)") == nil)
+        #expect(StartRecord(text: "uml-start 3\ntranslated-libraries on\nengine jit\n\(identity)") == nil)
+        // The second layout says the engine, and not with the retired word.
         #expect(StartRecord(text: "uml-start 2\ntranslated-libraries on\n\(identity)") == nil)
+        #expect(StartRecord(text: "uml-start 2\ntranslated-libraries on\nengine maybe\n\(identity)") == nil)
+        #expect(StartRecord(text: "uml-start 2\ntranslated-libraries not-used-with-jit\nengine jit\n\(identity)") == nil)
+        #expect(StartRecord(text: "uml-start 2\ntranslated-libraries on\nengine jit\n\(identity)") != nil)
         // A record that does not say whose start it is cannot be told from another's.
         #expect(StartRecord(text: "uml-start 1\ntranslated-libraries on\n") == nil)
         #expect(StartRecord(text: "uml-start 1\ntranslated-libraries on\nprocess 7\n") == nil)
@@ -139,6 +192,8 @@ struct TranslatedLibrariesTests {
         // A field a later version adds does not hide the one this reads.
         #expect(
             StartRecord(text: "uml-start 1\nother 1\ntranslated-libraries off\n\(identity)")?.translatedLibraries == .off)
+        #expect(
+            StartRecord(text: "uml-start 2\nother 1\ntranslated-libraries off\nengine jit\n\(identity)")?.engine == .jit)
     }
 
     @Test func aRecordThatCannotBeWrittenSaysSoAndCostsNothingElse() throws {
@@ -195,7 +250,7 @@ struct TranslatedLibrariesTests {
         #expect(BugReportAttachments.entries(from: directory, containers: []).isEmpty)
         start(.on, process: 7, at: 90).write(
             to: directory.appendingPathComponent(BugReportAttachments.previousStartRecord))
-        start(.notUsedWithJit, process: 8, at: 190).write(
+        start(.on, engine: .jit, process: 8, at: 190).write(
             to: directory.appendingPathComponent(BugReportAttachments.startRecord))
         try put(sessionText(process: 7, started: 100), BugReportAttachments.previousSessionRecord, in: directory)
         try put(sessionText(process: 8, started: 200), BugReportAttachments.sessionRecord, in: directory)
@@ -205,7 +260,8 @@ struct TranslatedLibrariesTests {
             "andarium/start-previous.txt", "andarium/start-current.txt",
         ])
         #expect(text(of: entries[2]) == start(.on, process: 7, at: 90).text)
-        #expect(text(of: entries[3]) == start(.notUsedWithJit, process: 8, at: 190).text)
+        #expect(text(of: entries[3]) == start(.on, engine: .jit, process: 8, at: 190).text)
+        #expect(text(of: entries[3])?.contains("engine jit") == true)
         // Text that is not a start record is not copied.
         try put("anything", BugReportAttachments.startRecord, in: directory)
         #expect(!BugReportAttachments.entries(from: directory, containers: []).contains {
@@ -235,7 +291,8 @@ struct TranslatedLibrariesTests {
         // What the launch found is marked, and the mark is in the copy.
         #expect(text(of: entries.first { $0.name == "andarium/start-previous-unmatched.txt" })
             == StartRecord(
-                translatedLibraries: .off, processID: 8, at: Date(timeIntervalSince1970: 200), orphaned: true
+                translatedLibraries: .off, engine: .gadgets, processID: 8, at: Date(timeIntervalSince1970: 200),
+                orphaned: true
             ).text)
     }
 
@@ -307,8 +364,9 @@ struct TranslatedLibrariesTests {
         defer { try? FileManager.default.removeItem(at: directory) }
         let url = directory.appendingPathComponent(BugReportAttachments.startRecord)
         let orphan = StartRecord(
-            translatedLibraries: .off, processID: 7, at: Date(timeIntervalSince1970: 200), orphaned: true)
-        #expect(orphan.text == "uml-start 1\ntranslated-libraries off\nprocess 7\nat 200\norphan 1\n")
+            translatedLibraries: .off, engine: .jit, processID: 7, at: Date(timeIntervalSince1970: 200), orphaned: true)
+        #expect(
+            orphan.text == "uml-start 2\ntranslated-libraries off\nengine jit\nprocess 7\nat 200\norphan 1\n")
         #expect(orphan.write(to: url))
         #expect(StartRecord.read(at: url) == orphan)
         let session = try #require(SessionRecord(text: sessionText(process: 7, started: 300)))
@@ -318,6 +376,13 @@ struct TranslatedLibrariesTests {
         #expect(ordinary.belongs(to: session))
         // A record that says nothing of it is not marked.
         #expect(StartRecord(text: "uml-start 1\ntranslated-libraries off\nprocess 7\nat 200\n")?.orphaned == false)
+        #expect(
+            StartRecord(text: "uml-start 2\ntranslated-libraries off\nengine jit\nprocess 7\nat 200\n")?.orphaned == false)
+        // An older record that is marked orphaned is written back in its own layout.
+        let older = try #require(StartRecord(text: "uml-start 1\ntranslated-libraries off\nprocess 7\nat 200\n"))
+        var marked = older
+        marked.orphaned = true
+        #expect(marked.text == "uml-start 1\ntranslated-libraries off\nprocess 7\nat 200\norphan 1\n")
     }
 
     /// The other way: B's session was written and its start record was not

@@ -31,6 +31,9 @@ Core/                                  GuestHostCore, a Swift package both
                                        StopSettle: the guest's write-back before
                                        it, bounded), and a monotonic clock that is
                                        not a required-reason API (MonotonicClock), and
+                                       whether the installation was signed with Increased
+                                       Memory Limit and Extended Virtual Addressing, as
+                                       the loader reads it (MemoryEntitlements), and
                                        the update notice of a sideloaded application
                                        (Update/: the version file's reading and rules,
                                        the daily read, the record and its model, the

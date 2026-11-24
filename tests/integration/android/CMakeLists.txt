@@ -284,6 +284,27 @@ if(UML_ANDROID_WIFI_NETWORK_RELEASE AND TARGET uml-darwin-android17)
         RESOURCE_GROUPS cpus:4)
 endif()
 
+# The safe start of a rooted Android guest (Home's "Start in safe mode"): the
+# launcher's first-boot argument turns Magisk's modules and Zygisk off and starts
+# Android's own safe mode, a restart in the same run leaves it, and a boot-breaking
+# module is disabled and kept. It boots Android five times with the macOS
+# launcher, so it is opt-in: name an installed release that carries root files
+# and the safe_mode boot option.
+set(UML_ANDROID_ROOT_SAFE_MODE_RELEASE "" CACHE PATH
+    "Installed Android release directory that the android-root-safe-mode test boots")
+if(UML_ANDROID_ROOT_SAFE_MODE_RELEASE AND TARGET uml-darwin-android17)
+    uml_add_integration_test(
+        NAME android-root-safe-mode
+        COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/run_android_root_safe_mode.py
+            --release ${UML_ANDROID_ROOT_SAFE_MODE_RELEASE}
+            --emulator $<TARGET_FILE:uml-darwin-android17>
+        LABELS guest;boot;android
+        TIMEOUT 5400
+        PROCESSORS 4
+        RESOURCE_GROUPS cpus:4)
+endif()
+
 # The launcher's restart-loop guard on an Android guest: a guest restarted after
 # the launcher's 15 s window but before its boot finishes ends the launch with
 # status 3 after eight boots, and restarts after finished boots (a reboot
@@ -604,4 +625,29 @@ if(UML_ANDROID_VDSO_RELEASE AND TARGET uml-darwin-android17)
         TIMEOUT 3600
         PROCESSORS 4
         RESOURCE_GROUPS cpus:4)
+endif()
+
+# The display edges helper (android/lineage-24/overlay/edges): the runner plays
+# the host against a release built with the helper, at each golden-file display.
+# It boots the release on a fresh data disk, applies the display's shapes and
+# compares what `dumpsys display` shows with an independent model, runs the
+# negative, duplicate, check, budget, kill and persistence cases, and passes the
+# cutout strings of the golden file to the framework's parser through app_process.
+# An unsigned proof image qualifies it before any release carries the helper.
+set(UML_ANDROID_EDGES_RELEASE "" CACHE PATH
+    "Installed Android release directory, built with the display edges helper, that the android-edges tests boot")
+if(UML_ANDROID_EDGES_RELEASE AND TARGET uml-darwin-android17)
+    foreach(display phone phone-odd cover notch inner ipad laptop landscape)
+        uml_add_integration_test(
+            NAME android-edges-${display}
+            COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/run_android_edges.py
+                --release ${UML_ANDROID_EDGES_RELEASE}
+                --emulator $<TARGET_FILE:uml-darwin-android17>
+                --display ${display}
+            LABELS guest;boot;android
+            TIMEOUT 3600
+            PROCESSORS 4
+            RESOURCE_GROUPS cpus:4)
+    endforeach()
 endif()

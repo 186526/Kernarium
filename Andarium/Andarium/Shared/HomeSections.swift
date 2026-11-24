@@ -202,6 +202,8 @@ struct SystemRowButton {
     let identifier: String
     /// What VoiceOver says when the title alone is not enough.
     var accessibilityName: String?
+    /// What VoiceOver says the button does, when its name does not.
+    var accessibilityHint: String?
     var isEnabled = true
     let action: () -> Void
 
@@ -291,6 +293,7 @@ struct SystemRow<Below: View>: View {
         .disabled(!button.isEnabled)
         .accessibilityIdentifier(button.identifier)
         .accessibilityLabel(button.accessibilityName ?? button.title)
+        .accessibilityHint(button.accessibilityHint ?? "")
     }
 }
 

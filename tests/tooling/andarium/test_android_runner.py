@@ -21,8 +21,10 @@ import json
 import os
 import pathlib
 import random
+import re
 import socket
 import stat
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -357,7 +359,7 @@ class AndroidRunnerTests(unittest.TestCase):
         self.assertEqual(shells.count("reboot -p"), 1)
         self.assertLess(
             max(i for i, s in enumerate(shells)
-                if s.startswith("am start -W")),
+                if s.startswith("am start -S -W")),
             shells.index("reboot -p"),
         )
 
@@ -443,7 +445,7 @@ class AndroidRunnerTests(unittest.TestCase):
                                         "am force-stop org.lineageos.setupwizard"])
         shells = [c["args"][-1] for c in outcome.tool("adb") if "shell" in c["args"]]
         first_work = min(i for i, s in enumerate(shells)
-                         if s.startswith(("sh /data/local/tmp/", "am start -W")))
+                         if s.startswith(("sh /data/local/tmp/", "am start -S -W")))
         self.assertLess(shells.index(commands[-1]), first_work)
         # The helper changes nothing until user 0 is unlocked and the wizard has bound.
         self.assertLess(shells.index("am get-started-user-state 0"), shells.index(commands[0]))
@@ -620,6 +622,147 @@ class AndroidRunnerTests(unittest.TestCase):
         ):
             options = runner.parse_arguments(["--device", DEVICE, *arguments])
             self.assertEqual(options.jit_debugger, debugger, arguments)
+
+
+    def short_apps(self, limit: int = 2) -> str:
+        """A manifest whose only application waits `limit` s for its marker."""
+        manifest = self.scratch.root / "apps.tsv"
+        manifest.write_text(
+            "name\tcomponent\tdone\tlimit_seconds\n"
+            "settings\tcom.android.settings/.Settings\t"
+            f"Displayed com\\.android\\.settings/\t{limit}\n")
+        return str(manifest)
+
+    def run_launches(self, rounds: int, states: str) -> Outcome:
+        return self.run_android(
+            "--apps-manifest", self.short_apps(), "--launch-app", "settings",
+            "--cold-launches", str(rounds),
+            environment={"FAKE_LAUNCH_STATES": states},
+        )
+
+    def adb_commands(self, outcome: Outcome) -> list[str]:
+        return [c["args"][-1] for c in outcome.tool("adb")]
+
+    def test_a_launch_stops_the_application_inside_its_own_start(self) -> None:
+        outcome = self.run_launches(2, "")
+        self.assertEqual(outcome.status, 0, outcome.err)
+        starts = [c for c in self.adb_commands(outcome)
+                  if c.startswith("am start")]
+        # A process something respawned after the force-stop is not the one
+        # a cold launch measures, so the start stops it again.
+        self.assertEqual(
+            starts, ["am start -S -W -n com.android.settings/.Settings"] * 2)
+        launches = outcome.summary["workload"]["launches"]
+        self.assertEqual([x["launch_state"] for x in launches],
+                         ["COLD", "COLD"])
+
+    def kept_files(self, number: int) -> list[str]:
+        return [f"launch-settings-{number}-{name}.txt"
+                for name in ("start", "logcat", "logcat-g")]
+
+    def assert_evidence_kept(self, outcome: Outcome, problem: str,
+                             number: int, state: str) -> dict[str, str]:
+        """The failed launch's own files are named in its problem."""
+        self.assertEqual(outcome.status, 1)
+        summary = outcome.summary
+        self.assertEqual(summary["status"], "failed")
+        files = self.kept_files(number)
+        self.assertEqual(summary["problems"],
+                         [f"{problem}; kept {', '.join(files)}"])
+        (artifact,) = outcome.artifacts.iterdir()
+        self.assertEqual(sorted(p.name for p in artifact.glob("launch-*")),
+                         sorted(files))
+        kept = {name: (artifact / name).read_text() for name in files}
+        start, logcat, sizes = (kept[name] for name in files)
+        # What the guest answered to the start, what its log showed, and the
+        # size of its buffers: nothing of the run's own host or device.
+        self.assertIn("TotalTime: 321", start)
+        self.assertEqual("LaunchState:" in start, state != "NONE")
+        self.assertIn("START u0 {cmp=com.android.settings/.Settings}", logcat)
+        self.assertIn("main: ring buffer is 256 KiB", sizes)
+        return kept
+
+    def assert_launch_ends_boot(self, outcome: Outcome, state: str,
+                                problem: str) -> None:
+        number = 1 if state == "NONE" else 2
+        kept = self.assert_evidence_kept(outcome, problem, number, state)
+        self.assertIn(f"LaunchState: {state}" if state != "NONE"
+                      else "Status: ok", kept[self.kept_files(number)[0]])
+        launches = outcome.summary["workload"]["launches"]
+        # The launch is recorded, the workload ends there, and the guest is
+        # not left to idle for the marker of a launch that has none.
+        self.assertEqual(len(launches), number)
+        self.assertEqual(launches[-1]["launch_state"],
+                         None if state == "NONE" else state)
+        self.assertIsNone(launches[-1]["seconds"])
+        adb = outcome.tool("adb")
+        last_start = max(i for i, c in enumerate(adb)
+                         if c["args"][-1].startswith("am start"))
+        # One read of the log for the evidence and one of its buffer sizes,
+        # no poll.
+        self.assertEqual(
+            [c["args"][2:] for c in adb[last_start + 1:]
+             if "logcat" in c["args"]],
+            [["logcat", "-d", "-v", "epoch"], ["logcat", "-g"]])
+        self.assertEqual(
+            len([c for c in adb if c["args"][-1].startswith("am start")]),
+            len(launches))
+
+    def test_a_hot_launch_ends_the_boot_at_once(self) -> None:
+        outcome = self.run_launches(3, "COLD,HOT")
+        self.assert_launch_ends_boot(
+            outcome, "HOT", "launch 2 of settings was HOT, not COLD")
+
+    def test_a_warm_launch_is_not_cold_even_when_it_displays(self) -> None:
+        outcome = self.run_launches(3, "COLD,WARM")
+        self.assert_launch_ends_boot(
+            outcome, "WARM", "launch 2 of settings was WARM, not COLD")
+
+    def test_a_launch_that_states_nothing_is_not_known_to_be_cold(self) -> None:
+        outcome = self.run_launches(2, "NONE")
+        self.assert_launch_ends_boot(
+            outcome, "NONE", "launch 1 of settings reported no launch state")
+
+    def test_a_cold_launch_without_its_marker_keeps_the_log_it_polled(
+            self) -> None:
+        outcome = self.run_launches(3, "COLD,NOMARK")
+        kept = self.assert_evidence_kept(
+            outcome, "launch 2 of settings gave no complete time", 2, "COLD")
+        start, logcat, _ = (kept[name] for name in self.kept_files(2))
+        self.assertIn("LaunchState: COLD", start)
+        # The last poll: the START line is there and the marker is not.
+        self.assertNotIn("Displayed", logcat.split("START u0")[-1])
+        self.assertEqual(
+            len(outcome.summary["workload"]["launches"]), 2)
+
+    def test_a_run_with_complete_launches_keeps_no_launch_files(self) -> None:
+        outcome = self.run_launches(2, "")
+        self.assertEqual(outcome.status, 0, outcome.err)
+        (artifact,) = outcome.artifacts.iterdir()
+        self.assertEqual(list(artifact.glob("launch-*")), [])
+
+    def test_the_kept_log_is_bounded_and_named_by_app_and_launch(self) -> None:
+        class Guest:
+            def run(self, *arguments: str, **_: object):
+                text = "x" * (3 * runner.LAUNCH_LOGCAT_TAIL)
+                return subprocess.CompletedProcess(
+                    arguments, 0, text if "-d" in arguments else "buffers\n",
+                    "")
+        app = runner.launch_suite.App(
+            "odd/name", "odd.pkg/.Main", re.compile("x"), 1)
+        with tempfile.TemporaryDirectory() as directory:
+            kept = runner.keep_launch_evidence(
+                Guest(), pathlib.Path(directory), app, 4,
+                {"start": "Status: ok\n"})
+            self.assertEqual(kept, ["launch-odd_name-4-start.txt",
+                                    "launch-odd_name-4-logcat.txt",
+                                    "launch-odd_name-4-logcat-g.txt"])
+            sizes = {name: len((pathlib.Path(directory) / name).read_bytes())
+                     for name in kept}
+        self.assertEqual(sizes["launch-odd_name-4-logcat.txt"],
+                         runner.LAUNCH_LOGCAT_TAIL)
+        self.assertEqual(sizes["launch-odd_name-4-logcat-g.txt"],
+                         len("buffers\n"))
 
 
 if __name__ == "__main__":

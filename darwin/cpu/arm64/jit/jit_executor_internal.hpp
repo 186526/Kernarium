@@ -22,6 +22,13 @@
 #ifndef UML_JIT_RUNTIME_DIAGNOSTICS
 #define UML_JIT_RUNTIME_DIAGNOSTICS 0
 #endif
+#ifndef UML_AOT
+#define UML_AOT 0
+#endif
+
+#if UML_AOT
+#include "cpu/arm64/aot/aot_entry_loop.hpp"
+#endif
 
 namespace uml::cpu::arm64 {
 
@@ -56,6 +63,16 @@ public:
   [[nodiscard]] Event run_block(CpuState &cpu, StaticGuestMemory &memory,
                                 unsigned long generation,
                                 std::size_t &executed);
+#if UML_AOT
+  /* run_block with the ahead-of-time step (cpu/arm64/aot) in front, for an
+   * executor whose aot_selected() is true. */
+  [[nodiscard]] Event run_aot_block(CpuState &cpu, StaticGuestMemory &memory,
+                                    unsigned long generation,
+                                    std::size_t &executed);
+#endif
+  /* Whether the ahead-of-time component was on when this executor was made:
+   * fixed for its life, false in a build without the component. */
+  [[nodiscard]] bool aot_selected() const noexcept { return aot_selected_; }
   /* As run_block, for the translation the AArch32 key in cpu.pc names
    * (jit_executor_a32.cpp). */
   [[nodiscard]] Event run_a32_block(CpuState &cpu, StaticGuestMemory &memory,
@@ -349,6 +366,45 @@ private:
     return resolve_thread_cells();
   }
   ThreadCells thread_cells_{};
+  /* The body of run_block and run_aot_block: with Aot, the series of
+   * ahead-of-time entries runs before the block of the PC is looked up. */
+  template <bool Aot>
+  [[nodiscard]] Event run_block_body(CpuState &cpu, StaticGuestMemory &memory,
+                                     unsigned long generation,
+                                     std::size_t &executed);
+  /* Finds or compiles the block at the PC `block_key` names and runs it:
+   * the part of a run that follows the cold-path checks. `pending_source` is
+   * the indirect site whose miss this block trains, if any. With
+   * `one_block` the chain it starts returns to the caller at the end of the
+   * block, whatever the block links to. */
+  [[nodiscard]] Event run_translated_block(
+      CpuState &cpu, StaticGuestMemory &memory, unsigned long generation,
+      std::uint64_t code_changes, std::uint64_t block_key,
+      std::optional<std::uint64_t> pending_source, const ThreadCells &cells,
+      bool one_block, std::size_t &executed);
+  /* The ahead-of-time component's state of this executor, made by the first
+   * run that enters it (the member is there in every build, so that the
+   * layout does not depend on the option). */
+  struct AotState;
+  std::unique_ptr<AotState> aot_;
+#if UML_AOT
+  struct AotHost;
+  /* The series of entries of one run (jit_executor_aot.cpp): the event it
+   * ends the run with, or nothing when the block at the PC is the JIT's. */
+  [[nodiscard, gnu::noinline]] std::optional<Event> run_aot_series(
+      CpuState &cpu, StaticGuestMemory &memory, unsigned long generation,
+      const darwin_uml_static_sequences &sequences, const ThreadCells &cells,
+      std::size_t &executed);
+  /* Runs the instruction rewritten code left to the JIT, in the block at the
+   * PC, in the same run: the chain it starts is held to that block, and
+   * nothing that polls the guest's interrupts sits between the end of
+   * rewritten code and the block. */
+  [[nodiscard, gnu::noinline]] Event resolve_aot_step(
+      CpuState &cpu, StaticGuestMemory &memory, unsigned long generation,
+      const darwin_uml_static_sequences &sequences, const ThreadCells &cells,
+      std::size_t &executed);
+#endif
+  bool aot_selected_{};
   CpuState *current_cpu_{};
   std::uint32_t floating_point_syndrome_{};
 #if UML_JIT_RUNTIME_DIAGNOSTICS
@@ -364,5 +420,13 @@ private:
   bool link_sequence_initialized_{};
   ::uml::cpu::HostCapabilities host_capabilities_;
 };
+
+#if UML_AOT
+struct JitExecutor::Implementation::AotState final {
+  ::uml::cpu::arm64::aot::EntryState entry;
+};
+#else
+struct JitExecutor::Implementation::AotState final {};
+#endif
 
 } // namespace uml::cpu::arm64

@@ -48,12 +48,16 @@ struct SnapshotsSheet: View {
         }
         .modifier(SnapshotPrompts())
         .presentationSizing(FixedSheetSizing(width: 780, height: 820))
-        .task { await store.reload() }
+        .task {
+            await store.reload()
+            store.raiseTakeIfAsked()
+        }
         // The sheet opens at its list again next time.
         .onDisappear {
             Task { await store.flushName() }
             store.route = []
             store.problem = nil
+            store.takeWhenReady = false
         }
     }
 

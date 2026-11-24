@@ -303,6 +303,30 @@ class BootAndroidTests(unittest.TestCase):
         with self.assertRaises(SystemExit):
             boot_android.parse_arguments(["--root=/some/boot.img"])
 
+    def test_safe_mode_is_a_bare_flag_and_off_by_default(self) -> None:
+        plain = boot_android.parse_arguments([])
+        self.assertFalse(plain.safe_mode)
+        self.assertNotIn(
+            "--android-safe-mode",
+            boot_android.emulator_command(plain, Path("/r"), Path("/i"), Path("/e")),
+        )
+        # Options a runner builds by hand, which have no safe_mode member, boot as before.
+        by_hand = argparse.Namespace(
+            **{k: v for k, v in vars(plain).items() if k != "safe_mode"}
+        )
+        self.assertNotIn(
+            "--android-safe-mode",
+            boot_android.emulator_command(by_hand, Path("/r"), Path("/i"), Path("/e")),
+        )
+        options = boot_android.parse_arguments(["--root", "--safe-mode"])
+        command = boot_android.emulator_command(
+            options, Path("/r"), Path("/i"), Path("/e")
+        )
+        self.assertEqual(command.count("--android-safe-mode"), 1)
+        self.assertIn("--android-root", command)
+        with self.assertRaises(SystemExit):
+            boot_android.parse_arguments(["--safe-mode=1"])
+
     def test_recovery_flag_selects_recovery_boot(self) -> None:
         options = boot_android.parse_arguments(["--recovery"])
         command = boot_android.emulator_command(

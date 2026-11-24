@@ -94,7 +94,8 @@ enum WhatsNewPreview {
                 graphicsMiB: { memory, _ in max(limitMiB - 900 - memory, 352) }
             ),
             freeStorageBytes: UInt64((pad ? 118.3 : 41.6) * Double(Limits.bytesPerGiB)),
-            idiom: pad ? .pad : .phone, hasHaptics: !pad, hasCompass: true, hasCamera: true
+            idiom: pad ? .pad : .phone, hasHaptics: !pad, hasCompass: true, hasCamera: true,
+            memoryEntitlements: .notApplicable
         )
     }
 

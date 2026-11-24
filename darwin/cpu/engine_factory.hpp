@@ -30,6 +30,15 @@ namespace uml::cpu {
 [[nodiscard]] bool set_translation_cache_budget(std::size_t total_bytes,
 	unsigned executors, std::size_t per_executor_bytes) noexcept;
 
+/* Whether a JIT run's cache budget (the pair set_translation_cache_budget
+ * takes) funds the tables of ahead-of-time code as well as the JIT's caches:
+ * the one decision the geometry, the memory a device prepares and the launch's
+ * choice of the component share. False in a build without the component, and
+ * where what the tables take would leave the JIT too little; the geometry is
+ * then the JIT's alone and the component is not selected for the run. */
+[[nodiscard]] bool translation_cache_funds_aot(std::size_t total_bytes,
+	unsigned executors, std::size_t per_executor_bytes) noexcept;
+
 /* A launch's word on ahead-of-time code (cpu/arm64/aot) and the release it
  * boots (null when the guest is not an Android release): false when it cannot
  * be kept, which is `on` for a build or a framework without the component,

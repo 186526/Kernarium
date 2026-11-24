@@ -496,6 +496,12 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
                 $<TARGET_OBJECTS:uml_arm64_gadget_engine>)
         target_compile_definitions(uml_arm64_aot_selection_tests PRIVATE
             UML_AOT_DIAGNOSTICS=$<BOOL:${UML_AOT_DIAGNOSTICS}>)
+        # The JIT component alone, with no gadget engine or factory, carries
+        # the runtime and the framework (shared CPU code) and makes the choice.
+        uml_add_arm64_unit_test(aot_selection_jit_component WITHOUT_HARNESS
+            NO_OBJECTS)
+        target_link_libraries(uml_arm64_aot_selection_jit_component_tests
+            PRIVATE uml_cpu_jit_component)
     endif()
     # The differential harness drives the executor with the AOT component on
     # and off and reads the diagnostics build's counters. It runs every
@@ -508,6 +514,26 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
             TIMEOUT 1800
             OBJECTS ${UML_ARM64_GADGET_RUNTIME_TEST_OBJECTS}
                 $<TARGET_OBJECTS:uml_arm64_gadget_engine>)
+        # The same binary against the JIT executor (`--executor jit`): the
+        # fixture library alone, whose rows judge the host (the entry's store
+        # publication, a step resolved by the JIT's block, a system call's
+        # count, the FPCR read again, the stop and interrupt bounds), then
+        # the host's rows and the one with two executors by themselves.
+        # The binder's ring of page states and the bytes its tables map (the
+        # charge a JIT run's budget pays), at three capacities.
+        uml_add_unit_test(NAME arm64-aot-binder-ring
+            COMMAND uml_arm64_aot_differential_tests
+                --rows binder_page_states,a_ring_that_wraps)
+        uml_add_unit_test(NAME arm64-aot-differential-jit
+            TIMEOUT 1800
+            COMMAND uml_arm64_aot_differential_tests
+                --executor jit --fixture 1)
+        uml_add_unit_test(NAME arm64-aot-jit-boundary
+            COMMAND uml_arm64_aot_differential_tests --executor jit
+                --rows a_system_call_retires,a_step_is_resolved,a_step_that_cannot_be_built,a_step_runs_one_block,an_fpcr_write,an_entry_is_refused,an_aarch32_key,a_pooled_executor,a_guest_in_an_sme_mode,a_stepped_fault_hint,a_series_of_entries,a_late_step)
+        uml_add_unit_test(NAME arm64-aot-jit-exclusive
+            COMMAND uml_arm64_aot_differential_tests --executor jit
+                --rows an_unfused_reservation,a_reservation_and_a_long_copy,atomics_are_shared)
         # The diagnostics runtime's reporter thread, and a process that ends
         # through exit() while it runs.
         uml_add_arm64_unit_test(aot_reporter WITHOUT_HARNESS
@@ -518,6 +544,9 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
         get_property(_uml_aot_functions GLOBAL PROPERTY UML_AOT_FUNCTIONS)
         get_property(_uml_aot_sites GLOBAL PROPERTY UML_AOT_SITES)
         get_property(_uml_aot_steps GLOBAL PROPERTY UML_AOT_STEPS)
+        # The JIT host's row that fails every allocation of a call in turn.
+        target_link_libraries(uml_arm64_aot_differential_tests PRIVATE
+            uml_test_allocation_failure)
         target_compile_definitions(uml_arm64_aot_differential_tests PRIVATE
             UML_AOT_DIAGNOSTICS=1
             UML_MEMORY_COUNT_AUDIT=1
