@@ -364,8 +364,14 @@ a platform signature and a uid of its own, in the SELinux domain
 `kernarium_edges`. It has no exported component: a job that a change of the
 setting triggers takes the request, and a boot receiver arms the job first,
 restores from a request that a crash left half done, answers once per boot
-(`applied` only for a shape that the display shows, read once and in a second at most) and reads the key once. The display is read as one copy of the display manager's information, never as several calls that a turn can fall between. A running job hands the watch to the other of two job ids
-before it reads the key. It holds
+(`applied` only for a shape that the display shows) and reads the key once. The
+whole read for that answer, the first read of the display's mode and the
+registration of its listener included, ends within a second and the call in
+flight at its end, so that the host's first `pending` stays inside its 3 s. The
+display is read as geometry from one copy of the display manager's information
+and the corner padding from the helper's own resources, between two such copies:
+a reading in which the copies differ spans a change and is read again. A running
+job hands the watch to the other of two job ids before it reads the key. It holds
 two permissions (`CHANGE_OVERLAY_PACKAGES`, `RECEIVE_BOOT_COMPLETED`), not the
 system uid and not `WRITE_SECURE_SETTINGS`, and no socket. Battery saver does not
 defer its jobs: a sysconfig file of the system_ext partition exempts the package
@@ -384,7 +390,8 @@ three rounded-corner dimensions. The helper records a trial, enables the new
 overlay and disables the old in one transaction, and then reads the display
 (the cutout's bounds and safe insets, the corners, the padding) at its actual
 mode and rotation until it contains the shape asked for. A shape that does not
-verify is rolled back in one transaction, and a body that fails on the display or
+verify is rolled back in one transaction (a rollback onto a flat body is recorded
+only when the display shows the flat shape), and a body that fails on the display or
 whose trial a crash interrupted is quarantined, so one that fails twice is refused
 until the image changes; a verification that cannot tell, because the display
 changed its mode while it ran, is answered `refused:range` and quarantines
@@ -399,9 +406,10 @@ most one overlay change runs in 5 s and 12 in 10 minutes, rollbacks included
 the system user's process acts: the host checks that no other user runs before
 it grows its screen.
 
-Two limits hold. A force stop of the helper (Settings, Apps) cancels its jobs,
+Three limits hold. A force stop of the helper (Settings, Apps) cancels its jobs,
 and no request is answered until the next Android boot. A timed wake can run
-late by a share of its delay.
+late by a share of its delay. The path of a refused or failed overlay commit is
+exercised by the JVM tests and not on a user build.
 
 The bound of 12 in 10 minutes holds per boot, counts the helper's own changes,
 and is best effort across a kill of the helper that follows a failed write and

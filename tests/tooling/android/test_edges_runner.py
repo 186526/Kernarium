@@ -910,7 +910,7 @@ class HardStopCheckHarness(unittest.TestCase):
 
     def run_the_check(self, boot_lines: list[str], captures: list[str], *, logcat: str = "", watch_lines=None,
                       display: str = "phone", in_force: str | None = None, only_shape: bool = False,
-                      stops: int = 1, signal_delay: float = 0.0):
+                      stops: int = 1, signal_delay: float = 0.0, survives: bool = False, slot_after_repair: str = "edges_a"):
         """Runs the check for `stops` stops; each boot shows `captures[stop]`, whose `boot_lines[stop]` is the answer property.
         Returns (events, restarts, clock) where restarts is a list of (stop_at, seen_at, signalled)."""
         fixture = runner.Fixture.load()
@@ -938,6 +938,8 @@ class HardStopCheckHarness(unittest.TestCase):
                 return runner.Answered("x", 1, None, 0.4, f"v=1 n=x g=1 d={digest} s={answered_state}", seen)
 
             def apply(self, body):
+                if state["stop"] >= 0:
+                    state["repaired"] = True
                 return self.send("a", body)
 
             def check(self, body):
@@ -946,6 +948,13 @@ class HardStopCheckHarness(unittest.TestCase):
 
             def property(self):
                 return boot_lines[state["stop"]]
+
+            def enabled_slots(self):
+                # The slot in force: a request that changes it is a commit. `slot_after_repair` is what it is after the first
+                # request that follows the restart.
+                if state["stop"] >= 0 and "repaired" in state:
+                    return (slot_after_repair,)
+                return ("edges_a",)
 
         def restart(r, settle=True, stop_at=None):
             seen = state["answered"]
@@ -973,7 +982,8 @@ class HardStopCheckHarness(unittest.TestCase):
             def shell(self, command, timeout=0):
                 return logcat if command.startswith("logcat") else ""
 
-        run = types.SimpleNamespace(options=types.SimpleNamespace(hard_stops=stops), shape_in_force=None
+        run = types.SimpleNamespace(options=types.SimpleNamespace(hard_stops=stops, shape_survives_hard_stop=survives),
+                                    shape_in_force=None
                                     if in_force is None else next(s for s in shapes if s.body == in_force),
                                     display=fixture.displays[display], fixture=fixture, guest=Guest(), edges=Edges(),
                                     note=lambda text: events.append("note: " + text), boot_watch=None)
@@ -1120,6 +1130,50 @@ class HardStopCheckTests(HardStopCheckHarness):
             self.run_the_check([f"v=1 n=boot g=- d={self.DIGEST} s=applied"], [waterfall])
         self.assertIn("applied but the display shows nothing of the shape", str(raised.exception))
 
+    # The shape survives the stop (an image whose overlay writer syncs the files): every boot answer of the start is applied,
+    # and the request that follows commits nothing.
+    def test_a_surviving_shape_is_applied_and_the_request_after_it_changes_nothing(self) -> None:
+        events, _, _ = self.run_the_check([f"v=1 n=boot g=- d={self.DIGEST} s=applied"], ["dumpsys-display.txt"], survives=True)
+        notes = [e for e in events if e.startswith("note: hard stop")]
+        self.assertIn("(0 lost, 1 applied)", notes[-1])
+        self.assertIn("the shape survived each stop", notes[-1])
+
+    def test_a_lost_shape_fails_a_run_that_expects_it_to_survive(self) -> None:
+        with self.assertRaises(runner.Failure) as raised:
+            self.run_the_check(["v=1 n=boot g=- d=- s=lost"], ["dumpsys-display-no-cutout.txt"], survives=True)
+        self.assertIn("did not survive the stop", str(raised.exception))
+        self.assertIn("the overlay writer did not sync", str(raised.exception))
+        # The same stop passes a run that does not expect it (an image without the sync).
+        self.run_the_check(["v=1 n=boot g=- d=- s=lost"], ["dumpsys-display-no-cutout.txt"])
+
+    def test_a_lost_line_before_an_applied_one_is_no_survival(self) -> None:
+        first = runner.BootLine("v=1 n=boot g=- d=- s=lost", display_of("dumpsys-display-no-cutout.txt"))
+        second = runner.BootLine(f"v=1 n=boot g=- d={self.DIGEST} s=applied", display_of("dumpsys-display.txt"))
+        with self.assertRaises(runner.Failure) as raised:
+            self.run_the_check([f"v=1 n=boot g=- d={self.DIGEST} s=applied"], ["dumpsys-display.txt"], watch_lines=[[first, second]],
+                               survives=True)
+        self.assertIn("did not survive the stop", str(raised.exception))
+
+    def test_the_request_after_an_applied_boot_that_changes_the_slot_fails_the_run(self) -> None:
+        with self.assertRaises(runner.Failure) as raised:
+            self.run_the_check([f"v=1 n=boot g=- d={self.DIGEST} s=applied"], ["dumpsys-display.txt"], slot_after_repair="edges_b")
+        self.assertIn("the boot answered applied", str(raised.exception))
+        self.assertIn("edges_a", str(raised.exception))
+        self.assertIn("edges_b", str(raised.exception))
+
+    def test_the_request_after_a_lost_boot_may_change_the_slot(self) -> None:
+        self.run_the_check(["v=1 n=boot g=- d=- s=lost"], ["dumpsys-display-no-cutout.txt"], slot_after_repair="edges_b")
+
+    def test_the_survival_and_the_repair_judgements(self) -> None:
+        applied = runner.BootLine(f"v=1 n=boot g=- d={self.DIGEST} s=applied", None)
+        lost = runner.BootLine("v=1 n=boot g=- d=- s=lost", None)
+        self.assertIsNone(runner.survival_problem([applied, applied]))
+        self.assertIn("did not survive the stop", runner.survival_problem([applied, lost]) or "")
+        self.assertIn("did not survive the stop", runner.survival_problem([]) or "")
+        self.assertIsNone(runner.repair_problem("applied", ("edges_a",), ("edges_a",)))
+        self.assertIn("edges_a", runner.repair_problem("applied", ("edges_a",), ("edges_b",)) or "")
+        self.assertIsNone(runner.repair_problem("lost", ("edges_a",), ("edges_b",)))
+
     # R3: a display whose golden file has one body.
     def test_the_displays_that_have_one_body_in_the_golden_file(self) -> None:
         fixture = runner.Fixture.load()
@@ -1150,6 +1204,163 @@ class HardStopCheckTests(HardStopCheckHarness):
         self.assertEqual(runner.hard_stop_shape(shapes, 4, shapes[1].body), (shapes[2], False))
         self.assertEqual(runner.hard_stop_shape(shapes[:1], 0, shapes[0].body), (shapes[0], True))
         self.assertEqual(runner.hard_stop_shape(shapes[:1], 3, None), (shapes[0], False))
+
+
+class BatterySaverTests(unittest.TestCase):
+    """check_battery_saver against a guest whose battery state, clock and answers are scripted: saver is turned on, a request
+    is written and must be answered in the normal time, and saver is turned off again whatever happens."""
+
+    BATTERY_UNPLUGGED = ("Current Battery Service state:\n  AC powered: false\n  USB powered: false\n"
+                         "  Wireless powered: false\n  Dock powered: false\n  Max charging current: 0\n")
+    BATTERY_PLUGGED = BATTERY_UNPLUGGED.replace("AC powered: false", "AC powered: true")
+
+    def test_the_state_of_saver_is_the_setting_with_no_source_of_power(self) -> None:
+        self.assertTrue(runner.parse_saver_state("1\n", self.BATTERY_UNPLUGGED))
+        self.assertFalse(runner.parse_saver_state("0\n", self.BATTERY_UNPLUGGED))
+        self.assertFalse(runner.parse_saver_state("1\n", self.BATTERY_PLUGGED))
+        self.assertFalse(runner.parse_saver_state("null\n", self.BATTERY_UNPLUGGED))
+        self.assertFalse(runner.parse_saver_state("1\n", "no battery service"))
+
+    def test_the_answer_must_be_in_the_normal_time(self) -> None:
+        good = runner.Answered("x", 1, 0.8, 2.5, "v=1 n=x g=1 d=0a829a34 s=applied", 0.0)
+        self.assertIsNone(runner.saver_answer_problem(good, "applied", "0a829a34"))
+        slow = runner.Answered("x", 1, runner.PENDING_SECONDS + 0.1, 5.0, good.line, 0.0)
+        self.assertIn("`pending` after", runner.saver_answer_problem(slow, "applied", "0a829a34") or "")
+        late = runner.Answered("x", 1, 0.8, runner.FINAL_SECONDS + 1, good.line, 0.0)
+        self.assertIn("answered after", runner.saver_answer_problem(late, "applied", "0a829a34") or "")
+        refused = runner.Answered("x", 1, 0.8, 2.0, "v=1 n=x g=1 d=- s=refused:busy", 0.0)
+        self.assertIn("not applied", runner.saver_answer_problem(refused, "applied", "0a829a34") or "")
+        other = runner.Answered("x", 1, 0.8, 2.0, "v=1 n=x g=1 d=ffffffff s=applied", 0.0)
+        self.assertIn("digest", runner.saver_answer_problem(other, "applied", "0a829a34") or "")
+
+    WHITELIST = ("system-excidle,com.android.shell,2000\nsystem,com.android.shell,2000\n"
+                 "system-excidle,android.kernarium.edges,10089\nsystem,android.kernarium.edges,10089\n")
+
+    def test_the_exemption_is_the_helper_in_the_system_whitelist(self) -> None:
+        self.assertIsNone(runner.exemption_problem(self.WHITELIST))
+        for text in ("system,com.android.shell,2000\n", "", "system-excidle,android.kernarium.edges,10089\n",
+                     "user,android.kernarium.edges,10089\n", "system,android.kernarium.edgesx,10089\n"):
+            self.assertIn("allow-in-power-save", runner.exemption_problem(text) or "", text)
+
+    def run_the_check(self, *, saver_comes_on: bool = True, answers=None, silent: bool = False, plugged_after_on: bool = False,
+                      display: str = "phone", whitelist: str | None = None):
+        """Returns (commands, notes, requests): the guest's commands in order, the run's notes, and what was requested."""
+        clock = FakeClock()
+        commands: list[str] = []
+        self.commands = commands
+        requests: list[str] = []
+        notes: list[str] = []
+        guest_state = {"low_power": "0", "plugged": False}
+        fixture = runner.Fixture.load()
+        shapes = [shape for shape in fixture.shapes if shape.display == display and shape.body != "off"]
+        replies = list(answers or [(0.9, 2.4, "applied"), (0.4, 1.0, "applied")])
+
+        class Guest:
+            def alive(self):
+                pass
+
+            def shell(self, command, timeout=0):
+                commands.append(command)
+                if command == "cmd battery unplug":
+                    guest_state["plugged"] = False
+                elif command == "cmd battery reset":
+                    guest_state["plugged"] = True
+                elif command == "settings put global low_power 1":
+                    guest_state["low_power"] = "1" if saver_comes_on else "0"
+                    if plugged_after_on:
+                        guest_state["plugged"] = True
+                elif command == "settings put global low_power 0":
+                    guest_state["low_power"] = "0"
+                elif command == "settings get global low_power":
+                    return guest_state["low_power"] + "\n"
+                elif command == "cmd deviceidle whitelist":
+                    return BatterySaverTests.WHITELIST if whitelist is None else whitelist
+                elif command == "dumpsys battery":
+                    return Saver.BATTERY_PLUGGED if guest_state["plugged"] else Saver.BATTERY_UNPLUGGED
+                return ""
+
+        Saver = BatterySaverTests
+
+        class Edges:
+            def answer(self, mode, body):
+                clock.sleep(0.5)
+                commands.append(f"request {mode}")
+                requests.append(f"{mode} {body.split()[0] if body != 'off' else 'off'}")
+                if silent:
+                    raise runner.Failure("no final answer to request x in 15 s; the property holds 'v=1 n=boot g=- d=- s=off'")
+                pending, final, answer_state = replies.pop(0)
+                digest = next((shape.digest for shape in shapes if shape.body == body), "0a829a34")
+                return runner.Answered("x", 1, pending, final, f"v=1 n=x g=1 d={digest} s={answer_state}", clock.now)
+
+            def apply(self, body):
+                return self.answer("a", body)
+
+            def check(self, body):
+                return self.answer("c", body)
+
+        run = types.SimpleNamespace(display=fixture.displays[display], fixture=fixture, guest=Guest(), edges=Edges(),
+                                    note=notes.append, shape_in_force=shapes[0])
+        saved = (runner.budget, runner.ensure_in_force, runner.settles_to, runner.time)
+        runner.budget = lambda r, count: None
+        runner.ensure_in_force = lambda r: shapes[0]
+        runner.settles_to = lambda guest, expected, seconds=10.0: None
+        runner.time = clock.namespace()
+        try:
+            runner.check_battery_saver(run)
+        finally:
+            runner.budget, runner.ensure_in_force, runner.settles_to, runner.time = saved
+        return commands, notes, requests
+
+    def test_saver_is_on_while_an_apply_and_a_check_are_answered_and_off_after(self) -> None:
+        commands, notes, requests = self.run_the_check()
+        on = commands.index("settings put global low_power 1")
+        off = commands.index("settings put global low_power 0")
+        self.assertLess(commands.index("cmd battery unplug"), on)
+        self.assertLess(on, off)
+        self.assertLess(off, commands.index("cmd battery reset"))
+        self.assertEqual(commands[-1], "dumpsys battery", "and the state was read once more to see that saver is off")
+        self.assertEqual([r.split()[0] for r in requests], ["a", "c"])
+        # The helper's uid is made idle before each request, so that saver restricts the jobs a request needs.
+        idle = "am make-uid-idle android.kernarium.edges"
+        self.assertEqual([c for c in commands if c == idle or c.startswith("request")], [idle, "request a", idle, "request c"])
+        self.assertLess(on, commands.index(idle))
+        self.assertIn("battery saver", notes[-1])
+        self.assertIn("answered", notes[-1])
+
+    def test_a_request_with_no_answer_fails_and_saver_is_turned_off_all_the_same(self) -> None:
+        with self.assertRaises(runner.Failure) as raised:
+            self.run_the_check(silent=True)
+        text = str(raised.exception)
+        self.assertIn("battery saver", text)
+        self.assertIn("allow-in-power-save", text)
+        self.assertIn("settings put global low_power 0", self.commands)
+        self.assertIn("cmd battery reset", self.commands)
+
+    def test_an_image_without_the_exemption_fails_before_saver_is_turned_on(self) -> None:
+        with self.assertRaises(runner.Failure) as raised:
+            self.run_the_check(whitelist="system,com.android.shell,2000\n")
+        self.assertIn("allow-in-power-save", str(raised.exception))
+        self.assertNotIn("settings put global low_power 1", self.commands)
+
+    def test_saver_that_never_comes_on_is_a_failure_and_no_request_is_written(self) -> None:
+        with self.assertRaises(runner.Failure) as raised:
+            self.run_the_check(saver_comes_on=False)
+        self.assertIn("battery saver did not turn on", str(raised.exception))
+
+    def test_saver_that_a_source_of_power_turned_off_again_is_a_failure(self) -> None:
+        with self.assertRaises(runner.Failure) as raised:
+            self.run_the_check(plugged_after_on=True)
+        self.assertIn("battery saver did not turn on", str(raised.exception))
+
+    def test_a_slow_pending_fails(self) -> None:
+        with self.assertRaises(runner.Failure) as raised:
+            self.run_the_check(answers=[(runner.PENDING_SECONDS + 1, 5.0, "applied"), (0.4, 1.0, "applied")])
+        self.assertIn("`pending` after", str(raised.exception))
+
+    def test_a_display_with_one_body_checks_the_shape_in_force_alone(self) -> None:
+        commands, _, requests = self.run_the_check(display="notch", answers=[(0.4, 1.0, "applied")])
+        self.assertEqual([r.split()[0] for r in requests], ["c"])
+        self.assertIn("cmd battery reset", commands)
 
 
 class StopTests(unittest.TestCase):

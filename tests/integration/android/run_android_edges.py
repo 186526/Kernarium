@@ -32,6 +32,11 @@ the macOS launcher (tools/boot_android.py) at the display the fixture names (--d
   that was killed is answered `refused:quarantined`, and the previous shape is back; a kill that missed the trial is
   followed by another at least CRASH_SPACING_SECONDS later, up to three, so that the system does not mark the package
   bad);
+- battery saver: the helper's package is in the system power-save whitelist (`cmd deviceidle whitelist`; an allow-in-power-save
+  entry of the image), and with saver on (`cmd battery unplug`, `settings put global low_power 1`) an apply of another shape and
+  a check are answered in the normal time (`pending` within PENDING_SECONDS, the answer within FINAL_SECONDS); saver is turned
+  off again whatever the answers were. Two requests, because the job that is scheduled when saver turns on answers the first
+  and the job its run schedules answers the second only for an exempt package;
 - the users formats the host's eligibility check relies on (`am get-current-user`, `pm list users`);
 - persistence: after a restart of the guest (the files written back first) the answer is `n=boot s=applied` with the
   same digest and the cutout is in force from boot, and a notification of the key that keeps the previous boot's id (which the persisted setting
@@ -42,7 +47,9 @@ the macOS launcher (tools/boot_android.py) at the display the fixture names (--d
   answers at both boot broadcasts) and the display as it was when that answer appeared must agree (`applied` with the
   whole shape, its cutout, corners, centres and padding, or `lost` without it; an answer whose display was not read as it
   appeared is unverified and fails the run, and no later dump stands in for it), a check after a `lost` answers `lost`,
-  and the request that follows puts the shape in force; a display with one body in the golden file starts from off;
+  and the request that follows puts the shape in force; a display with one body in the golden file starts from off. On an
+  image whose overlay writer syncs the files of a fabricated overlay (--shape-survives-hard-stop) the shape must survive:
+  every boot answer of the start is `applied`, and the request that follows changes no slot;
 - the first request: a request written the moment `sys.boot_completed` shows, with no wait for the helper, is
   answered;
 - the framework's parser (edges_probe_dex.py, run as the shell through app_process): every cutout string of the
@@ -1399,6 +1406,26 @@ def judge_boot_lines(lines: list[BootLine], expected: Expected, digest: str) -> 
     return problems
 
 
+def survival_problem(lines: list[BootLine]) -> str | None:
+    """On an image whose overlay writer syncs the files of a fabricated overlay (a topic of route p0007, Idmap2Service) the
+    shape survives a stop a second after the change: every boot answer of the start is `applied`. A `lost` answer, even one
+    that a later `applied` followed, or no answer at all, is a shape that did not."""
+    states = [(parse_answer(line.text) or {}).get("state") for line in lines]
+    if lines and all(state == "applied" for state in states):
+        return None
+    return (f"the shape did not survive the stop (boot answers {[line.text for line in lines]!r}); an image whose overlay writer "
+            "syncs the files of a fabricated overlay keeps it, so the overlay writer did not sync them")
+
+
+def repair_problem(boot_state: str, before: tuple[str, ...], after: tuple[str, ...]) -> str | None:
+    """The request for the shape after a boot that said `applied` commits nothing: the display shows the shape, so the helper
+    finds it in force and the enabled slot stays. A request that moved it installed a shape the helper had called applied."""
+    if boot_state == "applied" and before != after:
+        return (f"the boot answered applied and the request for the shape then changed the enabled slots from {before} to "
+                f"{after}: the helper installed a shape that was in force")
+    return None
+
+
 def hard_stop_shape(shapes: list[Shape], trial: int, in_force: str | None) -> tuple[Shape, bool]:
     """The shape the `trial`-th stop follows (the display's shapes in turn, each other than the one in force) and whether the
     request must come from off: a display whose golden file has one body only has no other, so the one in force is put out
@@ -1447,10 +1474,15 @@ def check_boot_after_hard_stop(run: Run) -> None:
                           f"not {HARD_STOP_SECONDS:g} s to {HARD_STOP_SECONDS + HARD_STOP_TOLERANCE_SECONDS:g} s")
         answer = boot_answer_at_start(run)
         expected = expected_for(shape.body, run.display)
-        problems = judge_boot_lines(boot_hints(run), expected, shape.digest)
+        lines = boot_hints(run)
+        problems = judge_boot_lines(lines, expected, shape.digest)
         if problems:
             raise Failure(f"after a hard stop {delay:.2f} s after {shape.name}: " + "; ".join(problems)
                           + f" ({run.edges.property()!r})")
+        if run.options.shape_survives_hard_stop:
+            lost_shape = survival_problem(lines)
+            if lost_shape is not None:
+                raise Failure(f"after a hard stop {delay:.2f} s after {shape.name}: {lost_shape}")
         run.note(f"hard stop {trial + 1} ({shape.name}): signal {delay:.2f} s after the applied answer; boot answer "
                  f"{answer['state']}")
         losses += answer["state"] == "lost"
@@ -1459,13 +1491,136 @@ def check_boot_after_hard_stop(run: Run) -> None:
             checked = run.edges.check(shape.body)
             if checked.state != "lost":
                 raise Failure(f"a check after a boot that said lost answered {checked.line!r}")
+        slots_before = run.edges.enabled_slots() if answer["state"] == "applied" else ()
         repaired = run.edges.apply(shape.body)
         if repaired.state != "applied" or repaired.digest != shape.digest:
             raise Failure(f"the request after a boot that said {answer['state']} answered {repaired.line!r}")
+        if answer["state"] == "applied":
+            unneeded = repair_problem("applied", slots_before, run.edges.enabled_slots())
+            if unneeded is not None:
+                raise Failure(f"after a hard stop {delay:.2f} s after {shape.name}: {unneeded}")
         settles_to(run.guest, expected)
+    survived = "; the shape survived each stop" if run.options.shape_survives_hard_stop else ""
     run.note(f"hard stop: {run.options.hard_stops} stops {HARD_STOP_SECONDS:g} s after an applied shape (signals "
              f"{min(delays):.2f} to {max(delays):.2f} s after the answer); every boot answer and the display agreed each "
-             f"time ({losses} lost, {run.options.hard_stops - losses} applied)")
+             f"time ({losses} lost, {run.options.hard_stops - losses} applied){survived}")
+
+
+# Battery saver as the shell turns it on: no source of power (the system turns saver off while it charges) and the setting.
+SAVER_ON_COMMANDS = ("cmd battery unplug", "settings put global low_power 1")
+SAVER_OFF_COMMANDS = ("settings put global low_power 0", "cmd battery reset")
+SAVER_SETTLE_SECONDS = 20.0
+# After `am make-uid-idle` the job scheduler needs a moment to restrict the helper's jobs, as it does when the uid goes idle
+# a minute after its last work.
+SAVER_IDLE_SECONDS = 3.0
+
+
+def parse_saver_state(setting: str, battery: str) -> bool:
+    """Whether battery saver is on: the setting says so and `dumpsys battery` shows no source of power."""
+    powered = re.findall(r"(?:AC|USB|Wireless|Dock) powered:\s*(true|false)", battery)
+    return setting.strip() == "1" and bool(powered) and all(value == "false" for value in powered)
+
+
+def saver_is_on(guest: "base.Guest") -> bool:
+    return parse_saver_state(guest.shell("settings get global low_power"), guest.shell("dumpsys battery", timeout=60))
+
+
+def wait_for_saver(guest: "base.Guest", on: bool, seconds: float = SAVER_SETTLE_SECONDS) -> bool:
+    """Waits up to `seconds` for battery saver to be on (or off); whether it is."""
+    deadline = time.monotonic() + seconds
+    while True:
+        if saver_is_on(guest) == on:
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(1.0)
+
+
+def exemption_problem(whitelist: str) -> str | None:
+    """The helper is in the system power-save whitelist, as SystemConfig fills it from an allow-in-power-save entry
+    (`cmd deviceidle whitelist` prints `system,<package>,<uid>` for it)."""
+    if re.search(rf"^system,{re.escape(PACKAGE)},\d+$", whitelist, re.MULTILINE):
+        return None
+    return (f"{PACKAGE} is not in the system power-save whitelist (`cmd deviceidle whitelist`): the image has no allow-in-power-save "
+            "entry for it, or SystemConfig did not read it")
+
+
+def saver_answer_problem(answered: Answered, state: str, digest: str) -> str | None:
+    """A request under battery saver is answered as it is without it: `pending` within PENDING_SECONDS and the final answer
+    within FINAL_SECONDS, which is the answer the request asked for."""
+    if answered.state != state or (state == "applied" and answered.digest != digest):
+        return f"answered {answered.line!r}, not {state}" + (f" with digest {digest}" if state == "applied" else "")
+    if answered.pending_seconds is not None and answered.pending_seconds > PENDING_SECONDS:
+        return f"`pending` after {answered.pending_seconds:.1f} s, not within {PENDING_SECONDS:g} s"
+    if answered.final_seconds > FINAL_SECONDS:
+        return f"answered after {answered.final_seconds:.1f} s, not within {FINAL_SECONDS:g} s"
+    return None
+
+
+def check_battery_saver(run: Run) -> None:
+    """Battery saver defers a background application's jobs, and the job that takes a request of the host is one: without an
+    exemption a request would wait until saver ends (no answer in 45 s on an image that lacked it). The helper's package is
+    exempt (an allow-in-power-save entry of its own in the system_ext sysconfig, which puts the package in the system power-save
+    whitelist), so with saver on a request is answered in the normal time: an apply of another shape (a display with one body
+    asks for the one in force again) and then a check, the helper's uid made idle before each. Two requests, because the job
+    that is scheduled when saver turns on is not yet restricted and answers the first; the job that its run schedules under
+    saver answers the second only when the package is exempt (on an image without the exemption the second gets no answer).
+    Saver is turned off again, and the power source put back, whatever the answers were."""
+    guest = run.guest
+
+    def idle() -> None:
+        """The helper's uid is idle, as it is a minute after its last work: saver restricts the jobs of an idle app alone."""
+        guest.shell(f"am make-uid-idle {PACKAGE}")
+        time.sleep(SAVER_IDLE_SECONDS)
+
+    problem = exemption_problem(guest.shell("cmd deviceidle whitelist", timeout=60))
+    if problem is not None:
+        raise Failure(problem)
+    ensure_in_force(run)
+    others = [item for item in display_shapes(run) if item.body != run.shape_in_force.body] if run.shape_in_force else []
+    for command in SAVER_ON_COMMANDS:
+        guest.shell(command)
+    steps = []
+    try:
+        if not wait_for_saver(guest, True):
+            raise Failure("battery saver did not turn on: the setting and the power source never agreed within "
+                          f"{SAVER_SETTLE_SECONDS:g} s")
+        try:
+            if others:
+                budget(run, 1)
+                target = others[0]
+                idle()
+                answered = run.edges.apply(target.body)
+                problem = saver_answer_problem(answered, "applied", target.digest)
+                if problem is not None:
+                    raise Failure(f"the apply of {target.name} with battery saver on: {problem}")
+                run.shape_in_force = target
+                steps.append(f"apply {target.name} answered in {answered.final_seconds:.1f} s (pending "
+                             f"{'-' if answered.pending_seconds is None else f'{answered.pending_seconds:.1f} s'})")
+            held = run.shape_in_force
+            assert held is not None
+            idle()
+            answered = run.edges.check(held.body)
+            problem = saver_answer_problem(answered, "applied", held.digest)
+            if problem is not None:
+                raise Failure(f"the check of {held.name} with battery saver on: {problem}")
+            steps.append(f"check answered in {answered.final_seconds:.1f} s")
+        except Failure as failure:
+            if "no final answer" in str(failure):
+                raise Failure(f"with battery saver on a request got no answer: {failure}; the helper's jobs are deferred despite "
+                              "its allow-in-power-save entry") from failure
+            raise
+    finally:
+        for command in SAVER_OFF_COMMANDS:
+            try:
+                guest.shell(command)
+            except (Failure, subprocess.TimeoutExpired, OSError):
+                pass
+    if not wait_for_saver(guest, False):
+        raise Failure("battery saver did not turn off again")
+    if run.shape_in_force is not None:
+        settles_to(run.guest, expected_for(run.shape_in_force.body, run.display))
+    run.note("battery saver: on, " + "; ".join(steps) + "; saver off again")
 
 
 def boot_request_shape(fixture: Fixture, display: Display, in_force: str | None) -> Shape:
@@ -1567,6 +1722,7 @@ CHECKS: list[tuple[str, Callable[[Run], None]]] = [
     ("shell disable", check_disable_by_shell),
     ("duplicates and checks", check_duplicates_and_check),
     ("verification", check_verification),
+    ("battery saver", check_battery_saver),
     ("users", check_users),
     ("kill in a trial", check_kill_in_trial),
     ("churn", check_churn),
@@ -1582,6 +1738,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--display", default="phone", help="the golden file's display to boot (default: phone)")
     parser.add_argument("--hard-stops", type=int, default=4,
                         help="how many times to stop the machine hard just after a shape was applied (default: 4)")
+    parser.add_argument("--shape-survives-hard-stop", action="store_true",
+                        help="the image's overlay writer syncs the files of a fabricated overlay (route p0007, Idmap2Service): "
+                             "a stop a second after a change must leave the shape, with every boot answer applied")
     parser.add_argument("--shapes", type=int, default=10,
                         help="how many of the display's shapes to apply, in the golden file's order (default: 10)")
     return parser
