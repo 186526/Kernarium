@@ -472,7 +472,7 @@ enum Explorer {
         }
         switch m.interruption {
         case .none: parts.append("i-")
-        case .interrupted(let t): parts.append("ii\(t.package.suffix(1))\(t.run == m.runGeneration)")
+        case .interrupted(let t, let awaiting): parts.append("ii\(t.package.suffix(1))\(t.run == m.runGeneration)\(awaiting)")
         case .settlingBackground(let r):
             parts.append("is\(r.target.package.suffix(1))\(r.target.run == m.runGeneration)\(exact(sim.now - r.endedAt, cap: 6))")
         case .awaitingForegroundResume(let r, let g):

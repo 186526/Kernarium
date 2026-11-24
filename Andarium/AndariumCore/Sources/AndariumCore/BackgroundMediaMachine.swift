@@ -258,8 +258,12 @@ struct BackgroundMediaMachine {
         case none
         /// An interruption is under way and paused this session (or owes it
         /// the Pause, `OwedPause`): its end, with the system's advice, plays
-        /// it again.
-        case interrupted(Target)
+        /// it again. `awaitingQuiesce` says that nothing was paused yet: a Play
+        /// waited in the wake when the interruption began, and the quiesce that
+        /// the wake owes is what pauses the guest. A return to the foreground
+        /// that withdraws the quiesce leaves an interruption that paused
+        /// nothing, and its end plays nothing.
+        case interrupted(Target, awaitingQuiesce: Bool)
         /// The end came behind the edge: a short wait in case another
         /// interruption begins at once, then the guest wakes and plays.
         case settlingBackground(Recovery)
@@ -424,7 +428,7 @@ struct BackgroundMediaMachine {
     /// should, however long the interruption was.
     var heldPackage: String? {
         switch interruption {
-        case .interrupted(let target):
+        case .interrupted(let target, _):
             return target.run == runGeneration ? target.package : nil
         case .settlingBackground(let recovery), .awaitingForegroundResume(let recovery, _):
             return recovery.target.run == runGeneration ? recovery.target.package : nil
@@ -944,7 +948,13 @@ struct BackgroundMediaMachine {
                 if owedQuiesce != nil {
                     // The guest was never suspended: the resume it waits for
                     // is the only one needed, and what the quiesce stood for
-                    // is a Pause that is still owed.
+                    // is a Pause that is still owed. An interruption that
+                    // counted on the quiesce paused nothing unless it owes a
+                    // Pause of its own.
+                    if case .interrupted(let target, true) = interruption {
+                        interruption = ledger.owed(for: target.package)?.origin == .interruption
+                            ? .interrupted(target, awaitingQuiesce: false) : .none
+                    }
                     endAssertion(.mediaQuiesce)
                 } else {
                     resumeGeneration += 1
@@ -1083,6 +1093,11 @@ struct BackgroundMediaMachine {
 
     private mutating func emitOwedQuiesce(_ owed: OwedQuiesce) {
         ledger.discharge()
+        // The quiesce is what paused the guest for an interruption that began
+        // over a Play that waited.
+        if case .interrupted(let target, true) = interruption {
+            interruption = .interrupted(target, awaitingQuiesce: false)
+        }
         // Whatever the guest played while the quiesce waited ends with it.
         media.quiesced(at: now)
         emitQuiesce(reason: owed.reason, wait: true)
@@ -1136,7 +1151,7 @@ struct BackgroundMediaMachine {
             interruption = .none
         }
         switch interruption {
-        case .interrupted(let target):
+        case .interrupted(let target, _):
             if package != target.package || playsAfresh { interruption = .none }
         case .settlingBackground(let recovery), .awaitingForegroundResume(let recovery, _):
             if package != recovery.target.package || playsAfresh { cancelInterruption() }
@@ -1484,9 +1499,9 @@ struct BackgroundMediaMachine {
         switch run {
         case .foreground(.awake, .none):
             if wasActive, let session, send(.pause, to: session.package), authorised {
-                interruption = .interrupted(Target(package: session.package, run: runGeneration))
+                interruption = .interrupted(Target(package: session.package, run: runGeneration), awaitingQuiesce: false)
             } else if let overtaken {
-                interruption = .interrupted(overtaken)
+                interruption = .interrupted(overtaken, awaitingQuiesce: false)
             }
         case .foreground(.resuming, .none), .backgroundPaused(.none, _, .some):
             // The guest cannot be asked: the Pause is owed until it can, or
@@ -1499,10 +1514,10 @@ struct BackgroundMediaMachine {
                 // armed under it.
                 ledger.owe(owedPause, at: now)
                 if authorised, ledger.owed(for: owedPause.target.package)?.origin == .interruption {
-                    interruption = .interrupted(owedPause.target)
+                    interruption = .interrupted(owedPause.target, awaitingQuiesce: false)
                 }
             } else if let overtaken {
-                interruption = .interrupted(overtaken)
+                interruption = .interrupted(overtaken, awaitingQuiesce: false)
             }
         case .backgroundMedia:
             var armed: Target?
@@ -1511,9 +1526,11 @@ struct BackgroundMediaMachine {
                 if authorised { armed = Target(package: session.package, run: runGeneration) }
             }
             quiesceFromMedia(reason: "interruption", pause: owedPause, guarded: true)
-            interruption = armed.map(Interruption.interrupted) ?? overtaken.map(Interruption.interrupted) ?? .none
+            interruption = armed.map { .interrupted($0, awaitingQuiesce: false) }
+                ?? overtaken.map { .interrupted($0, awaitingQuiesce: false) } ?? .none
         case .backgroundWaking(let stage, let origin, _, _):
             var armed: Target?
+            var awaitsQuiesce = false
             switch stage {
             case .resuming(_, let queue, let autoPlay, let cancelled):
                 if !cancelled {
@@ -1522,6 +1539,9 @@ struct BackgroundMediaMachine {
                     } else if let play = queue.first(where: { $0.command == .play || $0.command == .togglePlayPause }) {
                         armed = Target(package: play.package, run: runGeneration)
                     }
+                    // The Play that waits was not sent: the quiesce the wake
+                    // owes is all that pauses the guest.
+                    awaitsQuiesce = armed != nil
                 }
             case .waitingForOutput:
                 if let session, env.mode.passesMediaThrough {
@@ -1535,9 +1555,10 @@ struct BackgroundMediaMachine {
             }
             cancelTimer(.remoteStartWait)
             quiesceFromWaking(reason: "interruption", pause: owedPause, guarded: true)
-            interruption = armed.map(Interruption.interrupted) ?? overtaken.map(Interruption.interrupted) ?? .none
+            interruption = armed.map { .interrupted($0, awaitingQuiesce: awaitsQuiesce) }
+                ?? overtaken.map { .interrupted($0, awaitingQuiesce: false) } ?? .none
         case .backgroundPaused, .foreground, .noGuest, .terminated:
-            if let overtaken { interruption = .interrupted(overtaken) }
+            if let overtaken { interruption = .interrupted(overtaken, awaitingQuiesce: false) }
         }
     }
 
@@ -1553,7 +1574,7 @@ struct BackgroundMediaMachine {
         // owed was sent, never paused anything: the Pause is not sent and
         // nothing plays again.
         let unsent = shouldResume && ledger.dropInterruption()
-        guard case .interrupted(let target) = interruption else {
+        guard case .interrupted(let target, _) = interruption else {
             if !shouldResume {
                 switch interruption {
                 case .settlingBackground, .awaitingForegroundResume: cancelInterruption()

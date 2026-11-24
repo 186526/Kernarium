@@ -437,13 +437,10 @@ struct MediaReviewReplayTests {
     /// ends advising to resume. The Pause this interruption owed was withdrawn
     /// with the quiesce at the return, and the session it inherited from an
     /// unsent user Play was never paused by it: no Play.
-    @Test func openD2AnInterruptionThatNeverPausedAnythingPlaysNothingAfterTheReturn() {
-        let sim = run([.aPlay, .started, .aPause, .enterBackground, .cmdPlay, .intBegan, .enterForeground, .resumeReturns,
-                       .intEndedYes])
-        withKnownIssue("open: the foreground return withdraws the owed quiesce, and the interruption's end still plays") {
-            #expect(sim.violations.isEmpty, "\(sim.violations)")
-            #expect(count(sim, .play) == 0, "a Play went out for an interruption that paused nothing")
-        }
+    @Test func d2AnInterruptionThatNeverPausedAnythingPlaysNothingAfterTheReturn() {
+        let sim = replay([.aPlay, .started, .aPause, .enterBackground, .cmdPlay, .intBegan, .enterForeground, .resumeReturns,
+                          .intEndedYes])
+        #expect(count(sim, .play) == 0, "a Play went out for an interruption that paused nothing")
     }
 
     /// F-OWEDQ, found by the independent harness: the sound that starts while
