@@ -455,7 +455,7 @@ enum Explorer {
             case .resuming(let n, _): parts.append("Fr\(n)\(space)")
             }
         case .backgroundPaused(let space, let n, let owed):
-            parts.append("P\(space)\(n)\(owed.map { "\($0.reason)\($0.pause.map { "\($0.origin)\($0.target.package.suffix(1))\($0.ending)" } ?? "-")" } ?? "-")")
+            parts.append("P\(space)\(n)\(owed.map { $0.reason } ?? "-")")
         case .backgroundMedia(let grace, let n):
             switch grace {
             case .keeping: parts.append("Mk\(n)")

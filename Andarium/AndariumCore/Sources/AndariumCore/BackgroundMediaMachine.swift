@@ -138,12 +138,11 @@ struct BackgroundMediaMachine {
         }
     }
 
-    /// A quiesce the guest owes while a resume is outstanding, and the Pause
-    /// it stands for: a guest that is not suspended after all (the person
-    /// returned first) still owes the media that Pause.
+    /// A quiesce the guest owes while a resume is outstanding. The Pause it
+    /// stands for stays in the ledger: a guest that is not suspended after all
+    /// (the person returned first) still owes the media that Pause.
     struct OwedQuiesce: Equatable, Sendable {
         var reason: String
-        var pause: OwedPause?
     }
 
     /// The end of an interruption that may play the session again, and when
@@ -669,19 +668,16 @@ struct BackgroundMediaMachine {
 
     /// Pauses the guest, or owes the quiesce while a resume is outstanding:
     /// nothing can be asked of a guest that is coming back, and the process
-    /// stays scheduled (`mediaQuiesce`) until the quiesce is issued. `pause`
-    /// is the Pause the quiesce stands for, which a return to the foreground
-    /// finds still owed, with what was unpaid before it. Returns what is owed,
-    /// to record in the state that follows.
-    private mutating func suspend(
-        reason: String, resuming: Int, wait: Bool = true, pause: OwedPause? = nil
-    ) -> OwedQuiesce? {
+    /// stays scheduled (`mediaQuiesce`) until the quiesce is issued. What the
+    /// ledger owes the media is paid by the quiesce, and a return to the
+    /// foreground before it is issued finds it still owed. Returns what is
+    /// owed, to record in the state that follows.
+    private mutating func suspend(reason: String, resuming: Int, wait: Bool = true) -> OwedQuiesce? {
         media.quiesced(at: now)
-        let unpaidBefore = ledger.owed(for: media.session?.package)
         setClockPaused(true)
         guard resuming == 0 else {
             beginAssertion(.mediaQuiesce)
-            return OwedQuiesce(reason: reason, pause: Self.either(pause, unpaidBefore))
+            return OwedQuiesce(reason: reason)
         }
         ledger.discharge()
         emitQuiesce(reason: reason, wait: wait)
@@ -777,10 +773,6 @@ struct BackgroundMediaMachine {
             applyMeasures()
             if microphoneClosed { out.append(.setMicClosed(true)) }
             enterRestartGrace(from: .keeping, resuming: outstanding)
-        case .backgroundPaused(let space, let resuming, var owedQuiesce?):
-            // The Pause that the quiesce stood for was the old kernel's.
-            owedQuiesce.pause = nil
-            run = .backgroundPaused(space: space, resuming: resuming, owedQuiesce: owedQuiesce)
         default:
             break
         }
@@ -956,13 +948,10 @@ struct BackgroundMediaMachine {
             if space == .none {
                 var generation = resumeGeneration
                 var outstanding = resuming
-                if let owedQuiesce {
+                if owedQuiesce != nil {
                     // The guest was never suspended: the resume it waits for
                     // is the only one needed, and what the quiesce stood for
                     // is a Pause that is still owed.
-                    if let pause = owedQuiesce.pause, ledger.owed(for: pause.target.package) == nil {
-                        ledger.owe(pause, at: now)
-                    }
                     endAssertion(.mediaQuiesce)
                 } else {
                     resumeGeneration += 1
@@ -1110,6 +1099,7 @@ struct BackgroundMediaMachine {
     }
 
     private mutating func emitOwedQuiesce(_ owed: OwedQuiesce) {
+        ledger.discharge()
         emitQuiesce(reason: owed.reason, wait: true)
         endAssertion(.mediaQuiesce)
     }
@@ -1171,12 +1161,6 @@ struct BackgroundMediaMachine {
         // What was owed to a session is not owed to another, nor to one that
         // plays afresh, nor to one that Android says no longer plays.
         switch run {
-        case .backgroundPaused(let space, let resuming, var owedQuiesce?):
-            if let pause = owedQuiesce.pause, package != pause.target.package || playsAfresh || session?.isPlaying != true {
-                owedQuiesce.pause = nil
-                run = .backgroundPaused(space: space, resuming: resuming, owedQuiesce: owedQuiesce)
-                if pause.origin == .interruption, case .interrupted = interruption { interruption = .none }
-            }
         case .backgroundWaking(.resuming(let startedEarly, var queue, var autoPlay, var cancelled), let origin, let wake, let resuming):
             // The Play that waits in the wake is for the session that was
             // interrupted, and is dropped when another is selected. A Pause or
@@ -1283,9 +1267,6 @@ struct BackgroundMediaMachine {
             ledger.discharge()
             // A later Play supersedes what was owed to the pause before it.
             switch run {
-            case .backgroundPaused(let space, let resuming, var owedQuiesce?) where owedQuiesce.pause != nil:
-                owedQuiesce.pause = nil
-                run = .backgroundPaused(space: space, resuming: resuming, owedQuiesce: owedQuiesce)
             case .backgroundWaking(.resuming(let startedEarly, var queue, let autoPlay, var cancelled), let origin, let wake, let resuming):
                 // The Pause or Stop that waited in the wake is not the last
                 // word, whatever the setting does with the Play itself.
@@ -1603,7 +1584,10 @@ struct BackgroundMediaMachine {
     /// that is still kept.
     private mutating func interruptionEnded(shouldResume: Bool) {
         // An end that advises to resume pays nothing that is still owed.
-        let unsent = shouldResume && dropOwedInterruptionPause()
+        // An interruption that ends advising to resume, before the Pause it
+        // owed was sent, never paused anything: the Pause is not sent and
+        // nothing plays again.
+        let unsent = shouldResume && ledger.dropInterruption()
         guard case .interrupted(let target) = interruption else {
             if !shouldResume {
                 switch interruption {
@@ -1640,22 +1624,6 @@ struct BackgroundMediaMachine {
             armTimer(.interruptionSettle, after: Self.interruptionSettle)
         default:
             interruption = .none
-        }
-    }
-
-    /// An interruption that ends advising to resume, before the Pause it owed
-    /// was sent, never paused anything: the Pause is not sent and nothing
-    /// plays again. Returns whether it was owed.
-    private mutating func dropOwedInterruptionPause() -> Bool {
-        switch run {
-        case .backgroundPaused(let space, let resuming, var owedQuiesce?) where owedQuiesce.pause?.origin == .interruption:
-            owedQuiesce.pause = nil
-            run = .backgroundPaused(space: space, resuming: resuming, owedQuiesce: owedQuiesce)
-            return true
-        default:
-            // A Pause that the session could not be asked for yet is no more
-            // sent than one that waits for a resume.
-            return ledger.dropInterruption()
         }
     }
 
@@ -1800,6 +1768,7 @@ struct BackgroundMediaMachine {
     /// budget from now.
     private mutating func quiesceFromMedia(reason: String, pause: OwedPause? = nil, guarded: Bool = false) {
         guard case .backgroundMedia(_, let outstanding) = run else { return }
+        if let pause { ledger.owe(pause, at: now) }
         // The process stays scheduled across a quiesce that an interruption
         // asks for: iOS may suspend an interrupted application.
         if guarded { beginAssertion(.mediaQuiesce) }
@@ -1807,7 +1776,7 @@ struct BackgroundMediaMachine {
         cancelTimer(.outputRecheck)
         removeMeasures()
         emitAudio(.paused)
-        let pending = suspend(reason: reason, resuming: outstanding, pause: pause)
+        let pending = suspend(reason: reason, resuming: outstanding)
         run = .backgroundPaused(space: .none, resuming: outstanding, owedQuiesce: pending)
         if guarded, pending == nil { endAssertion(.mediaQuiesce) }
         endAssertion(.mediaGrace)
@@ -1826,7 +1795,8 @@ struct BackgroundMediaMachine {
             // still owed to the media.
             owed = Self.either(Self.either(cancelled?.pause, queuedEnd(queue)), pause)
         }
-        let pending = suspend(reason: reason, resuming: outstanding, pause: owed)
+        if let owed { ledger.owe(owed, at: now) }
+        let pending = suspend(reason: reason, resuming: outstanding)
         run = .backgroundPaused(space: .none, resuming: outstanding, owedQuiesce: pending)
         if guarded, pending == nil { endAssertion(.mediaQuiesce) }
         endAssertion(.mediaRemote)
