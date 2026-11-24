@@ -933,7 +933,14 @@ blocker in every one of them.
   kernel's write, which names the address or the frame it holds. The runs use the
   product's code layout; `UML_AOT_COUNT_RETIRED=ON` rewrites the libraries to
   count each instruction an entry runs, which checks the budget's bound
-  exactly (`arm64-aot-tools` builds that layout on the generated library in
+  exactly (`UML_AOT_COUNT_RUNS=ON` on top of it also counts the runs of
+  accesses off one base register and those whose bytes cross a page;
+  `UML_AOT_COUNT_TAGS=ON` instead counts the accesses with a tag in the
+  address's top byte and the changes between tagged and untagged; the first
+  access of an entry has no previous one). In these layouts an instruction is
+  counted once, where it completes: one that starts again after the TLB was
+  refilled, and one the engine runs, give back what the entry counted
+  (`arm64-aot-tools` builds that layout on the generated library in
   every run, so it cannot stop assembling unnoticed).
   A generated library holds the forms of the ordered, atomic, memory copy and
   set, and Advanced SIMD structure classes. Each form runs from random

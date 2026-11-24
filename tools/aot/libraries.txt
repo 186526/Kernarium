@@ -57,5 +57,6 @@ library /apex/com.android.art/lib64/liblz4.so
 library /system/lib64/liblz4.so
 library /apex/com.android.media.swcodec/lib64/libvpx.so
 library /apex/com.android.media.swcodec/lib64/libcodec2_soft_avcdec.so
+library /system/framework/oat/arm64/services.odex
 
 boot /system/framework/arm64/boot*.oat
