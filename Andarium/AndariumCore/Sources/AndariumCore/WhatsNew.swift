@@ -275,11 +275,14 @@ public enum WhatsNewDevice: String, Hashable, Decodable, Sendable {
 
 /// A feature that the application shows only where its own rule says so,
 /// written in the notes as `"addToHomeScreen"`. An entry about one is left out
-/// of the ribbon and its notes on a device that does not show the feature, and
-/// stays in Info's history as written.
+/// of the ribbon and its notes on a device or in a build that does not show the
+/// feature, and stays in Info's history as written.
 public enum WhatsNewFeature: String, Hashable, Decodable, Sendable, CaseIterable {
     /// Add to Home Screen, in Settings.
     case addToHomeScreen
+    /// Send feedback, in Info on Home and in Settings: only a build that names
+    /// a receiver for the mail has it.
+    case sendFeedback
 }
 
 private struct AnyKey: CodingKey {

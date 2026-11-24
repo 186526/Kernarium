@@ -41,7 +41,9 @@ body:
         - LiveContainer
         - Feather
         - Plume Impactor
-        - TestFlight or App Store (an earlier build)
+        - TrollStore
+        - Sideloadly
+        - Xcode
         - Other (say which in the next box)
     validations:
       required: true

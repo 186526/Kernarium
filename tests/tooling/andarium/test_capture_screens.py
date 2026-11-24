@@ -235,6 +235,18 @@ class FeedbackShotTests(unittest.TestCase):
             self.assertIsNone(self.script.not_in_front("UDID", 7, shot))
 
 
+class FeedbackInstallMethodShotTests(unittest.TestCase):
+    """The installation method's picker is captured closed (in the sheet's own shots) and open."""
+
+    def test_the_menu_is_captured_open_and_a_choice_in_the_block(self):
+        script = load_script()
+        shots = {shot.id: shot for shot in script.SHOTS if shot.id.startswith("feedback-install")}
+        self.assertEqual(set(shots), {"feedback-install-menu", "feedback-install-chosen"})
+        self.assertTrue(all(shot.feedback and shot.group == "Feedback" for shot in shots.values()))
+        self.assertEqual(shots["feedback-install-menu"].screen, "feedback-install-menu")
+        self.assertIn("Sideloadly", shots["feedback-install-menu"].description)
+
+
 class FeedbackMenuShotTests(unittest.TestCase):
     """Send feedback is reached from Home's toolbar menu, not from Info."""
 
