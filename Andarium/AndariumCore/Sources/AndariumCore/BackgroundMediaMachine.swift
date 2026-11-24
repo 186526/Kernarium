@@ -33,14 +33,15 @@ import Foundation
 ///   front with neither offered, the loss stands for a short while
 ///   (`carriedLossBound`): the next edge does not keep the guest running for
 ///   that session.
-/// - What the guest owes the media is never dropped: a Pause that an
+/// - What the guest owes the media is never dropped, and lives in one place:
+///   the ledger (`Ledger`), one claim per session. A Pause or Stop that an
 ///   interruption, the route or the person asked for while the guest could not
-///   be asked (`OwedPause`), and a quiesce that waits for a resume
-///   (`OwedQuiesce`, with the process kept scheduled meanwhile). An edge, a
-///   command that is queued or does not fit, or a return to the foreground
-///   carries it on; it ends when it is sent, or when the person asks for a
-///   Play, the session changes or Android says it no longer plays. A Pause
-///   that the session cannot be asked for stays unpaid until it can (`Ledger`).
+///   be asked (`OwedPause`) stays owed across a resume, an edge, a wake, and a
+///   quiesce that waits for a resume (`OwedQuiesce`, with the process kept
+///   scheduled meanwhile), and is paid as soon as the guest can be asked and
+///   the session offers a way. It ends when it is sent, when the quiesce is
+///   issued, or when the person asks for a Play, the session changes or
+///   Android says it no longer plays.
 /// - A guest paused behind the edge with a card that is kept wakes for a
 ///   remote command and waits `remoteStartWait` for its output.
 /// - A quiesce asked while a resume is outstanding is owed until that resume
@@ -918,15 +919,9 @@ struct BackgroundMediaMachine {
             emitAudio(.front)
             out.append(.releaseGPU)
             var outstanding = resuming
-            var owed: OwedPause?
-            if case .resuming(_, let queue, _, _) = stage {
-                outstanding += 1
-                // What the person or the route ended while the guest woke is
-                // still to be ended once it is back, whether the wake was
-                // ended or the Pause waited in its queue.
-                owed = queuedEnd(queue)
-            }
-            if let owed { ledger.owe(owed, at: now) }
+            // What the person or the route ended while the guest woke is still
+            // owed in front, once the guest is back.
+            if case .resuming = stage { outstanding += 1 }
             returnToForeground(resuming: outstanding)
         case .backgroundPaused(let space, let resuming, let owedQuiesce):
             var settling: Recovery?
@@ -1059,17 +1054,7 @@ struct BackgroundMediaMachine {
             if let autoPlay, recoveryStands(autoPlay), media.cardIsKept(at: now) {
                 send(.play, to: autoPlay.target.package)
             }
-            for queued in queue {
-                // A Pause or Stop that the session does not offer yet is
-                // still the person's: it stands unpaid until it can go out.
-                if !send(queued.command, to: queued.package), queued.command == .pause || queued.command == .stop,
-                   media.session?.package == queued.package {
-                    let owed = OwedPause(
-                        target: Target(package: queued.package, run: runGeneration), origin: .person,
-                        ending: queued.command == .stop ? .stop : .pause)
-                    ledger.owe(owed, at: now)
-                }
-            }
+            for queued in queue { send(queued.command, to: queued.package) }
             if startedEarly { promoteWakingToMedia() } else { armTimer(.remoteStartWait, after: Self.remoteStartWait) }
         case .backgroundPaused(let space, let resuming, let owedQuiesce):
             let remaining = max(resuming - 1, 0)
@@ -1155,15 +1140,10 @@ struct BackgroundMediaMachine {
         // What was owed to a session is not owed to another, nor to one that
         // plays afresh, nor to one that Android says no longer plays.
         switch run {
-        case .backgroundWaking(.resuming(let startedEarly, var queue, var autoPlay, let cancelled), let origin, let wake, let resuming):
+        case .backgroundWaking(.resuming(let startedEarly, let queue, var autoPlay, let cancelled), let origin, let wake, let resuming):
             // The Play that waits in the wake is for the session that was
-            // interrupted, and is dropped when another is selected. A Pause or
-            // Stop that waits is done when Android says the session no longer
-            // plays, and is not for a playback that began after it was asked.
+            // interrupted, and is dropped when another is selected.
             if let play = autoPlay, package != play.target.package || playsAfresh { autoPlay = nil }
-            if session?.isPlaying != true || playsAfresh {
-                queue.removeAll { $0.command == .pause || $0.command == .stop }
-            }
             let idle = queue.isEmpty && !cancelled && autoPlay == nil
             run = .backgroundWaking(
                 stage: .resuming(
@@ -1259,17 +1239,6 @@ struct BackgroundMediaMachine {
             personPaused = nil
             ledger.discharge()
             // A later Play supersedes what was owed to the pause before it.
-            switch run {
-            case .backgroundWaking(.resuming(let startedEarly, var queue, let autoPlay, let cancelled), let origin, let wake, let resuming):
-                // The Pause or Stop that waited in the wake is not the last
-                // word, whatever the setting does with the Play itself.
-                queue.removeAll { $0.command == .pause || $0.command == .stop }
-                run = .backgroundWaking(
-                    stage: .resuming(startedEarly: startedEarly, queue: queue, autoPlay: autoPlay, cancelled: cancelled),
-                    origin: origin, generation: wake, resuming: resuming)
-            default:
-                break
-            }
         }
         guard env.mode.passesMediaThrough, let session = media.session else { return }
         switch run {
@@ -1280,11 +1249,10 @@ struct BackgroundMediaMachine {
             if cancelled, !plays { return }
             if plays {
                 // What the person asks last stands: the Pause or Stop before
-                // it is not sent, and the Play that an interruption's end had
+                // it is not owed, and the Play that an interruption's end had
                 // waiting is the person's now.
                 autoPlay = nil
                 cancelled = false
-                queue.removeAll { $0.command == .pause || $0.command == .stop }
             }
             if queue.count + (autoPlay == nil ? 0 : 1) < Self.queuedCommandLimit {
                 queue.append(PendingCommand(command: asked, package: session.package))
@@ -1329,26 +1297,18 @@ struct BackgroundMediaMachine {
             return true
         case .backgroundWaking(.resuming(let startedEarly, let queue, _, _), let origin, let wake, let resuming):
             // What was asked before it still goes out, and the Pause or Stop
-            // goes out behind it; with nothing before it, or no room, the
-            // wake is ended and the completion pauses the guest.
+            // goes out behind it; with nothing before it the wake is ended and
+            // the completion pauses the guest. A setting that passes no media
+            // owes the session nothing, and neither does a session that
+            // offers no way to end it.
             let remaining = queue.filter { Self.isNeitherPlayNorEnd($0.command) }
             var next = remaining
             var cancelled = false
-            var ended: OwedPause?
-            if let session, !remaining.isEmpty {
-                // With no room the oldest gives way: the Pause is never lost.
-                // A setting that passes no media owes the session nothing, and
-                // a session that offers no way to end it is owed nothing.
-                if offered {
-                    next = Array(remaining.suffix(Self.queuedCommandLimit - 1))
-                    next.append(PendingCommand(command: command, package: session.package))
-                }
-            } else {
+            if session == nil || remaining.isEmpty {
                 next = []
                 cancelled = true
-                ended = offered ? owed : nil
             }
-            if let ended { ledger.owe(ended, at: now) }
+            if offered, let owed { ledger.owe(owed, at: now) }
             run = .backgroundWaking(
                 stage: .resuming(startedEarly: startedEarly, queue: next, autoPlay: nil, cancelled: cancelled),
                 origin: origin, generation: wake, resuming: resuming)
@@ -1656,7 +1616,7 @@ struct BackgroundMediaMachine {
             if startedEarly || wasActive {
                 // Audio already started or buffers: the completion pauses it
                 // and quiesces the guest.
-                if let end = Self.either(queuedEnd(queue), owed) { ledger.owe(end, at: now) }
+                if let owed { ledger.owe(owed, at: now) }
                 run = .backgroundWaking(
                     stage: .resuming(startedEarly: startedEarly, queue: [], autoPlay: nil, cancelled: true),
                     origin: origin, generation: wake, resuming: resuming)
@@ -1680,23 +1640,6 @@ struct BackgroundMediaMachine {
     /// Pause if it offers it, else Stop. Returns whether a command went out.
     private mutating func endPlayback(of session: MediaSession) -> Bool {
         send(.pause, to: session.package) || send(.stop, to: session.package)
-    }
-
-    /// What is owed to one session is one Pause: whichever of two obligations
-    /// there are, or both merged.
-    private static func either(_ first: OwedPause?, _ second: OwedPause?) -> OwedPause? {
-        guard let first else { return second }
-        guard let second else { return first }
-        return first.merged(with: second)
-    }
-
-    /// The Pause or Stop that the person asked while the guest woke, still
-    /// waiting in the queue behind what was asked before it.
-    private func queuedEnd(_ queue: [PendingCommand]) -> OwedPause? {
-        guard let end = queue.last(where: { $0.command == .pause || $0.command == .stop }) else { return nil }
-        return OwedPause(
-            target: Target(package: end.package, run: runGeneration), origin: .person,
-            ending: end.command == .stop ? .stop : .pause)
     }
 
     /// Sends what an owed Pause asks, to the session it was owed to.
@@ -1782,14 +1725,8 @@ struct BackgroundMediaMachine {
         cancelTimer(.remoteStartWait)
         emitAudio(.paused)
         var outstanding = resuming
-        var owed = pause
-        if case .resuming(_, let queue, _, _) = stage {
-            outstanding += 1
-            // What the person or the route ended while the guest woke is
-            // still owed to the media.
-            owed = Self.either(queuedEnd(queue), pause)
-        }
-        if let owed { ledger.owe(owed, at: now) }
+        if case .resuming = stage { outstanding += 1 }
+        if let pause { ledger.owe(pause, at: now) }
         let pending = suspend(reason: reason, resuming: outstanding)
         run = .backgroundPaused(space: .none, resuming: outstanding, owedQuiesce: pending)
         if guarded, pending == nil { endAssertion(.mediaQuiesce) }
