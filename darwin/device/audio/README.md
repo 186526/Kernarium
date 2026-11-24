@@ -122,7 +122,10 @@ The host's hold is the process's runtime telling the output that the guest is
 confirmed asleep (`runtime/guest_hold_participant.hpp`): from its begin, after
 the suspension is confirmed and before the guest's files are flushed, to its
 end, after the guest is brought back, the output behaves as paused whatever the
-mode. The runtime's fence accepts a moment only when the hub says it is
+mode. The hold ends before the guest is woken, but the end only wakes the sound
+thread, which takes the media claim then; the guest's wake does not wait for
+it, so a stream the guest starts at once is decided at its own `PCM_START`
+request. The runtime's fence accepts a moment only when the hub says it is
 settled: no thread of the device is inside a call, its construction or its
 teardown, and an attached device has acknowledged the hold in force, which it
 does at the end of a call once the output holds no claim on the session and no
@@ -154,9 +157,9 @@ returns promptly.
   accumulates across streams, so a stream that is stopped, released and opened
   again does not restart it. A period counts when it reaches a running stream,
   at its acceptance, whatever the output does with it afterwards; the periods
-  handed in while the stream only prepared (at most the buffer's worth, one
-  bit each) count in their order at `PCM_START`, and a release, new parameters
-  or a reset drops them. `sound` follows at the first audible period the guest
+  handed in while the stream only prepared (as many as the guest hands in: the
+  output may give some back before the start) count in their order at
+  `PCM_START`, and a release, new parameters or a reset drops them. `sound` follows at the first audible period the guest
   gives a running stream, on any stream, also a new one that was never itself
   reported, once per change from silence to sound. An audible period before any
   report restarts the count. Only a device reset (or a guest restart) returns
@@ -192,9 +195,11 @@ returns promptly.
   adds nothing.
 - A guest that suspends itself keeps the media claim until the host holds it.
 - A hold fails, as holds fail, and keeps the guest's files locked, when the
-  sound thread stays inside a device call for the whole budget of the hold, as
-  an activation or a recovery (one activation and up to two engine starts) can;
-  the output stays paused until the resume.
+  output cannot acknowledge it within the hold's budget: the sound thread
+  stays inside a device call, as an activation or a recovery (one activation
+  and up to two engine starts) can make it, or a recovery that was cancelled is
+  still running outside every call and is collected only when it ends; the
+  output stays paused until the resume.
 - An end notice posted while the process is suspended reaches the application
   only when iOS runs it again.
 - The output state read when an interruption begins is the state at that read.

@@ -1229,8 +1229,11 @@ enum {
  * asleep to the resume it behaves as paused whatever the mode. Setting the
  * media mode again claims an audio session the output does not hold, which is
  * how the application readies the output for a remote command before the
- * guest wakes. It never asks the system for anything the output could not
- * already do, and it does not touch the microphone: the application closes
+ * guest wakes. While the host holds the guest it claims nothing: the end of
+ * the hold wakes the sound thread, which claims then, and the wake of the
+ * guest does not wait for it, so a stream the guest starts at once is decided
+ * at its own request. It never asks the system for anything the output could
+ * not already do, and it does not touch the microphone: the application closes
  * the microphone through set_microphone. */
 typedef int (*kernarium_runtime_set_audio_background_function)(int mode);
 
