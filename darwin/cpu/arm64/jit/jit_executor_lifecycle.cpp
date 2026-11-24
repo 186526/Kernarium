@@ -27,9 +27,16 @@ JitExecutor::Implementation::Implementation(
 )
     : cache_lease_{std::move(lease)}, geometry_{cache_lease_.geometry()},
       block_cache_{std::make_unique<BlockCache>(geometry_.cache_sets)},
-      fallback_saved_guest_words_{
-          std::make_shared_for_overwrite<SavedGuestWordSet[]>(
-              geometry_.cache_sets)},
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+      saved_words_capacity_{diagnostic_table_capacity(
+          diagnostics.saved_word_capacity,
+          geometry_.saved_guest_word_bytes() / sizeof(std::uint32_t))},
+#else
+      saved_words_capacity_{geometry_.saved_guest_word_bytes() /
+                            sizeof(std::uint32_t)},
+#endif
+      saved_words_{std::make_unique_for_overwrite<std::uint32_t[]>(
+          saved_words_capacity_)},
       empty_link_{.guest_pc = 1},
 #if UML_JIT_RUNTIME_DIAGNOSTICS
       links_{diagnostic_table_capacity(diagnostics.direct_link_capacity,

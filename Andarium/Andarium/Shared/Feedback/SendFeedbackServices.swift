@@ -30,6 +30,8 @@ struct SendFeedbackServices {
         SendFeedbackComposer.present
     /// What the sheet asks of the file system for a picked file.
     var files = SendFeedbackFileSystem()
+    /// Where the installation method last chosen is kept: the application's defaults.
+    var installPreference = SendFeedbackInstallPreference()
     /// The virtual machine's display as it is now.
     var captureScreen: @MainActor (AppModel) -> UIImage? = { $0.driver?.captureGuestDisplay() }
     /// The PNG of a screenshot, made off the main thread before the sheet's folder is asked for its path.

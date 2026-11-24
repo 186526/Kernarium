@@ -564,6 +564,28 @@ if(UML_ANDROID_OLDAPP_RELEASE AND TARGET uml-darwin-android17)
         RESOURCE_GROUPS cpus:4)
 endif()
 
+# The 32-bit getdents call of an application process (route p0036 of android/lineage-24/patches): a
+# probe application of its own, built for armeabi-v7a only, lists a directory with the old getdents
+# system call (ARM 141) in a child process that inherits the application's seccomp filter, and
+# reports whether the policy let the call through or ended the child with SIGSYS. The release must be
+# built from this repository's route table (the accepted release predates the route and fails the
+# test), and it boots Android with the macOS launcher, so the test is opt-in. The probe's native code
+# is built with the host's clang++ and ld.lld (PATH).
+set(UML_ANDROID_GETDENTS_RELEASE "" CACHE PATH
+    "Installed Android release directory, built with route p0036, that the android-getdents test boots")
+if(UML_ANDROID_GETDENTS_RELEASE AND TARGET uml-darwin-android17)
+    uml_add_integration_test(
+        NAME android-getdents
+        COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/run_android_getdents.py
+            --release ${UML_ANDROID_GETDENTS_RELEASE}
+            --emulator $<TARGET_FILE:uml-darwin-android17>
+        LABELS guest;boot;android
+        TIMEOUT 3600
+        PROCESSORS 4
+        RESOURCE_GROUPS cpus:4)
+endif()
+
 # The guest kernel's vDSO (kernel/common/README.md, arm64 task interface) on
 # Android: the probes of guest-vdso-* run as the shell user, and bionic's own
 # clock_gettime, gettimeofday and time are checked to call the vDSO. The probes

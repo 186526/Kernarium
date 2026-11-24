@@ -6,7 +6,7 @@ A build that sets UML_AOT_DIAGNOSTICS links a second compilation of the same
 source with the counters, the report and the switches the differential test
 drives (set_enabled, set_refill_stress, set_run_hook, reset_stats). The
 compilation every other build links must hold none of them in any
-configuration. The object file is checked for the diagnostics namespace and
+configuration. Its object files are checked for the diagnostics namespace and
 for the strings only the diagnostics compilation has.
 """
 
@@ -21,11 +21,15 @@ FORBIDDEN_STRINGS = (b"DARWIN_UML_AOT_REPORT",)
 REQUIRED_SYMBOLS = ("3aot7enabledEv", "3aot5enterE")
 
 
-def inspect(path: pathlib.Path):
-    symbols = subprocess.run(["/usr/bin/nm", "-g", str(path)], check=True,
-                             stdin=subprocess.DEVNULL, capture_output=True,
-                             text=True).stdout
-    return symbols, path.read_bytes()
+def inspect(paths):
+    symbols = ""
+    content = b""
+    for path in paths:
+        symbols += subprocess.run(
+            ["/usr/bin/nm", "-g", str(path)], check=True,
+            stdin=subprocess.DEVNULL, capture_output=True, text=True).stdout
+        content += path.read_bytes()
+    return symbols, content
 
 
 def check(symbols: str, content: bytes):
@@ -44,11 +48,15 @@ def check(symbols: str, content: bytes):
 
 
 def main(argv) -> int:
-    if len(argv) != 2:
-        print("usage: test_aot_runtime_product.py <aot_runtime.o>",
+    # The runtime is more than one object: a path argument may itself be a
+    # semicolon-separated list, as CMake joins the objects of a target.
+    paths = [pathlib.Path(item) for argument in argv[1:]
+             for item in argument.split(";") if item]
+    if not paths:
+        print("usage: test_aot_runtime_product.py <object>...",
               file=sys.stderr)
         return 2
-    problems = check(*inspect(pathlib.Path(argv[1])))
+    problems = check(*inspect(paths))
     for problem in problems:
         print("FAIL:", problem, file=sys.stderr)
     if not problems:

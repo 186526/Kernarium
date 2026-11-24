@@ -47,6 +47,11 @@ struct SendFeedbackSheet: View {
         static let show = LocalizedStringResource("Show", table: "Feedback")
         static let hideDetails = LocalizedStringResource("Hide app and device details", table: "Feedback")
         static let showDetails = LocalizedStringResource("Show app and device details", table: "Feedback")
+        static let installedWith = LocalizedStringResource("Installed with", table: "Feedback")
+        static let notChosen = LocalizedStringResource("Not chosen", table: "Feedback")
+        static let other = LocalizedStringResource("Other", table: "Feedback")
+        static let installedWithHint = LocalizedStringResource(
+            "Optional. Choose the tool you installed Andarium with.", table: "Feedback")
     }
 
     init(app: AppModel) {
@@ -73,6 +78,8 @@ struct SendFeedbackSheet: View {
                     }
                     Group {
                         subject
+                        Divider().padding(.leading, 20)
+                        installMethodRow
                         Divider().padding(.leading, 20)
                         bodyText
                         if !state.attachments.isEmpty { attachments }
@@ -277,6 +284,53 @@ struct SendFeedbackSheet: View {
         }
         .padding(.horizontal, 20)
         .frame(minHeight: 50)
+    }
+
+    /// How Andarium was installed, a line of the mail's header like Problem: a menu that starts on "Not
+    /// chosen" and never stands between the person and Send.
+    private var installMethodRow: some View {
+        let chosen = model.installMethod
+        let selection = Binding<SendFeedbackInstallMethod?>(
+            get: { model.installMethod }, set: { model.chooseInstallMethod($0) })
+        return HStack(spacing: 8) {
+            Text(Words.installedWith)
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            Menu {
+                Picker(selection: selection) {
+                    Text(Words.notChosen).tag(SendFeedbackInstallMethod?.none)
+                    ForEach(SendFeedbackInstallMethod.allCases, id: \.self) { method in
+                        Self.name(of: method).tag(Optional(method))
+                    }
+                } label: {
+                    Text(Words.installedWith)
+                }
+                .pickerStyle(.inline)
+            } label: {
+                HStack(spacing: 4) {
+                    (chosen.map(Self.name(of:)) ?? Text(Words.notChosen))
+                        .foregroundStyle(chosen == nil ? Color.secondary : Color.primary)
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                }
+                .contentShape(.rect)
+            }
+            .menuOrder(.fixed)
+            .accessibilityLabel(Text(Words.installedWith))
+            .accessibilityValue(chosen.map(Self.name(of:)) ?? Text(Words.notChosen))
+            .accessibilityHint(Text(Words.installedWithHint))
+            .accessibilityIdentifier("feedback-install-method")
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 20)
+        .frame(minHeight: 50)
+    }
+
+    /// A tool's name is its own in every language; "Other" is the one word that is ours.
+    private static func name(of method: SendFeedbackInstallMethod) -> Text {
+        method == .other ? Text(Words.other) : Text(verbatim: method.name)
     }
 
     private var bodyText: some View {
