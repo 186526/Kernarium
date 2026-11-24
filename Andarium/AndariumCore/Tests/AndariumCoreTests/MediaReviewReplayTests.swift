@@ -535,6 +535,23 @@ struct MediaReviewReplayTests {
         #expect(count(sim, .pause, to: Frames.a) == 2, "the second interruption did not pause the Play in flight")
     }
 
+    /// Soak 51M: the wait of a woken guest for its output ends with the
+    /// return to the front, so an interruption in front owes no Pause for the
+    /// Play that the wake sent.
+    @Test func soak51TheReturnEndsTheWaitForTheOutputOfTheWakesPlay() {
+        let sim = replay([.aBuffer, .started, .beginSpace, .spaceRunning, .enterBackground, .cmdPlay, .resumeReturns,
+                          .enterForeground, .intBegan])
+        #expect(count(sim, .play, to: Frames.a) == 1)
+    }
+
+    /// Soak 52M: the wait for the output of a wake's Play is `remoteStartWait`
+    /// of the wake, even when the process was late and the timer that ends it
+    /// has not been looked at.
+    @Test func soak52ALatePlayInFlightIsNoPlayInFlightAnyMore() {
+        let sim = replay([.aTitle, .started, .enterBackground, .intBegan, .cmdPlay, .resumeReturns, .suspend700, .intBegan])
+        #expect(count(sim, .pause, to: Frames.a) == 1, "a Pause went out for a Play whose wait was long over")
+    }
+
     // MARK: Found by the long random walks
 
     @Test func soakAPauseAskedTwiceWhileTheGuestWakesGoesOutOnce() {

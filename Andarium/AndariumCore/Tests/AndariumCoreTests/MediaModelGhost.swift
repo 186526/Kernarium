@@ -283,6 +283,9 @@ extension Sim {
             ghost.debts.removeAll()
         case .some(.cmdNext), .some(.cmdSkip):
             ghost.userPlay = true
+        case .some(.enterForeground):
+            // The wait of a woken guest for its output ends with the return.
+            ghost.playSent = nil
         case .some(.enterBackground):
             // A recovery that waited for a foreground does not outlive it.
             if before.front { ghost.endedYes = false }

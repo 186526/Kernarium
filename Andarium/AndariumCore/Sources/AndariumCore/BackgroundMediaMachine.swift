@@ -242,6 +242,12 @@ struct BackgroundMediaMachine {
         case interruption(package: String)
     }
 
+    /// The Play that went out when a wake completed.
+    struct PlayedWake: Equatable, Sendable {
+        var package: String
+        var at: Double
+    }
+
     enum WakeStage: Equatable, Sendable {
         /// The guest is coming back. `queue` is what the person asked and
         /// `autoPlay` the interruption's Play; both go out when it is back.
@@ -250,8 +256,10 @@ struct BackgroundMediaMachine {
         /// guest, and the commands behind it never go out.
         case resuming(startedEarly: Bool, queue: [PendingCommand], autoPlay: Recovery?, cancelled: Bool)
         /// The commands went out; the output has `remoteStartWait`. `played`
-        /// names the session a Play went out to, which is about to play.
-        case waitingForOutput(played: String?)
+        /// is the Play that went out, and its session is about to play for as
+        /// long as that wait lasts, a timer that has not been looked at yet
+        /// included.
+        case waitingForOutput(played: PlayedWake?)
     }
 
     /// What an interruption's end may do, and the one place it is recorded.
@@ -1084,14 +1092,14 @@ struct BackgroundMediaMachine {
                 quiesceFromWaking(reason: "media did not start")
                 return
             }
-            var played: String?
+            var played: PlayedWake?
             if let autoPlay, recoveryStands(autoPlay), media.cardIsKept(at: now),
                send(.play, to: autoPlay.target.package) {
-                played = autoPlay.target.package
+                played = PlayedWake(package: autoPlay.target.package, at: now)
             }
             for queued in queue {
                 let plays = NowPlayingPlan.op(for: queued.command, state: media, now: now) == .play
-                if send(queued.command, to: queued.package), plays { played = queued.package }
+                if send(queued.command, to: queued.package), plays { played = PlayedWake(package: queued.package, at: now) }
             }
             if played != nil {
                 run = .backgroundWaking(stage: .waitingForOutput(played: played), origin: origin, generation: wake, resuming: resuming)
@@ -1584,7 +1592,8 @@ struct BackgroundMediaMachine {
                 if let session, env.mode.passesMediaThrough {
                     // A guest woken for a Play that went out has a playback in
                     // flight to pause, whoever asked for it.
-                    if wasActive || played == session.package {
+                    let inFlight = played.map { $0.package == session.package && now - $0.at <= Self.remoteStartWait } ?? false
+                    if wasActive || inFlight {
                         send(.pause, to: session.package)
                         if session.package != personPaused { armed = Target(package: session.package, run: runGeneration) }
                     }
