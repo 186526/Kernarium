@@ -137,15 +137,46 @@ struct MediaReviewReplayTests {
         #expect(count(interrupted, .pause) == 0)
     }
 
-    @Test func codexI9AnInterruptionThatEndedBehindTheEdgeLongAgoPlaysNothingAtTheReturn() {
+    /// OQ4: playback resumes whenever the system says it should, however long
+    /// the interruption lasted. The claim and the card stand for as long as the
+    /// interruption does, in front and behind the edge; the ten minutes are an
+    /// ordinary pause's. What never played is nothing to resume.
+    @Test func oq4AnInterruptionThatEndedBehindTheEdgeLongAgoStillPlaysAtTheReturn() {
         var sim = replay([.aPlay, .started, .enterBackground, .intBegan, .wait700, .intEndedYes, .enterForeground])
-        // The settle is not made into a recovery that waits for the resume.
-        if case .awaitingForegroundResume = sim.machine.interruption { Issue.record("an expired card was turned into a recovery") }
+        // The settle is made into a recovery that waits for the resume.
+        if case .awaitingForegroundResume = sim.machine.interruption {} else { Issue.record("the held card was not made a recovery") }
         let applied = sim.apply(.resumeReturns)
         #expect(applied)
-        #expect(count(sim, .play) == 0)
+        #expect(count(sim, .play, to: Frames.a) == 1)
+        // A session that said it played, and that the interruption paused, is
+        // resumed as well: the claim is the interruption's, not the sound's.
         let neverSounded = replay([.aPlay, .intBegan, .enterBackground, .intEndedYes, .enterForeground, .resumeReturns])
-        #expect(count(neverSounded, .play) == 0)
+        #expect(count(neverSounded, .play, to: Frames.a) == 1)
+    }
+
+    @Test func oq4AnInterruptionThatEndedBehindTheEdgeLongAgoWakesTheGuestAndPlays() {
+        var sim = replay([.aPlay, .started, .enterBackground, .intBegan, .wait700, .intEndedYes, .wait06])
+        let applied = sim.apply(.resumeReturns)
+        #expect(applied)
+        #expect(count(sim, .play, to: Frames.a) == 1)
+    }
+
+    @Test func oq4AnInterruptionOf700SecondsInFrontPlaysWhenItEnds() {
+        let sim = replay([.aPlay, .started, .intBegan, .aPause, .wait700, .intEndedYes])
+        #expect(count(sim, .play, to: Frames.a) == 1)
+    }
+
+    @Test func oq4TheCardOfAnInterruptedSessionStandsForAsLongAsTheInterruptionDoes() {
+        let held = replay([.aPlay, .started, .intBegan, .aPause, .wait700, .wait700])
+        #expect(held.machine.media.cardIsKept(at: held.now))
+        // An ordinary pause keeps its card ten minutes, and an interruption that
+        // ended without advising to resume is an ordinary pause from its end.
+        let ordinary = replay([.aPlay, .started, .aPause, .wait700])
+        #expect(!ordinary.machine.media.cardIsKept(at: ordinary.now))
+        let declined = replay([.aPlay, .started, .intBegan, .aPause, .wait700, .intEndedNo])
+        #expect(!declined.machine.media.cardIsKept(at: declined.now))
+        let later = replay([.aPlay, .started, .intBegan, .aPause, .intEndedNo, .wait700])
+        #expect(!later.machine.media.cardIsKept(at: later.now))
     }
 
     @Test func codexI10AGraceThatEndsAlwaysDeliversItsQuiesce() {
@@ -364,10 +395,10 @@ struct MediaReviewReplayTests {
         #expect(ended(sim, Frames.b) == 1)
     }
 
-    @Test func foundARecoveryWhoseCardExpiresWhileTheResumeRunsPlaysNothing() {
-        // The card is kept when the guest returns and gone a few seconds later,
-        // inside the age the recovery may have: the resume's completion looks
-        // at the card again.
+    @Test func foundARecoveryKeepsItsCardWhileTheResumeRuns() {
+        // The interruption held the card, so that the card that would have
+        // expired a few seconds after the guest returned stands: the resume's
+        // completion plays.
         var sim = replay([.aPlay, .started, .enterBackground, .intBegan])
         sim.now += 597
         for event in [Ev.intEndedYes, .enterForeground] {
@@ -377,7 +408,7 @@ struct MediaReviewReplayTests {
         sim.now += 4
         let applied = sim.apply(.resumeReturns)
         #expect(applied)
-        #expect(count(sim, .play) == 0)
+        #expect(count(sim, .play) == 1)
         #expect(sim.violations.isEmpty, "\(sim.violations)")
     }
 
@@ -398,19 +429,6 @@ struct MediaReviewReplayTests {
         withKnownIssue("open: the quiesce owed to an outstanding resume has no deadline (I10, unbounded wait)") {
             #expect(quiesces(sim) == 1, "no quiesce for the restarted guest 15 s after the restart")
             #expect(sim.world.guestSuspended)
-        }
-    }
-
-    /// Codex's foreground interruption: A plays, the interruption pauses it,
-    /// Android reports PAUSED, 700 s pass, and the interruption ends advising
-    /// to resume. The card is long gone: no Play. Waiting for OQ4 (what an
-    /// interruption longer than ten minutes does), not a defect of the
-    /// machine as built; the oracle exempts this path for the same reason.
-    @Test func openOQ4AnInterruptionOf700SecondsInFrontPlaysNothingWhenItEnds() {
-        let sim = run([.aPlay, .started, .intBegan, .aPause, .wait700, .intEndedYes])
-        #expect(sim.violations.isEmpty, "\(sim.violations)")
-        withKnownIssue("waiting for OQ4: an interruption longer than 10 minutes, in front, ends with a Play") {
-            #expect(count(sim, .play) == 0, "a Play went out 700 s after the interruption began")
         }
     }
 

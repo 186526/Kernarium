@@ -88,6 +88,11 @@ struct Ghost {
     var cardPackage: String?
     var cardAt = -1e9
     var debts: [Debt] = []
+    /// The session an interruption that paused it still holds (its claim and
+    /// its card stand for as long as the interruption does), and whether the
+    /// interruption ended advising to resume while it held it.
+    var held: String?
+    var heldAtEnd = false
 
     static let duration = 3_600_000.0
     static let soundWindow = 3.0
@@ -120,7 +125,9 @@ struct Ghost {
 
     /// Whether the session `package` still has its card at `now`.
     func cardKept(for package: String, at now: Double) -> Bool {
-        cardPackage == package && now - cardAt <= Self.cardRetention + Self.soundWindow + 0.5
+        if held == package { return true }
+        if heldAtEnd, endedYes, frame?.package == package { return true }
+        return cardPackage == package && now - cardAt <= Self.cardRetention + Self.soundWindow + 0.5
     }
 }
 
@@ -194,17 +201,42 @@ extension Sim {
                 // offers a Pause, whoever paused it before (the frame may not
                 // have said so yet); what it may play again is another matter.
                 ghost.debts.append(Debt(package: frame.package, kind: .interruption, needs: .pause, since: now, undeliverable: false))
+                // What the interruption paused it holds, unless the person had.
+                ghost.held = ghost.personPaused ? nil : frame.package
+            } else if wasLive, before.env.mode == .media, before.ghost.evidence(at: before.now), let frame = ghost.frame {
+                // A session that offers no Pause is paused by the quiesce of a
+                // guest behind the edge; it is held all the same.
+                ghost.held = ghost.personPaused ? nil : frame.package
+            } else {
+                // An interruption that overtakes an end still waiting inherits
+                // its claim; one that begins with nothing to pause has none.
+                // The person's Play that the interruption overtakes is what its
+                // end plays (the machine arms it from the wake's queue).
+                let waiting = before.ghost.heldAtEnd && before.ghost.endedYes
+                if waiting {
+                    ghost.held = before.ghost.frame?.package
+                } else if before.ghost.userPlay, !ghost.personPaused {
+                    ghost.held = ghost.frame?.package
+                } else {
+                    ghost.held = nil
+                }
             }
+            ghost.heldAtEnd = false
         case .some(.intEndedYes):
             if ghost.beganSinceStart {
                 ghost.endedYes = true
                 ghost.endedAt = now
             }
+            // A second end changes nothing of a recovery already waiting.
+            ghost.heldAtEnd = ghost.held != nil || (before.ghost.heldAtEnd && before.ghost.endedYes)
+            ghost.held = nil
             // An interruption that ends advising to resume before its Pause
             // was sent paused nothing: what is still owed is not paid.
             ghost.debts.removeAll { $0.kind == .interruption }
         case .some(.intEndedNo):
             ghost.endedYes = false
+            ghost.held = nil
+            ghost.heldAtEnd = false
         case .some(.routeLost):
             ghost.cancelSinceBegan = true
             if wasLive, before.ghost.evidence(at: before.now) {
@@ -246,11 +278,24 @@ extension Sim {
             ghost.userPlay = true
         case .some(.enterBackground):
             // A recovery that waited for a foreground does not outlive it.
-            ghost.endedYes = false
+            if before.front { ghost.endedYes = false }
         case .some(.restart), .some(.end), .some(.start), .some(.terminate):
             let alive = event == .restart ? wasLive : event == .start
             ghostReset()
             ghost.live = alive
+        default:
+            break
+        }
+        // Who ends an interruption's claim: the person's command, the route,
+        // and (in the frames) another session or a playback that begins afresh.
+        switch event {
+        case .some(.routeLost), .some(.cmdPause), .some(.cmdStop), .some(.cmdToggle), .some(.cmdPlay):
+            ghost.held = nil
+            ghost.heldAtEnd = false
+        case .some(.enterBackground):
+            // An edge ends the claim of a recovery that waited for the front
+            // (a wake that already began carries its Play on).
+            if before.front { ghost.heldAtEnd = false }
         default:
             break
         }
@@ -314,6 +359,8 @@ extension Sim {
             ghost.renewedAt = -1e9
             ghost.cardPackage = nil
             ghost.debts.removeAll()
+            ghost.held = nil
+            ghost.heldAtEnd = false
             return
         }
         let old = ghost.frame
@@ -336,6 +383,10 @@ extension Sim {
         }
         // Selecting another session invalidates the card and ends what was
         // owed to the first.
+        if let old, old.package != new.package || (!old.playing && new.playing) {
+            ghost.held = nil
+            ghost.heldAtEnd = false
+        }
         if let old, old.package != new.package {
             ghost.cardPackage = nil
             ghost.debts.removeAll { $0.package == old.package }

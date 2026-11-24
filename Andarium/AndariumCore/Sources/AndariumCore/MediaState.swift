@@ -374,6 +374,9 @@ public struct MediaState: Equatable, Sendable {
     public private(set) var output = OutputState()
     public private(set) var evidence = ActiveEvidence.none
     public private(set) var card = CardRetention.none
+    /// The session an interruption holds: its card stands for as long as the
+    /// interruption does, however long that is. Set by the machine.
+    public internal(set) var held: String?
     public private(set) var position: PlaybackPosition?
     public private(set) var androidClock: AndroidClock?
     /// When a frame last said something new of media that plays: the session
@@ -405,6 +408,7 @@ public struct MediaState: Equatable, Sendable {
     public func cardIsKept(at now: Double) -> Bool {
         guard let session, MediaRule.mediaRefusal(of: session) == nil else { return false }
         if isPlayingNow(at: now) { return true }
+        if held == session.package { return true }
         switch card {
         case .none:
             return false

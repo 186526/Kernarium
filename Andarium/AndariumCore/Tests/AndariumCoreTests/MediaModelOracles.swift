@@ -146,9 +146,10 @@ enum Oracles {
         if sim.now - ghost.endedAt > Ghost.recoveryAge {
             sim.fail("I9: Play (\(cause)) \(sim.now - ghost.endedAt) s after the interruption ended")
         }
-        // A Play that waited (a settle, a resume) is for a card still kept;
-        // one at the end itself, to a guest awake, needs none.
-        if cause != "intEndedYes", !ghost.cardKept(for: play.1, at: sim.now) {
+        // A Play is for a card that stands: kept, or held by the interruption
+        // that paused it (however long that lasted: playback resumes whenever
+        // the system says it should, in front or behind the edge).
+        if !ghost.cardKept(for: play.1, at: sim.now) {
             sim.fail("I9: Play (\(cause)) with the card of \(play.1) expired")
         }
     }
@@ -161,7 +162,7 @@ enum Oracles {
         guard effects.contains(where: { if case .resumeGuest = $0 { return true }; return false }),
               !before.front, !sim.front, before.world.guestSuspended
         else { return }
-        guard let package = sim.ghost.frame?.package, sim.ghost.cardKept(for: package, at: sim.now) else {
+        guard let package = sim.ghost.frame?.package, before.ghost.cardKept(for: package, at: before.now) else {
             sim.fail("I14: the guest was woken for a session whose card is not kept")
             return
         }

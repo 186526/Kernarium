@@ -22,7 +22,10 @@ import Foundation
 /// - An interruption pauses what plays now (current evidence, `MediaState`),
 ///   quiesces a guest kept behind the edge, and its end may play the same
 ///   session again if the end is recent (`recoveryAge`) and its card is still
-///   kept; a Pause or Stop by the person, a route loss, a new interruption,
+///   kept (an interruption that is outstanding holds the card for as long as
+///   it lasts, in front and behind the edge, so that playback resumes
+///   whenever the system says it should; the ten minutes are an ordinary
+///   pause's); a Pause or Stop by the person, a route loss, a new interruption,
 ///   another session or the next background edge ends that, and no Play goes
 ///   out for an interruption that paused nothing.
 /// - A route loss must end playback whatever the session offers: Pause when
@@ -362,6 +365,25 @@ struct BackgroundMediaMachine {
         }
     }
 
+    /// The session an interruption holds while it lasts, or its recovery
+    /// waits (an interruption that ended and whose Play is still on its way):
+    /// the interruption keeps its claim and the card past the retention of an
+    /// ordinary pause, because playback resumes whenever the system says it
+    /// should, however long the interruption was.
+    var heldPackage: String? {
+        switch interruption {
+        case .interrupted(let target):
+            return target.run == runGeneration ? target.package : nil
+        case .settlingBackground(let recovery), .awaitingForegroundResume(let recovery, _):
+            return recovery.target.run == runGeneration ? recovery.target.package : nil
+        case .none:
+            if case .backgroundWaking(.resuming(_, _, let autoPlay?, _), _, _, _) = run, autoPlay.target.run == runGeneration {
+                return autoPlay.target.package
+            }
+            return nil
+        }
+    }
+
     /// Whether the guest's output counts: the guest runs, or is about to.
     var guestLiveForAudio: Bool {
         switch run {
@@ -478,6 +500,7 @@ struct BackgroundMediaMachine {
         case .look: syncBackgroundMedia()
         }
         payUnpaid()
+        media.held = heldPackage
         let effects = out
         out = []
         return effects
@@ -1230,12 +1253,14 @@ struct BackgroundMediaMachine {
         switch run {
         case .foreground(.awake, .none), .backgroundMedia:
             send(command, to: session.package)
-        case .backgroundWaking(.resuming(let startedEarly, var queue, let autoPlay, var cancelled), let origin, let wake, let resuming):
+        case .backgroundWaking(.resuming(let startedEarly, var queue, var autoPlay, var cancelled), let origin, let wake, let resuming):
             // A wake that was ended takes nothing more, but a Play brings it back.
             if cancelled != nil, !plays { return }
             if plays {
                 // What the person asks last stands: the Pause or Stop before
-                // it is not sent.
+                // it is not sent, and the Play that an interruption's end had
+                // waiting is the person's now.
+                autoPlay = nil
                 cancelled = nil
                 queue.removeAll { $0.command == .pause || $0.command == .stop }
             }
@@ -1537,7 +1562,19 @@ struct BackgroundMediaMachine {
         // An end that advises to resume pays nothing that is still owed.
         let unsent = shouldResume && dropOwedInterruptionPause()
         guard case .interrupted(let target) = interruption else {
-            if case .settlingBackground = interruption, !shouldResume { cancelInterruption() }
+            if !shouldResume {
+                switch interruption {
+                case .settlingBackground, .awaitingForegroundResume: cancelInterruption()
+                case .none, .interrupted: break
+                }
+                // The Play that waits in a wake for it is no longer wanted.
+                if case .backgroundWaking(.resuming(let early, let queue, .some, let cancelled), let origin, let wake, let resuming) = run {
+                    let idle = queue.isEmpty && cancelled == nil
+                    run = .backgroundWaking(
+                        stage: .resuming(startedEarly: early, queue: queue, autoPlay: nil, cancelled: idle ? Cancelled(pause: nil) : cancelled),
+                        origin: origin, generation: wake, resuming: resuming)
+                }
+            }
             return
         }
         guard shouldResume, target.run == runGeneration, !unsent else {
