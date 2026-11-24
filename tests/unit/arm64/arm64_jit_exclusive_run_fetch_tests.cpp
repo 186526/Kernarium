@@ -169,26 +169,35 @@ void a_span_that_holds_its_store_is_never_extended() {
   require(two.count == 3U && two.highest == origin + 2U * 4U);
 }
 
-void the_span_stops_at_the_page_of_the_load() {
-  /* A compare-retry whose load is one of the page's last three words and
-   * whose store and retry lie on the next page: the words of the load's page
-   * alone give the ordinary span, which ends at the branch, and nothing past
-   * the branch is read. */
+void the_span_reaches_into_the_next_page() {
+  /* A compare-retry whose load is one of a page's last three words and whose
+   * store and retry lie on the next page: the span reads on across the
+   * boundary to the retry, and no further. */
   const std::vector<std::uint32_t> compare_retry{
       load_x3, cmp(true, 3, 4), branch_condition(ne, 12), store_x5, retry_x5};
   for (const unsigned back : {12U, 8U, 4U}) {
     const auto start = origin + page - back;
     const auto span = fetch_span(start, padded(compare_retry));
-    require(span.count == 3U && span.highest == start + 2U * 4U);
+    require(span.count == 5U && span.highest == start + 4U * 4U);
+    require(span.words == compare_retry);
   }
-  /* The store is the page's last word: the retry would lie past it. */
+  /* The store is the page's last word, the retry the first of the next. */
   const auto stored_start = origin + page - 4U * 4U;
   const auto stored = fetch_span(stored_start, padded(compare_retry));
-  require(stored.count == 3U && stored.highest == stored_start + 3U * 4U);
-  /* The whole run in the page: accepted, retry at the page's last word. */
+  require(stored.count == 5U && stored.highest == origin + page);
+  /* The whole run in the page. */
   const auto fit_start = origin + page - 5U * 4U;
   const auto fit = fetch_span(fit_start, padded(compare_retry));
   require(fit.count == 5U && fit.highest == origin + page - 4U);
+  /* A page that cannot be fetched leaves the ordinary span: the load's page
+   * ends the table, so the run's later words are not there. */
+  for (const unsigned back : {12U, 8U, 4U}) {
+    const auto start = origin + page - back;
+    const std::vector<std::uint32_t> one_page(compare_retry.begin(),
+                                              compare_retry.begin() + back / 4U);
+    const auto span = fetch_span(start, one_page);
+    require(span.count == std::min<std::size_t>(3U, back / 4U));
+  }
 }
 
 void a_fetch_that_fails_leaves_the_ordinary_span() {
@@ -255,7 +264,7 @@ int main() {
   other_words_keep_the_ordinary_span();
   a_span_that_holds_its_store_is_never_extended();
   a_pair_run_is_extended_to_its_pair_store();
-  the_span_stops_at_the_page_of_the_load();
+  the_span_reaches_into_the_next_page();
   a_fetch_that_fails_leaves_the_ordinary_span();
   identical_words_give_identical_spans();
   return 0;

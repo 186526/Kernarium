@@ -191,10 +191,11 @@ static_assert(exclusive_run_word_kind(0x1400'0000U) ==
  *    comes;
  *  - the store-exclusive is not among words 1 to 5, which no run of at most
  *    four middles reaches;
- *  - a word, the retry included, lies past the guest page that holds the
- *    load, so the span is a function of one page's words and every executor
- *    fetches the same span for the same words;
- *  - a word cannot be fetched: speculation never raises a fault.
+ *  - a word, the retry included, lies past the page after the one that holds
+ *    the load, so the span is a function of those two pages' words and every
+ *    executor fetches the same span for the same words;
+ *  - a word cannot be fetched, the next page's included: speculation never
+ *    raises a fault, and a run the next page cannot supply stays ordinary.
  *
  * A span that already holds its store-exclusive is never extended.
  */
@@ -220,22 +221,24 @@ exclusive_run_span(std::uint64_t pc, std::span<std::uint32_t> words,
         kind != ExclusiveRunWord::side_exit)
       return ordinary;
   }
-  const std::uint64_t page_end =
-      (pc & ~(page_size - 1U)) + page_size;
+  /* The load's page and the page after it: a run of at most seven words
+   * reaches no further. */
+  const std::uint64_t reach =
+      (pc & ~(page_size - 1U)) + 2U * page_size;
   for (std::size_t index = ordinary;
        index <= maximum_exclusive_run_middles + 1U &&
        index + 1U < words.size();
        ++index) {
     const std::uint64_t address = pc + index * sizeof(std::uint32_t);
     std::uint32_t word{};
-    if (address >= page_end || !fetch(address, word))
+    if (address >= reach || !fetch(address, word))
       return ordinary;
     words[index] = word;
     const auto kind = exclusive_run_word_kind(word);
     if (kind == store_kind) {
       std::uint32_t retry{};
       const std::uint64_t retry_address = address + sizeof(std::uint32_t);
-      if (retry_address >= page_end || !fetch(retry_address, retry))
+      if (retry_address >= reach || !fetch(retry_address, retry))
         return ordinary;
       words[index + 1U] = retry;
       return index + 2U;

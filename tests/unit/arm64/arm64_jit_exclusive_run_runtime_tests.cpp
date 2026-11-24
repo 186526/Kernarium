@@ -50,10 +50,14 @@ struct Reg final {
  */
 class Machine final {
 public:
+  /* `entry_offset` is where the hot sequence starts and `data_offset` the
+   * page of its data, for a sequence that straddles the first page's end. */
   Machine(unsigned long generation, std::uint64_t base, bool hold,
-          std::size_t pages = 4)
+          std::size_t pages = 4, std::uint64_t entry_offset = 0,
+          std::uint64_t data_offset = page)
       : backing_{pages}, mapping_{generation, base, backing_, pages},
-        generation_{generation}, base_{base}, hold_{hold} {
+        generation_{generation}, base_{base}, entry_offset_{entry_offset},
+        data_offset_{data_offset}, hold_{hold} {
     backing_.put32(holder_offset, load_exclusive(3, false, 3, 7));
     backing_.put32(holder_offset + 4, system_call);
   }
@@ -66,7 +70,9 @@ public:
     code(offset, std::span{words.begin(), words.size()});
   }
   [[nodiscard]] std::uint64_t base() const { return base_; }
-  [[nodiscard]] std::uint64_t data() const { return base_ + page; }
+  [[nodiscard]] std::uint64_t entry() const { return base_ + entry_offset_; }
+  [[nodiscard]] std::uint64_t entry_offset() const { return entry_offset_; }
+  [[nodiscard]] std::uint64_t data() const { return base_ + data_offset_; }
   void put(std::uint64_t address, std::uint64_t value) {
     backing_.put64(address - base_, value);
   }
@@ -124,6 +130,8 @@ private:
   JitMapping mapping_;
   unsigned long generation_;
   std::uint64_t base_;
+  std::uint64_t entry_offset_;
+  std::uint64_t data_offset_;
   bool hold_;
   arm64::JitExecutor executor_;
   arm64::JitExecutor holder_;
@@ -178,13 +186,13 @@ void build(Machine &machine, const Case &c, std::uint64_t memory_value) {
   std::vector<std::uint32_t> words(c.shape->words.begin(),
                                    c.shape->words.begin() + c.shape->length);
   words.resize(16, system_call);
-  machine.code(0, words);
+  machine.code(machine.entry_offset(), words);
   machine.put(machine.data(), memory_value);
 }
 
 [[nodiscard]] arm64::CpuState initial(const Machine &machine, const Case &c,
                                       bool exit_path) {
-  auto cpu = start(machine.base(), {});
+  auto cpu = start(machine.entry(), {});
   cpu.registers[c.shape->base] = machine.data();
   for (const auto &reg : c.registers)
     cpu.registers[reg.index] = reg.value;
@@ -229,7 +237,7 @@ void exit_path(Machine &machine, const Case &c) {
   auto cpu = before;
   std::size_t executed = 0;
   require(machine.block(cpu, executed) == EngineEvent::continued);
-  require(executed == 1U && cpu.pc == machine.base() + 4U);
+  require(executed == 1U && cpu.pc == machine.entry() + 4U);
   require(cpu.exclusive_size == (std::size_t{1} << c.shape->size));
   require(cpu.nzcv == before.nzcv);
   for (unsigned index = 0; index < 31U; ++index) {
@@ -260,6 +268,28 @@ void hot_shapes_fuse_and_roll_back(bool tracked) {
     success_path(machine, c);
     exit_path(machine, c);
     machine.end();
+  }
+}
+
+/*
+ * Every hot sequence with a page boundary after each of its words: the block
+ * reads on into the next page and runs the sequence whole, the exit path
+ * discards it, and both variants agree.
+ */
+void sequences_straddle_a_page(bool tracked) {
+  unsigned long generation = tracked ? 10'470U : 10'465U;
+  for (const auto &c : cases()) {
+    for (std::size_t before = 1; before < c.shape->length; ++before) {
+      const auto base =
+          std::uint64_t{0x2c0'0000U} + 0x20'0000U * (generation % 5U);
+      const auto entry = page - before * 4U;
+      Machine machine{generation++, base, tracked, 4, entry, 2U * page};
+      machine.begin();
+      success_path(machine, c);
+      exit_path(machine, c);
+      success_path(machine, c);
+      machine.end();
+    }
   }
 }
 
@@ -970,6 +1000,7 @@ int main() {
   require(arm64::set_jit_cache_budget(256U * 1024U * 1024U, 10));
   for (const bool tracked : {false, true}) {
     hot_shapes_fuse_and_roll_back(tracked);
+    sequences_straddle_a_page(tracked);
     interior_store_entries_are_ordinary_code(tracked);
     recursive_lock_makes_progress(tracked);
     incoming_flags_under_scratch_pressure(tracked);
