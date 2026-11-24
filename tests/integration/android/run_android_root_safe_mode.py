@@ -265,12 +265,20 @@ def check_release(release: pathlib.Path) -> None:
 
 def grant_shell_su(guest: Launch) -> str:
     """Grants root to Shell in the Magisk app as the person does: the Superuser tab, Grant Superuser, then the Shell entry. Magisk keeps
-    the answer in its database. Returns what `su -c id` printed once it gives root."""
-    guest.shell(f"am start -W -n {MAGISK_PACKAGE}/com.topjohnwu.magisk.ui.MainActivity", 90)
-    for label, what in (("Superuser", "the Superuser tab"), ("Grant Superuser", "the Grant Superuser button"),
-                        ("Shell", "the Shell entry")):
-        guest.tap_node(lambda rid, text, label=label: text == label, UI_SECONDS, what)
+    the answer in its database. The app is opened again when a start right after the restart did not bring it to the front. Returns what
+    `su -c id` printed once it gives root."""
+    for attempt in range(3):
+        guest.shell(f"am start -W -n {MAGISK_PACKAGE}/com.topjohnwu.magisk.ui.MainActivity", 90)
+        try:
+            guest.tap_node(lambda rid, text: text == "Superuser", 45, "the Superuser tab")
+            break
+        except Failure:
+            if attempt == 2:
+                raise
+            print("     the app did not come to the front; it is opened again")
+    for label, what in (("Grant Superuser", "the Grant Superuser button"), ("Shell", "the Shell entry")):
         time.sleep(2)
+        guest.tap_node(lambda rid, text, label=label: text == label, UI_SECONDS, what)
     deadline = time.monotonic() + 60
     output = ""
     while time.monotonic() < deadline:
