@@ -28,8 +28,10 @@ public enum EntitlementNotice: Equatable, Sendable {
     }
 
     /// The page of the project's wiki about sideloading, which the button
-    /// opens.
-    public static let guideURL = URL(string: "https://github.com/imxieyi/Kernarium/wiki/Sideloading")!
+    /// opens, below the project's own address.
+    public static let guidePage = "wiki/Sideloading"
+
+    public static func guideURL(in project: URL) -> URL { project.appending(path: guidePage) }
 
     public static var buttonLabel: String { String(localized: "How to fix", bundle: .module) }
     public static var buttonHint: String { String(localized: "Opens the sideloading notes on GitHub.", bundle: .module) }
@@ -52,15 +54,15 @@ public enum EntitlementNotice: Equatable, Sendable {
         switch self {
         case .increasedMemoryLimit:
             String(
-                localized: "iOS gives this copy of Andarium less memory on this \(deviceName), so Android gets less memory and iOS may close Andarium while the virtual machine runs. Reinstalling with a tool that keeps \(MemoryCapability.increasedMemoryLimit.name) fixes this.",
+                localized: "Android gets less memory on this \(deviceName), and iOS is more likely to close Andarium while it runs.",
                 bundle: .module)
         case .extendedVirtualAddressing:
             String(
-                localized: "This copy of Andarium has little address space on this \(deviceName), so the virtual machine can have only a little memory. \(MemoryCapability.extendedVirtualAddressing.name) needs a paid Apple developer account.",
+                localized: "This \(deviceName) limits the virtual machine to a small amount of memory and may stop it from starting. Enabling it needs a paid Apple Developer account or certificate.",
                 bundle: .module)
         case .both:
             String(
-                localized: "This copy of Andarium lacks \(MemoryCapability.increasedMemoryLimit.name) and \(MemoryCapability.extendedVirtualAddressing.name). On this \(deviceName) the virtual machine can have only a little memory, and iOS may close Andarium while it runs. Reinstalling with a paid Apple developer account fixes both.",
+                localized: "This \(deviceName) limits the virtual machine to a small amount of memory, and iOS is more likely to close Andarium while it runs.",
                 bundle: .module)
         }
     }

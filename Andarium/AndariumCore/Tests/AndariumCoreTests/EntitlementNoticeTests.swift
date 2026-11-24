@@ -31,20 +31,16 @@ private enum Say {
     }
 
     static func text(_ notice: EntitlementNotice, device: String, in language: String) -> String {
-        let iml = MemoryCapability.increasedMemoryLimit.name
-        let eva = MemoryCapability.extendedVirtualAddressing.name
-        return switch notice {
+        switch notice {
         case .increasedMemoryLimit:
-            resource(
-                "iOS gives this copy of Andarium less memory on this \(device), so Android gets less memory and iOS may close Andarium while the virtual machine runs. Reinstalling with a tool that keeps \(iml) fixes this.",
-                in: language)
+            resource("Android gets less memory on this \(device), and iOS is more likely to close Andarium while it runs.", in: language)
         case .extendedVirtualAddressing:
             resource(
-                "This copy of Andarium has little address space on this \(device), so the virtual machine can have only a little memory. \(eva) needs a paid Apple developer account.",
+                "This \(device) limits the virtual machine to a small amount of memory and may stop it from starting. Enabling it needs a paid Apple Developer account or certificate.",
                 in: language)
         case .both:
             resource(
-                "This copy of Andarium lacks \(iml) and \(eva). On this \(device) the virtual machine can have only a little memory, and iOS may close Andarium while it runs. Reinstalling with a paid Apple developer account fixes both.",
+                "This \(device) limits the virtual machine to a small amount of memory, and iOS is more likely to close Andarium while it runs.",
                 in: language)
         }
     }
@@ -86,10 +82,6 @@ struct EntitlementNoticeTests {
         let eva = MemoryCapability.extendedVirtualAddressing.name
         #expect(Say.title(.increasedMemoryLimit, in: language).contains(iml))
         #expect(Say.title(.extendedVirtualAddressing, in: language).contains(eva))
-        #expect(Say.text(.increasedMemoryLimit, device: "iPhone", in: language).contains(iml))
-        #expect(Say.text(.extendedVirtualAddressing, device: "iPhone", in: language).contains(eva))
-        let both = Say.text(.both, device: "iPad", in: language)
-        #expect(both.contains(iml) && both.contains(eva))
     }
 
     @Test(arguments: Say.languages)
@@ -133,9 +125,8 @@ struct EntitlementNoticeTests {
     }
 
     @Test func theButtonOpensTheSideloadingPageOfTheProjectWiki() {
-        #expect(EntitlementNotice.guideURL.scheme == "https")
-        #expect(EntitlementNotice.guideURL.host == "github.com")
-        #expect(EntitlementNotice.guideURL.path.hasSuffix("/wiki/Sideloading"))
+        let project = URL(string: "https://example.com/owner/project")!
+        #expect(EntitlementNotice.guideURL(in: project).absoluteString == "https://example.com/owner/project/wiki/Sideloading")
     }
 
     @Test func aHostStatesWhatItsSigningGave() {

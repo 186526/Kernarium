@@ -111,7 +111,8 @@ struct EntitlementNoticeScreenTests {
         var opened: [URL] = []
         model.openAddress = { opened.append($0) }
         model.openSideloadingGuide()
-        #expect(opened == [EntitlementNotice.guideURL])
+        #expect(opened == [EntitlementNotice.guideURL(in: InfoSheet.projectURL)])
+        #expect(opened.first?.absoluteString == "https://github.com/imxieyi/Kernarium/wiki/Sideloading")
     }
 
     // MARK: The screens
@@ -140,7 +141,7 @@ struct EntitlementNoticeScreenTests {
         #expect(element(containing: title, in: controller.view) != nil, "the card's title reads \(title)")
         #expect(button(labelled: "Dismiss", in: controller.view) == nil, "the card has no close button")
         #expect(found.accessibilityActivate())
-        #expect(opened == [EntitlementNotice.guideURL], "How to fix reaches the model and the page")
+        #expect(opened == [EntitlementNotice.guideURL(in: InfoSheet.projectURL)], "How to fix reaches the model and the page")
         let start = try #require(button(labelled: "Start", in: controller.view), "Start is on Home")
         #expect(!start.accessibilityTraits.contains(.notEnabled), "Start stays possible")
     }
@@ -169,7 +170,7 @@ struct EntitlementNoticeScreenTests {
         #expect(element(containing: "Installed without two memory capabilities", in: controller.view) != nil)
         #expect(button(labelled: "Dismiss", in: controller.view) == nil, "the card has no close button")
         #expect(found.accessibilityActivate())
-        #expect(opened == [EntitlementNotice.guideURL])
+        #expect(opened == [EntitlementNotice.guideURL(in: InfoSheet.projectURL)])
         let setUp = try #require(button(labelled: "Set up virtual machine", in: controller.view))
         #expect(!setUp.accessibilityTraits.contains(.notEnabled), "setting up stays possible")
     }
