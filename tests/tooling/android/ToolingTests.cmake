@@ -363,6 +363,16 @@ uml_add_tooling_test(
     LABELS android
     TIMEOUT 120)
 
+# The getdents runner without a guest: the probe package (manifest, DEX file, the library built for
+# armv7 when the host has the tools), the verdicts that tell a pass from a kill by the app seccomp
+# policy, and every step against a scripted guest that differs one way at a time.
+uml_add_tooling_test(
+    NAME android17-getdents-runner
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_getdents_runner.py
+    LABELS android
+    TIMEOUT 120)
+
 # The compass runner without a guest: the wire against the golden frames (the
 # magnetic field records and the 20-byte "ANC3" frame), the oracle of the four
 # mounts and the compass points, the parsers of what the guest prints, its host
