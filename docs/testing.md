@@ -747,7 +747,9 @@ the Acknowledgements resource (`andarium-acknowledgements`), the ignore rule tha
 keeps every developer-owned `*.local.xcconfig` of Andarium out of Git
 (`andarium-local-config-ignore`), Send feedback's receiver setting
 (`andarium-feedback-receiver-setting`: the feature in Debug and Release exactly
-when a receiver is named, and never in the preview), the copy-mode document pickers
+when a receiver is named, and never in the preview), the bug report form's
+installation dropdown (`andarium-install-method-form`: the tools of Send
+feedback's installation picker, in its order), the copy-mode document pickers
 (`andarium-document-pickers`), what any archive of Release must satisfy
 beyond its embedded artifacts (`andarium-release-archive`: the profile link to
 X, the Send feedback receiver, the build host's paths and debug map, test bundles and linked test

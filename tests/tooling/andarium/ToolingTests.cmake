@@ -157,3 +157,15 @@ uml_add_tooling_test(
         --root ${PROJECT_SOURCE_DIR}
     LABELS andarium
     TIMEOUT 60)
+
+# The bug report form's `install` dropdown asks for the tools of Send feedback's
+# installation picker, in its order: the form's suffixes and its one row for a
+# build that is no sideload are the only differences. The fixtures change one
+# thing each.
+uml_add_tooling_test(
+    NAME andarium-install-method-form
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/andarium/test_install_method_form.py
+        --root ${PROJECT_SOURCE_DIR}
+    LABELS andarium
+    TIMEOUT 60)
