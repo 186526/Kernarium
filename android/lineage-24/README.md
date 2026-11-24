@@ -76,7 +76,10 @@ UML implementation. `Build.SOC_MANUFACTURER` and `SOC_MODEL` are `Kernarium` and
   recovery and the ramdisks stay 64-bit, and WebView renderers too (route
   `p0007`). The kernel runs 4 KiB pages only, because Android's 32-bit libraries
   are 4 KiB aligned. ABI support does not lower the minimum installable target
-  SDK; test an older APK with `adb install --bypass-low-target-sdk-block`.
+  SDK; test an older APK with `adb install --bypass-low-target-sdk-block`. Route
+  `p0036` (bionic) allows the old 32-bit `getdents` system call (ARM 141) for
+  application processes, the one line of the app seccomp allowlist that Android
+  17 dropped; nothing else of the policy changes.
 - **Applications.** Settings, Trebuchet, Files, Package Installer, the LineageOS
   WebView, LatinIME, ThemePicker, Messaging for the host's
   [text messages](#text-messages), TalkBack and eSpeak NG
