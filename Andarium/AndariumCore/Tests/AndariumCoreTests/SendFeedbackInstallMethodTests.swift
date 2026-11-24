@@ -14,7 +14,7 @@ struct SendFeedbackInstallMethodTests {
     /// The tools as the picker lists them, and as the mail names each.
     private static let offered: [(SendFeedbackInstallMethod, String)] = [
         (.altStore, "AltStore"), (.sideStore, "SideStore"), (.liveContainer, "LiveContainer"),
-        (.feather, "Feather"), (.plumeImpactor, "Plume Impactor"), (.trollStore, "TrollStore"),
+        (.feather, "Feather"), (.plumeImpactor, "Plume Impactor"),
         (.sideloadly, "Sideloadly"), (.xcode, "Xcode"), (.other, "Other"),
     ]
 
@@ -43,7 +43,7 @@ struct SendFeedbackInstallMethodTests {
         // A kept choice is read by a later release: a value that is renamed or reused would read as another tool.
         #expect(
             SendFeedbackInstallMethod.allCases.map(\.rawValue) == [
-                "altStore", "sideStore", "liveContainer", "feather", "plumeImpactor", "trollStore", "sideloadly", "xcode",
+                "altStore", "sideStore", "liveContainer", "feather", "plumeImpactor", "sideloadly", "xcode",
                 "other",
             ])
     }
@@ -114,8 +114,8 @@ struct SendFeedbackInstallMethodTests {
         defer { clean() }
         let preference = SendFeedbackInstallPreference(defaults: defaults)
         preference.keep(.altStore)
-        preference.keep(.trollStore)
-        #expect(preference.method == .trollStore)
+        preference.keep(.sideloadly)
+        #expect(preference.method == .sideloadly)
         preference.keep(nil)
         #expect(preference.method == nil)
         #expect(defaults.object(forKey: SendFeedbackInstallPreference.key) == nil, "nothing is stored for no choice")
@@ -128,6 +128,15 @@ struct SendFeedbackInstallMethodTests {
         #expect(SendFeedbackInstallPreference(defaults: defaults).method == nil)
         defaults.set(7, forKey: SendFeedbackInstallPreference.key)
         #expect(SendFeedbackInstallPreference(defaults: defaults).method == nil)
+    }
+
+    @Test func aStoredTrollStoreIsReadAsNotChosen() {
+        // The tool cannot install on iOS 26, the application's minimum, so its row is gone; a value an earlier build kept names no tool.
+        let (defaults, clean) = defaults()
+        defer { clean() }
+        defaults.set("trollStore", forKey: SendFeedbackInstallPreference.key)
+        #expect(SendFeedbackInstallPreference(defaults: defaults).method == nil)
+        #expect(SendFeedbackInstallMethod.allCases.map(\.name).contains("TrollStore") == false)
     }
 
     @Test func theChoiceIsStoredUnderTheApplicationsPreferenceKeyAndNowhereElse() {

@@ -103,6 +103,11 @@ class InstallMethodForm(unittest.TestCase):
     def test_the_form_asks_for_the_pickers_tools_in_the_pickers_order(self) -> None:
         self.assertEqual(problems(self.source, self.form), [])
 
+    def test_trollstore_is_in_neither_list(self) -> None:
+        # It cannot install on iOS 26, the application's minimum.
+        self.assertNotIn("TrollStore", picker_names(self.source))
+        self.assertNotIn("TrollStore", form_options(self.form))
+
     def test_a_row_only_the_form_has_is_found(self) -> None:
         form = self.form.replace(
             "        - Other (say which in the next box)\n",
@@ -114,9 +119,9 @@ class InstallMethodForm(unittest.TestCase):
         )
 
     def test_a_tool_the_form_lacks_is_found(self) -> None:
-        form = self.form.replace("        - TrollStore\n", "")
+        form = self.form.replace("        - Sideloadly\n", "")
         self.assertNotEqual(form, self.form)
-        self.assertEqual(problems(self.source, form), ["tools the form does not list: ['TrollStore']"])
+        self.assertEqual(problems(self.source, form), ["tools the form does not list: ['Sideloadly']"])
 
     def test_a_tool_of_the_form_the_picker_lacks_is_found(self) -> None:
         form = self.form.replace("        - Feather\n", "        - Feather\n        - Cydia Impactor\n")

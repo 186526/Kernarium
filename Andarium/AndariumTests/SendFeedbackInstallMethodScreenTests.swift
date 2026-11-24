@@ -170,7 +170,7 @@ struct SendFeedbackInstallMethodScreenTests {
         sheet.form.details = "Every time."
         sheet.sendAnyway()
         sheet.mailFinished(.sent)
-        sheet.chooseInstallMethod(.trollStore)
+        sheet.chooseInstallMethod(.feather)
         #expect(sheet.installMethod == .altStore && fixture.stored == "altStore", "the sent mail keeps its block")
         sheet.close()
         sheet.chooseInstallMethod(.sideloadly)
@@ -243,17 +243,17 @@ struct SendFeedbackInstallMethodScreenTests {
     @Test func theSheetOpensOnTheRememberedToolAndSendNeedsNoChoice() async throws {
         let fixture = fixture()
         defer { fixture.tearDown() }
-        SendFeedbackInstallPreference(defaults: fixture.defaults).keep(.trollStore)
+        SendFeedbackInstallPreference(defaults: fixture.defaults).keep(.feather)
         let lease = try await HostWindow.take()
         defer { lease.give() }
         var shown: SendFeedbackModel?
         let controller = hostSheet(fixture, in: lease, prepare: { shown = $0 })
         let drawn = await eventually {
             controller.view.layoutIfNeeded()
-            return nodes(in: controller.view).first { $0.accessibilityLabel == "Installed with" }?.accessibilityValue == "TrollStore"
+            return nodes(in: controller.view).first { $0.accessibilityLabel == "Installed with" }?.accessibilityValue == "Feather"
         }
         try #require(drawn, "the remembered tool is the sheet's first")
-        #expect(shown?.installMethod == .trollStore)
+        #expect(shown?.installMethod == .feather)
         shown?.close()
     }
 }
