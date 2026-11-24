@@ -2028,6 +2028,15 @@ private:
             sink.running_ = false;
             (void)sink.start();
         }
+        bool interruptedAfterEnd(bool looked) override
+        {
+#if TARGET_OS_IPHONE
+            (void)looked;
+            return sink.interrupted_;
+#else
+            return looked;
+#endif
+        }
 
         ApplePlaybackSink& sink;
         bool mayStart;

@@ -3305,6 +3305,37 @@ void aFinalReleaseGivesBackAMediaClaimThatWentStale()
     }
 }
 
+/* M7 The end of an interruption that the output reads in the same pass as the
+ * end of the host's hold does not leave the idle media output without its
+ * session: the pre-claim of the media mode rests on the interruption as the
+ * end left it. */
+void anEndReadAtTheEndOfTheHoldDoesNotLoseTheIdleMediaClaim()
+{
+    routeComesBack();
+    otherAudioPlaying = false;
+    const auto background = std::make_shared<AudioBackground>();
+    background->setMode(BackgroundMode::media);
+    Stream stream(background);
+    stream.idle(300ms);
+    const auto taken = activations.load();
+    otherAudioPlaying = true;
+    postInterruptionBegan();
+    stream.idle(300ms);
+    otherAudioPlaying = false;
+    check(background->beginHold(), "the host's hold begins");
+    stream.idle(300ms);
+    // The end is queued while the output does not look, and the hold ends
+    // before it does.
+    postInterruptionEnded(true);
+    background->endHold();
+    stream.idle(1000ms);
+    check(activations.load() == taken + 1,
+        "the end of the hold took the session once",
+        std::to_string(activations.load() - taken) + " activations");
+    background->setMode(BackgroundMode::front);
+    stream.idle(300ms);
+}
+
 /* With no argument every test runs; with names, only those (after the first
  * output's), so that one case can be run alone as often as a flaky one needs. */
 int main(int argc, char** argv)
@@ -3360,6 +3391,7 @@ int main(int argc, char** argv)
         {"aRecoveryThatFailsDuringANewerInterruptionLeavesThatInterruptionInForce", aRecoveryThatFailsDuringANewerInterruptionLeavesThatInterruptionInForce},
         {"aRecoveryThePauseCancelledPlaysNothingWhenItIsHandedBack", aRecoveryThePauseCancelledPlaysNothingWhenItIsHandedBack},
         {"aFinalReleaseGivesBackAMediaClaimThatWentStale", aFinalReleaseGivesBackAMediaClaimThatWentStale},
+        {"anEndReadAtTheEndOfTheHoldDoesNotLoseTheIdleMediaClaim", anEndReadAtTheEndOfTheHoldDoesNotLoseTheIdleMediaClaim},
     };
     @autoreleasepool {
         installHooks();

@@ -165,6 +165,13 @@ public:
     /* The output leaves the paused mode under a stream that runs: it starts
      * as the guest's own start would. */
     virtual void restart() = 0;
+    /* Whether the output is interrupted once an end has been acted on;
+     * `looked` is what the look read before it. An output that keeps no such
+     * state of its own leaves the look's answer. */
+    [[nodiscard]] virtual bool interruptedAfterEnd(bool looked)
+    {
+        return looked;
+    }
 };
 
 /* What the plan decides from, all read before anything is done. */
@@ -192,7 +199,7 @@ struct PlanInput final {
  *   a  paused, and not before: end the thread taking the session back,
  *      silence, give the session back;
  *   e  an end of an interruption: acted on as the mode allows (paused takes
- *      nothing back);
+ *      nothing back), and the rows below see the interruption it left;
  *   b  no longer paused under a running stream: start it again;
  *   c  media to front with no stream: give the session back;
  *   d  media, at its edge, with no good claim, no interruption and no other
@@ -221,11 +228,14 @@ public:
             effects.silence();
             claim.release();
         }
+        bool interrupted = in.interrupted;
         if (in.endPending) {
             if (now == BackgroundMode::paused)
                 effects.endWhilePaused(in.resumeAdvised);
             else
                 effects.endInterruption(in.resumeAdvised);
+            // What follows rests on the interruption as the end left it.
+            interrupted = effects.interruptedAfterEnd(interrupted);
         }
         if (before == BackgroundMode::paused &&
             now != BackgroundMode::paused && in.running)
@@ -236,7 +246,7 @@ public:
         bool superseded = false;
         if (now == BackgroundMode::media &&
             (edge || before != BackgroundMode::media) && !claim.good() &&
-            !in.interrupted && !in.otherAudioPlaying) {
+            !interrupted && !in.otherAudioPlaying) {
             superseded = claim.use(false, in.decided) ==
                 session::Acquired::superseded;
         }

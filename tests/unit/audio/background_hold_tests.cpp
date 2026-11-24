@@ -14,6 +14,7 @@
 #include <cstdlib>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <mutex>
 #include <pthread.h>
 #include <stdexcept>
@@ -427,7 +428,14 @@ public:
         log.push_back(advised ? "endPaused(1)" : "endPaused(0)");
     }
     void restart() override { log.push_back("restart"); }
+    bool interruptedAfterEnd(bool looked) override
+    {
+        return endLeavesInterrupted.value_or(looked);
+    }
 
+    // What the interruption is once an end has been acted on, when it is not
+    // what the look read.
+    std::optional<bool> endLeavesInterrupted;
     std::vector<std::string> log;
 };
 
@@ -716,6 +724,33 @@ void aStaleClaimWithNoStreamIsGivenBackInEveryMode()
     require(live.port.releases == 0 && live.claim.held());
 }
 
+/* The pre-claim at the edge that leaves the pause rests on the interruption
+ * as an end read in the same look left it, not as the look found it. An end
+ * that leaves the interruption in force (another app plays, say) claims
+ * nothing, as before. */
+void thePreClaimAtTheEndOfAHoldRestsOnTheInterruptionAnEndLeft()
+{
+    for (const bool endLeavesItInForce : {true, false}) {
+        Rig rig;
+        require(!rig.run(rig.in(BackgroundMode::paused)));
+        rig.effects.log.clear();
+        auto input = rig.in(BackgroundMode::media);
+        input.interrupted = true;
+        input.endPending = true;
+        input.resumeAdvised = true;
+        rig.effects.endLeavesInterrupted = endLeavesItInForce;
+        require(!rig.run(input));
+        if (endLeavesItInForce) {
+            require(rig.port.attempts == 0 && !rig.claim.held(),
+                "the output claimed the session inside an interruption");
+        } else {
+            require(rig.port.activations == 1 && rig.claim.good(),
+                "the end of the interruption left no session for the "
+                "pre-claim");
+        }
+    }
+}
+
 /* The pre-claim whose activation succeeds while a begin or a hold arrived: the
  * same plan gives it back, with no further input. */
 void aPreClaimThatSucceedsAfterTheEpochMovedIsGivenBackInTheSamePlan()
@@ -786,6 +821,7 @@ int main()
     theMediaPreClaimIsMadeAtAnEdgeAndNotInsideAnInterruption();
     aSupersededPreClaimIsDecidedAgain();
     aStaleClaimWithNoStreamIsGivenBackInEveryMode();
+    thePreClaimAtTheEndOfAHoldRestsOnTheInterruptionAnEndLeft();
     aPreClaimThatSucceedsAfterTheEpochMovedIsGivenBackInTheSamePlan();
     aResetClaimsNothingBehindItself();
     return EXIT_SUCCESS;
