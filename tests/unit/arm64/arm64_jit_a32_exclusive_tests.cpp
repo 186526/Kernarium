@@ -1023,14 +1023,39 @@ struct Outcome final {
   return ((memory << 7U) | (memory >> 25U)) ^ 0x1357'2468U;
 }
 
+/* Another vCPU's ordinary store of the value a word already holds, made while
+ * the vCPU under test holds a software reservation on it: the store the
+ * architecture says ends the reservation however equal its bytes are. A run of
+ * the semantic path takes `remaining` of them, one in each pass, to stand for
+ * the host store-exclusives that failed in a native run. */
+struct Interference final {
+  Fixture &fixture;
+  Stepper &writer;
+  std::size_t offset;
+  unsigned remaining;
+  void strike() {
+    auto cpu = Fixture::task(false, writer_offset);
+    cpu.registers[0] = data_base + static_cast<std::uint32_t>(offset);
+    cpu.registers[1] = fixture.read32(offset);
+    require(writer.block(cpu) == EngineEvent::system_call);
+    --remaining;
+  }
+  /* str r1, [r0]; svc, which a test puts at this offset. */
+  static constexpr std::size_t writer_offset = 0x200;
+};
+
 /* Runs one program, as the executor does one block at a time, on a stepper
  * that is native (the block the compiler fuses) or single-stepping (the
  * semantic library's own reading of every instruction). `memory` is the
- * word the run works on, and the word after it is derived from it. */
+ * word the run works on, at `offset` in the data, and the word after it is
+ * derived from it. With `interference`, the run is struck while it holds a
+ * reservation, as many times as the interference has left. */
 [[nodiscard]] Outcome run_outcome(Fixture &fixture, Stepper &stepper,
-                                  arm64::CpuState cpu, std::uint32_t memory) {
-  fixture.data32(0, memory);
-  fixture.data32(4, high_word(memory));
+                                  arm64::CpuState cpu, std::uint32_t memory,
+                                  std::size_t offset = 0,
+                                  Interference *interference = nullptr) {
+  fixture.data32(offset, memory);
+  fixture.data32(offset + 4U, high_word(memory));
   Outcome outcome;
   auto event = EngineEvent::continued;
   for (unsigned dispatch = 0;
@@ -1039,6 +1064,9 @@ struct Outcome final {
     if (dispatch == 0U)
       outcome.first_block = stepper.executed;
     outcome.retired += stepper.executed;
+    if (interference != nullptr && interference->remaining != 0U &&
+        event == EngineEvent::continued && cpu.exclusive_size != 0U)
+      interference->strike();
   }
   outcome.event = event;
   outcome.finished = event == EngineEvent::system_call;
@@ -1051,8 +1079,8 @@ struct Outcome final {
   outcome.nzcv = cpu.nzcv;
   outcome.exclusive_size = cpu.exclusive_size;
   outcome.exclusive_key = cpu.exclusive_key;
-  outcome.memory = fixture.read32(0);
-  outcome.memory_high = fixture.read32(4);
+  outcome.memory = fixture.read32(offset);
+  outcome.memory_high = fixture.read32(offset + 4U);
   return outcome;
 }
 
@@ -1074,6 +1102,8 @@ struct Shape final {
   /* The base register r0 and the register r6, which the programs that open
    * a reservation of their own use. */
   std::uint32_t r0{data_base};
+  /* The register the store-exclusive reports in. */
+  unsigned status{3};
 };
 
 void load_program(Fixture &fixture, const Shape &shape) {
@@ -1220,6 +1250,121 @@ void fused_matches_semantic(unsigned long generation, const Shape &shape,
 }
 
 
+/* The start states of a failed store: the first pass from each, and the pass
+ * after it, which starts from the flags of the compare of a failed status. */
+[[nodiscard]] std::vector<Start> failed_starts() {
+  std::vector<Start> all;
+  for (const std::uint32_t memory : {0x7fff'ffffU, 0xffff'ffffU, 0x1234'5678U})
+    for (const std::uint32_t r1 : {3U, 0x8000'0000U})
+      for (const std::uint32_t nzcv :
+           {0U, flag_c, flag_n | flag_z | flag_c | flag_v})
+        all.push_back({memory, r1, 0x0f0f'0f0fU, nzcv});
+  return all;
+}
+
+/* The program without its loop: the store-exclusive, the MRS that observes
+ * the flags if there is one, and the system call. A failed store ends it with
+ * a status of 1. */
+[[nodiscard]] Shape single_pass(Shape shape) {
+  if (shape.thumb) {
+    shape.halves.resize(shape.halves.size() - 3U); // cmp, bne, svc
+    shape.halves.push_back(0xdf00);
+  } else {
+    shape.arm.resize(shape.arm.size() - 3U);
+    shape.arm.push_back(arm_svc);
+  }
+  return shape;
+}
+
+/* A host store-exclusive may fail, and the guest's loop then goes round again
+ * from what the failed pass left: the registers the middle wrote, the status,
+ * and the flags of the compare of that status. The first host store-exclusive
+ * to a page the guest has not yet written through its own mapping fails, which
+ * gives each trial a failed attempt on a page of its own. The semantic path is
+ * struck by another vCPU's store of the same value, as many times as the
+ * native run went round, and the two must end in the same whole state: as a
+ * loop, whose next attempt starts from the failed one's state, and as one
+ * pass (`loops` false), which ends at the failed attempt itself. */
+void failed_store_matches_semantic(unsigned long generation, const Shape &shape,
+                                   bool loops) {
+  const auto trials = failed_starts();
+  unsigned failed_total = 0;
+  for (const bool tracked : {false, true}) {
+    Fixture fixture{generation + (tracked ? 1U : 0U), 2, trials.size()};
+    load_program(fixture, shape);
+    fixture.code32(0x100, {0xe198'4f9fU, 0xe598'5000U, arm_svc});
+    fixture.code32(Interference::writer_offset, {0xe580'1000U, arm_svc});
+    auto holder = Fixture::task(false, 0x100);
+    holder.registers[8] = data_base + 64U;
+    std::optional<Stepper> holding;
+    if (tracked) {
+      holding.emplace(fixture, holder.pc);
+      require(holding->block(holder) == EngineEvent::continued);
+      require(holder.exclusive_size == 4U);
+    }
+    auto first = Fixture::task(shape.thumb);
+    Stepper native{fixture, first.pc};
+    Stepper control{fixture, first.pc};
+    control.executor.set_single_step(true);
+    Stepper writer{fixture, Fixture::task(false, Interference::writer_offset).pc};
+    std::size_t index = 0;
+    for (const auto &state : trials) {
+      const std::size_t offset = index++ * guest_page;
+      const auto start = [&] {
+        auto cpu = Fixture::task(shape.thumb);
+        cpu.registers[0] = data_base + static_cast<std::uint32_t>(offset);
+        cpu.registers[1] = state.r1;
+        cpu.registers[2] = state.r2;
+        cpu.registers[3] = 0xdead'beefU;
+        cpu.registers[6] = data_base + 128U;
+        cpu.nzcv = state.nzcv;
+        return cpu;
+      };
+      const auto fused =
+          run_outcome(fixture, native, start(), state.memory, offset);
+      const auto once =
+          run_outcome(fixture, control, start(), state.memory, offset);
+      require(fused.finished && once.finished &&
+              once.registers[shape.status] == 0U);
+      unsigned failures = 0;
+      if (loops) {
+        const auto pass = once.retired - 1U; // all but the system call
+        require(fused.retired >= once.retired &&
+                (fused.retired - once.retired) % pass == 0U);
+        failures = static_cast<unsigned>((fused.retired - once.retired) / pass);
+      } else {
+        require(fused.registers[shape.status] <= 1U);
+        failures = fused.registers[shape.status] == 1U ? 1U : 0U;
+      }
+      Interference strike{fixture, writer, offset, failures};
+      const auto expected =
+          failures == 0U
+              ? once
+              : run_outcome(fixture, control, start(), state.memory, offset,
+                            &strike);
+      require(strike.remaining == 0U);
+      if (!fused.same_state(expected)) {
+        std::fprintf(stderr,
+                     "failed store %lx memory %x r1 %x nzcv %x tracked %d "
+                     "loops %d failures %u\n",
+                     generation, state.memory, state.r1, state.nzcv, tracked,
+                     loops, failures);
+        for (unsigned r = 0; r < 15U; ++r)
+          if (fused.registers[r] != expected.registers[r])
+            std::fprintf(stderr, "  r%u fused %llx semantic %llx\n", r,
+                         static_cast<unsigned long long>(fused.registers[r]),
+                         static_cast<unsigned long long>(expected.registers[r]));
+        std::fprintf(stderr, "  nzcv %x %x memory %x %x retired %zu %zu\n",
+                     fused.nzcv, expected.nzcv, fused.memory, expected.memory,
+                     fused.retired, expected.retired);
+      }
+      require(fused.same_state(expected));
+      failed_total += failures;
+    }
+  }
+  require(failed_total != 0U);
+}
+
 constexpr std::uint32_t arm_mrs_r4_apsr = 0xe10f'4000U;
 
 /* The flags the middle leaves reach what follows the store: with `observe`,
@@ -1266,6 +1411,10 @@ void flag_setting_middles_fuse(unsigned long generation) {
   const auto both = [&](auto make, std::size_t block) {
     for (const bool observe : {false, true}) {
       fused_matches_semantic(id, make(observe), block + (observe ? 1U : 0U));
+      id += 2;
+      failed_store_matches_semantic(id, make(observe), true);
+      id += 2;
+      failed_store_matches_semantic(id, single_pass(make(observe)), false);
       id += 2;
     }
   };
@@ -1387,6 +1536,7 @@ constexpr std::uint32_t arm_mrs_r5_apsr = 0xe10f'5000U;
                                    bool observe, bool other_regs = false) {
   Shape shape;
   shape.host_pair = true;
+  shape.status = 4;
   shape.arm = {arm_ldrexd_r2_r3};
   shape.arm.insert(shape.arm.end(), middle);
   shape.arm.push_back(other_regs ? arm_strexd_r4_r6_r7 : arm_strexd_r4_r2_r3);
@@ -1402,6 +1552,7 @@ constexpr std::uint32_t arm_mrs_r5_apsr = 0xe10f'5000U;
                                      bool observe, bool other_regs = false) {
   Shape shape;
   shape.thumb = true;
+  shape.status = 4;
   shape.halves = {0xe8d0, 0x237f}; // ldrexd r2, r3, [r0]
   shape.halves.insert(shape.halves.end(), middle);
   // strexd r4, r2, r3, [r0] or strexd r4, r6, r7, [r0]
@@ -1426,6 +1577,10 @@ void doubleword_runs_fuse(unsigned long generation) {
   const auto both = [&](auto make, std::size_t block) {
     for (const bool observe : {false, true}) {
       fused_matches_semantic(id, make(observe), block + (observe ? 1U : 0U));
+      id += 2;
+      failed_store_matches_semantic(id, make(observe), true);
+      id += 2;
+      failed_store_matches_semantic(id, single_pass(make(observe)), false);
       id += 2;
     }
   };
