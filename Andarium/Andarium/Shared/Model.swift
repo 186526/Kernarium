@@ -777,6 +777,8 @@ final class AppModel {
             UIApplication.shared.open(url)
         }
     }
+    /// Opens an address in the system's browser. A test puts its own here.
+    @ObservationIgnored var openAddress: @MainActor (URL) -> Void = { UIApplication.shared.open($0) }
     private var persistTask: Task<Void, Never>?
     /// The Android operation under way (a bug report, an install), which the
     /// overlay's Cancel stops, and the run it belongs to.
@@ -1637,6 +1639,7 @@ final class AppModel {
     func bugReportWork() -> @MainActor (@escaping @Sendable (BusyUpdate) -> Void) async throws -> URL {
         let root = rootReportEntry()
         let location = locationReportEntry()
+        let entitlements = EntitlementReport.entry(host.memoryEntitlements)
         return { [driver, diagnosticsDirectory, diagnosticsContainers, plays = playsBugReport] update in
             let file = if let driver, !plays {
                 try await driver.createBugReport(update: update)
@@ -1647,7 +1650,7 @@ final class AppModel {
             // Android's own report.
             if let diagnosticsDirectory {
                 let stalls = await driver?.guestStallFiles() ?? []
-                let guest = stalls + [root, location].compactMap { $0 }
+                let guest = stalls + [root, location, entitlements].compactMap { $0 }
                 let earlierRun = driver?.retiredAnEarlierRun ?? false
                 _ = await Task.detached(priority: .userInitiated) {
                     BugReportAttachments.attach(
@@ -2788,6 +2791,18 @@ final class AppModel {
         guard let watcher = networkWatcher else { return }
         networkNotice = watcher.notice
         reportNetworkDenial()
+    }
+
+    /// The notice for a capability this installation was signed without, which
+    /// Home and Welcome show; nil when nothing is missing or the installation
+    /// cannot be judged. A session shows none, and Start stays possible.
+    var entitlementNoticeShowing: EntitlementNotice? {
+        EntitlementNotice.showing(host.memoryEntitlements)
+    }
+
+    /// The notice's How to fix: the project's notes on sideloading.
+    func openSideloadingGuide() {
+        openAddress(EntitlementNotice.guideURL(in: InfoSheet.projectURL))
     }
 
     /// The denial the notice is up for now, which Home and a session show;

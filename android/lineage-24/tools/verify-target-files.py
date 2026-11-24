@@ -329,6 +329,11 @@ REQUIRED_ENTRIES = {
     "SYSTEM_EXT/etc/init/kernarium_sms_listener.rc",
     # The application that draws the launcher applications' icons for kernarium_apps (overlay/app_icons).
     "SYSTEM_EXT/app/KernariumIcons/KernariumIcons.apk",
+    # The display edges helper (overlay/edges) and the allowlist that grants it its one privileged permission.
+    "SYSTEM_EXT/priv-app/KernariumEdges/KernariumEdges.apk",
+    "SYSTEM_EXT/etc/permissions/privapp-permissions-android.kernarium.edges.xml",
+    # The helper's exemption from battery saver, which defers the job that takes a request.
+    "SYSTEM_EXT/etc/sysconfig/power-save-android.kernarium.edges.xml",
     *ABI_LIST_PROPERTY_FILES,
     *MESA_ELF_ENTRIES,
     *MESA_HAL_ENTRIES,
@@ -4007,6 +4012,27 @@ GAMEPAD_VSOCK_RULE = re.compile(
 GAMEPAD_VSOCK_PERMISSIONS = frozenset({"create", "bind", "listen", "accept", "read", "write", "shutdown"})
 
 
+EDGES_PACKAGE = "android.kernarium.edges"
+EDGES_POWER_SAVE_FILE = "SYSTEM_EXT/etc/sysconfig/power-save-android.kernarium.edges.xml"
+
+
+def check_edges_power_save(archive: zipfile.ZipFile, infos: dict[str, zipfile.ZipInfo]) -> None:
+    """The display edges helper is exempt from battery saver, and from nothing else: its sysconfig file holds the one
+    allow-in-power-save entry of its package. SystemConfig reads the partition's sysconfig directory with every flag."""
+    info = infos.get(EDGES_POWER_SAVE_FILE)
+    if info is None or info.is_dir():
+        fail(f"{EDGES_POWER_SAVE_FILE} is missing: battery saver would hold the display edges helper's jobs")
+    try:
+        root = ET.fromstring(read_small(archive, info))
+    except ET.ParseError as error:
+        fail(f"cannot parse {EDGES_POWER_SAVE_FILE}: {error}")
+    if root.tag != "config":
+        fail(f"{EDGES_POWER_SAVE_FILE} has the root element <{root.tag}>, not <config>")
+    entries = [(element.tag, dict(element.attrib)) for element in root]
+    if entries != [("allow-in-power-save", {"package": EDGES_PACKAGE})]:
+        fail(f'{EDGES_POWER_SAVE_FILE} is not one <allow-in-power-save package="{EDGES_PACKAGE}"/>: {entries}')
+
+
 def check_gamepad_relay(archive: zipfile.ZipFile, infos: dict[str, zipfile.ZipInfo]) -> None:
     """The init script runs the relay at boot as the user and group that may open /dev/uhid."""
     name, executable = GAMEPAD_SERVICE
@@ -7251,6 +7277,7 @@ def main() -> None:
         check_thermal_hal(archive, infos)
         check_camera(archive, infos)
         check_gamepad_relay(archive, infos)
+        check_edges_power_save(archive, infos)
         check_sms_service_files(archive, infos)
         check_cas_hal(archive, infos)
         check_wifi_hals(archive, infos)

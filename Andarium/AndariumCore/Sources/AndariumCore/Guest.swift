@@ -44,6 +44,9 @@ public struct Guest: Equatable, Codable, Sendable {
     /// Whether iCloud and computer backups include the guest's files. Off by
     /// default: the guest is several GiB that Android can set up again.
     public var includeInBackups: Bool
+    /// What Android does when Andarium leaves the foreground. Keeps media
+    /// playing for a new guest and for one stored before the choice existed.
+    public var background: BackgroundMode
 
     // Measured when the guest is loaded; never stored.
 
@@ -52,14 +55,14 @@ public struct Guest: Equatable, Codable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case cores, memoryMiB, capacityGiB, pendingCapacityGiB, microphone
-        case includeInBackups, location, haptics, camera, root
+        case includeInBackups, location, haptics, camera, root, background
     }
 
     public init(
         cores: Int, memoryMiB: Int, capacityGiB: Int, pendingCapacityGiB: Int? = nil,
         microphone: Bool = false, includeInBackups: Bool = false,
         location: Bool = false, haptics: Bool = true, camera: Bool = false, root: RootState = RootState(),
-        usedBytes: UInt64 = 0
+        background: BackgroundMode = .default, usedBytes: UInt64 = 0
     ) {
         self.cores = cores
         self.memoryMiB = memoryMiB
@@ -71,6 +74,7 @@ public struct Guest: Equatable, Codable, Sendable {
         self.camera = camera
         self.root = root
         self.includeInBackups = includeInBackups
+        self.background = background
         self.usedBytes = usedBytes
     }
 
@@ -86,6 +90,10 @@ public struct Guest: Equatable, Codable, Sendable {
         haptics = try values.decodeIfPresent(Bool.self, forKey: .haptics) ?? true
         camera = try values.decodeIfPresent(Bool.self, forKey: .camera) ?? false
         root = try values.decodeIfPresent(RootState.self, forKey: .root) ?? RootState()
+        // A stored value of another kind, or a mode this version does not
+        // know, is no choice: the guest takes the default rather than fail to
+        // load.
+        background = (try? values.decodeIfPresent(BackgroundMode.self, forKey: .background)) ?? .default
     }
 
     public var usedGiB: Double { Double(usedBytes) / Double(Limits.bytesPerGiB) }

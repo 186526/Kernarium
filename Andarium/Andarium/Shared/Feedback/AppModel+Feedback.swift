@@ -39,7 +39,7 @@ extension AppModel {
             androidRelease: system.release,
             runningSeconds: virtualMachineRuns ? feedbackServices.runningSeconds(self) : nil,
             boot: bootingInformation(),
-            freeSpaceBytes: host.freeStorageBytes,
+            freeSpaceBytes: host.freeStorageBytes, memoryEntitlements: host.memoryEntitlements,
             thermalState: Self.thermalName(ProcessInfo.processInfo.thermalState), heatLimitOn: heatLimitOn)
     }
 

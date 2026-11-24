@@ -41,6 +41,10 @@ struct AppEntry {
     /// The mock device: "iphone-18-pro-max", "ipad-mini-6" or "mac-64-gib"
     /// (a ruler of about a thousand positions); absent, the idiom's own mock.
     var device: String?
+    /// What the mock installation was signed without: "iml", "eva" or "both",
+    /// so Home and Welcome show the notice for it; absent, nothing is missing,
+    /// as in the Simulator.
+    var entitlements: String?
     /// The guest's memory, in MiB, instead of the default a new guest gets.
     var memoryMiB: Int?
     /// "light" or "dark" draws the preview in that appearance whatever the
@@ -92,6 +96,7 @@ struct AppEntry {
             statsReadings: defaults.string(forKey: "statsReadings").flatMap { Int($0) },
             statsVramMiB: defaults.string(forKey: "statsVramMiB").flatMap { Int($0) },
             device: defaults.string(forKey: "device"),
+            entitlements: defaults.string(forKey: "entitlements"),
             memoryMiB: defaults.string(forKey: "memoryMiB").flatMap { Int($0) },
             colorScheme: defaults.string(forKey: "colorScheme"),
             displayScale: defaults.string(forKey: "displayScale"),
@@ -105,6 +110,12 @@ struct AppEntry {
             sideKeysIdleDelay: defaults.string(forKey: "sideKeysIdleDelay").flatMap { Int($0) }
         )
     }
+
+    /// What the screens of the capability notice say the mock installation was
+    /// signed without (`-entitlements` states another).
+    private static let screenEntitlements: [String: String] = [
+        "home-entitlements": "both", "welcome-entitlements": "both",
+    ]
 
     /// Where Home scrolls to for a screen that shows a lower section.
     private static let scrollTargets: [String: String] = [
@@ -182,10 +193,14 @@ struct AppEntry {
         applyColorScheme()
         let lowSpace = lowSpace || ["create-low-space", "start-low-space", "home-low-space", "add-home-wait-space"].contains(screen)
         let host = WhatsNewPreview.host(for: screen) ?? SnapshotPreview.host(for: screen)
-            ?? PreviewData.host(lowSpace: lowSpace, device: device)
+            ?? PreviewData.host(
+                lowSpace: lowSpace, device: device,
+                entitlements: entitlements ?? Self.screenEntitlements[screen])
         var guest: Guest? = PreviewData.sampleGuest(on: host)
         if let memoryMiB { guest?.memoryMiB = memoryMiB }
-        if ["welcome", "welcome-menu", "create", "create-low-space"].contains(screen) { guest = nil }
+        if ["welcome", "welcome-menu", "welcome-entitlements", "create", "create-low-space"].contains(screen) {
+            guest = nil
+        }
         let model = AppModel(
             guest: guest, host: host, system: PreviewData.system, capabilities: .preview,
             createRequirementBytes: PreviewData.createRequirementBytes
