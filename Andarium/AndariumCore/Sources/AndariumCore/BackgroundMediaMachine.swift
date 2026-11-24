@@ -241,19 +241,13 @@ struct BackgroundMediaMachine {
         case interruption(package: String)
     }
 
-    /// What a wake that was ended meanwhile still owes: the end of the
-    /// session it woke for, if there was one.
-    struct Cancelled: Equatable, Sendable {
-        var pause: OwedPause?
-    }
-
     enum WakeStage: Equatable, Sendable {
         /// The guest is coming back. `queue` is what the person asked and
         /// `autoPlay` the interruption's Play; both go out when it is back.
-        /// `cancelled` names what the person (or the route) ended meanwhile:
-        /// the completion ends that playback and pauses the guest, and the
-        /// commands behind it never go out.
-        case resuming(startedEarly: Bool, queue: [PendingCommand], autoPlay: Recovery?, cancelled: Cancelled?)
+        /// `cancelled` says that the person (or the route) ended the wake
+        /// meanwhile: the completion pays what the ledger owes, pauses the
+        /// guest, and the commands behind it never go out.
+        case resuming(startedEarly: Bool, queue: [PendingCommand], autoPlay: Recovery?, cancelled: Bool)
         /// The commands went out; the output has `remoteStartWait`.
         case waitingForOutput
     }
@@ -925,12 +919,12 @@ struct BackgroundMediaMachine {
             out.append(.releaseGPU)
             var outstanding = resuming
             var owed: OwedPause?
-            if case .resuming(_, let queue, _, let cancelled) = stage {
+            if case .resuming(_, let queue, _, _) = stage {
                 outstanding += 1
                 // What the person or the route ended while the guest woke is
                 // still to be ended once it is back, whether the wake was
                 // ended or the Pause waited in its queue.
-                owed = Self.either(cancelled?.pause, queuedEnd(queue))
+                owed = queuedEnd(queue)
             }
             if let owed { ledger.owe(owed, at: now) }
             returnToForeground(resuming: outstanding)
@@ -1052,14 +1046,14 @@ struct BackgroundMediaMachine {
             }
             if resuming == 0 { setClockPaused(false) }
             run = .backgroundWaking(stage: .waitingForOutput, origin: origin, generation: wake, resuming: resuming)
-            if let cancelled {
+            if cancelled {
                 // Only the session that was ended is ended again: another
                 // that plays now is none of this wake's business.
-                if let pause = cancelled.pause, pause.target.run == runGeneration, let session = media.session,
-                   session.package == pause.target.package, startedEarly || media.isActive(at: now) {
+                if let session = media.session, let pause = ledger.owed(for: session.package),
+                   pause.target.run == runGeneration, startedEarly || media.isActive(at: now) {
                     deliver(pause, to: session)
                 }
-                quiesceFromWaking(reason: "media did not start", pause: cancelled.pause)
+                quiesceFromWaking(reason: "media did not start")
                 return
             }
             if let autoPlay, recoveryStands(autoPlay), media.cardIsKept(at: now) {
@@ -1161,7 +1155,7 @@ struct BackgroundMediaMachine {
         // What was owed to a session is not owed to another, nor to one that
         // plays afresh, nor to one that Android says no longer plays.
         switch run {
-        case .backgroundWaking(.resuming(let startedEarly, var queue, var autoPlay, var cancelled), let origin, let wake, let resuming):
+        case .backgroundWaking(.resuming(let startedEarly, var queue, var autoPlay, let cancelled), let origin, let wake, let resuming):
             // The Play that waits in the wake is for the session that was
             // interrupted, and is dropped when another is selected. A Pause or
             // Stop that waits is done when Android says the session no longer
@@ -1169,13 +1163,12 @@ struct BackgroundMediaMachine {
             if let play = autoPlay, package != play.target.package || playsAfresh { autoPlay = nil }
             if session?.isPlaying != true || playsAfresh {
                 queue.removeAll { $0.command == .pause || $0.command == .stop }
-                if cancelled?.pause != nil { cancelled = Cancelled(pause: nil) }
             }
-            let idle = queue.isEmpty && cancelled == nil && autoPlay == nil
+            let idle = queue.isEmpty && !cancelled && autoPlay == nil
             run = .backgroundWaking(
                 stage: .resuming(
                     startedEarly: startedEarly, queue: queue, autoPlay: autoPlay,
-                    cancelled: idle ? Cancelled(pause: nil) : cancelled),
+                    cancelled: idle || cancelled),
                 origin: origin, generation: wake, resuming: resuming)
         default:
             break
@@ -1267,11 +1260,10 @@ struct BackgroundMediaMachine {
             ledger.discharge()
             // A later Play supersedes what was owed to the pause before it.
             switch run {
-            case .backgroundWaking(.resuming(let startedEarly, var queue, let autoPlay, var cancelled), let origin, let wake, let resuming):
+            case .backgroundWaking(.resuming(let startedEarly, var queue, let autoPlay, let cancelled), let origin, let wake, let resuming):
                 // The Pause or Stop that waited in the wake is not the last
                 // word, whatever the setting does with the Play itself.
                 queue.removeAll { $0.command == .pause || $0.command == .stop }
-                if cancelled?.pause != nil { cancelled = Cancelled(pause: nil) }
                 run = .backgroundWaking(
                     stage: .resuming(startedEarly: startedEarly, queue: queue, autoPlay: autoPlay, cancelled: cancelled),
                     origin: origin, generation: wake, resuming: resuming)
@@ -1285,13 +1277,13 @@ struct BackgroundMediaMachine {
             send(command, to: session.package)
         case .backgroundWaking(.resuming(let startedEarly, var queue, var autoPlay, var cancelled), let origin, let wake, let resuming):
             // A wake that was ended takes nothing more, but a Play brings it back.
-            if cancelled != nil, !plays { return }
+            if cancelled, !plays { return }
             if plays {
                 // What the person asks last stands: the Pause or Stop before
                 // it is not sent, and the Play that an interruption's end had
                 // waiting is the person's now.
                 autoPlay = nil
-                cancelled = nil
+                cancelled = false
                 queue.removeAll { $0.command == .pause || $0.command == .stop }
             }
             if queue.count + (autoPlay == nil ? 0 : 1) < Self.queuedCommandLimit {
@@ -1341,7 +1333,8 @@ struct BackgroundMediaMachine {
             // wake is ended and the completion pauses the guest.
             let remaining = queue.filter { Self.isNeitherPlayNorEnd($0.command) }
             var next = remaining
-            var cancelled: Cancelled?
+            var cancelled = false
+            var ended: OwedPause?
             if let session, !remaining.isEmpty {
                 // With no room the oldest gives way: the Pause is never lost.
                 // A setting that passes no media owes the session nothing, and
@@ -1352,8 +1345,10 @@ struct BackgroundMediaMachine {
                 }
             } else {
                 next = []
-                cancelled = Cancelled(pause: offered ? owed : nil)
+                cancelled = true
+                ended = offered ? owed : nil
             }
+            if let ended { ledger.owe(ended, at: now) }
             run = .backgroundWaking(
                 stage: .resuming(startedEarly: startedEarly, queue: next, autoPlay: nil, cancelled: cancelled),
                 origin: origin, generation: wake, resuming: resuming)
@@ -1551,7 +1546,7 @@ struct BackgroundMediaMachine {
             var armed: Target?
             switch stage {
             case .resuming(_, let queue, let autoPlay, let cancelled):
-                if cancelled == nil {
+                if !cancelled {
                     if let autoPlay {
                         armed = autoPlay.target
                     } else if let play = queue.first(where: { $0.command == .play || $0.command == .togglePlayPause }) {
@@ -1596,9 +1591,9 @@ struct BackgroundMediaMachine {
                 }
                 // The Play that waits in a wake for it is no longer wanted.
                 if case .backgroundWaking(.resuming(let early, let queue, .some, let cancelled), let origin, let wake, let resuming) = run {
-                    let idle = queue.isEmpty && cancelled == nil
+                    let idle = queue.isEmpty && !cancelled
                     run = .backgroundWaking(
-                        stage: .resuming(startedEarly: early, queue: queue, autoPlay: nil, cancelled: idle ? Cancelled(pause: nil) : cancelled),
+                        stage: .resuming(startedEarly: early, queue: queue, autoPlay: nil, cancelled: idle || cancelled),
                         origin: origin, generation: wake, resuming: resuming)
                 }
             }
@@ -1661,17 +1656,16 @@ struct BackgroundMediaMachine {
             if startedEarly || wasActive {
                 // Audio already started or buffers: the completion pauses it
                 // and quiesces the guest.
+                if let end = Self.either(queuedEnd(queue), owed) { ledger.owe(end, at: now) }
                 run = .backgroundWaking(
-                    stage: .resuming(
-                        startedEarly: startedEarly, queue: [], autoPlay: nil,
-                        cancelled: Cancelled(pause: Self.either(cancelled?.pause, Self.either(queuedEnd(queue), owed)))),
+                    stage: .resuming(startedEarly: startedEarly, queue: [], autoPlay: nil, cancelled: true),
                     origin: origin, generation: wake, resuming: resuming)
             } else {
                 let remaining = queue.filter { $0.command != .play && $0.command != .togglePlayPause }
                 run = .backgroundWaking(
                     stage: .resuming(
                         startedEarly: false, queue: remaining, autoPlay: nil,
-                        cancelled: remaining.isEmpty ? (cancelled ?? Cancelled(pause: nil)) : cancelled),
+                        cancelled: remaining.isEmpty || cancelled),
                     origin: origin, generation: wake, resuming: resuming)
             }
         case .backgroundWaking(.waitingForOutput, _, _, _):
@@ -1751,7 +1745,7 @@ struct BackgroundMediaMachine {
         closeMicrophone()
         out.append(.resumeGuest(generation: generation))
         run = .backgroundWaking(
-            stage: .resuming(startedEarly: false, queue: queue, autoPlay: autoPlay, cancelled: nil),
+            stage: .resuming(startedEarly: false, queue: queue, autoPlay: autoPlay, cancelled: false),
             origin: origin, generation: generation, resuming: 0)
     }
 
@@ -1789,11 +1783,11 @@ struct BackgroundMediaMachine {
         emitAudio(.paused)
         var outstanding = resuming
         var owed = pause
-        if case .resuming(_, let queue, _, let cancelled) = stage {
+        if case .resuming(_, let queue, _, _) = stage {
             outstanding += 1
             // What the person or the route ended while the guest woke is
             // still owed to the media.
-            owed = Self.either(Self.either(cancelled?.pause, queuedEnd(queue)), pause)
+            owed = Self.either(queuedEnd(queue), pause)
         }
         if let owed { ledger.owe(owed, at: now) }
         let pending = suspend(reason: reason, resuming: outstanding)

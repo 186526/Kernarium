@@ -464,7 +464,7 @@ enum Explorer {
         case .backgroundWaking(let stage, let origin, _, let n):
             switch stage {
             case .resuming(let early, let queue, let auto, let cancelled):
-                let ends = cancelled.map { "x\($0.pause.map { "\($0.origin)\($0.target.package.suffix(1))" } ?? "-")" } ?? "-"
+                let ends = cancelled ? "x" : "-"
                 parts.append("Wr\(n)\(early)\(queue.map { "\($0.command)\($0.package.suffix(1))" })\(auto.map { "\($0.target.package.suffix(1))\(exact(sim.now - $0.endedAt, cap: 6))" } ?? "-")\(ends)\(origin)")
             case .waitingForOutput: parts.append("Ww\(n)\(origin)")
             }
