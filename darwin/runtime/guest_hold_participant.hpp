@@ -18,8 +18,10 @@ namespace uml::runtime {
  * is accepted on: it reads atomics only, and neither allocates, takes a lock
  * nor waits, because a stopped thread may own any of them. When it answers
  * false everything runs again and the hold starts over. `end` runs after the
- * threads and the RAM are back and before the guest is woken, and when the
- * emulator that began the hold goes away.
+ * threads and the RAM are back and before the guest is woken; when the guest
+ * is handed back for a restart or a power-off, where it is never woken; and
+ * when the emulator that began the hold goes away. It runs once per hold and
+ * may run from any of the three.
  *
  * The registrant keeps the structure and its context alive until it clears
  * the slot, and clears it with no emulator in a lifecycle call.

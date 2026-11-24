@@ -1429,7 +1429,8 @@ order is the contract:
   participant (`runtime/guest_hold_participant.*`, empty unless the runtime
   fills it) has given way to the hold. The participant is begun when the
   guest's suspension is confirmed, and ended after the threads and the RAM are
-  back and before the wake, or with the handle that began it.
+  back and before the wake, when the guest is handed back for a restart or a
+  power-off, or with the handle that began it.
 - **Write.** The held pages go to an unlinked image in the application's
   `$TMPDIR` in hashed chunks, each taken off the footprint once written. The
   file holds no lock, because iOS terminates an application that holds a file
