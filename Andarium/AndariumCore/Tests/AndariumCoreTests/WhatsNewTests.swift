@@ -273,6 +273,15 @@ struct WhatsNewRequirementTests {
 
     /// The ribbon's launch keeps an entry about a feature, whatever the device
     /// is: only the notes drawn later leave it out.
+    @Test func theEntryAboutSendFeedbackIsShownOnlyWhereTheApplicationOffersIt() {
+        let requirement = WhatsNewRequirement(feature: .sendFeedback)
+        // Whatever the device, a launch keeps it; the notes drawn later ask the application.
+        for host in [iPhone, iPhoneWithoutHaptics, iPad, mac] { #expect(requirement.isMet(by: host, vCPUs: 6)) }
+        #expect(requirement.isShown(by: { $0 == .sendFeedback }))
+        #expect(!requirement.isShown(by: { $0 == .addToHomeScreen }), "another feature's answer is no answer")
+        #expect(!requirement.isShown(by: { _ in false }))
+    }
+
     @Test func aLaunchKeepsAnEntryAboutAFeatureOnEveryKindOfDevice() {
         let entries = [
             WhatsNewEntry(id: "everyone", title: "E", text: "T", symbol: "star"),
@@ -367,10 +376,10 @@ struct WhatsNewCatalogTests {
     }
 
     /// A requirement the code does not know refuses the notes: a feature it
-    /// no longer has is one.
+    /// does not have is one.
     @Test func aRequirementFieldTheCodeDoesNotKnowRefusesTheNotes() {
         #expect(throws: (any Error).self) {
-            try decode(notes(entry: entry + #", "requirement": {"feature": "sendFeedback"}"#))
+            try decode(notes(entry: entry + #", "requirement": {"feature": "emailDeveloper"}"#))
         }
         #expect(throws: (any Error).self) {
             try decode(notes(entry: entry + #", "requirement": {"device": "pad", "mail": true}"#))
@@ -385,6 +394,8 @@ struct WhatsNewCatalogTests {
         #expect(
             beside.first?.entries.first?.requirement
                 == WhatsNewRequirement(device: .pad, feature: .addToHomeScreen))
+        let mail = try decode(notes(entry: entry + #", "requirement": {"feature": "sendFeedback"}"#))
+        #expect(mail.first?.entries.first?.requirement == WhatsNewRequirement(feature: .sendFeedback))
         // A word that is not a feature, and one that no longer is, refuse the notes.
         for feature in [#""Pad""#, #""120Hz""#, #""highRefresh""#, #""""#, "3", "null", #"["addToHomeScreen"]"#, "true"] {
             #expect(throws: (any Error).self, "\(feature)") {

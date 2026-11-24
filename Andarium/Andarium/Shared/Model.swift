@@ -998,8 +998,19 @@ final class AppModel {
             guard let self else { return true }
             return switch feature {
             case .addToHomeScreen: hostOffersAddToHomeScreen
+            case .sendFeedback: offersSendFeedback
             }
         }
+    }
+
+    /// Send feedback is in this build and names a receiver: what an entry of
+    /// the notes about it asks (`WhatsNewFeature.sendFeedback`).
+    var offersSendFeedback: Bool {
+        #if FEEDBACK_MAIL
+        feedbackAddress != nil
+        #else
+        false
+        #endif
     }
 
     var guest: Guest? {

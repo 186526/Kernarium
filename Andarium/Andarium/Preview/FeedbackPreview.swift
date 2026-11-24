@@ -33,6 +33,7 @@ enum FeedbackPreview {
         services.presentMail = { _, _ in true }
         services.captureScreen = { _ in guestPicture() }
         services.runningSeconds = { _ in 2520 }
+        services.installPreference = previewInstallPreference()
         services.previewOpensAtLaunch = opensSheet(screen) && !overBoot(screen)
         services.previewOpensOverBoot = overBoot(screen)
         services.previewPrepare = { feedback in
@@ -51,6 +52,15 @@ enum FeedbackPreview {
             model.phase = .running(.normal)
             model.sessionPreset = SessionPreset(settings: true, settingsLarge: true)
         }
+    }
+
+    /// The installation method the preview offers starts as nothing chosen on every launch and is kept in
+    /// a database of its own, so a capture never inherits a choice and nothing reaches the application's.
+    private static func previewInstallPreference() -> SendFeedbackInstallPreference {
+        let name = "andarium.preview.feedbackInstall"
+        let defaults = UserDefaults(suiteName: name) ?? .standard
+        defaults.removePersistentDomain(forName: name)
+        return SendFeedbackInstallPreference(defaults: defaults)
     }
 
     // MARK: Start record
@@ -91,6 +101,16 @@ enum FeedbackPreview {
         case "feedback-home-answer":
             // The no-Google-apps line, opened as a tap on it does.
             feedback.openNoGoogleAnswer()
+        case "feedback-install-menu":
+            // The installation method's menu, open: Not chosen first, then the tools.
+            try? await Task.sleep(for: .milliseconds(1500))
+            InstallMenuProbe.open()
+        case "feedback-install-chosen":
+            // A tool chosen and the information block open, which says it.
+            feedback.chooseInstallMethod(.sideStore)
+            feedback.form.problem = words.problem
+            feedback.form.details = words.details
+            feedback.showsInformation = true
         case "feedback-boot-removed":
             // The start log was taken out: the sheet does not make it again.
             if let log = feedback.form.attachments.items.first(where: { $0.kind == .startLog }) {
@@ -344,6 +364,28 @@ enum FeedbackPreview {
 private enum AddMenuProbe {
     static func open() {
         let label = String(localized: "Add a photo or a file", table: "Feedback")
+        let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
+        for window in windows {
+            if let button = nodes(in: window).first(where: { $0.accessibilityLabel == label }) {
+                _ = button.accessibilityActivate()
+                return
+            }
+        }
+    }
+
+    private static func nodes(in node: NSObject, depth: Int = 0) -> [NSObject] {
+        guard depth < 64 else { return [] }
+        var children = (node.accessibilityElements ?? []).compactMap { $0 as? NSObject }
+        if let view = node as? UIView { children += view.subviews }
+        return [node] + children.flatMap { nodes(in: $0, depth: depth + 1) }
+    }
+}
+
+/// Opens the installation method's menu the way VoiceOver does, by activating its button.
+@MainActor
+private enum InstallMenuProbe {
+    static func open() {
+        let label = String(localized: "Installed with", table: "Feedback")
         let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
         for window in windows {
             if let button = nodes(in: window).first(where: { $0.accessibilityLabel == label }) {

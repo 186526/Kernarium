@@ -91,6 +91,7 @@ struct SendFeedbackTests {
     @Test func theInformationBlockNamesTheAppTheDeviceAndTheVirtualMachine() {
         #expect(information().lines == [
             "App: Andarium 1.0 (9), Release",
+            "Installed with: not stated",
             "Device: iPhone18,1",
             "iOS: 27.2",
             "Language: en-US",
@@ -142,11 +143,11 @@ struct SendFeedbackTests {
             #expect(info.deviceText == "unknown")
             #expect(info.lines.contains("Device: unknown"))
         }
-        #expect(info.lines.count == 10 && !info.lines.contains("Device: "))
+        #expect(info.lines.count == 11 && !info.lines.contains("Device: "))
         // The frame rate limit's line closes the block, in both states.
         #expect(info.lines.last == "Frame rate limit when hot: on")
         info.heatLimitOn = false
-        #expect(info.lines.count == 10 && info.lines.last == "Frame rate limit when hot: off")
+        #expect(info.lines.count == 11 && info.lines.last == "Frame rate limit when hot: off")
     }
 
     @Test func aRunningTimeIsInTheLargestUnitThatFits() {
@@ -163,11 +164,11 @@ struct SendFeedbackTests {
         var info = information()
         info.language = "en\nUS"
         info.androidRelease = "r20\r\nextra"
-        #expect(info.lines.count == 10)
+        #expect(info.lines.count == 11)
         #expect(info.lines.allSatisfy { !$0.contains("\n") && !$0.contains("\r") })
         #expect(info.lines.last == "Frame rate limit when hot: on")
         info.heatLimitOn = false
-        #expect(info.lines.count == 10 && info.lines.last == "Frame rate limit when hot: off")
+        #expect(info.lines.count == 11 && info.lines.last == "Frame rate limit when hot: off")
     }
 
     @Test func theBlockHoldsNothingThatSinglesOutTheDeviceOrThePerson() {
