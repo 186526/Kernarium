@@ -252,6 +252,9 @@ struct HomeView: View {
                 text: DeviceRequirement.explanation(deviceName: model.host.name)
             )
         }
+        // It explains the memory row of Virtual machine just below, so it
+        // comes right after the chip card.
+        EntitlementNoticeCard()
         if let restored = model.restoredSnapshot {
             NoticeCard(
                 symbol: "clock.arrow.circlepath", color: .accentColor,
@@ -506,6 +509,11 @@ struct WelcomeView: View {
                 .frame(maxWidth: 400)
                 .padding(.top, 20)
             }
+            if model.entitlementNoticeShowing != nil {
+                EntitlementNoticeCard()
+                    .frame(maxWidth: 400)
+                    .padding(.top, 20)
+            }
             Button {
                 model.sheet = .create
             } label: {
@@ -563,7 +571,9 @@ struct NoticeCard: View {
                 .frame(width: 28)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
+                // A short place (the cover of a folding phone) never cuts the title short.
                 Text(title.keepingTogether).font(.subheadline.weight(.semibold))
+                    .fixedSize(horizontal: false, vertical: true)
                 Text(text.keepingTogether)
                     .font(.footnote)
                     .foregroundStyle(.secondary)

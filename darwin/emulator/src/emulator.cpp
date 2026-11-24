@@ -743,6 +743,7 @@ public:
 		 * kernel starts, and the run fails with a result of its own: past
 		 * this point the kernel answers a refused mapping by ending the
 		 * process. */
+		::uml::runtime::capture_process_entitlements();
 		const auto native_layout = run_native_kernel_layout(
 			prepared.guest_memory_bytes);
 		if (!native_layout.valid)
