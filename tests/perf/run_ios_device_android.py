@@ -56,6 +56,7 @@ DEFAULT_APPS_MANIFEST = Path(__file__).resolve().parent / (
 )
 SCRIPT_GUEST_PATH = "/data/local/tmp/andarium-harness-script.sh"
 SCRIPT_EXIT = re.compile(r"ANDARIUM_SCRIPT_EXIT:([0-9]+)")
+LAUNCH_STATE = re.compile(r"^LaunchState:\s*(\S+)", re.MULTILINE)
 IPROXY_LISTEN_SECONDS = 10
 
 
@@ -133,7 +134,8 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--launch-app", action="append", default=[], metavar="NAME",
-        help="cold-launch this application of the manifest",
+        help="cold-launch this application of the manifest; a launch the "
+        "guest does not report as COLD fails the run",
     )
     parser.add_argument(
         "--cold-launches", type=int, metavar="N",
@@ -511,26 +513,37 @@ def run_script(adb: Adb, source: Path, timeout: int, output: Path) -> dict:
 
 def cold_launch(adb: Adb, app: launch_suite.App, number: int,
                 options: argparse.Namespace) -> dict:
-    """Force-stop the application, launch it, and time it two ways."""
+    """Force-stop the application, launch it cold, and time it two ways.
+
+    The start stops the application again (`-S`), so a process that something
+    respawned during the settle is not the one measured. A launch the guest
+    does not report as COLD resumed a running activity: it prints no
+    "Displayed" line and measures nothing cold, so it ends here without
+    waiting for the marker, and the caller fails the boot.
+    """
     adb.shell(f"am force-stop {app.package}", timeout=30)
     time.sleep(options.launch_settle)
     adb.run("logcat", "-c", timeout=30)
     started = time.monotonic()
-    start = adb.shell(f"am start -W -n {app.component}", timeout=app.limit)
+    start = adb.shell(f"am start -S -W -n {app.component}", timeout=app.limit)
     total = launch_suite.TOTAL_TIME.search(start.stdout)
-    seconds = None
-    while True:
-        logcat = adb.run("logcat", "-d", "-v", "epoch", timeout=60).stdout
-        seconds = launch_suite.launch_seconds(logcat, app)
-        if seconds is not None or time.monotonic() - started >= app.limit:
-            break
-        time.sleep(options.poll_interval)
-    return {
+    state = LAUNCH_STATE.search(start.stdout)
+    record = {
         "app": app.name,
         "round": number,
+        "launch_state": state.group(1) if state else None,
         "total_time_ms": int(total.group(1)) if total else None,
-        "seconds": seconds,
+        "seconds": None,
     }
+    if record["launch_state"] != "COLD":
+        return record
+    while True:
+        logcat = adb.run("logcat", "-d", "-v", "epoch", timeout=60).stdout
+        record["seconds"] = launch_suite.launch_seconds(logcat, app)
+        if (record["seconds"] is not None
+                or time.monotonic() - started >= app.limit):
+            return record
+        time.sleep(options.poll_interval)
 
 
 def run_scenario(adb: Adb, scenario: launch_suite.Scenario,
@@ -585,11 +598,26 @@ def run_workload(adb: Adb, plan: Plan, options: argparse.Namespace,
                 )
             launch = cold_launch(adb, app, number, options)
             record["launches"].append(launch)
+            # A boot with a launch that is not a complete cold one is not a
+            # measurement of the guest its other launches saw, and nothing
+            # after it is: the workload ends there.
+            if launch["launch_state"] is None:
+                problems.append(
+                    f"launch {number} of {app.name} reported no launch state"
+                )
+                return record
+            if launch["launch_state"] != "COLD":
+                problems.append(
+                    f"launch {number} of {app.name} was "
+                    f"{launch['launch_state']}, not COLD"
+                )
+                return record
             if launch["total_time_ms"] is None or launch["seconds"] is None:
                 problems.append(
                     f"launch {number} of {app.name} gave no complete time"
                 )
-            elif number == 1:
+                return record
+            if number == 1:
                 for scenario in plan.scenarios.get(app.name, []):
                     followed = run_scenario(adb, scenario, options)
                     record["scenarios"].append(followed)

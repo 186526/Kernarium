@@ -357,7 +357,7 @@ class AndroidRunnerTests(unittest.TestCase):
         self.assertEqual(shells.count("reboot -p"), 1)
         self.assertLess(
             max(i for i, s in enumerate(shells)
-                if s.startswith("am start -W")),
+                if s.startswith("am start -S -W")),
             shells.index("reboot -p"),
         )
 
@@ -443,7 +443,7 @@ class AndroidRunnerTests(unittest.TestCase):
                                         "am force-stop org.lineageos.setupwizard"])
         shells = [c["args"][-1] for c in outcome.tool("adb") if "shell" in c["args"]]
         first_work = min(i for i, s in enumerate(shells)
-                         if s.startswith(("sh /data/local/tmp/", "am start -W")))
+                         if s.startswith(("sh /data/local/tmp/", "am start -S -W")))
         self.assertLess(shells.index(commands[-1]), first_work)
         # The helper changes nothing until user 0 is unlocked and the wizard has bound.
         self.assertLess(shells.index("am get-started-user-state 0"), shells.index(commands[0]))
@@ -620,6 +620,77 @@ class AndroidRunnerTests(unittest.TestCase):
         ):
             options = runner.parse_arguments(["--device", DEVICE, *arguments])
             self.assertEqual(options.jit_debugger, debugger, arguments)
+
+
+    def short_apps(self, limit: int = 2) -> str:
+        """A manifest whose only application waits `limit` s for its marker."""
+        manifest = self.scratch.root / "apps.tsv"
+        manifest.write_text(
+            "name\tcomponent\tdone\tlimit_seconds\n"
+            "settings\tcom.android.settings/.Settings\t"
+            f"Displayed com\\.android\\.settings/\t{limit}\n")
+        return str(manifest)
+
+    def run_launches(self, rounds: int, states: str) -> Outcome:
+        return self.run_android(
+            "--apps-manifest", self.short_apps(), "--launch-app", "settings",
+            "--cold-launches", str(rounds),
+            environment={"FAKE_LAUNCH_STATES": states},
+        )
+
+    def adb_commands(self, outcome: Outcome) -> list[str]:
+        return [c["args"][-1] for c in outcome.tool("adb")]
+
+    def test_a_launch_stops_the_application_inside_its_own_start(self) -> None:
+        outcome = self.run_launches(2, "")
+        self.assertEqual(outcome.status, 0, outcome.err)
+        starts = [c for c in self.adb_commands(outcome)
+                  if c.startswith("am start")]
+        # A process something respawned after the force-stop is not the one
+        # a cold launch measures, so the start stops it again.
+        self.assertEqual(
+            starts, ["am start -S -W -n com.android.settings/.Settings"] * 2)
+        launches = outcome.summary["workload"]["launches"]
+        self.assertEqual([x["launch_state"] for x in launches],
+                         ["COLD", "COLD"])
+
+    def assert_launch_ends_boot(self, outcome: Outcome, state: str,
+                                problem: str) -> None:
+        self.assertEqual(outcome.status, 1)
+        summary = outcome.summary
+        self.assertEqual(summary["status"], "failed")
+        self.assertEqual(summary["problems"], [problem])
+        launches = summary["workload"]["launches"]
+        # The launch is recorded, the workload ends there, and the guest is
+        # not left to idle for the marker of a launch that has none.
+        self.assertEqual(len(launches), 2 if state != "NONE" else 1)
+        self.assertEqual(launches[-1]["launch_state"],
+                         None if state == "NONE" else state)
+        self.assertIsNone(launches[-1]["seconds"])
+        adb = outcome.tool("adb")
+        last_start = max(i for i, c in enumerate(adb)
+                         if c["args"][-1].startswith("am start"))
+        self.assertEqual(
+            [c["args"] for c in adb[last_start + 1:] if "logcat" in c["args"]],
+            [])
+        self.assertEqual(
+            len([c for c in adb if c["args"][-1].startswith("am start")]),
+            len(launches))
+
+    def test_a_hot_launch_ends_the_boot_at_once(self) -> None:
+        outcome = self.run_launches(3, "COLD,HOT")
+        self.assert_launch_ends_boot(
+            outcome, "HOT", "launch 2 of settings was HOT, not COLD")
+
+    def test_a_warm_launch_is_not_cold_even_when_it_displays(self) -> None:
+        outcome = self.run_launches(3, "COLD,WARM")
+        self.assert_launch_ends_boot(
+            outcome, "WARM", "launch 2 of settings was WARM, not COLD")
+
+    def test_a_launch_that_states_nothing_is_not_known_to_be_cold(self) -> None:
+        outcome = self.run_launches(2, "NONE")
+        self.assert_launch_ends_boot(
+            outcome, "NONE", "launch 1 of settings reported no launch state")
 
 
 if __name__ == "__main__":
