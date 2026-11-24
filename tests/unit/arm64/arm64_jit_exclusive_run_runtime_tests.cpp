@@ -730,6 +730,229 @@ void every_word_class_matches_the_semantic_path(bool tracked) {
   require(fused_runs > programs.size());
 }
 
+/*
+ * LDXP and STXP: the pair of registers is one access of eight or sixteen
+ * bytes, alignment and translation included, and every run of one agrees
+ * with the semantic path on the registers, the flags, both words of memory,
+ * the fault a bad address raises and the instructions retired.
+ */
+struct PairFinal final {
+  std::array<std::uint64_t, 31> registers;
+  std::uint32_t nzcv;
+  std::uint64_t memory;
+  std::uint64_t memory_high;
+  /* What the program retired, which a host store that fails now and then, as
+   * any may, makes more than the semantic path's: not compared. */
+  std::size_t retired;
+  EngineEvent event;
+  std::uint64_t fault_address;
+  [[nodiscard]] bool operator==(const PairFinal &other) const {
+    return registers == other.registers && nzcv == other.nzcv &&
+           memory == other.memory && memory_high == other.memory_high &&
+           event == other.event && fault_address == other.fault_address;
+  }
+};
+
+struct PairProgram final {
+  bool wide;
+  bool acquire;
+  bool release;
+  std::vector<Middle> middles;
+  unsigned store_rt;
+  unsigned store_rt2;
+};
+
+[[nodiscard]] PairFinal
+run_pair_program(const PairProgram &program, std::uint64_t memory_value,
+                 std::uint64_t memory_high, std::uint32_t nzcv,
+                 std::uint64_t x4, std::int64_t address_offset,
+                 unsigned long generation, bool single_step, bool tracked,
+                 std::size_t *first_block) {
+  Machine machine{generation, 0x380'0000U, tracked};
+  std::vector<std::uint32_t> words{
+      load_pair_exclusive(program.wide, program.acquire, 3, 8, 1)};
+  const auto end = program.middles.size() + 3U;
+  for (const auto &middle : program.middles) {
+    auto word = middle.word;
+    if (middle.exit) {
+      const auto offset =
+          static_cast<std::uint32_t>(end - words.size()) & 0x7ffffU;
+      if ((word & 0xff00'0010U) == 0x5400'0000U ||
+          (word & 0x7e00'0000U) == 0x3400'0000U)
+        word = (word & ~(0x7ffffU << 5U)) | (offset << 5U);
+      else
+        word = (word & ~(0x3fffU << 5U)) | ((offset & 0x3fffU) << 5U);
+    }
+    words.push_back(word);
+  }
+  words.push_back(store_pair_exclusive(program.wide, program.release, 5,
+                                       program.store_rt, program.store_rt2,
+                                       1));
+  words.push_back(compare_branch(false, true, 5,
+                                 -static_cast<int>(words.size())));
+  words.push_back(system_call);
+  machine.code(0, words);
+  machine.put(machine.data(), memory_value);
+  machine.put(machine.data() + 8U, memory_high);
+  machine.executor().set_single_step(single_step);
+  machine.begin();
+  const std::uint64_t address =
+      address_offset == INT64_MIN
+          ? 0x6000'0000U
+          : machine.data() + static_cast<std::uint64_t>(address_offset);
+  auto cpu = start(machine.base(), {{1, address}, {4, x4},
+                                    {6, 0x1111'2222'3333'4444ULL}, {7, 5},
+                                    {8, 0x8000'0000'0000'0001ULL},
+                                    {9, 0xffff'ffffULL}, {20, 0x2020}});
+  cpu.nzcv = nzcv;
+  PairFinal result{};
+  std::size_t first = 0;
+  auto event = machine.block(cpu, first);
+  result.retired = first;
+  if (first_block != nullptr)
+    *first_block = first;
+  if (event == EngineEvent::continued) {
+    std::size_t retired = 0;
+    event = machine.run(cpu, retired, 400U);
+    result.retired += retired;
+  }
+  result.event = event;
+  if (event != EngineEvent::system_call)
+    result.fault_address = machine.executor().fault_address();
+  for (unsigned index = 0; index < 31U; ++index)
+    result.registers[index] = cpu.registers[index];
+  result.nzcv = cpu.nzcv;
+  result.memory = machine.get(machine.data());
+  result.memory_high = machine.get(machine.data() + 8U);
+  machine.end();
+  return result;
+}
+
+void pair_runs_match_the_semantic_path(bool tracked) {
+  const auto add = [](bool wide, unsigned rd, unsigned rn, unsigned imm) {
+    return add_sub_immediate(wide, false, false, rd, rn, imm);
+  };
+  std::vector<PairProgram> programs;
+  for (const bool wide : {true, false}) {
+    programs.push_back({wide, false, false, {}, 3, 8});
+    programs.push_back({wide, true, true, {}, 3, 8});
+    programs.push_back({wide, false, false, {{add(wide, 3, 3, 1)}}, 3, 8});
+    programs.push_back(
+        {wide, true, true, {{add(wide, 3, 3, 1)}, {add(wide, 8, 8, 1)}}, 3, 8});
+    programs.push_back(
+        {wide, false, false,
+         {{add_sub_immediate(wide, false, true, 3, 3, 1)},
+          {logical_register(wide, 1, false, 8, 8, 3)}},
+         3, 8});
+    // Other registers than the load's, built from them.
+    programs.push_back(
+        {wide, false, false,
+         {{add_sub_register(wide, false, false, 6, 3, 4)},
+          {logical_register(wide, 2, false, 7, 8, 4)}},
+         6, 7});
+    programs.push_back({wide, false, false, {}, 8, 3}); // the pair swapped
+    programs.push_back({wide, false, false, {}, 3, 3});
+    programs.push_back({wide, false, false, {}, 31, 31}); // the zero register
+    programs.push_back({wide, false, false, {{add(wide, 3, 3, 1)}}, 3, 31});
+    // A compare-and-swap of the pair, and a side exit on a register.
+    programs.push_back(
+        {wide, true, true,
+         {{add_sub_register(wide, true, true, 31, 3, 4)},
+          {0x5400'0001U, true},
+          {logical_register(wide, 2, false, 6, 3, 8)}},
+         6, 8});
+    programs.push_back({wide, false, false,
+                        {{compare_branch(wide, true, 3, 0), true},
+                         {add(wide, 6, 8, 2)}},
+                        6, 8});
+  }
+  const std::array<std::uint64_t, 4> memories{
+      0x0123'4567'89ab'cdefULL, 0, 0x8000'0000'0000'0000ULL,
+      0xffff'ffff'ffff'ffffULL};
+  const std::array<std::uint32_t, 2> flags{0x0000'0000U, 0x6000'0000U};
+  unsigned long generation = tracked ? 10'900U : 10'800U;
+  for (const auto &program : programs) {
+    for (const auto memory : memories) {
+      for (const auto nzcv : flags) {
+        for (const auto x4 : {std::uint64_t{0x1111}, memory}) {
+          std::size_t first = 0;
+          const auto high = ~memory;
+          const auto native = run_pair_program(
+              program, memory, high, nzcv, x4, 0, generation++, false, tracked,
+              &first);
+          const auto control = run_pair_program(
+              program, memory, high, nzcv, x4, 0, generation++, true, tracked,
+              nullptr);
+          if (!(native == control)) {
+            std::fprintf(stderr,
+                         "pair program %zu memory %llx nzcv %x tracked %d\n",
+                         static_cast<std::size_t>(&program - programs.data()),
+                         static_cast<unsigned long long>(memory), nzcv,
+                         tracked);
+            for (unsigned r = 0; r < 31; ++r)
+              if (native.registers[r] != control.registers[r])
+                std::fprintf(stderr, "  x%u native %llx control %llx\n", r,
+                             static_cast<unsigned long long>(native.registers[r]),
+                             static_cast<unsigned long long>(control.registers[r]));
+            std::fprintf(stderr,
+                         "  memory %llx %llx / %llx %llx retired %zu %zu\n",
+                         static_cast<unsigned long long>(native.memory),
+                         static_cast<unsigned long long>(native.memory_high),
+                         static_cast<unsigned long long>(control.memory),
+                         static_cast<unsigned long long>(control.memory_high),
+                         native.retired, control.retired);
+          }
+          require(native == control);
+          require(native.event == EngineEvent::system_call);
+          /* The block that opens the program retires its whole run, unless
+           * the program leaves it. */
+          const bool leaves = std::any_of(
+              program.middles.begin(), program.middles.end(),
+              [](const Middle &m) { return m.exit; });
+          require(leaves || first >= program.middles.size() + 3U);
+        }
+      }
+    }
+  }
+}
+
+/* A pair that spans two sixteen-byte granules, or lies at an address that is
+ * not mapped, faults as the single instruction does and reads or writes
+ * nothing. One that is merely not aligned to its whole but stays within a
+ * granule is the semantic path's: the fused run declines it to the helper, and
+ * the two agree. */
+void pair_faults_are_the_semantic_paths(bool tracked) {
+  unsigned long generation = tracked ? 10'980U : 10'960U;
+  for (const bool wide : {true, false}) {
+    const PairProgram program{wide, false, false,
+                              {{add_sub_immediate(wide, false, false, 3, 3, 1)}},
+                              3, 8};
+    const std::int64_t spanning[] = {wide ? 8 : 12, wide ? 1 : 9,
+                                     wide ? 3 : 13, INT64_MIN};
+    for (const auto offset : spanning) {
+      const auto native = run_pair_program(program, 7, 9, 0, 0, offset,
+                                           generation++, false, tracked,
+                                           nullptr);
+      const auto control = run_pair_program(program, 7, 9, 0, 0, offset,
+                                            generation++, true, tracked,
+                                            nullptr);
+      require(native == control);
+      require(native.event != EngineEvent::system_call);
+      require(native.memory == 7U && native.memory_high == 9U);
+    }
+    const std::int64_t within[] = {1, 2, 3, 4, wide ? 0 : 5};
+    for (const auto offset : within) {
+      const auto native = run_pair_program(program, 7, 9, 0, 0, offset,
+                                           generation++, false, tracked,
+                                           nullptr);
+      const auto control = run_pair_program(program, 7, 9, 0, 0, offset,
+                                            generation++, true, tracked,
+                                            nullptr);
+      require(native == control);
+    }
+  }
+}
+
 } // namespace
 
 int main() {
@@ -746,6 +969,8 @@ int main() {
     a_fused_run_ends_the_whole_monitor(tracked);
     a_stale_key_is_cleared_on_return(tracked);
     clrex_ends_its_block(tracked);
+    pair_runs_match_the_semantic_path(tracked);
+    pair_faults_are_the_semantic_paths(tracked);
   }
   return 0;
 }

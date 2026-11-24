@@ -221,6 +221,30 @@ void identical_words_give_identical_spans() {
   require(fetch_span(origin, ordinary).count == 3U);
 }
 
+/* A pair load reaches its pair store, and only that: a run is of one kind. */
+void a_pair_run_is_extended_to_its_pair_store() {
+  const auto load_pair = load_pair_exclusive(true, false, 3, 4, 1);
+  const auto store_pair = store_pair_exclusive(true, false, 5, 2, 6, 1);
+  const auto compare = cmp(true, 3, 4);
+  const auto leave = branch_condition(ne, 12);
+  const auto extended = fetch_span(
+      origin, padded({load_pair, compare, leave, store_pair, retry_x5}));
+  require(extended.count == 5U && extended.highest == origin + 4U * 4U);
+  require(arm64::exclusive_run_word_kind(extended.words[3]) ==
+          arm64::ExclusiveRunWord::store_pair);
+  /* A span that holds its pair store is not extended. */
+  const auto holds = fetch_span(
+      origin, padded({load_pair, store_pair, retry_x5, store_pair, retry_x5}));
+  require(holds.count == 3U && holds.highest == origin + 2U * 4U);
+  /* A store of the other kind is no store of the run. */
+  require(fetch_span(origin, padded({load_pair, compare, leave, store_x5,
+                                     retry_x5}))
+              .count == 3U);
+  require(fetch_span(origin, padded({load_x3, compare, leave, store_pair,
+                                     retry_x5}))
+              .count == 3U);
+}
+
 } // namespace
 
 int main() {
@@ -230,6 +254,7 @@ int main() {
   a_four_middle_run_is_accepted_whole();
   other_words_keep_the_ordinary_span();
   a_span_that_holds_its_store_is_never_extended();
+  a_pair_run_is_extended_to_its_pair_store();
   the_span_stops_at_the_page_of_the_load();
   a_fetch_that_fails_leaves_the_ordinary_span();
   identical_words_give_identical_spans();
