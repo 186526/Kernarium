@@ -338,7 +338,9 @@ report's overlay text is the app's own.
 The sheet's installation picker is optional and Send never waits for it. The
 choice is kept on the device (`andarium.feedbackInstallMethod`) until the
 neutral row is chosen again, and the information block names it on its second
-line, `Installed with: <tool>` or `Installed with: not stated`.
+line, `Installed with: <tool>` or `Installed with: not stated`; a line
+`Memory capabilities: <name> <status>, ...` after the free space says whether the
+copy has Increased Memory Limit and Extended Virtual Addressing.
 
 Send needs both a problem (the mail's subject) and details (its body); white
 space counts as empty, and a file or the start log is neither. Send stays
@@ -526,6 +528,14 @@ control out.
   a thousand positions: it labels only the round numbers of gibibytes that do
   not touch and draws the ticks that have room (`RulerThinning`), and
   VoiceOver's increment and decrement then move to the next labelled one.
+  A copy signed without Increased Memory Limit or Extended Virtual Addressing
+  gets a card on Home and Welcome naming what is missing, with a How to fix
+  button that opens the project's wiki page on sideloading
+  (`EntitlementNotice`); it has no close button, Start stays possible, a session
+  shows none, and an installation the loader cannot judge, the Simulator and a
+  Mac show nothing (`kernarium_runtime_loader_memory_entitlements`, read once at
+  launch; the mail's information block, the bug report's `andarium/entitlements.txt`
+  and the session record carry one line of the status).
 - **Storage.** A guest's files live in `Library/Guest/` of the application's
   container behind `GuestStorage`. The system disk is Android's, read-only, and
   stays in the release directory; the runtime creates the data disk `data.img`

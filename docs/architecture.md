@@ -216,7 +216,11 @@ fit in it. The loader measures the run once at launch, for that process alone
 (`platform/apple/os_address_space.hpp`: the Simulator, a macOS process and an
 entitled application are not measured and are answered as they always were), and
 `address_space_guest_memory_mib` turns it into the largest RAM that fits, which
-bounds C, the offered sizes and the defaults alike. A run starts exactly the sizes from 512 MiB through C in
+bounds C, the offered sizes and the defaults alike. The same reading, with the
+memory limit, the device's memory and the signature's entitlements, decides
+whether the application was signed with Increased Memory Limit and Extended
+Virtual Addressing (`platform/apple/os_process_entitlements.hpp`: measurements
+decide, the entitlement explains, and a doubt is `unknown`). A run starts exactly the sizes from 512 MiB through C in
 64 MiB steps (`guest_memory_admitted`, with `process_guest_memory_ceiling_mib`
 for a process): the runtime refuses any other, and the loader answers both
 applications with the same two functions. The settings of Kernarium and
