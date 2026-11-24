@@ -56,6 +56,26 @@ enum RootWords {
     )
     static let startWithoutRoot = String(localized: "Start without root")
 
+    // MARK: Start in safe mode
+
+    static let safeStart = String(localized: "Start in safe mode")
+    static let safeStartTitle = String(localized: "Start in safe mode?")
+    static let safeStartMessage = String(
+        localized:
+            "Magisk turns off all its modules and Zygisk, and they stay off until you turn them on again in the Magisk app. Android also starts in its own safe mode, where apps you installed don’t open, until you restart it."
+    )
+    /// The paused and stopped cards' words where the release can start in safe mode.
+    static let pausedTextSafe = String(
+        localized:
+            "Android did not finish starting with root, so it starts without root until you choose. Start in safe mode to turn off Magisk modules, try root again, or turn it off."
+    )
+    static let stoppedTextSafe = String(
+        localized:
+            "You stopped a start with root before Android finished starting. If a Magisk module is the problem, start in safe mode; if root itself is, start once without it."
+    )
+    /// A line under the unfinished-update card's text where the start is offered.
+    static let unfinishedSafe = String(localized: "Start in safe mode tries it again with Magisk modules turned off.")
+
     // MARK: Home's card before an update of a rooted guest
 
     static let updateTitle = String(localized: "Root is on")

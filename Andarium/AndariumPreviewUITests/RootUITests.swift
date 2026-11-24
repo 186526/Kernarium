@@ -199,6 +199,100 @@ final class RootUITests: XCTestCase {
         XCTAssertFalse(app.staticTexts["Magisk app"].exists)
     }
 
+    // MARK: Start in safe mode
+
+    @MainActor
+    func testAReleaseWithoutTheSafeStartOffersNoButtonForIt() {
+        for screen in ["home-root-notice-stopped", "home-root-notice-paused"] {
+            let app = launch(screen)
+            XCTAssertTrue(app.buttons["Start without root"].firstMatch.waitForExistence(timeout: 20)
+                || app.buttons["Try with root again"].firstMatch.waitForExistence(timeout: 20), "\(screen): no card")
+            XCTAssertFalse(app.buttons["Start in safe mode"].exists, "\(screen) offers a start the release cannot make")
+            app.terminate()
+        }
+    }
+
+    @MainActor
+    func testTheStoppedCardOffersTheSafeStartBesideStartWithoutRoot() {
+        let app = launch("home-root-safe-stopped")
+        XCTAssertTrue(app.staticTexts["Start was stopped"].firstMatch.waitForExistence(timeout: 20), "no card")
+        let safe = app.buttons["Start in safe mode"].firstMatch
+        let without = app.buttons["Start without root"].firstMatch
+        XCTAssertTrue(safe.exists && safe.isHittable, "Start in safe mode cannot be reached")
+        XCTAssertTrue(without.exists && without.isHittable, "Start without root cannot be reached")
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'start in safe mode'")).firstMatch.exists,
+                      "the card does not say when to pick which")
+        XCTAssertTrue(app.buttons["Dismiss"].firstMatch.exists)
+    }
+
+    @MainActor
+    func testThePausedCardsThreeButtonsAreControlsOfTheirOwn() {
+        let app = launch("home-root-safe-paused")
+        XCTAssertTrue(app.staticTexts["Root is paused"].firstMatch.waitForExistence(timeout: 20), "no paused card")
+        let buttons = ["Start in safe mode", "Try with root again", "Turn off root"].map { app.buttons[$0].firstMatch }
+        for button in buttons {
+            XCTAssertTrue(button.exists && button.isHittable, "\(button.label) cannot be reached")
+        }
+        XCTAssertEqual(Set(buttons.map { $0.label }).count, 3, "two of the buttons share a name")
+        XCTAssertEqual(Set(buttons.map { $0.frame.debugDescription }).count, 3, "two of the buttons are one control")
+    }
+
+    @MainActor
+    func testTheSafeStartAsksFirstAndCancelChangesNothing() {
+        let app = launch("home-root-safe-stopped")
+        XCTAssertTrue(app.staticTexts["Start was stopped"].firstMatch.waitForExistence(timeout: 20))
+        app.buttons["Start in safe mode"].firstMatch.tap()
+        let alert = app.alerts["Start in safe mode?"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 10), "no alert")
+        XCTAssertTrue(alert.buttons["Start"].exists)
+        alert.buttons["Cancel"].tap()
+        XCTAssertTrue(alert.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Start was stopped"].firstMatch.exists, "Cancel changed the card")
+        XCTAssertFalse(app.staticTexts["Startup"].exists, "Cancel started Android")
+    }
+
+    @MainActor
+    func testTheAlertsStartBeginsAndroidAndAnswersTheStoppedCard() {
+        let app = launch("home-root-safe-alert")
+        let alert = app.alerts["Start in safe mode?"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 20), "no alert")
+        XCTAssertTrue(alert.staticTexts.containing(NSPredicate(format: "label CONTAINS 'Zygisk'")).firstMatch.exists,
+                      "the alert does not say what stays off")
+        alert.buttons["Start"].tap()
+        XCTAssertTrue(app.staticTexts["Start was stopped"].firstMatch.waitForNonExistence(timeout: 10), "the card stayed")
+        XCTAssertTrue(app.staticTexts["Startup"].firstMatch.waitForExistence(timeout: 20), "Android did not start")
+        // Android's safe mode does not open the Magisk app: the boot has four steps.
+        XCTAssertFalse(app.staticTexts["Magisk app"].exists)
+    }
+
+    @MainActor
+    func testTheUnfinishedUpdateCardOffersTheSafeStartBesideRestore() {
+        let app = launch("home-root-safe-unfinished")
+        XCTAssertTrue(app.staticTexts["System image update didn’t finish"].firstMatch.waitForExistence(timeout: 20))
+        let safe = app.buttons["Start in safe mode"].firstMatch
+        let restore = app.buttons["Restore"].firstMatch
+        XCTAssertTrue(safe.exists && safe.isHittable, "no safe start on the update card")
+        XCTAssertTrue(restore.exists && restore.isHittable, "Restore went")
+        XCTAssertTrue(app.staticTexts["Start in safe mode tries it again with Magisk modules turned off."].firstMatch.exists)
+    }
+
+    @MainActor
+    func testTheSafeStartIsOnTheStoppedCardAloneWhenBothAreUp() {
+        let app = launch("home-root-safe-unfinished-stopped")
+        XCTAssertTrue(app.staticTexts["Start was stopped"].firstMatch.waitForExistence(timeout: 20))
+        XCTAssertEqual(app.buttons.matching(identifier: "root-notice-safe-start").count, 1)
+        XCTAssertFalse(app.buttons["home-update-safe-start"].exists, "the update card offers it too")
+        XCTAssertTrue(app.buttons["Restore"].firstMatch.exists)
+    }
+
+    @MainActor
+    func testAnUnfinishedUpdateWithoutTheSupportKeepsTodaysCard() {
+        let app = launch("home-update-failed")
+        XCTAssertTrue(app.staticTexts["System image update didn’t finish"].firstMatch.waitForExistence(timeout: 20))
+        XCTAssertFalse(app.buttons["Start in safe mode"].exists)
+        XCTAssertTrue(app.buttons["Restore"].firstMatch.exists)
+    }
+
     @MainActor
     func testTheRootedUpdateCardSitsUnderTheUpdateCardAndAsksForASnapshot() {
         let app = launch("home-root-update-notice")

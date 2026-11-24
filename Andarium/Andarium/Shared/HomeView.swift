@@ -93,6 +93,7 @@ struct HomeView: View {
         .locationAccessAlert()
         .cameraAccessAlert()
         .rootWarningAlert()
+        .rootSafeStartAlert()
         .alert("Erase virtual machine?", isPresented: $model.confirmingErase) {
             Button("Erase virtual machine", role: .destructive) { model.erase() }
             Button("Cancel", role: .cancel) {}
@@ -563,6 +564,8 @@ struct NoticeCard: View {
     var action: NoticeAction?
     /// A second button beside the first (`RootNoticeCard`).
     var secondAction: NoticeAction?
+    /// A third one, for the paused card that offers a safe start.
+    var thirdAction: NoticeAction?
     /// What VoiceOver says for the close button.
     var closeLabel = String(localized: "Dismiss")
     var onClose: (() -> Void)?
@@ -580,7 +583,18 @@ struct NoticeCard: View {
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-                if let action, let secondAction {
+                if let action, let secondAction, let thirdAction {
+                    // Three buttons share a line while all fit, and stack otherwise.
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 8) {
+                            actionButton(action); actionButton(secondAction); actionButton(thirdAction)
+                        }
+                        VStack(alignment: .leading, spacing: 8) {
+                            actionButton(action); actionButton(secondAction); actionButton(thirdAction)
+                        }
+                    }
+                    .padding(.top, 8)
+                } else if let action, let secondAction {
                     // Two buttons share a line while both fit, and stack otherwise.
                     ViewThatFits(in: .horizontal) {
                         HStack(spacing: 8) { actionButton(action); actionButton(secondAction) }
@@ -637,19 +651,50 @@ struct UnfinishedUpdateCard: View {
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
+                    if safeStartOffered {
+                        Text(RootWords.unfinishedSafe)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
                 .accessibilityElement(children: .combine)
             }
-            if canRestore {
-                Button("Restore") { Task { await model.restoreUpdate() } }
-                    .buttonStyle(.glass)
-                    .controlSize(.regular)
-                    .accessibilityIdentifier("home-update-restore")
+            if safeStartOffered || canRestore {
+                // Two buttons share a line while both fit, and stack otherwise.
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) { safeStartButton; restoreButton }
+                    VStack(alignment: .leading, spacing: 8) { safeStartButton; restoreButton }
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(14)
         .glassEffect(.regular, in: .rect(cornerRadius: 22))
+    }
+
+    /// "Start in safe mode" rides on this card only when no Root card is up
+    /// (which carries it) and the update can be tried again.
+    private var safeStartOffered: Bool {
+        canRetry && model.rootSafeStartOffered && model.rootAttention == nil
+    }
+
+    @ViewBuilder private var safeStartButton: some View {
+        if safeStartOffered {
+            Button(RootWords.safeStart) { model.askSafeStart() }
+                .buttonStyle(.glass)
+                .controlSize(.regular)
+                .accessibilityIdentifier("home-update-safe-start")
+        }
+    }
+
+    @ViewBuilder private var restoreButton: some View {
+        if canRestore {
+            Button("Restore") { Task { await model.restoreUpdate() } }
+                .buttonStyle(.glass)
+                .controlSize(.regular)
+                .accessibilityIdentifier("home-update-restore")
+        }
     }
 
     private var text: String {

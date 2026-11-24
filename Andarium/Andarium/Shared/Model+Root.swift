@@ -138,6 +138,46 @@ extension AppModel {
         persistNow()
     }
 
+    // MARK: Start in safe mode
+
+    /// Whether Home offers "Start in safe mode": the guest boots with root
+    /// (switched on; a pause or a stopped start is answered by the start), the
+    /// release this copy carries turns the argument into Android's safe mode,
+    /// and the plan allows a start. Where the release has no support the action
+    /// is absent, not dimmed: only an update of the application brings it.
+    var rootSafeStartOffered: Bool {
+        guard rootAvailable, rootSafeModeAvailable, let guest, guest.root.on else { return false }
+        return plan.allowsStart(.normal)
+    }
+
+    /// The card's button: asks first, as the alert says what stays changed.
+    func askSafeStart() {
+        guard rootSafeStartOffered else { return }
+        rootSafeStartAlertShowing = true
+    }
+
+    /// The alert's Cancel.
+    func cancelSafeStart() {
+        rootSafeStartAlertShowing = false
+    }
+
+    /// The alert's Start: the start the Start button makes, with Magisk's
+    /// modules off. It answers a pause as Try with root again does and a stopped
+    /// start as Start without root does, then goes through `start` (its
+    /// admission, its refusals, an unfinished update tried again).
+    func startSafely() {
+        rootSafeStartAlertShowing = false
+        guard rootSafeStartOffered else { return }
+        switch guest?.root.attention {
+        case .failedStart: guest?.root.tryAgain()
+        case .stoppedStart: guest?.root.attention = nil
+        case .turnedOffAfterFailure, nil: break
+        }
+        rootPeriod &+= 1
+        persistNow()
+        start(.normal, safeMode: true)
+    }
+
     // MARK: The rooted update notice
 
     /// Whether Home's "Root is on" card stands under "System image updated"
@@ -197,7 +237,8 @@ extension AppModel {
     func rootReportEntry() -> BugReportArchive.Entry? {
         guard rootAvailable || rootOn, let state = guest?.root else { return nil }
         let lastBoot = currentRootRecord?.ramdisk ?? previousBootRamdisk
-        return RootReport.entry(state: state, release: driver?.rootRelease, lastBoot: lastBoot)
+        return RootReport.entry(
+            state: state, release: driver?.rootRelease, lastBoot: lastBoot, safeStart: lastStartWasSafe)
     }
 }
 
@@ -223,6 +264,8 @@ extension AppModel {
     /// where `RootOffRule` says so.
     func runRootAppStep(kind: BootKind, installing: @escaping @MainActor () -> Void) async {
         guard kind != .recovery, let driver, let shell = driver.guestShell else { return }
+        // Android's safe mode would not open the app: the next boot has the step.
+        guard safeBootRun != bootRun else { return }
         guard bootedRooted, let release = driver.rootRelease, let state = guest?.root else {
             await runRootOffStep(driver: driver, shell: shell)
             return

@@ -2268,6 +2268,29 @@
         }
       }
     },
+    "Android did not finish starting with root, so it starts without root until you choose. Start in safe mode to turn off Magisk modules, try root again, or turn it off." : {
+      "comment" : "Root card after a start with root failed, where the release can start in safe mode.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "rootでのAndroidの起動が完了しなかったため、選択するまでrootなしで起動します。セーフモードで起動してMagiskモジュールをオフにするか、もう一度rootを試すか、rootをオフにしてください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用Root启动Android未能完成，因此在你做出选择之前将不使用Root启动。你可以以安全模式启动以关闭Magisk模块、再次尝试Root，或将其关闭。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用Root啟動Android未能完成，因此在你做出選擇之前將不使用Root啟動。你可以以安全模式啟動以關閉Magisk模組、再次嘗試Root，或將其關閉。"
+          }
+        }
+      }
+    },
     "Android did not finish starting with root, so it starts without root until you choose. Try root again, or turn it off." : {
       "comment" : "Text of Home's card after a start with root ended before Android finished starting.",
       "localizations" : {
@@ -7005,6 +7028,29 @@
         }
       }
     },
+    "Magisk turns off all its modules and Zygisk, and they stay off until you turn them on again in the Magisk app. Android also starts in its own safe mode, where apps you installed don’t open, until you restart it." : {
+      "comment" : "Message of the safe-start alert: what persists.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "MagiskはすべてのモジュールとZygiskをオフにし、Magiskアプリでもう一度オンにするまでオフのままになります。Androidもセーフモードで起動し、再起動するまで、インストールしたアプリは開きません。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Magisk会关闭其所有模块和Zygisk，在你于Magisk应用中重新开启之前会保持关闭。Android也会以安全模式启动，在你重启Android之前，你安装的应用无法打开。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Magisk會關閉其所有模組和Zygisk，在你於Magisk應用程式中重新開啟之前會保持關閉。Android也會以安全模式啟動，在你重新啟動Android之前，你安裝的應用程式無法打開。"
+          }
+        }
+      }
+    },
     "Manage" : {
       "comment" : "Button that opens the list of snapshots.",
       "localizations" : {
@@ -10466,6 +10512,75 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "啟動並設定"
+          }
+        }
+      }
+    },
+    "Start in safe mode" : {
+      "comment" : "Button on Home's Root cards and the unfinished-update card, and the alert's Start: starts Android with the Magisk modules off.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "セーフモードで起動"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "以安全模式启动"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "以安全模式啟動"
+          }
+        }
+      }
+    },
+    "Start in safe mode tries it again with Magisk modules turned off." : {
+      "comment" : "Sentence added to the unfinished-update card where the release can start in safe mode; the button is named in it.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“セーフモードで起動”では、Magiskモジュールをオフにして再試行します。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用“以安全模式启动”会在关闭Magisk模块后重试。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用「以安全模式啟動」會在關閉Magisk模組後重試。"
+          }
+        }
+      }
+    },
+    "Start in safe mode?" : {
+      "comment" : "Title of the alert that asks before a safe start.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "セーフモードで起動しますか？"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "要以安全模式启动吗？"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "要以安全模式啟動嗎？"
           }
         }
       }
@@ -14884,6 +14999,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "處理中"
+          }
+        }
+      }
+    },
+    "You stopped a start with root before Android finished starting. If a Magisk module is the problem, start in safe mode; if root itself is, start once without it." : {
+      "comment" : "Root card after the person stopped a start with root, where the release can start in safe mode.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidの起動が完了する前に、rootでの起動を停止しました。Magiskモジュールが原因の場合はセーフモードで、root自体が原因の場合は一度rootなしで起動してください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在Android启动完成之前，你停止了使用Root的启动。如果问题出在Magisk模块，请以安全模式启动；如果问题出在Root本身，请不使用Root启动一次。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在Android啟動完成之前，你停止了使用Root的啟動。如果問題出在Magisk模組，請以安全模式啟動；如果問題出在Root本身，請不使用Root啟動一次。"
           }
         }
       }

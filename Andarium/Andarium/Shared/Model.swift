@@ -629,6 +629,21 @@ final class AppModel {
     var rootAvailable = false
     /// The alert that asks before root is turned on is up (`Model+Root.swift`).
     var rootWarningShowing = false
+    /// The release this copy carries turns the host's safe-mode argument into
+    /// Android's safe mode (`ReleaseBootOptions`): Home offers "Start in safe
+    /// mode" only then. The device application reads it from the staged
+    /// release; nothing else sets it.
+    var rootSafeModeAvailable = false
+    /// The alert that asks before a safe start is up (`Model+Root.swift`).
+    var rootSafeStartAlertShowing = false
+    /// The boot of `bootRun` that the person started in safe mode: Android's
+    /// safe mode would not open the Magisk app, so its step waits for the next
+    /// boot (`runRootAppStep`). A restart moves `bootRun` and ends it.
+    @ObservationIgnored
+    var safeBootRun: Int?
+    /// This process's last start was a safe one, for the bug report.
+    @ObservationIgnored
+    var lastStartWasSafe = false
     /// The boot screen's Magisk app step is under way: Android has booted with
     /// root and the app is being put in the guest (`runRootAppStep`). The
     /// screen adds its fifth step only while this is set.
@@ -1961,7 +1976,7 @@ final class AppModel {
     /// operation under way is not a reason to say anything: the start is
     /// ignored, as the screens offer none while one runs (`snapshotGate`); a
     /// rename is not one, and the start waits for it.
-    func start(_ mode: StartMode, withoutRoot: Bool = false) {
+    func start(_ mode: StartMode, withoutRoot: Bool = false, safeMode: Bool = false) {
         guard !snapshotActivity.holdsGuestFiles else { return }
         // A pause of root decided from the previous session's record and not
         // saved yet is settled first: the run's own record replaces that one.
@@ -1997,8 +2012,13 @@ final class AppModel {
             if case let .update(from, _) = plan { bootFrom = from } else { bootFrom = nil }
             rootAppInstalling = false
             bootRun &+= 1
+            // A safe start is a start with Magisk's ramdisk, with its modules off.
+            let safe = rooted && safeMode
+            safeBootRun = safe ? bootRun : nil
+            lastStartWasSafe = safe
             if let current = guest {
                 guest?.root.startRooted = rooted
+                guest?.root.startSafe = safe
                 // "Start without root" is the person's answer to a stopped start.
                 if withoutRoot, current.root.attention == .stoppedStart { guest?.root.attention = nil }
             }
@@ -2008,7 +2028,11 @@ final class AppModel {
                 // root (the alert says the settings were not saved).
                 if !persistNow(), begun.root.startRooted {
                     begun.root.startRooted = false
+                    begun.root.startSafe = false
                     guest?.root.startRooted = false
+                    guest?.root.startSafe = false
+                    safeBootRun = nil
+                    lastStartWasSafe = false
                 }
                 driver.begin(guest: begun, mode: mode, kind: kind)
             }
