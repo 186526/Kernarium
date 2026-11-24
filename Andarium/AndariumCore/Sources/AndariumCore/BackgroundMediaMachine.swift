@@ -199,6 +199,13 @@ struct BackgroundMediaMachine {
                 at = min(at, time)
             }
 
+            /// Drops the claims `predicate` names; returns whether any went.
+            fileprivate mutating func drop(where predicate: (Claim) -> Bool) -> Bool {
+                let before = claims.count
+                claims.removeAll(where: predicate)
+                return claims.count != before
+            }
+
             /// Drops the claims whose deadline passed; false when none is left.
             fileprivate mutating func lapse(at now: Double) -> Bool {
                 claims.removeAll { claim in claim.expires.map { now > $0 } ?? false }
@@ -251,11 +258,16 @@ struct BackgroundMediaMachine {
             return cancelled.contains { $0.owed.origin == .interruption }
         }
 
-        /// An interruption's claim that was never sent is dropped by its end.
+        /// An interruption's claim that was never sent is dropped by its end,
+        /// and only that claim: what the person or the route asked of the
+        /// session stays as they asked it. Returns whether one was dropped.
         mutating func dropInterruption() -> Bool {
-            let before = entries.count
-            entries.removeAll { $0.owed.origin == .interruption }
-            return entries.count != before
+            var dropped = false
+            for index in entries.indices.reversed() {
+                if entries[index].drop(where: { $0.owed.origin == .interruption }) { dropped = true }
+                if entries[index].claims.isEmpty { entries.remove(at: index) }
+            }
+            return dropped
         }
     }
 

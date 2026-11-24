@@ -757,6 +757,16 @@ struct MediaReviewReplayTests {
         #expect(count(sim, .stop, to: Frames.a) == 1, "the route loss's Stop was not sent within its bound")
     }
 
+    /// The depth-7 search, with the operation a debt asks for judged: the
+    /// person's Stop merged into the Pause an interruption owed. The end of
+    /// that interruption drops its own claim (nothing was paused), and what
+    /// the person asked, a Stop, is what goes out.
+    @Test func finalTheEndOfAnInterruptionDropsItsPauseAndLeavesThePersonsStop() {
+        let sim = replay([.enterBackground, .enterForeground, .aPlay, .intBegan, .cmdStop, .intEndedYes, .resumeReturns])
+        #expect(count(sim, .stop, to: Frames.a) == 1, "the person's Stop was not sent")
+        #expect(count(sim, .pause, to: Frames.a) == 0, "a Pause went out for a Stop the person asked")
+    }
+
     /// S3: a Pause that waited in the wake is for the session it was asked
     /// of: another session selected in between, and the first selected again,
     /// owes nothing.
