@@ -71,6 +71,62 @@ void end_session() noexcept;
 [[nodiscard]] int choice() noexcept;
 void restore_choice(int choice) noexcept;
 
+/* What the component keeps in memory, which a JIT run charges to its cache
+ * budget (arm64/jit/jit_cache_geometry.hpp). The tables of a binder are one
+ * mapping of fresh pages: its instances, the heads of the index's hash chains
+ * and its page slots, each from pages of its own, then the ring that holds
+ * the page states of its instances. All zero bytes is the empty state of each
+ * part, so the host backs only the pages a binder has used. */
+inline constexpr std::size_t host_page_bytes = 16384;
+inline constexpr std::size_t instance_record_bytes = 48;
+inline constexpr std::size_t page_slot_record_bytes = 32;
+/* Instances are found by hash chains over this many buckets. */
+[[nodiscard]] constexpr std::size_t index_bucket_count(
+	std::size_t instances) noexcept
+{
+	return 2 * instances;
+}
+/* The page states cached by (page, address space): 8 per instance, at least
+ * 2048. */
+[[nodiscard]] constexpr std::size_t page_slot_count(
+	std::size_t instances) noexcept
+{
+	return instances * 8 > 2048 ? instances * 8 : 2048;
+}
+struct BinderTables final {
+	std::size_t instances, heads, slots, ring, total;
+};
+/* The bytes of a binder that holds `instances` instances and whose ring of
+ * page states is `ring_bytes` long, each part in whole host pages. */
+[[nodiscard]] constexpr BinderTables binder_tables(std::size_t instances,
+	std::size_t ring_bytes) noexcept
+{
+	const auto whole = [](std::size_t bytes) noexcept {
+		return (bytes + host_page_bytes - 1) & ~(host_page_bytes - 1);
+	};
+	BinderTables tables{};
+	tables.instances = whole(instances * instance_record_bytes);
+	tables.heads = whole(index_bucket_count(instances) *
+		sizeof(std::uint16_t));
+	tables.slots = whole(page_slot_count(instances) * page_slot_record_bytes);
+	tables.ring = whole(ring_bytes);
+	tables.total = tables.instances + tables.heads + tables.slots +
+		tables.ring;
+	return tables;
+}
+/* What one executor's entry loop holds besides its binder's tables: the
+ * binder object and the table of short entries (aot_entry_loop.hpp holds the
+ * loop's state to it). */
+inline constexpr std::size_t entry_state_allowance = 80U * 1024U;
+/* What one more executor that enters rewritten code holds (its binder's
+ * tables for the capacity and ring this build was made with, and its entry
+ * loop's state), and what the process holds once (the verdict table the
+ * address spaces share). A build's figures, whatever a run selects. */
+struct Footprint final {
+	std::size_t per_executor, process;
+};
+[[nodiscard]] Footprint footprint() noexcept;
+
 /* Why an entry was refused, for the diagnostics build's counters. */
 enum class Refusal : unsigned {
 	tbi_disabled,
@@ -78,6 +134,9 @@ enum class Refusal : unsigned {
 	exclusive_monitor,
 	fp_environment,
 	short_entry,
+	/* The executor could not take the entry: the JIT's stores are tracked
+	 * while any vCPU holds a reservation, which rewritten code cannot do. */
+	store_tracking,
 	count,
 };
 void note_refusal(Refusal reason) noexcept;
@@ -195,7 +254,17 @@ struct CrossTable final {
  * binder belongs to one executor thread. */
 class Binder final {
 public:
+	/* How many instances the binder holds before it replaces the oldest, and
+	 * how many bytes its page states may take (0: this build's). The states
+	 * of every instance live in a ring of that size, so the page states
+	 * never exceed it whatever the capacity; a ring shorter than the
+	 * largest library leaves the binder without tables. */
+	struct Limits final {
+		std::size_t instances{};
+		std::size_t ring_bytes{};
+	};
 	Binder() noexcept;
+	explicit Binder(Limits limits) noexcept;
 	~Binder();
 	Binder(const Binder &) = delete;
 	Binder &operator=(const Binder &) = delete;
@@ -221,6 +290,31 @@ public:
 	 * slots): their size, and how much of it the host holds in memory. */
 	[[nodiscard]] std::size_t tables_bytes() const noexcept;
 	[[nodiscard]] std::size_t tables_resident_bytes() const noexcept;
+	/* Whether the binder has its tables (a host that refuses the mapping, or
+	 * a ring shorter than the largest library, leaves it without), and the
+	 * page states it holds: the bytes of the instances in use, and the
+	 * ring they are in. For tests of the ring's bound. */
+	[[nodiscard]] bool has_tables() const noexcept
+	{
+		return tables_ != nullptr;
+	}
+	[[nodiscard]] std::size_t instances_in_use() const noexcept;
+	[[nodiscard]] std::size_t page_state_bytes() const noexcept;
+	[[nodiscard]] std::size_t ring_capacity() const noexcept
+	{
+		return ring_bytes_;
+	}
+	/* Make (or find) the instance of `library` at `bias` in `generation`
+	 * without reading any page, and whether it is held after: the page
+	 * states then are zero. For tests that fill the binder. */
+	[[nodiscard]] bool bind_for_test(unsigned long generation,
+		std::uint32_t library, std::uint64_t bias) noexcept;
+	[[nodiscard]] bool holds_for_test(unsigned long generation,
+		std::uint32_t library, std::uint64_t bias) noexcept;
+	/* The library of the blob with the most text pages, and how many. */
+	[[nodiscard]] static std::uint32_t largest_library_for_test() noexcept;
+	[[nodiscard]] static std::size_t library_pages_for_test(
+		std::uint32_t library) noexcept;
 
 private:
 	/* A library of an address space at a load bias. A place that has never
@@ -229,10 +323,11 @@ private:
 		unsigned long generation;
 		std::uint64_t bias;
 		std::uint64_t state_changes;
-		/* `page_count` bytes, one per text page: 1 = its mapping carried
-		 * the kernel's immutable fact, it matched its stored hash and no
-		 * code change names it since (a mapping that loses the fact is
-		 * one); as of `state_changes`. Rewritten code reads them. */
+		/* `page_count` bytes, one per text page, in the binder's ring: 1 =
+		 * its mapping carried the kernel's immutable fact, it matched its
+		 * stored hash and no code change names it since (a mapping that
+		 * loses the fact is one); as of `state_changes`. Rewritten code
+		 * reads them. */
 		std::uint8_t *pages;
 		std::uint32_t library;
 		std::uint32_t page_count;
@@ -293,8 +388,20 @@ private:
 		std::uint64_t sequence, std::uint64_t low, std::uint64_t high,
 		std::uint64_t &current) noexcept;
 
-	[[nodiscard]] static std::size_t bucket_of(unsigned long generation,
-		std::uint32_t library, std::uint64_t bias) noexcept;
+	[[nodiscard]] std::size_t bucket_of(unsigned long generation,
+		std::uint32_t library, std::uint64_t bias) const noexcept;
+	/* The page states of a new instance of `pages` pages: the next bytes of
+	 * the ring (from its start when they would pass its end), zeroed, after
+	 * every instance whose states they overlap and the place the next
+	 * instance takes were retired. The ring and the places age together,
+	 * first in, first out. Null when the ring cannot hold the states. */
+	[[nodiscard]] std::uint8_t *take_page_states(std::size_t pages,
+		std::size_t place, std::size_t &freed, bool &evicted) noexcept;
+	/* The instance of `library` at `bias`, made if it was not (null: the
+	 * ring cannot hold its page states). */
+	[[nodiscard]] Instance *bind_instance(unsigned long generation,
+		std::uint32_t library, std::uint64_t bias,
+		std::uint64_t code_changes) noexcept;
 	[[nodiscard]] Instance *find_instance(unsigned long generation,
 		std::uint32_t library, std::uint64_t bias) noexcept;
 	void unlink_instance(std::size_t index) noexcept;
@@ -311,6 +418,15 @@ private:
 	Instance *instances_{};
 	std::uint16_t *heads_{};
 	PageSlot *pages_{};
+	/* The page states of the instances: `ring_bytes_` bytes at the end of
+	 * the tables, and where the next instance's states start. */
+	std::uint8_t *ring_{};
+	std::size_t ring_bytes_{};
+	std::size_t ring_head_{};
+	/* How many instances the binder holds, and the sizes derived from it. */
+	std::size_t capacity_{};
+	std::size_t index_buckets_{};
+	std::size_t page_slots_{};
 	/* Places [0, used_) of `instances_` have held an instance: the ones
 	 * that are searched. */
 	std::size_t used_{};

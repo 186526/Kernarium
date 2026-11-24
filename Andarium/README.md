@@ -1125,13 +1125,19 @@ address space holds, so this is a fallback.
   release out of the launch (`android_aot_disabled`,
   [Kernarium](../Kernarium/README.md#automation-runs)) and Android runs on
   the engine alone, as in a build without the framework; a running Android is
-  not changed. While the next start runs on the JIT, which does not use the
-  translated code, the row is dimmed, its switch cannot be changed and the line
-  beneath the group says so. Each start writes what it chose beside the session
-  record (`start.txt`, `StartRecord`), kept with it at the next launch, and a
-  bug report carries both as `andarium/start-current.txt` and
-  `andarium/start-previous.txt`: `translated-libraries` is `on`, `off`,
-  `not-used-with-jit` or `unavailable` (a build without the framework). The
+  not changed. The row works the same on the JIT and on gadgets: both engines
+  run the translated code, and the AOT switch turns it off in both. A harness
+  launch starts on, and `ANDARIUM_AOT` (`1` or `0`) states the row for the
+  run, which keeps nothing. Each start writes what it chose, and the engine it
+  ran on, beside the session record (`start.txt`, `StartRecord`), kept with
+  it at the next launch, and a bug report carries both as
+  `andarium/start-current.txt` and `andarium/start-previous.txt`:
+  `translated-libraries` is `on`, `off` or `unavailable` (a build without the
+  framework), and `engine` is `jit` or `gadgets`, whichever ran: a start that
+  asked for the JIT and found no debugger says `gadgets`. A record of an
+  earlier layout (`uml-start 1`) has no `engine` line, and its
+  `translated-libraries` may say `not-used-with-jit`, the word a start on the
+  JIT used while the JIT did not use the translated code. The
   record names the process and the second of its start, and is a session's
   only when that session's record names the same process and began no earlier;
   a choice whose start left no session record is copied as
@@ -1668,8 +1674,9 @@ one pixel to a point) is read where it is not stated.
 for iOS's thermal state in the Simulator and in automation; only `critical`
 reaches the guest as heat. `ANDARIUM_HEAT_LIMIT` (`1` or `0`) states
 Settings' "When hot" for the run: `0` tells the guest nothing of the heat.
-`ANDARIUM_HIGH_REFRESH` (`1` or `0`) states Home's "120 Hz" for the run. A
-UI test's probe session (`ANDARIUM_INPUT_PROBE`) that states the thermal state
+`ANDARIUM_HIGH_REFRESH` (`1` or `0`) states Home's "120 Hz" for the run.
+`ANDARIUM_AOT` (`1` or `0`) states Home's AOT row for the run, which keeps
+nothing. A UI test's probe session (`ANDARIUM_INPUT_PROBE`) that states the thermal state
 runs the thermal session against a stand-in for the guest's HAL, and its log
 says what the guest would be told (`heat told <severity>`).
 `ANDARIUM_FOLLOW_ORIENTATION` (`1` or `0`) states whether the guest follows the

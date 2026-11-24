@@ -483,7 +483,11 @@ mock data, `Andarium` the device application,
 hosted in `Andarium` and runs on an iPad, in the Simulator and as an iPad app on
 an Apple silicon Mac (`xcodebuild test -scheme Andarium -only-testing:AndariumTests
 FEEDBACK_ADDRESS=feedback@example.com FOLLOW_X_HANDLE=example_handle UPDATE_SOURCE_HOST=example.com UPDATE_SOURCE_PATH=/source.json`;
-the scheme without the filter also runs `AndariumUITests`). The scheme runs the
+the scheme without the filter also runs `AndariumUITests`). The Simulator needs
+its `ApplicationAccessibilityEnabled` preference on
+(`xcrun simctl spawn <udid> defaults write com.apple.Accessibility
+ApplicationAccessibilityEnabled -bool true`; a reboot clears it), or the suites
+that read the accessibility tree fail and say so. The scheme runs the
 bundle's suites one at a time, because they share the application's one window
 and its main actor. A row that asserts
 what an iPad app on a Mac does not do (accessibility activation of an alert's
@@ -536,11 +540,13 @@ signature's blob.
 ([Home toolbar menu](../Andarium/README.md#home-toolbar-menu)).
 `TranslatedLibrariesRowTests` and `TranslatedLibrariesUITests` (of
 `AndariumPreviewUITests`) check Home's AOT row: there only in a build that
-carries the translated-code framework, below JIT in the same section, on by
-default and the person's choice, dimmed with its reason while the next start
-runs on JIT, and what a start states to the runtime; `TranslatedLibrariesTests`
+carries the translated-code framework, above JIT in the same section, on by
+default and the person's choice, working the same while the next start runs on
+JIT, and what a start states to the runtime; `TranslatedLibrariesTests`
 (`AndariumCoreTests`) the preference, the start decision and the start record
-the bug report carries.
+the bug report carries, with its engine line and the earlier layout it still
+reads. `LaunchEnvironmentTests` holds `ANDARIUM_AOT`, the harness setting that
+states the row for a run.
 `GuestSmsTests`, `GuestSmsChannelTests` and `TextMessageNoticeTests` (`AndariumCoreTests`)
 read the golden bytes of the text message channel and its payload, which the guest
 service's tests read too, and run the exchange over socket pairs and a scripted
@@ -914,7 +920,9 @@ blocker in every one of them.
   and its `check-unit` says nothing about the differential of ahead-of-time
   code (a tree with an artifact has the component only where a launch selects
   it for the release the artifact was made from). `arm64-aot-selection` runs
-  where a build has the component: on by default, off by `DARWIN_UML_AOT=0`, and a launch's word beats
+  where a build has the component, through the engine factory the runtime
+  uses (`arm64-aot-selection-jit-component` makes the choice in a composition
+  of the JIT component alone): on by default, off by `DARWIN_UML_AOT=0`, and a launch's word beats
   the environment, and it binds the launch to the release (the same release is
   on; another release ID, manifest digest or system-partition digest is off
   under `auto` and fails under `on`; a launch that states no release has no
@@ -927,6 +935,26 @@ blocker in every one of them.
   checks that the next session can take the component;
   `emulator-options` holds the `--aot=` and `--aot-release=` parsing and
   `android-release-identity` the launcher's reading of the release identity.
+  The same differential binary runs against the JIT executor
+  (`--executor jit`): `arm64-aot-differential-jit` runs the fixture library
+  with every row, `arm64-aot-jit-boundary` the rows of the JIT host (the entry
+  refused while a reservation is held, a step resolved in the call that found
+  it and run as one block whatever its links say, a step whose block cannot be
+  built keeping the count of the entries before it, a step after a spent
+  budget held to the dispatch bound (the JIT's block of 64 included), the
+  system call's count, a written FPCR read again, an SME mode and an AArch32
+  key left to the JIT, a pooled executor's choice) and
+  `arm64-aot-jit-exclusive` the vCPUs that hold a reservation (an exclusive
+  pair the JIT does not fuse among them) or copy memory beside rewritten code.
+  `arm64-aot-binder-ring` holds the page states of a binder to its ring at
+  three capacities, the instances a wrapping ring retires with the page slots
+  and cross entries that named them, and the bytes its tables map to the
+  charge a JIT run's budget pays; `arm64-jit-cache-geometry` holds that charge
+  to its formula and to the budget that funds it (the 64-vCPU default guest is
+  the JIT's alone), and `runtime-unfunded-budget-refuses-aot-on`,
+  `runtime-unfunded-budget-is-jit-alone` and
+  `runtime-gadgets-take-aot-whatever-the-jit-budget` hold the launch to the
+  same decision.
   `aot-archive-switch` (tooling) selects the accepted artifact for each Apple
   product on an installed fixture under both values of the descriptor's
   archive switch, and fails a module whose yes/no predicate is turned round.
@@ -934,7 +962,9 @@ blocker in every one of them.
   (another release, partition, blob, tool or library list). The differential runs functions of every rewritten library through
   the gadget engine with and without ahead-of-time code and requires the same
   guest state, memory, ending event and exception syndrome, and the same
-  registers, flags, vector registers and memory at every fault. The unhappy
+  registers, flags, vector registers and memory at every fault, and checks
+  that a series of entries stops at its cap of entries and within the
+  instruction bound the cap and the budget give. The unhappy
   paths are part of it:
   single step, the preemption bound, two load biases, other or changed bytes
   (including one changed bit anywhere in a page whose 64-bit digest is made
@@ -1045,7 +1075,8 @@ blocker in every one of them.
   among them, which runs the boot image's compiled code), the guest probe
   (faults inside rewritten libz code, text patched at run time), the debug
   rows and the share rows, and requires every command to succeed with
-  identical output; `run_aot_guest.py` lists what each part judges. With
+  identical output; `aot-guest-workloads-jit` does the same on the JIT
+  engine; `run_aot_guest.py` lists what each part judges. With
   `UML_AOT_DIAGNOSTICS` the AOT arm must also have entered the main boot
   oats when the framework translates boot code.
   The debug rows (`aot_guest_debug.cpp`, `debug_rows.py`) compare what a

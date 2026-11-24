@@ -673,8 +673,8 @@ each on its own condition.
 
 The Android image's own arm64 libraries (`tools/aot/libraries.txt`) and the
 compiled Java of its boot image (every `boot*.oat` with code) are rewritten
-ahead of time by `tools/aot` into one blob, which the gadget engine runs as
-native code in place of its translation. The blob is a release artifact
+ahead of time by `tools/aot` into one blob, which the gadget engine and the
+arm64 JIT run as native code in place of their translation. The blob is a release artifact
 (`tools/aot/release_artifact.py`): built once from an accepted Android release,
 bound to its release ID, its system partition and the files the rewrite is a
 function of, and accepted with that release by
@@ -697,9 +697,15 @@ inside the blob, name only libraries and pages it holds and leave the hash a
 free slot; the artifact check (`verify`) also reads every library's entry
 table, so that no group names code outside its unit. The runtime does not read
 the tables before the guest runs.
-`darwin/cpu/arm64/aot` is a gadget-kind CPU component whose only caller is
-`GadgetExecutor::run_aot`; it includes no engine and reaches memory only
-through the executor's TLB and `StaticGuestMemory::fetch`.
+`darwin/cpu/arm64/aot` is shared arm64 CPU code: its targets are declared
+`shared`, so either engine kind may link them, and the engine factory
+selects it. The one blob it embeds, taken from a verified artifact or
+generated from the image, serves both engines, so the JIT reads no group
+anchor either. The series of entries one dispatch makes is one template
+(`cpu/arm64/aot/aot_entry_loop.hpp`) that an executor instantiates with a
+host of its own (`GadgetExecutor::run_aot`, the JIT's `AotHost`). The
+component includes no engine and reaches memory only through the executor's
+TLB and `StaticGuestMemory::fetch`.
 
 - Switch: the component is on wherever a product carries it and the launch boots
   the release the blob was made from (Release, below). `DARWIN_UML_AOT=0`
@@ -742,6 +748,32 @@ through the executor's TLB and `StaticGuestMemory::fetch`.
   `--aot-release=` on its command line. The tests of a build with
   `UML_AOT_DIAGNOSTICS` select it without a stated release; a product has no
   such entry.
+- JIT host: the series runs in `JitExecutor::run_block` after the single-step
+  and trapped-FP checks and before the block lookup, for a guest outside an
+  SME mode, and charges at most the JIT's own chain limit (4096 instructions)
+  and 32 entries, so a vCPU stops and takes an interrupt as fast as with the
+  JIT alone. An entry runs inside the block store publication and is refused
+  while any vCPU holds a reservation, because the JIT tracks its stores then
+  and rewritten code cannot. A step is the JIT's one block at the PC, run in
+  the same call, and it ends the series. Whether an executor enters is fixed
+  when it is made, from the process's AOT choice; a session's executors are
+  made after the choice and drained with the session.
+- Memory: each executor's binder keeps its tables in one mapping (the
+  instances, the hash heads, the page slots and a ring of page states) and its
+  entry loop's state beside it. The page states of every instance of a binder
+  lie in the ring (`UML_AOT_PAGE_STATE_RING`, 1 MiB), so together they never
+  exceed it whatever `UML_AOT_INSTANCE_CAPACITY` is: a new instance takes the
+  next bytes, and the oldest instances are retired for them as for its place;
+  a ring shorter than the largest library leaves the binder without tables. A
+  JIT run charges the tables to its cache budget: every executor's, plus the
+  process's verdict table, come out of the budget before the executors'
+  caches are derived (`jit_cache_aot_charge`), so the wired memory and the
+  footprint do not grow. A budget whose remainder would leave an executor
+  less than the JIT can run with (the 256 MiB guest with 64 vCPUs) is the
+  JIT's alone: the geometry is unchanged, the launch does not select the
+  component, and `--aot=on` fails UNSUPPORTED. The geometry, the memory a
+  device prepares and the launch take that one decision. The gadget engine
+  charges nothing to a JIT budget.
 - Units: each library is a self-contained unit of the framework. Branches
   between libraries mapped in one address space stay in rewritten code when
   the target page is verified (below); any other target leaves to the engine.
@@ -807,22 +839,38 @@ through the executor's TLB and `StaticGuestMemory::fetch`.
   instruction, and the executor reports the system call as the engine's
   gadget does. When such an instruction faults,
   the engine also runs it again where the guest resumes, without entering
-  rewritten code for it. The entries of one dispatch run at most 16384
-  instructions in all (four times the engine's chaining limit of 4096),
-  counted as the budget they paid plus, for each entry, the unpaid run of at
-  most `RUN_LIMIT` (32) instructions it may have started with, and then the
-  last entry's own unpaid run and two more: 16418, the differential test's
-  `entry_bound`, which runs the worst shape (two unpaid prefixes in separate
-  mappings, then a loop) and holds the instructions that ran to it. A call
-  that ran any entry returns to the dispatcher for its poll, whatever it
-  reported, and does not go on into the engine's own block. The
-  executor goes on into the next entry only while nothing
-  the dispatcher checks has changed (the interrupt, mapping and code-change
-  sequences, SVCR, the FPCR trap enables). What waits for the vCPU to return
-  to its dispatcher therefore waits up to that many instructions: interrupt
-  and signal delivery, the quiesce a mapping change or shootdown runs, and the
-  stop token. The limit counts instructions, not bytes or time: one memory
-  copy or set is one instruction here as it is in the engine.
+  rewritten code for it. The entries of one dispatch run at most their host's
+  budget of instructions in all: the gadget executor's is 16384 (four times
+  the engine's chaining limit of 4096) and the JIT's is that chaining limit,
+  4096. The budget is charged as what the entries paid plus, for each entry,
+  the unpaid run of at most `RUN_LIMIT` (32) instructions it may have started
+  with, and the instructions the engine stepped; the last entry then runs its
+  own unpaid run and two more. A dispatch that ends in an entry therefore
+  runs at most 16418 instructions on the gadget engine and 4130 on the JIT
+  (the differential test's `entry_bound`, the host's budget plus 34), which
+  its worst shape (two unpaid prefixes in separate mappings, then a loop)
+  runs to on both hosts. One that ends in a step follows entries that stopped
+  inside the budget, so it runs at most the budget and one unpaid run and
+  then the step: one instruction on the gadget engine, inside 16418, and on
+  the JIT the translated block at the instruction, which holds up to 64
+  (`maximum_block_instructions`): 4096 + 32 + 64 = 4192, the test's
+  `dispatch_bound`. Its late-step row sweeps a counted loop that ends at a
+  vector load the engine runs, followed by 63 instructions, and a JIT
+  dispatch runs 4158 of them. A call that ran
+  any entry returns to the dispatcher for its poll, whatever it reported, and
+  does not go on into the engine's own block: on the gadget engine that block
+  runs up to the chaining limit before anything is read, and on the JIT it is
+  the block the JIT would compile and run, links included. The executor goes
+  on into the next entry only while nothing the dispatcher checks has changed
+  (the interrupt, mapping and code-change sequences, SVCR, the FPCR trap
+  enables) and the series has made fewer than 32 entries and spent less than
+  its budget, so interrupts and shootdowns are noticed as they are in the
+  engine and an entry that retires nothing cannot hold the vCPU. What waits
+  for the vCPU to return to its dispatcher therefore waits up to that many
+  instructions: interrupt and signal delivery, the quiesce a mapping change or
+  shootdown runs, and the stop token. The limit counts instructions, not
+  bytes or time: one memory copy or set is one instruction here as it is in
+  the engine.
 - Count: the instructions an entry reports are the budget it spent, exact only
   in the diagnostic layouts that count each instruction. A charge point pays
   for the run that follows it before the run executes, so an entry that
@@ -834,8 +882,10 @@ through the executor's TLB and `StaticGuestMemory::fetch`.
   run (at most `RUN_LIMIT`) out of the count. A dispatch that ran an entry
   reports at least one, except one that ends at a stepped instruction that
   does not retire (a fault, an illegal instruction), which reports what it
-  paid: 0 after an unpaid prefix. One dispatch never reports more than the
-  entry bound. The count ends the dispatch slice (the bound above charges the
+  paid: 0 after an unpaid prefix. A call retried after its step could not be
+  built (the JIT's compilation of the block failed) may charge the charge
+  point it paid before again. One dispatch never reports more than the entry
+  bound. The count ends the dispatch slice (the bound above charges the
   unpaid runs the count leaves out); single step, signal frames, the
   exclusive monitor and the guest's timers do not read it, so a difference
   from the engine's count moves only when the vCPU returns to the dispatcher.

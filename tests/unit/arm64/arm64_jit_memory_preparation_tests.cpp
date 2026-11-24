@@ -73,8 +73,11 @@ void the_region_fits_the_gadget_budget_of_every_device_setting()
 				require(region <= geometry.total_bytes() * vcpus,
 					"the region exceeds what the geometry charges");
 				/* The device's budget is below the executors' caps, so
-				 * their caches take all of it. */
-				require(budget - geometry.total_bytes() * vcpus <
+				 * their caches take all of it that the component's tables
+				 * (a build that has it) do not. */
+				const auto charge =
+					arm64::jit_cache_aot_charge(budget, vcpus);
+				require(budget - charge - geometry.total_bytes() * vcpus <
 						vcpus * 64U * kib,
 					"a device setting left budget unspent");
 			}

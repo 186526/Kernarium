@@ -216,7 +216,9 @@ if(TARGET uml_arm64_aot_framework)
     foreach(_uml_aot_mode IN ITEMS release-race-off-then-on
             release-race-on-then-off release-race-mismatched
             restart-keeps-aot-on restart-keeps-aot-off
-            failed-start-keeps-aot-choice failed-restart-keeps-aot-choice)
+            failed-start-keeps-aot-choice failed-restart-keeps-aot-choice
+            unfunded-budget-refuses-aot-on unfunded-budget-is-jit-alone
+            gadgets-take-aot-whatever-the-jit-budget)
         uml_add_unit_test(
             NAME runtime-${_uml_aot_mode}
             COMMAND uml_runtime_sequential_run_tests ${_uml_aot_mode})

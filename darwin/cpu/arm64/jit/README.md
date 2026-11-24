@@ -65,6 +65,14 @@ its stores one instruction at a time while another vCPU reserves. The
 smallest budget one executor accepts is 825,944 bytes
 ([`jit_cache_geometry.hpp`](jit_cache_geometry.hpp)).
 
+In every JIT run of a build that carries the ahead-of-time component, whether
+the run selects it or not, the budget also pays for its tables where it funds
+them: every executor's binder and entry-loop state and the process's verdict
+table (`jit_cache_aot_charge`) come out of the budget before the shares are
+derived, so the wired memory does not grow. A budget whose remainder could not
+give an executor a cache the JIT can run with is the JIT's alone
+([`docs/architecture.md`](../../../../docs/architecture.md#ahead-of-time-code)).
+
 ## Top-byte ignore
 
 When the guest ignores the top byte of data addresses (`CpuState::tbi_enabled`,
@@ -94,6 +102,19 @@ monitor and continues. The tracked-store variant fuses the same runs and
 records the store's range only after a host store that succeeded. A run the
 decoder or the pool of seven scratch registers cannot take is a block of one
 semantic instruction. `jit_compiler_exclusive_run.cpp` states what fuses.
+
+## Ahead-of-time code
+
+A64 dispatch runs the AOT series of entries
+([`docs/architecture.md`](../../../../docs/architecture.md#ahead-of-time-code))
+after the single-step and trapped-FP checks and before the block lookup, in
+`run_block_body<true>`, which the engine picks once per run when the executor
+was made with the component on. The host (`AotHost`) lends the series three
+things the JIT owns: the block store publication an entry runs inside (refused
+while any vCPU holds a reservation, as a tracked block would be), the TLB, and
+`resolve_aot_step`, which runs the JIT's one block at the PC with chaining
+stopped (`unlinked_chain_selector`) so the series ends after a step. A32 and
+T32 never reach it, and neither does a guest in an SME mode.
 
 ## Streaming mode
 

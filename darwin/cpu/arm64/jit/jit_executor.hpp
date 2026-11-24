@@ -85,6 +85,16 @@ public:
 	[[nodiscard]] ::uml::cpu::EngineEvent run_block(
 		CpuState &cpu, ::uml::memory::StaticGuestMemory &memory,
 		unsigned long generation, std::size_t &executed);
+	/* run_block with the ahead-of-time step (cpu/arm64/aot) in front, for an
+	 * executor whose aot_selected() is true; the engine picks the one or the
+	 * other, once per entry. Defined only in a build with the component. */
+	[[nodiscard]] ::uml::cpu::EngineEvent run_aot_block(
+		CpuState &cpu, ::uml::memory::StaticGuestMemory &memory,
+		unsigned long generation, std::size_t &executed);
+	/* Whether the ahead-of-time component was on when this executor was made
+	 * (DARWIN_UML_AOT): fixed for its life, false in a build without the
+	 * component. */
+	[[nodiscard]] bool aot_selected() const noexcept;
 	/* As run_block, for the AArch32 translation (A32 or T32) that the key in
 	 * cpu.pc names (aarch32/guest_key.hpp). */
 	[[nodiscard]] ::uml::cpu::EngineEvent run_a32_block(
