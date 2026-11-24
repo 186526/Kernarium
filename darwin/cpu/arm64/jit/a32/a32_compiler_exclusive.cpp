@@ -20,7 +20,10 @@
 // at every exit. Whatever the run declines (a pair, a condition on anything
 // but the store, an instruction that is not plain register arithmetic, an IT
 // block, too many live registers) takes the slow helper, one instruction at
-// a time.
+// a time. The store-tracked variant of the block, which another vCPU's
+// reservation calls for, fuses the same run: it binds the registers in a
+// window of scratch hosts for the run and records the store's range once the
+// host store has succeeded.
 
 #include "a32_compiler.hpp"
 
@@ -48,8 +51,13 @@ constexpr std::size_t maximum_interval = 4;
 } // namespace
 
 std::size_t A32Compiler::try_fuse_exclusive() {
+  /* The store-tracked variant of a block binds no registers, which the run
+   * needs in hosts for its whole interval: it opens a window of scratch
+   * hosts for the run alone. Whether a run fuses never depends on the
+   * variant, or the variant would not be the block's. */
+  const bool windowed = track_direct_stores_ && no_gprs_bound();
   if (count_ != 0U || single_ || block_.size() < 2U ||
-      !(gprs_kept_across_links() || gpr_slots_unbound()))
+      !(gprs_kept_across_links() || gpr_slots_unbound() || windowed))
     return 0;
   const auto &first = block_[0];
   if (first.it != 0U || first.inst.cond < 14U)
@@ -152,7 +160,7 @@ std::size_t A32Compiler::try_fuse_exclusive() {
     if (!compare)
       need(static_cast<unsigned>(o.d));
   }
-  if (needed_count > gpr_slot_capacity())
+  if (needed_count > scratch_window_size)
     return 0;
 
   const unsigned bytes = load.bytes;
@@ -173,6 +181,8 @@ std::size_t A32Compiler::try_fuse_exclusive() {
     cold_.back().dirty_vectors = 0;
   }
 
+  if (windowed)
+    begin_scratch_gpr_window();
   const unsigned base = use(load.n, fallback_n);
   const auto form_address = [&] {
     if (load.imm != 0U)
@@ -185,11 +195,6 @@ std::size_t A32Compiler::try_fuse_exclusive() {
   emit_translate(address_register, Access::write, slow, slow, bytes,
                  std::nullopt, static_cast<unsigned>(bytes));
   emit(enc::x::mov(host_address, address_register));
-  // The store's range is recorded at the store's own index, before the
-  // monitor is established.
-  count_ = store_index;
-  track_direct_store(host_address, bytes);
-  count_ = 0;
   form_address();
   emit_translate(address_register, Access::read, slow, fault, bytes);
   emit(enc::x::cmp(address_register, host_address));
@@ -246,8 +251,18 @@ std::size_t A32Compiler::try_fuse_exclusive() {
   emit(enc::stxr(size_field(bytes), status.host, source.host, host_address,
                  store.release));
   commit_native_gpr(status, store.d, false);
+  if (track_direct_stores_) {
+    // The store's range is recorded at the store's own index (count_), and
+    // only for a store that happened: a failed one wrote nothing.
+    const auto failed = make_label();
+    compare_zero(failed, status.host, false, true);
+    track_direct_store(host_address, bytes);
+    bind(failed);
+  }
   clear_exclusive_monitor();
   emitter_.load_b(host_address, 19, offsetof(JitChainState, link_selector));
+  if (windowed)
+    end_scratch_gpr_window();
   // The caller's loop counts the last instruction of the run.
   return store_index + 1U;
 }

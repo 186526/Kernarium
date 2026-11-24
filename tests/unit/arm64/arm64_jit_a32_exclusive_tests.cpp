@@ -981,6 +981,78 @@ void monitor_ends_as_a_whole(unsigned long generation) {
   require(fixture.read32(0) == 6U);
 }
 
+/* While another vCPU holds a software reservation, every store is tracked and
+ * a fused run takes its tracked variant. The variant fuses the same run: the
+ * block retires its instructions at once, makes no helper call and leaves no
+ * reservation, where a variant that declined would run the load-exclusive
+ * alone and arm one. */
+void tracked_variant_fuses_the_run(unsigned long generation, bool thumb) {
+  Fixture fixture{generation};
+  fixture.code32(0x100, {0xe198'4f9fU, 0xe598'5000U, arm_svc}); // ldrex r4,[r8]
+  if (thumb)
+    fixture.code16(0, {0xe850, 0x2f00, 0x440a, 0xe840, 0x2300, 0x2b00,
+                       thumb_branch(ne, 6, 0), 0xdf00});
+  else
+    fixture.code32(0, {arm_ldrex_r2, arm_add_r2_1, arm_strex_r3_r2,
+                       arm_cmp_r3_0, arm_branch(ne, 4, 0), arm_svc});
+  fixture.data32(0, 40);
+  fixture.data32(64, 7);
+
+  auto holder = Fixture::task(false, 0x100);
+  holder.registers[8] = data_base + 64U;
+  Stepper holding{fixture, holder.pc};
+  require(holding.block(holder) == EngineEvent::continued);
+  require(holding.executed == 1U && holder.exclusive_size == 4U);
+
+  auto cpu = Fixture::task(thumb);
+  cpu.registers[0] = data_base;
+  cpu.registers[1] = 2;
+  Stepper stepper{fixture, cpu.pc};
+  ::uml::cpu::arm64::aarch32::reset_a32_library_exits();
+  ::uml::cpu::arm64::aarch32::count_a32_library_exits(true);
+  const auto first_pc = cpu.pc;
+  // The host store may fail now and then; the retry is the same fused block.
+  for (unsigned attempt = 0; attempt < 16U && fixture.read32(0) == 40U;
+       ++attempt) {
+    cpu.pc = first_pc;
+    require(stepper.block(cpu) == EngineEvent::continued);
+    require(stepper.executed == 5U);
+    require(cpu.exclusive_size == 0U && cpu.exclusive_key == 0U);
+  }
+  ::uml::cpu::arm64::aarch32::count_a32_library_exits(false);
+  require(::uml::cpu::arm64::aarch32::a32_library_exit_total() == 0);
+  require(cpu.registers[3] == 0U && fixture.read32(0) == (thumb ? 42U : 41U));
+  /* The holder's reservation is intact and its own granule unwritten. */
+  require(holder.exclusive_size == 4U && fixture.read32(64) == 7U);
+}
+
+/* The variant is the block's own: both fuse the run, so both mark the store of
+ * the run as a direct write, which the executor requires of a variant. */
+void tracked_variant_has_the_blocks_stores(unsigned long generation) {
+  Fixture fixture{generation};
+  fixture.code32(0, {arm_ldrex_r2, arm_add_r2_1, arm_strex_r3_r2, arm_cmp_r3_0,
+                     arm_branch(ne, 4, 0), arm_svc});
+  fixture.code16(0x40, {0xe850, 0x2f00, 0x440a, 0xe840, 0x2300, 0x2b00,
+                        thumb_branch(ne, 6, 0), 0xdf00});
+  for (const bool thumb : {false, true}) {
+    const auto offset = thumb ? 0x40U : 0U;
+    std::vector<std::byte> bytes(thumb ? 8 * 2 : 6 * 4);
+    fixture.read_code(offset, bytes);
+    const auto key = thumb ? key::t32_key(code_base + offset)
+                           : key::a32_key(code_base + offset);
+    const auto plain =
+        ::uml::cpu::arm64::jit::testing::compile_a32_linked_block(key, bytes);
+    const auto tracked =
+        ::uml::cpu::arm64::jit::testing::compile_a32_tracked_block(key, bytes);
+    require(plain.code.guest_instructions == 5U);
+    require(tracked.code.guest_instructions == plain.code.guest_instructions);
+    require(plain.code.direct_memory_write_mask != 0U);
+    require(tracked.code.direct_memory_write_mask ==
+            plain.code.direct_memory_write_mask);
+    require(tracked.guest_units == plain.guest_units);
+  }
+}
+
 } // namespace
 
 int main() {
@@ -1007,6 +1079,9 @@ int main() {
   two_threads_through_kuser_cmpxchg(0x1a32'040a);
   ordinary_store_beats_the_reservation(0x1a32'0408);
   monitor_ends_as_a_whole(0x1a32'0490);
+  tracked_variant_fuses_the_run(0x1a32'0492, false);
+  tracked_variant_fuses_the_run(0x1a32'0493, true);
+  tracked_variant_has_the_blocks_stores(0x1a32'0494);
   std::puts("arm64-jit-a32-exclusive: ok");
   return 0;
 }

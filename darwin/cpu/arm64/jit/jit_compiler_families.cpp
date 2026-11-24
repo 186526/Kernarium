@@ -58,6 +58,21 @@ bool JitCompilerFamilies::no_gprs_bound() const noexcept {
   });
 }
 
+void JitCompilerFamilies::begin_scratch_gpr_window() noexcept {
+  gpr_cache_enabled_ = true;
+  gpr_host_first_ = scratch_window_first;
+  window_saved_limit_ = gpr_host_limit_;
+  gpr_host_limit_ = scratch_window_size;
+}
+
+void JitCompilerFamilies::end_scratch_gpr_window() {
+  flush_gprs(dirty_gpr_mask());
+  gpr_slots_ = {};
+  gpr_cache_enabled_ = false;
+  gpr_host_first_ = 0;
+  gpr_host_limit_ = window_saved_limit_;
+}
+
 void JitCompilerFamilies::emit(std::uint32_t instruction) {
   static_cast<Arm64Emitter *>(family_emitter_)->emit(instruction);
 }
@@ -195,7 +210,7 @@ JitCompilerFamilies::allocate_gpr_slot(unsigned guest,
     /* A ZA slice index names W12-W15, so a streaming translation keeps
      * x12 free for the guest index. */
     if (slot.guest != unbound_guest ||
-        (streaming_translation() && resident_gpr_hosts[index] == 12U))
+        (streaming_translation() && gpr_host(index) == 12U))
       continue;
     slot.guest = guest;
     slot.stack_pointer = stack_pointer;
@@ -216,11 +231,11 @@ JitCompilerFamilies::read_native_gpr(unsigned guest, bool stack_pointer,
   if (slot) {
     auto &binding = gpr_slots_[*slot];
     if (!binding.loaded) {
-      emitter.load_x(resident_gpr_hosts[*slot], 15,
+      emitter.load_x(gpr_host(*slot), 15,
                      register_offset(guest, stack_pointer));
       binding.loaded = true;
     }
-    return {resident_gpr_hosts[*slot], true};
+    return {gpr_host(*slot), true};
   }
   emitter.load_x(fallback, 15, register_offset(guest, stack_pointer));
   return {fallback, false};
@@ -238,11 +253,11 @@ JitCompilerFamilies::write_native_gpr(unsigned guest, bool stack_pointer,
   if (slot) {
     auto &binding = gpr_slots_[*slot];
     if (reads_old && !binding.loaded)
-      emitter.load_x(resident_gpr_hosts[*slot], 15,
+      emitter.load_x(gpr_host(*slot), 15,
                      register_offset(guest, stack_pointer));
     binding.loaded = true;
     binding.dirty = true;
-    return {resident_gpr_hosts[*slot], true};
+    return {gpr_host(*slot), true};
   }
   if (reads_old)
     emitter.load_x(fallback, 15, register_offset(guest, stack_pointer));
@@ -571,12 +586,12 @@ void JitCompilerFamilies::load_gpr(unsigned host, unsigned guest,
   const auto slot = find_gpr_slot(guest, stack_pointer);
   if (slot) {
     if (!gpr_slots_[*slot].loaded) {
-      emitter.load_x(resident_gpr_hosts[*slot], 15,
+      emitter.load_x(gpr_host(*slot), 15,
                      register_offset(guest, stack_pointer));
       gpr_slots_[*slot].loaded = true;
     }
-    if (resident_gpr_hosts[*slot] != host)
-      emitter.move_x(host, resident_gpr_hosts[*slot]);
+    if (gpr_host(*slot) != host)
+      emitter.move_x(host, gpr_host(*slot));
     return;
   }
   emitter.load_x(host, 15, register_offset(guest, stack_pointer));
@@ -589,8 +604,8 @@ void JitCompilerFamilies::store_gpr(unsigned host, unsigned guest,
   auto &emitter = *static_cast<Arm64Emitter *>(family_emitter_);
   const auto slot = find_gpr_slot(guest, stack_pointer);
   if (slot) {
-    if (resident_gpr_hosts[*slot] != host)
-      emitter.move_x(resident_gpr_hosts[*slot], host);
+    if (gpr_host(*slot) != host)
+      emitter.move_x(gpr_host(*slot), host);
     gpr_slots_[*slot].loaded = true;
     gpr_slots_[*slot].dirty = true;
     return;
@@ -628,14 +643,14 @@ void JitCompilerFamilies::flush_gprs(std::uint16_t mask) {
       const auto &next = gpr_slots_[index + 1U];
       if ((mask & (2U << index)) != 0U && next.guest == slot.guest + 1U &&
           !slot.stack_pointer && !next.stack_pointer) {
-        emitter.store_pair_x(resident_gpr_hosts[index],
-                             resident_gpr_hosts[index + 1U], 15,
+        emitter.store_pair_x(gpr_host(index),
+                             gpr_host(index + 1U), 15,
                              register_offset(slot.guest, false));
         ++index;
         continue;
       }
     }
-    emitter.store_x(resident_gpr_hosts[index], 15,
+    emitter.store_x(gpr_host(index), 15,
                     register_offset(slot.guest, slot.stack_pointer));
   }
 }
