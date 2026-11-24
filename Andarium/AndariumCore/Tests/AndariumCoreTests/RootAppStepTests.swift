@@ -104,7 +104,7 @@ struct RootAppStepTests {
         let outcome = await RootAppStep.run(
             shell: guest, release: release, state: state, installing: { Issue.record("installed again") },
             install: { Issue.record("installed again") }, sleep: noWait)
-        #expect(outcome == .notNeeded)
+        #expect(outcome == .absentKept, "the absent app is what Home offers to put back")
         #expect(guest.commands == [MagiskApp.probeCommand], "nothing is started or waited for")
     }
 
@@ -203,9 +203,36 @@ struct RootAppStepTests {
         let outcome = await RootAppStep.run(
             shell: shell(""), release: release, state: state,
             installing: { await showed.bump() }, install: { Issue.record("installed again") })
-        #expect(outcome == .notNeeded)
+        #expect(outcome == .absentKept)
         let shown = await showed.value
         #expect(shown == 0)
+    }
+
+    @Test func aGuestThatCannotBeAskedIsNoFindingOfAnAbsentApp() async {
+        // The flag says the last start found the app absent: an answer that is no answer finds nothing.
+        var state = rooted
+        state.appVersionCode = 31_100
+        for exit in [1, 255] {
+            let outcome = await RootAppStep.run(
+                shell: shell("", exit: exit), release: release, state: state,
+                installing: { Issue.record("installed again") }, install: { Issue.record("installed again") })
+            #expect(outcome == .notNeeded, "exit \(exit)")
+        }
+        let garbled = await RootAppStep.run(
+            shell: shell("not a package line\n"), release: release, state: state,
+            installing: { Issue.record("installed again") }, install: { Issue.record("installed again") })
+        #expect(garbled == .notNeeded)
+    }
+
+    @Test func anAbsentAppThatTheRuleInstallsIsNoAbsentKept() async {
+        // Nothing recorded: the rule puts the app in, whatever the flag said.
+        var state = rooted
+        state.appAbsentKept = true
+        let outcome = await RootAppStep.run(
+            shell: shell(""), release: release, state: state, installing: {}, install: {})
+        guard case .installed(let learned) = outcome else { Issue.record("\(outcome)"); return }
+        #expect(!learned.appAbsentKept)
+        #expect(learned.appVersionCode == 31_100)
     }
 
     @Test func aFailedInstallEndsTheStepAsAFailure() async {

@@ -16,8 +16,12 @@ public enum RootAppStep {
     static let commandLimit = Duration.seconds(10)
 
     public enum Outcome: Equatable, Sendable {
-        /// Nothing was installed.
+        /// Nothing was installed: the app is there, or the guest could not say.
         case notNeeded
+        /// The guest said the app is absent and `RootInstallRule` kept it out
+        /// (the person removed it, or hid it with Magisk): nothing was
+        /// installed, and Home offers to put it back (`RootState.appAbsentKept`).
+        case absentKept
         /// The app was put in; the state records it.
         case installed(RootState)
         /// The check or the install failed, or the bound passed; the state
@@ -72,7 +76,7 @@ public enum RootAppStep {
             if Task.isCancelled { return .failed(state) }
             let action = RootInstallRule.decide(
                 presence: presence, carriedVersionCode: release.versionCode, state: state)
-            guard action == .install else { return .notNeeded }
+            guard action == .install else { return presence == .absent ? .absentKept : .notNeeded }
             let reason = RootInstallRule.reason(presence: presence, carriedVersionCode: release.versionCode)
             var tried = state
             tried.appInstall = .init(reason: reason, installed: false)
