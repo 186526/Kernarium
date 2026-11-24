@@ -249,7 +249,7 @@ void A32Compiler::apply_loop_plan() {
       continue;
     gpr_slots_[index] = {.guest = guest, .stack_pointer = false,
                          .loaded = true, .dirty = true};
-    emitter_.load_x(resident_gpr_hosts[index], 15, register_offset(guest, false));
+    emitter_.load_x(gpr_host(index), 15, register_offset(guest, false));
   }
   for (std::size_t index = 0; index < vector_slots_.size(); ++index) {
     const unsigned guest = plan_.vector[index];
@@ -511,7 +511,7 @@ void A32Compiler::close_conditional_body(const ResidencyMark &mark) {
     if (mark.gpr[index].guest != unbound_guest || slot.guest == unbound_guest)
       continue;
     if (slot.dirty)
-      emitter_.store_x(resident_gpr_hosts[index], 15,
+      emitter_.store_x(gpr_host(index), 15,
                        register_offset(slot.guest, false));
     slot = {};
   }

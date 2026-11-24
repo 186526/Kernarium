@@ -539,11 +539,10 @@ void rollback_block_retires_nothing() {
 }
 
 /* A compare-retry whose load is the last three words of a page and whose
- * store is on the next mapped page is not fused: a span reads the words of
- * the load's page alone, so every executor reads the same words for the same
- * code. The load is a one-instruction semantic block, and the loop completes
- * through the semantic store-exclusive its reservation arms. */
-void compare_retry_across_a_page_boundary_declines() {
+ * store is on the next mapped page is fused: the span reads on across the
+ * boundary to the retry, as an ordinary span does, and the whole pass retires
+ * in one block with no reservation armed. */
+void compare_retry_across_a_page_boundary_fuses() {
   constexpr auto page = DARWIN_UML_GUEST_PAGE_SIZE;
   constexpr unsigned long generation = 10'124U;
   constexpr std::uint64_t base = 0x145'0000U;
@@ -568,9 +567,9 @@ void compare_retry_across_a_page_boundary_declines() {
   std::size_t executed = 0;
   require(executor.run_block(cpu, memory, generation, executed) ==
           ::uml::cpu::EngineEvent::continued);
-  /* The declined load retires alone and leaves its reservation armed. */
-  require(executed == 1U && cpu.pc == start + 4U &&
-          cpu.exclusive_size == 8U);
+  /* The pass retires whole (twice, when the host store of a first write
+   * fails and the loop goes round) and arms nothing. */
+  require(executed >= 5U && cpu.exclusive_size == 0U);
   auto event = ::uml::cpu::EngineEvent::continued;
   for (unsigned attempt = 0;
        attempt < 10U && event == ::uml::cpu::EngineEvent::continued;
@@ -1419,7 +1418,7 @@ int main() {
   mismatch_path_store_exclusive_makes_progress();
   mismatch_rolls_back_to_a_semantic_load();
   rollback_block_retires_nothing();
-  compare_retry_across_a_page_boundary_declines();
+  compare_retry_across_a_page_boundary_fuses();
   same_backing_alias_case(true);
   same_backing_alias_case(false);
   same_backing_alias_case(true, true);

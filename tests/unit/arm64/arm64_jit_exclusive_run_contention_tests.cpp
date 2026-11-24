@@ -462,6 +462,167 @@ void counter_row(const CounterFamily &family, const Config &config) {
   check_paths(config, stats, *family.shape, nullptr, log);
 }
 
+/*
+ * A pair counter: LDXP, an increment of each register, STXP, as a 128-bit
+ * statistic is kept. The two words move together or not at all, so the
+ * total of each, and the difference between them, are exact however the
+ * workers interleave. The pair sits on the line the writer stores to.
+ */
+constexpr std::uint64_t pair_offset = lock_offset + 0x20U;
+constexpr std::uint64_t pair_initial = 0xffff'ffff'ffff'fff0ULL;
+
+[[nodiscard]] std::vector<std::uint32_t> pair_program(bool forced) {
+  std::vector<std::uint32_t> words{
+      load_pair_exclusive(true, false, 2, 3, 0),
+      add_sub_immediate(true, false, false, 2, 2, 1),
+      add_sub_immediate(true, false, false, 3, 3, 2),
+      store_pair_exclusive(true, false, 4, 2, 3, 0),
+      compare_branch(false, true, 4, -4)};
+  if (forced) {
+    words.insert(words.begin() + 1, csel_x6);
+    words.back() -= 1U << 5U;
+  }
+  words.push_back(system_call);
+  words.resize(16, system_call);
+  return words;
+}
+
+void pair_worker(World &world, std::size_t index, std::barrier<> &start,
+                 Stats &stats) {
+  const bool forced = world.config().semantic_worker && index == 0;
+  arm64::JitExecutor executor;
+  uml::memory::StaticGuestMemory memory;
+  arm64::CpuState cpu{};
+  const auto generation = world.generation();
+  require(executor.begin_execution(generation, base));
+  const auto own = data + 0x100U + 0x40U * index;
+  cpu.pc = base + (forced ? 0x100U : 0U);
+  cpu.registers[0] = own;
+  (void)run_to_call(executor, memory, cpu, generation, 1U);
+  for (unsigned round = 0; round < rounds; ++round) {
+    start.arrive_and_wait();
+    for (unsigned step = 0; step < batch; ++step) {
+      cpu.pc = base + (forced ? 0x100U : 0U);
+      cpu.registers[0] = base + pair_offset;
+      const auto run = run_to_call(executor, memory, cpu, generation, 5U);
+      stats.acquire_widest = std::max(stats.acquire_widest, run.widest);
+      stats.retried += !forced && run.passed_again ? 1U : 0U;
+      ++stats.operations;
+    }
+  }
+  executor.end_execution();
+}
+
+void pair_row(const Config &config) {
+  const auto generation = next_generation();
+  World world{generation, config};
+  for (const bool forced : {false, true})
+    world.code(forced ? 0x100U : 0U, pair_program(forced));
+  world.backing().put64(pair_offset, pair_initial);
+  world.backing().put64(pair_offset + 8U, 7U);
+  for (std::size_t index = 0; index < workers; ++index) {
+    world.backing().put64(lock_offset + 0x100U + 0x40U * index, 0);
+    world.backing().put64(lock_offset + 0x108U + 0x40U * index, 0);
+  }
+  std::array<Stats, workers> stats{};
+  run_workers(world, config, stats,
+              [&](std::size_t index, std::barrier<> &start, Stats &own) {
+                pair_worker(world, index, start, own);
+              });
+  const std::uint64_t total = workers * iterations;
+  require(world.backing().get64(pair_offset) == pair_initial + total);
+  require(world.backing().get64(pair_offset + 8U) == 7U + 2U * total);
+  std::uint64_t retried = 0;
+  for (std::size_t index = 0; index < workers; ++index) {
+    const bool forced = config.semantic_worker && index == 0;
+    require(forced ? stats[index].acquire_widest < 5U
+                   : stats[index].acquire_widest >= 5U);
+    require(stats[index].operations == iterations);
+    retried += stats[index].retried;
+  }
+  if (config.writer)
+    require(retried > 0U);
+}
+
+/*
+ * A same-value store to the other half of a pair's 16-byte granule ends the
+ * reservation of a native pair as any store to it does, though no bit of the
+ * pair changes. One worker increments the lower half and keeps the upper one:
+ * the program never changes the word a struck run would be told apart by. The
+ * striker stores that upper value again and again, so every host
+ * store-exclusive that fails is one it beat, and a quiet run is the control
+ * that nothing else fails them. The pair stays exact however often the
+ * store-exclusive failed.
+ */
+constexpr std::uint64_t upper_value = 0x1122'3344'5566'7788ULL;
+
+[[nodiscard]] std::vector<std::uint32_t> upper_half_program() {
+  std::vector<std::uint32_t> words{
+      load_pair_exclusive(true, false, 2, 3, 0),
+      add_sub_immediate(true, false, false, 2, 2, 1),
+      store_pair_exclusive(true, false, 4, 2, 3, 0),
+      compare_branch(false, true, 4, -3)};
+  words.push_back(system_call);
+  words.resize(16, system_call);
+  return words;
+}
+
+/* `operations` increments on one native worker, with a striker or without:
+ * the number of them whose pass ran again because the store failed. */
+[[nodiscard]] std::uint64_t upper_half_run(bool striker, unsigned operations) {
+  const auto generation = next_generation();
+  World world{generation, Config{false, false, false}};
+  world.code(0, upper_half_program());
+  world.backing().put64(pair_offset, 0);
+  world.backing().put64(pair_offset + 8U, upper_value);
+  world.backing().put64(data - base + 0x100U, 0);
+  world.backing().put64(data - base + 0x108U, upper_value);
+  std::atomic<bool> stop{false};
+  std::thread strikes;
+  arm64::JitExecutor executor;
+  uml::memory::StaticGuestMemory memory;
+  arm64::CpuState cpu{};
+  require(executor.begin_execution(generation, base));
+  /* Translate, link and write the page on a pair of its own. */
+  cpu.pc = base;
+  cpu.registers[0] = data + 0x100U;
+  (void)run_to_call(executor, memory, cpu, generation, 1U);
+  if (striker)
+    strikes = std::thread{[&] {
+      while (!stop.load(std::memory_order_relaxed))
+        world.backing().put64(pair_offset + 8U, upper_value);
+    }};
+  std::uint64_t again = 0;
+  for (unsigned operation = 0; operation < operations; ++operation) {
+    cpu.pc = base;
+    cpu.registers[0] = base + pair_offset;
+    const auto run = run_to_call(executor, memory, cpu, generation, 4U);
+    require(run.widest >= 4U);
+    again += run.passed_again ? 1U : 0U;
+  }
+  stop.store(true);
+  if (strikes.joinable())
+    strikes.join();
+  executor.end_execution();
+  require(world.backing().get64(pair_offset) == operations);
+  require(world.backing().get64(pair_offset + 8U) == upper_value);
+  return again;
+}
+
+void upper_half_row() {
+  constexpr unsigned operations = 20'000;
+  const auto quiet = upper_half_run(false, operations);
+  std::uint64_t struck = 0;
+  /* The striker beats the pair's store in a few passes at the least; a run it
+   * did not disturb is invalid, and is run again, to a bound. */
+  for (unsigned attempt = 0; attempt < 50U && struck == 0U; ++attempt)
+    struck = upper_half_run(true, operations);
+  require(struck > 0U);
+  /* A quiet run may lose a store-exclusive now and then to an interrupt, as
+   * any may; the struck one loses many more. */
+  require(quiet * 8U < struck);
+}
+
 constexpr std::array<Config, 5> configurations{{
     {false, false, false}, // all native
     {true, false, false},  // one worker forced semantic
@@ -480,6 +641,8 @@ int main() {
     lock_row(l_lock, config);
     counter_row(c1_word, config);
     counter_row(c1_double, config);
+    pair_row(config);
   }
+  upper_half_row();
   return 0;
 }
