@@ -528,8 +528,8 @@ void faults_are_the_semantic_paths(bool tracked) {
  * an unfused load-exclusive opened before it, and ends it with its store, so
  * the vCPU is left with no size and no key: nothing that asks whether the
  * vCPU holds a monitor (the executor's reconciliation, an entry into
- * ahead-of-time code) may meet a stale one. A key with no size is cleared at
- * the next return to the executor whatever left it.
+ * ahead-of-time code) may meet a stale one. The emitted clears store the key
+ * with the size; the executor does not tidy a key when a block returns.
  */
 void a_fused_run_ends_the_whole_monitor(bool tracked) {
   Machine machine{static_cast<unsigned long>(tracked ? 10'511U : 10'510U),
