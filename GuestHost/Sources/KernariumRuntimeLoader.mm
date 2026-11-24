@@ -5,6 +5,7 @@
 #include "../../darwin/device/camera/camera_tiers.hpp"
 #include "../../darwin/platform/apple/os_address_space.hpp"
 #include "../../darwin/platform/apple/os_memory_limit.hpp"
+#include "../../darwin/platform/apple/os_process_entitlements.hpp"
 #include "../../darwin/runtime/guest_memory_budget.hpp"
 
 #import <Foundation/Foundation.h>
@@ -15,6 +16,7 @@
 #include <cstring>
 #include <dlfcn.h>
 #include <mutex>
+#include <optional>
 #include <pthread.h>
 #include <signal.h>
 #include <sys/proc.h>
@@ -618,6 +620,38 @@ uml::runtime::guest_memory::LaunchMemorySet launchMemorySet(
         parameters.headroom_mib);
 }
 
+/* Whether the process is a macOS process (a Mac application, or an iOS
+ * application on a Mac): the runtime puts the kernel in the macOS window. */
+bool processIsMacosWindow()
+{
+#if TARGET_OS_OSX
+    return true;
+#else
+    return NSProcessInfo.processInfo.isiOSAppOnMac;
+#endif
+}
+
+/* The widest run of address space free above the lowest address a native
+ * window may begin at, for an application the system limits to a small span
+ * (signed without Extended Virtual Addressing); nothing for every other
+ * process. One walk of the map, at the first answer, before any run of the
+ * process has reserved a window of its own, shared by the memory ceiling and
+ * the reading of the entitlements, and a run of none is a byte, so a measured
+ * run is never taken for an unmeasured one. */
+std::optional<uint64_t> limitedAddressRun()
+{
+    static const std::optional<uint64_t> run = [] () -> std::optional<uint64_t> {
+        if (processIsMacosWindow())
+            return std::nullopt;
+        const auto measured = uml::platform::os_limited_free_address_run(
+            uml::runtime::guest_memory::native_window_floor_bytes);
+        if (!measured)
+            return std::nullopt;
+        return *measured > 0 ? *measured : uint64_t{1};
+    }();
+    return run;
+}
+
 /* C of runtime/guest_memory_budget.hpp for this process: the window the
  * runtime puts the kernel in (a macOS process, and an iOS application on a Mac,
  * get the macOS window; a device and the Simulator get the signed iOS
@@ -638,20 +672,8 @@ uint32_t guestMemoryCeilingMiB()
 {
     static const uint32_t ceiling = [] {
         NSProcessInfo* info = NSProcessInfo.processInfo;
-#if TARGET_OS_OSX
-        const bool macosWindow = true;
-#else
-        const bool macosWindow = info.isiOSAppOnMac;
-#endif
-        uint64_t addressSpace = 0;
-        if (!macosWindow) {
-            const auto run = uml::platform::os_limited_free_address_run(
-                uml::runtime::guest_memory::native_window_floor_bytes);
-            /* A measured run is never taken for an unmeasured one: a run of
-             * none is a byte, and no window fits it. */
-            if (run)
-                addressSpace = *run > 0 ? *run : 1;
-        }
+        const bool macosWindow = processIsMacosWindow();
+        const uint64_t addressSpace = limitedAddressRun().value_or(0);
         const uint32_t answer =
             uml::runtime::guest_memory::process_guest_memory_ceiling_mib(
                 macosWindow, info.physicalMemory, addressSpace);
@@ -666,6 +688,37 @@ uint32_t guestMemoryCeilingMiB()
         return answer;
     }();
     return ceiling;
+}
+
+/* The kind of process this is, for the reading of the entitlements. */
+uml::platform::EntitlementPlatform entitlementPlatform()
+{
+#if TARGET_OS_OSX
+    return uml::platform::EntitlementPlatform::macos;
+#elif TARGET_OS_SIMULATOR
+    return uml::platform::EntitlementPlatform::ios_simulator;
+#else
+    return NSProcessInfo.processInfo.isiOSAppOnMac
+        ? uml::platform::EntitlementPlatform::ios_app_on_mac
+        : uml::platform::EntitlementPlatform::ios_device;
+#endif
+}
+
+/* The process's two capabilities, read once at the first answer. A device's
+ * reading is the one line of the log that says what the decision was made
+ * from. */
+const uml::platform::ProcessEntitlementReading& processEntitlements()
+{
+    static const uml::platform::ProcessEntitlementReading reading = [] {
+        const auto platform = entitlementPlatform();
+        const auto read = uml::platform::os_read_process_entitlements(
+            platform, limitedAddressRun());
+        if (platform == uml::platform::EntitlementPlatform::ios_device)
+            std::fprintf(stderr, "Kernarium: entitlements: %s\n",
+                uml::platform::describe_process_entitlements(read).c_str());
+        return read;
+    }();
+    return reading;
 }
 
 } // namespace
@@ -706,6 +759,29 @@ extern "C" uint32_t kernarium_runtime_loader_maximum_guest_memory_mib_for_limit(
         guestProcessorCount,
         launchMemorySet(parameters),
         guestMemoryCeilingMiB());
+}
+
+extern "C" kernarium_memory_entitlements
+kernarium_runtime_loader_memory_entitlements(void)
+{
+    const auto& reading = processEntitlements();
+    return {
+        .increased_memory_limit =
+            static_cast<uint8_t>(reading.result.increased_memory_limit),
+        .extended_virtual_addressing =
+            static_cast<uint8_t>(reading.result.extended_virtual_addressing),
+        .increased_memory_limit_key =
+            static_cast<uint8_t>(reading.inputs.keys.increased_memory_limit),
+        .extended_virtual_addressing_key = static_cast<uint8_t>(
+            reading.inputs.keys.extended_virtual_addressing),
+        .largest_free_address_known =
+            static_cast<uint8_t>(reading.inputs.largest_free_va_bytes ? 1 : 0),
+        .physical_memory_bytes = reading.inputs.physical_memory_bytes,
+        .memory_limit_bytes = reading.inputs.memory_limit_bytes,
+        .max_address_bytes = reading.inputs.max_address,
+        .largest_free_address_bytes =
+            reading.inputs.largest_free_va_bytes.value_or(0),
+    };
 }
 
 extern "C" uint32_t kernarium_runtime_loader_guest_memory_ceiling_mib(void)

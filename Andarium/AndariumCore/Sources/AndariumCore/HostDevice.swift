@@ -31,17 +31,21 @@ public struct HostDevice: Equatable, Sendable {
     /// Whether the device has a camera the guest can be given: a built-in one,
     /// and not the iPad app on a Mac or on an Apple Vision Pro.
     public var hasCamera: Bool
+    /// Whether this installation was signed with Increased Memory Limit and
+    /// Extended Virtual Addressing, as the loader read them once at launch.
+    public var memoryEntitlements: MemoryEntitlements
 
     public enum Idiom: Equatable, Sendable { case phone, pad, mac }
 
     /// `processorCount` is the vCPU limit. Whoever builds a host says what kind
-    /// of device it is and whether it has haptics, a compass and a camera: a
-    /// default would let a host claim "an iPhone without a camera" by leaving
-    /// the argument out, and its notes and rows would silently go missing.
+    /// of device it is, whether it has haptics, a compass and a camera, and
+    /// what its signing gave it: a default would let a host claim "an iPhone
+    /// without a camera" or "signed with everything" by leaving the argument
+    /// out, and its notes, rows and notices would silently go missing.
     public init(
         name: String, processorCount: Int, memory: MemoryPolicy, freeStorageBytes: UInt64,
         runsGuestGraphics: Bool = true, supportsPointer: Bool = true, idiom: Idiom, hasHaptics: Bool,
-        hasCompass: Bool, hasCamera: Bool
+        hasCompass: Bool, hasCamera: Bool, memoryEntitlements: MemoryEntitlements
     ) {
         self.name = name
         self.processorCount = max(1, processorCount)
@@ -53,6 +57,7 @@ public struct HostDevice: Equatable, Sendable {
         self.hasHaptics = hasHaptics
         self.hasCompass = hasCompass
         self.hasCamera = hasCamera
+        self.memoryEntitlements = memoryEntitlements
     }
 
     public func hasRoom(for bytes: UInt64) -> Bool { freeStorageBytes >= bytes }

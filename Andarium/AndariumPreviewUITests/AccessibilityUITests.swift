@@ -112,7 +112,7 @@ extension XCTestCase {
 final class AccessibilityUITests: XCTestCase {
     /// Each screen with what it shows once it is up, which the audit waits for.
     private static let screens: [(name: String, ready: String)] = [
-        ("welcome", ""), ("home", ""), ("home-new", ""), ("home-update", ""), ("home-update-failed", ""),
+        ("welcome", ""), ("welcome-entitlements", ""), ("home-entitlements", ""), ("home", ""), ("home-new", ""), ("home-update", ""), ("home-update-failed", ""),
         ("home-blocked", ""), ("home-ended", ""), ("home-memory-warning", ""), ("home-mic-denied", ""),
         ("home-aot", ""), ("home-aot-off", ""), ("home-aot-jit", ""),
         ("create", ""), ("resize", ""), ("system-edit", ""), ("info", ""), ("info-acknowledgements", ""),

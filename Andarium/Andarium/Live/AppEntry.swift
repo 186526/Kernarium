@@ -469,6 +469,9 @@ struct AppEntry {
         // A guest has every processor, at most the count the memory budget is
         // measured for; the memory policy has a row for each of those counts.
         let limit = GuestProcessorLimit.vCPUs(physicalProcessorCount: info.activeProcessorCount)
+        // What this installation was signed with is read once, here at launch,
+        // before any run has reserved address space of its own.
+        let entitlements = memoryEntitlements()
         return HostDevice(
             name: name, processorCount: limit,
             memory: memoryPolicy(processorCount: limit),
@@ -476,8 +479,19 @@ struct AppEntry {
             runsGuestGraphics: drawsGuestGraphics(),
             supportsPointer: UIDevice.current.userInterfaceIdiom != .phone,
             idiom: idiom, hasHaptics: DeviceHaptics.isAvailable,
-            hasCompass: MotionSensors().compassAvailable, hasCamera: (camera ?? .system).hasCamera
+            hasCompass: MotionSensors().compassAvailable, hasCamera: (camera ?? .system).hasCamera,
+            memoryEntitlements: entitlements
         )
+    }
+
+    /// What the loader read of the application's signing and the system's
+    /// measurements (`kernarium_runtime_loader_memory_entitlements`): not
+    /// applicable in the Simulator and on a Mac.
+    static func memoryEntitlements() -> MemoryEntitlements {
+        let read = kernarium_runtime_loader_memory_entitlements()
+        return MemoryEntitlements(
+            increasedMemoryLimit: EntitlementStatus(code: read.increased_memory_limit),
+            extendedVirtualAddressing: EntitlementStatus(code: read.extended_virtual_addressing))
     }
 
     /// The guest is drawn with Metal 4 (the A14 and later). The Simulator

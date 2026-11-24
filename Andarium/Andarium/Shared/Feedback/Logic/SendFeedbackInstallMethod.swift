@@ -11,7 +11,7 @@ import Foundation
 /// no method, and Send never waits for one.
 nonisolated enum SendFeedbackInstallMethod: String, CaseIterable, Sendable {
     // The order is the picker's.
-    case altStore, sideStore, liveContainer, feather, plumeImpactor, trollStore, sideloadly
+    case altStore, sideStore, liveContainer, feather, plumeImpactor, sideloadly
     /// Built from source, by the person who runs it.
     case xcode
     /// Any other way, or none of these tools.
@@ -26,7 +26,6 @@ nonisolated enum SendFeedbackInstallMethod: String, CaseIterable, Sendable {
         case .liveContainer: "LiveContainer"
         case .feather: "Feather"
         case .plumeImpactor: "Plume Impactor"
-        case .trollStore: "TrollStore"
         case .sideloadly: "Sideloadly"
         case .xcode: "Xcode"
         case .other: "Other"

@@ -610,6 +610,48 @@ void test_the_end_outlasts_state_checkpoints()
 	}
 }
 
+/* The memory slot says what the process's signing gave it, once the process
+ * has read it: a record begun before that has no such line, and one begun after
+ * carries it directly under the memory line, inside the slot, however often it
+ * is read. This test process is a macOS one, which has nothing to lack. */
+void test_the_record_names_the_processs_signing()
+{
+	uml::runtime::reset_session_record();
+	std::string path = temporary_record();
+	require(uml::runtime::begin_session_record(path, {}));
+	require(!has(read_file(path), "\nentitlements "),
+		"a record begun before the reading has the line");
+	uml::runtime::end_session_record(SessionEnd::powered_off, 0);
+	unlink(path.c_str());
+	uml::runtime::capture_process_entitlements();
+	uml::runtime::capture_process_entitlements();
+	uml::runtime::reset_session_record();
+	path = temporary_record();
+	require(uml::runtime::begin_session_record(path, {}));
+	const std::string record = read_file(path);
+	const std::size_t memory = record.find("\nmemory at ");
+	const std::size_t line = record.find("\nentitlements ");
+	require(memory != std::string::npos && line != std::string::npos &&
+		memory < line && line < slot_bytes,
+		"the line is not in the memory slot after the memory line: " + record);
+	require(record.find("\nentitlements ", line + 1) == std::string::npos,
+		"the line is there twice");
+	const std::string words = record.substr(line + 1,
+		record.find('\n', line + 1) - line - 1);
+	require(words.starts_with("entitlements iml=not-applicable "
+		"eva=not-applicable iml_key=") &&
+		words.find(" limit_mib=") != std::string::npos &&
+		words.find(" max_address_gib=") != std::string::npos &&
+		words.find(" free_run_mib=none") != std::string::npos,
+		"the line is not the decision and its readings: " + words);
+	/* The reader of the record takes it as one of its keys. */
+	require(record.starts_with("uml-session 8\nmemory at ") &&
+		record[slot_bytes - 1] == '\n',
+		"the memory slot's layout changed");
+	uml::runtime::end_session_record(SessionEnd::powered_off, 0);
+	unlink(path.c_str());
+}
+
 void test_record_lifecycle()
 {
 	uml::runtime::reset_session_record();
@@ -3047,6 +3089,8 @@ int main(int argc, char **argv)
 		test_host_fault();
 		test_size_bound_and_stall_slot();
 		test_unopenable_record();
+		/* Last: the reading is the process's, and stays. */
+		test_the_record_names_the_processs_signing();
 	} catch (const std::exception &error) {
 		std::fprintf(stderr, "session record test failed: %s\n",
 			error.what());
