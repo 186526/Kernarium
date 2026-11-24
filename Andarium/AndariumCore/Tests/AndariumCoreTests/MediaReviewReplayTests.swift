@@ -552,6 +552,15 @@ struct MediaReviewReplayTests {
         #expect(count(sim, .pause, to: Frames.a) == 1, "a Pause went out for a Play whose wait was long over")
     }
 
+    /// The ledger: a quiesce that is issued pays what was owed to the media,
+    /// so the return that follows asks the session for nothing.
+    @Test func ledgerAQuiesceThatIsIssuedPaysWhatWasOwed() {
+        let sim = replay([.enterBackground, .enterForeground, .aPlay, .started, .routeLost, .enterBackground,
+                          .resumeReturns, .enterForeground, .resumeReturns])
+        #expect(count(sim, .pause, to: Frames.a) == 0, "a Pause went out after the quiesce that ended the playback")
+        #expect(sim.machine.ledger.isEmpty)
+    }
+
     // MARK: Found by the long random walks
 
     @Test func soakAPauseAskedTwiceWhileTheGuestWakesGoesOutOnce() {
