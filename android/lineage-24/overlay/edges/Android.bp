@@ -20,7 +20,7 @@ android_app {
     privileged: true,
     system_ext_specific: true,
     optimize: { enabled: false },
-    required: ["privapp-permissions-android.kernarium.edges"],
+    required: ["privapp-permissions-android.kernarium.edges", "power-save-android.kernarium.edges"],
 }
 
 // The privileged-permission allowlist of the application above. The file keeps
@@ -30,5 +30,16 @@ prebuilt_etc {
     src: "privapp-permissions-android.kernarium.edges.xml",
     filename_from_src: true,
     sub_dir: "permissions",
+    system_ext_specific: true,
+}
+
+// The application's exemption from battery saver, which SystemConfig reads from
+// system_ext/etc/sysconfig. Battery saver defers a background application's
+// jobs, and the job that takes a request would answer none until it ended.
+prebuilt_etc {
+    name: "power-save-android.kernarium.edges",
+    src: "power-save-android.kernarium.edges.xml",
+    filename_from_src: true,
+    sub_dir: "sysconfig",
     system_ext_specific: true,
 }

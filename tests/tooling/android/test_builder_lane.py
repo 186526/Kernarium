@@ -985,6 +985,8 @@ SMS_APK_ENTRY = "SYSTEM_EXT/app/KernariumSms/KernariumSms.apk"
 # The display edges helper (overlay/edges): its privileged application and the allowlist of its one privileged permission.
 EDGES_APK_ENTRY = "SYSTEM_EXT/priv-app/KernariumEdges/KernariumEdges.apk"
 EDGES_ALLOWLIST_ENTRY = "SYSTEM_EXT/etc/permissions/privapp-permissions-android.kernarium.edges.xml"
+# Its exemption from battery saver, which SystemConfig reads from the partition's sysconfig directory.
+EDGES_POWER_SAVE_ENTRY = "SYSTEM_EXT/etc/sysconfig/power-save-android.kernarium.edges.xml"
 SMS_ATTRIBUTE_IDS = {
     "allowBackup": 0x01010280, "persistent": 0x0101000D, "sharedUserId": 0x0101000B, "enabled": 0x0101000E,
     "permission": 0x01010006, "isolatedProcess": 0x010103A9, "directBootAware": 0x01010505,
@@ -3455,6 +3457,10 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                 archive.writestr(
                     EDGES_ALLOWLIST_ENTRY,
                     (verifier.parents[1] / "overlay/edges/privapp-permissions-android.kernarium.edges.xml").read_bytes())
+                # And its exemption from battery saver.
+                archive.writestr(
+                    EDGES_POWER_SAVE_ENTRY,
+                    (verifier.parents[1] / "overlay/edges/power-save-android.kernarium.edges.xml").read_bytes())
                 # The text message service: the holder, the init script, the waker's script and the application.
                 for entry, payload in sms_service_fixture(verifier, sms_service_variant).items():
                     if payload is not None:
@@ -7151,6 +7157,18 @@ def verify_target_files_fixtures(verifier: Path) -> None:
              "required entries are missing: .*SYSTEM_EXT/priv-app/KernariumEdges/KernariumEdges.apk"),
             ("edges-allowlist-missing", {"entries": {EDGES_ALLOWLIST_ENTRY: None}},
              "required entries are missing: .*SYSTEM_EXT/etc/permissions/privapp-permissions-android.kernarium.edges.xml"),
+            ("edges-power-save-missing", {"entries": {EDGES_POWER_SAVE_ENTRY: None}},
+             "required entries are missing: .*SYSTEM_EXT/etc/sysconfig/power-save-android.kernarium.edges.xml"),
+            ("edges-power-save-other-package",
+             {"entries": {EDGES_POWER_SAVE_ENTRY: b'<config><allow-in-power-save package="android.kernarium.other"/></config>'}},
+             "is not one <allow-in-power-save package=\"android.kernarium.edges\"/>"),
+            ("edges-power-save-extra-entry",
+             {"entries": {EDGES_POWER_SAVE_ENTRY: b'<config><allow-in-power-save package="android.kernarium.edges"/>'
+                                                  b'<allow-in-power-save package="com.android.shell"/></config>'}},
+             "is not one <allow-in-power-save package=\"android.kernarium.edges\"/>"),
+            ("edges-power-save-wrong-root",
+             {"entries": {EDGES_POWER_SAVE_ENTRY: b'<ruleset><allow-in-power-save package="android.kernarium.edges"/></ruleset>'}},
+             "has the root element <ruleset>, not <config>"),
             ("icons-app-missing", {"icons_variant": "missing"},
              "required entries are missing: .*SYSTEM_EXT/app/KernariumIcons/KernariumIcons.apk"),
             ("icons-app-privileged-copy", {"icons_variant": "privileged-copy"},

@@ -7,8 +7,8 @@ android/lineage-24/overlay/edges is the privileged application that tells Androi
 its contract that a reader of the files can state and the image build cannot:
 
 - the manifest: one job service and one boot receiver, neither exported, two permissions, no shared uid and no
-  other component; the privileged-permission allowlist; the module's installation (privileged, platform-signed,
-  system_ext) and its allowlist file's name;
+  other component; the privileged-permission allowlist and the exemption from battery saver (one allow-in-power-save
+  entry); the module's installation (privileged, platform-signed, system_ext) and its two files' names;
 - the policy sources: the domain, the services it finds, the one property type only it sets, the seapp line that
   selects the domain for the platform-signed privileged package alone, and the product's two lines;
 - the sources: they name the two slots and the five resources and nothing else of either, and no user is
@@ -161,6 +161,24 @@ def allowlist_problems() -> list[str]:
     return [] if entries == wanted and len(root) == 1 else [f"the allowlist is {entries}, not {wanted}"]
 
 
+POWER_SAVE = "power-save-android.kernarium.edges"
+
+
+def power_save_problems() -> list[str]:
+    """The helper is exempt from battery saver: one allow-in-power-save entry for its package, in a file of the .xml name that
+    SystemConfig reads from system_ext/etc/sysconfig. A job that a battery saver defers answers no request until it ends."""
+    path = MODULE / f"{POWER_SAVE}.xml"
+    if not path.is_file():
+        return [f"{path.name} is missing: battery saver would hold the helper's jobs"]
+    root = ElementTree.parse(path).getroot()
+    entries = [(entry.tag, dict(entry.attrib)) for entry in root]
+    wanted = [("allow-in-power-save", {"package": PACKAGE})]
+    problems = [] if entries == wanted else [f"the power-save file holds {entries}, not {wanted}"]
+    if root.tag != "config":
+        problems.append(f"the power-save file has the root <{root.tag}>, not <config>")
+    return problems
+
+
 def module_problems() -> list[str]:
     """The module's installation, which the manifest alone does not say."""
     text = strip_comments(read(MODULE / "Android.bp"))
@@ -170,21 +188,24 @@ def module_problems() -> list[str]:
         return ["Android.bp has no android_app"]
     body = app.group(1)
     for needle in ('name: "KernariumEdges"', "platform_apis: true", 'certificate: "platform"', "privileged: true",
-                   "system_ext_specific: true", 'required: ["privapp-permissions-android.kernarium.edges"]',
+                   "system_ext_specific: true",
+                   f'required: ["privapp-permissions-android.kernarium.edges", "{POWER_SAVE}"]',
                    'manifest: "AndroidManifest.xml"'):
         if needle not in body:
             problems.append(f"the android_app lacks {needle}")
     for forbidden in ("sharedUserId", "uses_libs", "system_server", "product_specific", "vendor: true"):
         if forbidden in body:
             problems.append(f"the android_app sets {forbidden}")
-    etc = re.search(r"prebuilt_etc\s*\{(.*?)\n\}", text, re.DOTALL)
-    if etc is None:
-        return problems + ["Android.bp has no prebuilt_etc for the allowlist"]
-    for needle in ('name: "privapp-permissions-android.kernarium.edges"',
-                   'src: "privapp-permissions-android.kernarium.edges.xml"', "filename_from_src: true",
-                   'sub_dir: "permissions"', "system_ext_specific: true"):
-        if needle not in etc.group(1):
-            problems.append(f"the allowlist module lacks {needle}")
+    etcs = re.findall(r"prebuilt_etc\s*\{(.*?)\n\}", text, re.DOTALL)
+    if len(etcs) != 2:
+        return problems + [f"Android.bp has {len(etcs)} prebuilt_etc modules, not the allowlist and the power-save file"]
+    for body, name, directory, what in (
+            (etcs[0], "privapp-permissions-android.kernarium.edges", "permissions", "allowlist"),
+            (etcs[1], POWER_SAVE, "sysconfig", "power-save")):
+        for needle in (f'name: "{name}"', f'src: "{name}.xml"', "filename_from_src: true", f'sub_dir: "{directory}"',
+                       "system_ext_specific: true"):
+            if needle not in body:
+                problems.append(f"the {what} module lacks {needle}")
     return problems
 
 
@@ -286,6 +307,7 @@ def run(command: list[str]) -> subprocess.CompletedProcess[str]:
 
 def main() -> int:
     for label, problems in (("manifest", manifest_problems()), ("allowlist", allowlist_problems()),
+                            ("power-save file", power_save_problems()),
                             ("module", module_problems()), ("policy", policy_problems()),
                             ("sources", source_problems())):
         if problems:

@@ -367,7 +367,9 @@ restores from a request that a crash left half done, answers once per boot
 (`applied` only for a shape that the display shows, read once and in a second at most) and reads the key once. The display is read as one copy of the display manager's information, never as several calls that a turn can fall between. A running job hands the watch to the other of two job ids
 before it reads the key. It holds
 two permissions (`CHANGE_OVERLAY_PACKAGES`, `RECEIVE_BOOT_COMPLETED`), not the
-system uid and not `WRITE_SECURE_SETTINGS`, and no socket. Only its domain and
+system uid and not `WRITE_SECURE_SETTINGS`, and no socket. Battery saver does not
+defer its jobs: a sysconfig file of the system_ext partition exempts the package
+(`allow-in-power-save`), and `verify-target-files.py` requires it. Only its domain and
 init set the answer property. The host's adb shell cannot do this work: the
 overlay manager refuses it a fabricated overlay by uid.
 
@@ -397,10 +399,9 @@ most one overlay change runs in 5 s and 12 in 10 minutes, rollbacks included
 the system user's process acts: the host checks that no other user runs before
 it grows its screen.
 
-Three limits hold. While battery saver is on the helper's jobs do not run, so
-a request waits until it ends. A force stop of the helper (Settings, Apps)
-cancels its jobs, and no request is answered until the next boot. A timer wake
-may run late by a share of its delay.
+Two limits hold. A force stop of the helper (Settings, Apps) cancels its jobs,
+and no request is answered until the next Android boot. A timed wake can run
+late by a share of its delay.
 
 The bound of 12 in 10 minutes holds per boot, counts the helper's own changes,
 and is best effort across a kill of the helper that follows a failed write and
