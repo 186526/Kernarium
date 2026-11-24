@@ -146,6 +146,21 @@ struct SendFeedbackInstallMethodScreenTests {
         third.close()
     }
 
+    @Test func aStoredValueOfNoToolOpensTheSheetOnNotChosen() throws {
+        let fixture = fixture()
+        defer { fixture.tearDown() }
+        fixture.defaults.set("aToolOfAnEarlierRelease", forKey: SendFeedbackInstallPreference.key)
+        let sheet = fixture.sheet()
+        #expect(sheet.installMethod == nil, "a value that names no tool is not a choice")
+        #expect(sheet.information.lines[1] == "Installed with: not stated")
+        sheet.form.problem = "It stops"
+        sheet.form.details = "Every time."
+        sheet.sendAnyway()
+        let request = try #require(fixture.composer.request)
+        #expect(request.body.contains("\nInstalled with: not stated\n"))
+        sheet.close()
+    }
+
     @Test func aChoiceMadeAfterTheSheetClosedOrTheMailWasSentChangesNothing() throws {
         let fixture = fixture()
         defer { fixture.tearDown() }

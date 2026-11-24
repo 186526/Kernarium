@@ -12,6 +12,8 @@ import Foundation
 nonisolated enum SendFeedbackInstallMethod: String, CaseIterable, Sendable {
     // The order is the picker's.
     case altStore, sideStore, liveContainer, feather, plumeImpactor, trollStore, sideloadly
+    /// Built from source, by the person who runs it.
+    case xcode
     /// Any other way, or none of these tools.
     case other
 
@@ -26,6 +28,7 @@ nonisolated enum SendFeedbackInstallMethod: String, CaseIterable, Sendable {
         case .plumeImpactor: "Plume Impactor"
         case .trollStore: "TrollStore"
         case .sideloadly: "Sideloadly"
+        case .xcode: "Xcode"
         case .other: "Other"
         }
     }

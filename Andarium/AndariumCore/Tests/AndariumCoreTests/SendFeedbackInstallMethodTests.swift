@@ -15,7 +15,7 @@ struct SendFeedbackInstallMethodTests {
     private static let offered: [(SendFeedbackInstallMethod, String)] = [
         (.altStore, "AltStore"), (.sideStore, "SideStore"), (.liveContainer, "LiveContainer"),
         (.feather, "Feather"), (.plumeImpactor, "Plume Impactor"), (.trollStore, "TrollStore"),
-        (.sideloadly, "Sideloadly"), (.other, "Other"),
+        (.sideloadly, "Sideloadly"), (.xcode, "Xcode"), (.other, "Other"),
     ]
 
     private func information(_ method: SendFeedbackInstallMethod? = nil) -> SendFeedbackInformation {
@@ -37,6 +37,15 @@ struct SendFeedbackInstallMethodTests {
     @Test func theToolsAreOfferedInAFixedOrder() {
         #expect(SendFeedbackInstallMethod.allCases == Self.offered.map(\.0))
         #expect(SendFeedbackInstallMethod.allCases.map(\.name) == Self.offered.map(\.1))
+    }
+
+    @Test func theStoredValuesOfTheToolsNeverChange() {
+        // A kept choice is read by a later release: a value that is renamed or reused would read as another tool.
+        #expect(
+            SendFeedbackInstallMethod.allCases.map(\.rawValue) == [
+                "altStore", "sideStore", "liveContainer", "feather", "plumeImpactor", "trollStore", "sideloadly", "xcode",
+                "other",
+            ])
     }
 
     @Test func theNamesAreTheToolsOwnAndSayNothingInAnotherLanguage() {
