@@ -1158,7 +1158,7 @@ private:
      * periods keep completing on the mute clock, and the next hint poll takes
      * the session back once that app has stopped. A stream that is not running
      * stays interrupted, and its next start asks the same question. */
-    void endInterruption(bool resumeRecommended)
+    void endInterruption(bool resumeRecommended, bool mayResume)
     {
         if (!resumeRecommended && session::otherAudioPlaying())
             return;
@@ -1166,7 +1166,9 @@ private:
             interrupted_ = false;
             return;
         }
-        if (running_)
+        // A command that is tearing the stream down does not start a thread
+        // for it: nothing would collect that thread once the stream stopped.
+        if (running_ && mayResume)
             beginResume();
         else
             leaveMute();
@@ -1952,7 +1954,7 @@ private:
             in.endPending = std::exchange(endPending_, false);
             in.resumeAdvised = endAdvice_;
 #endif
-            Effects effects {*this};
+            Effects effects {*this, mayStart};
             if (!plan_.run(in, claim_, effects))
                 return;
         }
@@ -1960,8 +1962,9 @@ private:
 
     // What the plan does, on the device thread.
     struct Effects final : PlanEffects {
-        explicit Effects(ApplePlaybackSink& sink) noexcept
+        Effects(ApplePlaybackSink& sink, bool mayStart) noexcept
             : sink(sink)
+            , mayStart(mayStart)
         {
         }
 
@@ -1976,7 +1979,7 @@ private:
         void endInterruption(bool resumeAdvised) override
         {
 #if TARGET_OS_IPHONE
-            sink.endInterruption(resumeAdvised);
+            sink.endInterruption(resumeAdvised, mayStart);
 #else
             (void)resumeAdvised;
 #endif
@@ -2001,6 +2004,7 @@ private:
         }
 
         ApplePlaybackSink& sink;
+        bool mayStart;
     };
 
     enum class Take : std::uint8_t {

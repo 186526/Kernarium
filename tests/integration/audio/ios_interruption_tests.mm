@@ -972,6 +972,13 @@ public:
         outstanding_ = 0;
     }
 
+    // The driver stops the stream and leaves it prepared.
+    [[nodiscard]] bool stopOnly()
+    {
+        running_ = false;
+        return control(header(protocol::Request::pcmStop));
+    }
+
     // The guest suspends: its device is reset under the stream and what was
     // queued is forgotten.
     void suspend()
@@ -2549,7 +2556,6 @@ void anEndQueuedBeforeAPauseStartsNoWorker()
         postInterruptionEnded(true);
         if (pause)
             background->setMode(BackgroundMode::paused);
-        stream.pause();
         stream.idle(1500ms);
         if (pause) {
             check(activations.load() == taken,
@@ -3010,6 +3016,58 @@ void aHoldPausesAMediaStreamAndItsEndTakesTheSessionOnce()
     }
 }
 
+/* M1 An end of an interruption that waits in the output's queue when the guest
+ * stops the stream is not acted on by a recovery nobody collects: the stream
+ * is stopped, so no thread takes the session back for it, and the host's hold
+ * settles without another command of the guest's. The same stop with no end
+ * waiting is the control. */
+void aStopThatFollowsAnEndLeavesNoRecoveryForTheHoldToWaitFor()
+{
+    for (const bool withEnd : {true, false}) {
+        routeComesBack();
+        otherAudioPlaying = false;
+        const auto background = std::make_shared<AudioBackground>();
+        DeviceGuest guest(3600, background);
+        check(guest.open(), "the stream opens before the interruption");
+        auto seen = guest.window(500ms, 1000ms);
+        check(seen.playing(), "the stream plays before the interruption",
+            seen.text());
+        otherAudioPlaying = true;
+        postInterruptionBegan();
+        seen = guest.window(400ms, 800ms);
+        check(seen.muted(), "an interruption mutes the stream", seen.text());
+
+        otherAudioPlaying = false;
+        const auto taken = activations.load();
+        // The end is queued, and the device has not looked at it.
+        if (withEnd)
+            postInterruptionEnded(true);
+        check(guest.stopOnly(), "the guest stops the stream");
+        check(background->beginHold(), "the host's hold begins");
+        bool settled = false;
+        const auto limit = std::chrono::steady_clock::now() + 4s;
+        while (!settled && std::chrono::steady_clock::now() < limit) {
+            settled = background->holdSettled();
+            if (!settled)
+                guest.pump(10ms);
+        }
+        check(settled,
+            withEnd ? "the hold settles though an end waited when the stream "
+                      "stopped"
+                    : "control: the hold settles on a stopped stream");
+        if (withEnd) {
+            check(activations.load() == taken,
+                "the stopped stream took no session for that end",
+                std::to_string(activations.load() - taken) + " activations");
+        }
+        background->endHold();
+        guest.pump(200ms);
+        guest.close();
+        background->setMode(BackgroundMode::front);
+        guest.pump(200ms);
+    }
+}
+
 /* With no argument every test runs; with names, only those (after the first
  * output's), so that one case can be run alone as often as a flaky one needs. */
 int main(int argc, char** argv)
@@ -3060,6 +3118,7 @@ int main(int argc, char** argv)
         {"anIdlePreClaimThatTheWorldMovedDuringIsGivenBackAtOnce", anIdlePreClaimThatTheWorldMovedDuringIsGivenBackAtOnce},
         {"aStartQueuedOnTheSessionIsSupersededByAnInterruption", aStartQueuedOnTheSessionIsSupersededByAnInterruption},
         {"aHoldPausesAMediaStreamAndItsEndTakesTheSessionOnce", aHoldPausesAMediaStreamAndItsEndTakesTheSessionOnce},
+        {"aStopThatFollowsAnEndLeavesNoRecoveryForTheHoldToWaitFor", aStopThatFollowsAnEndLeavesNoRecoveryForTheHoldToWaitFor},
     };
     @autoreleasepool {
         installHooks();
