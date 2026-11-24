@@ -546,6 +546,15 @@ PRODUCT_PACKAGES += KernariumPinnerOverlay
 # TeleService otherwise brings to their shared uid.
 PRODUCT_PACKAGES += KernariumSms kernarium_sms_listener kernarium_sms_wake_script messaging TelephonyProvider
 
+# The host tells Android the shape of its screen (the cutouts and the rounded
+# corners) so that the system bars and the applications keep clear of them:
+# the host writes a request into a global setting, and KernariumEdges (edges/)
+# registers a fabricated overlay of the framework and answers in one property.
+# The product property marks an image that carries the helper, which the
+# release manifest records as display_edges.
+PRODUCT_PACKAGES += KernariumEdges
+PRODUCT_SYSTEM_EXT_PROPERTIES += ro.kernarium.display_edges=1
+
 # Once boot completes, a script saves the virtual Wi-Fi network (VirtWifi, open)
 # the first time, and saves it again on a boot before the station first joins it
 # that finds Wi-Fi on and nothing joined. It does not turn Wi-Fi on, and a network

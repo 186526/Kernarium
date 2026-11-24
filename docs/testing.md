@@ -358,7 +358,22 @@ connection lines and its failed stills) against the golden slots there, which
 `runtime-stall-record` and `runtime-session-record` check the runtime's writers
 against, and that the record quotes no identity value (`runtime-session-record`);
 and the notice that iOS denies the network, from the path's mapping to
-the watcher's start and stop on a fake path source);
+the watcher's start and stop on a fake path source; and the background media
+logic: a guest's stored background mode, the rule of what counts as media
+playback (a vector for each condition and each expected case), the Now Playing
+plan with the sanitiser of the guest's text, the parser of `dumpsys
+media_session` against the golden inputs in `tests/unit/andarium/fixtures`
+and against broken, truncated and oversized text, the pause controller's
+media phase on fake effects and timers, `PauseShellTests`, which judge the
+controller's shell on a double that holds resumes and delivers a withdrawn timer
+late, and `MediaModelTests`, which runs every sequence of up to six lifecycle,
+media, audio and time events through the pure state machine behind that
+controller and checks its invariants and oracles after each (the oracles read a
+history of the inputs and the world the effects built, never what the
+machine decided), with random walks of
+eight to sixteen events over the same alphabet (`MEDIA_MODEL_SOAK` runs many
+more), a pair of audio levels merged away, and the sequences the reviews and the
+search once found replayed by name);
 `andarium-motion-protocol`, `andarium-device-orientation`,
 `andarium-haptics-protocol`, `andarium-haptics-player`,
 `andarium-thermal-protocol` (the MODERATE record included),
@@ -1464,6 +1479,25 @@ port has been quiet for the idle window. The stand-ins make public only what the
 platform's public API has, and a row lists it, so that a call of a hidden member
 fails there as it does in the image build. `Delivery` and `HostService` (the
 broadcasts, the inbox, the handoff and the socket calls) need a built image.
+`android17-edges-helper` (tooling; skipped without a JDK) holds the display edges
+helper's package contract (one job service and one boot receiver, neither
+exported, two permissions, no shared uid; the allowlist and module; the domain, the
+one property type and the line that selects the domain), compiles its platform-free
+logic and runs it on a plain JVM against the golden file the host's tests read too
+(`tests/unit/andarium/fixtures/edges-golden.txt`) and a fake overlay manager,
+display, clock and state file, with the engine killed after each effect of each
+operation (also as a stop of the whole machine that loses the files of the listed
+overlays, after which a boot never answers `applied` for a shape the display does not
+show) and driven through fixed-seed random traces of requests, faults, kills,
+reboots, hard stops and time, and compiles its Android glue against stand-ins shaped after the
+platform's declarations; the job and boot callbacks also run against stand-ins that
+record what they are asked (their order, their user guard and the timer for work
+that is owed).
+`android17-edges-runner` (tooling) runs the guest runner's golden-file reading, its
+model of a body (checked against the file's cutout strings), its comparison, its dump
+readers against dumps captured from an Android 17 guest (`tests/tooling/android/edges_android17/`),
+its protocol over a scripted guest, the checks that must not turn one failure into the
+next one's and its parser probe's DEX without a guest.
 `android17-sms-holder` (tooling; skipped without `clang++`) compiles the holder
 daemon (`overlay/sms/listener/main.cpp`) as it is, with the flags of the image
 build, against stand-ins for the bionic pieces macOS lacks, and runs it on the
@@ -1496,6 +1530,25 @@ tests require it unsealed and movable) and the library probe of
 `guest-vdso-libc-gadgets` run as the shell user, so bionic's `clock_gettime`,
 `gettimeofday` and `time` are shown to call the `[vdso]` mapping. The probes are
 built with the host's `clang++` and `ld.lld`.
+`android-edges-<display>` (integration) registers, for each display of the golden
+file, when `UML_ANDROID_EDGES_RELEASE` names a release built with the display edges
+helper ([README](../android/lineage-24/README.md#display-edges)): the runner plays
+the host against a guest booted at that display's size, applies the display's shapes
+and compares what `dumpsys display` shows with an independent model (the helper's own
+check judges the shape again after the display turns), checks the helper's identity,
+process domain and job, runs the refusals, the duplicate and check paths (a notification
+that keeps the answered id, also after a restart, writes nothing), the commit budget, a
+kill during a trial (with `su`, or as the shell with the activity manager's crash on a
+build without it), a restart, hard stops a second after a shape was answered applied
+(every boot answer of the start and the display, cutout, corners, centres and padding,
+must agree, as the files of the overlay may be gone), and a first
+request written the moment boot completes, and
+passes every cutout string of the golden file to the framework's parser through
+`app_process`. A failed check does not stop the later ones, and any failure ends the run
+non-zero. An
+unsigned proof image qualifies the helper before a release carries it; the update
+case (the runner restarts one release over its own data) and the application-level
+readings are not in it.
 `android-sync` (integration) registers when `UML_ANDROID_SYNC_RELEASE` names the
 release: with SysRq off, a file the guest holds dirty reaches the host's data
 image once the management console's `sync` replies, and survives a hard kill of
