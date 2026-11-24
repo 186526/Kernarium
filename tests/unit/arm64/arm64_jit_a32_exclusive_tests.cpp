@@ -14,6 +14,7 @@
 
 #include "cpu/arm64/aarch32/semantics_exit_counters.hpp"
 #include "cpu/arm64/jit/jit_cache_geometry.hpp"
+#include "cpu/arm64/jit/jit_exclusive_run.hpp"
 #include "cpu/arm64/jit/jit_executor.hpp"
 
 #include <atomic>
@@ -21,6 +22,7 @@
 #include <cstdlib>
 #include <functional>
 #include <initializer_list>
+#include <optional>
 #include <pthread.h>
 #include <thread>
 #include <utility>
@@ -984,6 +986,285 @@ void monitor_ends_as_a_whole(unsigned long generation) {
 constexpr std::uint32_t arm_mov_r1_1 = 0xe3a0'1001U;
 constexpr std::uint32_t arm_mov_r2_2 = 0xe3a0'2002U;
 
+
+/* ---- A fused run against the semantic path ------------------------------ */
+
+/* The state a program leaves, and how many instructions the block that opens
+ * it retired. */
+struct Outcome final {
+  std::array<std::uint64_t, 31> registers{};
+  std::uint32_t nzcv{};
+  std::uint32_t memory{};
+  std::size_t retired{};
+  std::size_t first_block{};
+  bool finished{};
+  [[nodiscard]] bool same_state(const Outcome &other) const {
+    return registers == other.registers && nzcv == other.nzcv &&
+           memory == other.memory && retired == other.retired;
+  }
+};
+
+/* Runs one program, as the executor does one block at a time, on a stepper
+ * that is native (the block the compiler fuses) or single-stepping (the
+ * semantic library's own reading of every instruction). `memory` is the
+ * word the run works on. */
+[[nodiscard]] Outcome run_outcome(Fixture &fixture, Stepper &stepper,
+                                  arm64::CpuState cpu, std::uint32_t memory) {
+  fixture.data32(0, memory);
+  Outcome outcome;
+  auto event = EngineEvent::continued;
+  for (unsigned dispatch = 0;
+       dispatch < 100U && event == EngineEvent::continued; ++dispatch) {
+    event = stepper.block(cpu);
+    if (dispatch == 0U)
+      outcome.first_block = stepper.executed;
+    outcome.retired += stepper.executed;
+  }
+  outcome.finished = event == EngineEvent::system_call;
+  outcome.registers = cpu.registers;
+  outcome.nzcv = cpu.nzcv;
+  outcome.memory = fixture.read32(0);
+  return outcome;
+}
+
+/* A program of one ISA and the shape of its loop: the load-exclusive, the
+ * middle words, the store-exclusive, a compare of the status and the branch
+ * back, then the system call. The run is the block's first five words. */
+struct Shape final {
+  bool thumb{};
+  std::vector<std::uint32_t> arm;
+  std::vector<std::uint16_t> halves;
+};
+
+void load_program(Fixture &fixture, const Shape &shape) {
+  if (shape.thumb) {
+    for (std::size_t index = 0; index < shape.halves.size(); ++index)
+      fixture.code16(index * 2U, {shape.halves[index]});
+  } else {
+    for (std::size_t index = 0; index < shape.arm.size(); ++index)
+      fixture.code32(index * 4U, {shape.arm[index]});
+  }
+}
+
+/* Between the host load-exclusive and the host store-exclusive of a fused run
+ * the code touches no memory: only register instructions and the run's own
+ * conditional exits, so that nothing but another agent's write can end the
+ * monitor. A load of the guest's flags from CpuState there would be one. */
+[[nodiscard]] bool pair_is_register_only(
+    const std::vector<std::uint32_t> &words) {
+  using ::uml::cpu::arm64::exclusive_run_word_kind;
+  using ::uml::cpu::arm64::ExclusiveRunWord;
+  std::size_t index = 0;
+  while (index < words.size() &&
+         exclusive_run_word_kind(words[index]) !=
+             ExclusiveRunWord::load_exclusive)
+    ++index;
+  for (++index; index < words.size(); ++index) {
+    if (exclusive_run_word_kind(words[index]) ==
+        ExclusiveRunWord::store_exclusive)
+      return true;
+    // The load/store group of the instruction set.
+    if ((words[index] & 0x0a00'0000U) == 0x0800'0000U)
+      return false;
+  }
+  return false;
+}
+
+/* The register sets and flags a run is tried with. The first value of r1 and
+ * the flags make the middle's result and flags different in every field. */
+struct Start final {
+  std::uint32_t memory;
+  std::uint32_t r1;
+  std::uint32_t r2;
+  std::uint32_t nzcv;
+};
+
+[[nodiscard]] std::vector<Start> starts() {
+  std::vector<Start> all;
+  for (const std::uint32_t memory : {0U, 1U, 0x7fff'ffffU, 0x8000'0000U,
+                                     0xffff'ffffU, 0x1234'5678U})
+    for (const std::uint32_t r1 : {0U, 3U, 0x8000'0000U, 0xffff'ffffU})
+      for (const std::uint32_t nzcv :
+           {0U, flag_n, flag_z, flag_c, flag_v, flag_c | flag_v,
+            flag_n | flag_z | flag_c | flag_v})
+        all.push_back({memory, r1, 0x0f0f'0f0fU, nzcv});
+  return all;
+}
+
+/* Every start of a program, native against single-stepped, in the plain
+ * variant of the block and in the variant a second vCPU's reservation calls
+ * for. The run must be one fused block of `block` instructions in both. */
+void fused_matches_semantic(unsigned long generation, const Shape &shape,
+                            std::size_t block) {
+  for (const bool tracked : {false, true}) {
+    Fixture fixture{generation + (tracked ? 1U : 0U)};
+    load_program(fixture, shape);
+    {
+      std::vector<std::byte> bytes(shape.thumb ? shape.halves.size() * 2U
+                                               : shape.arm.size() * 4U);
+      fixture.read_code(0, bytes);
+      const auto key = shape.thumb ? key::t32_key(code_base)
+                                   : key::a32_key(code_base);
+      const auto compiled =
+          tracked ? ::uml::cpu::arm64::jit::testing::compile_a32_tracked_block(
+                        key, bytes)
+                  : ::uml::cpu::arm64::jit::testing::compile_a32_linked_block(
+                        key, bytes);
+      require(compiled.code.guest_instructions >= block);
+      require(pair_is_register_only(compiled.code.words));
+    }
+    fixture.code32(0x100, {0xe198'4f9fU, 0xe598'5000U, arm_svc});
+    const auto start = [&](const Start &state) {
+      auto cpu = Fixture::task(shape.thumb);
+      cpu.registers[0] = data_base;
+      cpu.registers[1] = state.r1;
+      cpu.registers[2] = state.r2;
+      cpu.registers[3] = 0xdead'beefU;
+      cpu.nzcv = state.nzcv;
+      return cpu;
+    };
+    auto holder = Fixture::task(false, 0x100);
+    holder.registers[8] = data_base + 64U;
+    std::optional<Stepper> holding;
+    if (tracked) {
+      holding.emplace(fixture, holder.pc);
+      require(holding->block(holder) == EngineEvent::continued);
+      require(holder.exclusive_size == 4U);
+    }
+    auto first = Fixture::task(shape.thumb);
+    Stepper native{fixture, first.pc};
+    Stepper control{fixture, first.pc};
+    control.executor.set_single_step(true);
+    for (const auto &state : starts()) {
+      const auto semantic =
+          run_outcome(fixture, control, start(state), state.memory);
+      require(semantic.finished);
+      // The host store fails now and then, as any may, and the loop goes
+      // round again: such a pass is run again.
+      Outcome fused;
+      for (unsigned attempt = 0; attempt < 16U; ++attempt) {
+        fused = run_outcome(fixture, native, start(state), state.memory);
+        if (fused.same_state(semantic) && fused.first_block >= block)
+          break;
+      }
+      if (!fused.same_state(semantic) || fused.first_block < block) {
+        std::fprintf(stderr, "memory %x r1 %x nzcv %x tracked %d block %zu\n",
+                     state.memory, state.r1, state.nzcv, tracked,
+                     fused.first_block);
+        for (unsigned r = 0; r < 15U; ++r)
+          if (fused.registers[r] != semantic.registers[r])
+            std::fprintf(stderr, "  r%u fused %llx semantic %llx\n", r,
+                         static_cast<unsigned long long>(fused.registers[r]),
+                         static_cast<unsigned long long>(semantic.registers[r]));
+        std::fprintf(stderr,
+                     "  nzcv %x %x memory %x %x retired %zu %zu\n", fused.nzcv,
+                     semantic.nzcv, fused.memory, semantic.memory,
+                     fused.retired, semantic.retired);
+      }
+      require(fused.same_state(semantic) && fused.first_block >= block);
+    }
+  }
+}
+
+
+constexpr std::uint32_t arm_mrs_r4_apsr = 0xe10f'4000U;
+
+/* The flags the middle leaves reach what follows the store: with `observe`,
+ * an MRS right after it keeps them in r4, since the compare of the status
+ * that ends the loop would otherwise replace every one. */
+[[nodiscard]] Shape arm_shape(std::initializer_list<std::uint32_t> middle,
+                              bool observe) {
+  Shape shape;
+  shape.arm = {arm_ldrex_r2};
+  shape.arm.insert(shape.arm.end(), middle);
+  shape.arm.push_back(arm_strex_r3_r2);
+  if (observe)
+    shape.arm.push_back(arm_mrs_r4_apsr);
+  shape.arm.push_back(arm_cmp_r3_0);
+  shape.arm.push_back(arm_branch(ne, static_cast<int>(shape.arm.size()), 0));
+  shape.arm.push_back(arm_svc);
+  return shape;
+}
+
+[[nodiscard]] Shape thumb_shape(std::initializer_list<std::uint16_t> middle,
+                                bool observe) {
+  Shape shape;
+  shape.thumb = true;
+  shape.halves = {0xe850, 0x2f00}; // ldrex r2, [r0]
+  shape.halves.insert(shape.halves.end(), middle);
+  shape.halves.insert(shape.halves.end(), {0xe840, 0x2300}); // strex r3, r2
+  if (observe)
+    shape.halves.insert(shape.halves.end(), {0xf3ef, 0x8400}); // mrs r4, apsr
+  shape.halves.push_back(0x2b00); // cmp r3, #0
+  shape.halves.push_back(
+      thumb_branch(ne, static_cast<int>(shape.halves.size()), 0));
+  shape.halves.push_back(0xdf00);
+  return shape;
+}
+
+/* Flag-setting operations between the pair: ADDS, SUBS, RSBS, MOVS, MVNS and
+ * the logical ones, in the 16-bit Thumb encodings the Android runtime's lock
+ * and counter sequences use, and in the 32-bit ones and the ARM ones. The
+ * arithmetic ones set every flag; the logical ones keep V, and C unless a
+ * shift gives one, so each is tried with every flag state, and with the flags
+ * read back right after the store as well as at the end of the loop. */
+void flag_setting_middles_fuse(unsigned long generation) {
+  unsigned long id = generation;
+  const auto both = [&](auto make, std::size_t block) {
+    for (const bool observe : {false, true}) {
+      fused_matches_semantic(id, make(observe), block + (observe ? 1U : 0U));
+      id += 2;
+    }
+  };
+  for (const auto mid : {0xe292'2001U, // adds r2, r2, #1
+                         0xe252'2001U, // subs r2, r2, #1
+                         0xe272'2000U, // rsbs r2, r2, #0
+                         0xe092'2001U, // adds r2, r2, r1
+                         0xe052'2001U, // subs r2, r2, r1
+                         0xe091'2182U, // adds r2, r1, r2, lsl #3
+                         0xe012'2001U, // ands r2, r2, r1
+                         0xe032'2001U, // eors r2, r2, r1
+                         0xe192'2001U, // orrs r2, r2, r1
+                         0xe1d2'2001U, // bics r2, r2, r1
+                         0xe3b0'2005U, // movs r2, #5
+                         0xe3f0'2005U, // mvns r2, #5
+                         0xe1b0'2001U, // movs r2, r1
+                         0xe1b0'2181U, // movs r2, r1, lsl #3
+                         0xe1b0'21a1U, // movs r2, r1, lsr #3
+                         0xe1b0'21c1U, // movs r2, r1, asr #3
+                         0xe1b0'21e1U, // movs r2, r1, ror #3
+                         0xe212'2102U, // ands r2, r2, #0x80000000
+                         0xe392'24ffU}) // orrs r2, r2, #0xff000000
+    both([&](bool observe) { return arm_shape({mid}, observe); }, 5);
+  for (const std::uint16_t mid :
+       {0x3201, // adds r2, #1
+        0x3a01, // subs r2, #1
+        0x2205, // movs r2, #5
+        0x1cca, // adds r2, r1, #3
+        0x1eca, // subs r2, r1, #3
+        0x1852, // adds r2, r2, r1
+        0x1a52, // subs r2, r2, r1
+        0x424a, // negs r2, r1
+        0x400a, // ands r2, r1
+        0x404a, // eors r2, r1
+        0x430a, // orrs r2, r1
+        0x438a, // bics r2, r1
+        0x43ca, // mvns r2, r1
+        0x000a, // movs r2, r1
+        0x00ca, // lsls r2, r1, #3
+        0x08ca, // lsrs r2, r1, #3
+        0x10ca}) // asrs r2, r1, #3
+    both([&](bool observe) { return thumb_shape({mid}, observe); }, 5);
+  // 32-bit Thumb.
+  both([](bool o) { return thumb_shape({0xf112, 0x0201}, o); }, 5); // adds.w
+  both([](bool o) { return thumb_shape({0xf1b2, 0x0201}, o); }, 5); // subs.w
+  both([](bool o) { return thumb_shape({0xea12, 0x0201}, o); }, 5); // ands.w
+  both([](bool o) { return thumb_shape({0xea52, 0x02c1}, o); }, 5); // orrs.w
+  // Two of them: the second reads what the first set.
+  both([](bool o) { return arm_shape({0xe292'2001U, 0xe052'2001U}, o); }, 6);
+  both([](bool o) { return thumb_shape({0x3201, 0x1a52}, o); }, 6);
+}
+
 /* A CLREX ends its block: the vCPU's reservation is over, so the executor
  * must see the block return and end the reservation, and the code after the
  * CLREX does not run as the store-tracked variant a reservation calls for. */
@@ -1089,7 +1370,7 @@ int main() {
   const uml::testing::RuntimeTestRoute runtime_route;
   require(jit_available() == 1);
   // The two-thread tests run one engine per thread.
-  require(uml::cpu::arm64::set_jit_cache_budget(256U * 1024U * 1024U, 3));
+  require(uml::cpu::arm64::set_jit_cache_budget(256U * 1024U * 1024U, 5));
   monitor_rules(0x1a32'0405);
   atomic_add_loop_fuses_and_counts(0x1a32'0401);
   conditional_store_compare_and_swap(0x1a32'0402);
@@ -1110,6 +1391,7 @@ int main() {
   ordinary_store_beats_the_reservation(0x1a32'0408);
   monitor_ends_as_a_whole(0x1a32'0490);
   clrex_ends_its_block(0x1a32'0491);
+  flag_setting_middles_fuse(0x1a32'1000);
   tracked_variant_fuses_the_run(0x1a32'0492, false);
   tracked_variant_fuses_the_run(0x1a32'0493, true);
   tracked_variant_has_the_blocks_stores(0x1a32'0494);

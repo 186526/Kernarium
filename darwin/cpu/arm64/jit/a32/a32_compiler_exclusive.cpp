@@ -11,7 +11,8 @@
 // the guest's retry loop, exactly as the architecture allows.
 //
 // A STREX under a condition (STREXEQ after a CMP, the compare-and-swap
-// idiom) tests the host flags the run's CMP left, and a conditional forward
+// idiom) tests the host flags the run's CMP, or a flag-setting ADDS, SUBS,
+// MOVS or logical operation, left, and a conditional forward
 // branch or CBZ/CBNZ between the two (the other compare-and-swap and
 // try-lock idiom, LDREX, CMP, BNE out, STREX) tests them too. When the
 // branch is taken or the store's condition fails, the run is discarded as if
@@ -72,6 +73,7 @@ std::size_t A32Compiler::try_fuse_exclusive() {
   Transfer store;
   bool compare_seen = false;
   bool flags_first = false;
+  bool reads_old_flags = false;
   bool leaves = false;
   for (std::size_t index = 1; index < block_.size() &&
                               index <= maximum_interval + 1U; ++index) {
@@ -88,9 +90,8 @@ std::size_t A32Compiler::try_fuse_exclusive() {
       store_index = index;
       break;
     }
-    // A register-only operation: no flag-setting but the compares, no
-    // register-controlled shift, no carry input, no PC, and the base is
-    // never rewritten.
+    // A register-only operation: no register-controlled shift, no carry
+    // input, no PC, and the base is never rewritten.
     const auto &o = inst.operands;
     if (continues_past(inst)) {
       // The taken arm leaves the run: a B reads the flags, so a compare must
@@ -111,11 +112,17 @@ std::size_t A32Compiler::try_fuse_exclusive() {
       return 0;
     }
     const bool compare = info.op == Op::cmp || info.op == Op::cmn;
-    compare_seen = compare_seen || compare;
     if (info.shape != Shape::immediate && info.shape != Shape::reg)
       return 0;
-    if (!compare && o.setflags)
-      return 0;
+    // A flag-setting operation sets the host flags as the guest's, which the
+    // run leaves for what follows: the store's condition and the branches of
+    // the run read them there. A logical one keeps V and, with no shift, C,
+    // and so reads the flags it finds: they are loaded before the monitor.
+    const bool sets_flags = !compare && o.setflags;
+    if (sets_flags && info.op != Op::add && info.op != Op::sub &&
+        info.op != Op::rsb)
+      reads_old_flags = true;
+    compare_seen = compare_seen || compare || sets_flags;
     if (info.shape == Shape::reg && o.shift_t == aarch32::SRType::RRX)
       return 0;
     const unsigned n = info.sp_base ? 13U : static_cast<unsigned>(o.n);
@@ -203,7 +210,7 @@ std::size_t A32Compiler::try_fuse_exclusive() {
   // A conditional store or a branch reads the host flags: make them valid
   // before the monitor is established unless the run's own compare sets them.
   // The address check above sets the host flags, so this follows it.
-  if (flags_first || (conditional && !compare_seen))
+  if (flags_first || reads_old_flags || (conditional && !compare_seen))
     load_flags();
 
   // Bind everything the interval reads before it starts.
