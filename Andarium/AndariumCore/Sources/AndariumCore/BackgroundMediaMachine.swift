@@ -151,6 +151,12 @@ struct BackgroundMediaMachine {
     struct Recovery: Equatable, Sendable {
         var target: Target
         var endedAt: Double
+        /// The interruption that ended had paused nothing yet: a Play waited
+        /// in the wake, and the quiesce the wake owes is all that pauses the
+        /// guest (`Interruption.interrupted`). The condition outlives the
+        /// end, until a physical quiesce or a Pause pays it; a return that
+        /// withdraws the quiesce first leaves nothing for the end to replay.
+        var awaitingQuiesce = false
     }
 
     /// What the guest owes the media, one claim per session and run: the
@@ -964,8 +970,18 @@ struct BackgroundMediaMachine {
                 cancelTimer(.interruptionSettle)
                 interruption = .none
                 // The same check as the timer's: a recovery that waited too
-                // long, or for a card that is gone, plays nothing.
-                if space == .none, recoveryStands(recovery), media.cardIsKept(at: now) { settling = recovery }
+                // long, or for a card that is gone, plays nothing. One that
+                // stood on a quiesce this return withdraws paused nothing,
+                // unless it owes a Pause of its own.
+                var stands = space == .none && recoveryStands(recovery) && media.cardIsKept(at: now)
+                if stands, recovery.awaitingQuiesce, owedQuiesce != nil,
+                   ledger.owed(for: recovery.target.package)?.origin != .interruption {
+                    stands = false
+                }
+                if stands {
+                    settling = recovery
+                    settling?.awaitingQuiesce = false
+                }
             }
             emitAudio(.front)
             out.append(.releaseGPU)
@@ -1130,8 +1146,14 @@ struct BackgroundMediaMachine {
         ledger.discharge()
         // The quiesce is what paused the guest for an interruption that began
         // over a Play that waited.
-        if case .interrupted(let target, true) = interruption {
+        switch interruption {
+        case .interrupted(let target, true):
             interruption = .interrupted(target, awaitingQuiesce: false)
+        case .settlingBackground(var recovery) where recovery.awaitingQuiesce:
+            recovery.awaitingQuiesce = false
+            interruption = .settlingBackground(recovery)
+        default:
+            break
         }
         // Whatever the guest played while the quiesce waited ends with it.
         media.quiesced(at: now)
@@ -1516,10 +1538,14 @@ struct BackgroundMediaMachine {
     /// the guest was quiesced).
     private mutating func interruptionBegan(wasActive: Bool) {
         var overtaken: Target?
+        // The end that is overtaken may still stand on a quiesce (a Play
+        // waited in the wake): its wait goes on with the claim.
+        var overtakenAwaits = false
         switch interruption {
         case .settlingBackground(let recovery):
             cancelTimer(.interruptionSettle)
             overtaken = recovery.target
+            overtakenAwaits = recovery.awaitingQuiesce
         case .awaitingForegroundResume(let recovery, _):
             overtaken = recovery.target
         case .none, .interrupted:
@@ -1558,7 +1584,7 @@ struct BackgroundMediaMachine {
                     interruption = .interrupted(owedPause.target, awaitingQuiesce: false)
                 }
             } else if let overtaken {
-                interruption = .interrupted(overtaken, awaitingQuiesce: false)
+                interruption = .interrupted(overtaken, awaitingQuiesce: overtakenAwaits)
             }
         case .backgroundMedia:
             var armed: Target?
@@ -1620,7 +1646,7 @@ struct BackgroundMediaMachine {
         // owed was sent, never paused anything: the Pause is not sent and
         // nothing plays again.
         let unsent = shouldResume && ledger.dropInterruption()
-        guard case .interrupted(let target, _) = interruption else {
+        guard case .interrupted(let target, let awaitingQuiesce) = interruption else {
             if !shouldResume {
                 switch interruption {
                 case .settlingBackground, .awaitingForegroundResume: cancelInterruption()
@@ -1640,7 +1666,7 @@ struct BackgroundMediaMachine {
             interruption = .none
             return
         }
-        let recovery = Recovery(target: target, endedAt: now)
+        let recovery = Recovery(target: target, endedAt: now, awaitingQuiesce: awaitingQuiesce)
         switch run {
         case .foreground(.awake, .none), .backgroundMedia:
             interruption = .none

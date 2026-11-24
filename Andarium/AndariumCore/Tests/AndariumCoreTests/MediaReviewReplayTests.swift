@@ -447,6 +447,36 @@ struct MediaReviewReplayTests {
         #expect(count(sim, .play) == 0, "a Play went out for an interruption that paused nothing")
     }
 
+    /// D2 with the end before the return: the interruption begins behind the
+    /// edge over a Play that waits for the wake, ends advising to resume, and
+    /// the person returns before the settle timer. The interruption sent no
+    /// Pause and the return withdrew the quiesce its claim stood on, so the
+    /// end owes no Play either.
+    @Test func finalAnInterruptionThatEndedBeforeTheReturnStillPlaysNothingWhenItPausedNothing() {
+        let sim = replay([.aPlay, .started, .aPause, .enterBackground, .cmdPlay, .intBegan, .intEndedYes,
+                          .enterForeground, .resumeReturns])
+        #expect(count(sim, .play) == 0, "a Play went out for an interruption that paused nothing")
+        #expect(ended(sim) == 0, "the interruption's claim paid with a Pause it never sent")
+    }
+
+    /// The same, with a second interruption that overtakes the end that still
+    /// waits: it inherits the first's claim, and the condition that nothing
+    /// was paused yet goes with it.
+    @Test func finalASecondInterruptionOverAnEndThatAwaitedTheQuiesceInheritsTheWait() {
+        let sim = replay([.aPlay, .started, .aPause, .enterBackground, .cmdPlay, .intBegan, .intEndedYes, .intBegan,
+                          .intEndedYes, .enterForeground, .resumeReturns])
+        #expect(count(sim, .play) == 0, "a Play went out for interruptions that paused nothing")
+    }
+
+    /// And the quiesce that does go out pays the claim: the end that waited
+    /// for it plays the session when the guest wakes.
+    @Test func finalTheQuiesceThatIsIssuedPaysTheClaimOfAnEndThatWaitedForIt() {
+        let sim = replay([.aPlay, .started, .aPause, .enterBackground, .cmdPlay, .intBegan, .intEndedYes, .resumeReturns,
+                          .wait4, .resumeReturns], logging: true)
+        #expect(quiesces(sim) >= 1, "the owed quiesce was not issued")
+        #expect(count(sim, .play, to: Frames.a) >= 1, "the end that waited for the quiesce never played the session")
+    }
+
     /// F-OWEDQ, found by the independent harness: the sound that starts while
     /// a quiesce is owed behind the edge reaches a guest the person can take
     /// back to the front before the resume returns. The machine knows the
