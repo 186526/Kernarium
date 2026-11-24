@@ -180,6 +180,24 @@ std::size_t VirtioSoundDevice::outstandingLimit() const noexcept
         1, parameters_.bufferBytes / parameters_.periodBytes);
 }
 
+bool VirtioSoundDevice::fold(SilenceTally& tally, bool silent) const noexcept
+{
+    if (!silent) {
+        tally.frames = 0;
+        if (tally.level != ActivityEvent::silent)
+            return false;
+        tally.level = ActivityEvent::sound;
+        return true;
+    }
+    if (tally.level == ActivityEvent::silent)
+        return false;
+    tally.frames += parameters_.periodBytes / protocol::frameBytes;
+    if (tally.frames < silenceFrames)
+        return false;
+    tally.level = ActivityEvent::silent;
+    return true;
+}
+
 /* Counts one period the guest gave a running stream, and says so once a minute
  * of digital silence has passed, and again when sound returns. The silence is a
  * fact of the output, not of one stream: the minute accumulates across the
@@ -192,17 +210,23 @@ void VirtioSoundDevice::countGiven(bool silent) noexcept
 {
     if (!background_)
         return;
-    if (!silent) {
-        silentFrames_ = 0;
-        if (silenceActivity_ == ActivityEvent::silent)
-            announce(ActivityEvent::sound);
-        return;
-    }
-    if (silenceActivity_ == ActivityEvent::silent)
-        return;
-    silentFrames_ += parameters_.periodBytes / protocol::frameBytes;
-    if (silentFrames_ >= silenceFrames)
-        announce(ActivityEvent::silent);
+    SilenceTally tally {silentFrames_, silenceActivity_};
+    const bool changed = fold(tally, silent);
+    silentFrames_ = tally.frames;
+    if (changed)
+        announce(tally.level);
+}
+
+/* A period handed in while the stream only prepared is folded as the running
+ * count would fold it, from the count the output stood at when the first of
+ * them came (nothing counts between that one and the start), and nothing is
+ * said until the start. */
+void VirtioSoundDevice::countPrepared(bool silent) noexcept
+{
+    if (!prepared_.any)
+        prepared_ = {.any = true, .tally = {silentFrames_, silenceActivity_}};
+    if (fold(prepared_.tally, silent))
+        ++prepared_.changes;
 }
 
 const char* VirtioSoundDevice::name() const noexcept
@@ -379,11 +403,20 @@ uml::virtio::VhostUserQueueResult VirtioSoundDevice::processControl(
             timePacedTransfers();
             announce(ActivityEvent::started);
             // The periods handed in while the stream only prepared reach it
-            // now, in the order they came.
-            const auto replay = std::exchange(preparedCount_, 0);
-            for (std::size_t index = 0; index < replay; ++index)
-                countGiven(preparedSilent_.test(index));
-            preparedSilent_.reset();
+            // now, in the order they came: the level changes they made, which
+            // alternate from the level the output stands at, and the count
+            // they leave.
+            const auto changes = prepared_.changes;
+            const auto frames = prepared_.tally.frames;
+            const bool any = prepared_.any;
+            dropPreparedPeriods();
+            for (std::size_t index = 0; index < changes; ++index) {
+                announce(silenceActivity_ == ActivityEvent::silent
+                        ? ActivityEvent::sound
+                        : ActivityEvent::silent);
+            }
+            if (any)
+                silentFrames_ = frames;
         } else if (command == protocol::Request::pcmStop) {
             if (state_ != StreamState::running)
                 return status(protocol::Status::ioError, responseCapacity);
@@ -454,13 +487,10 @@ uml::virtio::VhostUserQueueResult VirtioSoundDevice::processTransmit(
     ++deferredTransfers_;
     if (background_) {
         const bool silent = digitalSilence(pcm);
-        if (state_ == StreamState::running) {
+        if (state_ == StreamState::running)
             countGiven(silent);
-        } else if (preparedCount_ < protocol::maximumPeriods) {
-            // At most the buffer's worth is outstanding, which the bound of
-            // the stream's periods covers.
-            preparedSilent_.set(preparedCount_++, silent);
-        }
+        else
+            countPrepared(silent);
     }
     if (enqueueResult == PlaybackEnqueueResult::discarded)
         pace(requestId);

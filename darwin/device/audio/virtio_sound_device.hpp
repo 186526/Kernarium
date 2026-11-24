@@ -8,7 +8,6 @@
 #include "protocol.hpp"
 #include "vhost_user_device.hpp"
 
-#include <bitset>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -117,16 +116,23 @@ private:
     void announce(ActivityEvent event, int detail = 0) noexcept;
     // How many periods the guest may have outstanding: its buffer's worth.
     [[nodiscard]] std::size_t outstandingLimit() const noexcept;
+    // The silence count: the frames of digital silence in a row, and whether
+    // the output last published SILENT or SOUND.
+    struct SilenceTally final {
+        std::uint64_t frames {};
+        ActivityEvent level {ActivityEvent::sound};
+    };
+    // Folds one period into a count; true when the level changed.
+    [[nodiscard]] bool fold(
+        SilenceTally& tally, bool silent) const noexcept;
     // One period the guest gave a running stream, silent or not (the silence
     // count and the pair the output publishes).
     void countGiven(bool silent) noexcept;
+    // One period the guest handed in while the stream only prepared.
+    void countPrepared(bool silent) noexcept;
     // The periods handed in while prepared are dropped: a release, new
     // parameters or a reset ends the stream they were for.
-    void dropPreparedPeriods() noexcept
-    {
-        preparedCount_ = 0;
-        preparedSilent_.reset();
-    }
+    void dropPreparedPeriods() noexcept { prepared_ = {}; }
 
     // First, so that it is destroyed last: the device's teardown is busy from
     // the first statement of its destructor to the end of it.
@@ -142,11 +148,19 @@ private:
     // The pair the device published last: the stream's state and the silence.
     ActivityEvent streamActivity_ {ActivityEvent::released};
     ActivityEvent silenceActivity_ {ActivityEvent::sound};
-    // The periods handed in while the stream only prepared, in the order they
-    // came, one bit each (set for a silent one): the guest's buffer holds at
-    // most protocol::maximumPeriods of them.
-    std::bitset<protocol::maximumPeriods> preparedSilent_;
-    std::size_t preparedCount_ {};
+    // The periods handed in while the stream only prepared, folded in the
+    // order they came into the count they leave and the level changes they
+    // make. Every one has the stream's period length, so the count and the
+    // changes, which alternate, are all that a start replays. The output may
+    // give periods back before the start, so no bound of the periods
+    // outstanding bounds the periods accepted, and no record of each one
+    // could keep them all.
+    struct PreparedPeriods final {
+        bool any {};
+        SilenceTally tally;
+        std::size_t changes {};
+    };
+    PreparedPeriods prepared_;
     PlaybackParameters parameters_ {};
     // Transfers handed to the sink, or held for pacing, whose completions
     // have not been taken. Their buffers belong to the stream's current

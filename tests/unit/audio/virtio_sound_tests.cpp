@@ -1823,6 +1823,70 @@ void preparedPeriodsReplayInTheirOrder()
     }
 }
 
+/* T2.5 The periods handed in while prepared count in full, however many the
+ * output returns before the stream starts. An output that gives its periods
+ * back early (a configuration change does) lets the guest hand in more than the
+ * buffer's worth before the start: a bound of the periods outstanding at one
+ * time is no bound of the periods accepted. */
+void preparedPeriodsCountAcrossEarlyCompletions()
+{
+    const auto selected = parameters();
+    const std::uint32_t periodBytes = selected.periodBytes;
+    const std::uint64_t minute = uml::audio::silenceFrames /
+        (periodBytes / protocol::frameBytes);
+    // More than protocol::maximumPeriods, which sized the record of them.
+    const std::uint64_t many = protocol::maximumPeriods + 44;
+    {
+        // A: a minute of silence, then many silent periods and one audible,
+        // each given back before the start. The start reports sound.
+        const auto background = std::make_shared<uml::audio::AudioBackground>();
+        Heard heard(*background);
+        Fixture fixture(background);
+        (void)silenceOnStreamA(fixture, selected, minute);
+        require(silenceEvents(heard) == std::vector {ActivityEvent::silent});
+        prepareStream(fixture, selected);
+        for (std::uint64_t index = 0; index < many; ++index)
+            play(fixture, periodBytes, 0);
+        play(fixture, periodBytes, 0x01);
+        require(silenceEvents(heard) == std::vector {ActivityEvent::silent});
+        command(fixture, protocol::Request::pcmStart);
+        require(silenceEvents(heard) ==
+            (std::vector {ActivityEvent::silent, ActivityEvent::sound}));
+        require(published(*background) ==
+            std::pair(ActivityEvent::started, ActivityEvent::sound));
+    }
+    {
+        // B: a minute of silence handed in while prepared, in pieces the
+        // record could not have held, completes at the start.
+        const auto background = std::make_shared<uml::audio::AudioBackground>();
+        Heard heard(*background);
+        Fixture fixture(background);
+        prepareStream(fixture, selected);
+        for (std::uint64_t index = 0; index < minute; ++index)
+            play(fixture, periodBytes, 0);
+        require(silenceEvents(heard).empty());
+        command(fixture, protocol::Request::pcmStart);
+        require(silenceEvents(heard) == std::vector {ActivityEvent::silent});
+        require(published(*background) ==
+            std::pair(ActivityEvent::started, ActivityEvent::silent));
+    }
+    {
+        // C: the same many periods with the last one handed in, not yet
+        // given back, is no different.
+        const auto background = std::make_shared<uml::audio::AudioBackground>();
+        Heard heard(*background);
+        Fixture fixture(background);
+        (void)silenceOnStreamA(fixture, selected, minute);
+        prepareStream(fixture, selected);
+        for (std::uint64_t index = 0; index < many; ++index)
+            play(fixture, periodBytes, 0);
+        (void)handIn(fixture, periodBytes, 0x01);
+        command(fixture, protocol::Request::pcmStart);
+        require(silenceEvents(heard) ==
+            (std::vector {ActivityEvent::silent, ActivityEvent::sound}));
+    }
+}
+
 /* T2.4 A minute across two streams is one report, and a device reset
  * publishes the pair back to (RELEASED, SOUND) in one value. */
 void aMinuteAcrossTwoStreamsIsOneReportAndAResetPublishesOnePair()
@@ -2274,6 +2338,7 @@ int main()
     RUN(preparedPeriodsCountOnlyAtTheStart);
     RUN(soundIsJudgedFromThePeriodTheGuestGivesARunningStream);
     RUN(preparedPeriodsReplayInTheirOrder);
+    RUN(preparedPeriodsCountAcrossEarlyCompletions);
     RUN(aMinuteAcrossTwoStreamsIsOneReportAndAResetPublishesOnePair);
     RUN(aDiscardedPeriodOfARunningStreamStillCounts);
     RUN(aPeriodTheSinkWillNotTakeYetIsNotCountedAsSilence);
