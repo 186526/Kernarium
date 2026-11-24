@@ -63,27 +63,26 @@ struct MemoryPressureHandlerState final {
     KernariumMemoryPressureHandler handler {nil};
 };
 MemoryPressureHandlerState& memoryPressure = *new MemoryPressureHandlerState;
-/* And for the audio activity, in the same shape and with the same lifetime: the
- * sound thread can still deliver an event while exit() runs.
+/* And for the audio activity, with the same lifetime: the sound thread can
+ * still deliver an event while exit() runs.
  *
  * What waits for the main queue is bounded. The events are kept in a ring of
- * `pendingLimit`, each with the handler of its time; when the main queue is
- * busy and the ring is full, the sound thread drops the oldest waiting event
- * and goes on, so it never waits and the application's memory does not grow
- * with a guest that cycles its stream. What the application hears is therefore
- * the events in order with a gap at the front of a burst, and the last event it
- * hears is always the latest one the guest's sound reported, so its picture of
- * the sound ends on the current state. One block per burst drains the ring on
- * the main queue. */
+ * `pendingLimit` plain entries, with no handler: the main queue calls the
+ * handler that is set when it delivers each one. When the main queue is busy
+ * and the ring is full, the sound thread drops the oldest waiting event and
+ * goes on, so it never waits, holds no block and the application's memory does
+ * not grow with a guest that cycles its stream. What the application hears is
+ * therefore the events in order with a gap at the front of a burst, and the
+ * last event it hears is always the latest one the guest's sound reported, so
+ * its picture of the sound ends on the current state. One block drains the
+ * ring on the main queue at a time. */
 struct AudioActivityHandlerState final {
     static constexpr std::size_t pendingLimit = 32;
     struct Pending final {
-        KernariumAudioActivityHandler handler {nil};
         int event {};
         int detail {};
     };
     std::mutex handlerMutex;
-    std::mutex registrationMutex;
     KernariumAudioActivityHandler handler {nil};
     // Guarded by handlerMutex.
     std::array<Pending, pendingLimit> pending;
@@ -240,9 +239,12 @@ void updateMemoryPressureForwarder(const kernarium_runtime_api* runtime)
         wanted ? forwardMemoryPressure : nullptr, nullptr);
 }
 
-/* Delivers what waits, on the main queue, in the order it came. A burst that
- * is longer than one block delivers is finished by the next one, so that the
- * main queue is shared with what else is queued on it. */
+/* Delivers what waits, on the main queue, in the order it came, to the handler
+ * that is set at each call: the strong reference is taken under the mutex and
+ * the call is made outside it, so that a handler may set another from inside
+ * its call and is not released while it runs. A burst that is longer than one
+ * block delivers is finished by the next one, so that the main queue is shared
+ * with what else is queued on it. */
 void drainAudioActivity()
 {
     std::size_t due;
@@ -252,17 +254,19 @@ void drainAudioActivity()
     }
     for (; due != 0U; --due) {
         AudioActivityHandlerState::Pending item;
+        KernariumAudioActivityHandler handler;
         {
             std::lock_guard lock(audioActivity.handlerMutex);
             if (audioActivity.count == 0U)
                 break;
-            item = std::move(audioActivity.pending[audioActivity.first]);
-            audioActivity.pending[audioActivity.first] = {};
+            item = audioActivity.pending[audioActivity.first];
             audioActivity.first =
                 (audioActivity.first + 1U) % AudioActivityHandlerState::pendingLimit;
             --audioActivity.count;
+            handler = audioActivity.handler;
         }
-        item.handler(item.event, item.detail);
+        if (handler != nil)
+            handler(item.event, item.detail);
     }
     bool more;
     {
@@ -277,10 +281,10 @@ void drainAudioActivity()
 }
 
 /* Runs on the runtime's sound thread, inside the runtime's call, so it only
- * queues the event for the main queue, within the bound above. */
+ * queues the event for the main queue, within the bound above, and holds no
+ * block. */
 void forwardAudioActivity(void*, int event, int detail)
 {
-    AudioActivityHandlerState::Pending dropped;
     bool schedule = false;
     {
         std::lock_guard lock(audioActivity.handlerMutex);
@@ -288,38 +292,22 @@ void forwardAudioActivity(void*, int event, int detail)
             return;
         auto& state = audioActivity;
         if (state.count == AudioActivityHandlerState::pendingLimit) {
-            dropped = std::move(state.pending[state.first]);
-            state.pending[state.first] = {};
             state.first = (state.first + 1U) % AudioActivityHandlerState::pendingLimit;
             --state.count;
         }
         const auto slot =
             (state.first + state.count) % AudioActivityHandlerState::pendingLimit;
-        state.pending[slot] = {state.handler, event, detail};
+        state.pending[slot] = {event, detail};
         ++state.count;
         if (!state.drainQueued) {
             state.drainQueued = true;
             schedule = true;
         }
     }
-    // The dropped event's handler is released outside the lock.
-    dropped = {};
     if (schedule)
         dispatch_async(dispatch_get_main_queue(), ^{
             drainAudioActivity();
         });
-}
-
-void updateAudioActivityForwarder(const kernarium_runtime_api* runtime)
-{
-    std::lock_guard registration(audioActivity.registrationMutex);
-    bool wanted;
-    {
-        std::lock_guard lock(audioActivity.handlerMutex);
-        wanted = audioActivity.handler != nil;
-    }
-    runtime->set_audio_activity_callback(
-        wanted ? forwardAudioActivity : nullptr, nullptr);
 }
 
 /* Runs on a runtime thread, inside the runtime's call, so it only hands the
@@ -502,7 +490,8 @@ __attribute__((constructor)) void isolateGuestTimerFromApplicationThreads()
         api->plan_camera_reserve == nullptr ||
         api->set_memory_pressure_callback == nullptr ||
         api->set_audio_activity_callback == nullptr ||
-        api->set_audio_background == nullptr) {
+        api->set_audio_background == nullptr ||
+        api->get_audio_activity == nullptr) {
         std::fputs("Kernarium: runtime API validation failed\n", stderr);
         return false;
     }
@@ -510,21 +499,24 @@ __attribute__((constructor)) void isolateGuestTimerFromApplicationThreads()
 }
 
 /* Makes the runtime the selected one and gives it the handlers the application
- * has set. The runtime is published first: a setter that stores its handler
- * after the registrations below have read it finds the runtime published and
- * registers it itself, and one that finds none stored its handler before the
- * publication, so the registration here reads it. Either way the registration
- * is not lost; the registrations of one handler are serialized by its own
- * registration mutex, so a setter and this call cannot interleave them. */
+ * has set. The audio activity forwarder is registered once, before the runtime
+ * is published, so that no call of the application reaches a runtime that has
+ * none, and the application's handler setter never calls the runtime. The rest
+ * is published first: a setter that stores its handler after the registrations
+ * below have read it finds the runtime published and registers it itself, and
+ * one that finds none stored its handler before the publication, so the
+ * registration here reads it. Either way the registration is not lost; the
+ * registrations of one handler are serialized by its own registration mutex,
+ * so a setter and this call cannot interleave them. */
 void publishRuntime(const kernarium_runtime_api* api)
 {
+    api->set_audio_activity_callback(forwardAudioActivity, nullptr);
     selectedApi.store(api, std::memory_order_seq_cst);
     updateConsoleOutputForwarder(api);
     updateRestartForwarder(api);
     updateLocationReceiverForwarder(api);
     updateCameraStateForwarder(api);
     updateMemoryPressureForwarder(api);
-    updateAudioActivityForwarder(api);
     updateInputStatusForwarder(api);
 }
 
@@ -1100,13 +1092,22 @@ extern "C" void kernarium_runtime_loader_set_memory_pressure_handler(
 extern "C" void kernarium_runtime_loader_set_audio_activity_handler(
     KernariumAudioActivityHandler handler)
 {
+    KernariumAudioActivityHandler replacement = [handler copy];
+    __attribute__((objc_precise_lifetime)) KernariumAudioActivityHandler replaced;
     {
         std::lock_guard lock(audioActivity.handlerMutex);
-        audioActivity.handler = [handler copy];
+        replaced = audioActivity.handler;
+        audioActivity.handler = replacement;
     }
+    // The replaced block is released at the end of this call, outside the
+    // lock, by the thread that replaced it.
+    (void)replaced;
+}
+
+extern "C" int kernarium_runtime_loader_audio_activity(int* _Nullable stream, int* _Nullable silence)
+{
     const kernarium_runtime_api* runtime = api();
-    if (runtime != nullptr)
-        updateAudioActivityForwarder(runtime);
+    return runtime == nullptr ? -ENODEV : runtime->get_audio_activity(stream, silence);
 }
 
 extern "C" int kernarium_runtime_loader_set_audio_background(int mode)

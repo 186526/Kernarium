@@ -13,7 +13,10 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
+#include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <deque>
@@ -21,6 +24,7 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <thread>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -1995,6 +1999,197 @@ void periodsHandedBackBeforeTheStartWaitForIt()
     require(completed.size() == 2);
 }
 
+/* T8 The pair the query reads is always one the device published. A driver
+ * runs the real device through a repeating sequence of the guest's output
+ * while readers call the query as fast as they can, and each pair a reader
+ * gets must be one that the step the driver was in (or the steps it moved
+ * through during the read) publishes. A stream and a silence in two separate
+ * atomics would give a reader the stream of one moment with the silence of
+ * another, such as released with sound before the first audible period after
+ * a silence.
+ *
+ * The sequence, from released and silent:
+ *   1 START on audible periods handed in while prepared: started, then sound
+ *   2 STOP: stopped
+ *   3 RELEASE: released
+ *   4 a minute of silent periods on a new stream: started, then silent
+ *   5 STOP: stopped
+ *   6 RELEASE: released and silent, where it began.
+ * A period is 240000 frames, so a minute is twelve of them. */
+void theQueryOnlyEverReadsAPairTheDevicePublished()
+{
+    using Pair = std::pair<ActivityEvent, ActivityEvent>;
+    constexpr Pair releasedSilent {ActivityEvent::released, ActivityEvent::silent};
+    constexpr Pair startedSilent {ActivityEvent::started, ActivityEvent::silent};
+    constexpr Pair startedSound {ActivityEvent::started, ActivityEvent::sound};
+    constexpr Pair stoppedSound {ActivityEvent::stopped, ActivityEvent::sound};
+    constexpr Pair releasedSound {ActivityEvent::released, ActivityEvent::sound};
+    constexpr Pair stoppedSilent {ActivityEvent::stopped, ActivityEvent::silent};
+    constexpr std::size_t stepCount = 6;
+    // What each step may publish while it runs, and the pair it leaves.
+    const std::array<std::vector<Pair>, stepCount> during {{
+        {releasedSilent, startedSilent, startedSound},
+        {startedSound, stoppedSound},
+        {stoppedSound, releasedSound},
+        {releasedSound, startedSound, startedSilent},
+        {startedSilent, stoppedSilent},
+        {stoppedSilent, releasedSilent},
+    }};
+    const std::array<Pair, stepCount> after {
+        startedSound, stoppedSound, releasedSound, startedSilent,
+        stoppedSilent, releasedSilent};
+    // The phase counts the driver's moves: odd while a step runs and even
+    // when it has left its pair, so that a reader knows which steps its read
+    // may have overlapped.
+    const auto stepOf = [](std::uint64_t phase) -> std::size_t {
+        return phase % 2 == 1 ? (phase / 2) % stepCount
+                              : (phase / 2 + stepCount - 1) % stepCount;
+    };
+    const auto allowed = [&](std::uint64_t first, std::uint64_t last,
+                             const Pair& pair) {
+        if (last - first >= 2 * stepCount)
+            last = first + 2 * stepCount - 1;
+        for (auto phase = first; phase <= last; ++phase) {
+            const auto step = stepOf(phase);
+            if (phase % 2 == 0) {
+                if (pair == after[step])
+                    return true;
+            } else if (std::find(during[step].begin(), during[step].end(),
+                           pair) != during[step].end()) {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    const auto background = std::make_shared<uml::audio::AudioBackground>();
+    Fixture fixture(background);
+    auto selected = parameters();
+    constexpr std::uint32_t periodFrames = 240000;
+    selected.periodBytes = periodFrames * protocol::frameBytes;
+    selected.bufferBytes = selected.periodBytes;
+    const std::uint64_t minute = uml::audio::silenceFrames / periodFrames;
+    require(minute * periodFrames == uml::audio::silenceFrames);
+    const auto audible = periodOf(selected.periodBytes, 0x01);
+    const auto silent = periodOf(selected.periodBytes, 0);
+    const auto playRequest = [&](const std::vector<std::uint8_t>& request) {
+        static std::uint64_t next = 900000;
+        const auto id = next++;
+        require(fixture.device->processQueue(
+                    protocol::transmitQueue, id, request,
+                    sizeof(protocol::PcmStatus)).action ==
+            uml::virtio::VhostUserQueueAction::defer);
+        fixture.sink->completions.push_back({.requestId = id});
+        require(serve(fixture).size() == 1);
+    };
+    const auto handInRequest = [&](const std::vector<std::uint8_t>& request) {
+        static std::uint64_t next = 800000;
+        const auto id = next++;
+        require(fixture.device->processQueue(
+                    protocol::transmitQueue, id, request,
+                    sizeof(protocol::PcmStatus)).action ==
+            uml::virtio::VhostUserQueueAction::defer);
+        return id;
+    };
+
+    // From a minute of silence to released and silent.
+    prepareStream(fixture, selected);
+    command(fixture, protocol::Request::pcmStart);
+    for (std::uint64_t index = 0; index < minute; ++index)
+        playRequest(silent);
+    command(fixture, protocol::Request::pcmStop);
+    command(fixture, protocol::Request::pcmRelease);
+    (void)serve(fixture);
+    require(published(*background) == releasedSilent);
+
+    std::atomic<std::uint64_t> phase {0};
+    std::atomic<bool> finished {false};
+    std::atomic<bool> bad {false};
+    std::atomic<std::uint64_t> badPair {0};
+    std::atomic<std::uint64_t> badPhase {0};
+    std::array<std::atomic<std::uint64_t>, 6> seen {};
+    std::atomic<std::uint64_t> reads {0};
+    const auto readerLoop = [&] {
+        std::uint64_t mine = 0;
+        std::array<std::uint64_t, 6> kinds {};
+        while (!finished.load(std::memory_order_acquire)) {
+            const auto first = phase.load(std::memory_order_seq_cst);
+            const auto pair = published(*background);
+            const auto last = phase.load(std::memory_order_seq_cst);
+            ++mine;
+            if (!allowed(first, last, pair) &&
+                !bad.exchange(true, std::memory_order_acq_rel)) {
+                badPair.store(
+                    (static_cast<std::uint64_t>(pair.first) << 8U) |
+                        static_cast<std::uint64_t>(pair.second),
+                    std::memory_order_release);
+                badPhase.store(first, std::memory_order_release);
+            }
+            const std::array<Pair, 6> every {releasedSilent, startedSilent,
+                startedSound, stoppedSound, releasedSound, stoppedSilent};
+            for (std::size_t kind = 0; kind < every.size(); ++kind)
+                kinds[kind] += pair == every[kind] ? 1U : 0U;
+        }
+        reads += mine;
+        for (std::size_t kind = 0; kind < kinds.size(); ++kind)
+            seen[kind] += kinds[kind];
+    };
+    std::array<std::thread, 2> readers;
+    for (auto& reader : readers)
+        reader = std::thread(readerLoop);
+
+    constexpr std::uint64_t cycles = 10000;
+    std::uint64_t moves = 0;
+    const auto step = [&](auto&& body) {
+        phase.store(++moves, std::memory_order_seq_cst);
+        body();
+        phase.store(++moves, std::memory_order_seq_cst);
+    };
+    for (std::uint64_t cycle = 0; cycle < cycles && !bad.load(); ++cycle) {
+        step([&] {
+            prepareStream(fixture, selected);
+            const auto id = handInRequest(audible);
+            command(fixture, protocol::Request::pcmStart);
+            fixture.sink->completions.push_back({.requestId = id});
+            require(serve(fixture).size() == 1);
+        });
+        step([&] { command(fixture, protocol::Request::pcmStop); });
+        step([&] {
+            command(fixture, protocol::Request::pcmRelease);
+            (void)serve(fixture);
+        });
+        step([&] {
+            prepareStream(fixture, selected);
+            command(fixture, protocol::Request::pcmStart);
+            for (std::uint64_t index = 0; index < minute; ++index)
+                playRequest(silent);
+        });
+        step([&] { command(fixture, protocol::Request::pcmStop); });
+        step([&] {
+            command(fixture, protocol::Request::pcmRelease);
+            (void)serve(fixture);
+        });
+    }
+    finished.store(true, std::memory_order_release);
+    for (auto& reader : readers)
+        reader.join();
+
+    if (bad.load()) {
+        std::fprintf(stderr,
+            "the query gave stream %u with silence %u in phase %llu\n",
+            static_cast<unsigned>(badPair.load() >> 8U),
+            static_cast<unsigned>(badPair.load() & 0xffU),
+            static_cast<unsigned long long>(badPhase.load()));
+    }
+    require(!bad.load());
+    // The readers saw the pairs of the sequence, so they read while the
+    // driver ran.
+    for (const auto& count : seen)
+        require(count.load() != 0);
+    require(reads.load() > cycles);
+    require(published(*background) == releasedSilent);
+}
+
 void theBackgroundWakesTheDeviceWhileItLives()
 {
     const auto background = std::make_shared<uml::audio::AudioBackground>();
@@ -2084,6 +2279,7 @@ int main()
     RUN(aPeriodTheSinkWillNotTakeYetIsNotCountedAsSilence);
     RUN(aSinkThatDiscardsCannotBeFloodedWithPeriods);
     RUN(periodsHandedBackBeforeTheStartWaitForIt);
+    RUN(theQueryOnlyEverReadsAPairTheDevicePublished);
     RUN(theBackgroundWakesTheDeviceWhileItLives);
     RUN(aDeviceWithoutABackgroundReportsAndWakesNothing);
 #undef RUN

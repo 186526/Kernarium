@@ -100,9 +100,13 @@ The runtime API tells the guest's sound how to behave while the application is
 not in front (`set_audio_background`, runtime API 47: front, paused or media)
 and reports what the sound does (`set_audio_activity_callback`, runtime API 47):
 the stream's start, stop and release, a minute of digital silence and the sound
-that ends it. The loader queues each event to the main queue. Kernarium sets neither and keeps its
-mixing session as before; the runtime API holds them for an application that
-keeps a guest playing in the background. The device side is in
+that ends it. `get_audio_activity` reads the state those events leave, as one
+pair the output published. The loader registers its forwarder once, when it
+selects the runtime, and queues each event, at most 32, to the main queue for
+the handler that is set when the queue runs; the handler asks the query for
+the state when it is set. Kernarium sets neither and keeps its mixing session as
+before; the runtime API holds them for an application that keeps a guest
+playing in the background. The device side is in
 [`../darwin/device/audio/README.md`](../darwin/device/audio/README.md#background).
 
 ## Guest storage

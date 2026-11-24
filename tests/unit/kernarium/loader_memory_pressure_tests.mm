@@ -35,7 +35,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <dispatch/dispatch.h>
+#include <algorithm>
 #include <mutex>
+#include <pthread.h>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -172,7 +174,7 @@ void tableTests()
     }
 
     api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
-    api.struct_size = offsetof(kernarium_runtime_api, set_audio_background);
+    api.struct_size = offsetof(kernarium_runtime_api, get_audio_activity);
     check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX), "a table without the last entry was taken");
 
     api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
@@ -195,18 +197,32 @@ void tableTests()
     api.set_audio_background = nullptr;
     check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX), "a table without set_audio_background was taken");
 
+    /* A table of full size whose query pointer is null is refused, and the
+     * same table with the pointer set is taken. */
+    api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
+    api.get_audio_activity = nullptr;
+    check(api.struct_size == sizeof(api), "the table with no query is not of full size");
+    check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX), "a full-size table without get_audio_activity was taken");
+    api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
+    check(validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX), "the table with every entry was refused");
+
     std::puts("loader table: ok");
     std::fflush(stdout);
 }
 
-/* ---- The audio activity events and the background mode. ---- */
+/* ---- The audio activity events, the query and the background mode. ---- */
 
-/* What the fake runtime holds of the application's registration and setting. */
+/* What the fake runtime holds of the application's registration and setting,
+ * and the state its query answers. */
 struct FakeAudioRuntime final {
     kernarium_runtime_audio_activity_callback callback {nullptr};
     void* context {nullptr};
     int registrations {0};
     int mode {-1};
+    // What the loader's query said at the moment of the last registration.
+    int queryDuringRegistration {0};
+    int stream {KERNARIUM_RUNTIME_AUDIO_EVENT_RELEASED};
+    int silence {KERNARIUM_RUNTIME_AUDIO_EVENT_SOUND};
 };
 FakeAudioRuntime fakeAudio;
 
@@ -215,6 +231,18 @@ void fakeSetAudioActivity(kernarium_runtime_audio_activity_callback callback, vo
     fakeAudio.callback = callback;
     fakeAudio.context = context;
     ++fakeAudio.registrations;
+    int stream = 0;
+    int silence = 0;
+    fakeAudio.queryDuringRegistration = kernarium_runtime_loader_audio_activity(&stream, &silence);
+}
+
+int fakeGetAudioActivity(int* stream, int* silence)
+{
+    if (stream == nullptr || silence == nullptr)
+        return -EINVAL;
+    *stream = fakeAudio.stream;
+    *silence = fakeAudio.silence;
+    return 0;
 }
 
 int fakeSetAudioBackground(int mode)
@@ -225,11 +253,54 @@ int fakeSetAudioBackground(int mode)
     return 0;
 }
 
+void fakeSetConsole(kernarium_runtime_console_output_callback, void*) { }
+void fakeSetRestart(kernarium_runtime_restart_callback, void*) { }
+void fakeSetLocation(kernarium_runtime_location_receiver_callback, void*) { }
+void fakeSetCameraState(kernarium_runtime_camera_state_callback, void*) { }
+void fakeSetMemoryPressure(kernarium_runtime_memory_pressure_callback, void*) { }
+void fakeSetInputStatusQuietly(kernarium_runtime_input_status_callback, void*) { }
+
+/* The threads that report events, which no block may be released on. */
+std::mutex soundThreadsMutex;
+std::vector<pthread_t> soundThreads;
+
+/* A sound thread is listed for as long as it runs: a thread that has ended
+ * leaves its identity free for any other. */
+class SoundThreadScope final {
+public:
+    SoundThreadScope()
+    {
+        const std::lock_guard lock(soundThreadsMutex);
+        soundThreads.push_back(pthread_self());
+    }
+
+    ~SoundThreadScope()
+    {
+        const std::lock_guard lock(soundThreadsMutex);
+        soundThreads.erase(std::find_if(soundThreads.begin(), soundThreads.end(),
+            [](pthread_t thread) { return pthread_equal(thread, pthread_self()); }));
+    }
+
+    SoundThreadScope(const SoundThreadScope&) = delete;
+    SoundThreadScope& operator=(const SoundThreadScope&) = delete;
+};
+
+bool onASoundThread()
+{
+    const std::lock_guard lock(soundThreadsMutex);
+    for (const pthread_t thread : soundThreads) {
+        if (pthread_equal(thread, pthread_self()))
+            return true;
+    }
+    return false;
+}
+
 /* The runtime's sound thread, as it reports the events, while the main queue
  * is blocked by the caller: they queue. */
 void reportFromSoundThread(int count, int event, int detail)
 {
     std::thread sound([count, event, detail] {
+        const SoundThreadScope scope;
         for (int index = 0; index < count; ++index)
             fakeAudio.callback(fakeAudio.context, event, detail);
     });
@@ -240,34 +311,209 @@ void reportFromSoundThread(int count, int event, int detail)
 void reportNumberedFromSoundThread(int count, int event, int first)
 {
     std::thread sound([count, event, first] {
+        const SoundThreadScope scope;
         for (int index = 0; index < count; ++index)
             fakeAudio.callback(fakeAudio.context, event, first + index);
     });
     sound.join();
 }
 
+/* How many handler blocks are alive, and where one was released: a block
+ * holds a `Life`, which is copied with the block and counts it. */
+std::atomic<int> blocksLive {0};
+std::atomic<int> blocksReleasedOnASoundThread {0};
+std::atomic<int> blocksReleased {0};
+
+struct Life final {
+    Life() { ++blocksLive; }
+    Life(const Life&) { ++blocksLive; }
+    Life& operator=(const Life&) = delete;
+    ~Life()
+    {
+        --blocksLive;
+        ++blocksReleased;
+        if (onASoundThread())
+            ++blocksReleasedOnASoundThread;
+    }
+};
+
+KernariumAudioActivityHandler trackedHandler(void (^body)(int, int))
+{
+    const Life life;
+    return ^(int event, int detail) {
+        (void)life;
+        body(event, detail);
+    };
+}
+
+void finishAudioTests()
+{
+    kernarium_runtime_loader_set_audio_activity_handler(nil);
+    /* A straggler after the clearing is dropped. */
+    forwardAudioActivity(nullptr, KERNARIUM_RUNTIME_AUDIO_EVENT_STOPPED, 0);
+    dispatch_async(dispatch_get_main_queue(), ^{
+        std::puts("loader audio activity: ok");
+        std::fflush(stdout);
+        std::_Exit(0);
+    });
+}
+
+/* T7.3 Ten thousand replacements while the main queue is blocked and the
+ * sound thread reports events meanwhile: at most two handler blocks are alive
+ * at any time, none is released on the sound thread, and what waits reaches
+ * the handler that is set when the queue runs. */
+void replacementStormTests()
+{
+    __block int heardByLast = 0;
+    const int onSound = blocksReleasedOnASoundThread.load();
+    std::atomic<bool> replacing {true};
+    std::thread sound([&replacing] {
+        const SoundThreadScope scope;
+        int detail = 0;
+        while (replacing.load())
+            fakeAudio.callback(fakeAudio.context, KERNARIUM_RUNTIME_AUDIO_EVENT_SOUND, detail++);
+    });
+    int mostLive = 0;
+    constexpr int replacements = 10000;
+    for (int index = 0; index < replacements; ++index) {
+        KernariumAudioActivityHandler handler = trackedHandler(^(int, int) { ++heardByLast; });
+        mostLive = std::max(mostLive, blocksLive.load());
+        kernarium_runtime_loader_set_audio_activity_handler(handler);
+    }
+    replacing = false;
+    sound.join();
+    check(mostLive <= 2, "more than two handler blocks were alive during the replacements");
+    check(blocksLive.load() == 1, "a replaced handler block was never released");
+    check(blocksReleasedOnASoundThread.load() == onSound, "a handler block was released on the sound thread");
+    dispatch_async(dispatch_get_main_queue(), ^{
+        check(heardByLast >= 1 && heardByLast <= 32, "what waited did not reach the handler set when the queue ran");
+        finishAudioTests();
+    });
+}
+
+/* T7.4 A burst that arrives while a delivery runs is finished by the next
+ * block, not left to wait for another event: the handler's own call is the
+ * moment the sound thread reports three more. */
+void burstDuringDeliveryTests()
+{
+    __block std::vector<int> heardDetails;
+    kernarium_runtime_loader_set_audio_activity_handler(nil);
+    kernarium_runtime_loader_set_audio_activity_handler(^(int, int detail) {
+        heardDetails.push_back(detail);
+        if (detail == 0)
+            reportNumberedFromSoundThread(3, KERNARIUM_RUNTIME_AUDIO_EVENT_SOUND, 1);
+    });
+    reportNumberedFromSoundThread(1, KERNARIUM_RUNTIME_AUDIO_EVENT_SOUND, 0);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 200 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        check(heardDetails == std::vector<int>({0, 1, 2, 3}),
+            "a burst that arrived during a delivery was not finished by the next block");
+        replacementStormTests();
+    });
+}
+
+/* T7.2 A handler that replaces itself from inside its call is not released
+ * while it runs, and what still waits reaches the handler it set. */
+void replacementInsideACallTests()
+{
+    __block int aHeard = 0;
+    __block int bHeard = 0;
+    __block int releasedWhileRunning = -1;
+    __block int releasedBefore = 0;
+    kernarium_runtime_loader_set_audio_activity_handler(nil);
+    dispatch_async(dispatch_get_main_queue(), ^{
+        __block KernariumAudioActivityHandler replacement = trackedHandler(^(int, int) { ++bHeard; });
+        kernarium_runtime_loader_set_audio_activity_handler(trackedHandler(^(int, int) {
+            ++aHeard;
+            /* The handler's own block is the only reference left but the one
+             * the drain holds for this call. */
+            kernarium_runtime_loader_set_audio_activity_handler(replacement);
+            replacement = nil;
+            releasedWhileRunning = blocksReleased.load() - releasedBefore;
+        }));
+        releasedBefore = blocksReleased.load();
+        reportFromSoundThread(5, KERNARIUM_RUNTIME_AUDIO_EVENT_SOUND, 0);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            check(aHeard == 1, "the handler that replaced itself heard more than the one event");
+            check(bHeard == 4, "what still waited did not reach the replacement");
+            check(releasedWhileRunning == 0, "a handler block was released while it ran");
+            burstDuringDeliveryTests();
+        });
+    });
+}
+
 void audioTests()
 {
     static kernarium_runtime_api table;
     table = fullTable(KERNARIUM_RUNTIME_API_VERSION);
+    table.set_console_output_callback = fakeSetConsole;
+    table.set_restart_callback = fakeSetRestart;
+    table.set_location_receiver_callback = fakeSetLocation;
+    table.set_camera_state_callback = fakeSetCameraState;
+    table.set_memory_pressure_callback = fakeSetMemoryPressure;
+    table.set_input_status_callback = fakeSetInputStatusQuietly;
     table.set_audio_activity_callback = fakeSetAudioActivity;
     table.set_audio_background = fakeSetAudioBackground;
+    table.get_audio_activity = fakeGetAudioActivity;
 
-    /* No runtime: the mode has nowhere to go, and a handler waits. */
+    /* No runtime: the mode has nowhere to go, the query has nothing to read
+     * and a handler waits. */
     check(kernarium_runtime_loader_set_audio_background(KERNARIUM_RUNTIME_AUDIO_BACKGROUND_PAUSED) == -ENODEV,
         "a mode was accepted with no runtime");
+    int stream = -1;
+    int silence = -1;
+    check(kernarium_runtime_loader_audio_activity(&stream, &silence) == -ENODEV,
+        "the query answered with no runtime");
     __block std::vector<std::pair<int, int>> heard;
     __block bool onMainQueue = true;
+    __block std::pair<int, int> stateAtTheHint {-1, -1};
     kernarium_runtime_loader_set_audio_activity_handler(^(int event, int detail) {
         onMainQueue = onMainQueue && NSThread.isMainThread;
         heard.emplace_back(event, detail);
+        int streamNow = -1;
+        int silenceNow = -1;
+        if (kernarium_runtime_loader_audio_activity(&streamNow, &silenceNow) == 0)
+            stateAtTheHint = {streamNow, silenceNow};
     });
     check(fakeAudio.registrations == 0, "a handler set with no runtime reached a runtime");
 
-    /* Loading a runtime registers the handler that was set before it. */
-    updateAudioActivityForwarder(&table);
-    check(fakeAudio.callback != nullptr && fakeAudio.registrations == 1, "the loaded runtime was not given the forwarder");
-    selectedApi.store(&table);
+    /* T7.5 Selecting the runtime registers the forwarder once, while the
+     * loader's query still answers -ENODEV, so the registration preceded the
+     * publication. A handler set afterwards never calls the runtime. */
+    fakeAudio.stream = KERNARIUM_RUNTIME_AUDIO_EVENT_RELEASED;
+    fakeAudio.silence = KERNARIUM_RUNTIME_AUDIO_EVENT_SILENT;
+    selectedApi.store(nullptr);
+    publishRuntime(&table);
+    check(fakeAudio.callback != nullptr && fakeAudio.registrations == 1,
+        "the loaded runtime was not given the forwarder once");
+    check(fakeAudio.queryDuringRegistration == -ENODEV,
+        "the forwarder was registered after the runtime was published");
+    kernarium_runtime_loader_set_audio_activity_handler(nil);
+    kernarium_runtime_loader_set_audio_activity_handler(^(int event, int detail) {
+        onMainQueue = onMainQueue && NSThread.isMainThread;
+        heard.emplace_back(event, detail);
+        int streamNow = -1;
+        int silenceNow = -1;
+        if (kernarium_runtime_loader_audio_activity(&streamNow, &silenceNow) == 0)
+            stateAtTheHint = {streamNow, silenceNow};
+    });
+    check(fakeAudio.registrations == 1, "setting a handler called the runtime");
+
+    /* T7.1 The sound was silent before the handler: the query at its
+     * installation says so, and a later hint finds the state it left. The
+     * control, a sounding runtime, answers SOUND, so the query reads the
+     * runtime's state and not a default. */
+    check(kernarium_runtime_loader_audio_activity(&stream, &silence) == 0 &&
+            stream == KERNARIUM_RUNTIME_AUDIO_EVENT_RELEASED && silence == KERNARIUM_RUNTIME_AUDIO_EVENT_SILENT,
+        "the query at installation did not say silent");
+    fakeAudio.stream = KERNARIUM_RUNTIME_AUDIO_EVENT_STARTED;
+    fakeAudio.silence = KERNARIUM_RUNTIME_AUDIO_EVENT_SOUND;
+    check(kernarium_runtime_loader_audio_activity(&stream, &silence) == 0 &&
+            stream == KERNARIUM_RUNTIME_AUDIO_EVENT_STARTED && silence == KERNARIUM_RUNTIME_AUDIO_EVENT_SOUND,
+        "the control that sounds did not answer sound");
+    check(kernarium_runtime_loader_audio_activity(nullptr, &silence) == -EINVAL,
+        "the query took a null pointer");
+    fakeAudio.stream = KERNARIUM_RUNTIME_AUDIO_EVENT_RELEASED;
+    fakeAudio.silence = KERNARIUM_RUNTIME_AUDIO_EVENT_SILENT;
 
     /* The mode reaches the runtime as the caller gave it, and the runtime's
      * refusal comes back. */
@@ -290,7 +536,10 @@ void audioTests()
         {KERNARIUM_RUNTIME_AUDIO_EVENT_STOPPED, 0},
         {KERNARIUM_RUNTIME_AUDIO_EVENT_RELEASED, 0},
     };
+    fakeAudio.stream = KERNARIUM_RUNTIME_AUDIO_EVENT_STARTED;
+    fakeAudio.silence = KERNARIUM_RUNTIME_AUDIO_EVENT_SOUND;
     std::thread sound([] {
+        const SoundThreadScope scope;
         for (const auto& [event, detail] : events)
             fakeAudio.callback(fakeAudio.context, event, detail);
     });
@@ -300,50 +549,36 @@ void audioTests()
     dispatch_async(dispatch_get_main_queue(), ^{
         check(heard == events, "the events did not arrive in order, once each");
         check(onMainQueue, "an event reached the handler off the main queue");
+        check(stateAtTheHint == std::make_pair(KERNARIUM_RUNTIME_AUDIO_EVENT_STARTED, KERNARIUM_RUNTIME_AUDIO_EVENT_SOUND),
+            "the query inside the handler did not give the state at the hint");
 
-        /* What waits for a busy main queue is bounded: the sound thread
-         * returns from every call, the oldest waiting events are dropped, the
-         * handler hears the newest in order and ends on the latest, and
-         * replacing the handler does not cancel what waits. */
+        /* T7.4 What waits for a busy main queue is bounded: the sound thread
+         * returns from every call, the oldest waiting events are dropped, and
+         * the handler hears the whole suffix, the newest 32, in order and ends
+         * on the latest. Replacing the handler does not cancel what waits: it
+         * reaches the handler that is set when the queue runs. */
         __block int oldHeard = 0;
-        __block int newHeard = 0;
-        __block int firstDetail = -1;
-        __block int lastDetail = -1;
-        __block bool inOrder = true;
-        kernarium_runtime_loader_set_audio_activity_handler(^(int, int detail) {
-            ++oldHeard;
-            if (firstDetail < 0)
-                firstDetail = detail;
-            inOrder = inOrder && detail > lastDetail;
-            lastDetail = detail;
-        });
+        __block std::vector<int> newHeard;
+        kernarium_runtime_loader_set_audio_activity_handler(^(int, int) { ++oldHeard; });
         constexpr int queued = 1000;
         constexpr int bound = 32;
         reportNumberedFromSoundThread(queued, KERNARIUM_RUNTIME_AUDIO_EVENT_SOUND, 0);
         kernarium_runtime_loader_set_audio_activity_handler(nil);
-        check(fakeAudio.callback == nullptr, "clearing the handler left the forwarder in the runtime");
-        kernarium_runtime_loader_set_audio_activity_handler(^(int, int) { ++newHeard; });
-        check(fakeAudio.callback != nullptr, "setting a handler again did not register the forwarder");
-        check(oldHeard == 0, "a queued event ran while the main queue was busy");
+        check(fakeAudio.registrations == 1, "clearing the handler touched the runtime's registration");
+        kernarium_runtime_loader_set_audio_activity_handler(^(int, int detail) { newHeard.push_back(detail); });
+        check(fakeAudio.registrations == 1, "setting a handler again touched the runtime's registration");
+        check(oldHeard == 0 && newHeard.empty(), "a queued event ran while the main queue was busy");
         dispatch_async(dispatch_get_main_queue(), ^{
-            check(oldHeard == bound, "the events that waited were not bounded, or the newest were lost");
-            check(firstDetail == queued - bound && lastDetail == queued - 1,
-                "the handler did not end on the latest event, or the dropped ones were not the oldest");
-            check(inOrder, "the events that waited were delivered out of order");
-            check(newHeard == 0, "an event queued for the old handler reached the new one");
+            std::vector<int> expected;
+            for (int index = queued - bound; index < queued; ++index)
+                expected.push_back(index);
+            check(newHeard == expected, "the handler did not hear the newest 32 events, in order, and no others");
+            check(oldHeard == 0, "an event queued while the old handler was set reached it after its replacement");
             reportFromSoundThread(5, KERNARIUM_RUNTIME_AUDIO_EVENT_STARTED, 0);
             dispatch_async(dispatch_get_main_queue(), ^{
-                check(newHeard == 5, "an event after the replacement missed the new handler");
-                check(oldHeard == bound, "an event after the replacement reached the old handler");
-                /* A straggler after the clearing is dropped. */
-                kernarium_runtime_loader_set_audio_activity_handler(nil);
-                forwardAudioActivity(nullptr, KERNARIUM_RUNTIME_AUDIO_EVENT_STOPPED, 0);
-                dispatch_async(dispatch_get_main_queue(), ^{
-                    check(newHeard == 5, "an event with no handler was delivered");
-                    std::puts("loader audio activity: ok");
-                    std::fflush(stdout);
-                    std::_Exit(0);
-                });
+                check(newHeard.size() == static_cast<std::size_t>(bound) + 5, "an event after the replacement missed the new handler");
+                check(oldHeard == 0, "an event after the replacement reached the old handler");
+                replacementInsideACallTests();
             });
         });
     });
@@ -597,12 +832,6 @@ void settleTests()
 
 /* ---- A handler set while a runtime is being selected. ---- */
 
-void fakeSetConsole(kernarium_runtime_console_output_callback, void*) { }
-void fakeSetRestart(kernarium_runtime_restart_callback, void*) { }
-void fakeSetLocation(kernarium_runtime_location_receiver_callback, void*) { }
-void fakeSetCameraState(kernarium_runtime_camera_state_callback, void*) { }
-void fakeSetMemoryPressure(kernarium_runtime_memory_pressure_callback, void*) { }
-
 /* The last registration the selection makes. The application sets its audio
  * activity handler here, from another thread, as the runtime is being given
  * the handlers it already has. */
@@ -624,14 +853,19 @@ void publishTests()
     table.set_camera_state_callback = fakeSetCameraState;
     table.set_memory_pressure_callback = fakeSetMemoryPressure;
     table.set_audio_activity_callback = fakeSetAudioActivity;
+    table.get_audio_activity = fakeGetAudioActivity;
     table.set_input_status_callback = fakeSetInputStatus;
     selectedApi.store(nullptr);
 
-    /* The handler is set after the selection has read the handlers, and
-     * before it has finished: the runtime must still have the forwarder. */
+    /* A handler set while the selection runs finds the forwarder registered:
+     * it was registered once, before the runtime was published, and the
+     * setter registers nothing. */
     publishRuntime(&table);
     check(selectedApi.load() == &table, "the runtime was not published");
-    check(fakeAudio.callback != nullptr, "a handler set while the runtime was selected never reached it");
+    check(fakeAudio.callback != nullptr && fakeAudio.registrations == 1,
+        "the forwarder was not registered once with the runtime");
+    check(fakeAudio.queryDuringRegistration == -ENODEV,
+        "the forwarder was registered after the runtime was published");
     std::puts("loader publish: ok");
     std::fflush(stdout);
 }
@@ -702,7 +936,6 @@ int main(int argc, char** argv)
         }
         static kernarium_runtime_api api {};
         api.set_memory_pressure_callback = fakeSet;
-        api.set_audio_activity_callback = fakeSetAudioActivity;
         selectedApi.store(&api);
         if (argc > 1 && std::strcmp(argv[1], "--exit") == 0) {
             exitMode = true;

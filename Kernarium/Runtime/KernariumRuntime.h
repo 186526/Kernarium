@@ -1170,8 +1170,10 @@ enum {
 /* `event` is a KERNARIUM_RUNTIME_AUDIO_EVENT_ value and `detail` its figure
  * (0 unless the event says otherwise). It is called as the events happen, on
  * the guest's sound thread, in their order, and it must return promptly and
- * must not call the runtime. The events of the guest's stream do not depend on
- * the mode: in the paused mode too the device reports what the guest does. */
+ * must not call the runtime. A callback set later hears only later events;
+ * get_audio_activity gives the state. The events of the guest's stream do not
+ * depend on the mode: in the paused mode too the device reports what the
+ * guest does. */
 typedef void (*kernarium_runtime_audio_activity_callback)(
     void* context,
     int event,
@@ -1184,6 +1186,18 @@ typedef void (*kernarium_runtime_audio_activity_callback)(
 typedef void (*kernarium_runtime_set_audio_activity_callback_function)(
     kernarium_runtime_audio_activity_callback callback,
     void* context);
+
+/* Reads the guest's sound as the output last published it (runtime API 47):
+ * `*stream` is STARTED, STOPPED or RELEASED and `*silence` is SILENT or SOUND,
+ * KERNARIUM_RUNTIME_AUDIO_EVENT_ values. The pair is one state the output
+ * published, never the stream of one moment with the silence of another. It
+ * is RELEASED and SOUND until a guest's sound device publishes. Returns 0, or
+ * -EINVAL for a null pointer. It is the state at the call, which may be newer
+ * than the event a caller was told of, and it may be called from any thread,
+ * also from a callback of the application's own. */
+typedef int (*kernarium_runtime_get_audio_activity_function)(
+    int* stream,
+    int* silence);
 
 /* How the guest's sound behaves while the application is not in front
  * (runtime API 47). */
@@ -1275,6 +1289,7 @@ typedef struct kernarium_runtime_api {
     kernarium_runtime_set_audio_activity_callback_function
         set_audio_activity_callback;
     kernarium_runtime_set_audio_background_function set_audio_background;
+    kernarium_runtime_get_audio_activity_function get_audio_activity;
 } kernarium_runtime_api;
 
 #if defined(__GNUC__)

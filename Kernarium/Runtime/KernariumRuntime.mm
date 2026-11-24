@@ -3410,6 +3410,17 @@ void runtimeSetAudioActivityCallback(
                   }});
 }
 
+int runtimeGetAudioActivity(int* stream, int* silence)
+{
+    if (stream == nullptr || silence == nullptr)
+        return -EINVAL;
+    /* One load of the pair the sound thread published. */
+    const auto activity = audioBackground()->activity();
+    *stream = static_cast<int>(activity.stream);
+    *silence = static_cast<int>(activity.silence);
+    return 0;
+}
+
 int runtimeSetAudioBackground(int mode)
 {
     if (!uml::audio::validBackgroundMode(mode))
@@ -3609,6 +3620,7 @@ const kernarium_runtime_api runtimeApi {
     .set_memory_pressure_callback = runtimeSetMemoryPressureCallback,
     .set_audio_activity_callback = runtimeSetAudioActivityCallback,
     .set_audio_background = runtimeSetAudioBackground,
+    .get_audio_activity = runtimeGetAudioActivity,
 };
 
 } // namespace

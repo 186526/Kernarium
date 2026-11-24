@@ -164,8 +164,9 @@ returns promptly.
 - The output's state is one pair on the `AudioBackground`: the stream (started,
   stopped or released) and the silence (silent or sound), published as one word
   by the sound thread after each change and before the event is reported, and
-  read with one load. A reader never sees the stream of one moment with the
-  silence of another; with no device the pair is released and sound.
+  read with one load, which is the runtime's `get_audio_activity`. A reader
+  never sees the stream of one moment with the silence of another; with no
+  device the pair is released and sound.
 - The system's interruptions and route changes are not events of the hub: the
   application observes them from iOS, and the output acts on them as described
   under Interruptions on iOS.
@@ -184,6 +185,9 @@ returns promptly.
   one.
 - SILENT and SOUND describe the periods the guest gave a running stream, and up
   to one buffer of them can be cut by a stop before it is heard.
+- A loader handler can hear events from before it was set, and up to 32 wait
+  while the main queue is busy; the query returns the state at the query, which
+  can be newer than the event.
 - A media-services reset is handled as the application handles it; the output
   adds nothing.
 - A guest that suspends itself keeps the media claim until the host holds it.
