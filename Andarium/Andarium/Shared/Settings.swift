@@ -16,7 +16,9 @@ struct SessionSettingsSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @State private var importing = false
-    @State private var copied = false
+    /// The command whose copy button was pressed last, until its feedback ends.
+    @State private var copied: String?
+    @State private var copyReset: Task<Void, Never>?
     @State private var confirmingStop = false
     @State private var filesBarInset: CGFloat = 0
     @State private var filesBarHeight: CGFloat = 0
@@ -340,13 +342,19 @@ struct SessionSettingsSheet: View {
             .disabled(!session.adb && !model.adbOverNetworkAvailable)
             if session.adb {
                 if let address = session.adbAddress {
-                    connectCommand("adb connect \(address):\(AdbNetworkBridge.defaultPort)")
+                    connectCommand(
+                        "adb connect \(address):\(AdbNetworkBridge.defaultPort)",
+                        heading: "On a computer on the same network, run:")
                 } else {
-                    Text(AdbNetworkMessages.noAddress)
+                    Text("This device has no Wi-Fi address, so only apps on this device can connect. Connect to Wi-Fi to let a computer on the network connect.")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                         .padding(.vertical, 4)
                 }
+                // The listener is open to the device's own apps with or without Wi-Fi.
+                connectCommand(
+                    "adb connect 127.0.0.1:\(AdbNetworkBridge.defaultPort)",
+                    heading: "In an app on this device, run:")
             }
         } header: {
             Text("Developer")
@@ -354,11 +362,11 @@ struct SessionSettingsSheet: View {
             if let problem = session.adbProblem {
                 Text(problem).foregroundStyle(.red)
             } else if session.adb {
-                Text("The virtual machine asks to allow the computer the first time it connects. ADB turns off when the virtual machine stops or USB debugging is turned off.")
+                Text("The virtual machine asks to allow the computer or app the first time it connects. ADB turns off when the virtual machine stops or USB debugging is turned off.")
             } else if !model.adbOverNetworkAvailable {
                 Text("Turn on USB debugging in the virtual machine\u{2019}s Developer options to use ADB over network.")
             } else {
-                Text("Lets a computer on the same network connect to the virtual machine with adb.")
+                Text("Lets a computer on the same network, or an app on this device, connect to the virtual machine with adb.")
             }
         }
         .id("developer")
@@ -383,10 +391,11 @@ struct SessionSettingsSheet: View {
         .accessibilityIdentifier("settings-text-message")
     }
 
-    /// The command to type on the computer, with a button that copies it.
-    private func connectCommand(_ command: String) -> some View {
+    /// The command to type, under the line that says where, with a button that
+    /// copies it.
+    private func connectCommand(_ command: String, heading: LocalizedStringKey) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("On a computer on the same network, run:")
+            Text(heading)
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
             HStack(spacing: 10) {
@@ -398,19 +407,24 @@ struct SessionSettingsSheet: View {
                 Spacer(minLength: 0)
                 Button {
                     UIPasteboard.general.string = command
-                    withAnimation(.snappy) { copied = true }
-                    Task {
+                    withAnimation(.snappy) { copied = command }
+                    // The feedback of an earlier press does not end this one's.
+                    copyReset?.cancel()
+                    copyReset = Task {
                         try? await Task.sleep(for: .seconds(1.6))
-                        withAnimation(.snappy) { copied = false }
+                        guard !Task.isCancelled else { return }
+                        withAnimation(.snappy) { copied = nil }
                     }
                 } label: {
-                    Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                    Image(systemName: copied == command ? "checkmark" : "doc.on.doc")
                         .font(.system(size: 15, weight: .semibold))
                         .contentTransition(.symbolEffect(.replace))
                         .frame(width: 36, height: 36)
                 }
                 .buttonStyle(.borderless)
-                .accessibilityLabel(copied ? "Copied" : "Copy command")
+                .accessibilityLabel(copied == command ? "Copied" : "Copy command")
+                // Two rows have this button: the command tells them apart.
+                .accessibilityValue(command)
             }
             .padding(.leading, 14)
             .padding(.trailing, 4)

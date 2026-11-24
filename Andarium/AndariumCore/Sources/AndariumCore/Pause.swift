@@ -113,6 +113,9 @@ public final class PauseController {
     /// foreground and no resume is still under way. Opening a connection to a
     /// guest that is being resumed races a frozen kernel.
     public var guestIsAwake: Bool { machine.guestIsAwake }
+    /// Runs when a resume has finished and the guest can be asked something
+    /// again: whoever put work off for want of an awake guest does it now.
+    public var onGuestAwake: (@MainActor () -> Void)?
     /// The guest can be asked something over the adb connection: it is awake,
     /// or it runs behind its screen for media and no resume is under way. The
     /// media channel asks it for the media session while the media plays.
@@ -316,6 +319,13 @@ public final class PauseController {
 
     // MARK: Carrying out
 
+    /// A resume returned: the machine settles what waited for it, and whoever
+    /// put work off for want of an awake guest is told when the guest is.
+    private func resumeFinished(_ generation: Int) {
+        feed(.resumeCompleted(generation: generation))
+        if guestIsAwake { onGuestAwake?() }
+    }
+
     private func feed(_ input: BackgroundMediaMachine.Input) {
         queued.append((input, media?.now() ?? 0))
         guard !draining else { return }
@@ -370,7 +380,7 @@ public final class PauseController {
         case .quiesce(let reason, let wait):
             effects.quiesceGuest(reason: reason, until: wait ? deadline : nil)
         case .resumeGuest(let generation):
-            effects.resumeGuest { [weak self] in self?.feed(.resumeCompleted(generation: generation)) }
+            effects.resumeGuest { [weak self] in self?.resumeFinished(generation) }
         case .wakeForSpaceRetry(let generation):
             if let continuation = spaceRetryRequest {
                 spaceRetryRequest = nil
@@ -378,7 +388,7 @@ public final class PauseController {
             }
             effects.resumeGuest { [weak self] in
                 guard let self else { return }
-                self.feed(.resumeCompleted(generation: generation))
+                self.resumeFinished(generation)
                 self.spaceRetries.removeValue(forKey: generation)?.resume(returning: true)
             }
         case .beginSpacePauser:
@@ -389,7 +399,7 @@ public final class PauseController {
             let finished = spaceResumeFinished
             spaceResumeFinished = nil
             _ = space.resume { [weak self] in
-                self?.feed(.resumeCompleted(generation: generation))
+                self?.resumeFinished(generation)
                 finished?()
             }
         case .setTrim(let enabled):

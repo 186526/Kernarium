@@ -284,6 +284,10 @@ final class LiveRuntime: RuntimeDriver {
         let effects = LivePauseEffects()
         pauseEffects = effects
         pause = PauseController(effects: effects, marker: marker, runClock: clock)
+        // A listener that was lost while the guest slept is opened again once
+        // the guest is awake, which is later than the application's
+        // activation.
+        pause.onGuestAwake = { [weak self] in self?.model?.reopenAdbListenerIfLost() }
         // The boot screen counts a start by the guest's running time, not by
         // the wall clock: neither a span in the background nor a correction of
         // the date moves it.
@@ -1058,8 +1062,13 @@ final class LiveRuntime: RuntimeDriver {
     // MARK: ADB over network
 
     /// The listener on the network addresses, whose every connection is
-    /// joined to a fresh stream to the guest's adbd.
-    private let network = AdbNetworkBridge(opener: VsockConnector())
+    /// joined to a fresh stream to the guest's adbd. A listener that ends on
+    /// its own is opened again by the model while the application is active.
+    private lazy var network = AdbNetworkBridge(
+        opener: VsockConnector(),
+        onListenerEnded: { [weak self] in
+            Task { @MainActor in self?.model?.reopenAdbListenerIfLost() }
+        })
 
     func startAdbOverNetwork() throws {
         try network.start()
@@ -1067,6 +1076,21 @@ final class LiveRuntime: RuntimeDriver {
 
     func stopAdbOverNetwork() {
         network.stop()
+    }
+
+    var adbListening: Bool { network.isListening }
+
+    /// The run's own thread publishes its end (`RunStop.end`) before the main
+    /// actor hears of it, and a resume that is under way has not woken the
+    /// guest: neither gets a listener. The bind is made inside the run's
+    /// lock, which the end waits for, so no bind begins after the end is
+    /// published.
+    func reopenAdbOverNetwork() throws -> Bool {
+        guard runActive, pause.guestIsAwake, let stop = runStop else { return false }
+        return try stop.whileLive {
+            try network.start()
+            return true
+        } ?? false
     }
 
     func localNetworkAddress() -> String? {
