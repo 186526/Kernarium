@@ -179,6 +179,13 @@ uml_add_tooling_test(
     TIMEOUT 30)
 
 uml_add_tooling_test(
+    NAME android17-root-safe-mode-runner
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_root_safe_mode_runner.py
+    LABELS android
+    TIMEOUT 30)
+
+uml_add_tooling_test(
     NAME android17-adb-debugging-runner
     COMMAND ${Python3_EXECUTABLE} -B
         ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_adb_debugging_runner.py

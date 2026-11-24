@@ -284,6 +284,27 @@ if(UML_ANDROID_WIFI_NETWORK_RELEASE AND TARGET uml-darwin-android17)
         RESOURCE_GROUPS cpus:4)
 endif()
 
+# The safe start of a rooted Android guest (Home's "Start in safe mode"): the
+# launcher's first-boot argument turns Magisk's modules and Zygisk off and starts
+# Android's own safe mode, a restart in the same run leaves it, and a boot-breaking
+# module is disabled and kept. It boots Android five times with the macOS
+# launcher, so it is opt-in: name an installed release that carries root files
+# and the safe_mode boot option.
+set(UML_ANDROID_ROOT_SAFE_MODE_RELEASE "" CACHE PATH
+    "Installed Android release directory that the android-root-safe-mode test boots")
+if(UML_ANDROID_ROOT_SAFE_MODE_RELEASE AND TARGET uml-darwin-android17)
+    uml_add_integration_test(
+        NAME android-root-safe-mode
+        COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/run_android_root_safe_mode.py
+            --release ${UML_ANDROID_ROOT_SAFE_MODE_RELEASE}
+            --emulator $<TARGET_FILE:uml-darwin-android17>
+        LABELS guest;boot;android
+        TIMEOUT 5400
+        PROCESSORS 4
+        RESOURCE_GROUPS cpus:4)
+endif()
+
 # The launcher's restart-loop guard on an Android guest: a guest restarted after
 # the launcher's 15 s window but before its boot finishes ends the launch with
 # status 3 after eight boots, and restarts after finished boots (a reboot

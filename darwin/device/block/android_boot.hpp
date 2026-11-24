@@ -245,6 +245,28 @@ inline constexpr std::string_view hwTimeoutMultiplierPrefix{
 /* `androidboot.hw_timeout_multiplier=` followed by hwTimeoutMultiplier(vcpus). */
 std::string hwTimeoutMultiplierArgument(unsigned vcpus);
 
+/* The kernel argument of the person's "Start in safe mode". Android init imports
+ * it as ro.boot.kernarium.safe_mode, and a release whose image carries
+ * kernarium_safe_mode.rc turns it into ro.sys.safemode for that boot: Android's
+ * own safe mode, in which Magisk turns its modules and Zygisk off. Every
+ * launcher that offers the start sets it itself, so a release's command line
+ * may not carry it. */
+inline constexpr std::string_view safeModePrefix{
+	"androidboot.kernarium.safe_mode="};
+
+/* The argument a boot carries for a safe start, or nothing. The start is
+ * one-shot: only the first boot of a run (`bootIndex` zero) carries it, so that
+ * Android's own Restart, or a reboot from Magisk, leaves safe mode as it does
+ * on a phone; and a recovery boot never does, as recovery has its own
+ * ramdisk and no Magisk. `requested` is the launcher's request for the run. */
+[[nodiscard]] constexpr std::string_view safeModeArgument(
+	bool requested, unsigned bootIndex, bool recovery) noexcept
+{
+	return requested && bootIndex == 0U && !recovery
+		       ? std::string_view{"androidboot.kernarium.safe_mode=1"}
+		       : std::string_view{};
+}
+
 /* The argument every release published before the launchers set the
  * multiplier carries. readKernelCommandLine() drops it for a launcher that
  * sets the multiplier, so older releases keep booting. */
