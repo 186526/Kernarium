@@ -77,6 +77,11 @@ struct WhatsNewTests {
         return entry
     }
 
+    /// The ids of the notes Info lists for `build`, as written.
+    private static func ids(ofBuild build: Int, in model: AppModel) -> [String]? {
+        model.whatsNew.releases.first { $0.build == build }?.entries.map(\.id)
+    }
+
     // MARK: The bundled notes
 
     /// Build 16 as written.
@@ -101,14 +106,20 @@ struct WhatsNewTests {
     private static let buildElevenIDsOnAnIPad = buildElevenIDs.filter { $0 != "haptics" }
     private static let buildNineIDs = ["file-browser", "more-memory", "stability-fixes"]
 
-    /// The notes every build bundles, and so what this test run has.
-    @Test func theBundledNotesDecodeAndStartWithBuildSixteen() throws {
+    /// The notes every build bundles, and so what this test run has: the next
+    /// release's notes on top of build 16's, which a build 16 does not announce.
+    @Test func theBundledNotesDecodeAndStartWithTheNextRelease() throws {
         let url = try #require(Bundle.main.url(forResource: "WhatsNew", withExtension: "json"))
         let releases = try WhatsNewCatalog.decode(Data(contentsOf: url))
-        #expect(releases.map(\.build) == [16, 12, 11, 9])
-        #expect(releases.map(\.version) == ["1.1 (16)", "1.0 (12)", "1.0 (11)", "1.0 (9)"])
+        #expect(releases.map(\.build) == [17, 16, 12, 11, 9])
+        #expect(releases.map(\.version) == ["1.2 (17)", "1.1 (16)", "1.0 (12)", "1.0 (11)", "1.0 (9)"])
         #expect(WhatsNewCatalog.load() == releases)
-        let sixteen = try #require(releases.first?.entries)
+        // The next release names Send feedback, for the builds that have it.
+        let seventeen = try #require(releases.first?.entries)
+        #expect(seventeen.map(\.id) == ["send-feedback"])
+        #expect(seventeen.first?.title == "Send feedback" && seventeen.first?.symbol == "envelope.fill")
+        #expect(seventeen.first?.requirement == WhatsNewRequirement(feature: .sendFeedback))
+        let sixteen = try #require(releases.first { $0.build == 16 }?.entries)
         #expect(sixteen.map(\.id) == Self.buildSixteenIDs)
         #expect(sixteen.first?.title == "Root access")
         // The four entries about a row of Settings say where it is found.
@@ -122,7 +133,7 @@ struct WhatsNewTests {
                 && sixteenFixes.points.count == 5)
         #expect(sixteenFixes.place == nil && sixteenFixes.requirement == nil)
         // Build 12's notes are kept as they were.
-        let twelve = try #require(releases.dropFirst().first?.entries)
+        let twelve = try #require(releases.first { $0.build == 12 }?.entries)
         #expect(twelve.map(\.id) == Self.buildTwelveIDs)
         #expect(twelve.first?.title == "Old app compatibility")
         // The old-app switch is found in Settings.
@@ -133,7 +144,7 @@ struct WhatsNewTests {
                 && twelveFixes.points.count == 5)
         #expect(twelveFixes.place == nil && twelveFixes.requirement == nil)
         // So are build 11's.
-        let eleven = try #require(releases.dropFirst(2).first?.entries)
+        let eleven = try #require(releases.first { $0.build == 11 }?.entries)
         #expect(eleven.map(\.id) == Self.buildElevenIDs)
         #expect(eleven.first?.title == "Snapshots")
         let elevenFixes = try #require(eleven.last)
@@ -169,7 +180,7 @@ struct WhatsNewTests {
             }
         }
         // A requirement the code does not know fails to decode, so the notes
-        // would not be here; these five entries are the ones that have any.
+        // would not be here; these six entries are the ones that have any.
         let requirements = WhatsNewCatalog.load().flatMap(\.entries).compactMap { entry in
             entry.requirement.map { (entry.id, $0) }
         }
@@ -179,12 +190,13 @@ struct WhatsNewTests {
             "camera": WhatsNewRequirement(camera: true),
             "haptics": WhatsNewRequirement(device: .haptics),
             "add-to-home-screen": WhatsNewRequirement(feature: .addToHomeScreen),
+            "send-feedback": WhatsNewRequirement(feature: .sendFeedback),
         ])
     }
 
     @Test func theRibbonNamesTheBundledEntriesAndCountsTheRest() throws {
         let releases = WhatsNewCatalog.load()
-        let sixteenTitles = try #require(releases.first).entries.map(\.title)
+        let sixteenTitles = try #require(releases.first { $0.build == 16 }).entries.map(\.title)
         #expect(sixteenTitles == [
             "Root access", "AOT", "120 Hz", "Add to Home Screen", "VoiceOver and TalkBack",
             "Frame rate when hot", "Text messages", "Update notice", "Fixes and improvements",
@@ -256,9 +268,9 @@ struct WhatsNewTests {
                 let model = model(on: host, padApp: padApp)
                 entry(announces: true, defaults: defaults).announce(on: model, hasGuest: true)
                 // Info lists the notes as written, whatever the device.
-                #expect(model.whatsNew.releases.first?.entries.map(\.id) == Self.buildSixteenIDs)
-                #expect(model.whatsNew.releases.dropFirst().first?.entries.map(\.id) == Self.buildTwelveIDs)
-                #expect(model.whatsNew.releases.dropFirst(2).first?.entries.map(\.id) == Self.buildElevenIDs)
+                #expect(Self.ids(ofBuild: 16, in: model) == Self.buildSixteenIDs)
+                #expect(Self.ids(ofBuild: 12, in: model) == Self.buildTwelveIDs)
+                #expect(Self.ids(ofBuild: 11, in: model) == Self.buildElevenIDs)
                 return model.whatsNew.pendingEntries.map(\.id)
             }
         }
@@ -306,7 +318,7 @@ struct WhatsNewTests {
             let ids = model.whatsNew.pendingEntries.map(\.id)
             #expect(model.whatsNew.announced.flatMap { $0.entries.map(\.id) } == ids)
             #expect(model.whatsNew.showsRibbon == !ids.isEmpty)
-            #expect(model.whatsNew.releases.first?.entries.map(\.id) == Self.buildSixteenIDs)
+            #expect(Self.ids(ofBuild: 16, in: model) == Self.buildSixteenIDs)
             return ids
         }
     }
@@ -429,6 +441,49 @@ struct WhatsNewTests {
         #expect(answers == [true, false])
     }
 
+    /// The next release's one entry is announced to a build that has Send
+    /// feedback, where its receiver is named, and to no other; Info lists it
+    /// either way, as written.
+    @Test func theEntryAboutSendFeedbackIsShownExactlyWhereTheBuildHasIt() {
+        func announced(address: String?) -> (ids: [String], ribbon: Bool, listed: [String]?) {
+            withDefaultsReturning { defaults in
+                WhatsNewStore(defaults: defaults).keep(WhatsNewRecord(seenBuild: 16))
+                let model = model(on: host(maximumMiB: 4096))
+                #if FEEDBACK_MAIL
+                model.feedbackServices.address = { address }
+                #endif
+                entry(announces: true, build: 17, defaults: defaults).announce(on: model, hasGuest: true)
+                #expect(model.whatsNew.pending.flatMap { $0.entries.map(\.id) } == ["send-feedback"])
+                return (model.whatsNew.pendingEntries.map(\.id), model.whatsNew.showsRibbon, Self.ids(ofBuild: 17, in: model))
+            }
+        }
+        let named = announced(address: "feedback@example.com")
+        let unnamed = announced(address: nil)
+        #if FEEDBACK_MAIL
+        #expect(named.ids == ["send-feedback"] && named.ribbon, "a build with a receiver tells it")
+        #else
+        #expect(named.ids.isEmpty && !named.ribbon, "a build made without Send feedback does not")
+        #endif
+        #expect(unnamed.ids.isEmpty && !unnamed.ribbon, "a build with no receiver does not")
+        #expect(named.listed == ["send-feedback"] && unnamed.listed == ["send-feedback"], "Info keeps it as written")
+    }
+
+    /// A build 16 has the next release's notes bundled and does not announce
+    /// them: the notes of a build that is not out are no news.
+    @Test func aBuildBeforeTheNextReleaseDoesNotAnnounceItsNotes() {
+        withDefaults { defaults in
+            WhatsNewStore(defaults: defaults).keep(WhatsNewRecord(seenBuild: 12))
+            let model = model(on: host(maximumMiB: 4096))
+            #if FEEDBACK_MAIL
+            model.feedbackServices.address = { "feedback@example.com" }
+            #endif
+            entry(announces: true, build: 16, defaults: defaults).announce(on: model, hasGuest: true)
+            #expect(model.whatsNew.pending.map(\.build) == [16])
+            #expect(!model.whatsNew.pendingEntries.map(\.id).contains("send-feedback"))
+            #expect(Self.ids(ofBuild: 17, in: model) == ["send-feedback"])
+        }
+    }
+
     /// A release whose every entry the device hides shows no ribbon, though the
     /// launch offered it.
     @Test func aReleaseWhoseEntriesAreAllHiddenShowsNoRibbon() {
@@ -453,7 +508,7 @@ struct WhatsNewTests {
             let model = model(on: host(maximumMiB: 4096))
             entry(announces: false, defaults: defaults).announce(on: model, hasGuest: true)
             #expect(!model.whatsNew.showsRibbon)
-            #expect(model.whatsNew.releases.map(\.build) == [16, 12, 11, 9])
+            #expect(model.whatsNew.releases.map(\.build) == [17, 16, 12, 11, 9])
             #expect(WhatsNewStore(defaults: defaults).record == nil)
         }
     }
@@ -502,7 +557,7 @@ struct WhatsNewTests {
                 == Self.buildSixteenIDs + Self.buildTwelveIDs + Self.buildElevenIDsOnAnIPhone + Self.buildNineIDs)
             #expect(WhatsNewStore(defaults: defaults).record
                 == WhatsNewRecord(seenBuild: 5, ribbonBuild: 16, ribbonLaunches: 1))
-            #expect(model.whatsNew.releases.map(\.build) == [16, 12, 11, 9])
+            #expect(model.whatsNew.releases.map(\.build) == [17, 16, 12, 11, 9])
         }
     }
 
@@ -517,7 +572,7 @@ struct WhatsNewTests {
             #expect(WhatsNewStore(defaults: defaults).record
                 == WhatsNewRecord(seenBuild: 12, ribbonBuild: 16, ribbonLaunches: 1))
             // Info lists every release.
-            #expect(model.whatsNew.releases.map(\.build) == [16, 12, 11, 9])
+            #expect(model.whatsNew.releases.map(\.build) == [17, 16, 12, 11, 9])
         }
     }
 
@@ -543,7 +598,7 @@ struct WhatsNewTests {
                 == Self.buildSixteenIDs + Self.buildTwelveIDs + Self.buildElevenIDsOnAnIPhone)
             #expect(WhatsNewStore(defaults: defaults).record
                 == WhatsNewRecord(seenBuild: 9, ribbonBuild: 16, ribbonLaunches: 1))
-            #expect(model.whatsNew.releases.map(\.build) == [16, 12, 11, 9])
+            #expect(model.whatsNew.releases.map(\.build) == [17, 16, 12, 11, 9])
         }
     }
 
@@ -621,7 +676,7 @@ struct WhatsNewTests {
             #expect(!eight.whatsNew.showsRibbon)
             #expect(WhatsNewStore(defaults: defaults).record == WhatsNewRecord(seenBuild: 8))
             // Info lists the notes as bundled.
-            #expect(eight.whatsNew.releases.map(\.build) == [16, 12, 11, 9])
+            #expect(eight.whatsNew.releases.map(\.build) == [17, 16, 12, 11, 9])
 
             let nine = model(on: host(maximumMiB: 6144))
             entry(announces: true, build: 9, defaults: defaults).announce(on: nine, hasGuest: true)
@@ -701,7 +756,7 @@ struct WhatsNewTests {
             model.whatsNew.putAway()
             #expect(WhatsNewStore(defaults: defaults).record == WhatsNewRecord(seenBuild: 5))
             // Info still lists the notes.
-            #expect(model.whatsNew.releases.map(\.build) == [16, 12, 11, 9])
+            #expect(model.whatsNew.releases.map(\.build) == [17, 16, 12, 11, 9])
 
             // The record of an install that has none stays none.
             withDefaults { fresh in
@@ -735,6 +790,6 @@ struct WhatsNewTests {
         #expect(!AppEntry.fromArguments().announcesWhatsNew)
         let model = AndariumProcess.shared.model
         #expect(!model.whatsNew.showsRibbon)
-        #expect(model.whatsNew.releases.map(\.build) == [16, 12, 11, 9])
+        #expect(model.whatsNew.releases.map(\.build) == [17, 16, 12, 11, 9])
     }
 }
