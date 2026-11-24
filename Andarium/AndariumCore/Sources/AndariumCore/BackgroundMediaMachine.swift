@@ -436,10 +436,14 @@ struct BackgroundMediaMachine {
         }
     }
 
-    /// Whether the guest's output counts: the guest runs, or is about to.
+    /// Whether the guest's output counts: the guest runs, or is about to. A
+    /// guest whose quiesce is owed to a resume still runs: its sound is real,
+    /// and the person can take it back to the front before the quiesce is
+    /// issued.
     var guestLiveForAudio: Bool {
         switch run {
         case .foreground(_, .none), .backgroundMedia, .backgroundWaking: true
+        case .backgroundPaused(.none, _, .some): true
         default: false
         }
     }
@@ -668,12 +672,12 @@ struct BackgroundMediaMachine {
     /// foreground before it is issued finds it still owed. Returns what is
     /// owed, to record in the state that follows.
     private mutating func suspend(reason: String, resuming: Int, wait: Bool = true) -> OwedQuiesce? {
-        media.quiesced(at: now)
         setClockPaused(true)
         guard resuming == 0 else {
             beginAssertion(.mediaQuiesce)
             return OwedQuiesce(reason: reason)
         }
+        media.quiesced(at: now)
         ledger.discharge()
         emitQuiesce(reason: reason, wait: wait)
         return nil
@@ -1079,6 +1083,8 @@ struct BackgroundMediaMachine {
 
     private mutating func emitOwedQuiesce(_ owed: OwedQuiesce) {
         ledger.discharge()
+        // Whatever the guest played while the quiesce waited ends with it.
+        media.quiesced(at: now)
         emitQuiesce(reason: owed.reason, wait: true)
         endAssertion(.mediaQuiesce)
     }
@@ -1287,7 +1293,7 @@ struct BackgroundMediaMachine {
         _ session: MediaSession?, _ command: RemoteCommand, _ owed: OwedPause?, offered: Bool
     ) -> Bool {
         switch run {
-        case .foreground(.resuming, .none):
+        case .foreground(.resuming, .none), .backgroundPaused(.none, _, .some):
             guard offered, let owed else { return false }
             ledger.owe(owed, at: now)
             return true
@@ -1482,7 +1488,11 @@ struct BackgroundMediaMachine {
             } else if let overtaken {
                 interruption = .interrupted(overtaken)
             }
-        case .foreground(.resuming, .none):
+        case .foreground(.resuming, .none), .backgroundPaused(.none, _, .some):
+            // The guest cannot be asked: the Pause is owed until it can, or
+            // until the quiesce that waits for the resume is issued (a guest
+            // behind the edge whose quiesce is owed still runs, and the person
+            // may take it back).
             if let owedPause {
                 // What was owed to the session stays one Pause; the person's
                 // or the route's claim keeps its name, and no recovery is
@@ -1605,7 +1615,7 @@ struct BackgroundMediaMachine {
             if wasActive, let session, !endPlayback(of: session) {
                 quiesceFromMedia(reason: "route lost", pause: owed)
             }
-        case .foreground(.resuming, .none):
+        case .foreground(.resuming, .none), .backgroundPaused(.none, _, .some):
             if let owed, env.mode.passesMediaThrough {
                 // What nothing can end stands for the next edge only, and what
                 // was owed before stays owed.

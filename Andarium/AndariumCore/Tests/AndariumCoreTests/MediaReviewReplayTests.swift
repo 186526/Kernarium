@@ -448,15 +448,34 @@ struct MediaReviewReplayTests {
 
     /// F-OWEDQ, found by the independent harness: the sound that starts while
     /// a quiesce is owed behind the edge reaches a guest the person can take
-    /// back to the front before the resume returns. The machine must know the
+    /// back to the front before the resume returns. The machine knows the
     /// stream runs, so that a route loss in front ends the playback.
-    @Test func openFOWEDQTheSoundThatStartsWhileAQuiesceIsOwedIsNotForgotten() {
-        let sim = run([.aPlay, .enterBackground, .enterForeground, .enterBackground, .started, .enterForeground,
-                       .resumeReturns, .routeLost])
-        #expect(sim.violations.isEmpty, "\(sim.violations)")
-        withKnownIssue("open F-OWEDQ: audio facts are dropped while a quiesce is owed behind the edge") {
-            #expect(count(sim, .pause, to: Frames.a) == 1, "the route loss did not pause the playing session")
-        }
+    @Test func fowedqTheSoundThatStartsWhileAQuiesceIsOwedIsNotForgotten() {
+        let sim = replay([.aPlay, .enterBackground, .enterForeground, .enterBackground, .started, .enterForeground,
+                          .resumeReturns, .routeLost])
+        #expect(count(sim, .pause, to: Frames.a) == 1, "the route loss did not pause the playing session")
+    }
+
+    /// F-OWEDQ with an interruption: it begins while the quiesce is owed and
+    /// the guest plays, the person takes the guest back to the front, and the
+    /// playing session is paused when the resume returns, so that its end may
+    /// play it again.
+    @Test func fowedqAnInterruptionOverTheSoundOfAnOwedQuiesceIsPausedInFront() {
+        let sim = replay([.aPlay, .enterBackground, .enterForeground, .enterBackground, .started, .intBegan,
+                          .enterForeground, .resumeReturns])
+        #expect(count(sim, .pause, to: Frames.a) == 1, "the interruption did not pause the playing session")
+    }
+
+    @Test func fowedqARouteLossOverTheSoundOfAnOwedQuiesceIsPausedInFront() {
+        let sim = replay([.aPlay, .enterBackground, .enterForeground, .enterBackground, .started, .routeLost,
+                          .enterForeground, .resumeReturns])
+        #expect(count(sim, .pause, to: Frames.a) == 1, "the route loss did not pause the playing session")
+    }
+
+    @Test func fowedqAPausePressedOverTheSoundOfAnOwedQuiesceIsPausedInFront() {
+        let sim = replay([.aPlay, .enterBackground, .enterForeground, .enterBackground, .started, .cmdPause,
+                          .enterForeground, .resumeReturns])
+        #expect(count(sim, .pause, to: Frames.a) == 1, "the person's Pause did not reach the playing session")
     }
 
     // MARK: Found by the long random walks

@@ -138,22 +138,9 @@ extension Sim {
     /// are not suspended. The level is the world's, built from the effects
     /// that suspend and resume the guest and the inputs that start a kernel;
     /// no state of the machine is read.
-    ///
-    /// One declared exception, open item F-OWEDQ: while a quiesce is owed to
-    /// a resume that is outstanding behind the edge (the assertion that keeps
-    /// the process scheduled is held), the machine drops the guest's audio
-    /// facts though the resume runs the guest, and the person's return can
-    /// withdraw the quiesce. The ghost follows the machine there so that the
-    /// search can go on past it; `MediaReviewReplayTests` states what is
-    /// required and marks it a known issue.
     static func audible(_ sim: Sim) -> Bool {
-        guard sim.ghost.live, !sim.world.guestSuspended else { return false }
-        return Self.strictOwedQuiesce || !sim.world.assertions.contains(.mediaQuiesce)
+        sim.ghost.live && !sim.world.guestSuspended
     }
-
-    /// `MEDIA_MODEL_STRICT_OWEDQ=1` drops the declared exception, so that a run
-    /// shows how often the open item F-OWEDQ is reached.
-    static let strictOwedQuiesce = ProcessInfo.processInfo.environment["MEDIA_MODEL_STRICT_OWEDQ"] != nil
 
     /// Updates the history the oracles read, by rules of its own, and settles
     /// the debts against what the machine emitted.
