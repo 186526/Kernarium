@@ -276,16 +276,19 @@ def grant_shell_su(guest: Launch) -> str:
             if attempt == 2:
                 raise
             print("     the app did not come to the front; it is opened again")
-    for label, what in (("Grant Superuser", "the Grant Superuser button"), ("Shell", "the Shell entry")):
-        time.sleep(2)
-        guest.tap_node(lambda rid, text, label=label: text == label, UI_SECONDS, what)
-    deadline = time.monotonic() + 60
+    time.sleep(2)
+    guest.tap_node(lambda rid, text: text == "Grant Superuser", UI_SECONDS, "the Grant Superuser button")
     output = ""
-    while time.monotonic() < deadline:
-        output = guest.su("id")
-        if "uid=0" in output:
-            break
-        time.sleep(POLL_SECONDS)
+    for attempt in range(3):
+        time.sleep(2)
+        guest.tap_node(lambda rid, text: text == "Shell", UI_SECONDS, "the Shell entry")
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            output = guest.su("id")
+            if "uid=0" in output:
+                return output
+            time.sleep(POLL_SECONDS)
+        print(f"     Shell's grant did not take (try {attempt + 1}); su said {output!r}; the screen held: {guest.screen_texts()[:12]}")
     return output
 
 
