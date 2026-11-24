@@ -132,14 +132,23 @@ returns promptly.
   `PCM_STOP` and `PCM_RELEASE` of the playback stream when they succeed. A
   device reset ends the stream the way the guest would: `stopped` if it ran,
   then `released` if it had been prepared.
-- `silent` is said once when the output has played (or paced) 60 s of digital
-  silence in frames. The count is the output's, not a stream's: it accumulates
-  across streams, so a stream that is stopped, released and opened again does
-  not restart it, and time with no stream playing counts for nothing. `sound`
-  follows at the first audible period played on any stream, also a new one that
-  was never itself reported, once per change from silence to sound. An audible
-  period before any report restarts the count. Only a device reset (or a guest
-  restart) returns to "not silent, zero accumulated".
+- `silent` is said once when the guest has given a running stream 60 s of
+  digital silence, in frames. The count is the output's, not a stream's: it
+  accumulates across streams, so a stream that is stopped, released and opened
+  again does not restart it. A period counts when it reaches a running stream,
+  at its acceptance, whatever the output does with it afterwards; the periods
+  handed in while the stream only prepared (at most the buffer's worth, one
+  bit each) count in their order at `PCM_START`, and a release, new parameters
+  or a reset drops them. `sound` follows at the first audible period the guest
+  gives a running stream, on any stream, also a new one that was never itself
+  reported, once per change from silence to sound. An audible period before any
+  report restarts the count. Only a device reset (or a guest restart) returns
+  to "not silent, zero accumulated".
+- The output's state is one pair on the `AudioBackground`: the stream (started,
+  stopped or released) and the silence (silent or sound), published as one word
+  by the sound thread after each change and before the event is reported, and
+  read with one load. A reader never sees the stream of one moment with the
+  silence of another; with no device the pair is released and sound.
 - `interruptionBegan` and `interruptionEnded` (the detail is 1 when the system
   recommends resuming) report the system's word, in the order it came and
   whatever the output does with it, and `routeLost` the loss of the device the

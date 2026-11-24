@@ -51,15 +51,14 @@ enum class ActivityEvent : std::uint8_t {
     // The guest released it (PCM_RELEASE), or the device was reset: nothing
     // is queued and the output owes the guest nothing.
     released = 2,
-    // The output has played digital silence for `silenceFrames` in frames, as
+    // The guest gave a running stream digital silence for `silenceFrames`, as
     // many streams as that took: the count is the output's, so a stream that
-    // is stopped, released and opened again does not restart it, and time with
-    // no stream playing counts for nothing. Said once.
+    // is stopped, released and opened again does not restart it. Said once.
     silent = 3,
-    // After `silent`, the first audible period played on any stream, also a
-    // new one that was never itself reported. Said once per change from
-    // silence to sound. An audible period before any report restarts the
-    // count; only a device reset does too.
+    // After `silent`, the first audible period the guest gives a running
+    // stream, on any stream, also a new one that was never itself reported.
+    // Said once per change from silence to sound. An audible period before
+    // any report restarts the count; only a device reset does too.
     sound = 4,
     // The system took the audio session from the output (a call, Siri,
     // another application's audio). iOS only.
@@ -126,6 +125,33 @@ public:
         std::uint64_t sequence {};
         bool set {};
     };
+
+    /* The guest's output state as the device last published it: the stream
+     * (started, stopped or released) and the silence (silent or sound), one
+     * pair written by one store and read by one load, so a reader never sees a
+     * stream of one moment with a silence of another. Released and sound
+     * until a device publishes. */
+    struct Activity final {
+        ActivityEvent stream {ActivityEvent::released};
+        ActivityEvent silence {ActivityEvent::sound};
+
+        [[nodiscard]] friend bool operator==(
+            const Activity&, const Activity&) = default;
+    };
+
+    /* For the device, on its thread, after a change of either half and before
+     * it reports the event. */
+    void publishActivity(Activity next) noexcept
+    {
+        activity_.store(pack(next), std::memory_order_release);
+    }
+
+    [[nodiscard]] Activity activity() const noexcept
+    {
+        const auto word = activity_.load(std::memory_order_acquire);
+        return {static_cast<ActivityEvent>(word & 0xffU),
+            static_cast<ActivityEvent>((word >> 8U) & 0xffU)};
+    }
 
     /* Sets the mode and wakes the output, which applies it on its own thread. */
     void setMode(BackgroundMode mode) noexcept
@@ -217,6 +243,15 @@ public:
     }
 
 private:
+    [[nodiscard]] static std::uint64_t pack(Activity activity) noexcept
+    {
+        return static_cast<std::uint64_t>(activity.stream) |
+            (static_cast<std::uint64_t>(activity.silence) << 8U);
+    }
+
+    std::atomic<std::uint64_t> activity_ {
+        pack({ActivityEvent::released, ActivityEvent::sound})};
+
     void push(Command command, std::optional<BackgroundMode> mode) noexcept
     {
         {

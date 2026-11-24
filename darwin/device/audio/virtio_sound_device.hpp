@@ -5,8 +5,10 @@
 #include "capture_source.hpp"
 #include "period_clock.hpp"
 #include "playback_sink.hpp"
+#include "protocol.hpp"
 #include "vhost_user_device.hpp"
 
+#include <bitset>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -97,25 +99,33 @@ private:
     void announce(ActivityEvent event, int detail = 0) noexcept;
     // How many periods the guest may have outstanding: its buffer's worth.
     [[nodiscard]] std::size_t outstandingLimit() const noexcept;
-    // A period of the stream's playback completed; `played` says the stream
-    // went through its time (the output consumed it or the clock paced it),
-    // which is what the silence count is of.
-    void countPeriod(std::uint64_t requestId, bool played) noexcept;
+    // One period the guest gave a running stream, silent or not (the silence
+    // count and the pair the output publishes).
+    void countGiven(bool silent) noexcept;
+    // The periods handed in while prepared are dropped: a release, new
+    // parameters or a reset ends the stream they were for.
+    void dropPreparedPeriods() noexcept
+    {
+        preparedCount_ = 0;
+        preparedSilent_.reset();
+    }
 
     std::unique_ptr<PlaybackSink> sink_;
     std::unique_ptr<CaptureSource> capture_;
     std::shared_ptr<PeriodClock> clock_;
     std::shared_ptr<AudioBackground> background_;
     StreamState state_ {StreamState::unconfigured};
-    // Frames of digital silence the output has played in a row, across the
-    // streams the guest ran, and whether the silence was reported (the sound
-    // is reported when an audible period ends it, on whichever stream). Only
-    // a device reset clears both.
+    // Frames of digital silence the guest gave a running stream in a row,
+    // across the streams it ran. Only a device reset clears them.
     std::uint64_t silentFrames_ {};
-    bool silentReported_ {};
-    // The requests of outstanding periods that are digital silence, which the
-    // count takes from when each completes.
-    std::vector<std::uint64_t> silentRequests_;
+    // The pair the device published last: the stream's state and the silence.
+    ActivityEvent streamActivity_ {ActivityEvent::released};
+    ActivityEvent silenceActivity_ {ActivityEvent::sound};
+    // The periods handed in while the stream only prepared, in the order they
+    // came, one bit each (set for a silent one): the guest's buffer holds at
+    // most protocol::maximumPeriods of them.
+    std::bitset<protocol::maximumPeriods> preparedSilent_;
+    std::size_t preparedCount_ {};
     PlaybackParameters parameters_ {};
     // Transfers handed to the sink, or held for pacing, whose completions
     // have not been taken. Their buffers belong to the stream's current
@@ -133,7 +143,6 @@ private:
     // released one never played.
     struct ReadyTransfer final {
         std::uint64_t requestId {};
-        bool played {};
     };
     std::deque<ReadyTransfer> ready_;
     // When the paced data queued so far would finish playing.
