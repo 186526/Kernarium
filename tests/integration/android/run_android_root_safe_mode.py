@@ -8,8 +8,8 @@ The safe start is one launch argument on a run's first boot (`--android-safe-mod
 Android follows by starting in its own safe mode. The runner shows the chain on the release under
 test, an image that carries root files and `boot_options: ["safe_mode"]`:
 
-1. fixture: two rooted boots on a fresh data disk, Shell granted `su` through Magisk's own database
-   (`magisk --sqlite`, as the superuser dialog would), and the release's Magisk app installed;
+1. fixture: two rooted boots on a fresh data disk, the release's Magisk app installed and set up, and
+   Shell granted `su` in the app's Superuser tab (Grant Superuser, Shell), as the person does;
 2. a module that breaks the boot: `/data/adb/modules/boot_breaker/` replaces
    `framework.jar` with 35 bytes, through `su`;
 3. a rooted boot without the flag never finishes while adbd answers, and `ro.sys.safemode` is empty;
@@ -40,11 +40,13 @@ import json
 import os
 import pathlib
 import re
+import shlex
 import shutil
 import subprocess
 import sys
 import tempfile
 import time
+import xml.etree.ElementTree as ElementTree
 from dataclasses import dataclass
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -76,6 +78,9 @@ MODULE_DIR = f"/data/adb/modules/{MODULE}"
 SU = "/debug_ramdisk/su"
 MAGISK = "/debug_ramdisk/magisk"
 KERNEL_LINE = re.compile(r"Linux version \S+")
+BOUNDS = re.compile(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]")
+UI_DUMP = "/data/local/tmp/root-safe-mode-ui.xml"
+UI_SECONDS = 120
 SAFE_BANNER = "the first boot starts in safe mode"
 ILLEGAL = re.compile(r"SIGILL|illegal instruction", re.I)
 SAFE_DENIAL = re.compile(r"avc:\s+denied\s+\{ set \}.*ro\.sys\.safemode")
@@ -117,11 +122,51 @@ class Launch:
             return ""
 
     def su(self, command: str, timeout: float = 60) -> str:
-        return self.shell(f"{SU} -c '{command}'", timeout)
+        return self.shell(f"{SU} -c {shlex.quote(command)}", timeout)
 
     def prop(self, name: str) -> str:
         self.connect()
         return self.shell(f"getprop {name}", 30)
+
+    def root_prop(self, name: str) -> str:
+        """A property the shell may not read: ro.sys.safemode has its own SELinux label (safemode_prop), so the shell's getprop
+        is denied and prints nothing whether or not it is set. Magisk's su reads it."""
+        return self.su(f"getprop {name}", 30)
+
+    def ui_nodes(self) -> list[tuple[str, str, tuple[int, int]]]:
+        """(resource-id, text, centre) of every node of a `uiautomator dump` of the screen."""
+        self.shell(f"rm -f {UI_DUMP}; uiautomator dump {UI_DUMP} >/dev/null 2>&1", 90)
+        dump = self.run("shell", f"cat {UI_DUMP}", timeout=30).stdout.decode(errors="replace")
+        try:
+            root = ElementTree.fromstring(dump)
+        except ElementTree.ParseError:
+            return []
+        nodes = []
+        for node in root.iter("node"):
+            match = BOUNDS.fullmatch(node.get("bounds", ""))
+            if match:
+                left, top, right, bottom = (int(group) for group in match.groups())
+                nodes.append((node.get("resource-id", ""), node.get("text", "") or node.get("content-desc", ""),
+                              ((left + right) // 2, (top + bottom) // 2)))
+        return nodes
+
+    def tap_node(self, matcher, seconds: float, what: str) -> tuple[str, str]:
+        """Taps the first node `matcher(resource_id, text)` accepts once it is on the screen; the texts on screen are in the failure."""
+        deadline = time.monotonic() + seconds
+        seen: list[str] = []
+        while time.monotonic() < deadline:
+            self.check_no_illegal_instruction()
+            nodes = self.ui_nodes()
+            seen = [f"{rid.rsplit('/', 1)[-1]}:{text}" for rid, text, _ in nodes if text or rid][:40]
+            for rid, text, (x, y) in nodes:
+                if matcher(rid, text):
+                    self.shell(f"input tap {x} {y}")
+                    return rid, text
+            time.sleep(POLL_SECONDS)
+        raise Failure(f"{what} did not show within {seconds:.0f} s; the screen held: {seen}")
+
+    def screen_texts(self) -> list[str]:
+        return [f"{rid.rsplit('/', 1)[-1]}:{text}" for rid, text, _ in self.ui_nodes() if text or rid][:40]
 
     def completed(self) -> bool:
         return self.prop("sys.boot_completed") == "1"
@@ -218,36 +263,84 @@ def check_release(release: pathlib.Path) -> None:
     root_apk(release)
 
 
-def fixture(options: argparse.Namespace, adb: str, private: pathlib.Path) -> None:
-    print("fixture: two rooted boots, Shell granted su, the Magisk app installed, the breaking module")
-    for boot in (1, 2):
-        guest = launch(options, adb, private, f"fixture{boot}", safe=False)
-        try:
+def grant_shell_su(guest: Launch) -> str:
+    """Grants root to Shell in the Magisk app as the person does: the Superuser tab, Grant Superuser, then the Shell entry. Magisk keeps
+    the answer in its database. Returns what `su -c id` printed once it gives root."""
+    guest.shell(f"am start -W -n {MAGISK_PACKAGE}/com.topjohnwu.magisk.ui.MainActivity", 90)
+    for label, what in (("Superuser", "the Superuser tab"), ("Grant Superuser", "the Grant Superuser button"),
+                        ("Shell", "the Shell entry")):
+        guest.tap_node(lambda rid, text, label=label: text == label, UI_SECONDS, what)
+        time.sleep(2)
+    deadline = time.monotonic() + 60
+    output = ""
+    while time.monotonic() < deadline:
+        output = guest.su("id")
+        if "uid=0" in output:
+            break
+        time.sleep(POLL_SECONDS)
+    return output
+
+
+def set_up_magisk_app(guest: Launch, options: argparse.Namespace) -> None:
+    """Installs the release's Magisk app, opens it and accepts its "Requires additional setup" (which restarts Android), as the person
+    does. A fresh data disk starts the setup wizard: the launcher's own provisioning step (--provision) skips it first, so that the app is the foreground."""
+    boot_android.provision_guest(pathlib.Path(guest.adb), guest.serial)
+    installed = guest.run("install", "-r", str(root_apk(options.release)), timeout=300)
+    if installed.returncode != 0 or b"Success" not in installed.stdout:
+        raise Failure("the Magisk app did not install: " + installed.stdout.decode(errors="replace"))
+    print("ok   the Magisk app is installed")
+    starts = guest.kernel_starts()
+    opened = guest.shell(f"am start -W -n {MAGISK_PACKAGE}/com.topjohnwu.magisk.ui.MainActivity", 90)
+    print(f"     the app opens as the person opens it: {opened[:200]!r}")
+    deadline = time.monotonic() + UI_SECONDS
+    texts: list[str] = []
+    while time.monotonic() < deadline:
+        guest.check_no_illegal_instruction()
+        nodes = guest.ui_nodes()
+        texts = [text for _, text, _ in nodes if text]
+        allow = next(((x, y) for rid, _, (x, y) in nodes if rid.endswith("permission_allow_button")), None)
+        if allow is not None:
+            # the notification permission the app asks for first, as the person answers it
+            guest.shell(f"input tap {allow[0]} {allow[1]}")
+            print("     the app asked to send notifications; Allow pressed")
+            time.sleep(2)
+            continue
+        if any("additional setup" in text.lower() for text in texts):
+            guest.tap_node(lambda rid, text: text.lower() == "ok", 30, "the setup dialog's OK")
+            print("     the app asked for additional setup; OK pressed")
+            wait_until("Android to restart after the setup", BOOT_SECONDS, lambda: guest.kernel_starts() > starts, guest)
             boot_to_completion(guest)
-            if boot == 1:
-                # Magisk's own database, as the superuser dialog writes it: Shell may use su.
-                guest.shell(f'{MAGISK} --sqlite "REPLACE INTO policies '
-                            '(uid,policy,until,logging,notification) VALUES(2000,2,0,1,0)"')
-                installed = guest.run("install", "-r", str(root_apk(options.release)), timeout=300)
-                if installed.returncode != 0 or b"Success" not in installed.stdout:
-                    raise Failure("the Magisk app did not install: " + installed.stdout.decode(errors="replace"))
-                print("ok   the Magisk app is installed")
-            else:
-                identity = guest.su("id")
-                if "uid=0" not in identity:
-                    raise Failure(f"su did not give root after the grant: {identity!r}")
-                print(f"ok   su gives root: {identity}")
-                guest.su(f"mkdir -p {MODULE_DIR}/system/framework")
-                guest.su(f"printf 'id={MODULE}\\nname=boot breaker\\nversion=1\\nversionCode=1\\n"
-                         f"author=test\\ndescription=breaks the boot\\n' > {MODULE_DIR}/module.prop")
-                guest.su(f"head -c 35 /dev/zero > {MODULE_DIR}/system/framework/framework.jar")
-                listing = guest.su(f"ls {MODULE_DIR} {MODULE_DIR}/system/framework")
-                if "module.prop" not in listing or "framework.jar" not in listing:
-                    raise Failure(f"the module was not written: {listing!r}")
-                print("ok   the boot-breaking module is in place")
-        finally:
-            power_off(guest)
-            guest.check_no_illegal_instruction()
+            return
+        if guest.process.poll() is not None:
+            raise Failure("the launcher ended while the Magisk app was opening")
+        time.sleep(POLL_SECONDS)
+    print(f"     the app asked for no additional setup within {UI_SECONDS} s; the screen held: {texts[:20]}")
+
+
+def fixture(options: argparse.Namespace, adb: str, private: pathlib.Path) -> None:
+    print("fixture: a rooted boot, the Magisk app set up, Shell granted su, the breaking module")
+    guest = launch(options, adb, private, "fixture", safe=False)
+    try:
+        boot_to_completion(guest)
+        set_up_magisk_app(guest, options)
+        identity = grant_shell_su(guest)
+        if "uid=0" not in identity:
+            raise Failure(f"su did not give root after the request was granted: {identity!r}")
+        print(f"ok   su gives root once Shell is granted in the app: {identity}")
+        again = guest.su("id")
+        if "uid=0" not in again:
+            raise Failure(f"the grant was not kept: {again!r}")
+        guest.su(f"mkdir -p {MODULE_DIR}/system/framework")
+        guest.su(f"printf 'id={MODULE}\\nname=boot breaker\\nversion=1\\nversionCode=1\\n"
+                 f"author=test\\ndescription=breaks the boot\\n' > {MODULE_DIR}/module.prop")
+        guest.su(f"head -c 35 /dev/zero > {MODULE_DIR}/system/framework/framework.jar")
+        listing = guest.su(f"ls {MODULE_DIR} {MODULE_DIR}/system/framework")
+        if "module.prop" not in listing or "framework.jar" not in listing:
+            raise Failure(f"the module was not written: {listing!r}")
+        print("ok   the boot-breaking module is in place")
+    finally:
+        power_off(guest)
+        guest.check_no_illegal_instruction()
 
 
 def broken_boot(options: argparse.Namespace, adb: str, private: pathlib.Path) -> None:
@@ -263,12 +356,19 @@ def broken_boot(options: argparse.Namespace, adb: str, private: pathlib.Path) ->
             if guest.completed():
                 raise Failure("the boot finished with the breaking module: the fixture says nothing of safe mode")
             time.sleep(POLL_SECONDS * 5)
-        if guest.prop("ro.sys.safemode") != "":
+        if guest.root_prop("ro.sys.safemode") != "":
             raise Failure("ro.sys.safemode is set on a boot that did not ask for safe mode")
         if guest.prop("ro.boot.kernarium.safe_mode") != "":
             raise Failure("the safe-mode argument reached a boot that did not ask for it")
+        identity = guest.su("id")
+        if "uid=0" not in identity:
+            raise Failure(f"su does not give root on an ordinary rooted boot: {identity!r}")
+        listing = guest.su(f"ls {MODULE_DIR}").split()
+        if "disable" in listing or "module.prop" not in listing:
+            raise Failure(f"the module is not enabled on an ordinary rooted boot: {listing!r}")
         count = guest.su(f"{MAGISK} --sqlite \"SELECT * FROM strings\"")
-        print(f"ok   the boot did not finish while adbd answered; Magisk's strings: {count or '(none)'}")
+        print(f"ok   the boot did not finish while adbd answered, with root on ({identity}) and the module enabled "
+              f"({' '.join(listing)}); Magisk's strings: {count or '(none)'}")
     finally:
         power_off(guest)
 
@@ -280,7 +380,7 @@ def safe_boot(options: argparse.Namespace, adb: str, private: pathlib.Path) -> L
         boot_to_completion(guest, FINISH_SECONDS + BOOT_SECONDS)
         if guest.prop("ro.boot.kernarium.safe_mode") != "1":
             raise Failure("ro.boot.kernarium.safe_mode is not 1 on the safe start")
-        if guest.prop("ro.sys.safemode") != "1":
+        if guest.root_prop("ro.sys.safemode") != "1":
             raise Failure("ro.sys.safemode is not 1 on the safe start (F12: init did not set it)")
         log = guest.shell("logcat -b all -d", 120)
         if not SAFE_LOG.search(log):
@@ -290,7 +390,8 @@ def safe_boot(options: argparse.Namespace, adb: str, private: pathlib.Path) -> L
         listing = guest.su(f"ls {MODULE_DIR}")
         if "disable" not in listing.split() or "module.prop" not in listing.split():
             raise Failure(f"the module is not disabled and kept: {listing!r}")
-        zygisk = guest.su(f"{MAGISK} --sqlite \"SELECT * FROM settings WHERE key='zygisk'\"")
+        settings = guest.su(f"{MAGISK} --sqlite \"SELECT * FROM settings\"")
+        zygisk = " ".join(line for line in settings.splitlines() if "key=zygisk" in line)
         if "value=1" in zygisk:
             raise Failure(f"Zygisk is on in safe mode: {zygisk!r}")
         identity = guest.su("id")
@@ -299,6 +400,15 @@ def safe_boot(options: argparse.Namespace, adb: str, private: pathlib.Path) -> L
         started = guest.shell(f"am start -W -n {MAGISK_PACKAGE}/com.topjohnwu.magisk.ui.MainActivity", 60)
         if not NOT_STARTED.search(started):
             raise Failure(f"the installed Magisk app started in safe mode: {started!r}")
+        evidence = [line for line in log.splitlines() if SAFE_LOG.search(line) or "safemode" in line.lower()
+                    or "safe_mode" in line.lower() or ("magisk" in line.lower() and "safe" in line.lower())][:12]
+        window = guest.shell("dumpsys window | grep -i 'safe'", 60)
+        print("evidence: logcat lines naming safe mode:")
+        for line in evidence:
+            print("  " + line[:300])
+        print(f"evidence: dumpsys window safe lines: {window[:400]!r}")
+        print(f"evidence: pm path {MAGISK_PACKAGE}: {guest.shell(f'pm path {MAGISK_PACKAGE}', 30)!r}; am start: {started[:300]!r}")
+        print(f"evidence: no avc denial of ro.sys.safemode in logcat -b all or dmesg ({len(log.splitlines())} logcat lines read)")
         print(f"ok   safe mode: properties 1, module disabled and kept, Zygisk {zygisk or 'unset'}, "
               f"su {identity}, the app does not start")
         return guest
@@ -316,7 +426,7 @@ def restart_in_run(guest: Launch) -> None:
             raise Failure("adb did not take the reboot")
         wait_until("the restarted boot to start", BOOT_SECONDS, lambda: guest.kernel_starts() > starts, guest)
         boot_to_completion(guest)
-        if guest.prop("ro.boot.kernarium.safe_mode") != "" or guest.prop("ro.sys.safemode") != "":
+        if guest.prop("ro.boot.kernarium.safe_mode") != "" or guest.root_prop("ro.sys.safemode") != "":
             raise Failure("the restarted boot is still a safe start")
         listing = guest.su(f"ls {MODULE_DIR}").split()
         if "disable" not in listing:
@@ -337,9 +447,15 @@ def reinstall(options: argparse.Namespace, adb: str, private: pathlib.Path) -> N
     guest = launch(options, adb, private, "reinstall", safe=False)
     try:
         boot_to_completion(guest)
+        if guest.prop("ro.boot.kernarium.safe_mode") != "" or guest.root_prop("ro.sys.safemode") != "":
+            raise Failure("a start after the safe one is not an ordinary start")
+        if "uid=0" not in guest.su("id"):
+            raise Failure("su does not give root on the ordinary start after the safe one")
+        print("ok   an ordinary start after the safe run: both properties empty, su works")
         guest.run("uninstall", MAGISK_PACKAGE, timeout=120)
         if guest.shell(f"pm path {MAGISK_PACKAGE}"):
             raise Failure("the Magisk app is still installed after the uninstall")
+        print(f"     su with the app removed (Shell's grant is in Magisk's database): {guest.su('id')!r}")
         guest.connect()
         if guest.run("reboot", timeout=30).returncode != 0:
             raise Failure("adb did not take the reboot")
