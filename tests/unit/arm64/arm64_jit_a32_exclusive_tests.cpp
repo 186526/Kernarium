@@ -1511,6 +1511,41 @@ void clrex_ends_its_block(unsigned long generation) {
   require(cpu.registers[1] == 1U && cpu.registers[2] == 2U);
 }
 
+/* A CLREX inside an IT block ends its block too, and the exit keeps the IT
+ * state that follows it: `itt eq; clrexeq; moveq` runs the move under the
+ * block's own condition, and the conditional CLREX clears the monitor only
+ * when it executes, so the store-exclusive after it fails exactly then. */
+void clrex_in_an_it_block(unsigned long generation) {
+  Fixture fixture{generation};
+  fixture.code16(0, {0xe850, 0x2f00,  // ldrex r2,[r0]
+                     0x2900,          // cmp r1,#0
+                     0xbf04,          // itt eq
+                     0xf3bf, 0x8f2f,  // clrexeq
+                     0x2505,          // moveq r5,#5
+                     0x2609,          // movs r6,#9
+                     0x222a,          // movs r2,#42
+                     0xe840, 0x2300,  // strex r3,r2,[r0]
+                     0xdf00});
+  for (const bool executes : {true, false}) {
+    fixture.data32(0, 40);
+    auto cpu = Fixture::task(true);
+    cpu.registers[0] = data_base;
+    cpu.registers[1] = executes ? 0U : 1U;
+    cpu.registers[3] = 7;
+    const auto result = fixture.run(cpu);
+    require(result.reason == ExitReason::system_call);
+    require(cpu.registers[6] == 9U);
+    if (executes) {
+      // The monitor was cleared: the store failed and memory is unchanged.
+      require(cpu.registers[3] == 1U && cpu.registers[5] == 5U);
+      require(fixture.read32(0) == 40U);
+    } else {
+      require(cpu.registers[3] == 0U && cpu.registers[5] == 0U);
+      require(fixture.read32(0) == 42U);
+    }
+  }
+}
+
 /* While another vCPU holds a software reservation, every store is tracked and
  * a fused run takes its tracked variant. The variant fuses the same run: the
  * block retires its instructions at once, makes no helper call and leaves no
@@ -1675,6 +1710,7 @@ int main() {
   ordinary_store_beats_the_reservation(0x1a32'0408);
   monitor_ends_as_a_whole(0x1a32'0490);
   clrex_ends_its_block(0x1a32'0491);
+  clrex_in_an_it_block(0x1a32'0492);
   flag_setting_middles_fuse(0x1a32'1000);
   atomic_pair_load_matches_semantic(0x1a32'2000);
   doubleword_runs_fuse(0x1a32'3000);
