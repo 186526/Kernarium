@@ -571,7 +571,9 @@ A32Compiler::Flow A32Compiler::emit_table(const Transfer &transfer) {
 // ---------------------------------------------------------------------------
 // Exclusives.
 
-A32Compiler::Flow A32Compiler::emit_exclusive(const Transfer &) {
+A32Compiler::Flow A32Compiler::emit_exclusive(const Transfer &transfer) {
+  if (try_atomic_pair_load(transfer))
+    return Flow::next;
   return emit_through_helper();
 }
 

@@ -274,4 +274,44 @@ std::size_t A32Compiler::try_fuse_exclusive() {
   return store_index + 1U;
 }
 
+/*
+ * LDREXD (or LDAEXD) with a CLREX straight after it, the AArch32 idiom for an
+ * atomic 64-bit load: the load opens a monitor that the CLREX ends at once,
+ * so the pair leaves the registers loaded and no monitor behind. It is one
+ * single-copy-atomic host load (an acquire load for LDAEXD), and the CLREX,
+ * which follows in the block, ends the monitor and the block as it always
+ * does. Nothing is opened, so no software reservation is registered for the
+ * other vCPUs to track. A fault, an alignment fault included, takes the slow
+ * helper, which raises it exactly as the single instruction does: the
+ * address is checked and translated before any register is written.
+ */
+bool A32Compiler::try_atomic_pair_load(const Transfer &load) {
+  if (count_ != 0U || single_ || count_ + 1U >= block_.size())
+    return false;
+  const auto &first = cur();
+  const auto &next = block_[count_ + 1U];
+  if (first.it != 0U || first.inst.status != Status::ok ||
+      first.inst.cond < 14U || next.it != 0U ||
+      next.inst.status != Status::ok || next.inst.cond < 14U ||
+      op_info(next.inst.form).op != Op::clrex)
+    return false;
+  if (load.kind != Transfer::Kind::exclusive || !load.load || load.bytes != 8U ||
+      load.t == load.t2 || load.t == 15U || load.t2 == 15U || load.n == 15U)
+    return false;
+  const auto slow = cold_exit(ColdPath::Kind::exclusive_slow);
+  const auto fault = cold_exit(ColdPath::Kind::memory_fault);
+  form_address(load);
+  emit_alignment_check(address_register, 8, slow);
+  emit_translate(address_register, Access::read, slow, fault, 8);
+  emit(load.acquire ? enc::ldar(3, fallback_m, address_register)
+                    : enc::ldr_x(fallback_m, address_register, 0));
+  const auto low = def(load.t, false, fallback_n);
+  emit(enc::mov(low.native.host, fallback_m));
+  done(low);
+  const auto high = def(load.t2, false, fallback_n);
+  emit(enc::x::lsr_i(high.native.host, fallback_m, 32));
+  done(high);
+  return true;
+}
+
 } // namespace uml::cpu::arm64::jit::a32

@@ -993,24 +993,43 @@ constexpr std::uint32_t arm_mov_r2_2 = 0xe3a0'2002U;
  * it retired. */
 struct Outcome final {
   std::array<std::uint64_t, 31> registers{};
+  std::uint64_t pc{};
   std::uint32_t nzcv{};
   std::uint32_t memory{};
+  std::uint32_t memory_high{};
+  std::uint8_t exclusive_size{};
+  std::uint64_t exclusive_key{};
   std::size_t retired{};
   std::size_t first_block{};
   bool finished{};
+  EngineEvent event{};
+  std::uint64_t fault_address{};
+  bool fault_alignment{};
   [[nodiscard]] bool same_state(const Outcome &other) const {
-    return registers == other.registers && nzcv == other.nzcv &&
-           memory == other.memory && retired == other.retired;
+    return registers == other.registers && pc == other.pc &&
+           nzcv == other.nzcv && memory == other.memory &&
+           memory_high == other.memory_high &&
+           exclusive_size == other.exclusive_size &&
+           exclusive_key == other.exclusive_key && retired == other.retired &&
+           event == other.event &&
+           (finished || (fault_address == other.fault_address &&
+                         fault_alignment == other.fault_alignment));
   }
 };
+
+/* The word after the one a run works on, from the first. */
+[[nodiscard]] constexpr std::uint32_t high_word(std::uint32_t memory) noexcept {
+  return ((memory << 7U) | (memory >> 25U)) ^ 0x1357'2468U;
+}
 
 /* Runs one program, as the executor does one block at a time, on a stepper
  * that is native (the block the compiler fuses) or single-stepping (the
  * semantic library's own reading of every instruction). `memory` is the
- * word the run works on. */
+ * word the run works on, and the word after it is derived from it. */
 [[nodiscard]] Outcome run_outcome(Fixture &fixture, Stepper &stepper,
                                   arm64::CpuState cpu, std::uint32_t memory) {
   fixture.data32(0, memory);
+  fixture.data32(4, high_word(memory));
   Outcome outcome;
   auto event = EngineEvent::continued;
   for (unsigned dispatch = 0;
@@ -1020,10 +1039,19 @@ struct Outcome final {
       outcome.first_block = stepper.executed;
     outcome.retired += stepper.executed;
   }
+  outcome.event = event;
   outcome.finished = event == EngineEvent::system_call;
+  if (!outcome.finished) {
+    outcome.fault_address = stepper.executor.fault_address();
+    outcome.fault_alignment = stepper.executor.fault_alignment();
+  }
   outcome.registers = cpu.registers;
+  outcome.pc = cpu.pc;
   outcome.nzcv = cpu.nzcv;
+  outcome.exclusive_size = cpu.exclusive_size;
+  outcome.exclusive_key = cpu.exclusive_key;
   outcome.memory = fixture.read32(0);
+  outcome.memory_high = fixture.read32(4);
   return outcome;
 }
 
@@ -1034,6 +1062,14 @@ struct Shape final {
   bool thumb{};
   std::vector<std::uint32_t> arm;
   std::vector<std::uint16_t> halves;
+  /* The program ends in its system call, not a fault. */
+  bool finishes{true};
+  /* The block holds a host load-exclusive and store-exclusive, between which
+   * no word touches memory. */
+  bool host_pair{true};
+  /* The base register r0 and the register r6, which the programs that open
+   * a reservation of their own use. */
+  std::uint32_t r0{data_base};
 };
 
 void load_program(Fixture &fixture, const Shape &shape) {
@@ -1111,13 +1147,15 @@ void fused_matches_semantic(unsigned long generation, const Shape &shape,
                   : ::uml::cpu::arm64::jit::testing::compile_a32_linked_block(
                         key, bytes);
       require(compiled.code.guest_instructions >= block);
-      require(pair_is_register_only(compiled.code.words));
+      if (shape.host_pair)
+        require(pair_is_register_only(compiled.code.words));
     }
     fixture.code32(0x100, {0xe198'4f9fU, 0xe598'5000U, arm_svc});
     const auto start = [&](const Start &state) {
       auto cpu = Fixture::task(shape.thumb);
-      cpu.registers[0] = data_base;
+      cpu.registers[0] = shape.r0;
       cpu.registers[1] = state.r1;
+      cpu.registers[6] = data_base + 128U;
       cpu.registers[2] = state.r2;
       cpu.registers[3] = 0xdead'beefU;
       cpu.nzcv = state.nzcv;
@@ -1138,7 +1176,7 @@ void fused_matches_semantic(unsigned long generation, const Shape &shape,
     for (const auto &state : starts()) {
       const auto semantic =
           run_outcome(fixture, control, start(state), state.memory);
-      require(semantic.finished);
+      require(semantic.finished == shape.finishes);
       // The host store fails now and then, as any may, and the loop goes
       // round again: such a pass is run again.
       Outcome fused;
@@ -1263,6 +1301,60 @@ void flag_setting_middles_fuse(unsigned long generation) {
   // Two of them: the second reads what the first set.
   both([](bool o) { return arm_shape({0xe292'2001U, 0xe052'2001U}, o); }, 6);
   both([](bool o) { return thumb_shape({0x3201, 0x1a52}, o); }, 6);
+}
+
+
+constexpr std::uint32_t arm_ldrexd_r2_r3 = 0xe1b0'2f9fU;
+constexpr std::uint32_t arm_ldaexd_r2_r3 = 0xe1b0'2e9fU;
+constexpr std::uint32_t arm_ldrexd_r0_r1 = 0xe1b0'0f9fU; // base is the target
+constexpr std::uint32_t arm_ldrexdne_r2_r3 = 0x11b0'2f9fU;
+constexpr std::uint32_t arm_ldrex_r5_r6 = 0xe196'5f9fU;
+
+/* LDREXD then CLREX is an atomic 64-bit load that leaves no monitor. The
+ * pair is one block of two instructions, however the address, the registers
+ * and the monitor the vCPU holds beforehand are, and every fault it meets is
+ * the single instruction's. */
+void atomic_pair_load_matches_semantic(unsigned long generation) {
+  unsigned long id = generation;
+  const auto arm = [&](std::vector<std::uint32_t> words, std::size_t block,
+                       std::uint32_t r0 = data_base, bool finishes = true) {
+    Shape shape;
+    shape.arm = std::move(words);
+    shape.finishes = finishes;
+    shape.host_pair = false;
+    shape.r0 = r0;
+    fused_matches_semantic(id, shape, block);
+    id += 2;
+  };
+  const auto thumb = [&](std::vector<std::uint16_t> halves, std::size_t block,
+                         std::uint32_t r0 = data_base, bool finishes = true) {
+    Shape shape;
+    shape.thumb = true;
+    shape.halves = std::move(halves);
+    shape.finishes = finishes;
+    shape.host_pair = false;
+    shape.r0 = r0;
+    fused_matches_semantic(id, shape, block);
+    id += 2;
+  };
+  arm({arm_ldrexd_r2_r3, arm_clrex, arm_svc}, 2);
+  arm({arm_ldaexd_r2_r3, arm_clrex, arm_svc}, 2);
+  arm({arm_ldrexd_r0_r1, arm_clrex, arm_svc}, 2);
+  // A monitor of the vCPU's own, opened before and ended by the pair.
+  arm({arm_ldrex_r5_r6, arm_ldrexd_r2_r3, arm_clrex, arm_svc}, 1);
+  // Under a condition, or with no CLREX after it, it is the helper's.
+  arm({arm_ldrexdne_r2_r3, arm_clrex, arm_svc}, 1);
+  arm({arm_ldrexd_r2_r3, arm_mov_r1_1, arm_svc}, 1);
+  thumb({0xe8d0, 0x237f, 0xf3bf, 0x8f2f, 0xdf00}, 2);
+  thumb({0xe8d0, 0x23ff, 0xf3bf, 0x8f2f, 0xdf00}, 2);
+  thumb({0xe8d0, 0x017f, 0xf3bf, 0x8f2f, 0xdf00}, 2);
+  // Not doubleword aligned, and not mapped: the faults of the single
+  // instruction, with the registers it leaves.
+  arm({arm_ldrexd_r2_r3, arm_clrex, arm_svc}, 0, data_base + 4U, false);
+  arm({arm_ldrexd_r2_r3, arm_clrex, arm_svc}, 0, data_base + 1U, false);
+  arm({arm_ldrexd_r2_r3, arm_clrex, arm_svc}, 0, 0x6000'0000U, false);
+  thumb({0xe8d0, 0x237f, 0xf3bf, 0x8f2f, 0xdf00}, 0, data_base + 4U, false);
+  thumb({0xe8d0, 0x237f, 0xf3bf, 0x8f2f, 0xdf00}, 0, 0x6000'0000U, false);
 }
 
 /* A CLREX ends its block: the vCPU's reservation is over, so the executor
@@ -1392,6 +1484,7 @@ int main() {
   monitor_ends_as_a_whole(0x1a32'0490);
   clrex_ends_its_block(0x1a32'0491);
   flag_setting_middles_fuse(0x1a32'1000);
+  atomic_pair_load_matches_semantic(0x1a32'2000);
   tracked_variant_fuses_the_run(0x1a32'0492, false);
   tracked_variant_fuses_the_run(0x1a32'0493, true);
   tracked_variant_has_the_blocks_stores(0x1a32'0494);
