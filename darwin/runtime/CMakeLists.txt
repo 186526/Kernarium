@@ -111,6 +111,10 @@ uml_declare_architecture_target(uml_runtime_session_record runtime)
 target_include_directories(uml_runtime_session_record PUBLIC
     ${PROJECT_SOURCE_DIR}/darwin
     ${PROJECT_SOURCE_DIR}/darwin/runtime)
+# The line about the process's signing reads its entitlements through
+# CoreFoundation.
+target_link_libraries(uml_runtime_session_record PUBLIC
+    "-framework CoreFoundation")
 
 # The stall record: the classification of the vCPU carriers' samples into
 # events and the text of the session record's stall slot. It reads no clock

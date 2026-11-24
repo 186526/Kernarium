@@ -152,6 +152,38 @@ kernarium_launch_memory_set kernarium_runtime_loader_maximum_memory_set(void);
  * none of even the smallest guest: nothing is admitted. The settings' ruler
  * ends here at most. */
 uint32_t kernarium_runtime_loader_guest_memory_ceiling_mib(void);
+/* What the process's signing and the system's measurements say of the two
+ * capabilities an iOS application needs to hold a virtual machine's memory,
+ * Increased Memory Limit and Extended Virtual Addressing
+ * (darwin/platform/apple/os_process_entitlements.hpp). The status fields are a
+ * KERNARIUM_ENTITLEMENT_STATUS_ value, the key fields a KERNARIUM_ENTITLEMENT_KEY_
+ * value; the figures are the readings the status was decided from, in bytes. */
+#define KERNARIUM_ENTITLEMENT_STATUS_NOT_APPLICABLE 0
+#define KERNARIUM_ENTITLEMENT_STATUS_PRESENT 1
+#define KERNARIUM_ENTITLEMENT_STATUS_MISSING 2
+#define KERNARIUM_ENTITLEMENT_STATUS_UNKNOWN 3
+#define KERNARIUM_ENTITLEMENT_KEY_UNREADABLE 0
+#define KERNARIUM_ENTITLEMENT_KEY_ABSENT 1
+#define KERNARIUM_ENTITLEMENT_KEY_PRESENT 2
+typedef struct kernarium_memory_entitlements {
+    uint8_t increased_memory_limit;
+    uint8_t extended_virtual_addressing;
+    uint8_t increased_memory_limit_key;
+    uint8_t extended_virtual_addressing_key;
+    /* Nonzero when `largest_free_address_bytes` was measured. */
+    uint8_t largest_free_address_known;
+    uint64_t physical_memory_bytes;
+    uint64_t memory_limit_bytes;
+    uint64_t max_address_bytes;
+    uint64_t largest_free_address_bytes;
+} kernarium_memory_entitlements;
+
+/* Reads this process's two capabilities once, at the first call, before any
+ * run has reserved a window of its own, and answers the same reading for the
+ * life of the process. Only an iOS application on a device is read: the
+ * Simulator, a macOS process and an iOS application on a Mac answer not
+ * applicable at once. A device's reading is logged to stderr as one line. */
+kernarium_memory_entitlements kernarium_runtime_loader_memory_entitlements(void);
 /* 1 when a run starts a guest of `memory_mib` MiB on this host, 0 when it is
  * refused: the sizes from the range's minimum through the ceiling above in
  * its steps, none where the ceiling is zero. Every size the settings offer is

@@ -263,6 +263,29 @@
         }
       }
     },
+    "Android gets less memory on this %@, and iOS is more likely to close Andarium while it runs." : {
+      "comment" : "The text of Home's notice that this copy of Andarium was installed without Increased Memory Limit. The argument is the device kind (iPhone or iPad).",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この%@では、Androidが使えるメモリが少なくなり、実行中にiOSがAndariumを終了する可能性が高くなります。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在此%@上，Android可用的内存较少，运行时iOS更有可能关闭Andarium。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在此%@上，Android可用的記憶體較少，執行時iOS更有可能關閉Andarium。"
+          }
+        }
+      }
+    },
     "Android ran out of graphics memory" : {
       "localizations" : {
         "ja" : {
@@ -605,6 +628,29 @@
         }
       }
     },
+    "How to fix" : {
+      "comment" : "The button of Home's notice about a missing capability; it opens the project's notes on sideloading.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "対処方法"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "如何解决"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "如何解決"
+          }
+        }
+      }
+    },
     "If an app looks broken, swipe it away in Recents and open it again." : {
       "comment" : "Recents is Android's list of recent apps inside the virtual machine; use the virtual machine's own name for it.",
       "localizations" : {
@@ -624,6 +670,52 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "如果應用程式顯示異常，請在「最近使用的應用程式」中將其滑掉，然後重新開啟。"
+          }
+        }
+      }
+    },
+    "Installed without %@" : {
+      "comment" : "The title of Home's notice that this copy of Andarium was installed without one of the two capabilities its memory needs. The argument is Apple's English name of the capability, kept in every language.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@なしでインストールされています"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "安装时缺少%@"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "安裝時缺少%@"
+          }
+        }
+      }
+    },
+    "Installed without two memory capabilities" : {
+      "comment" : "The title of Home's notice that this copy of Andarium was installed without both capabilities its memory needs.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "メモリに関する2つの機能なしでインストールされています"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "安装时缺少两项内存功能"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "安裝時缺少兩項記憶體功能"
           }
         }
       }
@@ -811,6 +903,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "需要A14或更新的晶片"
+          }
+        }
+      }
+    },
+    "Opens the sideloading notes on GitHub." : {
+      "comment" : "The VoiceOver hint of the How to fix button.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "GitHubでサイドロードの説明を開きます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在GitHub上打开旁加载说明。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在GitHub上打開側載說明。"
           }
         }
       }
@@ -1040,6 +1155,52 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "此檔案中沒有應用程式。請選擇包含應用程式的.apk、.apks、.xapk或.apkm檔案。"
+          }
+        }
+      }
+    },
+    "This %@ limits the virtual machine to a small amount of memory and may stop it from starting. Enabling it needs a paid Apple Developer account or certificate." : {
+      "comment" : "The text of Home's notice that this copy of Andarium was installed without Extended Virtual Addressing. The argument is the device kind (iPhone or iPad); \"it\" is the capability named in the title.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この%@では、仮想マシンが使えるメモリが少量に制限され、起動できなくなることがあります。有効にするには、有料のApple Developerアカウントまたは証明書が必要です。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此%@将虚拟机限制在少量内存内，并可能导致虚拟机无法启动。启用它需要付费的Apple开发者账户或证书。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此%@將虛擬機器限制在少量記憶體內，並可能導致虛擬機器無法啟動。啟用它需要付費的Apple開發者帳號或憑證。"
+          }
+        }
+      }
+    },
+    "This %@ limits the virtual machine to a small amount of memory, and iOS is more likely to close Andarium while it runs." : {
+      "comment" : "The text of Home's notice that this copy of Andarium was installed without both capabilities its memory needs. The argument is the device kind (iPhone or iPad).",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この%@では、仮想マシンが使えるメモリが少量に制限され、実行中にiOSがAndariumを終了する可能性が高くなります。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此%@将虚拟机限制在少量内存内，运行时iOS更有可能关闭Andarium。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此%@將虛擬機器限制在少量記憶體內，執行時iOS更有可能關閉Andarium。"
           }
         }
       }

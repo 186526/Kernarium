@@ -51,6 +51,9 @@ nonisolated struct SendFeedbackInformation: Equatable, Sendable {
     var boot: Boot?
     /// The free space as the application shows it.
     var freeSpaceBytes: UInt64
+    /// Whether this installation was signed with Increased Memory Limit and
+    /// Extended Virtual Addressing, as the loader read it at launch.
+    var memoryEntitlements = MemoryEntitlements.notApplicable
     var thermalState: String
     /// Settings' "When hot": on limits the frame rate while the device is hot,
     /// off tells Android nothing of the heat.
@@ -92,6 +95,7 @@ nonisolated struct SendFeedbackInformation: Equatable, Sendable {
             lines.append(line)
         }
         lines.append("Free space: \(Formats.size(bytes: freeSpaceBytes))")
+        lines.append(memoryEntitlements.reportLine)
         lines.append("Thermal state: \(thermalState)")
         lines.append("Frame rate limit when hot: \(HeatLimitWords.state(isOn: heatLimitOn))")
         return lines.map(Self.oneLine)
