@@ -4,14 +4,13 @@ import XCTest
 /// Home's AOT row in the Simulator preview: shown, between "120 Hz" and JIT in
 /// the Performance section, in a build that carries the translated-code
 /// framework (the preview plays one with `-screen home-aot`), absent from one
-/// that does not (`home`), on by default, turned off and on again, and dimmed
-/// with its reason while the next start runs on the JIT engine, which does not
-/// use the translated code.
+/// that does not (`home`), on by default, turned off and on again, and working
+/// the same while the next start runs on the JIT engine, which uses the
+/// translated code as gadgets do.
 final class TranslatedLibrariesUITests: XCTestCase {
     private static let identifier = "home-aot-switch"
     private static let title = "AOT"
     private static let note = "Translated system libraries run faster. Turn off only to troubleshoot."
-    private static let jitNote = "Not used while JIT is on."
 
     override func setUp() {
         continueAfterFailure = false
@@ -105,7 +104,6 @@ final class TranslatedLibrariesUITests: XCTestCase {
         // VoiceOver reads the title and then the note, both as the label.
         XCTAssertEqual(toggle.label, "\(Self.title), \(Self.note)", "the switch's label is \(toggle.label)")
         XCTAssertTrue(text(Self.note, in: app).exists, "the note under the title is missing")
-        XCTAssertFalse(text(Self.jitNote, in: app).exists, "the JIT line shows while JIT is off")
 
         turn(toggle, to: "0", "a tap did not turn AOT off")
         turn(toggle, to: "1", "a tap did not turn it back on")
@@ -142,7 +140,6 @@ final class TranslatedLibrariesUITests: XCTestCase {
         let toggle = app.switches[Self.identifier].firstMatch
         reveal(toggle, in: app)
         XCTAssertEqual(value(toggle), "0")
-        XCTAssertFalse(text(Self.jitNote, in: app).exists)
     }
 
     @MainActor
@@ -154,29 +151,22 @@ final class TranslatedLibrariesUITests: XCTestCase {
     }
 
     @MainActor
-    func testWhileTheNextStartRunsOnTheJitTheRowIsDimmedAndSaysWhy() {
+    func testWhileTheNextStartRunsOnTheJitTheRowWorksAsItDoesOnGadgets() {
         let app = launch("home-aot-jit")
         let toggle = app.switches[Self.identifier].firstMatch
         reveal(toggle, in: app)
-        XCTAssertTrue(text(Self.jitNote, in: app).waitForExistence(timeout: 10), "no word says AOT is not used")
-        XCTAssertFalse(text(Self.note, in: app).exists, "the note shows beside the reason")
-        // The reason is heard with the title, not as a hint that hints-off drops.
-        XCTAssertEqual(toggle.label, "\(Self.title), \(Self.jitNote)", "the dimmed switch's label is \(toggle.label)")
-        // A touch on the dimmed switch changes nothing.
-        tapControl(of: toggle)
-        Thread.sleep(forTimeInterval: 1)
-        XCTAssertEqual(value(toggle), "1", "the switch worked while the start runs on the JIT")
-
-        // Turning JIT off hands the start to the engine that uses them.
+        // The screen has the JIT on and a debugger attached, so the next start
+        // runs on it; the row says what it says with the JIT off.
         let jit = app.switches["JIT"].firstMatch
-        reveal(jit, in: app)
-        turn(jit, to: "0", "JIT did not turn off")
-        let gone = expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: text(Self.jitNote, in: app))
-        wait(for: [gone], timeout: 10)
-        XCTAssertTrue(text(Self.note, in: app).waitForExistence(timeout: 10), "the note did not come back")
-        XCTAssertEqual(toggle.label, "\(Self.title), \(Self.note)", "the label did not follow: \(toggle.label)")
-        // The switch works again. Home's notes changed with the JIT's, so the row is brought clear of Start again.
-        reveal(toggle, in: app)
-        turn(toggle, to: "0", "the switch stayed dimmed after JIT went off")
+        XCTAssertEqual(value(jit), "1", "the JIT is not on in this screen")
+        XCTAssertTrue(text(Self.note, in: app).waitForExistence(timeout: 10), "the note is missing while JIT is on")
+        XCTAssertEqual(toggle.label, "\(Self.title), \(Self.note)", "the switch's label is \(toggle.label)")
+        XCTAssertTrue(toggle.isEnabled, "the switch is dimmed while the start runs on the JIT")
+        XCTAssertEqual(value(toggle), "1", "AOT starts on with the JIT on")
+
+        // The switch turns off and on again with the JIT on.
+        turn(toggle, to: "0", "a tap did not turn AOT off while the start runs on the JIT")
+        turn(toggle, to: "1", "a tap did not turn it back on while the start runs on the JIT")
+        XCTAssertEqual(value(jit), "1", "the AOT switch changed the JIT row")
     }
 }

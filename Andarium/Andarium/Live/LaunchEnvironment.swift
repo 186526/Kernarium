@@ -92,6 +92,24 @@ nonisolated enum HighRefreshLaunch {
     }
 }
 
+/// The state of Home's AOT row a harness launch states for its run
+/// (`ANDARIUM_AOT`): "1" starts Android with the translated libraries and "0"
+/// without them, whatever the person chose; anything else is no setting. It
+/// is how a device run measures an engine with and without them, since the
+/// runner passes only `KERNARIUM_` and `ANDARIUM_` names. The stored choice
+/// stays as it is (`TranslatedLibrariesPreference.launch`).
+nonisolated enum TranslatedLibrariesLaunch {
+    static let environmentName = "ANDARIUM_AOT"
+
+    static func stated(in environment: [String: String]) -> Bool? {
+        switch environment[environmentName] {
+        case "1"?: true
+        case "0"?: false
+        default: nil
+        }
+    }
+}
+
 /// A harness launch's silent phone (`ANDARIUM_HAPTICS=0`): for that launch the
 /// device plays none of the guest's haptics, as it does while the person's
 /// Haptics switch is off, and the stored switch stays as it is. Anything else
@@ -187,6 +205,7 @@ extension AppEntry {
             && ThermalOverride.stated(in: environment) == nil
             && HeatLimitLaunch.stated(in: environment) == nil
             && HighRefreshLaunch.stated(in: environment) == nil
+            && TranslatedLibrariesLaunch.stated(in: environment) == nil
             && !InputProbeLaunch.requested(in: environment)
             && !CompassReadoutLaunch.requested(in: environment)
             && environment[OldAppsProbeLaunch.environmentName] == nil
@@ -195,7 +214,8 @@ extension AppEntry {
     }
 
     /// How Home's AOT row begins for a launch: the person's last choice for
-    /// their own launch, and on, keeping nothing, for every launch
+    /// their own launch, as stated for a launch that states it
+    /// (`ANDARIUM_AOT`), and on, keeping nothing, for every other launch
     /// `isPersonsLaunch` refuses, so that a harness whose only mark is an
     /// environment value (the JIT's, the thermal state's) never inherits the
     /// person's choice or stores a change.
@@ -203,7 +223,9 @@ extension AppEntry {
         overrides: LaunchOverrides, environment: [String: String],
         preference: TranslatedLibrariesPreference = TranslatedLibrariesPreference()
     ) -> TranslatedLibrariesPreference.Launch {
-        preference.launch(automated: !isPersonsLaunch(overrides: overrides, environment: environment))
+        preference.launch(
+            automated: !isPersonsLaunch(overrides: overrides, environment: environment),
+            stated: TranslatedLibrariesLaunch.stated(in: environment))
     }
 
     /// How the closed side keys begin for a launch: what the person kept for

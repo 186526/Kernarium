@@ -806,6 +806,142 @@ def cross_functions() -> tuple[tuple[int, int], ...]:
                  for index in range(len(cross_rows())))
 
 
+# ---- a run of instructions the engine runs ---------------------------------
+# A function of consecutive Advanced SIMD structure loads off the stack
+# pointer, which rewritten code leaves to the engine, and a RET. An entry at
+# a load ends at once and retires nothing; the engine runs the load and the
+# next entry is the next load, so one dispatch makes an entry for each load
+# of the run. The differential test checks that a series of entries is cut
+# off at its cap, not left to run to the end of the function.
+SERIES_AT = TEXT + 0x2200
+SERIES_STEPS = 40
+
+
+def series_code() -> dict[int, int]:
+    word = simd_multi(True, 1, 7, 0, 31, 0)
+    code = {SERIES_AT + 4 * index: word for index in range(SERIES_STEPS)}
+    code[SERIES_AT + 4 * SERIES_STEPS] = RET
+    return code
+
+
+def series_functions() -> tuple[tuple[int, int], ...]:
+    return ((SERIES_AT, 4 * (SERIES_STEPS + 1)),)
+
+
+# ---- exits that the executor's own boundary decides --------------------------
+# A system call between two additions, and a write of the FPCR followed by a
+# floating-point addition: the first leaves rewritten code by an exit of its
+# own and the executor reports the call, the second changes what the next
+# instruction may trap on. The differential starts cases at both, and the
+# JIT host's rows (the retired count at the call, the trap enables read again
+# after a step) at their addresses.
+SVC_STEP_AT = TEXT + 0x2400
+FPCR_AT = TEXT + 0x2440
+ADD_X0_X0_1 = 0x91000400
+ADD_X0_X0_2 = 0x91000800
+MSR_FPCR_X1 = 0xd51b4401
+FADD_D0_D0_D1 = 0x1e612800
+
+
+def boundary_code() -> dict[int, int]:
+    code: dict[int, int] = {}
+    for at, words in ((SVC_STEP_AT, (ADD_X0_X0_1, SVC, ADD_X0_X0_2, RET)),
+                      (FPCR_AT, (MSR_FPCR_X1, FADD_D0_D0_D1, RET))):
+        for index, word in enumerate(words):
+            code[at + 4 * index] = word
+    return code
+
+
+def boundary_functions() -> tuple[tuple[int, int], ...]:
+    return ((SVC_STEP_AT, 16), (FPCR_AT, 12))
+
+
+# A covered addition, and then words that rewritten code leaves to the engine
+# (structure loads off the stack pointer): an entry at the addition retires it
+# and leaves at the first load, which the host then has to run as a block of
+# its own. The block is as long as one can be (64 words with the addition), so
+# that its compilation outgrows the arena and allocates; the differential test
+# fails each of those allocations, and a stack pointer that maps nothing makes
+# the block fault when it does run.
+STEPFAIL_AT = TEXT + 0x2500
+STEPFAIL_LOADS = 62
+
+
+def stepfail_code() -> dict[int, int]:
+    word = simd_multi(True, 1, 7, 0, 31, 0)
+    code = {STEPFAIL_AT: ADD_X0_X0_1}
+    for index in range(STEPFAIL_LOADS):
+        code[STEPFAIL_AT + 4 * (1 + index)] = word
+    code[STEPFAIL_AT + 4 * (1 + STEPFAIL_LOADS)] = RET
+    return code
+
+
+def stepfail_functions() -> tuple[tuple[int, int], ...]:
+    return ((STEPFAIL_AT, 4 * (2 + STEPFAIL_LOADS)),)
+
+
+# A step that ends in a direct branch to a block the JIT may have linked it to:
+# a covered addition, a structure load off the stack pointer (left to the
+# engine) and a branch to LINK_NEXT, a function of its own that adds and loads
+# the same way and returns. A call that resolves the step runs the block at
+# the load and ends at LINK_NEXT, whatever the block's link to it says.
+LINK_AT = TEXT + 0x2700
+LINK_NEXT = TEXT + 0x2720
+LINK_CODE = {LINK_AT: ADD_X0_X0_1,
+             LINK_AT + 4: simd_multi(True, 1, 7, 0, 31, 0),
+             LINK_AT + 8: b(LINK_AT + 8, LINK_NEXT),
+             LINK_AT + 12: RET,
+             LINK_NEXT: 0x91000800,             # add x0, x0, #2
+             LINK_NEXT + 4: simd_multi(True, 1, 7, 0, 31, 0),
+             LINK_NEXT + 8: RET}
+LINK_FUNCTIONS = ((LINK_AT, 16), (LINK_NEXT, 12))
+
+
+# An exclusive pair the JIT does not fuse (ldxr w3, [x2]; csel; stxr w4, w5,
+# [x2]: the engine opens a software reservation and the pair's store checks
+# it) and a plain 64-bit store through x2 that rewritten code does inline. The
+# differential test holds the first open between its words, stores with the
+# second from another vCPU and reads w4 at the end.
+EXCL_AT = TEXT + 0x2620
+EXCL_UNFUSED = EXCL_AT
+EXCL_STORE = EXCL_AT + 0x20
+EXCL_CODE = {EXCL_UNFUSED: 0x885f7c43,          # ldxr w3, [x2]
+             EXCL_UNFUSED + 4: 0x1a830065,      # csel w5, w3, w3, eq
+             EXCL_UNFUSED + 8: 0x88047c45,      # stxr w4, w5, [x2]
+             EXCL_UNFUSED + 12: RET,
+             EXCL_STORE: 0xf9000041,            # str x1, [x2]
+             EXCL_STORE + 4: RET}
+EXCL_FUNCTIONS = ((EXCL_UNFUSED, 16), (EXCL_STORE, 8))
+
+
+# A counted loop (x0 iterations of `sub; cbz; b`, 3 * x0 - 1 instructions) that
+# ends at a structure load off the stack pointer, which rewritten code leaves
+# to the engine, followed by a nop and 63 additions to x1 and a return. The
+# loop, the load and the additions are three functions with a word between
+# each (functions whose unwind ranges touch are one), so that each pass of the
+# loop pays 3 and the load pays 1: a charge point pays the run up to the next
+# one, and a branch to a charge point does not pay what follows it. With x0
+# set so that the loop uses up an entry's budget, the JIT host's step is the
+# block at the load: the load and the 63 instructions after it are the longest
+# block the JIT builds (64), and they run after the budget is spent. The
+# differential test counts what one dispatch ran against the stated bound.
+LATE_AT = TEXT + 0x2800
+LATE_LOAD = LATE_AT + 16
+LATE_ADDS = 63
+LATE_AFTER = LATE_LOAD + 8
+LATE_CODE = {LATE_AT: 0xd1000400,                  # sub x0, x0, #1
+             LATE_AT + 4: 0xb4000060,              # cbz x0, LATE_LOAD
+             LATE_AT + 8: b(LATE_AT + 8, LATE_AT),
+             LATE_AT + 12: NOP,
+             LATE_LOAD: simd_multi(True, 1, 7, 0, 31, 0),
+             LATE_LOAD + 4: NOP}
+for _index in range(LATE_ADDS):
+    LATE_CODE[LATE_AFTER + 4 * _index] = 0x91000421    # add x1, x1, #1
+LATE_CODE[LATE_AFTER + 4 * LATE_ADDS] = RET
+LATE_FUNCTIONS = ((LATE_AT, 12), (LATE_LOAD, 4),
+                  (LATE_AFTER, 4 * (LATE_ADDS + 1)))
+
+
 # A crossing load on the last word of a text page, whose next instruction is
 # the first word of the next page: the host refuses to perform it, so that
 # page's own state is seen (the differential maps that page with other bytes
@@ -936,6 +1072,9 @@ def eh_frame() -> bytes:
                         hammer_functions() + mops_functions() +
                         simd_functions() + pair_functions() +
                         reserved_functions() + cross_functions() +
+                        series_functions() + boundary_functions() +
+                        stepfail_functions() + EXCL_FUNCTIONS + LINK_FUNCTIONS +
+                        LATE_FUNCTIONS +
                         ((LASTWORD_AT, 16),) + SVC_FUNCTIONS +
                         COUNT_FUNCTIONS + BOUND_FUNCTIONS +
                         CYCLE_FUNCTIONS):
@@ -982,6 +1121,14 @@ def build() -> bytes:
     if CROSS_AT + len(cross_rows()) * CROSS_STEP > TEXT + TEXT_PAGES * PAGE:
         raise ValueError("the page-crossing rows run out of their page")
     for address, word in cross_code().items():
+        struct.pack_into("<I", text, address - TEXT, word)
+    if SERIES_AT + 4 * (SERIES_STEPS + 1) > EDGES["fall"]:
+        raise ValueError("the series of steps runs into the edges")
+    for address, word in series_code().items():
+        struct.pack_into("<I", text, address - TEXT, word)
+    for address, word in boundary_code().items():
+        struct.pack_into("<I", text, address - TEXT, word)
+    for address, word in {**stepfail_code(), **EXCL_CODE, **LINK_CODE, **LATE_CODE}.items():
         struct.pack_into("<I", text, address - TEXT, word)
     for address, word in LASTWORD_CODE.items():
         struct.pack_into("<I", text, address - TEXT, word)

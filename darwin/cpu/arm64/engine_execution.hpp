@@ -75,6 +75,21 @@ struct A64Entry : EntryDefaults {
 	}
 };
 
+/* A64 blocks with the ahead-of-time step (cpu/arm64/aot) in front of each, for
+ * an executor with run_aot_block: the engine picks this entry or A64Entry once
+ * per run, from the executor's aot_selected(). */
+struct AotEntry : A64Entry {
+	template<typename Executor>
+	[[nodiscard]] static EngineEvent run_block(
+		Executor &executor, CpuState &cpu,
+		::uml::memory::StaticGuestMemory &memory,
+		unsigned long generation, std::size_t &instructions)
+	{
+		return executor.run_aot_block(
+			cpu, memory, generation, instructions);
+	}
+};
+
 /* The AArch32 entry of an engine whose executor runs blocks of A32 and T32
  * code (the gadget engine's run_a32_block).  The only alignment fault left
  * is an A32 target with bit 1 set, whose address is the PC the key names. */

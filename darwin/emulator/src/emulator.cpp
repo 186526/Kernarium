@@ -726,7 +726,22 @@ public:
 				.id = prepared.aot_release_id,
 				.manifest_sha256 = prepared.aot_manifest_sha256,
 				.system_sha256 = prepared.aot_system_sha256};
-			if (!::uml::runtime::select_aot(prepared.aot,
+			/* A JIT run's cache budget must fund the component's tables as
+			 * well as the JIT's caches (the geometry takes them out of the
+			 * budget, and the memory a device prepared for it fits): where
+			 * it cannot, the run is the JIT's alone, and a launch that
+			 * insists on the component does not start. */
+			auto aot = prepared.aot;
+			if (runtime_.execution_engine() ==
+				    ::uml::runtime::ExecutionEngine::jit &&
+			    !::uml::runtime::translation_cache_funds_aot(
+				    prepared.jit_cache_budget, prepared.guest_cpus,
+				    prepared.jit_executor_cache_budget)) {
+				if (aot == ::uml::runtime::AotSelection::on)
+					return -UML_EMULATOR_UNSUPPORTED;
+				aot = ::uml::runtime::AotSelection::off;
+			}
+			if (!::uml::runtime::select_aot(aot,
 				    prepared.aot_release_stated ? &release : nullptr))
 				return -UML_EMULATOR_UNSUPPORTED;
 		}

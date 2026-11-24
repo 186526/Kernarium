@@ -69,6 +69,9 @@ JitExecutor::Implementation::Implementation(
   // allocation and publication-registry bookkeeping in every build flavor.
   static_assert(sizeof(Implementation) <= sizeof(Tlb) + 48U * 1024U);
   tlb_.unaligned_atomics = host_capabilities_.has(ArmFeature::lse2);
+#if UML_AOT
+  aot_selected_ = ::uml::cpu::arm64::aot::enabled();
+#endif
 #if UML_JIT_RUNTIME_DIAGNOSTICS
   cache_validation_diagnostics_.direct_link_table_capacity =
       links_.capacity();
@@ -216,6 +219,22 @@ Event JitExecutor::run_block(CpuState &cpu, StaticGuestMemory &memory,
     return Event::fatal;
   }
   return implementation_->run_block(cpu, memory, generation, executed);
+}
+
+#if UML_AOT
+Event JitExecutor::run_aot_block(CpuState &cpu, StaticGuestMemory &memory,
+                                 unsigned long generation,
+                                 std::size_t &executed) {
+  if (implementation_ == nullptr) {
+    executed = 0;
+    return Event::fatal;
+  }
+  return implementation_->run_aot_block(cpu, memory, generation, executed);
+}
+#endif
+
+bool JitExecutor::aot_selected() const noexcept {
+  return implementation_ != nullptr && implementation_->aot_selected();
 }
 
 bool JitExecutor::preempted() const noexcept {

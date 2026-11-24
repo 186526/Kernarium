@@ -322,7 +322,8 @@ struct AppEntry {
         case "home-aot-off":
             model.translatedLibrariesOn = false
         case "home-aot-jit":
-            // JIT is on and a debugger is attached, so the next start runs on it.
+            // JIT is on and a debugger is attached, so the next start runs on it;
+            // the AOT row is the same as with JIT off.
             model.jitOn = true
         case "home-jit":
             model.jitOn = true

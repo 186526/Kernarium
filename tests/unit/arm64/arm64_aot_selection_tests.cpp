@@ -11,6 +11,7 @@
 #include "cpu/aot_selection.hpp"
 #include "cpu/arm64/aot/aot_runtime.hpp"
 #include "cpu/arm64/gadgets/executor.hpp"
+#include "cpu/engine_factory.hpp"
 
 #include <spawn.h>
 #include <sys/wait.h>
@@ -375,6 +376,41 @@ int a_new_session_after_an_off_start_still_checks_the_release()
 	return 0;
 }
 
+/* The runtime reaches the component through the engine factory, whichever
+ * engine runs, so the factory must carry the build's own choice: a factory
+ * compiled without the component would keep it off for every launch. */
+int the_factory_selects_the_component()
+{
+	const auto release = same_release();
+	require(uml::cpu::select_aot(AotSelection::automatic, &release));
+	require(aot::enabled());
+	return 0;
+}
+
+int the_factory_refuses_a_release_the_blob_does_not_fit()
+{
+	const auto other = other_id();
+	require(!uml::cpu::select_aot(AotSelection::on, &other));
+	require(uml::cpu::select_aot(AotSelection::automatic, &other));
+	require(!aot::enabled());
+	return 0;
+}
+
+int the_factory_ends_a_session_and_puts_a_choice_back()
+{
+	const auto release = same_release();
+	require(uml::cpu::select_aot(AotSelection::off, &release));
+	require(!aot::enabled());
+	const int off = uml::cpu::aot_choice();
+	require(off == aot::choice());
+	uml::cpu::end_aot_session();
+	require(uml::cpu::select_aot(AotSelection::on, &release));
+	require(aot::enabled());
+	uml::cpu::restore_aot_choice(off);
+	require(!aot::enabled());
+	return 0;
+}
+
 /* A blob of two libraries of two text pages each, laid out the way
  * tools/aot/rewrite.py lays one out: the header, the library records, ENTER,
  * a unit of 16 KiB for each library holding its entry table and stored page
@@ -568,6 +604,11 @@ const Case cases[]{
 	{"new_session_after_off_checks_other_manifest", nullptr,
 		a_new_session_after_an_off_start_still_checks_the_release<
 			other_manifest>},
+	{"factory_selects", nullptr, the_factory_selects_the_component},
+	{"factory_refuses_another_release", nullptr,
+		the_factory_refuses_a_release_the_blob_does_not_fit},
+	{"factory_ends_a_session_and_restores", nullptr,
+		the_factory_ends_a_session_and_puts_a_choice_back},
 };
 
 int run_child(const Case &test)

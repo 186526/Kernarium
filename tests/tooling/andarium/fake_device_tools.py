@@ -22,7 +22,8 @@ failure: ADB (``never-ready``), CONSOLE (``silent`` after power off), AUTH
 LOCKED. ``FAKE_LAUNCH_STATES`` lists the launch state of each ``am start -W``
 in order (COLD when the list ends or names none): HOT prints no
 ``Displayed`` line, as a launch that resumes a running activity does on the
-guest, and NONE prints no ``LaunchState`` line. ``FAKE_START_AFTER=TOOL:OTHER``
+guest, NONE prints no ``LaunchState`` line, and NOMARK reports COLD but logs
+no ``Displayed`` line. ``FAKE_START_AFTER=TOOL:OTHER``
 holds TOOL (``launch`` or ``iproxy``) back until OTHER has recorded itself,
 which fixes the order two concurrently started processes appear in
 ``commands.jsonl``; without it that order is the scheduler's. Nothing here
@@ -272,19 +273,28 @@ def adb(arguments: list[str]) -> int:
         (STATE / "pushed" / pathlib.PurePosixPath(arguments[2]).name
          ).write_bytes(source.read_bytes())
     elif command == "logcat":
-        if "-d" in arguments:
-            launches = (STATE / "launched").read_text().splitlines() \
-                if (STATE / "launched").exists() else []
-            for launch in launches:
+        launched = STATE / "launched"
+        launches = launched.read_text().splitlines() if launched.exists() else []
+        cleared = STATE / "logcat-cleared"
+        if "-c" in arguments:
+            # The log starts again after the launches so far.
+            cleared.write_text(str(len(launches)))
+        elif "-d" in arguments:
+            skip = int(cleared.read_text()) if cleared.exists() else 0
+            for launch in launches[skip:]:
                 component, state = launch.split()
                 package = component.split("/", 1)[0]
                 text = LOGCAT.format(
                     component=component, displayed=f"{package}/.Main")
-                if state == "HOT":
+                if state in ("HOT", "NOMARK"):
                     # A resumed activity is started but never "displayed".
                     text = "".join(line for line in text.splitlines(True)
                                    if "Displayed" not in line)
                 sys.stdout.write(text)
+        elif "-g" in arguments:
+            for buffer in ("main", "system", "crash"):
+                print(f"{buffer}: ring buffer is 256 KiB (254 KiB consumed), "
+                      "max entry 5120 B, max payload 4068 B")
     elif command == "shell":
         return shell(arguments[1])
     return 0
@@ -376,7 +386,7 @@ def shell(text: str) -> int:
             print(f"Stopping: {component.split('/', 1)[0]}")
         print("Status: ok")
         if state != "NONE":
-            print(f"LaunchState: {state}")
+            print(f"LaunchState: {'COLD' if state == 'NOMARK' else state}")
         print("TotalTime: 321")
     elif text == "date +%s.%N":
         print("200.000")

@@ -44,11 +44,15 @@ struct Stats final {
 	std::uint64_t refill_failures{};
 	std::uint64_t cross_hits{};
 	std::uint64_t cross_misses{};
-	std::array<std::uint64_t, 5> refusals{};
+	std::array<std::uint64_t, 6> refusals{};
 	/* Instructions the largest single entry ran (measured by counting each
 	 * one, not estimated from the budget) and nanoseconds spent verifying
 	 * instances. */
 	std::uint64_t max_retired{};
+	/* The most entries one dispatch's series took, and the most budget a
+	 * series used up (instructions in a counting build, steps included). */
+	std::uint64_t max_series_entries{};
+	std::uint64_t max_series_instructions{};
 	std::uint64_t verify_nanos{};
 	/* Instructions the engine ran for rewritten code, and the nanoseconds
 	 * that took in all (the engine's side of a step, entry to return). */
@@ -134,7 +138,7 @@ struct Stats final {
 };
 
 /* Why the engine, not rewritten code, ran the block of a dispatch: an
- * instruction the dispatcher would enter was not entered. The first five are
+ * instruction the dispatcher would enter was not entered. The first six are
  * the refusals and the retry rule of the executor, the next seven what the
  * binder's lookup answered (FindResult), then an entry that retired nothing. */
 enum class EngineReason : unsigned {
@@ -144,6 +148,7 @@ enum class EngineReason : unsigned {
 	sp_misaligned,
 	fp_environment,
 	short_entry,
+	store_tracking,
 	not_ready,
 	uncovered,
 	poisoned,
@@ -163,8 +168,11 @@ enum class EngineReason : unsigned {
 void note_engine_dispatch(const Binder &binder, unsigned long generation,
 	std::uint64_t pc, EngineReason reason) noexcept;
 void note_engine_run(std::uint64_t instructions) noexcept;
-/* A dispatch ended: how many lookups it made and how many entries it took. */
-void note_dispatch(unsigned finds, unsigned enters) noexcept;
+/* A dispatch ended: how many lookups it made, how many entries it took and
+ * the budget those entries and the engine's steps in it used up (instructions
+ * in a counting build). */
+void note_dispatch(unsigned finds, unsigned enters,
+	std::uint64_t instructions) noexcept;
 /* The reason the last lookup of this thread that found no entry gave. */
 [[nodiscard]] EngineReason find_reason() noexcept;
 

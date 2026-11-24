@@ -575,6 +575,8 @@ class Arm:
             command += ["--release", str(options.release)]
         if options.emulator:
             command += ["--emulator", str(options.emulator)]
+        if options.engine:
+            command += ["--engine", options.engine]
         log_path = self.scratch / f"launcher-{self.label}.log"
         guest: subprocess.Popen | None = None
         device = Device(options.adb, serial)
@@ -901,6 +903,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--adb-port", type=int, default=slot_ports.slot_port(
         slot_ports.ADB_OFFSET, DEFAULT_ADB_PORT))
     parser.add_argument("--cpus", type=int, default=4)
+    parser.add_argument("--engine", choices=("gadgets", "jit"),
+                        help="the execution engine every arm runs on (the launcher's default when unset)")
     parser.add_argument("--boot-timeout", type=int, default=900)
     parser.add_argument("--probe", type=pathlib.Path,
                         help="the built guest probe (libaotprobe.so)")

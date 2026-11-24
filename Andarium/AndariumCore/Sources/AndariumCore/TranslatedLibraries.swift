@@ -35,29 +35,30 @@ public struct TranslatedLibrariesPreference {
         public var keepsChanges: Bool
     }
 
-    /// The start of a launch. A harness launch (`automated`) starts with the
-    /// default, so that a measured run never inherits what the person chose;
-    /// only a launch of the person's own restores the kept value.
-    public func launch(automated: Bool) -> Launch {
-        automated ? Launch(isOn: true, keepsChanges: false) : Launch(isOn: isOn, keepsChanges: true)
+    /// The start of a launch. One that states the value starts as stated. Any
+    /// other harness launch (`automated`) starts with the default, so that a
+    /// measured run never inherits what the person chose; only a launch of the
+    /// person's own restores the kept value.
+    public func launch(automated: Bool, stated: Bool? = nil) -> Launch {
+        if let stated { return Launch(isOn: stated, keepsChanges: false) }
+        return automated ? Launch(isOn: true, keepsChanges: false) : Launch(isOn: isOn, keepsChanges: true)
     }
 }
 
 /// What one start of Android does about the translated libraries: the facts
 /// that decide it, and what the launch states and the session record says.
+/// Both engines use them, the gadget engine and the JIT alike, so the engine
+/// a start runs on is no part of it (`StartRecord.Engine`).
 public struct TranslatedLibrariesStart: Equatable, Sendable {
     /// The build carries the translated-code framework (`Acknowledgements`
     /// reads the same fact), so the option exists in it.
     public var buildCarries: Bool
     /// The option, as it stands at this start.
     public var optionOn: Bool
-    /// The start runs on the JIT engine, which does not use them.
-    public var jitInUse: Bool
 
-    public init(buildCarries: Bool, optionOn: Bool, jitInUse: Bool = false) {
+    public init(buildCarries: Bool, optionOn: Bool) {
         self.buildCarries = buildCarries
         self.optionOn = optionOn
-        self.jitInUse = jitInUse
     }
 
     /// Whether the launch states the release it boots to the emulator, which
@@ -73,15 +74,17 @@ public struct TranslatedLibrariesStart: Equatable, Sendable {
         case on
         /// The option was off.
         case off
-        /// The start ran on the JIT engine, which does not use them.
-        case notUsedWithJit = "not-used-with-jit"
         /// The build has no translated libraries.
         case unavailable
+        /// What the first layout of the start record said of a start on the
+        /// JIT engine, which then did not use them. A start no longer writes
+        /// it; the app still reads it, so that an older record in a report
+        /// parses.
+        case notUsedWithJit = "not-used-with-jit"
     }
 
     public var word: Word {
         if !buildCarries { return .unavailable }
-        if jitInUse { return .notUsedWithJit }
         return optionOn ? .on : .off
     }
 }
