@@ -67,4 +67,15 @@ struct NowPlayingPublicationTests {
         publication.reset()
         publish(&publication, plan(), now: 100, expecting: true)
     }
+
+    @Test func wouldPublishAnswersAsShouldPublishDoesAndRemembersNothing() {
+        var publication = NowPlayingPublication()
+        #expect(publication.wouldPublish(plan(), now: 100))
+        // Asked twice, it says the same: it published nothing.
+        #expect(publication.wouldPublish(plan(), now: 100))
+        publish(&publication, plan(), now: 100, expecting: true)
+        #expect(!publication.wouldPublish(plan(), now: 100))
+        #expect(publication.wouldPublish(plan(title: "Next"), now: 101))
+        #expect(!publication.wouldPublish(plan(), now: 101))
+    }
 }

@@ -63,8 +63,9 @@ extension LiveRuntime {
         pauseEffects.owner.advance()
         let center = media.nowPlaying ?? NowPlayingCenter(
             sink: SystemNowPlayingInfo(), surface: SystemRemoteCommands(),
-            apps: StoredMediaApps(store: { [weak model] in model?.androidApps.store }),
+            apps: StoredMediaApps(store: { [weak model] in model?.androidApps.store }), timers: LivePauseTimers(),
             handler: { [weak self] command, card in self?.pause.remoteCommand(command, for: card) })
+        center.refresh = { [weak self] in self?.updateNowPlaying() }
         media.nowPlaying = center
         let channel = MediaChannel(source: source, pause: pause, timers: LivePauseTimers())
         media.channel = channel

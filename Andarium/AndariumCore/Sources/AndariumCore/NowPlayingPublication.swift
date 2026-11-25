@@ -26,6 +26,11 @@ public struct NowPlayingPublication: Equatable, Sendable {
         return true
     }
 
+    /// Whether `shouldPublish` would say yes, without remembering the plan.
+    public func wouldPublish(_ plan: NowPlayingPlan?, now: Double) -> Bool {
+        Self.differs(plan, from: last, lastAt: lastAt, now: now)
+    }
+
     /// Forgets what was published: the next plan is published.
     public mutating func reset() {
         last = nil

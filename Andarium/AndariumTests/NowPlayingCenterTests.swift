@@ -35,6 +35,39 @@ private final class FakeSurface: RemoteCommandSurface {
 }
 
 @MainActor
+private final class FakeHandle: PauseTimerHandle {
+    var cancelled = false
+    func cancel() { cancelled = true }
+}
+
+/// Timers that run when the test moves time.
+@MainActor
+private final class FakeTimers: PauseTimers {
+    private var entries: [(due: Double, action: @MainActor () -> Void, handle: FakeHandle)] = []
+    var now = 100.0
+
+    func schedule(after seconds: TimeInterval, _ action: @escaping @MainActor () -> Void) -> any PauseTimerHandle {
+        let handle = FakeHandle()
+        entries.append((now + seconds, action, handle))
+        return handle
+    }
+
+    func keepScheduled(named name: String) -> any PauseTimerHandle { FakeHandle() }
+
+    var pending: Int { entries.filter { !$0.handle.cancelled }.count }
+
+    func advance(by seconds: Double) {
+        let target = now + seconds
+        while let next = entries.filter({ !$0.handle.cancelled && $0.due <= target }).min(by: { $0.due < $1.due }) {
+            now = max(now, next.due)
+            entries.removeAll { $0.handle === next.handle }
+            next.action()
+        }
+        now = target
+    }
+}
+
+@MainActor
 private final class FakeApps: MediaAppLookup {
     var labels: [String: String] = [:]
     var icons: [String: UIImage] = [:]
@@ -53,6 +86,7 @@ private struct Rig {
     let apps = FakeApps()
     let center: NowPlayingCenter
     let received = Received()
+    let timers = FakeTimers()
 
     @MainActor
     final class Received {
@@ -63,7 +97,7 @@ private struct Rig {
     init() {
         let received = received
         center = NowPlayingCenter(
-            sink: info, surface: surface, apps: apps,
+            sink: info, surface: surface, apps: apps, timers: timers,
             handler: { command, card in
                 received.commands.append(command)
                 received.cards.append(card)
@@ -231,5 +265,57 @@ struct NowPlayingCenterTests {
         rig.center.show(plan, now: 100, run: 3)
         rig.center.show(plan, now: 100, run: 4)
         #expect(rig.surface.card == RemoteCardBinding(package: Rig.package, run: 4))
+    }
+
+    // MARK: Writes to iOS are rate-limited, and the last state wins
+
+    @Test func eightChangesAtOneInstantAreOneWriteAndTheLastStateAfterTheInterval() {
+        let rig = Rig()
+        rig.center.show(Rig.plan(Rig.session(title: "One")), now: 100, run: 1)
+        let first = rig.info.writes
+        for index in 2...9 {
+            rig.center.show(Rig.plan(Rig.session(title: "Title \(index)")), now: 100, run: 1)
+        }
+        #expect(rig.info.writes == first)
+        #expect(rig.info.info?[MPMediaItemPropertyTitle] as? String == "One")
+        #expect(rig.timers.pending == 1)
+        // When the interval is up the owner decides the plan again: what is
+        // true then is what is shown.
+        rig.center.refresh = { [center = rig.center] in
+            center.show(Rig.plan(Rig.session(title: "Title 9")), now: 101.01, run: 1)
+        }
+        rig.timers.advance(by: 1.1)
+        #expect(rig.info.writes == first + 1)
+        #expect(rig.info.info?[MPMediaItemPropertyTitle] as? String == "Title 9")
+    }
+
+    @Test func aChangeAfterTheIntervalIsWrittenAtOnce() {
+        let rig = Rig()
+        rig.center.show(Rig.plan(Rig.session(title: "One")), now: 100, run: 1)
+        let first = rig.info.writes
+        rig.center.show(Rig.plan(Rig.session(title: "Two")), now: 101.2, run: 1)
+        #expect(rig.info.writes == first + 1)
+        #expect(rig.timers.pending == 0)
+    }
+
+    @Test func aChangeThatSettlesBackToWhatIsShownWritesNothing() {
+        let rig = Rig()
+        rig.center.show(Rig.plan(Rig.session(title: "One")), now: 100, run: 1)
+        let first = rig.info.writes
+        rig.center.show(Rig.plan(Rig.session(title: "Two")), now: 100.2, run: 1)
+        rig.center.refresh = { [center = rig.center] in
+            center.show(Rig.plan(Rig.session(title: "One")), now: 101.01, run: 1)
+        }
+        rig.timers.advance(by: 1.1)
+        #expect(rig.info.writes == first)
+    }
+
+    @Test func clearCancelsAChangeThatWaits() {
+        let rig = Rig()
+        rig.center.show(Rig.plan(Rig.session(title: "One")), now: 100, run: 1)
+        rig.center.show(Rig.plan(Rig.session(title: "Two")), now: 100.2, run: 1)
+        #expect(rig.timers.pending == 1)
+        rig.center.clear()
+        #expect(rig.timers.pending == 0)
     }
 }

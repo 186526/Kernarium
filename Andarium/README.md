@@ -655,7 +655,9 @@ address space holds, so this is a fallback.
   warning's write-back, the page-cache trim) is for the run that asked and starts
   only while that run stands (`GuestRunOwner`); a page-cache trim the guest
   refuses is asked again, a few times, unless a later request or the run's end
-  comes first. The microphone is closed first at every edge, whatever
+  comes first. Writes to iOS's Now Playing display are a second apart at least
+  (`NowPlayingCenter`): a change inside the interval waits and the state that is
+  true at its end is the one written. The microphone is closed first at every edge, whatever
   happens to the guest, and opened again on the return: a recording guest would
   keep iOS's audio session, and the process, alive behind the screen. Nothing
   else keeps the process running: the `audio`

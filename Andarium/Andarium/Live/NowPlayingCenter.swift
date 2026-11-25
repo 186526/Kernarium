@@ -52,19 +52,33 @@ final class NowPlayingCenter {
     private let sink: any NowPlayingInfoSink
     private let surface: any RemoteCommandSurface
     private let apps: any MediaAppLookup
+    /// The least time between two writes to iOS's Now Playing display: a guest
+    /// that changes its media at will gets no more writes than this allows, and
+    /// the last state it left is the one that is shown.
+    static let minimumInterval = 1.0
+
     private var publication = NowPlayingPublication()
     private var shown: NowPlayingPlan?
     private var icon: (package: String, image: UIImage?)?
+    private let timers: any PauseTimers
+    private var lastWrite: Double?
+    private var deferred: (any PauseTimerHandle)?
+    /// Asks the owner to decide the plan again: called when a change that waited
+    /// for the interval is due, and the owner's `show` publishes what is true
+    /// then.
+    var refresh: (@MainActor () -> Void)?
 
     /// `handler` receives the command iOS gave and the card it was given for,
     /// on the main actor.
     init(
         sink: any NowPlayingInfoSink, surface: any RemoteCommandSurface, apps: any MediaAppLookup,
+        timers: any PauseTimers,
         handler: @escaping @MainActor (RemoteCommand, RemoteCardBinding?) -> Void
     ) {
         self.sink = sink
         self.surface = surface
         self.apps = apps
+        self.timers = timers
         surface.enable([])
         surface.deliver(to: handler)
     }
@@ -80,7 +94,21 @@ final class NowPlayingCenter {
     /// the card stands are for this session of this run.
     func show(_ plan: NowPlayingPlan?, now: Double, run: Int) {
         defer { surface.showsCard(shown.map { RemoteCardBinding(package: $0.package, run: run) }) }
+        // A change that comes inside the interval waits for its end and is
+        // decided again then: every state in between is skipped, and the last
+        // one is shown.
+        if let lastWrite, now - lastWrite < Self.minimumInterval, publication.wouldPublish(plan, now: now) {
+            deferred?.cancel()
+            deferred = timers.schedule(after: Self.minimumInterval - max(now - lastWrite, 0) + 0.01) { [weak self] in
+                self?.deferred = nil
+                self?.refresh?()
+            }
+            return
+        }
         guard publication.shouldPublish(plan, now: now) else { return }
+        deferred?.cancel()
+        deferred = nil
+        lastWrite = now
         shown = plan
         guard let plan else {
             surface.enable([])
@@ -96,6 +124,9 @@ final class NowPlayingCenter {
     /// Takes the card away, and asks no more commands of iOS.
     func clear() {
         publication.reset()
+        deferred?.cancel()
+        deferred = nil
+        lastWrite = nil
         shown = nil
         surface.showsCard(nil)
         surface.enable([])
