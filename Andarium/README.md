@@ -44,8 +44,9 @@ project names no team.
 
 `Andarium` is the device application (iPhone and iPad, and an Apple silicon
 Mac in Designed for iPad mode). It embeds the Android runtime frameworks and
-carries the system image. It has no background mode: the guest runs while
-Andarium is in the foreground and is paused when it leaves. It runs one scene
+carries the system image. The guest runs while Andarium is in the foreground
+and is paused when it leaves, except while Android's own media plays on an image
+that passes it through ([Background](#runtime)). It runs one scene
 and one guest per process, and needs the increased memory limit and extended
 virtual addressing entitlements (`Config/Andarium.entitlements`). The model
 and the runtime belong to the process (`AndariumProcess`), so a scene that
@@ -631,6 +632,78 @@ out-of-memory status is not, and the failure screen names the
 memory and says to lower it; the settings offer only sizes the process's
 address space holds, so this is a fallback.
 
+- **Background.** A guest left behind the screen is paused (`PauseController`),
+  except in the media mode (`BackgroundMode.media`): while an Android app plays
+  local media and its sound reaches the host's output (`MediaRule`), the guest
+  keeps running with its screen off (the power key, the GPU held, the vCPUs
+  throttled, the page cache trimmed), its storage is
+  written back every minute and at a memory warning, and iOS shows the Now
+  Playing card and the remote commands (`NowPlayingCenter`) that reach Android's
+  session through the media channel (`MediaChannel`); a command is for the card
+  that stood when iOS handed it over (`RemoteCardBinding`) and reaches nobody if
+  another session or run became current while it waited; a card that waits to be
+  taken away or replaced keeps the run it was shown for. The guest pauses once the
+  media has ended, or once the guest has not told its session for 40 s (a read
+  that stalls, fails or cannot be read renews nothing). A Pause the host asked
+  for (a route lost, a call) is held to a deadline of its own: a guest whose
+  session still plays 8 s after it, or at the next edge, is paused whether or
+  not Android obeyed and whatever the stream did meanwhile; a call over a
+  session that offers no Pause counts as asked, and a Play the host sends
+  answers the ask. A person who plays again in Android's own app within about a
+  second of the Pause is not told from Android ignoring it, and the guest is
+  paused all the same. The GPU hold has its own 1.5 s deadline (`GuestGPUHoldBound`),
+  which holds through a camera's shutdown, and the release in front is the last
+  word over a hold of it that is under way. The media channel reads at most once
+  a second (the request is stamped when the channel asks, so two source entries
+  can be closer when the main actor was busy), gives a read 15 s and drops its
+  late answer by the clock at receipt, asks a source nothing
+  while a read it gave up on is still out, and sends or reads only for the run
+  that asked: a call that waits for the source's own queue is cancelled with the
+  run, and a source checks `Task.checkCancellation()` where it is entered. Work that waits on the runtime's queue (the minute's and the memory
+  warning's write-back, the page-cache trim) is for the run that asked and starts
+  only while that run stands (`GuestRunOwner`, which a restart's beginning ends
+  for the old guest too), except the final trim-off of a run that ended, which
+  is made once; a page-cache trim the guest
+  refuses is asked again, a few times, unless a later request or the run's end
+  comes first. Writes to iOS's Now Playing display are a second apart at least
+  (`NowPlayingCenter`): a change inside the interval waits and the state that is
+  true at its end is the one written. A card looks again when it may change with
+  no input: the sound window of a stream that stopped ends, and a paused card ages
+  out (`NowPlayingPlan.look`). The Android app's label and icon come from the
+  host's cache through a lookup that runs off the main actor
+  (`MediaAppLookup.resolver`): the card never waits on the catalog's lock and is
+  shown again when the lookup lands, a run's end empties the cache (16 packages at
+  most), and a lookup that lands after it is dropped. The microphone is closed first at every edge, whatever
+  happens to the guest, and opened again on the return: a recording guest would
+  keep iOS's audio session, and the process, alive behind the screen. A guest
+  whose start is ready behind the screen (the person left while the files were
+  prepared) is registered paused and boots at the return, not before
+  (`LaunchHold`); a leave before the boot went holds it again. One after it went,
+  inside the runtime's own start-up, reaches no guest yet: the runtime's first
+  boot runs as asked and gives the host no registration signal. Nothing
+  else keeps the process running: the `audio`
+  background mode of `Config/Info.plist` is the only one, and a guest whose
+  sound has no media session behind it (a game) is paused at the edge. The
+  output's state comes from the runtime's audio-activity query, and iOS's
+  interruptions and route loss from the application's own observers
+  (`AudioActivityBridge`, `AudioSessionObserver`). A session that says
+  "playing" while its stream is started and handed nothing stops qualifying when
+  the runtime publishes SILENT, about 60 s after the last audible period. Two
+  limits stand: periods a sink discards while the output is unavailable still
+  count as sound, and the tally is guest-wide, so another app's sound can stand
+  in for a silent player. What the guest says of its
+  media (title, artist, album, artwork, durations) reaches iOS only through the
+  sanitiser and the bounds of `AndariumCore` (`MediaText`, `MediaSession`).
+  The passthrough is offered only where the image carries the media reader tool
+  (`android.media_bridge` of the release manifest, `SystemInfo.mediaBridge`) and
+  the application has a client that speaks its protocol
+  (`MediaPassthrough.clientVersions`): `LiveRuntime.makeMediaSource` makes the
+  reader (a `MediaSource`) of such an image and nothing exists on any other
+  image. No client exists yet, so no image is offered it: every guest pauses at
+  the edge and Home has no Background section. `DumpMediaSource` (a
+  `dumpsys media_session` reader that reaches only the media button session) is
+  for tests. The opt-in `MediaBackgroundGuestTests` run a real guest through the
+  edges ([`docs/testing.md`](../docs/testing.md)).
 - **No Google apps, on purpose.** The boot screen of a new installation's
   first Android boot (a first start, and the retry of one that ended before
   Android booted) carries a panel saying that Android has no Google apps.
@@ -1083,6 +1156,16 @@ address space holds, so this is a fallback.
   is stored as a scale and stays. Native's host allocations count against the
   same iOS process limit as guest RAM; neither the graphics-memory estimate
   nor the memory default counts the display's pixels.
+- **Background.** Home's Background section (`BackgroundSection`) has "When
+  you leave", a menu of the modes that work on the image (`BackgroundModeOffer`:
+  Pause Android, and Keep media playing where the media passes through), with
+  the mode in force under the title and its note under the panel. It is drawn
+  only where there is a choice, below Performance. The choice is the guest's
+  own (`Guest.background`, Keep media playing by default) and applies at the
+  next edge; a stored mode that does not work (Picture in Picture and Keep
+  running are not offered) is kept and in force as Pause. The Preview screens
+  `home-background`, `home-background-pause` and `home-background-no-bridge`
+  show it.
 - **JIT.** A build on a device has a JIT row in Home's Performance section,
   off until the person turns it on and kept for the install
   (`JitPreference`). An iOS
