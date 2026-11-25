@@ -1489,7 +1489,7 @@ nothing, and that the end of the session is reported. Not automated: a suspended
 guest and the host client's own handling (the host's tests). `--no-player` runs
 the steps that need no session. `android17-media-bridge` (tooling; skipped without a
 JDK) runs the tool's logic on a plain JVM against the golden frames and
-a scripted platform, with 35 rules removed one at a time, and compiles the platform
+a scripted platform, with each rule removed one at a time, and compiles the platform
 glue against stand-ins; `android17-media-bridge-runner` (tooling) holds the runner's
 decoder to every vector of the golden file and runs its steps against a stand-in
 tool over real pipes, with one rule removed at a time.
