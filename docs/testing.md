@@ -407,10 +407,13 @@ included, and that no argument carries an identity value), and
 identity: the formats of its serial number, eth0 address and Bluetooth address
 and salt, the identity file as every earlier build reads it (never changed for
 the Bluetooth values, also through a start of the build before it and a write
-cut short in a child process), the Bluetooth file beside it that is bound to its
-serial number and made again when it is absent, damaged or another installation's,
-and that the guest is given nothing but the serial number and eth0's address, on
-a synthetic source and under the installation's lock, and
+cut short in a child process), the Bluetooth file beside it that is named after
+its identity file, bound to its serial number and made again when it is absent,
+damaged or another installation's, that a file at that name which is not a small
+regular file is never replaced and that a start whose identity or Bluetooth file
+is a selected disk or image is refused, and that the guest is given nothing but
+the serial number and eth0's address, on a synthetic source and under the
+installation's lock, and
 `kernarium-aot-release` (unit) the boot request's word that keeps the
 ahead-of-time component out of a launch and the release argument a start then
 gives the emulator. The 120 Hz

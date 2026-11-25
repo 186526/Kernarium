@@ -68,9 +68,12 @@ with it when the instance is erased.
 The installation also has a Bluetooth identity, which the guest is never given:
 the Bluetooth controller's address (a random locally administered unicast one)
 and the 256-bit salt that the addresses of its peers derive from, both for the
-application's controller to read. They are kept in `identity.json.bluetooth`
-beside the identity file (schema 1 of its own: `serialno`, `bluetooth_address`,
-`bluetooth_salt`), written under the same lock in the same way (a private
+application's controller to read. They are kept in the identity file's own
+name with `.bluetooth` added (`identity.json.bluetooth` for the standard name,
+and the sibling of any other identity file, so two identity files in one
+directory never share one; schema 1 of its own: `serialno`,
+`bluetooth_address`, `bluetooth_salt`), written under the same lock in the same
+way (a private
 temporary file, flushed and renamed) and bound to the serial number of the
 identity file it was made for: a file that is absent, damaged, over 4096 bytes
 or made for another serial number is made again with new values, whatever the
@@ -81,8 +84,15 @@ keeps its serial number and eth0 address. Its name starts with the identity
 file's, so everything that deletes an installation's identity by that prefix
 (an erase, a new data disk, the tools' reset) deletes it with what a cut-short
 write of it left. A start that cannot write it, or whose identity is not kept,
-has values for that start only, and the identity is the file's all the same. A
-run that states values has no Bluetooth identity and touches no file.
+has values for that start only, and the identity is the file's all the same. So
+has a start whose name holds a file that is not a regular file within 4096
+bytes (a directory, a link, a pipe, a large file a person selected): such a
+file is neither replaced nor removed. `prepareInstallation`, which the macOS
+launcher and the Kernarium runtime both call before the lock and the disk,
+refuses a start whose identity file or Bluetooth file is the data disk, another
+disk or boot image of the start, or one another or the installation's lock
+file, by name or by file. A run that states values has no Bluetooth identity and
+touches no file.
 
 A start holds the installation's lock (`identity.lock`, an
 exclusive flock beside the file that is never removed) from preparing the data
@@ -99,7 +109,8 @@ number reaches Android; it refuses a release command line whose `"` group spans
 words or never closes, because the launcher's arguments follow the release's. The host's own messages never contain the values (the
 session record masks the serial number, the adb key, the time zone the kernel
 echoes and any hardware address, and the application's start log also takes out
-the Bluetooth address and salt it reads from their file); what the guest itself
+the Bluetooth address and salt it reads from their file, which it opens without
+waiting and reads only as a regular file); what the guest itself
 reports, such as an Android bug report, carries the serial number and the eth0
 address as on any Android device, and no value of the Bluetooth identity.
 

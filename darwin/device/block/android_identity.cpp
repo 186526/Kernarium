@@ -302,7 +302,53 @@ std::filesystem::path identityFile(const std::filesystem::path &dataDisk)
 
 std::filesystem::path bluetoothFile(const std::filesystem::path &identity)
 {
-	return identity.parent_path() / bluetoothFileName;
+	return identity.parent_path() /
+	       (identity.filename().string() + std::string{bluetoothFileSuffix});
+}
+
+bool bluetoothFileMayBeWritten(const std::filesystem::path &file)
+{
+	struct stat details {};
+	if (lstat(file.c_str(), &details) != 0)
+		return errno == ENOENT;
+	return S_ISREG(details.st_mode) && details.st_size >= 0 &&
+	       static_cast<std::uint64_t>(details.st_size) <= maximumFileSize;
+}
+
+namespace {
+
+/* Whether two names are one file: the same path, or any two that reach the
+ * same file now (a link, a hard link, a relative path). */
+bool sameFile(const std::filesystem::path &left,
+	      const std::filesystem::path &right)
+{
+	if (left.lexically_normal() == right.lexically_normal())
+		return true;
+	std::error_code error;
+	const bool same = std::filesystem::equivalent(left, right, error);
+	return !error && same;
+}
+
+} // namespace
+
+void rejectIdentityNameClash(const std::filesystem::path &identity,
+			     std::span<const std::filesystem::path> images)
+{
+	const auto sibling = bluetoothFile(identity);
+	const auto lock = installationLockFile(identity);
+	const auto refuse = [] {
+		throw std::invalid_argument(
+			"the identity file and its Bluetooth file may be none of "
+			"the disks and boot images of the start, and not one "
+			"another or the installation's lock file");
+	};
+	if (sameFile(identity, sibling) || sameFile(identity, lock) ||
+	    sameFile(sibling, lock))
+		refuse();
+	for (const auto &image : images)
+		if (!image.empty() &&
+		    (sameFile(identity, image) || sameFile(sibling, image)))
+			refuse();
 }
 
 bool validSerial(std::string_view serial) noexcept
@@ -624,6 +670,10 @@ ResolvedIdentity withBluetooth(const IdentityRequest &request,
 			 * this start takes new values and the file keeps its. */
 			saved = false;
 		}
+		/* Nor is what the person or another program put at the name: a
+		 * link, a directory, a pipe, a file past the bound. */
+		if (saved && !bluetoothFileMayBeWritten(file))
+			saved = false;
 	}
 	try {
 		resolved.bluetooth = generateBluetoothIdentity(request.random);
@@ -717,6 +767,13 @@ PreparedInstallation prepareInstallation(
 	/* A request that states values has no file and takes no lock. */
 	const bool usesFile = !request.file.empty() && !request.stated.serial &&
 			      !request.stated.ethernetMac;
+	/* Before the lock and the disk: a start whose identity or Bluetooth file
+	 * is a disk of the start is refused, and nothing is touched. */
+	if (usesFile) {
+		auto images = request.images;
+		images.push_back(dataDisk);
+		rejectIdentityNameClash(request.file, images);
+	}
 	auto held = [&]() {
 		if (!usesFile)
 			return std::optional<InstallationLock>{};

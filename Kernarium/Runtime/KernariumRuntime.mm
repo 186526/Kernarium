@@ -2545,7 +2545,10 @@ int runtimeRun(
                 uml::android::readLayout(release / uml::android::releaseLayout),
                 dataDisk,
                 boot->android_data_gib,
-                kernarium::identity::identityRequest(statedIdentity, dataDisk));
+                kernarium::identity::identityRequest(
+                    statedIdentity, dataDisk,
+                    { release / uml::android::releaseSystemDisk,
+                      release / uml::android::releaseRootBootImage }));
             const auto& resolved = prepared.identity;
             if (prepared.disk.change != uml::android::DataDiskChange::none)
                 std::printf(

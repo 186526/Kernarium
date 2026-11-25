@@ -534,7 +534,9 @@ int main(int argc, char *argv[], char *envp[])
 					release / uml::android::releaseLayout),
 				data_disk, options.data_gib,
 				{.file = options.identity_file,
-				 .stated = {options.serial, std::nullopt}});
+				 .stated = {options.serial, std::nullopt},
+				 .images = {release / uml::android::releaseSystemDisk,
+					    release / uml::android::releaseRootBootImage}});
 			const auto &prepared_disk = installation.disk;
 			const auto &resolved = installation.identity;
 			announce_data_disk(prepared_disk, options.data_gib);

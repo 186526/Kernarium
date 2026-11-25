@@ -13,6 +13,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 /* What tells one installation of the Android guest from another: the serial
  * number the guest reads as ro.serialno and the hardware address of its eth0.
@@ -48,18 +49,37 @@ using BluetoothSalt = std::array<std::uint8_t, 32>;
 /* The identity file's name; it sits in the directory of the data disk. */
 inline constexpr std::string_view identityFileName{"identity.json"};
 
-/* The Bluetooth file's name, in the identity file's directory. It starts with
- * the identity file's name so that everything that removes an installation's
- * identity by that prefix (an erase, a new data disk, the tools' reset) removes
- * it, and the leftover of a write that was cut short, with it. */
-inline constexpr std::string_view bluetoothFileName{"identity.json.bluetooth"};
+/* What is appended to an identity file's name to name its Bluetooth file, which
+ * sits beside it. The name starts with the identity file's, so that everything
+ * that removes an installation's identity by that prefix (an erase, a new data
+ * disk, the tools' reset) removes the Bluetooth file, and the leftover of a
+ * write that was cut short, with it. The standard identity file's is
+ * `identity.json.bluetooth`. */
+inline constexpr std::string_view bluetoothFileSuffix{".bluetooth"};
 
 /* The file that holds the identity of the installation whose data disk is
  * `dataDisk`. */
 std::filesystem::path identityFile(const std::filesystem::path &dataDisk);
 
-/* The Bluetooth file of the installation whose identity file is `identity`. */
+/* The Bluetooth file of the installation whose identity file is `identity`:
+ * that path and `.bluetooth`, so that two identity files in one directory have
+ * a Bluetooth file each. */
 std::filesystem::path bluetoothFile(const std::filesystem::path &identity);
+
+/* Whether the host may write the Bluetooth file at `file`: nothing is there, or
+ * a regular file of at most 4096 bytes is (which is what the host itself
+ * makes). A link, a directory, a pipe or any other file that is not a regular
+ * one, and a regular file past the bound, are what the person or another
+ * program put at that name, and the host never replaces them. */
+[[nodiscard]] bool bluetoothFileMayBeWritten(const std::filesystem::path &file);
+
+/* Throws std::invalid_argument when the identity file `identity`, or its
+ * Bluetooth file, is any of `images` (the disks and boot images a start gives
+ * the guest) or the installation's lock file, or when the two are one file
+ * (names that differ, a link or a hard link included): a write of either would
+ * destroy what the person selected. */
+void rejectIdentityNameClash(const std::filesystem::path &identity,
+			     std::span<const std::filesystem::path> images);
 
 /* The hardware address the user network gives eth0 when nothing sets one, and
  * the fixed Wi-Fi address that earlier images gave wlan0 whatever eth0 had:
@@ -242,6 +262,11 @@ struct IdentityRequest {
 	 * reads and writes nothing and takes values it does not keep; a lock
 	 * that is another installation's throws std::logic_error. */
 	const InstallationLock *lock = nullptr;
+	/* The files the start gives the guest as disks and boot images besides
+	 * the data disk, which prepareInstallation adds: prepareInstallation
+	 * refuses a start whose identity file or Bluetooth file is one of them
+	 * (rejectIdentityNameClash). */
+	std::vector<std::filesystem::path> images = {};
 };
 
 enum class IdentityOutcome {
@@ -269,8 +294,9 @@ enum class BluetoothOutcome {
 	 * or was made for another serial number. */
 	created,
 	/* New values that could not be written (or a file that could not be
-	 * read, which is not replaced), or that belong to an identity that is
-	 * not kept: used for this start only. */
+	 * read, or a name that holds a link, a directory, a pipe or a file
+	 * past the bound, which are not replaced), or that belong to an
+	 * identity that is not kept: used for this start only. */
 	unsaved,
 };
 
