@@ -633,4 +633,93 @@ struct BluetoothAttServerTests {
         #expect(rig.request(link.handle, [0x16] + rig.le(Box.writable) + rig.le(0) + [1]) == error(0x16, Box.writable, 0x09))
         #expect(rig.bridge.counters.preparedWritesRefused == 1)
     }
+
+    // MARK: Deadlines
+
+    @Test func aDiscoveryThatCompletesAfter20SecondsIsATimeoutEvenWhenItsAnswerComesBeforeTheTick() {
+        let (rig, link, _) = box()
+        rig.radio.latency = 21 * BluetoothLimits.nanosecondsPerSecond
+        rig.sendPDU(link.handle, channel: 4, [0x04, 1, 0, 1, 0])
+        // The radio's answer is delivered first in this step, at 21 s, before the bridge's timer is looked at.
+        rig.advance(milliseconds: 21_000)
+        #expect(rig.take(link.handle) == [error(0x04, 0, 0x0e)])
+        #expect(rig.bridge.counters.discoveryFailures == 1)
+        // The late answer built nothing: the next request discovers again.
+        rig.sendPDU(link.handle, channel: 4, [0x04, 1, 0, 1, 0])
+        #expect(rig.radio.calls.filter { $0 == .discover(link.key) }.count == 2)
+    }
+
+    @Test func aGuestRequestHasOneDeadlineHoweverManyRadioOperationsServeIt() {
+        let rig = BridgeRig()
+        let peripheral = ScriptedPeripheral.box(key: BridgeRig.key(1), name: "Box")
+        peripheral.services[0].characteristics[0].properties = 0x0a
+        let link = rig.link(peripheral)
+        discover(rig, link)
+        // Two attributes are prepared and executed together; the radio takes 20 seconds for each write.
+        _ = rig.request(link.handle, [0x16] + rig.le(0x0c) + rig.le(0) + [1])
+        _ = rig.request(link.handle, [0x16] + rig.le(Box.writable) + rig.le(0) + [2])
+        rig.radio.latency = 20 * BluetoothLimits.nanosecondsPerSecond
+        rig.sendPDU(link.handle, channel: 4, [0x18, 0x01])
+        rig.advance(milliseconds: 25_000)
+        #expect(rig.bridge.linkCount == 1)
+        // The first write completed at 20 s; the request's 30 seconds are over before the second does.
+        rig.advance(milliseconds: 6_000)
+        #expect(rig.bridge.linkCount == 0)
+        #expect(rig.take(link.handle).isEmpty)
+        #expect(BridgeRig.disconnections(rig.takeEvents()).map(\.1) == [0x08])
+    }
+
+    @Test func aConfirmationAfterItsDeadlineIsNoConfirmation() {
+        let (rig, link, peripheral) = box()
+        _ = rig.request(link.handle, [0x12] + rig.le(Box.indicateCCCD) + [0x02, 0x00])
+        rig.radio.notify(peripheral.key, service: 0, characteristic: 3, value: [1])
+        rig.radio.notify(peripheral.key, service: 0, characteristic: 3, value: [2])
+        rig.settle()
+        #expect(rig.take(link.handle).count == 1)
+        // The guest's confirmation arrives at 31 s, before any timer was looked at.
+        rig.now += 31 * BluetoothLimits.nanosecondsPerSecond
+        rig.send(.acl(handleAndFlags: link.handle | 0x2000, data: L2capChannel.frame(channel: 4, payload: [0x1e])))
+        rig.settle()
+        #expect(rig.bridge.linkCount == 0)
+        #expect(rig.take(link.handle).isEmpty)
+        #expect(BridgeRig.disconnections(rig.takeEvents()).map(\.1) == [0x08])
+    }
+
+    @Test func writesWithoutResponseHeldFor30SecondsEndTheLinkAndReturnTheirCredits() {
+        let rig = BridgeRig()
+        let stalled = ScriptedPeripheral.box(key: BridgeRig.key(1))
+        let a = rig.link(stalled)
+        let b = rig.link(ScriptedPeripheral.heartRate(key: BridgeRig.key(3)))
+        discover(rig, a)
+        _ = rig.request(b.handle, [0x04, 0x01, 0x00, 0x01, 0x00])
+        // A radio that never becomes ready for another write: every write waits, holding its credit.
+        stalled.writeBurst = 0
+        for number in 0..<16 {
+            rig.send(.acl(handleAndFlags: a.handle | 0x2000, data: L2capChannel.frame(channel: 4, payload: [0x52] + rig.le(Box.noResponse) + [UInt8(number)])))
+        }
+        rig.advance(milliseconds: 20)
+        #expect(rig.controller.state.creditsInUse == BluetoothLimits.leCredits)
+        // The other link's request is refused while the credits are held.
+        #expect(rig.att(b.handle, [0x0a, 0x03, 0x00]).isEmpty)
+        rig.advance(milliseconds: 29_000)
+        #expect(rig.bridge.linkCount == 2)
+        rig.advance(milliseconds: 2_000)
+        #expect(rig.bridge.linkCount == 1)
+        #expect(BridgeRig.disconnections(rig.takeEvents()).map(\.1) == [0x08])
+        #expect(rig.controller.state.creditsInUse == 0)
+        #expect(rig.request(b.handle, [0x0a, 0x03, 0x00]) == [0x0b] + Array("Heart".utf8))
+    }
+
+    @Test func aLinkEndedByTwoDeadlinesInOneTickIsCountedOnce() {
+        let (rig, link, _) = box()
+        rig.radio.latency = 3600 * BluetoothLimits.nanosecondsPerSecond
+        // A first discovery fails; the guest's next request starts a second, and both its deadlines pass in one step.
+        rig.sendPDU(link.handle, channel: 4, [0x04, 1, 0, 1, 0])
+        rig.advance(milliseconds: 20_100)
+        #expect(rig.take(link.handle) == [error(0x04, 0, 0x0e)])
+        rig.sendPDU(link.handle, channel: 4, [0x04, 1, 0, 1, 0])
+        rig.advance(milliseconds: 60_000)
+        #expect(rig.bridge.linkCount == 0)
+        #expect(rig.bridge.counters.linksEndedByViolation == 1)
+    }
 }

@@ -174,7 +174,8 @@ final class AttServer {
     private var cache = ReadCache()
     private var prepared: [Prepared] = []
     private var preparedBytes = 0
-    private var writes: [(id: AttributeID, value: [UInt8])] = []
+    /// Writes without response that wait for the radio, with the time each began to wait.
+    private var writes: [(id: AttributeID, value: [UInt8], since: UInt64)] = []
     private var writeBytes = 0
     private var outstandingIndication: Indication?
     private var queuedIndications: [[UInt8]] = []
@@ -194,11 +195,22 @@ final class AttServer {
             + notifying.count * 32 + (current?.request.count ?? 0) + 512
     }
 
+    /// The oldest write without response waits for the radio at most as long as a radio transaction.
+    private var heldWriteDeadline: UInt64? { writes.first.map { $0.since &+ BluetoothLimits.attTransaction } }
+
     var nextDeadline: UInt64? {
-        [discoveryDeadline, current?.deadline, outstandingIndication?.deadline].compactMap { $0 }.min()
+        [discoveryDeadline, current?.deadline, outstandingIndication?.deadline, heldWriteDeadline].compactMap { $0 }.min()
     }
 
-    func tick() {
+    func tick() { expire() }
+
+    /// Looks at every deadline: a discovery that is over its 20 seconds fails, and a guest request that is over its
+    /// 30 (however many radio operations served it), an indication that was not confirmed in 30 and a write
+    /// without response that waited 30 for the radio end the link, which returns the credits it held. It runs at
+    /// `tick` and whenever an answer or a confirmation is about to be accepted, so a late one is a timeout.
+    /// True when it ended the link.
+    @discardableResult
+    private func expire() -> Bool {
         let now = clock()
         if let deadline = discoveryDeadline, now >= deadline {
             discoveryDeadline = nil
@@ -207,11 +219,20 @@ final class AttServer {
             discoverAgain = false
             discoveryFailed(.other)
         }
+        // ATT's transaction timeout, which ends the bearer: the radio never answered the guest's request in time.
         if let deadline = current?.deadline, now >= deadline {
-            // The radio never answered: ATT's transaction timeout, which ends the bearer.
-            return host.attDisconnect()
+            host.attDisconnect()
+            return true
         }
-        if let deadline = outstandingIndication?.deadline, now >= deadline { host.attDisconnect() }
+        if let deadline = outstandingIndication?.deadline, now >= deadline {
+            host.attDisconnect()
+            return true
+        }
+        if let deadline = heldWriteDeadline, now >= deadline {
+            host.attDisconnect()
+            return true
+        }
+        return false
     }
 
     // MARK: Guest PDUs
@@ -263,7 +284,8 @@ final class AttServer {
 
     private func begin(_ pdu: [UInt8]) {
         let opcode = pdu[0]
-        current = Current(request: pdu, step: .responding, deadline: nil)
+        // One deadline for the whole request, set when it starts: no step restarts it.
+        current = Current(request: pdu, step: .responding, deadline: clock() &+ BluetoothLimits.attTransaction)
         guard pdu.count <= mtu || opcode == 0x02 else { return fail(opcode, 0, 0x04) }
         if opcode != 0x02, table == nil || discoveryDeadline != nil { return waitForTable() }
         dispatch(pdu)
@@ -454,7 +476,6 @@ final class AttServer {
 
     private func startRead(id: AttributeID, handle: UInt16, purpose: ReadPurpose) {
         current?.step = .reading(id: id, handle: handle, purpose: purpose)
-        current?.deadline = clock() &+ BluetoothLimits.attTransaction
         host.attRead(id)
     }
 
@@ -470,7 +491,6 @@ final class AttServer {
         guard let id = entry.radio else { return fail(0x12, handle, 0x03) }
         guard value.count <= BluetoothLimits.attributeValue, fits(value, withResponse: true) else { return fail(0x12, handle, 0x0d) }
         current?.step = .writing(id: id, handle: handle)
-        current?.deadline = clock() &+ BluetoothLimits.attTransaction
         cache.remove(handle)
         host.attWrite(id, value, withResponse: true)
     }
@@ -502,7 +522,6 @@ final class AttServer {
                 return respond([0x13])
             }
             current?.step = .subscribing(characteristic: id, cccd: handle, mode: mode)
-            current?.deadline = clock() &+ BluetoothLimits.attTransaction
             host.attSetNotify(id, wanted)
         }
     }
@@ -550,7 +569,6 @@ final class AttServer {
 
     private func startExecuting(_ writes: [(handle: UInt16, id: AttributeID, value: [UInt8])], index: Int) {
         current?.step = .executing(writes: writes, index: index)
-        current?.deadline = clock() &+ BluetoothLimits.attTransaction
         cache.remove(writes[index].handle)
         host.attWrite(writes[index].id, writes[index].value, withResponse: true)
     }
@@ -581,13 +599,14 @@ final class AttServer {
             stats.value.writesWithoutResponseDropped += 1
             return .consumed
         }
-        writes.append((id, value))
+        writes.append((id, value, clock()))
         writeBytes += value.count
         return .held
     }
 
     /// The radio can take a write without response again.
     func radioReady() {
+        if expire() { return }
         while let first = writes.first, host.attCanWriteWithoutResponse {
             writes.removeFirst()
             writeBytes -= first.value.count
@@ -605,6 +624,7 @@ final class AttServer {
 
     /// A value of the peer: the answer of the read in service, else a notification.
     func radioValue(_ id: AttributeID, _ result: Result<[UInt8], RadioError>) {
+        if expire() { return }
         if let step = current?.step, case .reading(let reading, let handle, let purpose) = step, reading == id {
             let opcode = current?.request.first ?? 0
             switch result {
@@ -643,6 +663,7 @@ final class AttServer {
     }
 
     func radioWrote(_ id: AttributeID, _ error: RadioError?) {
+        if expire() { return }
         guard let step = current?.step else { return }
         switch step {
         case .writing(let writing, let handle) where writing == id:
@@ -656,6 +677,7 @@ final class AttServer {
     }
 
     func radioNotifyState(_ id: AttributeID, _ error: RadioError?) {
+        if expire() { return }
         guard let step = current?.step, case .subscribing(let characteristic, let handle, let mode) = step, characteristic == id else {
             return
         }
@@ -688,6 +710,7 @@ final class AttServer {
     }
 
     private func confirmation() {
+        if expire() { return }
         // Only an indication the controller has taken can be confirmed.
         guard outstandingIndication?.deadline != nil else { return }
         outstandingIndication = nil
@@ -702,7 +725,6 @@ final class AttServer {
 
     private func waitForTable() {
         current?.step = .waitingForTable
-        current?.deadline = nil
         if discoveryDeadline == nil { startDiscovery(rediscovery: false) }
     }
 
@@ -726,6 +748,7 @@ final class AttServer {
     func discovered(_ operation: RadioOperation, _ result: Result<AttributeTree, RadioError>) {
         // An answer under another operation is for a discovery that was given up or replaced: it builds nothing,
         // and the live one waits until it completes or its own deadline passes.
+        if expire() { return }
         guard discoveryDeadline != nil, operation == discoveryOperation else {
             stats.value.radioStale += 1
             return
