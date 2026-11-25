@@ -633,17 +633,90 @@ struct BluetoothHciLinkTests {
         #expect(rig.events().isEmpty)
     }
 
-    @Test func morePacketsTheControllerCannotTakeThan64InARunCloseTheStream() {
+    @Test func sixtyFiveBadPacketsInSixtySecondsCloseTheStreamAndSixtyFourAMinuteNever() {
+        // 65 in one burst.
+        let burst = rig()
+        for _ in 0..<BluetoothLimits.packetViolationsBeforeClose { burst.send(.acl(handleAndFlags: 9, data: [])) }
+        #expect(burst.controller.violation == nil)
+        burst.send(.acl(handleAndFlags: 9, data: []))
+        #expect(burst.controller.violation == .packetFlood)
+        #expect(burst.controller.counters.aclUnknownHandle == 65)
+        // 64 a minute for ten minutes: a window of 60 seconds never holds 65.
+        let slow = rig()
+        for _ in 0..<10 {
+            for _ in 0..<BluetoothLimits.packetViolationsBeforeClose { slow.send(.acl(handleAndFlags: 9, data: [])) }
+            slow.advance(milliseconds: 60_000)
+        }
+        #expect(slow.controller.violation == nil)
+        #expect(slow.controller.counters.aclUnknownHandle == 640)
+        // 65 spread over a little under a minute are enough.
+        let spread = rig()
+        for _ in 0...BluetoothLimits.packetViolationsBeforeClose {
+            spread.send(.acl(handleAndFlags: 9, data: []))
+            spread.advance(milliseconds: 900)
+        }
+        #expect(spread.controller.violation == .packetFlood)
+        // The window belongs to the stream: the next stream starts with none.
+        burst.reopen()
+        burst.send(.acl(handleAndFlags: 9, data: []))
+        #expect(burst.controller.violation == nil)
+        // Broadcast flags and over-credit packets are in the same window.
+        let mixed = rig()
+        let handle = mixed.connect(BluetoothRig.peer(1))!
+        mixed.link.aclDisposition = .held
+        for _ in 0..<BluetoothLimits.leCredits { mixed.send(.acl(handleAndFlags: handle, data: [1])) }
+        for _ in 0..<30 { mixed.send(.acl(handleAndFlags: handle | 0x4000, data: [1])) }
+        for _ in 0..<34 { mixed.send(.acl(handleAndFlags: handle, data: [1])) }
+        #expect(mixed.controller.violation == nil)
+        mixed.send(.acl(handleAndFlags: 77, data: [1]))
+        #expect(mixed.controller.violation == .packetFlood)
+    }
+
+    @Test func aPacketForAHandleThatEndedWithinTwoSecondsIsAnUncountedUnchargedRace() {
         let rig = rig()
-        for _ in 0..<BluetoothLimits.packetViolationsBeforeClose { rig.send(.acl(handleAndFlags: 9, data: [])) }
+        let handle = rig.connect(BluetoothRig.peer(1))!
+        rig.link.aclDisposition = .held
+        rig.send(.acl(handleAndFlags: handle, data: [1]))
+        rig.link.clearCalls()
+        rig.controller.linkDisconnected(handle: handle, reason: 0x08)
+        _ = rig.events()
+        #expect(rig.controller.state.creditsInUse == 0)
+        for _ in 0..<200 { rig.send(.acl(handleAndFlags: handle, data: [2])) }
         #expect(rig.controller.violation == nil)
-        rig.send(.acl(handleAndFlags: 9, data: []))
-        #expect(rig.controller.violation == .packetFlood)
-        #expect(rig.controller.counters.aclUnknownHandle == 65)
-        // The count belongs to the run: the next stream closes on the next such packet.
-        rig.reopen()
-        rig.send(.acl(handleAndFlags: 9, data: []))
-        #expect(rig.controller.violation == .packetFlood)
+        #expect(rig.controller.counters.aclUnknownHandle == 0)
+        #expect(rig.controller.state.creditsInUse == 0)
+        #expect(rig.layerCalls.isEmpty)
+        // Two seconds later it is an ordinary unknown handle.
+        rig.advance(milliseconds: 2000)
+        rig.send(.acl(handleAndFlags: handle, data: [2]))
+        #expect(rig.controller.counters.aclUnknownHandle == 1)
+        // The guest's own disconnect leaves the same grace, and only the last 16 ended handles are kept.
+        let again = rig.connect(BluetoothRig.peer(2))!
+        rig.command(0x0406, HciEvents.le16(again) + [0x13])
+        rig.send(.acl(handleAndFlags: again, data: [2]))
+        #expect(rig.controller.counters.aclUnknownHandle == 1)
+        #expect(rig.controller.recentlyEnded.count <= BluetoothLimits.recentlyEndedHandles)
+        // A command on such a handle is answered 0x02, and a late cancel 0x0C.
+        #expect(rig.answer(0x0406, HciEvents.le16(again) + [0x13])?.status == 0x02)
+        #expect(rig.command(0x1405, HciEvents.le16(again))[0].returned == [0x02, again.lowByte, again.highByte, 0])
+        #expect(rig.answer(0x200e)?.status == 0x0c)
+    }
+
+    @Test func theRadioEndingLinksWithGuestPacketsInFlightTenThousandTimesCountsAndClosesNothing() {
+        let rig = rig()
+        let peer = BluetoothRig.peer(1)
+        for _ in 0..<10_000 {
+            let handle = rig.connect(peer)!
+            rig.send(.acl(handleAndFlags: handle, data: [1]))
+            rig.controller.linkDisconnected(handle: handle, reason: 0x08)
+            rig.send(.acl(handleAndFlags: handle, data: [2]))  // in flight when the link ended
+            rig.advance(milliseconds: 10)
+            _ = rig.events()
+        }
+        #expect(rig.controller.violation == nil)
+        #expect(rig.controller.counters.aclUnknownHandle == 0)
+        #expect(rig.controller.counters.totalViolationCloses == 0)
+        #expect(rig.controller.counters.linksEndedByRadio == 10_000)
     }
 
     @Test func aDisconnectionFreesTheCreditsOfItsHandleWithoutAnEvent() {

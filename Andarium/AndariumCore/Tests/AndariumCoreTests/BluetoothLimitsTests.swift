@@ -39,6 +39,16 @@ struct BluetoothLimitsTests {
         #expect(BluetoothLimits.reconnectHoldOff == second)
         #expect(BluetoothLimits.inquiryLimit == 15 * second)
         #expect(BluetoothLimits.rssiRead == second)
+        // The seam, the history and the races
+        #expect(BluetoothLimits.outboundForLayer == 128 * 1024)
+        #expect(BluetoothLimits.outboundRoom == 64 * 1024)
+        #expect(BluetoothLimits.deferredLayerCalls == 64)
+        #expect(BluetoothLimits.heardAddresses == 256)
+        #expect(BluetoothLimits.connectRetryDelays == [second, 2 * second])
+        #expect(BluetoothLimits.packetViolationWindow == 60 * second)
+        #expect(BluetoothLimits.endedHandleGrace == 2 * second)
+        #expect(BluetoothLimits.recentlyEndedHandles == 16)
+        #expect(BluetoothLimits.streamStable == 60 * second)
         // Closes
         #expect(BluetoothLimits.violationClosesPerRun == 3)
         #expect(BluetoothLimits.reconnectDelays == [0.5, 1, 2, 4, 8])

@@ -291,3 +291,8 @@ final class GdConnectModel {
         react(to: events)
     }
 }
+
+extension UInt16 {
+    var lowByte: UInt8 { UInt8(self & 0xff) }
+    var highByte: UInt8 { UInt8(self >> 8) }
+}

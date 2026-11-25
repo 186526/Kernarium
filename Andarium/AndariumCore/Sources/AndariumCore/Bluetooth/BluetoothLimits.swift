@@ -35,9 +35,18 @@ public enum BluetoothLimits {
     /// The LE ACL packets the controller can hold for the guest at once: its
     /// buffer count, so the most the guest can have sent and not had returned.
     public static let leCredits = 16
-    /// Packets beyond the credits, for an unknown handle or with broadcast
-    /// flags, in one run, before the stream is closed.
+    /// Packets the controller cannot take (an unknown handle outside the grace
+    /// of `endedHandleGrace`, broadcast flags, over the credits) in any
+    /// `packetViolationWindow` of one stream; one more closes the stream.
     public static let packetViolationsBeforeClose = 64
+    public static let packetViolationWindow: UInt64 = 60 * nanosecondsPerSecond
+    /// A handle that ended is remembered this long, and this many of them: the
+    /// guest's packets for it, in flight when it ended, are a race, not a violation.
+    public static let endedHandleGrace: UInt64 = 2 * nanosecondsPerSecond
+    public static let recentlyEndedHandles = 16
+    /// A stream that passed its hello and stayed up this long was a good one: the
+    /// reconnect delay starts over.
+    public static let streamStable: UInt64 = 60 * nanosecondsPerSecond
     /// Live links.
     public static let links = 4
     /// The largest connection handle (the specification's 0x0EFF).

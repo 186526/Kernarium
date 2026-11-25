@@ -299,6 +299,11 @@ extension HciController {
         state.creditsInUse = max(0, state.creditsInUse - removed.inUse)
         state.returnQueue.removeAll { $0.handle == handle }
         if state.returnQueue.isEmpty { state.creditDeadline = nil }
+        // The guest may have packets for it in flight: for a moment they are a race, not a violation.
+        let now = clock()
+        recentlyEnded.removeAll { $0.handle == handle || now &- $0.endedAt >= BluetoothLimits.endedHandleGrace }
+        if recentlyEnded.count >= BluetoothLimits.recentlyEndedHandles { recentlyEnded.removeFirst() }
+        recentlyEnded.append((handle, now))
         return removed
     }
 
@@ -323,6 +328,11 @@ extension HciController {
         let handle = handleAndFlags & 0x0fff
         let boundary = UInt8((handleAndFlags >> 12) & 3), broadcast = handleAndFlags >> 14
         guard state.links[handle] != nil else {
+            // A handle that ended just now: what was in flight is dropped, not counted, and not charged.
+            let now = clock()
+            if recentlyEnded.contains(where: { $0.handle == handle && now >= $0.endedAt && now - $0.endedAt < BluetoothLimits.endedHandleGrace }) {
+                return
+            }
             counters.aclUnknownHandle += 1
             return packetNotTaken()
         }
@@ -342,10 +352,16 @@ extension HciController {
         }
     }
 
-    /// A packet that is dropped and counted; too many in a run end the stream.
+    /// A packet that is dropped and counted; more than `packetViolationsBeforeClose`
+    /// in any `packetViolationWindow` of the stream end it.
     private func packetNotTaken() {
-        let total = counters.aclUnknownHandle + counters.aclBadFlags + counters.aclOverCredit
-        if total > BluetoothLimits.packetViolationsBeforeClose { violate(.packetFlood) }
+        let now = clock()
+        packetDrops.append(now)
+        let limit = BluetoothLimits.packetViolationsBeforeClose + 1
+        if packetDrops.count > limit { packetDrops.removeFirst(packetDrops.count - limit) }
+        if packetDrops.count == limit, now >= packetDrops[0], now - packetDrops[0] < BluetoothLimits.packetViolationWindow {
+            violate(.packetFlood)
+        }
     }
 
     public func linkReleaseCredit(handle: UInt16) {

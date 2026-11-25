@@ -304,6 +304,45 @@ struct BluetoothWireTests {
         #expect(rig.controller.peekOutput(maxBytes: 100) == (try! BluetoothFixture.bytes("host-control-ready")))
     }
 
+    @Test func theReconnectDelayGrowsWithStreamsThatDoNotLastAndStartsOverAfterOneThatDid() {
+        let rig = BluetoothRig(open: false)
+        func openAndClose(upFor seconds: UInt64, hello: Bool = true) {
+            rig.controller.streamOpened()
+            if hello { rig.hello() }
+            rig.now += seconds * BluetoothLimits.nanosecondsPerSecond
+            rig.controller.streamClosed()
+        }
+        // Streams that were closed at once: 0.5, 1, 2, 4, 8 and 8 again.
+        var delays: [Double] = []
+        for _ in 0..<6 {
+            openAndClose(upFor: 0)
+            delays.append(rig.controller.reconnectDelay)
+        }
+        #expect(delays == [0.5, 1, 2, 4, 8, 8])
+        // One that passed its hello and stayed up a minute: back to the first delay.
+        openAndClose(upFor: 59)
+        #expect(rig.controller.reconnectDelay == 8)
+        openAndClose(upFor: 60)
+        #expect(rig.controller.reconnectDelay == 0.5)
+        openAndClose(upFor: 0)
+        #expect(rig.controller.reconnectDelay == 0.5)
+        openAndClose(upFor: 0)
+        #expect(rig.controller.reconnectDelay == 1)
+        // A stream that closed for a violation after a minute counts as having lasted.
+        rig.controller.streamOpened()
+        rig.hello()
+        rig.now += 100 * BluetoothLimits.nanosecondsPerSecond
+        rig.controller.receive([0x07])
+        rig.now += 30 * BluetoothLimits.nanosecondsPerSecond  // the owner is slow to close it
+        rig.controller.streamClosed()
+        #expect(rig.controller.reconnectDelay == 0.5)
+        // No hello, however long: it did not last.
+        openAndClose(upFor: 100, hello: false)
+        #expect(rig.controller.reconnectDelay == 0.5)
+        openAndClose(upFor: 100, hello: false)
+        #expect(rig.controller.reconnectDelay == 1)
+    }
+
     @Test func aViolationClosesOnceAndIgnoresWhatFollows() {
         let rig = BluetoothRig()
         rig.controller.receive([0x03, 0, 0, 0, 0])

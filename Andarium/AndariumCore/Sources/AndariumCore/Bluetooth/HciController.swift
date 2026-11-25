@@ -72,6 +72,16 @@ public final class HciController: HciLinkEvents {
     /// Until when a peer without an entry in `heldOff` is held off, because an
     /// entry that had not expired was evicted for room.
     var holdOffFloor: UInt64 = 0
+    /// Handles that ended within `endedHandleGrace`, newest last.
+    var recentlyEnded: [(handle: UInt16, endedAt: UInt64)] = []
+    /// When the packets that could not be taken arrived: the last 65 of this stream.
+    var packetDrops: [UInt64] = []
+    /// When the stream opened and ended, whether its hello was read, and how
+    /// many streams in a row did not last (`reconnectDelay`).
+    var streamOpenedAt: UInt64 = 0
+    var streamEndedAt: UInt64?
+    var streamHelloRead = false
+    var streamsNotLasting = 0
     /// When each address was last heard, kept for the stream and across a Reset.
     var sightings = HciSightings()
     /// The next radio attempt: rises through the run and survives a Reset, so
@@ -178,6 +188,11 @@ public final class HciController: HciLinkEvents {
         closePending = false
         owesRoom = false
         sightings.removeAll()
+        recentlyEnded.removeAll()
+        packetDrops.removeAll()
+        streamOpenedAt = clock()
+        streamEndedAt = nil
+        streamHelloRead = false
         ready = false
         streamOpen = true
         counters.streamOpens += 1
@@ -189,10 +204,14 @@ public final class HciController: HciLinkEvents {
     public func streamClosed() {
         guard streamOpen else { return }
         if violation == nil { counters.otherCloses += 1 }
+        let upFor = (streamEndedAt ?? clock()) &- streamOpenedAt
+        streamsNotLasting = streamHelloRead && upFor >= BluetoothLimits.streamStable ? 0 : streamsNotLasting + 1
         streamOpen = false
         ready = false
         resetController()
         sightings.removeAll()
+        recentlyEnded.removeAll()
+        packetDrops.removeAll()
         output.removeAll()
         outputHead = 0
         owesRoom = false
@@ -205,6 +224,11 @@ public final class HciController: HciLinkEvents {
     public var reconnectAllowed: Bool {
         counters.totalViolationCloses < BluetoothLimits.violationClosesPerRun
     }
+
+    /// How long the owner waits before it opens the stream again: 0.5, 1, 2, 4
+    /// and 8 seconds for streams that did not last in a row, and 0.5 again once
+    /// a stream has passed its hello and stayed up a minute.
+    public var reconnectDelay: Double { BluetoothLimits.reconnectDelay(afterFailures: streamsNotLasting) }
 
     /// Bytes the guest sent. Bytes after a violation are ignored. A hello that
     /// is not complete by its deadline is late, whether or not the timer has
@@ -222,7 +246,10 @@ public final class HciController: HciLinkEvents {
             let result = reader.feed(bytes[index..<end])
             index = end
             framesDecoded += result.frames.count
-            if result.helloRead { helloDeadline = nil }
+            if result.helloRead {
+                helloDeadline = nil
+                streamHelloRead = true
+            }
             for frame in result.frames {
                 dispatch(frame)
                 if violation != nil { return }
@@ -295,6 +322,7 @@ public final class HciController: HciLinkEvents {
         guard violation == nil else { return }
         violation = reason
         closePending = true
+        if streamEndedAt == nil { streamEndedAt = clock() }
         counters.violationCloses[reason, default: 0] += 1
         log("bluetooth: stream closed, \(reason.rawValue)")
         ready = false
