@@ -636,6 +636,15 @@ PRODUCT_PACKAGES += kernarium_oldapp
 PRODUCT_PACKAGES += kernarium_apps
 PRODUCT_PACKAGES += KernariumIcons
 
+# Andarium shows Android's playing media on the iOS Lock Screen (title, picture, position, controls). The adb
+# shell user runs this reader over its own adb connection: a Java tool started through app_process like
+# kernarium_oldapp, so it needs no service, no socket, no file and no permission or policy of its own (the shell
+# user's MEDIA_CONTENT_CONTROL lists the sessions; overlay/media_bridge). The product property names the
+# protocol version of an image that carries it, which the release manifest records as media_bridge; a host
+# without it, or an image without the tool, reads the media session dump instead.
+PRODUCT_PACKAGES += kernarium_media
+PRODUCT_SYSTEM_EXT_PROPERTIES += ro.kernarium.media_bridge=1
+
 # A Vulkan hardware-buffer import check: it fills gralloc buffers of several
 # formats and widths through the CPU, imports each into Vulkan and reads it
 # back, so a row pitch the driver cannot import or the renderer misreads fails

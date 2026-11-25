@@ -140,6 +140,28 @@ def display_edges_version(archive: zipfile.ZipFile) -> int | None:
     return int(text)
 
 
+# The media bridge's reader tool, and the property that names the protocol version it speaks (the same file).
+MEDIA_BRIDGE_COMMAND = "SYSTEM_EXT/bin/kernarium_media"
+
+
+def media_bridge_version(archive: zipfile.ZipFile) -> int | None:
+    """The media bridge protocol version of the image's reader tool, from the system_ext
+    properties the product sets (ro.kernarium.media_bridge); None for an image without the
+    tool, whose manifest then records none. An image that carries the tool and names no
+    version is refused: the host would not use it."""
+    names = archive.namelist()
+    text = None
+    if SYSTEM_EXT_PROPERTIES in names:
+        text = read_properties(archive, SYSTEM_EXT_PROPERTIES).get("ro.kernarium.media_bridge")
+    if text is None:
+        if MEDIA_BRIDGE_COMMAND in names:
+            fail(f"the image carries {MEDIA_BRIDGE_COMMAND} but {SYSTEM_EXT_PROPERTIES} sets no ro.kernarium.media_bridge")
+        return None
+    if re.fullmatch(r"[1-9]", text) is None:
+        fail(f"the image's ro.kernarium.media_bridge is not a protocol version from 1 to 9: {text}")
+    return int(text)
+
+
 def property_value(values: dict[str, str], keys: tuple[str, ...], label: str) -> str:
     for key in keys:
         value = values.get(key)
@@ -497,6 +519,7 @@ def main() -> None:
         ]
 
         display_edges = display_edges_version(archive)
+        media_bridge = media_bridge_version(archive)
 
         temporary_parent = Path(tempfile.mkdtemp(
             prefix=f".{directory_name}.", dir=release_root
@@ -610,6 +633,7 @@ def main() -> None:
                     "release_config": aosp_metadata["LINEAGE24_RELEASE_CONFIG"],
                     "abi_list": abi_list,
                     **({"display_edges": display_edges} if display_edges is not None else {}),
+                    **({"media_bridge": media_bridge} if media_bridge is not None else {}),
                     **({"boot_options": boot_options} if boot_options else {}),
                 },
                 "source": {**source, "routes": source_routes},

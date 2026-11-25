@@ -360,6 +360,35 @@ uml_add_tooling_test(
     LABELS android
     TIMEOUT 120)
 
+# The media bridge reader (android/lineage-24/overlay/media_bridge, the shell command kernarium_media that Andarium
+# runs to show Android's playing media on the iOS Lock Screen): its build file and wrapper, the product's and the
+# verifier's lines for it, that it has no policy and that its sources name nothing a reader of the media session must
+# not touch; every bound that the golden frames' header states against Protocol.java; its logic on a plain JVM against
+# the golden frames that the host's tests read too (the frames byte for byte, what the tool refuses, text and picture
+# bounds, pacing, change detection, the picture's order and budget, commands and their answers, and the tool's
+# lifetime on real streams); the same again with one rule removed at a time, where the named test must fail; and its
+# Android glue compiled against stand-ins for the platform classes. It skips (77) where the host has no JDK.
+uml_add_tooling_test(
+    NAME android17-media-bridge
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_media_bridge.py
+    LABELS android
+    TIMEOUT 900)
+set_tests_properties(android17-media-bridge PROPERTIES
+    SKIP_RETURN_CODE 77)
+
+# The media bridge guest runner without a guest: its decoder and encoders against every
+# vector of the golden file, the order, serial, picture and rate judgement of a
+# stream, the music files it writes read back by an independent reader, and its steps
+# against a stand-in tool that speaks the protocol over real pipes, with one rule
+# removed at a time.
+uml_add_tooling_test(
+    NAME android17-media-bridge-runner
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_media_bridge_runner.py
+    LABELS android
+    TIMEOUT 300)
+
 # The old-application runner without a guest: the probe application's two
 # packages (manifest, DEX file, libraries built for armv7 when the host has the
 # tools), the verdicts, the permission review and the commands it sends.
