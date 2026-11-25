@@ -291,9 +291,41 @@ struct Sim {
 
     // MARK: Time
 
+    /// How often the reader tells the session while the guest's stream runs
+    /// (`MediaReadScheduler.interval`).
+    static let readInterval = 10.0
+
+    /// When the reader tells the session next: it reads while the guest can be
+    /// asked and a stream runs, ten seconds after its last word.
+    private var nextReadDue: Double? {
+        guard !terminating, askable, ghost.outputRunning, let session = machine.media.session, session.package.isEmpty == false,
+              let readAt = machine.media.readAt else { return nil }
+        return readAt + Self.readInterval
+    }
+
     mutating func advance(by seconds: Double) {
         let target = now + seconds
-        while let (kind, armed) = world.timers.min(by: { $0.value.due < $1.value.due }), armed.due <= target {
+        while true {
+            let timer = world.timers.min(by: { $0.value.due < $1.value.due }).flatMap { $0.value.due <= target ? $0 : nil }
+            if let read = nextReadDue, read <= target, timer == nil || read < timer!.value.due {
+                now = max(now, read)
+                let before = self
+                // What the reader reads is the session as it stands: a position
+                // that moves with the sound, and one the session stamps again.
+                var session = machine.media.session
+                if let current = session, current.updatedMs == 0, let ms = ghost.positionMs(at: now) {
+                    session = Frames.session(
+                        current.package, current.state, actions: current.actions, positionMs: Int64(ms.rounded()),
+                        updatedMs: 0, title: current.title)
+                }
+                let input = M.Input.mediaSession(session, uptimeMs: nil, guestRun: runId)
+                let effects = feed(input)
+                ghost.readAt = now
+                ghostAfter(input, before: before, effects: effects)
+                Oracles.check(.timerFired, before: before, after: &self, effects: effects)
+                continue
+            }
+            guard let (kind, armed) = timer else { break }
             now = max(now, armed.due)
             world.timers.removeValue(forKey: kind)
             let before = self
@@ -309,7 +341,7 @@ struct Sim {
     /// Applies `ev`; false when the event is not possible in this state (a
     /// resume that is not outstanding cannot return).
     mutating func apply(_ ev: Ev) -> Bool {
-        let before = self
+        var before = self
         var effects: [M.Effect] = []
         switch ev {
         case .aPlay, .aBuffer, .aPause, .aSeek, .aStopOnly, .aNoActions, .aTitle, .aStamped, .bPause, .bPlay, .noSession:
@@ -402,10 +434,13 @@ struct Sim {
             effects = feed(.willTerminate)
             orphans += outstanding
             outstanding = []
-        case .wait06: advance(by: 0.6); effects = []
-        case .wait4: advance(by: 4); effects = []
-        case .wait15: advance(by: 15); effects = []
-        case .wait700: advance(by: 700); effects = []
+        // What a wait leaves is judged from the state it ends in: the timers
+        // that fired inside it (a Pause not obeyed, a stale reading) have
+        // already changed the guest, and the history with it.
+        case .wait06: advance(by: 0.6); effects = []; before = self
+        case .wait4: advance(by: 4); effects = []; before = self
+        case .wait15: advance(by: 15); effects = []; before = self
+        case .wait700: advance(by: 700); effects = []; before = self
         case .suspend15: now += 15; effects = []
         case .suspend700: now += 700; effects = []
         case .fireDue: advance(by: 0); effects = []
@@ -527,6 +562,7 @@ enum Explorer {
             }
         case .kept(let package, let at): parts.append("ck\(package.suffix(1))\(exact(sim.now - at, cap: 604))")
         }
+        parts.append("rd\(media.readAt.map { exact(sim.now - $0, cap: 41) } ?? -2)")
         parts.append("p\(media.position != nil)\(media.position?.isAdvancing ?? false)")
         parts.append("pp\(m.personPaused != nil)")
         let ledger = m.ledger.entries.filter { entry in entry.expires.map { sim.now <= $0 } ?? true }
@@ -807,6 +843,10 @@ struct MediaMergedDeliveryTests {
         let result = Explorer.explore(depth: 4, cap: ModelLimits.stateCap, keeping: true)
         var compared = 0
         for base in result.reached {
+            // A look that is overdue (a process that ran late) is taken by the
+            // first input that comes, merged or not: the pair is judged from
+            // states whose looks are not due.
+            if base.world.timers.values.contains(where: { $0.due <= base.now }) { continue }
             for (first, second) in Self.pairs(for: base) {
                 var merged = base
                 var unmerged = base

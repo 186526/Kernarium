@@ -1,0 +1,130 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import AndariumCore
+import AndariumCoreTestSupport
+import SwiftUI
+import Testing
+import UIKit
+@testable import Andarium
+
+/// Home's Background section as the application draws it and VoiceOver reads
+/// it: one row, "When you leave", with the choice in force as its value and
+/// its note under the panel, on an image that passes Android's media through;
+/// no section on an image that does not. SwiftUI publishes its accessibility
+/// elements only while application accessibility is on (the Simulator
+/// preference `ApplicationAccessibilityEnabled`, as `Kernarium/scripts/
+/// run-ios-simulator-tests.sh` sets it).
+@MainActor
+@Suite(.serialized)
+struct BackgroundSectionTests {
+    private let host = HostDevice(
+        name: "iPhone", processorCount: 6, memory: MemoryPolicy(maximumsMiB: [4096]), freeStorageBytes: 40_000_000_000
+    )
+
+    private func model(mediaBridge: Int? = nil, offered: Bool? = nil, background: BackgroundMode = .default) -> (AppModel, StubDriver) {
+        var guest = Guest.fresh(on: host)
+        guest.background = background
+        let model = AppModel(
+            guest: guest, host: host,
+            system: SystemInfo(
+                version: "17", release: "r2", kernel: "Linux 6.18", architecture: "arm64, 4 KiB pages",
+                mediaBridge: mediaBridge, appVersion: "1"),
+            capabilities: .device, createRequirementBytes: 1)
+        let driver = StubDriver(plan: .normal)
+        model.driver = driver
+        model.launchApplied = true
+        if let offered { model.mediaPassthroughOffered = offered }
+        return (model, driver)
+    }
+
+    private func nodes(in node: NSObject, depth: Int = 0) -> [NSObject] {
+        guard depth < 64 else { return [] }
+        var children = (node.accessibilityElements ?? []).compactMap { $0 as? NSObject }
+        if let view = node as? UIView { children += view.subviews }
+        return [node] + children.flatMap { nodes(in: $0, depth: depth + 1) }
+    }
+
+    /// The labels and values of the section once it has laid out, after the
+    /// label `expected` is there, or after the layout had its time when none
+    /// is expected.
+    private func read(_ model: AppModel, expecting expected: String?, in lease: HostWindow.Lease) async throws
+        -> (labels: [String], values: [String: String])
+    {
+        let controller = UIHostingController(rootView: BackgroundSection().environment(model).frame(width: 390))
+        lease.window.rootViewController = controller
+        var labels: [String] = []
+        var values: [String: String] = [:]
+        let deadline = ContinuousClock.now + .seconds(expected == nil ? 1 : 10)
+        repeat {
+            controller.view.setNeedsLayout()
+            controller.view.layoutIfNeeded()
+            let found = nodes(in: controller.view)
+            labels = found.compactMap(\.accessibilityLabel)
+            values = [:]
+            for node in found {
+                if let label = node.accessibilityLabel, let value = node.accessibilityValue { values[label] = value }
+            }
+            if let expected, labels.contains(expected) { break }
+            try await Task.sleep(for: .milliseconds(50))
+        } while ContinuousClock.now < deadline
+        return (labels, values)
+    }
+
+    @Test func theMediaChoiceIsTheDefaultAndItsNoteIsUnderThePanel() async throws {
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        let (model, _) = model(offered: true)
+        let section = try await read(model, expecting: "When you leave", in: lease)
+        #expect(section.labels.contains("Background"), "\(section.labels)")
+        #expect(section.values["When you leave"] == "Keep media playing", "\(section.values)")
+        #expect(section.labels.contains(BackgroundWords.note(.media)), "\(section.labels)")
+    }
+
+    @Test func pauseIsShownWhenItIsTheChoice() async throws {
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        let (model, _) = model(offered: true, background: .pause)
+        let section = try await read(model, expecting: "When you leave", in: lease)
+        #expect(section.values["When you leave"] == "Pause Android", "\(section.values)")
+        #expect(section.labels.contains(BackgroundWords.note(.pause)), "\(section.labels)")
+    }
+
+    @Test func aModeThatDoesNotWorkYetIsShownAsPause() async throws {
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        let (model, _) = model(offered: true, background: .keepRunning)
+        let section = try await read(model, expecting: "When you leave", in: lease)
+        #expect(section.values["When you leave"] == "Pause Android", "\(section.values)")
+    }
+
+    @Test func anImageWithoutTheMediaReaderHasNoSection() async throws {
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        // The release's own manifest says the image carries the media bridge,
+        // and the section is still not there until the host has a client for
+        // it: nothing is offered that does not work.
+        let (model, _) = model(mediaBridge: 1)
+        #expect(!model.mediaPassthroughOffered)
+        let section = try await read(model, expecting: nil, in: lease)
+        #expect(!section.labels.contains("Background"), "\(section.labels)")
+        #expect(!section.labels.contains("When you leave"), "\(section.labels)")
+    }
+
+    @Test func aChoiceIsStoredAtOnceAndKeptForTheNextEdge() {
+        let (model, driver) = model(offered: true)
+        #expect(model.backgroundOffer.modes == [.pause, .media])
+        model.setBackgroundMode(.pause)
+        #expect(model.guest?.background == .pause)
+        #expect(driver.savedGuest?.background == .pause)
+        #expect(BackgroundModeOffer(mediaPassthrough: true).effective(.pause) == .pause)
+    }
+
+    @Test func theChoiceDoesNothingWithoutAGuestOrWhenItIsTheSame() {
+        let (model, driver) = model(offered: true)
+        model.setBackgroundMode(.media)
+        #expect(driver.savedGuest == nil)
+        model.guest = nil
+        model.setBackgroundMode(.pause)
+        #expect(model.guest == nil)
+    }
+}

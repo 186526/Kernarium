@@ -49,6 +49,9 @@ public enum MediaRefusal: Equatable, Sendable {
     case noSound
     /// The stream has been digitally silent for 60 s.
     case silent
+    /// The guest has not told its session within `MediaState.readingLifetime`:
+    /// what it last said no longer holds.
+    case staleReading
 }
 
 public enum MediaVerdict: Equatable, Sendable {
@@ -71,7 +74,9 @@ public enum MediaVerdict: Equatable, Sendable {
 /// 4. its usage is UNKNOWN or MEDIA (`MediaSession.mediaUsages`);
 /// 5. the guest's output stream ran within the last 3 s and has not been
 ///    digitally silent for 60 s (`OutputState`: silence stands across streams
-///    until the runtime says sound).
+///    until the runtime says sound);
+/// 6. the guest told the host this session within the last 40 s
+///    (`MediaState.readingLifetime`), whether or not a read is outstanding.
 ///
 /// The decision reads the cached state and the host's own audio events and
 /// makes no guest call. A call or a game has no session or declares another
@@ -90,6 +95,7 @@ public enum MediaRule {
         if let refusal = refusal(of: session) { return .refuse(refusal) }
         if state.output.silent { return .refuse(.silent) }
         if !state.output.isSounding(at: now) { return .refuse(.noSound) }
+        if !state.readingIsCurrent(at: now) { return .refuse(.staleReading) }
         return .keep
     }
 

@@ -369,8 +369,17 @@ public struct MediaState: Equatable, Sendable {
     /// How long a session that played keeps its card, from when it stopped
     /// playing (`isPlayingNow`).
     public static let cardRetention = 10.0 * 60
+    /// How long a reading of the session stands as the guest's word on the
+    /// host's clock: four of the reader's intervals. A refresh that stalls,
+    /// fails or cannot be read renews nothing, so a session that was last read
+    /// playing does not keep the guest running for longer than this.
+    public static let readingLifetime = 40.0
 
     public private(set) var session: MediaSession?
+    /// When the guest last told the host its session (`update`): nil until it
+    /// does, and again once the guest is quiesced (what was read before the
+    /// pause is no word on what plays after the wake).
+    public private(set) var readAt: Double?
     public private(set) var output = OutputState()
     public private(set) var evidence = ActiveEvidence.none
     public private(set) var card = CardRetention.none
@@ -394,6 +403,15 @@ public struct MediaState: Equatable, Sendable {
     var fallbackEvidenceAt: Double? { [wordAt, soundEndedAt].compactMap { $0 }.max() }
 
     // MARK: Questions
+
+    /// Whether the guest told the host its session within `readingLifetime`.
+    public func readingIsCurrent(at now: Double) -> Bool {
+        guard let readAt else { return false }
+        return max(now - readAt, 0) <= Self.readingLifetime
+    }
+
+    /// When the reading stops being current, or nil when none stands.
+    public var readingExpiresAt: Double? { readAt.map { $0 + Self.readingLifetime } }
 
     /// Whether the session plays and its sound reaches the output at `now`:
     /// the one state the card, the Toggle and the wake read.
@@ -458,6 +476,7 @@ public struct MediaState: Equatable, Sendable {
         begin(at: now)
         let old = session
         session = newSession
+        readAt = now
         // Selecting another session ends what the first one kept: its card
         // does not come back when it is selected again.
         if old?.package != newSession?.package { card = .none }
@@ -506,6 +525,7 @@ public struct MediaState: Equatable, Sendable {
         evidence = .none
         wordAt = nil
         soundEndedAt = nil
+        readAt = nil
         end(at: now)
     }
 

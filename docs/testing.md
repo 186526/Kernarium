@@ -568,6 +568,18 @@ JIT, and what a start states to the runtime; `TranslatedLibrariesTests`
 the bug report carries, with its engine line and the earlier layout it still
 reads. `LaunchEnvironmentTests` holds `ANDARIUM_AOT`, the harness setting that
 states the row for a run.
+`BackgroundSectionTests` and `BackgroundSectionUITests` (of
+`AndariumPreviewUITests`) check Home's Background section: one row, "When you
+leave", whose value is the choice in force (a mode that does not work is shown
+as Pause) with its note under the panel, a choice stored at once, and no section
+on an image that cannot pass Android's media through. `NowPlayingCenterTests`,
+`MediaChannelTests`, `AudioActivityBridgeTests`, `MicrophoneBackgroundTests` and
+`LiveMediaGateTests` (hosted) play the Now Playing card and its commands, the
+media channel's reads and dropped frames, the output's state as the policy hears
+it, the microphone closed behind the screen, and the runtime's gate (nothing of
+the media passthrough exists on an image without it); `BackgroundOfferTests`,
+`MediaChannelCoreTests` and `NowPlayingPublicationTests` (`AndariumCoreTests`) the
+pure gate, the reader and its schedule, and which cards reach iOS.
 `GuestSmsTests`, `GuestSmsChannelTests` and `TextMessageNoticeTests` (`AndariumCoreTests`)
 read the golden bytes of the text message channel and its payload, which the guest
 service's tests read too, and run the exchange over socket pairs and a scripted
@@ -779,7 +791,12 @@ vendor SKU, the camera IDs and the lens cover of a live and a blocked session
 on the synthetic camera, with `TEST_RUNNER_KERNARIUM_CAMERA_SOURCE=synthetic`,
 on an image that has the camera HAL) and the hardware keyboard and mouse
 against Android's input devices (`KeyboardMouseGuestTests`, which needs a
-kernel that follows configuration changes and its Android release). The
+kernel that follows configuration changes and its Android release) and Android's
+media behind the screen (`MediaBackgroundGuestTests`, with
+`TEST_RUNNER_ANDARIUM_MEDIA_BACKGROUND_TESTS=1`: the image's music player plays a
+tone the test writes, and the guest is kept, held or shown nothing at the
+lifecycle edges the test posts; the Simulator's audio output needs the Mac's
+display awake). The
 storage test signs its helper APK with the AOSP test key, never a release
 key. When derived data is on a removable volume, macOS prompts once for
 access and the launch hangs until answered; build to the internal disk
