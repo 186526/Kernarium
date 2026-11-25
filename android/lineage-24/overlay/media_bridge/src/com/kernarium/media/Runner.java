@@ -28,6 +28,7 @@ final class Runner {
     private boolean poked;
     private final ArrayDeque<Command> queue = new ArrayDeque<>();
     private int endStatus = -1;
+    private boolean closing;
 
     Runner(Bridge bridge, Clock clock, Halt halt) {
         this.bridge = bridge;
@@ -70,7 +71,8 @@ final class Runner {
      * Runs until the host's stream ends or the platform fails; returns the exit status: the one
      * given to {@link #end}, or 1 for a failure of the platform or of the output. When the stream
      * is refused nothing more is written and no further command is carried out: every operation
-     * looks at the {@link Halt} as it begins.
+     * looks at the {@link Halt} as it begins. When the host ends the stream in order (status 0)
+     * the commands it had sent are carried out and answered first.
      */
     int run() {
         try {
@@ -86,9 +88,10 @@ final class Runner {
                         lock.wait(wait);
                         now = clock.millis();
                     }
-                    if (endStatus >= 0) {
+                    if (endStatus > 0) {
                         return endStatus;
                     }
+                    closing = endStatus == 0;
                     wasPoked = poked;
                     poked = false;
                     batch = new ArrayList<>(queue);
@@ -103,13 +106,19 @@ final class Runner {
                     halt.check();
                     bridge.command(command, clock.millis());
                 }
+                if (closing) {
+                    return Serve.EXIT_OK;
+                }
                 halt.check();
                 wake = bridge.step(clock.millis());
             }
         } catch (Halt.Halted problem) {
             return Serve.EXIT_REFUSED;
         } catch (IOException | Bridge.FatalException problem) {
-            return Serve.EXIT_FAILURE;
+            // A host that ended its side of the stream in order may have closed the other: that is no failure.
+            synchronized (lock) {
+                return endStatus == Serve.EXIT_OK ? Serve.EXIT_OK : Serve.EXIT_FAILURE;
+            }
         } catch (InterruptedException problem) {
             Thread.currentThread().interrupt();
             return Serve.EXIT_FAILURE;

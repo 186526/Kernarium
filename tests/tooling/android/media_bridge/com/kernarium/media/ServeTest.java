@@ -192,6 +192,7 @@ public final class ServeTest {
         refusals();
         refusalWhileWriting();
         refusalDuringCommands();
+        commandsBeforeTheEnd();
         floods();
         backpressure();
         Check.pass("ServeTest");
@@ -327,6 +328,40 @@ public final class ServeTest {
         Check.equal(Serve.EXIT_REFUSED, run.await(), "the refusal ends the stream with status 2");
         Check.equal(1, run.platform.dispatched.size(), "of the three commands only the one begun reached the session");
         Check.equal(3, run.out.frames().size(), "and of the frames after the NOW only its answer was written");
+    }
+
+    /** The host that ends its stream in order has its commands carried out and answered first. */
+    private static void commandsBeforeTheEnd() throws Exception {
+        java.util.concurrent.CountDownLatch hold = new java.util.concurrent.CountDownLatch(1);
+        Running run = new Running(new String[] {"serve", "1"}, false, hold);
+        run.platform.current = Fakes.snapshot(2, 5000, "One");
+        waitFor(() -> run.out.heldAt == 1, "HELLO in flight");
+        run.in.write(command(7, Protocol.OP_NEXT, 0, Fakes.PACKAGE));
+        run.in.write(command(8, Protocol.OP_PREVIOUS, 0, Fakes.PACKAGE));
+        run.in.close2();
+        Thread.sleep(300);
+        hold.countDown();
+        Check.equal(Serve.EXIT_OK, run.await(), "the end of the stream is status 0");
+        Check.equal("[4:0:" + Fakes.PACKAGE + ", 5:0:" + Fakes.PACKAGE + "]", run.platform.dispatched.toString(),
+                "the two commands that were sent reached the session");
+        List<String> answered = new ArrayList<>();
+        for (byte[] frame : run.out.frames()) {
+            if ((frame[2] & 0xFF) == Protocol.RESULT) {
+                answered.add(FrameDecoder.decode(frame, 1).get("id"));
+            }
+        }
+        Check.equal(java.util.Arrays.asList("7", "8"), answered, "and each was answered");
+        // The host that closed both its sides does not make the end a failure: the answers have nowhere to go.
+        java.util.concurrent.CountDownLatch holdAgain = new java.util.concurrent.CountDownLatch(1);
+        Running closed = new Running(new String[] {"serve", "1"}, false, holdAgain);
+        closed.platform.current = Fakes.snapshot(2, 5000, "One");
+        waitFor(() -> closed.out.heldAt == 1, "HELLO in flight");
+        closed.in.write(command(9, Protocol.OP_NEXT, 0, Fakes.PACKAGE));
+        closed.in.close2();
+        Thread.sleep(300);
+        closed.out.broken = true;
+        holdAgain.countDown();
+        Check.equal(Serve.EXIT_OK, closed.await(), "a host that is gone at the end is no failure");
     }
 
     /** A host that floods the tool is held by the bounded queue and the command rate. */
