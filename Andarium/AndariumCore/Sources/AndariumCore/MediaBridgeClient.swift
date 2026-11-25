@@ -120,8 +120,11 @@ public final class MediaBridgeClient: MediaSource, @unchecked Sendable {
         /// both are checked again when it is written.
         var package: String
         var generation: Int
+        var pipe: any MediaBridgePipe
         /// The write has begun: only then can a RESULT answer it.
         var written = false
+        /// The write is in the pipe and has not come back.
+        var writing = false
     }
 
     private enum End {
@@ -220,9 +223,10 @@ public final class MediaBridgeClient: MediaSource, @unchecked Sendable {
                 nextCommandID &+= 1
                 guard let frame = MediaBridgeEncoder.frame(for: MediaBridgeCommand(id: id, asking: op, of: package))
                 else { return .answer(.failed) }
-                let cancel = timers.schedule(after: limits.commandTimeout) { [weak self] in self?.complete(id, .failed) }
+                let cancel = timers.schedule(after: limits.commandTimeout) { [weak self] in self?.expire(id) }
                 commands[id] = Pending(
-                    continuation: continuation, cancelTimeout: cancel, package: package, generation: generation)
+                    continuation: continuation, cancelTimeout: cancel, package: package, generation: generation,
+                    pipe: pipe)
                 queuedWrites += 1
                 return .write(pipe, frame, id, generation)
             }
@@ -253,6 +257,7 @@ public final class MediaBridgeClient: MediaSource, @unchecked Sendable {
             else { return .skip }
             guard model.shownPackage == pending.package else { return .drop }
             commands[id]?.written = true
+            commands[id]?.writing = true
             return .write
         }
         switch check {
@@ -263,12 +268,24 @@ public final class MediaBridgeClient: MediaSource, @unchecked Sendable {
         case .write:
             do {
                 try pipe.write(frame)
+                lock.withLock { commands[id]?.writing = false }
             } catch {
                 // A tool that does not take its input is a stream to end.
                 complete(id, .failed)
                 pipe.close()
             }
         }
+    }
+
+    /// A command's time is over: its caller is answered, and a write of it that
+    /// is still stuck in the pipe is let go of, which ends the stream and wakes
+    /// the writer (a peer that has stopped reading would hold it for ever).
+    private func expire(_ id: UInt32) {
+        let pending = lock.withLock { commands.removeValue(forKey: id) }
+        guard let pending else { return }
+        pending.cancelTimeout()
+        if pending.writing { pending.pipe.close() }
+        pending.continuation.resume(returning: .failed)
     }
 
     /// A guest run began or ended, or the guest restarted: the stream ends and

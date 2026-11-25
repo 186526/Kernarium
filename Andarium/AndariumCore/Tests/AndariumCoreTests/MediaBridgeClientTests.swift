@@ -324,7 +324,7 @@ struct MediaBridgeClientTests {
         #expect(done.get(1) == .sent && done.get(2) == .sent)
     }
 
-    @Test func commandsThatTimedOutInTheQueueStillCountInTheBoundOfEight() async throws {
+    @Test func theWritesQueuedBehindABlockedOneCountInTheBoundOfEightAndNoneIsWrittenAfterItsTime() async throws {
         let rig = Rig()
         try await rig.goLive()
         let pipe = rig.pipe
@@ -337,13 +337,31 @@ struct MediaBridgeClientTests {
         var tasks: [Task<Void, Error>] = []
         for index in 1...8 { tasks.append(Task { done.set(index, try await rig.client.send(.play, to: package)) }) }
         #expect(waitFor { rig.timers.pending == 8 })
+        // The ninth, with eight waiting, is refused at once.
+        #expect(try await rig.client.send(.play, to: package) == .failed)
         rig.timers.advance(by: 6)
-        for task in tasks { _ = try await task.value }
-        // All eight answered failed, and seven of them still wait in the writer's queue.
-        #expect(try await rig.client.send(.play, to: package) == .failed, "the queue grew past the bound")
+        for task in tasks { try await task.value }
+        // The one stuck in the pipe ended the stream, and nothing more is written when the writer is free.
+        #expect(waitFor { pipe.isClosed })
+        #expect(try await rig.client.send(.play, to: package) != .sent)
         gate.signal()
         try await Task.sleep(for: .milliseconds(200))
         #expect(pipe.written.count == 1, "\(pipe.written.count) frames were written for commands that had failed")
+    }
+
+    @Test func aCommandThatTimesOutWhileItsWriteIsBlockedEndsTheStream() async throws {
+        let rig = Rig()
+        try await rig.goLive()
+        let pipe = rig.pipe
+        let gate = DispatchSemaphore(value: 0)
+        pipe.onWrite { _ in _ = gate.wait(timeout: .now() + 8) }
+        let command = Task { try await rig.client.send(.play, to: package) }
+        #expect(waitFor { pipe.written.count == 1 })
+        rig.timers.advance(by: 6)
+        #expect(try await command.value == .failed)
+        // The write is stuck in the pipe: the timeout lets go of the pipe, which wakes it.
+        #expect(waitFor { pipe.isClosed }, "the stream was kept with a write stuck in it")
+        gate.signal()
     }
 
     @Test func atMostEightCommandsWaitForAnAnswer() async throws {

@@ -26,11 +26,16 @@ public enum AdbShellLimit: Error, Equatable, Sendable {
 /// most `stderrLimit` bytes in all), and no packet is larger than a message.
 public final class AdbInteractiveShell: @unchecked Sendable {
     public static let stderrLimit = 64 * 1024
+    /// How long one message may take to go out, in real time: a message is
+    /// a few bytes, and a peer that has not taken it by then has stopped
+    /// reading.
+    public static let sendWait = Duration.seconds(5)
 
     private let connection: AdbConnection
     private let localID: UInt32
     private let remoteID: UInt32
     private let sendLock = NSLock()
+    private let sendWait: Duration
     /// Guards `awaitingOkay` and `ended`; the writer waits on it.
     private let flow = NSCondition()
     private var awaitingOkay = false
@@ -43,9 +48,10 @@ public final class AdbInteractiveShell: @unchecked Sendable {
 
     /// Opens `command` as a shell stream with the v2 protocol. The connection
     /// must not carry another stream while this one lives.
-    public init(connection: AdbConnection, command: String) throws {
+    public init(connection: AdbConnection, command: String, sendWait: Duration = AdbInteractiveShell.sendWait) throws {
         let stream = try connection.open(AdbConnection.shellService(command))
         self.connection = connection
+        self.sendWait = sendWait
         localID = stream.localID
         remoteID = stream.remoteID
     }
@@ -156,9 +162,43 @@ public final class AdbInteractiveShell: @unchecked Sendable {
         connection.transport.shutdown()
     }
 
+    /// Sends one message within `sendWait`, the wait for the lock included: a
+    /// peer that has stopped reading holds the socket's write, and the deadline
+    /// ends the connection, which wakes it and every send behind it.
     private func send(_ message: AdbMessage) throws {
-        try sendLock.withLock { try connection.send(message) }
+        let deadline = SendDeadline(after: sendWait) { [weak self] in self?.abort() }
+        defer { deadline.cancel() }
+        do {
+            try sendLock.withLock { try connection.send(message) }
+        } catch {
+            if deadline.fired { throw AdbError.timedOut }
+            throw error
+        }
     }
+}
+
+/// Calls `onFire` once, `wait` of real time from now, unless it is cancelled
+/// first.
+private final class SendDeadline: @unchecked Sendable {
+    private let lock = NSLock()
+    private var cancelled = false
+    private var didFire = false
+
+    init(after wait: Duration, onFire: @escaping @Sendable () -> Void) {
+        let components = wait.components
+        let seconds = Double(components.seconds) + Double(components.attoseconds) / 1e18
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + seconds) { [self] in
+            let run = lock.withLock { () -> Bool in
+                guard !cancelled else { return false }
+                didFire = true
+                return true
+            }
+            if run { onFire() }
+        }
+    }
+
+    var fired: Bool { lock.withLock { didFire } }
+    func cancel() { lock.withLock { cancelled = true } }
 }
 
 /// A `MediaBridgePipe` over an interactive shell: the tool's standard output

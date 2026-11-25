@@ -101,6 +101,63 @@ struct MediaBridgeAdbTests {
         #expect(packets.count == 1 && packets.first?.id == ShellPacket.stdin && packets.first?.data == command)
     }
 
+    /// Runs `body` on a thread of its own and says whether it was over within `seconds`; what it
+    /// threw, if it threw, comes back too. A body that is stuck in a blocking call fails the test
+    /// without holding the run.
+    private func finishes(within seconds: Double, _ body: @escaping @Sendable () throws -> Void) -> (Bool, Error?) {
+        final class Outcome: @unchecked Sendable {
+            let lock = NSLock()
+            var error: Error?
+        }
+        let outcome = Outcome()
+        let done = DispatchSemaphore(value: 0)
+        let thread = Thread {
+            do { try body() } catch { outcome.lock.withLock { outcome.error = error } }
+            done.signal()
+        }
+        thread.start()
+        let finished = done.wait(timeout: .now() + seconds) == .success
+        return (finished, outcome.lock.withLock { outcome.error })
+    }
+
+    @Test func aSendThatTheSocketDoesNotTakeEndsTheStreamWithinItsTime() throws {
+        let adbd = FakeAdbd(services: [Self.service: { stream in _ = try stream.receive() }])
+        let transport = BackpressuredTransport(adbd.client)
+        defer { transport.shutdown(); adbd.shutdown() }
+        let connection = AdbConnection(transport: transport)
+        try connection.handshake(signer: nil)
+        let shell = try AdbInteractiveShell(
+            connection: connection, command: MediaBridgeProtocol.startCommand(), sendWait: .milliseconds(300))
+        transport.stopTakingWrites()
+        let (finished, error) = finishes(within: 3) { try shell.writeStdin(Data([1, 2, 3]), wait: .seconds(5)) }
+        #expect(finished, "the write waited for the socket")
+        #expect(error as? AdbError == .timedOut, "\(String(describing: error))")
+        // The connection is down: no later write blocks behind the lock.
+        let (later, laterError) = finishes(within: 3) { try shell.writeStdin(Data([4]), wait: .milliseconds(200)) }
+        #expect(later && laterError != nil)
+    }
+
+    @Test func theAcknowledgementOfTheReaderIsBoundedToo() throws {
+        let go = DispatchSemaphore(value: 0)
+        let adbd = FakeAdbd(services: [Self.service: { stream in
+            _ = go.wait(timeout: .now() + 10)
+            try stream.send(ShellPacket(id: ShellPacket.stdout, data: Data([1])).encoded())
+            _ = try stream.receive()
+        }])
+        let transport = BackpressuredTransport(adbd.client)
+        defer { transport.shutdown(); adbd.shutdown() }
+        let connection = AdbConnection(transport: transport)
+        try connection.handshake(signer: nil)
+        let shell = try AdbInteractiveShell(
+            connection: connection, command: MediaBridgeProtocol.startCommand(), sendWait: .milliseconds(300))
+        transport.stopTakingWrites()
+        go.signal()
+        // The tool writes; the reader's OKAY for it cannot be sent, and the read ends at the deadline.
+        let (finished, error) = finishes(within: 3) { _ = try shell.readStdout() }
+        #expect(finished, "the reader waited for the socket")
+        #expect(error != nil)
+    }
+
     @Test func aWriteFromAnotherThreadGoesWhileTheReaderBlocks() throws {
         let received = FrameBox()
         let adbd = FakeAdbd(services: [Self.service: { stream in
@@ -275,4 +332,35 @@ private func waitUntil(_ condition: () -> Bool) -> Bool {
         Thread.sleep(forTimeInterval: 0.002)
     }
     return condition()
+}
+
+/// A transport whose writes block, from the moment a test says so, until the connection is shut down:
+/// a peer that has stopped reading and whose socket buffer is full.
+private final class BackpressuredTransport: AdbTransport, @unchecked Sendable {
+    private let inner: any AdbTransport
+    private let condition = NSCondition()
+    private var blocked = false
+    private var down = false
+
+    init(_ inner: any AdbTransport) { self.inner = inner }
+
+    func stopTakingWrites() { condition.withLock { blocked = true } }
+
+    func readExactly(_ count: Int) throws -> Data { try inner.readExactly(count) }
+
+    func writeAll(_ data: Data) throws {
+        try condition.withLock {
+            while blocked, !down { condition.wait() }
+            if down { throw AdbError.guestGone }
+        }
+        try inner.writeAll(data)
+    }
+
+    func shutdown() {
+        condition.withLock {
+            down = true
+            condition.broadcast()
+        }
+        inner.shutdown()
+    }
 }
