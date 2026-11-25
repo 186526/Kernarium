@@ -311,8 +311,9 @@ final class AttServer {
         // A second exchange is not allowed on a link.
         guard !mtuExchanged else { return fail(0x02, 0, 0x06) }
         mtuExchanged = true
-        let radio = host.attMaximumWriteLength(withResponse: false) + 3
-        let server = min(max(radio, BluetoothLimits.attMinimumMTU), BluetoothLimits.attMaximumMTU)
+        // The radio's own number is clamped before the header is added to it: it is not trusted to be small.
+        let radioWrite = min(max(host.attMaximumWriteLength(withResponse: false), 0), BluetoothLimits.attMaximumMTU)
+        let server = min(max(radioWrite + 3, BluetoothLimits.attMinimumMTU), BluetoothLimits.attMaximumMTU)
         let client = max(Int(u16(pdu, 1)), BluetoothLimits.attMinimumMTU)
         mtu = min(server, client)
         respond([0x03] + le(UInt16(server)))

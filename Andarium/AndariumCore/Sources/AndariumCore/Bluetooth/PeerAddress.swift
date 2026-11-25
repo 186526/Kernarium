@@ -58,6 +58,9 @@ public enum PeerAddress {
 /// `BluetoothLimits.peerKeys` of them. The least recently heard goes first; a
 /// pinned peer (linked, or wanted by an open connect) is never evicted. Keys
 /// live here and nowhere else.
+///
+/// The table resolves the wanted addresses itself: a pin callback that read the
+/// table while it is being changed would overlap its own access.
 struct PeerTable {
     private let salt: [UInt8]
     private let mac: ([UInt8], [UInt8]) -> [UInt8]
@@ -82,8 +85,9 @@ struct PeerTable {
 
     /// The address of a peer that was just heard, learning it if it is new.
     /// Nil when the peer's address is another key's (the second is ignored,
-    /// counted). `pinned` says which peers must stay.
-    mutating func hear(_ key: PeerKey, pinned: () -> Set<PeerKey>) -> HciAddress? {
+    /// counted). `pinned` says which peers must stay (it must not read this
+    /// table); so do the peers of the `wanted` addresses, which the table resolves.
+    mutating func hear(_ key: PeerKey, pinned: () -> Set<PeerKey>, wanted: [HciAddress] = []) -> HciAddress? {
         sequence &+= 1
         if let known = addresses[key] {
             heard[key] = sequence
@@ -94,7 +98,7 @@ struct PeerTable {
             collisions += 1
             return nil
         }
-        if addresses.count >= BluetoothLimits.peerKeys, !evictOldest(except: pinned()) {
+        if addresses.count >= BluetoothLimits.peerKeys, !evictOldest(except: pinned(), wanted: wanted) {
             // Every peer is pinned (more than a table's worth cannot be): this one is not kept.
             return nil
         }
@@ -104,8 +108,10 @@ struct PeerTable {
         return address
     }
 
-    private mutating func evictOldest(except pinned: Set<PeerKey>) -> Bool {
-        guard let oldest = heard.filter({ !pinned.contains($0.key) }).min(by: { $0.value < $1.value })?.key else { return false }
+    private mutating func evictOldest(except pinned: Set<PeerKey>, wanted: [HciAddress]) -> Bool {
+        var stays = pinned
+        for address in wanted { if let key = keys[address] { stays.insert(key) } }
+        guard let oldest = heard.filter({ !stays.contains($0.key) }).min(by: { $0.value < $1.value })?.key else { return false }
         if let address = addresses.removeValue(forKey: oldest) { keys[address] = nil }
         heard[oldest] = nil
         evictions += 1

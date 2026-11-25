@@ -361,7 +361,7 @@ public final class BluetoothBridge: HciLinkLayer, BluetoothRadioEvents {
         radioEvent { [self] in
             stats.value.advertisementsHeard += 1
             let known = peers.count
-            guard let address = peers.hear(advertisement.peer, pinned: { pinnedKeys() }) else { return }
+            guard let address = peers.hear(advertisement.peer, pinned: { pinnedKeys() }, wanted: wanted) else { return }
             if peers.count != known, wanted.contains(address) { updateRadioScan() }
             let synthesized = Advertising.synthesize(advertisement)
             stats.value.advertisingFieldsDropped += synthesized.dropped
@@ -372,11 +372,11 @@ public final class BluetoothBridge: HciLinkLayer, BluetoothRadioEvents {
         }
     }
 
-    /// The keys that stay in the table: linked peers, peers of an open connect and wanted ones.
+    /// The keys that stay in the table besides the wanted ones: linked peers and peers of an open connect.
+    /// It runs while the table is being changed, so it never reads the table.
     private func pinnedKeys() -> Set<PeerKey> {
         var keys = Set(linksByPeer.keys)
         keys.formUnion(attemptByPeer.keys)
-        for address in wanted { if let key = peers.key(for: address) { keys.insert(key) } }
         return keys
     }
 
