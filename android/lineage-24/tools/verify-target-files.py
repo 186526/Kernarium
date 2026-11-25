@@ -1218,10 +1218,10 @@ def check_apex_payload_filesystem(
                         fail(f"APEX {info.filename} declares a Bluetooth feature: only {BLUETOOTH_PERMISSION_DIRECTORY} does")
                     if BLUETOOTH_COMPONENT_OVERRIDE.search(window):
                         fail(
-                            f"APEX {info.filename} overrides components of {BLUETOOTH_SETTINGS_PACKAGE}: only "
+                            f"APEX {info.filename} overrides a Settings page that needs Bluetooth: only "
                             f"{BLUETOOTH_SETTINGS_FILE} does"
                         )
-                    carry = window[-96:]
+                    carry = window[-512:]
                     chunk = source.read(1 << 20)
     except (KeyError, OSError, zipfile.BadZipFile) as error:
         fail(f"cannot inspect APEX payload {info.filename}: {error}")
@@ -3750,9 +3750,15 @@ BLUETOOTH_SETTINGS_COMPONENTS = frozenset(
         "com.android.settings.Settings$BluetoothSettingsActivity",
     }
 )
-# A component override of the Settings package, as the XML of a permission or sysconfig file writes it.
+# An attribute of an XML start tag; a quoted value may hold a '>'. The patterns below read raw bytes, so
+# they match the attributes of a tag in any order.
+XML_ATTRIBUTE = rb"""\s+[^\s=/>]+\s*=\s*(?:"[^"]*"|'[^']*')"""
+# A <component> of one of those pages, in the raw bytes of an XML file (a window of an APEX payload, a file that
+# does not parse). A file that parses is read by its elements: overrides_bluetooth_settings.
 BLUETOOTH_COMPONENT_OVERRIDE = re.compile(
-    rb"<component-override\s[^>]*package\s*=\s*[\"']com\.android\.settings[\"']"
+    rb"<component(?:" + XML_ATTRIBUTE + rb")*?\s+class\s*=\s*[\"'](?:"
+    + b"|".join(re.escape(name.encode()) for name in sorted(BLUETOOTH_SETTINGS_COMPONENTS))
+    + rb")[\"']"
 )
 BLUETOOTH_STACK_RC = "SYSTEM_EXT/etc/init/kernarium_bluetooth.rc"
 BLUETOOTH_BOOT_TRIGGER = ["on", "boot", "&&", f"property:{BLUETOOTH_PROPERTY}=1"]
@@ -3778,9 +3784,9 @@ BLUETOOTH_SERVICE_OPTIONS = (
     ("interface", "aidl", BLUETOOTH_INTERFACE),
     ("user", "bluetooth"),
 )
-# A feature declaration of either Bluetooth feature, as the XML of a permission or sysconfig file writes it.
+# A declaration of either Bluetooth feature, in the raw bytes of an XML file, whatever the order of its attributes.
 BLUETOOTH_FEATURE_DECLARATION = re.compile(
-    rb"<(?:unavailable-)?feature\s+name\s*=\s*[\"']android\.hardware\.bluetooth(?:_le)?[\"']"
+    rb"<(?:unavailable-)?feature(?:" + XML_ATTRIBUTE + rb")*?\s+name\s*=\s*[\"']android\.hardware\.bluetooth(?:_le)?[\"']"
 )
 BLUETOOTH_MODE = 0o755
 BLUETOOTH_FILE_CONTEXT = re.compile(
@@ -3815,6 +3821,23 @@ def filesystem_config(
             count += 1
             records.setdefault(words[0], record)
     return records, count
+
+
+def overrides_bluetooth_settings(raw: bytes) -> bool:
+    """True when an XML file overrides the enabled state of a Settings page that needs Bluetooth: a
+    <component-override> of the Settings package that has a <component> of one of them. A comment, another
+    component of the package and an override of another package do not count. A file that does not parse is
+    read as raw bytes, since SystemConfig applies what it has read before an error."""
+    try:
+        root = ET.fromstring(raw)
+    except ET.ParseError:
+        return BLUETOOTH_COMPONENT_OVERRIDE.search(raw) is not None
+    return any(
+        component.get("class") in BLUETOOTH_SETTINGS_COMPONENTS
+        for override in root.iter("component-override")
+        if override.get("package") == BLUETOOTH_SETTINGS_PACKAGE
+        for component in override.iter("component")
+    )
 
 
 def check_bluetooth(archive: zipfile.ZipFile, infos: dict[str, zipfile.ZipInfo]) -> None:
@@ -3999,10 +4022,10 @@ def check_bluetooth(archive: zipfile.ZipFile, infos: dict[str, zipfile.ZipInfo])
             and not infos[name].is_dir()
             and other_path.suffix == ".xml"
             and ("permissions" in other_path.parts or "sysconfig" in other_path.parts)
-            and BLUETOOTH_COMPONENT_OVERRIDE.search(read_small(archive, infos[name]))
+            and overrides_bluetooth_settings(read_small(archive, infos[name]))
         ):
             fail(
-                f"{name} overrides components of {BLUETOOTH_SETTINGS_PACKAGE}: only "
+                f"{name} overrides a Settings page that needs Bluetooth: only "
                 f"{BLUETOOTH_SETTINGS_FILE} does, for a host that offers Bluetooth"
             )
         # SystemConfig reads etc/sysconfig of every partition with the flags that allow features: a
@@ -7050,11 +7073,16 @@ def check_property_file(archive: zipfile.ZipFile, info: zipfile.ZipInfo) -> None
                 "Bluetooth; a property file that set it would start the HAL and declare the features at "
                 "every boot"
             )
-        if key == BLUETOOTH_PROPERTY:
+        if (
+            key.startswith("bluetooth.profile.")
+            and key.endswith(".enabled")
+            and key not in BLUETOOTH_STACK_PROPERTIES
+            and value.lower() not in FALSE_PROPERTY_VALUES
+        ):
             fail(
-                f"{info.filename} sets {key}={value}: the launch alone states whether the host offers "
-                "Bluetooth; a property file that set it would start the HAL and declare the features at "
-                "every boot"
+                f"{info.filename} enables {key}: the stack's profile set is GATT alone, and "
+                f"{BLUETOOTH_STACK_RC} turns off only the profiles it names, so another enabled profile "
+                "would run for a host that offers Bluetooth"
             )
         if key == "persist.sys.usb.config":
             fail(

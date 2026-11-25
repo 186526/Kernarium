@@ -4187,6 +4187,10 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                         "no-incremental": "",
                         "incremental-off": "ro.incremental.enable=0\n",
                         "bluetooth-boot": "ro.incremental.enable=1\nro.boot.kernarium.bluetooth=1\n",
+                        "bluetooth-profile-extra": "ro.incremental.enable=1\nbluetooth.profile.sap.server.enabled=true\n",
+                        "bluetooth-profile-extra-on-as-1": "ro.incremental.enable=1\nbluetooth.profile.sap.server.enabled=1\n",
+                        "bluetooth-profile-extra-off": "ro.incremental.enable=1\nbluetooth.profile.sap.server.enabled=false\n",
+                        "bluetooth-profile-gated-on": "ro.incremental.enable=1\nbluetooth.profile.a2dp.source.enabled=true\n",
                     }.get(vendor_property_variant, "ro.incremental.enable=1\n")
                     # The primary audio HAL's ALSA ring: four periods of one HAL buffer each.
                     + {
@@ -6813,13 +6817,24 @@ def verify_target_files_fixtures(verifier: Path) -> None:
              "cannot parse"),
             ("bluetooth-settings-override-in-a-permission-file", {"entries": {
                 "VENDOR/etc/permissions/other_settings.xml": bluetooth_settings_xml()}},
-             "overrides components of com.android.settings"),
+             "overrides a Settings page that needs Bluetooth"),
             ("bluetooth-settings-override-in-a-sysconfig-file", {"entries": {
                 "SYSTEM_EXT/etc/sysconfig/other_settings.xml": bluetooth_settings_xml(enabled="false")}},
-             "overrides components of com.android.settings"),
+             "overrides a Settings page that needs Bluetooth"),
             ("bluetooth-settings-override-in-a-broken-sysconfig-file", {"entries": {
                 "PRODUCT/etc/sysconfig/other_settings.xml": bluetooth_settings_xml()[:-12]}},
-             "overrides components of com.android.settings"),
+             "overrides a Settings page that needs Bluetooth"),
+            # One of the seven pages among others, whatever the order of the attributes, and in an APEX's bytes.
+            ("bluetooth-settings-page-among-other-overrides", {"entries": {
+                "VENDOR/etc/permissions/other_settings.xml": bluetooth_settings_xml(
+                    ("com.android.settings.Settings$WifiSettingsActivity",
+                     "com.android.settings.Settings$BluetoothDashboardActivity"), enabled="false")}},
+             "overrides a Settings page that needs Bluetooth"),
+            ("bluetooth-settings-page-in-an-apex", {"entries": {
+                "SYSTEM/apex/com.android.bt.apex": synthetic_apex(
+                    content=b'<permissions><component-override package="com.android.settings">'
+                            b'<component enabled="false" class="com.android.settings.Settings$BluetoothDashboardActivity"/>')}},
+             "overrides a Settings page that needs Bluetooth"),
             # The inherited product's unavailable-feature file would cancel the features of the directory.
             ("bluetooth-excluded-hardware-file", {"entries": {
                 "VENDOR/etc/permissions/bluetooth_excluded_hardware.xml": b'<permissions><unavailable-feature name="android.hardware.bluetooth"/></permissions>'}},
@@ -6976,6 +6991,13 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                 "SYSTEM/etc/init/early-bluetooth.rc":
                     b"on early-init\n    setprop ro.boot.kernarium.bluetooth 1\n"}},
              "early-bluetooth.rc sets ro.boot.kernarium.bluetooth"),
+            # A profile that the inherited image enables and the stack's init script does not turn off would run
+            # for a host that offers Bluetooth: a build.prop may enable only the profiles that script sets.
+            ("bluetooth-extra-profile-in-a-property-file", {"vendor_property_variant": "bluetooth-profile-extra"},
+             "VENDOR/build.prop enables bluetooth.profile.sap.server.enabled"),
+            ("bluetooth-extra-profile-enabled-as-1-in-a-property-file",
+             {"vendor_property_variant": "bluetooth-profile-extra-on-as-1"},
+             "VENDOR/build.prop enables bluetooth.profile.sap.server.enabled"),
             ("bluetooth-property-in-a-property-file", {"vendor_property_variant": "bluetooth-boot"},
              "VENDOR/build.prop sets ro.boot.kernarium.bluetooth=1: the launch alone states whether the host offers Bluetooth"),
             # The HAL binary: a program, runnable by its mode in the image's own filesystem configuration.
@@ -7034,6 +7056,15 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                     b'<config><feature name="android.hardware.bluetooth_le"/><feature name="'}},
              "does not parse"),
             # An APEX's permission files are read for features too.
+            # The attributes of the declaration come in any order.
+            ("bluetooth-feature-with-the-version-first-in-a-truncated-sysconfig-file", {"entries": {
+                "VENDOR/etc/sysconfig/bluetooth.xml":
+                    b'<config><feature version="1" name="android.hardware.bluetooth_le"/><feature name="'}},
+             "does not parse"),
+            ("bluetooth-feature-with-the-version-first-in-an-apex", {"entries": {
+                "SYSTEM/apex/com.android.bt.apex": synthetic_apex(
+                    content=b'<permissions><feature version="1" name="android.hardware.bluetooth"/></permissions>')}},
+             "declares a Bluetooth feature"),
             ("bluetooth-feature-in-an-apex", {"entries": {
                 "SYSTEM/apex/com.android.bt.apex": synthetic_apex(
                     content=b'<permissions><feature name="android.hardware.bluetooth"/></permissions>')}},
@@ -8207,6 +8238,27 @@ def verify_target_files_fixtures(verifier: Path) -> None:
         # that holds none.
         system_ext_policy_entry = "SYSTEM_EXT/etc/selinux/system_ext_sepolicy.cil"
         for label, options, appended in (
+            # The Bluetooth checks read what a file does, not what its bytes mention: a permission file that holds
+            # an override only in a comment, an override of a Settings page that needs no Bluetooth, the same
+            # class names under another package, an extra profile turned off, a profile that the stack's init
+            # script turns off and a truncated sysconfig file that declares another feature.
+            ("bluetooth-override-only-in-a-comment", {"entries": {
+                "VENDOR/etc/permissions/comment_only.xml":
+                    b'<permissions><!-- <component-override package="com.android.settings">'
+                    b'<component class="com.android.settings.Settings$BluetoothDashboardActivity" enabled="true"/>'
+                    b'</component-override> --></permissions>'}}, b""),
+            ("bluetooth-unrelated-settings-override", {"entries": {
+                "VENDOR/etc/permissions/wifi_settings.xml": bluetooth_settings_xml(
+                    ("com.android.settings.Settings$WifiSettingsActivity",), enabled="false")}}, b""),
+            ("bluetooth-settings-classes-of-another-package", {"entries": {
+                "SYSTEM_EXT/etc/sysconfig/other_package.xml": bluetooth_settings_xml(package="com.example.settings")}},
+             b""),
+            ("bluetooth-extra-profile-turned-off", {"vendor_property_variant": "bluetooth-profile-extra-off"}, b""),
+            ("bluetooth-gated-profile-in-a-property-file", {"vendor_property_variant": "bluetooth-profile-gated-on"},
+             b""),
+            ("other-feature-with-the-version-first-in-a-truncated-sysconfig-file", {"entries": {
+                "VENDOR/etc/sysconfig/other.xml":
+                    b'<config><feature version="1" name="android.hardware.wifi"/><feature name="'}}, b""),
             ("oldapp-per-domain-reads", {"oldswitch_variant": "per-domain-reads"}, b""),
             ("oldapp-preoptimized-code", {"oldswitch_variant": "preopt-code"}, b""),
             # The holder's right to listen on its own handoff socket, spelt with its own name as the target.
