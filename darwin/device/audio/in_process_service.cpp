@@ -16,16 +16,22 @@ std::unique_ptr<uml::gpu::InProcessVhostUserService> makeInProcessService(
 {
     return std::make_unique<uml::gpu::InProcessVhostUserService>(
         "Virtio Sound", "uml-audio", [options] {
+            // The device's construction is busy from its first statement: the
+            // host's hold does not stop its thread between the sink, the
+            // microphone source and the device, whose constructors take locks
+            // that other threads use.
+            const AudioBackground::HoldBusy busy(options.background);
             auto clock = makePeriodClock();
             auto sink = options.output == OutputMode::null
                 ? makeNullPlaybackSink()
-                : makeApplePlaybackSink(clock);
+                : makeApplePlaybackSink(clock, options.background);
             auto capture = options.microphone
                 ? makeMicrophoneCaptureSource(
                       options.microphone, makeAppleMicrophoneInput(), clock)
                 : makeSilentCaptureSource();
             return std::make_unique<VirtioSoundDevice>(
-                std::move(sink), std::move(capture), std::move(clock));
+                std::move(sink), std::move(capture), std::move(clock),
+                options.background);
         });
 }
 

@@ -1150,6 +1150,103 @@ typedef void (*kernarium_runtime_set_memory_pressure_callback_function)(
     kernarium_runtime_memory_pressure_callback callback,
     void* context);
 
+/* What the guest's sound did, as the audio activity callback reports it
+ * (runtime API 47). The guest's sound is its one playback stream; the events
+ * come in the order they happened. */
+enum {
+    /* The guest started its playback stream. */
+    KERNARIUM_RUNTIME_AUDIO_EVENT_STARTED = 0,
+    /* The guest stopped the stream, or the guest was quiesced or restarted
+     * while it ran. */
+    KERNARIUM_RUNTIME_AUDIO_EVENT_STOPPED = 1,
+    /* The guest released the stream, or was quiesced or restarted after it
+     * had prepared one: the guest has no stream and the output owes it
+     * nothing. */
+    KERNARIUM_RUNTIME_AUDIO_EVENT_RELEASED = 2,
+    /* 60 seconds of digital silence, counted in the frames the guest gave a
+     * running stream, across the guest's streams: a stream that is stopped,
+     * released and opened again does not restart the count. It is reported
+     * once; a running guest that is not heard (a game's muted menu) and one
+     * that plays a pause both end up here. */
+    KERNARIUM_RUNTIME_AUDIO_EVENT_SILENT = 3,
+    /* After SILENT, the first audible period the guest gives a running
+     * stream, on any stream, also a new one that was never reported itself. It
+     * is reported once per change from silence to sound. An audible period
+     * before any SILENT restarts the count, and so does a device reset or
+     * guest restart. */
+    KERNARIUM_RUNTIME_AUDIO_EVENT_SOUND = 4,
+};
+
+/* `event` is a KERNARIUM_RUNTIME_AUDIO_EVENT_ value and `detail` its figure
+ * (0 unless the event says otherwise). It is called as the events happen, on
+ * the guest's sound thread, in their order, and it must return promptly and
+ * must not call the runtime. A callback set later hears only later events;
+ * get_audio_activity gives the state. The events of the guest's stream do not
+ * depend on the mode: in the paused mode too the device reports what the
+ * guest does. */
+typedef void (*kernarium_runtime_audio_activity_callback)(
+    void* context,
+    int event,
+    int detail);
+/* Sets, or with a null callback clears, the one receiver of the events
+ * (runtime API 47). It may be set before a guest runs and stays with the
+ * process: a guest that starts later reports to it. Once it returns, no call
+ * to the previous callback is running or will start, so its context may be
+ * released; the callback must not call this. */
+typedef void (*kernarium_runtime_set_audio_activity_callback_function)(
+    kernarium_runtime_audio_activity_callback callback,
+    void* context);
+
+/* Reads the guest's sound as the output last published it (runtime API 47):
+ * `*stream` is STARTED, STOPPED or RELEASED and `*silence` is SILENT or SOUND,
+ * KERNARIUM_RUNTIME_AUDIO_EVENT_ values. The pair is one state the output
+ * published, never the stream of one moment with the silence of another. It
+ * is RELEASED and SOUND until a guest's sound device publishes. Returns 0, or
+ * -EINVAL for a null pointer. It is the state at the call, which may be newer
+ * than the event a caller was told of, and it may be called from any thread,
+ * also from a callback of the application's own. */
+typedef int (*kernarium_runtime_get_audio_activity_function)(
+    int* stream,
+    int* silence);
+
+/* How the guest's sound behaves while the application is not in front
+ * (runtime API 47). */
+enum {
+    /* The sound as it is in front: a released stream gives the audio session
+     * back. The mode the process starts in. */
+    KERNARIUM_RUNTIME_AUDIO_BACKGROUND_FRONT = 0,
+    /* The guest is paused or about to be: the output plays nothing, holds no
+     * audio session and takes none, and paces the guest on its clock, so the
+     * guest sees no error and the system can suspend the application even if
+     * the guest kept sounding. The guest's streams keep their state; when the
+     * mode ends the output continues what the guest runs. */
+    KERNARIUM_RUNTIME_AUDIO_BACKGROUND_PAUSED = 1,
+    /* The guest keeps playing media: the output keeps the audio session
+     * across a release of the stream, and takes it at once if it is not held
+     * and no other app has it, until the host holds the guest asleep, the
+     * device is reset, the output fails or the mode leaves with no stream. A
+     * guest that restarts its stream after Android's output standby then
+     * needs no new activation, which the system can refuse an application in
+     * the background; the claim it holds is reused, not asked for again. The
+     * output takes the session again when the host resumes the guest. */
+    KERNARIUM_RUNTIME_AUDIO_BACKGROUND_MEDIA = 2,
+};
+/* Sets the mode (a KERNARIUM_RUNTIME_AUDIO_BACKGROUND_ value) and returns 0,
+ * or -EINVAL for another value (nothing changes). It applies on the sound
+ * thread, which it wakes, so the call itself does not wait for a stream. The
+ * setting stays with the process and a guest that starts later follows it.
+ * The output follows the latest call; from a quiesce that confirms the guest
+ * asleep to the resume it behaves as paused whatever the mode. Setting the
+ * media mode again claims an audio session the output does not hold, which is
+ * how the application readies the output for a remote command before the
+ * guest wakes. While the host holds the guest it claims nothing: the end of
+ * the hold wakes the sound thread, which claims then, and the wake of the
+ * guest does not wait for it, so a stream the guest starts at once is decided
+ * at its own request. It never asks the system for anything the output could
+ * not already do, and it does not touch the microphone: the application closes
+ * the microphone through set_microphone. */
+typedef int (*kernarium_runtime_set_audio_background_function)(int mode);
+
 /* The application resolves only this versioned getter after loading exactly
  * one runtime framework. The table is immutable and remains valid until
  * process exit. The selected framework owns one host runtime and its
@@ -1202,6 +1299,10 @@ typedef struct kernarium_runtime_api {
     kernarium_runtime_plan_camera_reserve_function plan_camera_reserve;
     kernarium_runtime_set_memory_pressure_callback_function
         set_memory_pressure_callback;
+    kernarium_runtime_set_audio_activity_callback_function
+        set_audio_activity_callback;
+    kernarium_runtime_set_audio_background_function set_audio_background;
+    kernarium_runtime_get_audio_activity_function get_audio_activity;
 } kernarium_runtime_api;
 
 #if defined(__GNUC__)

@@ -2,7 +2,9 @@
 
 #include "playback_sink.hpp"
 
+#include "audio_background.hpp"
 #include "audio_session.hpp"
+#include "output_claim.hpp"
 #include "playback_mute_clock.hpp"
 #include "playback_output_cycle.hpp"
 #include "playback_output_recovery.hpp"
@@ -26,6 +28,7 @@
 #include <cstring>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -63,6 +66,10 @@ struct NotificationFlags final {
     // The engine's own notification arrived, as opposed to a route change.
     std::atomic_bool engineChanged {};
     std::atomic<std::uint64_t> engineNumber {};
+    // Advanced when the system takes the session or deactivates it: a claim
+    // taken at an earlier value is no longer good, and an activation decided
+    // at one is not made.
+    std::atomic<std::uint64_t> sessionEpoch {};
 #if TARGET_OS_IPHONE
     /* What the system reported about an interruption: its beginning, or its
      * end with the system's advice on resuming, which belongs to that end. The
@@ -75,6 +82,9 @@ struct NotificationFlags final {
         bool resumeRecommended {};
     };
 
+    /* A notice that invalidates the session is in the ring before the epoch
+     * moves: a decision bound to an epoch has then drained every notice that
+     * preceded it, and any later one has moved the epoch past it, or will. */
     void report(InterruptionEvent event)
     {
         {
@@ -85,6 +95,15 @@ struct NotificationFlags final {
                 events.erase(events.begin());
             events.push_back(event);
         }
+        if (event.began)
+            sessionEpoch.fetch_add(1, std::memory_order_release);
+        wake->notify();
+    }
+
+    /* The system deactivated the session with no interruption to report. */
+    void invalidateSession() noexcept
+    {
+        sessionEpoch.fetch_add(1, std::memory_order_release);
         wake->notify();
     }
 
@@ -386,15 +405,36 @@ enum class EngineStart : std::uint8_t {
     }
 }
 
+/* The process's audio session, as the playback output holds it. */
+class PlaybackSessionPort final : public SessionPort {
+public:
+    [[nodiscard]] session::Acquired acquire(
+        session::Guard guard) noexcept override
+    {
+        return session::acquire(session::Client::playback, guard);
+    }
+
+    void release() noexcept override
+    {
+        session::release(session::Client::playback);
+    }
+};
+
 class ApplePlaybackSink final : public PlaybackSink {
 public:
-    explicit ApplePlaybackSink(std::shared_ptr<const Waker> waker)
+    ApplePlaybackSink(std::shared_ptr<const Waker> waker,
+        std::shared_ptr<AudioBackground> background)
         : wake_(std::move(waker))
+        , background_(std::move(background))
         , notifications_(std::make_shared<NotificationFlags>(wake_))
         , state_(std::make_shared<PlaybackState>(wake_))
         , engine_([[AVAudioEngine alloc] init])
         , player_([[AVAudioPlayerNode alloc] init])
+        , conditions_(notifications_->sessionEpoch, background_.get())
+        , claim_(sessionPort_, conditions_)
     {
+        // What the host set before this output existed is the mode in force:
+        // the first look at the levels acts on it.
         [engine_ attachNode:player_];
         configurationObserver_ =
             observeEngine(engine_, notifications_->nextEngine(), notifications_);
@@ -406,8 +446,10 @@ public:
                         object:[AVAudioSession sharedInstance]
                          queue:nil
                     usingBlock:^(NSNotification*) {
-                      if (const auto flags = weakNotifications.lock())
-                          flags->signal(flags->configurationChanged);
+                      const auto flags = weakNotifications.lock();
+                      if (!flags)
+                          return;
+                      flags->signal(flags->configurationChanged);
                     }];
         if (@available(iOS 27.0, *)) {
             /* iOS 27 replaces the interruption notification with two: the
@@ -430,6 +472,9 @@ public:
                                   AVAudioSessionDeactivationContextKey];
                           if (context.interruptionContext != nil)
                               flags->report({.began = true});
+                          else if (context.source ==
+                                   AVAudioSessionDeactivationSourceSystem)
+                              flags->invalidateSession();
                         }];
             resumptionObserver_ = [[NSNotificationCenter defaultCenter]
                 addObserverForName:
@@ -513,6 +558,7 @@ public:
 #if TARGET_OS_IPHONE
         settleResumption();
 #endif
+        refresh(false);
         // Queued periods belong to the current state, and their completions
         // arrive only there: replacing it would strand them, so they must
         // come back first, as prepare() also requires.
@@ -521,7 +567,7 @@ public:
         @try {
             [player_ stop];
             [engine_ stop];
-            deactivateSession();
+            streamEnded();
 #if TARGET_OS_IPHONE
             endStreamMute();
 #endif
@@ -595,6 +641,7 @@ public:
 #if TARGET_OS_IPHONE
         settleResumption();
 #endif
+        refresh(false);
         if (!configured_ || state_->pending.load(std::memory_order_acquire) != 0)
             return false;
         @try {
@@ -620,13 +667,33 @@ public:
             return false;
 #if TARGET_OS_IPHONE
         settleResumption();
+#endif
+        refresh(false);
+        // A paused output plays nothing and holds no session: the stream runs
+        // and the device paces the guest until the mode changes.
+        if (effective_ == BackgroundMode::paused) {
+            running_ = true;
+            faulted_ = false;
+            return true;
+        }
+        running_ = true;
+#if TARGET_OS_IPHONE
         // Another app holds the session: the stream starts muted and the
         // sink takes the session when that app lets go, not before.
-        applyInterruptionEvents();
-        running_ = true;
         bool sessionReady = false;
         if (interrupted_) {
-            if (session::otherAudioPlaying() || !activateSession()) {
+            if (session::otherAudioPlaying()) {
+                faulted_ = false;
+                enterMute();
+                return true;
+            }
+            switch (takeNow()) {
+            case Take::taken:
+                break;
+            case Take::paused:
+                faulted_ = false;
+                return true;
+            case Take::refused:
                 faulted_ = false;
                 enterMute();
                 return true;
@@ -634,19 +701,42 @@ public:
             leaveMute();
             sessionReady = true;
         }
-        if (!sessionReady && !activateSession()) {
-            // The system would not activate the session, as when the guest
-            // resumes before the app is active: play muted and ask again.
-            if (waitForOutput(WaitCause::session))
+        if (!sessionReady) {
+            switch (takeNow()) {
+            case Take::taken:
+                break;
+            case Take::paused:
+                faulted_ = false;
                 return true;
+            case Take::refused:
+                // An interruption began while the session was asked for: it
+                // owns the mute and its way back.
+                if (interrupted_) {
+                    faulted_ = false;
+                    enterMute();
+                    return true;
+                }
+                // The system would not activate the session, as when the
+                // guest resumes before the app is active: play muted and ask
+                // again.
+                if (waitForOutput(WaitCause::session))
+                    return true;
+                failToStart();
+                return true;
+            }
+        }
 #else
-        running_ = true;
-        if (!activateSession()) {
-#endif
+        switch (takeNow()) {
+        case Take::taken:
+            break;
+        case Take::paused:
+            faulted_ = false;
+            return true;
+        case Take::refused:
             failToStart();
             return true;
         }
-        sessionHeld_ = true;
+#endif
         switch (bringUpOutput()) {
         case OutputStart::running:
             faulted_ = false;
@@ -658,7 +748,7 @@ public:
         case OutputStart::failed:
             break;
         }
-        deactivateSession();
+        claim_.release();
         failToStart();
         return true;
     }
@@ -669,6 +759,7 @@ public:
         settleResumption();
 #endif
         @try {
+            refresh(false);
             [player_ pause];
         } @catch (NSException*) {
         }
@@ -691,12 +782,13 @@ public:
         settleResumption();
 #endif
         @try {
+            refresh(false);
             [player_ stop];
             [engine_ pause];
         } @catch (NSException*) {
         }
         abortPending();
-        deactivateSession();
+        streamEnded();
 #if TARGET_OS_IPHONE
         endStreamMute();
 #endif
@@ -710,12 +802,18 @@ public:
 #if TARGET_OS_IPHONE
         settleResumption();
 #endif
+        // What the host asked before the reset was about the guest that ends
+        // with it: its setting stays, and none of its other effects, so a
+        // media request that has not been applied does not claim the session
+        // again behind the reset.
+        forgetPendingRequests();
         @try {
             [player_ stop];
             [engine_ stop];
         } @catch (NSException*) {
         }
-        deactivateSession();
+        // The guest is quiesced or gone: the session goes back in every mode.
+        claim_.release();
 #if TARGET_OS_IPHONE
         endStreamMute();
 #endif
@@ -740,7 +838,7 @@ public:
         if (!prepared_ || pcm.size() != state->periodBytes ||
             state->slotCount == 0)
             return PlaybackEnqueueResult::failed;
-        if (faulted_) {
+        if (faulted_ || effective_ == BackgroundMode::paused) {
             ++arrived_;
             ++declined_;
             return PlaybackEnqueueResult::discarded;
@@ -802,9 +900,10 @@ public:
     void handleEvents() override
     {
         @try {
-#if TARGET_OS_IPHONE
-            applyInterruptionEvents();
-#endif
+            // The thread that takes the session back is not waited for: the
+            // clock keeps serving the guest, and a change that comes meanwhile
+            // is applied when the engine is handed back.
+            refresh();
             watchPace();
 #if TARGET_OS_IPHONE
             // A resumption in flight owns the engine: a configuration change
@@ -832,7 +931,7 @@ public:
                 // An engine the change caught without a session or a route is
                 // replaced when the output starts, not prepared again.
                 health_.configurationChanged(
-                    engineChanged, sessionHeld_, outputRouteUp(engine_));
+                    engineChanged, claim_.good(), outputRouteUp(engine_));
                 if (!health_.stale())
                     [engine_ prepare];
                 // A stream that stopped for good after a failure stays
@@ -841,24 +940,29 @@ public:
                 if (running_)
                     faulted_ = false;
             }
-            if (configurationChanged && running_ && !mutedNow()) {
+            if (configurationChanged && running_ && !mutedNow() &&
+                effective_ != BackgroundMode::paused) {
                 auto result = OutputStart::failed;
                 bool refused = false;
-                if (activateSession()) {
-                    sessionHeld_ = true;
+                const auto taken = takeNow();
+                if (taken == Take::taken) {
                     result = bringUpOutput();
-                } else {
+                } else if (taken == Take::refused) {
                     refused = true;
+                } else {
+                    // Paused since: the change waits for the mode to end.
+                    result = OutputStart::running;
                 }
                 if (result == OutputStart::running) {
                     faulted_ = false;
                 } else if (refused && waitForOutput(WaitCause::session)) {
                     // Asked again by the mute's poll.
-                } else if (result != OutputStart::noRoute ||
-                    !waitForOutput(WaitCause::route)) {
+                } else if (result != OutputStart::noRoute) {
+                    failOutput("the output did not restart after a change");
+                } else if (!waitForOutput(WaitCause::route)) {
                     abortPending();
                     // A missing route is asked for again with the next change.
-                    running_ = result == OutputStart::noRoute;
+                    running_ = true;
                     fault("the output did not restart after a change");
                 }
             }
@@ -867,15 +971,29 @@ public:
             if (configurationChanged && routeWait_.waiting())
                 nextHintPoll_ = Clock::now();
             serviceMute();
+            // A change that waited for the hand-back of the engine.
+            if (resumption_ == nullptr)
+                refresh();
 #endif
         } @catch (NSException*) {
-            abortPending();
-            running_ = false;
-            fault("the output raised an exception");
+            failOutput("the output raised an exception");
 #if TARGET_OS_IPHONE
             endMute();
 #endif
         }
+    }
+
+    [[nodiscard]] bool quietUnderHold(
+        std::uint64_t generation) noexcept override
+    {
+        // The last look read this hold, the output acted on it as paused, and
+        // no claim or thread of the output's can take the session.
+        return ackGeneration_ == generation &&
+            effective_ == BackgroundMode::paused && !claim_.held()
+#if TARGET_OS_IPHONE
+            && resumption_ == nullptr
+#endif
+            ;
     }
 
     [[nodiscard]] bool takeCompletion(
@@ -950,33 +1068,27 @@ private:
      * system advises resuming or no other app is playing primary audio (see
      * endInterruption). */
 
-    // Acts on the notifications that arrived since the last look, so a
-    // request that follows them sees the interruption they report.
-    void applyInterruptionEvents()
+    /* Takes in the notifications that arrived since the last look, so that a
+     * request that follows them sees the interruption they report: that one
+     * began, and the last end that no later beginning overtook, with the
+     * system's advice. An end that a later beginning has overtaken is not
+     * acted on: taking the session back now would take it from the app that
+     * has it again. Acts on nothing. */
+    [[nodiscard]] bool absorb() noexcept
     {
-        const auto events = notifications_->takeInterruptionEvents();
-        for (std::size_t index = 0; index < events.size(); ++index) {
-            const auto& event = events[index];
-            if (!event.began) {
-                // An end that a later beginning has overtaken is not acted
-                // on: taking the session back now would take it from the app
-                // that has it again.
-                const bool overtaken = std::any_of(
-                    events.begin() + static_cast<std::ptrdiff_t>(index) + 1,
-                    events.end(), [](const auto& later) { return later.began; });
-                if (!overtaken)
-                    endInterruption(event.resumeRecommended);
+        bool began = false;
+        for (const auto& event : notifications_->takeInterruptionEvents()) {
+            if (event.began) {
+                began = true;
+                interrupted_ = true;
+                ++interruptions_;
+                endPending_ = false;
                 continue;
             }
-            interrupted_ = true;
-            ++interruptions_;
-            // The interruption owns the mute now and has its own way back. A
-            // wait for the route is over: it begins again, with a full limit,
-            // if the output has no route when the interruption ends.
-            routeWait_.end();
-            if (running_ && !muted_)
-                enterMute();
+            endPending_ = true;
+            endAdvice_ = event.resumeRecommended;
         }
+        return began;
     }
 
     // The system took the session while the stream runs, or the output has no
@@ -1046,7 +1158,7 @@ private:
      * periods keep completing on the mute clock, and the next hint poll takes
      * the session back once that app has stopped. A stream that is not running
      * stays interrupted, and its next start asks the same question. */
-    void endInterruption(bool resumeRecommended)
+    void endInterruption(bool resumeRecommended, bool mayResume)
     {
         if (!resumeRecommended && session::otherAudioPlaying())
             return;
@@ -1054,7 +1166,9 @@ private:
             interrupted_ = false;
             return;
         }
-        if (running_)
+        // A command that is tearing the stream down does not start a thread
+        // for it: nothing would collect that thread once the stream stopped.
+        if (running_ && mayResume)
             beginResume();
         else
             leaveMute();
@@ -1086,6 +1200,14 @@ private:
         bool replaced {};
         // Interruptions that had begun when the thread was started.
         std::uint64_t interruptions {};
+        // The session's epoch the decision to take it back was made at: the
+        // thread asks for the session under a guard bound to it, and the
+        // claim it hands over is good as long as the epoch stands.
+        std::uint64_t decided {};
+        // The device thread no longer wants the session taken back: the
+        // thread's wait for the first cycle of the engine ends.
+        std::atomic<bool> cancelled {};
+        dispatch_semaphore_t __strong rendered {};
     };
 
     // Starts taking the session back, unless that is already under way.
@@ -1099,6 +1221,8 @@ private:
         resumption->output =
             Output {engine_, player_, true, configurationObserver_};
         resumption->interruptions = interruptions_;
+        resumption->decided = decided_;
+        resumption->rendered = dispatch_semaphore_create(0);
         engine_ = nil;
         player_ = nil;
         configurationObserver_ = nil;
@@ -1120,13 +1244,22 @@ private:
         }
         const std::weak_ptr<NotificationFlags> weakNotifications =
             notifications_;
+        const std::shared_ptr<AudioBackground> hub = background_;
+        const std::uint64_t decided = decided_;
         dispatch_async(
             dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
               auto outcome = Resumption::Outcome::sessionRefused;
               Output& output = resumption->output;
               bool replaced = false;
               @try {
-                  if (activateSession()) {
+                  const Conditions conditions(
+                      notifications->sessionEpoch, hub.get());
+                  const Claim::Decision decision {conditions, decided};
+                  const auto taken = session::acquire(
+                      session::Client::playback, decision.guard());
+                  if (taken == session::Acquired::superseded) {
+                      outcome = Resumption::Outcome::superseded;
+                  } else if (taken == session::Acquired::activated) {
                       NSError* error = nil;
                       // An engine made before the route went, or while it was
                       // away, is replaced by one made with the session taken.
@@ -1154,7 +1287,7 @@ private:
                           // guest's own timeout after a second.
                           if (probe != nil) {
                               dispatch_semaphore_t const rendered =
-                                  dispatch_semaphore_create(0);
+                                  resumption->rendered;
                               [player
                                   scheduleBuffer:probe
                                   completionCallbackType:
@@ -1183,7 +1316,7 @@ private:
             });
     }
 
-    // Waits for a resumption in flight and drops its outcome: the command
+    // Waits for a resumption in flight and applies its outcome: the command
     // that waits changes the stream, and the engine is not to be changed
     // under the thread that is starting it.
     void settleResumption() noexcept
@@ -1195,14 +1328,52 @@ private:
             resumption_->ended.wait(
                 lock, [this] { return resumption_->finished; });
         }
+        const auto outcome = resumption_->outcome;
+        const bool interruptedSince =
+            interruptions_ != resumption_->interruptions;
         collectResumption();
+        // An engine that would not start ends the output, as it does when the
+        // device thread finds it out itself.
+        if (outcome == Resumption::Outcome::engineFailed)
+            failRecovery(interruptedSince);
     }
 
-    // Takes back the engine and player a finished resumption worked on.
+    // Asks the thread that is taking the session back to give up, and ends
+    // the wait it may be in; it is not waited for here.
+    void cancelResumption() noexcept
+    {
+        if (resumption_ == nullptr)
+            return;
+        resumption_->cancelled.store(true, std::memory_order_release);
+        dispatch_semaphore_signal(resumption_->rendered);
+    }
+
+    /* The engine did not start after the session came back: the output ends
+     * and the session goes back, and what the host asked for while the thread
+     * ran is about the stream that ended, so it claims nothing after it. An
+     * interruption that began while the thread ran is not over because the
+     * thread failed: it keeps the session and its way back. */
+    void failRecovery(bool interruptedSince = false) noexcept
+    {
+        failOutput("the engine did not start after the session came back");
+        if (interruptedSince)
+            endStreamMute();
+        else
+            endMute();
+        forgetPendingRequests();
+    }
+
+    // Takes back the engine and player a finished resumption worked on, and
+    // the claim the thread made.
     void collectResumption() noexcept
     {
         const auto resumption = resumption_;
         resumption_.reset();
+        // The thread took the session for the output unless the system
+        // refused it, or the guard stopped the call.
+        if (resumption->outcome != Resumption::Outcome::sessionRefused &&
+            resumption->outcome != Resumption::Outcome::superseded)
+            claim_.adopt(resumption->decided);
         adoptOutput(std::move(resumption->output), resumption->replaced);
     }
 
@@ -1241,9 +1412,7 @@ private:
             }
             return;
         }
-        abortPending();
-        running_ = false;
-        fault("the engine did not start after the session came back");
+        failOutput("the engine did not start after the session came back");
         endMute();
     }
 
@@ -1260,7 +1429,7 @@ private:
                muteClock_.take(now)) {
             completeOldest(*state);
         }
-        // An interruption ends a wait (applyInterruptionEvents), so a wait
+        // An interruption ends a wait (refresh), so a wait
         // that expires never reports an interruption as a failure.
         if (resumption_ == nullptr && !interrupted_ && routeWait_.expired(now)) {
             // The output did not start in time: it has failed. Another change
@@ -1268,8 +1437,7 @@ private:
             // stays with nobody.
             const bool route = routeWait_.cause() == WaitCause::route;
             abortPending();
-            if (sessionHeld_)
-                deactivateSession();
+            claim_.release();
             fault(route ? "the output route did not come back"
                         : "the audio session would not activate");
             endMute();
@@ -1291,18 +1459,32 @@ private:
                 const bool changedSince =
                     notifications_->configurationChanged.load(
                         std::memory_order_acquire);
+                // The host paused the output while the thread was at work.
+                const bool cancelled = resumption_->cancelled.load(
+                    std::memory_order_acquire);
                 collectResumption();
-                if (outcome != Resumption::Outcome::sessionRefused)
-                    sessionHeld_ = true;
+                // An engine that did not start fails the output whatever came
+                // meanwhile: the session the thread took goes back.
+                if (outcome == Resumption::Outcome::engineFailed) {
+                    failRecovery(interruptedSince);
+                    return;
+                }
+                // The pause is applied before any of the guest's audio goes
+                // to the player: the plan stops the output and gives the
+                // session back. A pause that has ended since leaves the stream
+                // muted, and the next poll takes the session again.
+                if (cancelled) {
+                    nextHintPoll_ = now;
+                    refresh();
+                    armMute();
+                    return;
+                }
                 switch (handback(outcome, interruptedSince, changedSince)) {
                 case HandbackAction::play:
                     completeResume();
                     return;
                 case HandbackAction::fail:
-                    abortPending();
-                    running_ = false;
-                    fault("the engine did not start after the session came back");
-                    endMute();
+                    failRecovery();
                     return;
                 case HandbackAction::waitForRoute:
                     // The session is ours again, so the interruption is over;
@@ -1741,21 +1923,227 @@ private:
         }
     }
 
-    /* The audio session is shared with the microphone, which asks for a
-     * different category while the guest records (see audio_session.hpp). It
-     * is static so that the thread taking the session back needs no sink. */
-    [[nodiscard]] static bool activateSession() noexcept
+    /* What the output takes in at every entry of the device thread, and what
+     * it does with it. Every input is read before anything is done: the
+     * session's epoch (before the notifications are drained, so that the
+     * decision rests on at least the notices that preceded it), the system's
+     * notifications, the mode and the host's hold. Then the output acts: a
+     * beginning mutes a running stream, and the plan (output_claim.hpp) takes
+     * it from what it last acted on to what the effective mode is now. A
+     * thread that is taking the session back owns the engine, and what the
+     * plan would change waits for its hand-back; if the output is paused it is
+     * asked to give up. `mayStart` is false for a command that tears the
+     * stream down, so that leaving paused does not start an output it is
+     * about to stop. */
+    void refresh(bool mayStart = true)
     {
-        return session::acquire(session::Client::playback);
+        for (int pass = 0; pass < 2; ++pass) {
+            decided_ = notifications_->sessionEpoch.load(std::memory_order_acquire);
+#if TARGET_OS_IPHONE
+            const bool began = absorb();
+#endif
+            const auto word = background_ ? background_->modeWord()
+                                          : AudioBackground::ModeWord {};
+            const auto hold = background_ ? background_->hold()
+                                          : AudioBackground::Hold {};
+            effective_ = hold.on ? BackgroundMode::paused : word.mode;
+            ackGeneration_ = hold.on ? hold.generation : 0;
+#if TARGET_OS_IPHONE
+            if (began) {
+                // The interruption owns the mute now and has its own way
+                // back. A wait for the route is over: it begins again, with a
+                // full limit, if the output has no route when the
+                // interruption ends. A paused output has no output to mute:
+                // it takes the session back, if it needs it, when the mode
+                // changes.
+                routeWait_.end();
+                if (running_ && !muted_ &&
+                    effective_ != BackgroundMode::paused)
+                    enterMute();
+            }
+            if (resumption_ != nullptr) {
+                if (effective_ == BackgroundMode::paused)
+                    cancelResumption();
+                return;
+            }
+#endif
+            PlanInput in;
+            in.effective = effective_;
+            in.decided = decided_;
+            in.modeSet = word.sets != modeSeen_;
+            modeSeen_ = word.sets;
+            in.streamLive = prepared_ || running_;
+            in.running = running_ && mayStart;
+#if TARGET_OS_IPHONE
+            in.interrupted = interrupted_;
+            in.otherAudioPlaying = session::otherAudioPlaying();
+            in.endPending = std::exchange(endPending_, false);
+            in.resumeAdvised = endAdvice_;
+#endif
+            Effects effects {*this, mayStart};
+            if (!plan_.run(in, claim_, effects))
+                return;
+        }
     }
 
-    void deactivateSession() noexcept
+    // What the plan does, on the device thread.
+    struct Effects final : PlanEffects {
+        Effects(ApplePlaybackSink& sink, bool mayStart) noexcept
+            : sink(sink)
+            , mayStart(mayStart)
+        {
+        }
+
+        void settleWorker() override
+        {
+#if TARGET_OS_IPHONE
+            sink.cancelResumption();
+            sink.settleResumption();
+#endif
+        }
+        void silence() override { sink.silenceOutput(); }
+        void endInterruption(bool resumeAdvised) override
+        {
+#if TARGET_OS_IPHONE
+            sink.endInterruption(resumeAdvised, mayStart);
+#else
+            (void)resumeAdvised;
+#endif
+        }
+        void endWhilePaused(bool resumeAdvised) override
+        {
+#if TARGET_OS_IPHONE
+            // Nothing is taken back while paused; the interruption is over
+            // when the system says so, or no other app plays.
+            if (resumeAdvised || !session::otherAudioPlaying())
+                sink.interrupted_ = false;
+#else
+            (void)resumeAdvised;
+#endif
+        }
+        void restart() override
+        {
+            // The guest's stream runs and the output left it: start it as the
+            // guest's own start would, with every check that has.
+            sink.running_ = false;
+            (void)sink.start();
+        }
+        bool interruptedAfterEnd(bool looked) override
+        {
+#if TARGET_OS_IPHONE
+            (void)looked;
+            return sink.interrupted_;
+#else
+            return looked;
+#endif
+        }
+
+        ApplePlaybackSink& sink;
+        bool mayStart;
+    };
+
+    enum class Take : std::uint8_t {
+        taken,
+        refused,
+        // The mode is paused (or the host holds the guest): nothing is taken.
+        paused,
+    };
+
+    /* Takes the session for the stream, deciding again from fresh inputs
+     * once when the activation was superseded (the session moved, or the mode
+     * or the hold arrived, since the decision was taken). A second
+     * supersession counts as a refusal, so a session that keeps moving cannot
+     * keep the device thread asking. */
+    [[nodiscard]] Take takeNow()
     {
-        sessionHeld_ = false;
-        session::release(session::Client::playback);
+        for (int pass = 0; pass < 2; ++pass) {
+            if (effective_ == BackgroundMode::paused)
+                return Take::paused;
+            const auto result = claim_.use(
+                effective_ == BackgroundMode::media, decided_);
+            if (result == session::Acquired::activated)
+                return Take::taken;
+            if (result == session::Acquired::refused)
+                return Take::refused;
+            if (pass == 0) {
+#if TARGET_OS_IPHONE
+                const auto interruptions = interruptions_;
+#endif
+                refresh(false);
+                // The look applied a pause or a hold that arrived meanwhile,
+                // which ends any mute: a paused output is not muted and asks
+                // for no session, whatever began with it.
+                if (effective_ == BackgroundMode::paused)
+                    return Take::paused;
+#if TARGET_OS_IPHONE
+                // An interruption began meanwhile and has not ended: the
+                // session is that app's, whatever the one before said, and
+                // the output asks again when the system or the hint says it
+                // is free.
+                if (interrupted_ && interruptions_ != interruptions)
+                    return Take::refused;
+#endif
+            }
+        }
+        return Take::refused;
+    }
+
+    /* A stream ended or was set up again: the session goes back, unless the
+     * media mode keeps it until the guest is quiesced. A claim that is no
+     * longer good is not kept in any mode: no stream is left to serve and
+     * nothing else would give it back. */
+    void streamEnded() noexcept
+    {
+        if (effective_ != BackgroundMode::media ||
+            (claim_.held() && !claim_.good()))
+            claim_.release();
+    }
+
+    /* A device reset ends the guest the earlier requests were about. What the
+     * host set stays; the effects of the requests that were not applied yet
+     * do not happen. */
+    void forgetPendingRequests() noexcept
+    {
+        if (!background_)
+            return;
+        const auto word = background_->modeWord();
+        modeSeen_ = word.sets;
+        plan_.forget(background_->hold().on ? BackgroundMode::paused
+                                            : word.mode);
+    }
+
+    /* The output's I/O stops and the periods it holds go back unplayed, for
+     * the device to pace: the handlers of the buffers the player holds stand
+     * down first, so that stopping the player does not complete them as
+     * played. Nothing else is touched, so a caller gives the session back
+     * only after this. */
+    void silenceOutput() noexcept
+    {
+        state_->epoch.fetch_add(1, std::memory_order_acq_rel);
+        @try {
+            [player_ stop];
+            [engine_ pause];
+        } @catch (NSException*) {
+        }
+#if TARGET_OS_IPHONE
+        endStreamMute();
+#endif
+        abortPending();
+    }
+
+    /* The output cannot run again until the guest starts it: it stops, its
+     * periods go back, and the session is given back whatever the mode keeps,
+     * so that no claim outlives an output that failed. */
+    void failOutput(const char* reason) noexcept
+    {
+        silenceOutput();
+        running_ = false;
+        claim_.release();
+        fault(reason);
     }
 
     std::shared_ptr<const Waker> wake_;
+    std::shared_ptr<AudioBackground> background_;
     std::shared_ptr<NotificationFlags> notifications_;
     std::shared_ptr<PlaybackState> state_;
     AVAudioEngine* __strong engine_;
@@ -1773,6 +2161,10 @@ private:
     bool interrupted_ {};
     // How many interruptions have begun.
     std::uint64_t interruptions_ {};
+    // An end of an interruption that no beginning overtook, not acted on yet,
+    // and the system's advice with it.
+    bool endPending_ {};
+    bool endAdvice_ {};
     // The stream runs but plays nothing: the mute clock completes its periods.
     bool muted_ {};
     MuteClock muteClock_;
@@ -1787,8 +2179,20 @@ private:
     dispatch_source_t __strong muteTimer_ {};
 #endif
     EngineHealth health_;
-    // The sink has asked for the session and not given it back.
-    bool sessionHeld_ {};
+    // The claim on the audio session, what it is judged against, and what the
+    // output last acted on.
+    PlaybackSessionPort sessionPort_;
+    Conditions conditions_;
+    Claim claim_;
+    OutputPlan plan_;
+    // What the last look read: the mode in force (paused while the host
+    // holds the guest), the session's epoch before the notifications were
+    // drained, how many times the application had set the mode, and the
+    // generation of the host's hold when it was on.
+    BackgroundMode effective_ {BackgroundMode::front};
+    std::uint64_t decided_ {};
+    std::uint64_t modeSeen_ {};
+    std::uint64_t ackGeneration_ {};
     bool configured_ {};
     bool prepared_ {};
     bool running_ {};
@@ -1811,10 +2215,12 @@ private:
 } // namespace
 
 std::unique_ptr<PlaybackSink> makeApplePlaybackSink(
-    std::shared_ptr<const Waker> waker)
+    std::shared_ptr<const Waker> waker,
+    std::shared_ptr<AudioBackground> background)
 {
     @try {
-        return std::make_unique<ApplePlaybackSink>(std::move(waker));
+        return std::make_unique<ApplePlaybackSink>(
+            std::move(waker), std::move(background));
     } @catch (NSException* exception) {
         const char* reason = exception.reason.UTF8String;
         throw std::runtime_error(

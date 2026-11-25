@@ -31,6 +31,7 @@
 #include "KernariumAdbAuthorization.hpp"
 #endif
 
+#include "audio/audio_background.hpp"
 #include "audio/in_process_service.hpp"
 #include "audio/microphone_switch.hpp"
 #include "platform/host_environment.hpp"
@@ -67,6 +68,7 @@
 #include "options.hpp"
 #include "start_refusal.hpp"
 #include "runtime/execution_engine.hpp"
+#include "runtime/guest_hold_participant.hpp"
 #include "runtime/guest_memory_budget.hpp"
 #include "runtime/memory_pressure_response.hpp"
 #include "runtime/session_record.hpp"
@@ -391,6 +393,54 @@ const std::shared_ptr<uml::audio::MicrophoneSwitch>& microphoneSwitch()
             uml::platform::makeAppleMicrophoneAuthorization()));
     return instance;
 }
+
+/* The sound's mode and its activity channel live as long as the process too,
+ * so a setting made between two boots, or before the first, reaches the device
+ * of any boot. The output follows the mode from its first period. The hub is
+ * also what the library's hold on a quiesced guest asks, through the one slot
+ * the runtime has for it: the library's threads are stopped only at a moment
+ * when the output holds no claim on the audio session. */
+const std::shared_ptr<uml::audio::AudioBackground>& audioBackground()
+{
+    static const auto& instance = *[] {
+        auto* const hub = new std::shared_ptr<uml::audio::AudioBackground>(
+            std::make_shared<uml::audio::AudioBackground>());
+        static const uml::runtime::GuestHoldParticipant participant {
+            .context = hub->get(),
+            .begin = [](void* context) noexcept {
+                return static_cast<uml::audio::AudioBackground*>(context)->beginHold();
+            },
+            .settled = [](void* context) noexcept {
+                return static_cast<const uml::audio::AudioBackground*>(context)->holdSettled();
+            },
+            .end = [](void* context) noexcept {
+                static_cast<uml::audio::AudioBackground*>(context)->endHold();
+            },
+        };
+        uml::runtime::set_guest_hold_participant(&participant);
+        return hub;
+    }();
+    return instance;
+}
+
+static_assert(
+    KERNARIUM_RUNTIME_AUDIO_EVENT_STARTED ==
+        static_cast<int>(uml::audio::ActivityEvent::started) &&
+    KERNARIUM_RUNTIME_AUDIO_EVENT_STOPPED ==
+        static_cast<int>(uml::audio::ActivityEvent::stopped) &&
+    KERNARIUM_RUNTIME_AUDIO_EVENT_RELEASED ==
+        static_cast<int>(uml::audio::ActivityEvent::released) &&
+    KERNARIUM_RUNTIME_AUDIO_EVENT_SILENT ==
+        static_cast<int>(uml::audio::ActivityEvent::silent) &&
+    KERNARIUM_RUNTIME_AUDIO_EVENT_SOUND ==
+        static_cast<int>(uml::audio::ActivityEvent::sound));
+static_assert(
+    KERNARIUM_RUNTIME_AUDIO_BACKGROUND_FRONT ==
+        static_cast<int>(uml::audio::BackgroundMode::front) &&
+    KERNARIUM_RUNTIME_AUDIO_BACKGROUND_PAUSED ==
+        static_cast<int>(uml::audio::BackgroundMode::paused) &&
+    KERNARIUM_RUNTIME_AUDIO_BACKGROUND_MEDIA ==
+        static_cast<int>(uml::audio::BackgroundMode::media));
 
 #if KERNARIUM_RUNTIME_ANDROID_GUEST
 /* The application's way to the camera: the one receiver of the camera state
@@ -1844,7 +1894,8 @@ private:
             std::make_unique<uml::input::virtio::InProcessInputService>(
                 uml::input::virtio::DeviceKind::keyboard);
         boot->audio = uml::audio::makeInProcessService(
-            {.microphone = microphoneSwitch()});
+            {.microphone = microphoneSwitch(),
+             .background = audioBackground()});
         if (!uml::platform::videoDecodeCapabilities().empty())
             boot->video = uml::video::makeInProcessService(
                 sharedMemoryRegions_);
@@ -3361,6 +3412,40 @@ void runtimeSetMemoryPressureCallback(
     receiver.set(callback, context);
 }
 
+void runtimeSetAudioActivityCallback(
+    kernarium_runtime_audio_activity_callback callback,
+    void* context)
+{
+    /* The hub holds its lock while it calls the observer, so once this
+     * returns the previous callback is neither running nor about to start. */
+    audioBackground()->setObserver(
+        callback == nullptr
+            ? uml::audio::AudioBackground::Observer {}
+            : uml::audio::AudioBackground::Observer {
+                  [callback, context](uml::audio::ActivityEvent event, int detail) {
+                      callback(context, static_cast<int>(event), detail);
+                  }});
+}
+
+int runtimeGetAudioActivity(int* stream, int* silence)
+{
+    if (stream == nullptr || silence == nullptr)
+        return -EINVAL;
+    /* One load of the pair the sound thread published. */
+    const auto activity = audioBackground()->activity();
+    *stream = static_cast<int>(activity.stream);
+    *silence = static_cast<int>(activity.silence);
+    return 0;
+}
+
+int runtimeSetAudioBackground(int mode)
+{
+    if (!uml::audio::validBackgroundMode(mode))
+        return -EINVAL;
+    audioBackground()->setMode(static_cast<uml::audio::BackgroundMode>(mode));
+    return 0;
+}
+
 int runtimeSetCameraRotation(uint32_t degrees)
 {
 #if KERNARIUM_RUNTIME_ANDROID_GUEST
@@ -3550,6 +3635,9 @@ const kernarium_runtime_api runtimeApi {
     .set_camera_rotation = runtimeSetCameraRotation,
     .plan_camera_reserve = runtimePlanCameraReserve,
     .set_memory_pressure_callback = runtimeSetMemoryPressureCallback,
+    .set_audio_activity_callback = runtimeSetAudioActivityCallback,
+    .set_audio_background = runtimeSetAudioBackground,
+    .get_audio_activity = runtimeGetAudioActivity,
 };
 
 } // namespace

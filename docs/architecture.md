@@ -1138,6 +1138,27 @@ picture and opens a fresh one, while clients stay connected. The request gate
 belongs to the service, not the connection. Nothing enforces that a new guest's
 host-visible blob starts zeroed.
 
+The sound device is the guest's one playback stream. The application that hosts
+the guest sets how the output behaves while it is not in front and hears what the
+guest's sound does, through the runtime API (`set_audio_background`, with the
+front, paused and media modes, and `set_audio_activity_callback`). Both belong to
+the process and not to a boot: a setting made between two guests reaches the
+next. Paused plays nothing and holds no audio session while the device paces the
+guest on its clock, so the system can suspend the application; media keeps the
+audio session across a release of the stream until the host holds the guest.
+From the host's hold on a guest confirmed asleep to its resume the output
+behaves as paused; the runtime's one participant (see the hold below) begins
+and ends that hold, and the hold is accepted only when the device's thread is
+outside every call and has acknowledged it. The
+events are the stream's start, stop and release, a minute of digital silence and
+the sound that ends it; they come in order on the sound thread, and the loader
+queues each, at most 32, to the main queue. `get_audio_activity` reads the state
+they leave. The application observes the interruptions of
+the session and the loss of the route from iOS itself. Neither mode opens or closes the microphone, which the
+application closes through `set_microphone`.
+[`darwin/device/audio/README.md`](../darwin/device/audio/README.md) owns the
+device side.
+
 ### Local stream sockets
 
 On Apple hosts, never wait for the end of a local (`AF_UNIX`) stream socket
@@ -1458,7 +1479,13 @@ order is the contract:
   (`runtime/kernel_threads`). A thread is held only where it holds none of the
   allocator's, C library's or runtime's locks; otherwise it is let go and tried
   again. If every thread is not held within a bounded time, nothing is held or
-  written and the guest stays wired and resident.
+  written and the guest stays wired and resident. The moment is accepted only
+  when no thread owns the guest file registry and the process's one registered
+  participant (`runtime/guest_hold_participant.*`, empty unless the runtime
+  fills it) has given way to the hold. The participant is begun when the
+  guest's suspension is confirmed, and ended after the threads and the RAM are
+  back and before the wake, when the guest is handed back for a restart or a
+  power-off, or with the handle that began it.
 - **Write.** The held pages go to an unlinked image in the application's
   `$TMPDIR` in hashed chunks, each taken off the footprint once written. The
   file holds no lock, because iOS terminates an application that holds a file

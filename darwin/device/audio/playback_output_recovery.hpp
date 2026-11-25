@@ -124,6 +124,9 @@ private:
 enum class ResumeResult : std::uint8_t {
     // The system would not activate the session: another app still holds it.
     sessionRefused,
+    // The activation was not made: what it was decided on moved (the session
+    // was taken again, the mode is paused or the host holds the guest).
+    superseded,
     // The session is active and the output has no route.
     noRoute,
     engineFailed,
@@ -154,6 +157,7 @@ enum class HandbackAction : std::uint8_t {
         return HandbackAction::stayMuted;
     switch (result) {
     case ResumeResult::sessionRefused:
+    case ResumeResult::superseded:
         return HandbackAction::stayMuted;
     case ResumeResult::noRoute:
         return HandbackAction::waitForRoute;

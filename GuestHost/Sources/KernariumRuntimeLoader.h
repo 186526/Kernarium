@@ -30,6 +30,10 @@ typedef void (^KernariumCameraStateHandler)(int state);
  * (a KERNARIUM_RUNTIME_MEMORY_RESPONSE_ value), delivered on the main queue in
  * the order the levels arrived. */
 typedef void (^KernariumMemoryPressureHandler)(int level, int response);
+/* What the guest's sound did (a KERNARIUM_RUNTIME_AUDIO_EVENT_ value) and its
+ * figure (0 unless the event says otherwise), delivered on the main queue in
+ * the order the events happened. */
+typedef void (^KernariumAudioActivityHandler)(int event, int detail);
 /* The guest's keyboard lights, an application's pointer capture or the guest's
  * registration of its keyboard or pointer changed (a
  * KERNARIUM_RUNTIME_INPUT_STATUS_ value, and whether it is on), delivered on
@@ -398,6 +402,38 @@ int kernarium_runtime_loader_set_camera_rotation(uint32_t degrees);
  * reach the handler they were queued for. */
 void kernarium_runtime_loader_set_memory_pressure_handler(
     KernariumMemoryPressureHandler _Nullable handler);
+/* Receives what the guest's sound did (see
+ * kernarium_runtime_set_audio_activity_callback_function), or none for a nil
+ * handler. It may be set before a runtime is selected, and setting it never
+ * calls the runtime: the loader registers its forwarder once, when it selects
+ * the runtime. Each event reaches the handler set when the main queue delivers
+ * it, so a handler hears events that happened before it was set and that were
+ * still waiting. At most 32 events wait. When the main queue is busy and more
+ * arrive, the oldest waiting events are dropped and the runtime's sound thread
+ * is never held up, so the handler hears the events in order with a gap at the
+ * front of a burst, and the last event it hears is always the latest one that
+ * happened: what it knows of the sound ends on the current state. A handler
+ * may set another handler from inside its call. */
+void kernarium_runtime_loader_set_audio_activity_handler(
+    KernariumAudioActivityHandler _Nullable handler);
+/* Reads the guest's sound as the output last published it (see
+ * kernarium_runtime_get_audio_activity_function): the stream (STARTED,
+ * STOPPED or RELEASED) and the silence (SILENT or SOUND) as one state. A
+ * handler asks it when it is set to learn the state before the events that
+ * follow, and the state it returns can be newer than the event a handler is
+ * called for. Returns 0, or a negated errno: -ENODEV when no runtime is
+ * loaded, -EINVAL for a null pointer. */
+int kernarium_runtime_loader_audio_activity(
+    int* _Nullable stream,
+    int* _Nullable silence);
+/* Sets how the guest's sound behaves while the application is not in front (a
+ * KERNARIUM_RUNTIME_AUDIO_BACKGROUND_ value; see
+ * kernarium_runtime_set_audio_background_function). Returns 0, or a negated
+ * errno: -ENODEV when no runtime is loaded, -EINVAL for a value the runtime
+ * refuses. The runtime keeps the mode for a guest that starts later, but a
+ * call made before a runtime is selected is not kept: the caller repeats it
+ * after the selection. */
+int kernarium_runtime_loader_set_audio_background(int mode);
 /* Whether the selected runtime is an automation build and the launch asked it,
  * through the environment, to start the background job with the guest. Always
  * zero for a release runtime, which cannot be asked, and when none is loaded. */

@@ -80,6 +80,134 @@ unavailable, naming which of the two it waited for; an interruption ends that
 wait, and the wait begins again if the route is missing when the interruption
 ends.
 
+## Background
+
+The application that hosts the guest sets how the output behaves while it is
+not in front, through the `AudioBackground` it gives the service
+(`audio_background.hpp`; the runtime API exposes it as `set_audio_background`).
+The mode is applied on the device thread, and setting it wakes that thread.
+
+- `front` is the output as described above: a stream's release gives the audio
+  session back.
+- `paused` plays nothing, holds no session and refuses to take one. The output
+  hands its queued periods back unplayed and the device paces the guest on its
+  clock, so the guest sees no error and the system can suspend the application
+  even if the guest went on sounding. A stream that starts while paused runs the
+  same way. When the mode ends under a running stream, the output starts as the
+  guest's own start would, with every check that has.
+- `media` keeps the audio session when the guest releases its stream or sets it
+  up again, until the host holds the guest, the device is reset, the output
+  fails or the mode leaves with no stream. A guest that restarts its stream
+  after Android's output standby reuses the claim and needs no new
+  activation, which the system may refuse an application in the background.
+  Setting the mode again, and the end of a hold, take a session the output no
+  longer holds, which is how the application prepares the output for a remote
+  command before it wakes the guest. While another app holds the session (an
+  interruption) nothing is claimed; the stream's start takes it back once that
+  app lets go.
+
+The hub keeps levels, not a history: the mode with the number of times the
+application set it, and the host's hold (the generation of the latest hold and
+whether it is on). The output reads them on the device thread at every turn,
+and a setting wakes that thread, so the latest word is the one acted on. A
+device reset ends the guest the earlier requests were about: the mode stays,
+and a request that was not yet applied does not claim a session behind the
+reset. An output made later starts from the mode in force. A mode change that
+arrives while the thread that takes the session back is running waits for the
+engine's hand-back, so the clock keeps serving the guest. Entering `paused`
+ends that thread, stops the output's I/O, holds the periods it had on the
+device's clock, and only then gives the session back.
+
+The host's hold is the process's runtime telling the output that the guest is
+confirmed asleep (`runtime/guest_hold_participant.hpp`): from its begin, after
+the suspension is confirmed and before the guest's files are flushed, to its
+end, after the guest is brought back, the output behaves as paused whatever the
+mode. The hold ends before the guest is woken, but the end only wakes the sound
+thread, which takes the media claim then; the guest's wake does not wait for
+it, so a stream the guest starts at once is decided at its own `PCM_START`
+request. The runtime's fence accepts a moment only when the hub says it is
+settled: no thread of the device is inside a call, its construction or its
+teardown, and an attached device has acknowledged the hold in force, which it
+does at the end of a call once the output holds no claim on the session and no
+thread that could take one.
+
+`output_claim.hpp` is the output's claim on the session and the rules for
+changing it, over a port the Apple output backs with `audio_session.hpp`. A
+claim is good while the session's epoch, which the output's notification
+threads advance when the system takes or deactivates the session, is the one
+the activation was decided at; every activation is decided from the inputs read
+at one moment and the session layer asks its guard before each system call, so
+that an activation does not start once the epoch, the mode or the hold moved.
+A claim that is no longer good and serves no stream is given back, and giving
+the session back never activates it.
+
+## Activity
+
+The device and the output report what the guest's sound does, in the order it
+happens, to the observer the application sets on the `AudioBackground`
+(`set_audio_activity_callback`). The observer runs on the device thread and
+returns promptly.
+
+- `started`, `stopped` and `released` follow the guest's `PCM_START`,
+  `PCM_STOP` and `PCM_RELEASE` of the playback stream when they succeed. A
+  device reset ends the stream the way the guest would: `stopped` if it ran,
+  then `released` if it had been prepared.
+- `silent` is said once when the guest has given a running stream 60 s of
+  digital silence, in frames. The count is the output's, not a stream's: it
+  accumulates across streams, so a stream that is stopped, released and opened
+  again does not restart it. A period counts when it reaches a running stream,
+  at its acceptance, whatever the output does with it afterwards; the periods
+  handed in while the stream only prepared (as many as the guest hands in: the
+  output may give some back before the start) count in their order at
+  `PCM_START`, and a release, new parameters or a reset drops them. `sound` follows at the first audible period the guest
+  gives a running stream, on any stream, also a new one that was never itself
+  reported, once per change from silence to sound. An audible period before any
+  report restarts the count. Only a device reset (or a guest restart) returns
+  to "not silent, zero accumulated".
+- The output's state is one pair on the `AudioBackground`: the stream (started,
+  stopped or released) and the silence (silent or sound), published as one word
+  by the sound thread after each change and before the event is reported, and
+  read with one load, which is the runtime's `get_audio_activity`. A reader
+  never sees the stream of one moment with the silence of another; with no
+  device the pair is released and sound.
+- The system's interruptions and route changes are not events of the hub: the
+  application observes them from iOS, and the output acts on them as described
+  under Interruptions on iOS.
+
+## Limits
+
+- The hub knows nothing of interruptions or routes; the application learns
+  them from iOS.
+- Guest media that an interruption paused resumes only on iOS's end notice with
+  "should resume"; the output's own unmute after the other app stops covers a
+  running stream only.
+- An activation can still begin after an interruption, a pause or a hold has
+  started, in the window from the guard's last load to the system call of
+  `setActive`, or as that call itself, which has no wall-clock bound; a success
+  is given back by the plan or at the hand-back, and a refusal is treated as
+  one.
+- SILENT and SOUND describe the periods the guest gave a running stream, and up
+  to one buffer of them can be cut by a stop before it is heard.
+- A loader handler can hear events from before it was set, and up to 32 wait
+  while the main queue is busy; the query returns the state at the query, which
+  can be newer than the event.
+- A media-services reset is handled as the application handles it; the output
+  adds nothing.
+- A guest that suspends itself keeps the media claim until the host holds it.
+- A hold fails, as holds fail, and keeps the guest's files locked, when the
+  output cannot acknowledge it within the hold's budget: the sound thread
+  stays inside a device call, as an activation or a recovery (one activation
+  and up to two engine starts) can make it, or a recovery that was cancelled is
+  still running outside every call and is collected only when it ends; the
+  output stays paused until the resume.
+- An end notice posted while the process is suspended reaches the application
+  only when iOS runs it again.
+- The output state read when an interruption begins is the state at that read.
+- A guest crash that freezes the sound thread keeps the claim until the process
+  ends.
+- The hold gives back the playback client only; a microphone the application
+  left on keeps its own claim on the shared session.
+
 ## Capture
 
 While the guest records, the device completes one receive buffer per period of
@@ -149,15 +277,18 @@ tests make no sound. `host` is the default.
 
 ## Tests
 
-`virtio-sound-protocol`, `virtio-sound-microphone` (over fakes, never opening
-the microphone or showing a prompt), `audio-mute-clock`, `audio-output-cycle`,
+`virtio-sound-protocol` (with the activity events), `virtio-sound-microphone`
+(over fakes, never opening the microphone or showing a prompt),
+`audio-background-hold` (the mode, the observer and the session lease over a
+fake session), `audio-mute-clock`, `audio-output-cycle`,
 `audio-session-category` (the session's category and options),
 `guest-virtio-sound-suspend` (a guest suspended under a playing and a paused
 stream, see [`../../../kernel/common/README.md`](../../../kernel/common/README.md))
 and `guest-virtio-sound-delay` (a guest's `snd_pcm_delay()` against when its
 last period completes) cover the device. `UML_TEST_APPLE_AUDIO=ON` adds
 `apple-audio-playback`, `apple-audio-interruption` (on iOS 27, and
-`apple-audio-interruption-ios26` on iOS 26, the floor) and
+`apple-audio-interruption-ios26` on iOS 26, the floor; they check the
+interruptions and the modes) and
 `guest-virtio-sound-delay-host` (see
 [`../../../docs/testing.md`](../../../docs/testing.md)); a real interruption on
 a device comes from Kernarium's `AudioInterrupter` test application (see

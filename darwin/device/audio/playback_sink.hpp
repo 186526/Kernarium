@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 
+#include "audio_background.hpp"
 #include "period_clock.hpp"
 
 #include <cstdint>
@@ -72,13 +73,26 @@ public:
         std::uint64_t requestId,
         std::span<const std::uint8_t> pcm) = 0;
     virtual void handleEvents() = 0;
+    /* Called by the device at the end of each call into it, with the
+     * generation of the host's hold when one is on: whether the output has
+     * applied that hold and holds nothing the hold must wait for (no claim on
+     * the audio session, no thread taking one). An output that holds nothing
+     * ever is always quiet. */
+    [[nodiscard]] virtual bool quietUnderHold(
+        std::uint64_t generation) noexcept
+    {
+        (void)generation;
+        return true;
+    }
     [[nodiscard]] virtual bool takeCompletion(
         PlaybackCompletion& completion) = 0;
 };
 
-/* The Apple output; `waker` is the device's. */
+/* The Apple output; `waker` is the device's. `background`, when given, sets
+ * the output's mode in the background. */
 [[nodiscard]] std::unique_ptr<PlaybackSink> makeApplePlaybackSink(
-    std::shared_ptr<const Waker> waker);
+    std::shared_ptr<const Waker> waker,
+    std::shared_ptr<AudioBackground> background = {});
 
 /* An output that plays nothing: every period is discarded, and the device
  * completes it at the rate real playback would. For runs that must be silent,
