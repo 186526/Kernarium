@@ -353,11 +353,20 @@ public enum GuestEdges {
             // system draws, and in Recovery, it is the safe area.
             top = nil
             safe = reading.safeArea
-            whole = reading.safeArea
-            if reading.fillsScreen, bottomDeferred { whole.size.height = max(0, window.maxY - whole.minY) }
+            whole = bottomArea(for: reading, bottomDeferred: bottomDeferred)
         }
         let shape = shape(reading, corners: corners, guest: whole, top: top, bottomDeferred: bottomDeferred, area: area)
         return .layout(WholeScreenLayout(guest: whole, safeGuest: safe, controls: controls, shape: shape))
+    }
+
+    /// Option 2's rectangle on a scene that does not fold: the safe area, carried
+    /// down to the window's bottom edge where the scene fills the screen and
+    /// defers it. In a window the system draws, and in Recovery, it is the safe
+    /// area.
+    public static func bottomArea(for reading: ScreenReading, bottomDeferred: Bool) -> CGRect {
+        var area = reading.safeArea
+        if reading.fillsScreen, bottomDeferred { area.size.height = max(0, reading.window.maxY - area.minY) }
+        return area
     }
 
     private static func shape(

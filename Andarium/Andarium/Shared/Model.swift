@@ -255,26 +255,22 @@ final class AppModel {
     /// Where the scene is: `.plain` unless the display folds.
     var foldPose: FoldPose { fold?.pose ?? .plain }
     /// The session's layout on a folding display; nil elsewhere. The guest takes the
-    /// area the option in force gives (`planArea`), and the cover's guest takes its
-    /// camera's column only under option 3 and once Android has been told the camera
-    /// (`housingCovered`).
+    /// area the rule gives it (`guestAreaKind`), and the cover's guest takes its
+    /// camera's column only under the whole screen (`EdgesAreaRule`).
     var sessionPlan: SessionPlan? {
-        fold.flatMap { SessionPlan($0, area: planArea, housingCovered: housingCovered) }
+        fold.flatMap { SessionPlan($0, area: planArea, housingCovered: guestAreaKind == .whole) }
     }
 
-    /// The option the folding display's guest takes now: the option in force where
-    /// the session defers the bottom edge, and, with the helper in the image, once
-    /// the layout may take it. A release without the helper asks nothing of
-    /// Android, so the option's area stands from the start; one with it keeps the
-    /// safe area until Android has been told.
+    /// The option the folding display's guest takes now, where the session defers
+    /// the bottom edge.
     private var planArea: ScreenArea {
-        guard sessionDefersBottomEdge, displayEdges < 1 else { return .safeArea }
-        return areaInForce
+        guard sessionDefersBottomEdge else { return .safeArea }
+        switch guestAreaKind {
+        case .safe: return .safeArea
+        case .bottom: return .bottom
+        case .whole: return .whole
+        }
     }
-
-    /// Whether Android has been told what the cover's camera needs. The cover's
-    /// guest takes the whole cover, camera column included, only then.
-    private var housingCovered: Bool { false }
 
     /// The layout the folding display will have once Android has been told,
     /// which Home states the guest's size from: option 2's area, the whole cover
@@ -357,6 +353,18 @@ final class AppModel {
         return GuestEdges.isOffered(screen)
     }
 
+    /// What the boot's exchanges with the helper have come to, which the runtime
+    /// publishes (`EdgesRuntime`).
+    var edgesLink = EdgesLink()
+    /// The need the scene had at its last settle (`EdgesRuntime`): what the area goes
+    /// by while the readings disagree, if it was for the same kind of display, and
+    /// what a probe's reading that moves by a point leaves as it was
+    /// (`GuestEdges.need`).
+    var lastSettledNeed: EdgesNeed?
+    /// The person dismissed the notice that Android was not told what the guest
+    /// takes; it shows until then, in the run it belongs to.
+    var edgesNoticeDismissed = false
+
     /// What this scene needs of the guest's rectangle and of Android under the
     /// option in force, whether or not the release can be told anything; nil
     /// while the readings disagree.
@@ -364,18 +372,98 @@ final class AppModel {
         guard let screen else { return nil }
         return GuestEdges.need(
             for: screen, bottomDeferred: sessionDefersBottomEdge, area: areaInForce,
-            pixelsPerPoint: resolution.resolved(nativeScale: screenNativeScale) ?? 1)
+            pixelsPerPoint: resolution.resolved(nativeScale: screenNativeScale) ?? 1,
+            previous: lastSettledNeed?.layout?.shape)
     }
 
-    /// The rectangle the guest's display takes, in the window's coordinates,
-    /// where it is not the scene's own layout: on a folding display the plan's
-    /// guest, elsewhere the option's area (the safe area carried down to the
-    /// bottom edge, or the whole window) where the release asks nothing of
-    /// Android. Nil keeps today's layout, the guest in the scene's safe area.
+    /// What this scene needs of Android, which the runtime states to it; nil with a
+    /// release that carries no helper (nothing is asked of it) and while the
+    /// readings disagree.
+    var edgesNeed: EdgesNeed? {
+        displayEdges >= 1 ? areaNeed : nil
+    }
+
+    /// The need the area and the notice go by: what the scene needs now, or while
+    /// the readings disagree what it needed at the last settle, if that was for the
+    /// same kind of display; none otherwise.
+    private var needForArea: EdgesNeed? {
+        if let need = areaNeed { return need }
+        guard let last = lastSettledNeed, let screen,
+              last.displayClass == screen.edgesClass(bottomDeferred: sessionDefersBottomEdge, area: areaInForce)
+        else { return nil }
+        return last
+    }
+
+    /// Extend to bottom's rectangle on this scene, whatever the option in force:
+    /// the safe area carried down to the bottom edge. A folding display's is its
+    /// plan's.
+    private var bottomRect: CGRect? {
+        if let fold { return SessionPlan(fold, area: .bottom)?.guest }
+        guard let screen, screen.fillsScreen else { return nil }
+        return GuestEdges.bottomArea(for: screen, bottomDeferred: sessionDefersBottomEdge)
+    }
+
+    /// The bottom area is the safe area: in a window the system draws, in Recovery,
+    /// and where the display has no strip.
+    private var bottomIsSafe: Bool {
+        guard sessionDefersBottomEdge, let bottom = bottomRect else { return true }
+        if let fold { return bottom.maxY <= fold.sessionSafeArea.maxY + 0.5 }
+        guard let safe = screen?.safeArea else { return true }
+        return bottom.maxY <= safe.maxY + 0.5
+    }
+
+    /// How much of the screen the guest takes now: the option in force, with what
+    /// the boot's exchanges have come to (`EdgesAreaRule`).
+    var guestAreaKind: EdgesAreaRule.Area {
+        EdgesAreaRule.area(
+            option: areaInForce, helper: displayEdges >= 1, bottomIsSafe: bottomIsSafe, outcome: edgesLink.outcome,
+            covered: edgesLink.covered(needForArea?.payload))
+    }
+
+    /// The rectangle the guest's display takes, in the window's coordinates, where
+    /// it is not the scene's own layout: on a folding display the plan's guest,
+    /// elsewhere the area the rule gives (the safe area carried down to the bottom
+    /// edge, or the whole window). Nil keeps today's layout, the guest in the
+    /// scene's safe area.
     var guestArea: CGRect? {
         if let plan = sessionPlan { return plan.guest }
-        guard displayEdges < 1, areaInForce != .safeArea, let screen, screen.fillsScreen else { return nil }
-        return areaNeed?.layout?.guest
+        guard let screen, screen.fillsScreen else { return nil }
+        switch guestAreaKind {
+        case .safe: return nil
+        case .bottom: return bottomRect
+        case .whole: return needForArea?.layout?.guest
+        }
+    }
+
+    /// The session says that Android was not told what the guest takes, in the words
+    /// of the option in force, unless the person dismissed it.
+    var edgesNoticeKind: EdgesNotice.Kind? {
+        EdgesAreaRule.notice(
+            option: areaInForce, helper: displayEdges >= 1, outcome: edgesLink.outcome, area: guestAreaKind,
+            dismissed: edgesNoticeDismissed)
+    }
+
+    var edgesNoticeShowing: Bool { edgesNoticeKind != nil }
+
+    func dismissEdgesNotice() {
+        edgesNoticeDismissed = true
+    }
+
+    /// A run begins: nothing of an earlier one stands, and the person's dismissal
+    /// of the notice was for that run.
+    func edgesRunBegan() {
+        edgesLink = EdgesLink()
+        lastSettledNeed = nil
+        edgesNoticeDismissed = false
+    }
+
+    /// The Simulator preview plays a failure: it has no helper to fail.
+    func previewEdgesNotice() {
+        var link = EdgesLink()
+        link.guestStarted()
+        if let ticket = link.androidIsUp(.off) { link.finished(ticket, .unreachable, need: nil) }
+        edgesLink = link
+        edgesNoticeDismissed = false
     }
 
     /// The size Home states for the guest's display where the next start

@@ -564,6 +564,14 @@ struct GuestEdgesOptionTwoTests {
         try layoutOf(reading, deferred: deferred, area: .bottom)
     }
 
+    @Test func theBottomAreaIsTheSafeAreaCarriedDownOnlyWhereTheSceneFillsTheScreenAndDefersTheEdge() {
+        #expect(GuestEdges.bottomArea(for: iPhone18Pro, bottomDeferred: true) == rect(0, 62, 402, 812))
+        #expect(GuestEdges.bottomArea(for: iPhone18Pro, bottomDeferred: false) == iPhone18Pro.safeArea)
+        var window = iPhone18Pro
+        window.fillsScreen = false
+        #expect(GuestEdges.bottomArea(for: window, bottomDeferred: true) == window.safeArea, "in a window it is the safe area")
+    }
+
     private let leadingCover: ScreenReading = {
         let window = CGRect(x: 0, y: 0, width: 466, height: 678)
         var reading = cover()

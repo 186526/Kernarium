@@ -436,10 +436,10 @@ struct AppEntry {
             boot(.normal, stage: 1, seconds: 4)
         case "session", "session-closed-left", "session-tip", "session-tip-left", "session-open", "session-keyboard", "session-stats",
              "session-power", "session-setup", "session-off", "session-left", "session-volume",
-             "session-graphics-notice", "session-thermal-notice", "session-network-cellular", "session-network-wifi",
-             "session-camera-notice", "session-camera-off-notice", "session-thermal-alert", "session-thermal-off",
-             "session-location-off", "session-location-not-allowed", "session-location-services-off",
-             "session-location-on", "session-notices":
+             "session-graphics-notice", "session-edges-notice", "session-thermal-notice", "session-network-cellular",
+             "session-network-wifi", "session-camera-notice", "session-camera-off-notice", "session-thermal-alert",
+             "session-thermal-off", "session-location-off", "session-location-not-allowed",
+             "session-location-services-off", "session-location-on", "session-notices":
             model.session.showStats = screen == "session-stats"
             model.session.sideKeysOpen = ["session-open", "session-off", "session-left", "session-volume"].contains(screen)
             model.sessionPreset = SessionPreset(
@@ -461,6 +461,7 @@ struct AppEntry {
             )
             model.phase = .running(.normal)
             if screen == "session-graphics-notice" { model.previewGraphicsNotice() }
+            if screen == "session-edges-notice" { model.previewEdgesNotice() }
             if screen == "session-thermal-notice" || screen == "session-thermal-alert" { model.previewThermalNotice() }
             if screen == "session-network-cellular" { model.previewNetworkNotice(.cellular) }
             if screen == "session-network-wifi" { model.previewNetworkNotice(.wifi) }

@@ -1,0 +1,173 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import AndariumCore
+import Foundation
+import Observation
+
+/// Tells Android the parts of the screen it does not show, and says what Android was told, so that the
+/// layout lets the guest take more than the safe area only then. The rules are `EdgesLink`'s: this runs the
+/// one exchange it hands out over the guest's adb shell, and hands it what the scene needs.
+///
+/// - The triggers are Android finishing its boot, a return to the foreground, and a settled change of what
+///   the scene needs (`AppModel.edgesNeed`) or of the window's size: the scene's inputs are read again after
+///   `settleDelay` without a further change, since a fold or a turn changes the window first and the rest
+///   after.
+/// - A start (a launch, a restart in the process, the end of a run) cancels the exchange that runs; what it
+///   brings back later carries the old boot and is ignored.
+/// - A release whose image carries no helper (`SystemInfo.displayEdges`) is asked nothing.
+@MainActor
+final class EdgesRuntime {
+    /// One command in the guest's shell, with its limit.
+    typealias Shell = @MainActor (_ command: String, _ limit: Duration) async throws -> ShellResult
+
+    private weak var model: AppModel?
+    private let shell: Shell
+    private let makeID: () -> String
+    private(set) var link = EdgesLink()
+    /// A guest of this run exists, so the scene's changes are the layout's to state.
+    private var running = false
+    private var exchange: Task<Void, Never>?
+    private var settling: Task<Void, Never>?
+    private var observing = false
+    /// What the last settle stated to the link: the need and the window it was for.
+    private var lastSettled: (need: EdgesPayload, window: CGSize?)?
+    /// How long the scene's inputs stay unchanged before they are read.
+    var settleDelay = GuestEdges.settleDelay
+    /// A test replaces the wait.
+    var sleep: @MainActor (Duration) async -> Void = { try? await Task.sleep(for: $0) }
+    /// The runtime's log line, without its prefix.
+    var log: @MainActor (String) -> Void = { print("Andarium: \($0)") }
+
+    private struct Inputs: Equatable {
+        var screen: ScreenReading?
+        var defersBottomEdge: Bool
+        var area: ScreenArea
+    }
+
+    init(model: AppModel, makeID: @escaping () -> String = EdgesRequest.randomID, shell: @escaping Shell) {
+        self.model = model
+        self.makeID = makeID
+        self.shell = shell
+    }
+
+    // MARK: Events
+
+    /// A guest starts, or restarts inside the process: nothing of an earlier boot stands, and the scene is
+    /// read at once.
+    func begin() {
+        exchange?.cancel()
+        link.guestStarted()
+        lastSettled = nil
+        running = true
+        model?.lastSettledNeed = nil
+        publish()
+        settleNow()
+        observe()
+    }
+
+    /// Android finished booting: state what the scene needs.
+    func androidIsUp() {
+        guard running, let model, model.displayEdges >= 1 else { return }
+        run(link.androidIsUp(model.edgesNeed?.payload, makeID: makeID))
+    }
+
+    /// The application is in the foreground again: state it once more.
+    func foreground() {
+        guard running, let model, model.displayEdges >= 1 else { return }
+        run(link.trigger(model.edgesNeed?.payload, makeID: makeID))
+    }
+
+    /// The run ended: nothing of it stands.
+    func end() {
+        running = false
+        settling?.cancel()
+        settling = nil
+        exchange?.cancel()
+        link.guestStarted()
+        lastSettled = nil
+        model?.lastSettledNeed = nil
+        publish()
+    }
+
+    // MARK: The scene's changes
+
+    private func inputs() -> Inputs? {
+        guard let model else { return nil }
+        return Inputs(screen: model.screen, defersBottomEdge: model.sessionDefersBottomEdge, area: model.areaInForce)
+    }
+
+    private func observe() {
+        guard running, !observing, let model, model.displayEdges >= 1 else { return }
+        observing = true
+        withObservationTracking {
+            _ = model.edgesNeed
+        } onChange: { [weak self] in
+            MainActor.assumeIsolated {
+                self?.observing = false
+                self?.sceneChanged()
+            }
+        }
+    }
+
+    /// Something the layout reads changed: wait for it to stop changing, then read it once.
+    private func sceneChanged() {
+        guard running, settling == nil else { return }
+        settling = Task { @MainActor [weak self] in
+            while let self, !Task.isCancelled, let before = inputs() {
+                await sleep(settleDelay)
+                if Task.isCancelled { return }
+                if inputs() == before { break }
+            }
+            guard let self, !Task.isCancelled else { return }
+            settling = nil
+            settleNow()
+            observe()
+        }
+    }
+
+    /// Reads what the scene needs now and states it when it, or the window's size, is not what the last
+    /// settle stated. While the readings disagree there is no need, and the settle that follows is the trigger.
+    func settleNow() {
+        guard running, let model, model.displayEdges >= 1 else { return }
+        let need = model.edgesNeed
+        // A radius that moved by a point keeps its last value (`GuestEdges.need`).
+        if let need, model.lastSettledNeed != need { model.lastSettledNeed = need }
+        let window = model.screen?.window.size
+        guard let payload = need?.payload else {
+            lastSettled = nil
+            run(link.trigger(nil, makeID: makeID))
+            return
+        }
+        if let lastSettled, lastSettled.need == payload, lastSettled.window == window { return }
+        lastSettled = (payload, window)
+        run(link.trigger(payload, makeID: makeID))
+    }
+
+    // MARK: The exchange
+
+    /// Runs the exchange the link handed out: one adb shell, whose answer is the link's to judge.
+    private func run(_ ticket: EdgesLink.Ticket?) {
+        publish()
+        guard let ticket else { return }
+        let command = EdgesShell.command(for: ticket.request)
+        exchange = Task { @MainActor [weak self] in
+            guard let self else { return }
+            let reply: EdgesLink.Reply
+            do {
+                let result = try await shell(command, EdgesShell.shellLimit)
+                reply = .shell(status: result.exitCode, stdout: result.stdout)
+            } catch {
+                reply = .unreachable
+            }
+            // A start since sent it makes the reply another boot's, which the link ignores.
+            let done = link.finished(ticket, reply, need: model?.edgesNeed?.payload, makeID: makeID)
+            if let failure = done.failure { log("EDGES: \(failure.logText)") }
+            run(done.next)
+        }
+    }
+
+    /// Hands what the link stands for to the model.
+    private func publish() {
+        if let model, model.edgesLink != link { model.edgesLink = link }
+    }
+}
