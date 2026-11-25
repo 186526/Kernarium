@@ -31,7 +31,7 @@ final class LiveMedia {
     var cardTimer: (any PauseTimerHandle)?
     var active = false
     /// How often a guest kept behind its screen is written back.
-    static let syncInterval: Duration = .seconds(60)
+    nonisolated static let syncInterval: Duration = .seconds(60)
 }
 
 /// The minute's write-back of a guest kept behind its screen, for the run that
