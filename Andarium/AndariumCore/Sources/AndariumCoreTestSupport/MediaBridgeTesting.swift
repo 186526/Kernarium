@@ -342,13 +342,55 @@ public final class ScriptedMediaPipe: MediaBridgePipe, @unchecked Sendable {
         }
     }
 
+    /// The writes wait here, as a real shell's wait for the acknowledgement of
+    /// the one before: until `releaseFlow`, or the test's own bound.
+    public func holdFlow() {
+        condition.withLock { flowHeld = true }
+    }
+
+    public func releaseFlow() {
+        condition.withLock {
+            flowHeld = false
+            condition.broadcast()
+        }
+    }
+
+    /// Writes that wait for the flow.
+    public var waitingWrites: Int { condition.withLock { flowWaiters } }
+
+    private var flowHeld = false
+    private var flowWaiters = 0
+
+    private func awaitFlow() {
+        condition.lock()
+        defer { condition.unlock() }
+        guard flowHeld else { return }
+        flowWaiters += 1
+        let deadline = Date(timeIntervalSinceNow: 20)
+        while flowHeld, !closed, condition.wait(until: deadline) {}
+        flowWaiters -= 1
+    }
+
     public func write(_ data: Data) throws {
+        awaitFlow()
         let handler = try condition.withLock { () -> (@Sendable (Data) -> Void)? in
             if let writeError { throw writeError }
             writeLog.append(data)
             return onWrite
         }
         handler?(data)
+    }
+
+    public func write(_ data: Data, ifStillWanted admit: () -> Bool) throws -> Bool {
+        awaitFlow()
+        guard admit() else { return false }
+        let handler = try condition.withLock { () -> (@Sendable (Data) -> Void)? in
+            if let writeError { throw writeError }
+            writeLog.append(data)
+            return onWrite
+        }
+        handler?(data)
+        return true
     }
 
     public func close() {

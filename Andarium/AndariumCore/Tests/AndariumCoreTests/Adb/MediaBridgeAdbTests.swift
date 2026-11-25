@@ -138,20 +138,20 @@ struct MediaBridgeAdbTests {
         #expect(later && laterError != nil)
     }
 
-    /// Blocks the dispatch pool: more blocked work items than the pool has threads, on every
-    /// quality of service a timer may use, for `seconds`.
-    private func starveDispatchPool(for seconds: Double) {
+    /// Holds the global dispatch queue of the quality of service the old deadline used, for
+    /// `seconds`: more blocked work items than the pool has threads, and no more than that, so
+    /// that another suite of the process is held up for the shortest time that shows the difference.
+    private func holdDispatchPool(for seconds: Double) {
         let started = DispatchSemaphore(value: 0)
-        for qos in [DispatchQoS.QoSClass.utility, .default, .userInitiated, .userInteractive, .background] {
-            for _ in 0..<80 {
-                DispatchQueue.global(qos: qos).async {
-                    started.signal()
-                    Thread.sleep(forTimeInterval: seconds)
-                }
+        // The pool has about a hundred threads: a few more blocked items than that.
+        for _ in 0..<110 {
+            DispatchQueue.global(qos: .utility).async {
+                started.signal()
+                Thread.sleep(forTimeInterval: seconds)
             }
         }
-        // Most of them are running (the pool is full) before the test goes on.
-        for _ in 0..<64 { _ = started.wait(timeout: .now() + 5) }
+        // The pool is full (about a hundred are running) before the test goes on.
+        for _ in 0..<100 { _ = started.wait(timeout: .now() + 2) }
     }
 
     @Test func theDeadlineOfASendDoesNotWaitForADispatchPoolThatIsBlocked() throws {
@@ -161,10 +161,10 @@ struct MediaBridgeAdbTests {
         let connection = AdbConnection(transport: transport)
         try connection.handshake(signer: nil)
         let shell = try AdbInteractiveShell(
-            connection: connection, command: MediaBridgeProtocol.startCommand(), sendWait: .milliseconds(300))
+            connection: connection, command: MediaBridgeProtocol.startCommand(), sendWait: .milliseconds(100))
         transport.stopTakingWrites()
-        starveDispatchPool(for: 2.5)
-        let (finished, error) = finishes(within: 1.5) { try shell.writeStdin(Data([1, 2, 3]), wait: .seconds(5)) }
+        holdDispatchPool(for: 1.0)
+        let (finished, error) = finishes(within: 0.45) { try shell.writeStdin(Data([1, 2, 3]), wait: .seconds(5)) }
         #expect(finished, "the deadline of a send waited for the dispatch pool")
         #expect(error as? AdbError == .timedOut, "\(String(describing: error))")
     }
@@ -402,6 +402,189 @@ struct MediaBridgeAdbTests {
         #expect(waitUntil { client.streamsStarted == 1 })
         #expect(try await client.send(.play, to: "a.b") == .noSuchSession)
     }
+
+    // MARK: The write's own turn, and the reader's work
+
+    private final class Switch: @unchecked Sendable {
+        private let lock = NSLock()
+        private var on: Bool
+        init(_ on: Bool) { self.on = on }
+        var value: Bool { lock.withLock { on } }
+        func set(_ value: Bool) { lock.withLock { on = value } }
+    }
+
+    @Test func aWriteThatIsNoLongerWantedWhenItsTurnComesIsNotSentAndFreesTheFlow() throws {
+        let chunks = FrameBox()
+        let adbd = FakeAdbd(services: [Self.service: { stream in
+            while let chunk = try stream.receive() { chunks.add(chunk) }
+        }])
+        defer { adbd.shutdown() }
+        let shell = try AdbInteractiveShell(connection: connect(adbd), command: MediaBridgeProtocol.startCommand())
+        // The first write's acknowledgement is not taken in until the reader runs: the second waits.
+        try shell.writeStdin(Data([1]), wait: .seconds(2))
+        let wanted = Switch(true)
+        let admitted = Switch(false)
+        let outcome = FrameBox()
+        let writer = Thread {
+            let result = try? shell.writeStdin(Data([2]), wait: .seconds(15), admit: { admitted.set(true); return wanted.value })
+            outcome.add(Data([result == true ? 1 : 0]))
+        }
+        writer.start()
+        Thread.sleep(forTimeInterval: 0.3)
+        #expect(outcome.frames.isEmpty && !admitted.value, "the write did not wait for the one before it")
+        // The command is no longer wanted; then the acknowledgement comes (the reader runs).
+        wanted.set(false)
+        let reader = Thread { while (try? shell.readStdout()) != nil {} }
+        reader.start()
+        #expect(waitUntil { outcome.frames.count == 1 })
+        #expect(outcome.frames.first == Data([0]), "the write that was no longer wanted went on")
+        Thread.sleep(forTimeInterval: 0.2)
+        #expect(chunks.frames.count == 1, "its bytes reached the peer")
+        // The flow is free: a later write goes.
+        #expect(try shell.writeStdin(Data([3]), wait: .seconds(5), admit: { true }))
+        #expect(waitUntil { chunks.frames.count == 2 })
+        shell.abort()
+    }
+
+    @Test func aPictureOfOneShellPacketInSmallMessagesIsAllProgress() throws {
+        // 128 x 64 pixels: a frame of about 32 KiB in one shell packet, which adbd carries in 128-byte
+        // messages (257 of them).
+        let picture = Data((0..<(8 + 8 + 128 * 64 * 4)).map { UInt8(truncatingIfNeeded: $0) })
+        let packet = ShellPacket(id: ShellPacket.stdout, data: picture).encoded()
+        let adbd = FakeAdbd(maxData: 128, services: [Self.service: { stream in
+            var offset = 0
+            while offset < packet.count {
+                let end = min(offset + 128, packet.count)
+                try stream.send(Data(packet[offset..<end]))
+                offset = end
+            }
+            _ = try stream.receive()
+        }])
+        defer { adbd.shutdown() }
+        let shell = try AdbInteractiveShell(connection: connect(adbd), command: MediaBridgeProtocol.startCommand())
+        #expect(try shell.readStdout() == picture)
+        shell.abort()
+    }
+
+    @Test func messagesThatCarryNothingTowardAPacketAreStillRefusedWhileOneIsInProgress() throws {
+        let adbd = FakeAdbd(services: [Self.service: { stream in
+            // Half of a stdout packet, then a flood of empty messages.
+            let packet = ShellPacket(id: ShellPacket.stdout, data: Data(repeating: 7, count: 100)).encoded()
+            try stream.send(Data(packet.prefix(50)))
+            for _ in 0..<3000 { try stream.raw(AdbWire.write, payload: Data()) }
+        }])
+        defer { adbd.shutdown() }
+        let shell = try AdbInteractiveShell(connection: connect(adbd), command: MediaBridgeProtocol.startCommand())
+        #expect(throws: AdbShellLimit.transport) { _ = try shell.readStdout() }
+    }
+
+    @Test func aMessageOfManyOneBytePacketsCostsABoundedNumberOfPackets() throws {
+        var packets = Data()
+        for index in 0..<50_000 { packets.append(contentsOf: [ShellPacket.stdout, 1, 0, 0, 0, UInt8(truncatingIfNeeded: index)]) }
+        let payload = packets
+        let adbd = FakeAdbd(services: [Self.service: { stream in
+            try stream.send(payload)
+            try stream.close()
+        }])
+        defer { adbd.shutdown() }
+        let shell = try AdbInteractiveShell(connection: connect(adbd), command: MediaBridgeProtocol.startCommand())
+        var taken = 0
+        var ended: Error?
+        do {
+            while try shell.readStdout() != nil { taken += 1 }
+        } catch {
+            ended = error
+        }
+        // The work is counted in packets taken by the reader, not in time.
+        #expect(ended as? AdbShellLimit == .transport, "\(String(describing: ended)) after \(taken) packets")
+        #expect(shell.packetsHandled <= 10_000, "\(shell.packetsHandled) packets were taken from one message")
+    }
+
+
+    // MARK: Queue and deadlines
+
+    @Test func thePacketQueueGivesOutFromTheFrontWithoutMovingWhatIsLeft() {
+        var queue = PacketQueue()
+        let count = 200_000
+        for index in 0..<count { queue.append(Data([UInt8(truncatingIfNeeded: index)])) }
+        var wrong = 0
+        for index in 0..<count where queue.removeFirst()[0] != UInt8(truncatingIfNeeded: index) { wrong += 1 }
+        #expect(wrong == 0 && queue.isEmpty)
+        // The work is counted in elements moved, not in time: every element moves at most once.
+        #expect(queue.moves <= count, "\(queue.moves) elements were moved for \(count)")
+        // A queue that is filled and drained a little at a time stays small and correct.
+        for round in 0..<5_000 {
+            queue.append(Data([1]))
+            queue.append(Data([2]))
+            #expect(queue.removeFirst() == Data([1]) || round > 0)
+        }
+        #expect(queue.count == 5_000 && queue.moves <= 3 * count)
+    }
+
+    private final class Clock: @unchecked Sendable {
+        private let lock = NSLock()
+        private var seconds = 0.0
+        var value: Double {
+            get { lock.withLock { seconds } }
+            set { lock.withLock { seconds = newValue } }
+        }
+    }
+
+    private final class Counter: @unchecked Sendable {
+        private let lock = NSLock()
+        private var n = 0
+        var count: Int { lock.withLock { n } }
+        func add() { lock.withLock { n += 1 } }
+    }
+
+    @Test func aDeadlineHasOneOwnerAtTheBoundary() {
+        let clock = Clock()
+        let monitor = SendDeadlineMonitor(now: { clock.value })
+        defer { monitor.stop() }
+        let ran = Counter()
+        // Finished before it is due: it is the caller's, and nothing runs.
+        let early = monitor.add(after: 5) { ran.add() }
+        #expect(monitor.remove(early))
+        // Due, and taken by the monitor: its work runs, and the caller is told it lost.
+        let late = monitor.add(after: 5) { ran.add() }
+        clock.value = 6
+        #expect(waitUntil { ran.count == 1 })
+        #expect(!monitor.remove(late), "a deadline the monitor ran was given back to the caller")
+        Thread.sleep(forTimeInterval: 0.4)
+        #expect(ran.count == 1)
+    }
+
+    @Test func aDeadlineFollowsTheMonitorsClockAndNotADateOfTheCalendar() {
+        let clock = Clock()
+        let monitor = SendDeadlineMonitor(now: { clock.value })
+        defer { monitor.stop() }
+        let ran = Counter()
+        _ = monitor.add(after: 30) { ran.add() }
+        Thread.sleep(forTimeInterval: 0.5)
+        #expect(ran.count == 0)
+        // The clock moves on (as a long wait of real time would): the thread sees it within a slice.
+        clock.value = 31
+        #expect(waitUntil { ran.count == 1 })
+    }
+
+    @Test func aSendThatTheDeadlineTookFirstReportsTimedOutEvenWhenItsBytesWent() throws {
+        // The peer takes the write, but the deadline (shorter than the wait for the lock the
+        // reader holds) has claimed the send before it finishes: the answer is the deadline's.
+        let adbd = FakeAdbd(services: [Self.service: { stream in
+            while (try stream.receive()) != nil {}
+        }])
+        let transport = BackpressuredTransport(adbd.client)
+        defer { transport.shutdown(); adbd.shutdown() }
+        let connection = AdbConnection(transport: transport)
+        try connection.handshake(signer: nil)
+        let shell = try AdbInteractiveShell(
+            connection: connection, command: MediaBridgeProtocol.startCommand(), sendWait: .milliseconds(150))
+        transport.slowWrites(by: 0.4)
+        let (finished, error) = finishes(within: 20) { try shell.writeStdin(Data([1]), wait: .seconds(5)) }
+        #expect(finished)
+        #expect(error as? AdbError == .timedOut, "a send past its deadline said it succeeded: \(String(describing: error))")
+    }
+
 }
 
 private final class FrameBox: @unchecked Sendable {
@@ -435,9 +618,20 @@ private final class BackpressuredTransport: AdbTransport, @unchecked Sendable {
 
     func stopTakingWrites() { condition.withLock { blocked = true } }
 
+    private var delay = 0.0
+
+    /// Every write takes this long and then succeeds, whatever happened meanwhile (a socket that
+    /// took the bytes after the deadline had already ended the connection).
+    func slowWrites(by seconds: Double) { condition.withLock { delay = seconds } }
+
     func readExactly(_ count: Int) throws -> Data { try inner.readExactly(count) }
 
     func writeAll(_ data: Data) throws {
+        let slow = condition.withLock { delay }
+        if slow > 0 {
+            Thread.sleep(forTimeInterval: slow)
+            return
+        }
         try condition.withLock {
             while blocked, !down { condition.wait() }
             if down { throw AdbError.guestGone }

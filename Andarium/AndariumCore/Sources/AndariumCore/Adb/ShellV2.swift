@@ -52,9 +52,15 @@ public struct ShellV2Decoder: Sendable {
             packets.append(ShellPacket(id: buffer[offset], data: Data(buffer[(offset + 5)..<(offset + 5 + length)])))
             offset += 5 + length
         }
-        buffer = Data(buffer[offset...])
+        // Nothing taken, nothing moved: a packet that trickles in is not copied
+        // again for every message.
+        if offset > buffer.startIndex { buffer = Data(buffer[offset...]) }
         return packets
     }
+
+    /// The id of the packet that has begun and not completely arrived, once its
+    /// first byte is in.
+    public var pendingID: UInt8? { buffer.first }
 
     /// Bytes of a packet that has not completely arrived.
     public var pendingBytes: Int { buffer.count }

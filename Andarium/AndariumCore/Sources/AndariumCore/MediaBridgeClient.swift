@@ -14,7 +14,22 @@ public protocol MediaBridgePipe: AnyObject, Sendable {
     func read(limit: Duration?) throws -> Data?
     /// Writes to the tool's input, within a bound.
     func write(_ data: Data) throws
+    /// Writes to the tool's input unless `admit` says no at the moment the
+    /// bytes are handed to the transport, which is after the wait for the
+    /// transport's flow control, and returns whether they were. `admit` is
+    /// called at most once, from the writing thread, and a `true` from it is
+    /// the point after which the write is owed. It must be quick and must not
+    /// call back into the pipe.
+    func write(_ data: Data, ifStillWanted admit: () -> Bool) throws -> Bool
     func close()
+}
+
+extension MediaBridgePipe {
+    public func write(_ data: Data, ifStillWanted admit: () -> Bool) throws -> Bool {
+        guard admit() else { return false }
+        try write(data)
+        return true
+    }
 }
 
 public enum MediaBridgePipeError: Error, Equatable, Sendable {

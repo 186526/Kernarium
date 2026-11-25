@@ -33,6 +33,12 @@ public final class AdbInteractiveShell: @unchecked Sendable {
     /// ... and at most this many in all between two outputs of the tool, however
     /// slowly they come.
     static let unproductiveLimit = 2048
+    /// What the reader does for the peer's messages and packets, whatever they
+    /// carry: every message costs an acknowledgement and every standard-output
+    /// packet a hand-over, one unit each. A message that is all one-byte packets
+    /// is thereby a bounded piece of work. The tool and adbd send tens a second:
+    /// a picture of a megabyte in 4 KiB pieces is about 500 units.
+    static let workBudget = FloodBucket(capacity: 8192, perSecond: 2048)
     /// How long one message may take to go out, in real time: a message is
     /// a few bytes, and a peer that has not taken it by then has stopped
     /// reading.
@@ -50,11 +56,14 @@ public final class AdbInteractiveShell: @unchecked Sendable {
     private var ended = false
     // The reader thread's own.
     private var transport = AdbInteractiveShell.transportBudget
+    private var work = AdbInteractiveShell.workBudget
     private var unproductive = 0
     private var decoder = ShellV2Decoder()
-    private var queued: [Data] = []
+    private var queued = PacketQueue()
     private var stderrSeen = 0
     private var exit: Int?
+    /// Shell packets the reader has taken, for tests that bound its work.
+    private(set) var packetsHandled = 0
 
     /// Opens `command` as a shell stream with the v2 protocol. The connection
     /// must not carry another stream while this one lives.
@@ -91,15 +100,27 @@ public final class AdbInteractiveShell: @unchecked Sendable {
             }
             switch message.command {
             case AdbWire.write:
+                try chargeWork()
                 try send(AdbMessage(command: AdbWire.okay, arg0: localID, arg1: remoteID))
                 let packets = try decoder.feed(message.payload)
-                if packets.isEmpty { try charge() }
+                if packets.isEmpty {
+                    // Bytes that carry a standard-output packet on are progress
+                    // toward a frame, however small the message; an empty message
+                    // or the bytes of any other packet carry nothing.
+                    if !message.payload.isEmpty, decoder.pendingID == ShellPacket.stdout {
+                        unproductive = 0
+                    } else {
+                        try charge()
+                    }
+                }
                 for packet in packets {
+                    packetsHandled += 1
                     switch packet.id {
                     case ShellPacket.stdout:
                         if packet.data.isEmpty {
                             try charge()
                         } else {
+                            try chargeWork()
                             queued.append(packet.data)
                             unproductive = 0
                         }
@@ -133,11 +154,16 @@ public final class AdbInteractiveShell: @unchecked Sendable {
                     flow.broadcast()
                 }
                 // Answer the close; the peer may already be gone.
-                try? send(AdbMessage(command: AdbWire.close, arg0: localID, arg1: remoteID))
+                _ = try? send(AdbMessage(command: AdbWire.close, arg0: localID, arg1: remoteID))
             default:
                 try charge()
             }
         }
+    }
+
+    /// One unit of the reader's own work (a message taken, a packet handed over).
+    private func chargeWork() throws {
+        guard work.take(1, at: clock()) else { throw AdbShellLimit.transport }
     }
 
     /// One message of the kind that carries no media: empty and unknown
@@ -157,9 +183,20 @@ public final class AdbInteractiveShell: @unchecked Sendable {
     /// the write before it. Throws `AdbError.timedOut` when it has not within
     /// `wait` of real time, and `streamClosed` when the stream ended.
     public func writeStdin(_ data: Data, wait: Duration) throws {
+        _ = try writeStdin(data, wait: wait, admit: { true })
+    }
+
+    /// As `writeStdin(_:wait:)`, unless `admit` says no. `admit` is asked once,
+    /// at the moment the first bytes are handed to the transport, which is after
+    /// the wait for the write before and with the send lock held: a command that
+    /// was given up on, or overtaken, while it waited is not sent. Returns false
+    /// then, with nothing sent and the flow free. Once `admit` has said yes the
+    /// whole of `data` goes (a cut command would corrupt the stream).
+    public func writeStdin(_ data: Data, wait: Duration, admit: () -> Bool) throws -> Bool {
         let components = wait.components
-        let deadline = Date(timeIntervalSinceNow: Double(components.seconds) + Double(components.attoseconds) / 1e18)
+        let deadline = MonotonicDeadline(after: Double(components.seconds) + Double(components.attoseconds) / 1e18)
         var offset = data.startIndex
+        var asked = false
         repeat {
             let end = min(offset + ShellV2Decoder.maxPacket - 5, data.endIndex)
             let encoded = ShellPacket(id: ShellPacket.stdin, data: data[offset..<end]).encoded()
@@ -171,16 +208,36 @@ public final class AdbInteractiveShell: @unchecked Sendable {
                 let stop = min(sent + connection.maxData, encoded.endIndex)
                 try flow.withLock {
                     while awaitingOkay, !ended {
-                        guard flow.wait(until: deadline) else { throw AdbError.timedOut }
+                        try deadline.wait(on: flow)
                     }
                     if ended { throw AdbError.streamClosed }
                     awaitingOkay = true
                 }
-                try send(AdbMessage(command: AdbWire.write, arg0: localID, arg1: remoteID, payload: encoded[sent..<stop]))
+                let message = AdbMessage(command: AdbWire.write, arg0: localID, arg1: remoteID, payload: encoded[sent..<stop])
+                let went: Bool
+                do {
+                    went = try send(message, admit: asked ? { true } : admit)
+                } catch {
+                    flow.withLock {
+                        awaitingOkay = false
+                        flow.broadcast()
+                    }
+                    throw error
+                }
+                asked = true
+                guard went else {
+                    // Nothing was sent: no acknowledgement is coming.
+                    flow.withLock {
+                        awaitingOkay = false
+                        flow.broadcast()
+                    }
+                    return false
+                }
                 sent = stop
             }
             offset = end
         } while offset < data.endIndex
+        return true
     }
 
     // MARK: Ending
@@ -209,64 +266,129 @@ public final class AdbInteractiveShell: @unchecked Sendable {
 
     /// Sends one message within `sendWait`, the wait for the lock included: a
     /// peer that has stopped reading holds the socket's write, and the deadline
-    /// ends the connection, which wakes it and every send behind it.
-    private func send(_ message: AdbMessage) throws {
+    /// ends the connection, which wakes it and every send behind it. `admit` is
+    /// asked with the lock held, just before the message is handed to the
+    /// transport; false sends nothing. Only one of the send and its deadline
+    /// wins: a send whose deadline the monitor took first reports `timedOut`,
+    /// whether or not the bytes went, because the abort is on its way.
+    @discardableResult
+    private func send(_ message: AdbMessage, admit: () -> Bool = { true }) throws -> Bool {
         let deadline = SendDeadline(after: sendWait) { [weak self] in self?.abort() }
-        defer { deadline.cancel() }
+        let went: Bool
         do {
-            try sendLock.withLock { try connection.send(message) }
+            went = try sendLock.withLock { () -> Bool in
+                guard admit() else { return false }
+                try connection.send(message)
+                return true
+            }
         } catch {
-            if deadline.fired { throw AdbError.timedOut }
+            if !deadline.finish() { throw AdbError.timedOut }
             throw error
         }
+        guard deadline.finish() else { throw AdbError.timedOut }
+        return went
     }
 }
 
-/// Calls `onFire` once, `wait` of real time from now, unless it is cancelled
+/// A point on the monotonic clock: a change of the calendar clock moves it
+/// neither way.
+struct MonotonicDeadline {
+    private let due: Double
+
+    init(after seconds: Double) {
+        due = ProcessInfo.processInfo.systemUptime + max(seconds, 0)
+    }
+
+    var remaining: Double { due - ProcessInfo.processInfo.systemUptime }
+
+    /// Waits on `condition` (locked by the caller) for a signal, or until the
+    /// deadline: throws `AdbError.timedOut` once it has passed. The wait is cut
+    /// into slices, so that it is the monotonic clock that decides.
+    func wait(on condition: NSCondition) throws {
+        let left = remaining
+        guard left > 0 else { throw AdbError.timedOut }
+        _ = condition.wait(until: Date(timeIntervalSinceNow: min(left, 0.25)))
+    }
+}
+
+/// What the reader has taken that is not yet given out, first in first out,
+/// with removal in constant time (an index, and a compaction of the front once
+/// it is the larger half).
+struct PacketQueue {
+    private var items: [Data] = []
+    private var head = 0
+    /// Elements moved by compactions, which a test bounds.
+    private(set) var moves = 0
+
+    var isEmpty: Bool { head == items.count }
+    var count: Int { items.count - head }
+
+    mutating func append(_ data: Data) {
+        items.append(data)
+    }
+
+    mutating func removeFirst() -> Data {
+        let first = items[head]
+        items[head] = Data()
+        head += 1
+        if head == items.count {
+            items.removeAll(keepingCapacity: true)
+            head = 0
+        } else if head >= 1024, head * 2 >= items.count {
+            moves += items.count - head
+            items.removeFirst(head)
+            head = 0
+        }
+        return first
+    }
+}
+
+/// Calls `onFire` once, `wait` of real time from now, unless it is finished
 /// first. The deadline of a send is what ends a stream whose peer stopped
 /// reading, so it runs on a thread of its own and never waits for a dispatch
 /// queue, whose pool a host busy with blocking work can hold for a long time.
 private final class SendDeadline: @unchecked Sendable {
     private let key: UInt64
-    private let didFire = Flag()
+    private let monitor: SendDeadlineMonitor
 
-    private final class Flag: @unchecked Sendable {
-        private let lock = NSLock()
-        private var value = false
-        var isSet: Bool { lock.withLock { value } }
-        func set() { lock.withLock { value = true } }
-    }
-
-    init(after wait: Duration, onFire: @escaping @Sendable () -> Void) {
+    init(after wait: Duration, monitor: SendDeadlineMonitor = .shared, onFire: @escaping @Sendable () -> Void) {
         let components = wait.components
         let seconds = Double(components.seconds) + Double(components.attoseconds) / 1e18
-        let fired = didFire
-        key = SendDeadlineMonitor.shared.add(after: seconds) {
-            fired.set()
-            onFire()
-        }
+        self.monitor = monitor
+        key = monitor.add(after: seconds, onFire)
     }
 
-    var fired: Bool { didFire.isSet }
-    func cancel() { SendDeadlineMonitor.shared.remove(key) }
+    /// Ends the deadline; false when the monitor had taken it first, so that
+    /// its abort runs or ran.
+    func finish() -> Bool { monitor.remove(key) }
 }
 
 /// The one thread that serves every send deadline. A deadline's work is the
-/// abort of a connection, which does not block.
-private final class SendDeadlineMonitor: @unchecked Sendable {
+/// abort of a connection, which does not block. The clock is the monotonic one
+/// (a change of the calendar clock cannot postpone a let-go) and the thread
+/// looks at it at least four times a second while a deadline waits. An entry
+/// has one owner at a time: `remove` and the monitor's taking of it exclude
+/// each other.
+final class SendDeadlineMonitor: @unchecked Sendable {
     static let shared = SendDeadlineMonitor()
 
     private let condition = NSCondition()
-    private var entries: [UInt64: (due: Date, work: @Sendable () -> Void)] = [:]
+    private let now: @Sendable () -> Double
+    private var entries: [UInt64: (due: Double, work: @Sendable () -> Void)] = [:]
     private var nextKey: UInt64 = 0
     private var running = false
+    private var stopped = false
+
+    init(now: @escaping @Sendable () -> Double = { ProcessInfo.processInfo.systemUptime }) {
+        self.now = now
+    }
 
     func add(after seconds: Double, _ work: @escaping @Sendable () -> Void) -> UInt64 {
         condition.lock()
         defer { condition.unlock() }
         nextKey += 1
-        entries[nextKey] = (Date(timeIntervalSinceNow: max(seconds, 0)), work)
-        if !running {
+        entries[nextKey] = (now() + max(seconds, 0), work)
+        if !running, !stopped {
             running = true
             let thread = Thread { [self] in serve() }
             thread.name = "andarium.adb.send-deadlines"
@@ -277,27 +399,39 @@ private final class SendDeadlineMonitor: @unchecked Sendable {
         return nextKey
     }
 
-    func remove(_ key: UInt64) {
+    /// Takes the entry away: true when it was still the caller's, false when
+    /// the monitor had taken it (its work runs or ran).
+    func remove(_ key: UInt64) -> Bool {
         condition.lock()
-        entries.removeValue(forKey: key)
+        defer { condition.unlock() }
+        return entries.removeValue(forKey: key) != nil
+    }
+
+    /// Ends the thread, for a monitor of a test.
+    func stop() {
+        condition.lock()
+        stopped = true
+        condition.broadcast()
         condition.unlock()
     }
 
     private func serve() {
         condition.lock()
-        while true {
-            let now = Date()
-            if let due = entries.filter({ $0.value.due <= now }).min(by: { $0.value.due < $1.value.due }) {
-                entries.removeValue(forKey: due.key)
+        while !stopped {
+            let current = now()
+            let due = entries.filter { $0.value.due <= current }
+            if !due.isEmpty {
+                for key in due.keys { entries.removeValue(forKey: key) }
                 condition.unlock()
-                due.value.work()
+                for entry in due.values.sorted(by: { $0.due < $1.due }) { entry.work() }
                 condition.lock()
             } else if let next = entries.values.map(\.due).min() {
-                _ = condition.wait(until: next)
+                _ = condition.wait(until: Date(timeIntervalSinceNow: min(max(next - current, 0), 0.25)))
             } else {
                 condition.wait()
             }
         }
+        condition.unlock()
     }
 }
 
@@ -337,6 +471,10 @@ public final class AdbShellPipe: MediaBridgePipe, @unchecked Sendable {
 
     public func write(_ data: Data) throws {
         try shell.writeStdin(data, wait: Self.writeWait)
+    }
+
+    public func write(_ data: Data, ifStillWanted admit: () -> Bool) throws -> Bool {
+        try shell.writeStdin(data, wait: Self.writeWait, admit: admit)
     }
 
     public func close() {
