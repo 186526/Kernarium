@@ -509,7 +509,8 @@ struct HciLinkState {
 
 struct HciPendingConnection {
     enum State: Equatable {
-        /// Not asked yet: the radio connects are at their limit.
+        /// Queued for a slot (the links or the radio connects are at their
+        /// limit), or its wait is over; `fillSlots` asks it in its turn.
         case untried
         /// Asked, and the layer does not know the peer.
         case unknown

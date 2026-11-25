@@ -35,10 +35,10 @@ public struct HciAdvertisingReport: Equatable, Sendable {
 }
 
 /// One radio connect the controller asked of the layer below, as a number that
-/// rises through the run, is never used twice and survives a Reset. The layer
-/// answers each attempt at most once, by the attempt, and never after the
-/// controller cancelled it or reset the layer; an answer for an attempt that is
-/// not live is inert.
+/// rises through the run, is never used twice (after 2^32 - 1 attempts the stream
+/// is closed instead) and survives a Reset. The layer answers each attempt at
+/// most once, by the attempt, and never after the controller cancelled it or reset
+/// the layer; an answer for an attempt that is not live is inert.
 public struct HciConnectAttempt: Hashable, Sendable {
     public let raw: UInt32
 
@@ -55,14 +55,21 @@ public struct HciConnectAttempt: Hashable, Sendable {
 ///   at once.
 /// - No `HciLinkEvents` call may be made while an `HciLinkLayer` call is on the
 ///   stack: the layer posts its results to the queue. The controller counts a
-///   call made that way, asserts in a Debug build, and runs it when the layer
-///   call has returned, in order (a `linkConnected` it answers with nil).
+///   call made that way, asserts in a Debug build, and runs it in order once its
+///   own work has returned: after the guest's frame that led to the layer call,
+///   or when any other entry point returns. More than 64 calls kept in one drain
+///   (those kept while it runs included) is a seam fault: the stream is closed.
+///   A `linkConnected` made that way is answered nil and counts as a failed
+///   attempt; a `linkACL` is answered false and nothing of it is kept (the layer
+///   keeps the PDU and is told through `outputRoom` when the drain ends).
 /// - The controller holds the layer strongly; the layer holds the controller
 ///   weakly.
 /// - The layer, not the controller, keeps one radio connect to a peer at a time:
 ///   after `cancelConnect` for a peer it makes no new radio connect to it until
 ///   the radio ended the old one or two seconds passed. A connect that arrives
-///   meanwhile is held, and dropped if its cancel comes first.
+///   meanwhile is held, and dropped if its cancel comes first. A cancel can
+///   come for an attempt that never failed: a retry that is due takes the slot
+///   of the last candidate in line when every slot is taken.
 public protocol HciLinkLayer: AnyObject {
     /// Scans, or stops scanning, as the guest's scan says. The controller
     /// starts a scan at most twice a second, however fast the guest toggles.
@@ -85,8 +92,10 @@ public protocol HciLinkLayer: AnyObject {
     func sendACL(handle: UInt16, boundary: UInt8, data: [UInt8]) -> HciACLDisposition
     /// Asks for the link's signal strength, answered by `linkRSSI`.
     func readRSSI(handle: UInt16)
-    /// The output toward the guest fell to 64 KiB after `linkACL` refused data:
-    /// the layer may offer what it kept (it posts, it does not call back from here).
+    /// The output toward the guest fell to 64 KiB after `linkACL` refused data,
+    /// or the drain of an entry point ended after a PDU offered from inside a
+    /// layer call was refused: the layer may offer what it kept (it posts, it does
+    /// not call back from here).
     func outputRoom()
     /// Drops every link, attempt, wanted address and scan: the controller was
     /// reset or closed.
@@ -102,8 +111,8 @@ public protocol HciLinkEvents: AnyObject {
     func linkAdvertisement(_ report: HciAdvertisingReport)
     /// The radio connected the attempt. The answer is the new link's handle, or
     /// nil when the controller wants no link (the attempt is not live: it was
-    /// cancelled, or the procedure ended): the layer then disconnects the radio
-    /// link and never reports it.
+    /// cancelled, or the procedure ended, or the call was made from inside a
+    /// layer call): the layer then disconnects the radio link and never reports it.
     func linkConnected(_ attempt: HciConnectAttempt) -> UInt16?
     /// The radio failed the attempt. Ignored when the attempt is not live.
     func linkConnectFailed(_ attempt: HciConnectAttempt)
@@ -111,9 +120,10 @@ public protocol HciLinkEvents: AnyObject {
     /// 0x3e failed to be established, and so on).
     func linkDisconnected(handle: UInt16, reason: UInt8)
     /// An L2CAP PDU for the guest; the controller fragments it. False when the
-    /// controller did not take it, because more than 128 KiB wait for the guest
-    /// (not a violation): the layer keeps the PDU, in its order, and offers it
-    /// again after `outputRoom`.
+    /// controller did not take it (not a violation): the output and the whole PDU,
+    /// every ACL frame with its header, would be more than 128 KiB, or the call
+    /// was made from inside a layer call. The layer keeps the PDU, in its order,
+    /// and offers it again after `outputRoom`.
     func linkACL(handle: UInt16, pdu: [UInt8]) -> Bool
     /// The credit of a packet that `sendACL` answered `held`.
     func linkReleaseCredit(handle: UInt16)

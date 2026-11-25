@@ -360,7 +360,8 @@ connections, credits and advertising reports on a scripted layer below it, the
 layer's contract (a layer that calls back from inside its own calls, stale
 attempts, back-pressure), each bound of `BluetoothLimits` exceeded and each
 violation's close, its memory ceiling with every bound full, and seeded runs
-of random frames, of a stack-like guest against a radio, and of hostile bytes
+of random frames, of a stack-like guest against a radio that keeps the
+contract and one that calls back from inside its calls, and of hostile bytes
 against a layer that breaks the contract, none of which may trap or break an
 invariant; the session
 record's stall, network, storage and camera slots (a camera's mounting and

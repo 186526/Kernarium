@@ -794,9 +794,9 @@ address space holds, so this is a fallback.
   stream on port 5561 (`HciController`; the wire is `BluetoothWire`, whose golden
   frames in `tests/unit/andarium/fixtures` the HAL's test shares). It answers
   every HCI command at once and never waits for the radio, which it reaches only
-  through `HciLinkLayer` (address-based; the layer keeps the radio's keys, calls
-  back only after its own call has returned, and answers each connect attempt
-  at most once) and reports every close to its owner through `onClose`. The
+  through `HciLinkLayer` (address-based; the layer keeps the radio's keys, posts
+  its results instead of calling back from inside its own call, and answers each
+  connect attempt at most once) and reports every close to its owner through `onClose`. The
   guest is hostile: each length, count and table it
   drives has a named bound in `BluetoothLimits`, and a stream that breaks the
   format or a bound is closed (`BluetoothViolation`) and opened again with a

@@ -90,7 +90,8 @@ public enum BluetoothLimits {
     /// The output falls to this much after a refusal: the layer may offer again.
     public static let outboundRoom = 64 * 1024
     /// Calls from the layer made while a layer call was on the stack, that are
-    /// kept to run when it returns; more is a seam fault.
+    /// kept to run once the controller's own work has returned; more than this
+    /// in one drain (those kept while it runs included) is a seam fault.
     public static let deferredLayerCalls = 64
     /// Advertising reports are dropped (counted) while this much is waiting.
     public static let outboundForReports = 64 * 1024
