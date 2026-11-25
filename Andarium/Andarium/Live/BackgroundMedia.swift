@@ -70,6 +70,16 @@ nonisolated final class GuestRunOwner: @unchecked Sendable {
     func owns(_ run: Int) -> Bool { lock.withLock { self.run == run } }
 }
 
+/// The numbering of the page-cache trim requests: only the latest is carried
+/// on by a retry.
+nonisolated final class TrimRequests: @unchecked Sendable {
+    private let lock = NSLock()
+    private var latest = 0
+
+    func next() -> Int { lock.withLock { latest += 1; return latest } }
+    func isCurrent(_ request: Int) -> Bool { lock.withLock { latest == request } }
+}
+
 /// Timers on the system's clock, and the background task that keeps the
 /// process scheduled while the policy waits on iOS.
 @MainActor
@@ -107,6 +117,12 @@ final class LiveMediaEffects: MediaBackgroundEffects {
     /// The runtime's page-cache trimming, which may wait for the guest's
     /// console.
     private let trimming: @Sendable (Bool) -> Int32
+    /// How long after a refusal the trim is asked again, and how often.
+    private let retryDelay: DispatchTimeInterval
+    private let attempts: Int
+    /// Tells a request from the one that replaced it, so that a retry of the
+    /// first does not undo the second.
+    private let requests = TrimRequests()
     /// Closes the microphone (true) or gives it back as the person's switch
     /// says (false).
     private let microphone: @MainActor (Bool) -> Void
@@ -117,12 +133,15 @@ final class LiveMediaEffects: MediaBackgroundEffects {
     init(
         queue: DispatchQueue, bound: GuestGPUHoldBound, owner: GuestRunOwner = GuestRunOwner(),
         trimming: @escaping @Sendable (Bool) -> Int32 = { kernarium_runtime_loader_set_page_cache_trimming($0 ? 1 : 0) },
+        retryDelay: DispatchTimeInterval = .seconds(1), attempts: Int = 5,
         microphone: @escaping @MainActor (Bool) -> Void
     ) {
         self.queue = queue
         self.bound = bound
         self.owner = owner
         self.trimming = trimming
+        self.retryDelay = retryDelay
+        self.attempts = attempts
         self.microphone = microphone
     }
 
@@ -152,13 +171,28 @@ final class LiveMediaEffects: MediaBackgroundEffects {
         // It may wait for the guest's console: behind any write-back or
         // quiesce already asked for, and off the main actor. It is for the
         // run that asked, and does nothing for one that replaced it.
-        let run = owner.current
+        // A refusal is asked again (the guest refuses while it is busy, and a
+        // guest left awake in front would go on trimming): until the guest
+        // applies it, the attempts are used up, the run ends or another
+        // request replaces this one.
+        attemptTrimming(enabled, run: owner.current, request: requests.next(), attempt: 1)
+    }
+
+    private func attemptTrimming(_ enabled: Bool, run: Int, request: Int, attempt: Int) {
         let owner = owner
         let trimming = trimming
-        queue.async {
-            guard owner.owns(run) else { return }
+        let requests = requests
+        let queue = queue
+        let delay = retryDelay
+        let attempts = attempts
+        queue.async { [weak self] in
+            guard owner.owns(run), requests.isCurrent(request) else { return }
             let result = trimming(enabled)
             print("Andarium: guest page-cache trimming \(enabled ? "on" : "off") (\(result))")
+            guard result != 0, attempt < attempts else { return }
+            queue.asyncAfter(deadline: .now() + delay) {
+                self?.attemptTrimming(enabled, run: run, request: request, attempt: attempt + 1)
+            }
         }
     }
 

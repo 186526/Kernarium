@@ -74,4 +74,67 @@ struct GuestRunOwnerTests {
         drain(effects.queue)
         #expect(calls.values == ["sync"])
     }
+
+    // MARK: A refused trim is asked again
+
+    private func trimmer(
+        results: [Int32], owner: GuestRunOwner = GuestRunOwner(), attempts: Int = 5, calls: Recorder
+    ) -> (LiveMediaEffects, DispatchQueue) {
+        let queue = DispatchQueue(label: "test.trim")
+        let counter = Recorder()
+        let effects = LiveMediaEffects(
+            queue: queue, bound: GuestGPUHoldBound(), owner: owner,
+            trimming: { enabled in
+                counter.add("x")
+                calls.add("trim(\(enabled))")
+                return results[min(counter.values.count - 1, results.count - 1)]
+            },
+            retryDelay: .milliseconds(10), attempts: attempts, microphone: { _ in })
+        return (effects, queue)
+    }
+
+    private func settle() throws {
+        Thread.sleep(forTimeInterval: 0.3)
+    }
+
+    @Test func aRefusedTrimOffIsAskedAgainUntilTheGuestApplies() throws {
+        let calls = Recorder()
+        let (effects, queue) = trimmer(results: [-2, -2, 0], calls: calls)
+        effects.setPageCacheTrimming(false)
+        try settle()
+        drain(queue)
+        #expect(calls.values == ["trim(false)", "trim(false)", "trim(false)"])
+    }
+
+    @Test func theRetriesAreBounded() throws {
+        let calls = Recorder()
+        let (effects, queue) = trimmer(results: [-2], attempts: 3, calls: calls)
+        effects.setPageCacheTrimming(false)
+        try settle()
+        drain(queue)
+        #expect(calls.values.count == 3)
+    }
+
+    @Test func aRetryStopsWhenTheRunEnds() throws {
+        let calls = Recorder()
+        let owner = GuestRunOwner()
+        let (effects, queue) = trimmer(results: [-2], owner: owner, calls: calls)
+        effects.setPageCacheTrimming(false)
+        drain(queue)
+        owner.advance()
+        try settle()
+        drain(queue)
+        #expect(calls.values == ["trim(false)"])
+    }
+
+    @Test func aNewerRequestIsNotUndoneByTheRetryOfTheOlder() throws {
+        let calls = Recorder()
+        let (effects, queue) = trimmer(results: [-2, 0, 0], calls: calls)
+        effects.setPageCacheTrimming(false)
+        drain(queue)
+        effects.setPageCacheTrimming(true)
+        try settle()
+        drain(queue)
+        #expect(calls.values == ["trim(false)", "trim(true)"])
+    }
 }
