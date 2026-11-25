@@ -29,6 +29,10 @@ final class EdgesRuntime {
     private var exchange: Task<Void, Never>?
     private var settling: Task<Void, Never>?
     private var observing = false
+    /// How many changes of the scene's need were seen: a wait for quiet is over only if none came during it.
+    private var changes = 0
+    /// The runtime is writing the model's last settled need, which is no change of the scene.
+    private var applying = false
     /// What the link was last told in this boot: the need and the window it was for. Only what an up link took in
     /// counts, never what was merely observed, so a settle back to a shape seen before Android was up is not a
     /// duplicate.
@@ -39,12 +43,6 @@ final class EdgesRuntime {
     var sleep: @MainActor (Duration) async -> Void = { try? await Task.sleep(for: $0) }
     /// The runtime's log line, without its prefix.
     var log: @MainActor (String) -> Void = { print("Andarium: \($0)") }
-
-    private struct Inputs: Equatable {
-        var screen: ScreenReading?
-        var defersBottomEdge: Bool
-        var area: ScreenArea
-    }
 
     init(model: AppModel, makeID: @escaping () -> String = EdgesRequest.randomID, shell: @escaping Shell) {
         self.model = model
@@ -100,11 +98,6 @@ final class EdgesRuntime {
 
     // MARK: The scene's changes
 
-    private func inputs() -> Inputs? {
-        guard let model else { return nil }
-        return Inputs(screen: model.screen, defersBottomEdge: model.sessionDefersBottomEdge, area: model.areaInForce)
-    }
-
     private func observe() {
         guard running, !observing, let model, model.displayEdges >= 1 else { return }
         observing = true
@@ -112,20 +105,26 @@ final class EdgesRuntime {
             _ = model.edgesNeed
         } onChange: { [weak self] in
             MainActor.assumeIsolated {
-                self?.observing = false
-                self?.sceneChanged()
+                guard let self else { return }
+                self.observing = false
+                if !self.applying { self.sceneChanged() }
             }
         }
     }
 
-    /// Something the layout reads changed: wait for it to stop changing, then read it once.
+    /// Something the layout reads changed: wait for it to stop changing, then read it once. Every change starts the
+    /// wait again, so a change and its undo are no quiet: the watch stays armed through the wait.
     private func sceneChanged() {
-        guard running, settling == nil else { return }
+        guard running else { return }
+        changes += 1
+        observe()
+        guard settling == nil else { return }
         settling = Task { @MainActor [weak self] in
-            while let self, !Task.isCancelled, let before = inputs() {
+            while let self, !Task.isCancelled {
+                let seen = changes
                 await sleep(settleDelay)
                 if Task.isCancelled { return }
-                if inputs() == before { break }
+                if changes == seen { break }
             }
             guard let self, !Task.isCancelled else { return }
             settling = nil
@@ -140,7 +139,11 @@ final class EdgesRuntime {
         guard running, let model, model.displayEdges >= 1 else { return }
         let need = model.edgesNeed
         // A radius that moved by a point keeps its last value (`GuestEdges.need`).
-        if let need, model.lastSettledNeed != need { model.lastSettledNeed = need }
+        if let need, model.lastSettledNeed != need {
+            applying = true
+            model.lastSettledNeed = need
+            applying = false
+        }
         let window = model.screen?.window.size
         guard let payload = need?.payload else {
             run(link.trigger(nil, makeID: makeID))

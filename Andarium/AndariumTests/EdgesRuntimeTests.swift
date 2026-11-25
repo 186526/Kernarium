@@ -403,6 +403,37 @@ struct EdgesRuntimeTests {
 
     // MARK: The scene while it changes
 
+    /// The waits of the settle, which a test ends one at a time.
+    @MainActor final class Timers {
+        var pending: [CheckedContinuation<Void, Never>] = []
+        func end() { while !pending.isEmpty { pending.removeFirst().resume() } }
+    }
+
+    @Test func aChangeAndItsUndoInsideTheSettleRestartTheQuietInterval() async throws {
+        let guest = FakeShell()
+        let model = model(screen: pad(corners: 32), area: .whole)
+        let runtime = runtime(for: model, guest: guest)
+        let timers = Timers()
+        runtime.sleep = { _ in await withCheckedContinuation { timers.pending.append($0) } }
+        runtime.begin()
+        runtime.androidIsUp()
+        #expect(await until { model.edgesLink.outcome == .told })
+        // B, then C and B again before the wait that B started ends: the readings agree with those that began it,
+        // and are not quiet.
+        model.screen = pad(corners: 40)
+        #expect(await until { timers.pending.count == 1 })
+        model.screen = pad(corners: 48)
+        model.screen = pad(corners: 40)
+        timers.pending.removeFirst().resume()
+        #expect(await until { timers.pending.count == 1 }, "another quiet interval is waited")
+        #expect(guest.requests.count == 1, "nothing is sent before it ends")
+        timers.pending.removeFirst().resume()
+        #expect(await until { guest.requests.count == 2 })
+        #expect(guest.requests[1].payload == model.edgesNeed?.payload)
+        runtime.end()
+        timers.end()
+    }
+
     @Test func aTriggerWhileTheReadingsDisagreeStatesNothingAndTheSettleStatesTheNeed() async throws {
         let guest = FakeShell()
         var reading = ScreenFixtures.island()
