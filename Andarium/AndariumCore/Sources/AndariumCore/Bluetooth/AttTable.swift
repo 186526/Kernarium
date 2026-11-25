@@ -51,6 +51,15 @@ struct AttEntry: Equatable {
     }
 }
 
+/// How a subscription names a characteristic of the peer across a new discovery: the radio's own names do not
+/// survive it, and handles move when the database changes shape. The ordinal tells apart characteristics of one UUID
+/// in services of one UUID, in the order of the table.
+struct CharacteristicKey: Hashable {
+    var service: BluetoothUUID
+    var characteristic: BluetoothUUID
+    var ordinal: Int
+}
+
 /// The attribute table of one link, built from what the radio discovered of
 /// the peer (Core Bluetooth has no handles): two synthetic services, then the
 /// peer's own, with handles assigned in order from 1, so the same database
@@ -94,6 +103,14 @@ struct AttTable {
     private(set) var omitted = 0
     private var valueHandles: [AttributeID: UInt16] = [:]
     private var cccdHandles: [UInt16: UInt16] = [:]
+    private var keys: [UInt16: CharacteristicKey] = [:]
+
+    private struct KeyedUUIDs: Hashable {
+        var service: BluetoothUUID
+        var characteristic: BluetoothUUID
+    }
+
+    private var ordinals: [KeyedUUIDs: Int] = [:]
 
     var lastHandle: UInt16 { UInt16(entries.count) }
 
@@ -107,20 +124,25 @@ struct AttTable {
     /// The handle of the Client Characteristic Configuration of a characteristic value.
     func cccdHandle(ofValue handle: UInt16) -> UInt16? { cccdHandles[handle] }
 
-    /// The handles of every CCCD of the peer's characteristics, with the radio's
-    /// name for the characteristic they configure.
-    var peerCCCDs: [(handle: UInt16, characteristic: AttributeID)] {
+    /// The key of the characteristic value the radio calls `id`.
+    func key(of id: AttributeID) -> CharacteristicKey? { valueHandles[id].flatMap { keys[$0] } }
+
+    /// The Client Characteristic Configuration of each of the peer's characteristics that the guest's subscription is
+    /// kept on (the first, when the peer lists more than one): its handle, the radio's name for the characteristic,
+    /// the characteristic's key and its properties byte.
+    var peerCCCDs: [(handle: UInt16, characteristic: AttributeID, key: CharacteristicKey, properties: UInt8)] {
         entries.indices.compactMap { index in
-            guard case .cccd(let characteristic)? = entries[index].special,
-                let id = entry(characteristic)?.radio
+            let handle = UInt16(index + 1)
+            guard case .cccd(let valueHandle)? = entries[index].special, cccdHandles[valueHandle] == handle,
+                let id = entry(valueHandle)?.radio, let key = keys[valueHandle]
             else { return nil }
-            return (UInt16(index + 1), id)
+            return (handle, id, key, entry(valueHandle - 1)?.value?.first ?? 0)
         }
     }
 
     /// Bytes the table holds, by its own count.
     var memoryUse: Int {
-        entries.count * 96 + entries.reduce(0) { $0 + ($1.value?.count ?? 0) }
+        entries.count * 96 + keys.count * 96 + entries.reduce(0) { $0 + ($1.value?.count ?? 0) }
     }
 
     init(tree: AttributeTree) {
@@ -295,6 +317,10 @@ struct AttTable {
                     readable: characteristic.properties & 0x02 != 0, writable: characteristic.properties & 0x08 != 0,
                     writableWithoutResponse: characteristic.properties & 0x04 != 0))
             valueHandles[characteristic.id] = valueHandle
+            let pair = KeyedUUIDs(service: item.service.uuid, characteristic: characteristic.uuid)
+            let ordinal = ordinals[pair, default: 0]
+            ordinals[pair] = ordinal + 1
+            keys[valueHandle] = CharacteristicKey(service: pair.service, characteristic: pair.characteristic, ordinal: ordinal)
             for descriptor in unit.descriptors {
                 let isCCCD = descriptor.uuid == AttTable.cccdType
                 entries.append(

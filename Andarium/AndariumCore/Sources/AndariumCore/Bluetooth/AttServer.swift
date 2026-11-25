@@ -162,11 +162,28 @@ final class AttServer {
     /// The operation of the open discovery: an answer under any other is stale.
     private var discoveryOperation: RadioOperation?
     private var discoveryFailures = 0
-    /// A discovery was asked for by a service change, not by the guest's first request.
-    private var rediscovering = false
+    /// The peer's services changed under a table the guest has seen, and the Service Changed indication that says so
+    /// has not been given yet: it is kept through a rediscovery that fails and the one that follows.
+    private var announcePending = false
+    /// What the radio is reading changed under it: it is read again, within the same deadline.
     private var discoverAgain = false
     private var cccd: [UInt16: UInt16] = [:]
-    private var notifying: Set<AttributeID> = []
+    /// The radio subscriptions that are on, with the characteristic each is for.
+    private var notifying: [AttributeID: CharacteristicKey] = [:]
+    /// What the guest enabled on the characteristics of a table that was dropped, for the table that replaces it.
+    private var carried: [CharacteristicKey: UInt16] = [:]
+
+    /// A subscription the bridge itself asks of the radio after a database change: one it makes again, or one it ends.
+    private struct NotifyOperation {
+        var id: AttributeID
+        var on: Bool
+        var key: CharacteristicKey
+        /// The configuration the guest wrote, for a subscription made again.
+        var handle: UInt16
+    }
+
+    private var notifyQueue: [NotifyOperation] = []
+    private var notifyOut: [AttributeID: NotifyOperation] = [:]
     private var current: Current?
     private var queue: [[UInt8]] = []
     private var queueDrops = DropWindow(
@@ -192,7 +209,8 @@ final class AttServer {
     var memoryUse: Int {
         (table?.memoryUse ?? 0) + cache.bytes + preparedBytes + prepared.count * 48 + writeBytes + writes.count * 48
             + queue.reduce(0) { $0 + $1.count + 24 } + queuedIndications.reduce(0) { $0 + $1.count + 24 } + cccd.count * 48
-            + notifying.count * 32 + (current?.request.count ?? 0) + 512
+            + notifying.count * 96 + carried.count * 96 + (notifyQueue.count + notifyOut.count) * 96 + (current?.request.count ?? 0)
+            + 512
     }
 
     /// The oldest write without response waits for the radio at most as long as a radio transaction.
@@ -215,7 +233,6 @@ final class AttServer {
         if let deadline = discoveryDeadline, now >= deadline {
             discoveryDeadline = nil
             discoveryOperation = nil
-            rediscovering = false
             discoverAgain = false
             discoveryFailed(.other)
         }
@@ -287,7 +304,7 @@ final class AttServer {
         // One deadline for the whole request, set when it starts: no step restarts it.
         current = Current(request: pdu, step: .responding, deadline: clock() &+ BluetoothLimits.attTransaction)
         guard pdu.count <= mtu || opcode == 0x02 else { return fail(opcode, 0, 0x04) }
-        if opcode != 0x02, table == nil || discoveryDeadline != nil { return waitForTable() }
+        if opcode != 0x02, table == nil || discoveryDeadline != nil || !notifyIdle { return waitForTable() }
         dispatch(pdu)
     }
 
@@ -517,7 +534,7 @@ final class AttServer {
                 let id = table?.entry(characteristic)?.radio
             else { return fail(0x12, handle, 0x13) }
             let wanted = mode != 0
-            if wanted == notifying.contains(id) {
+            if wanted == (notifying[id] != nil) {
                 cccd[handle] = mode
                 return respond([0x13])
             }
@@ -646,7 +663,11 @@ final class AttServer {
             }
             return
         }
-        guard case .success(let value) = result, let table, let valueHandle = table.valueHandle(of: id) else { return }
+        guard case .success(let value) = result, let table, let valueHandle = table.valueHandle(of: id) else {
+            // A value of no characteristic of this table, or the answer to a read that was retired.
+            stats.value.radioStale += 1
+            return
+        }
         let mode = table.cccdHandle(ofValue: valueHandle).flatMap { cccd[$0] } ?? 0
         guard mode & 0x03 != 0 else {
             stats.value.valuesUnsubscribed += 1
@@ -664,7 +685,10 @@ final class AttServer {
 
     func radioWrote(_ id: AttributeID, _ error: RadioError?) {
         if expire() { return }
-        guard let step = current?.step else { return }
+        guard let step = current?.step else {
+            stats.value.radioStale += 1
+            return
+        }
         switch step {
         case .writing(let writing, let handle) where writing == id:
             if let error { fail(0x12, handle, radio: error) } else { respond([0x13]) }
@@ -672,28 +696,50 @@ final class AttServer {
             if let error { return fail(0x18, writes[index].handle, radio: error) }
             if index + 1 < writes.count { startExecuting(writes, index: index + 1) } else { respond([0x19]) }
         default:
-            break
+            stats.value.radioStale += 1
         }
     }
 
     func radioNotifyState(_ id: AttributeID, _ error: RadioError?) {
         if expire() { return }
+        if let operation = notifyOut.removeValue(forKey: id) {
+            // A subscription the bridge made again or ended after a database change: it counts on its own answer.
+            if let error, error.endsLink { return host.attLinkEnds(error) }
+            if operation.on {
+                if error == nil { notifying[id] = operation.key } else { cccd[operation.handle] = 0 }
+            }
+            issueNotifyOperations()
+            releaseWaiting()
+            return
+        }
         guard let step = current?.step, case .subscribing(let characteristic, let handle, let mode) = step, characteristic == id else {
+            stats.value.radioStale += 1
             return
         }
         if let error { return fail(0x12, handle, radio: error) }
         cccd[handle] = mode
-        if mode != 0 { notifying.insert(id) } else { notifying.remove(id) }
+        notifying[id] = mode != 0 ? table?.key(of: id) : nil
         respond([0x13])
     }
 
     // MARK: Indications
 
+    private func isServiceChanged(_ pdu: [UInt8]) -> Bool {
+        pdu.count >= 3 && u16(pdu, 1) == AttTable.serviceChangedValueHandle
+    }
+
     private func indicate(_ pdu: [UInt8]) {
         guard outstandingIndication == nil else {
-            guard queuedIndications.count < BluetoothLimits.queuedIndications else {
+            if isServiceChanged(pdu), queuedIndications.contains(pdu) { return }  // the one waiting says it already
+            if queuedIndications.count >= BluetoothLimits.queuedIndications {
+                // The newest is dropped, unless it is the Service Changed: that is never lost, and the oldest value that
+                // waits makes room for it.
+                guard isServiceChanged(pdu), let oldest = queuedIndications.firstIndex(where: { !isServiceChanged($0) }) else {
+                    stats.value.indicationsDropped += 1
+                    return
+                }
+                queuedIndications.remove(at: oldest)
                 stats.value.indicationsDropped += 1
-                return
             }
             queuedIndications.append(pdu)
             return
@@ -725,24 +771,36 @@ final class AttServer {
 
     private func waitForTable() {
         current?.step = .waitingForTable
-        if discoveryDeadline == nil { startDiscovery(rediscovery: false) }
+        if table == nil, discoveryDeadline == nil { startDiscovery() }
     }
 
-    private func startDiscovery(rediscovery: Bool) {
+    private func startDiscovery() {
         discoveryDeadline = clock() &+ BluetoothLimits.discoveryTimeout
-        rediscovering = rediscovery
         discoveryOperation = host.attDiscover()
     }
 
-    /// The peer's services changed: the table is built again, and requests wait for it.
+    /// Whether the bridge has no subscription of its own out at the radio or waiting to go.
+    private var notifyIdle: Bool { notifyQueue.isEmpty && notifyOut.isEmpty }
+
+    /// A request that waited for the table, the discovery or the subscriptions made again goes on when all are done.
+    private func releaseWaiting() {
+        guard table != nil, discoveryDeadline == nil, notifyIdle, let step = current?.step, case .waitingForTable = step,
+            let request = current?.request
+        else { return }
+        current?.step = .responding
+        dispatch(request)
+    }
+
+    /// The peer's services changed: the table is built again, and requests wait for it. A discovery that is open (the
+    /// first one, or a rediscovery) is read again when it answers, since what it saw may be what was there before.
     func servicesChanged() {
-        guard table != nil else { return }  // nothing was built, nothing to change
-        if discoveryDeadline == nil {
-            startDiscovery(rediscovery: true)
-        } else {
+        if table != nil { announcePending = true }  // the guest holds a table that is now stale
+        if discoveryDeadline != nil {
             discoverAgain = true
-            rediscovering = true
+        } else if table != nil {
+            startDiscovery()
         }
+        // else nothing was built and nothing is asked: the discovery the next request starts sees the new database
     }
 
     func discovered(_ operation: RadioOperation, _ result: Result<AttributeTree, RadioError>) {
@@ -757,7 +815,6 @@ final class AttServer {
         case .failure(let error):
             discoveryDeadline = nil
             discoveryOperation = nil
-            rediscovering = false
             discoverAgain = false
             if error.endsLink { return host.attLinkEnds(error) }
             discoveryFailed(error)
@@ -771,20 +828,19 @@ final class AttServer {
             discoveryDeadline = nil
             discoveryOperation = nil
             discoveryFailures = 0
-            let changed = rediscovering
-            rediscovering = false
-            rebuild(tree, announce: changed)
-            if let step = current?.step, case .waitingForTable = step, let request = current?.request {
-                current?.step = .responding
-                dispatch(request)
-            }
+            let announce = announcePending
+            announcePending = false
+            rebuild(tree, announce: announce)
+            releaseWaiting()
         }
     }
 
     private func discoveryFailed(_ error: RadioError) {
         stats.value.discoveryFailures += 1
         discoveryFailures += 1
-        // Nothing built from a discovery that failed is trusted: the next request tries again.
+        // Nothing built from a discovery that failed is trusted: the next request tries again. What the guest enabled
+        // is kept for the table that follows.
+        bank()
         table = nil
         guard discoveryFailures < BluetoothLimits.discoveryFailuresBeforeDisconnect else { return host.attDisconnect() }
         if let step = current?.step, case .waitingForTable = step, let request = current?.request {
@@ -792,22 +848,82 @@ final class AttServer {
         }
     }
 
-    private func rebuild(_ tree: AttributeTree, announce: Bool) {
-        let built = AttTable(tree: tree)
-        stats.value.tableEntriesOmitted += built.omitted
-        table = built
-        // What the guest enabled stays on the handles it still names; the radio's own state is new.
-        notifying.removeAll()
+    /// What the guest enabled on each characteristic of the table, kept by characteristic for the next table.
+    private func bank() {
+        guard let table else { return }
+        for slot in table.peerCCCDs {
+            if let mode = cccd[slot.handle], mode != 0 { carried[slot.key] = mode } else { carried[slot.key] = nil }
+        }
+    }
+
+    /// Everything begun against the table that is replaced is over, and the radio's answers to it are stale (Amendment
+    /// 5.1): the guest's request in service with the radio is answered "unlikely error", the commands that waited for
+    /// the radio are dropped with their credits, and the cache, the prepared writes and the subscriptions the bridge
+    /// itself had out are forgotten.
+    private func retireWork() {
+        if let step = current?.step {
+            let opcode = current?.request.first ?? 0
+            switch step {
+            case .reading(_, let handle, _), .writing(_, let handle), .subscribing(_, let handle, _):
+                fail(opcode, handle, 0x0e)
+            case .executing(let writes, let index):
+                fail(opcode, writes[index].handle, 0x0e)
+            case .waitingForTable, .responding:
+                break
+            }
+        }
+        stats.value.writesWithoutResponseDropped += writes.count
+        for _ in writes { host.attReleaseCredit() }
+        writes.removeAll()
+        writeBytes = 0
         cache.removeAll()
         prepared.removeAll()
         preparedBytes = 0
-        let peerCCCDs = built.peerCCCDs
-        cccd = cccd.filter { handle, _ in handle == AttTable.serviceChangedCCCDHandle || peerCCCDs.contains { $0.handle == handle } }
-        for (handle, characteristic) in peerCCCDs where (cccd[handle] ?? 0) != 0 {
-            notifying.insert(characteristic)
-            host.attSetNotify(characteristic, true)
+        notifyQueue.removeAll()
+        notifyOut.removeAll()
+    }
+
+    /// At most `radioOperationsPerLink` of the bridge's own subscription operations are out at once.
+    private func issueNotifyOperations() {
+        while notifyOut.count < BluetoothLimits.radioOperationsPerLink, !notifyQueue.isEmpty {
+            let operation = notifyQueue.removeFirst()
+            notifyOut[operation.id] = operation
+            host.attSetNotify(operation.id, operation.on)
         }
-        if announce, (cccd[AttTable.serviceChangedCCCDHandle] ?? 0) & 2 != 0 {
+    }
+
+    private func rebuild(_ tree: AttributeTree, announce: Bool) {
+        bank()
+        let built = AttTable(tree: tree)
+        stats.value.tableEntriesOmitted += built.omitted
+        // The radio subscriptions of the old table, or being made when it was replaced.
+        var old = notifying
+        for operation in notifyOut.values where operation.on { old[operation.id] = operation.key }
+        retireWork()
+        let serviceChangedMode = cccd[AttTable.serviceChangedCCCDHandle] ?? 0
+        table = built
+        cccd = serviceChangedMode != 0 ? [AttTable.serviceChangedCCCDHandle: serviceChangedMode] : [:]
+        notifying.removeAll()
+        // What the guest enabled stays on the characteristic it was enabled on, and nowhere else; the radio's own state
+        // is new, so each is subscribed again, a few at a time, and counts when the radio says it is.
+        var restored: Set<CharacteristicKey> = []
+        var operations: [NotifyOperation] = []
+        for slot in built.peerCCCDs {
+            guard let mode = carried[slot.key] else { continue }
+            let possible = (slot.properties & 0x10 != 0 ? 1 : 0) | (slot.properties & 0x20 != 0 ? 2 : 0)
+            guard mode & UInt16(possible) != 0 else { continue }
+            cccd[slot.handle] = mode & UInt16(possible)
+            restored.insert(slot.key)
+            operations.append(NotifyOperation(id: slot.characteristic, on: true, key: slot.key, handle: slot.handle))
+        }
+        carried.removeAll()
+        // A subscription on a characteristic that did not come through is ended at the radio.
+        let ended = old.filter { !restored.contains($0.value) && built.valueHandle(of: $0.key) == nil }
+        notifyQueue =
+            ended.sorted { $0.key.raw < $1.key.raw }.map { NotifyOperation(id: $0.key, on: false, key: $0.value, handle: 0) }
+            + operations
+        issueNotifyOperations()
+        if announce, serviceChangedMode & 2 != 0 {
             let value: [UInt8] = le(AttTable.firstPeerHandle) + [0xff, 0xff]
             indicate([0x1d] + le(AttTable.serviceChangedValueHandle) + value)
         }

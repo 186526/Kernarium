@@ -208,6 +208,8 @@ public final class ScriptedRadio: BluetoothRadio {
     public var silent: Set<PeerKey> = []
     /// Peers whose connect fails, with the error.
     public var failing: [PeerKey: RadioError] = [:]
+    /// The error a request to start notifications is answered with (the subscription is not made).
+    public var notifyFailure: RadioError?
     /// Whether answers are delivered from inside the call that asked for them (a radio that breaks the
     /// seam's contract the way a real one might, by accident), instead of from `run`.
     public var deliverInline = false
@@ -529,8 +531,15 @@ public final class ScriptedRadio: BluetoothRadio {
 
     public func setNotify(_ peer: PeerKey, _ characteristic: AttributeID, _ on: Bool) {
         calls.append(.setNotify(peer, characteristic, on))
-        if on { notifying[peer, default: []].insert(characteristic) } else { notifying[peer]?.remove(characteristic) }
-        schedule { [self] in events?.radioNotifyState(peer, characteristic, nil) }
+        let failure = on ? notifyFailure : nil
+        if failure != nil {
+            // not subscribed
+        } else if on {
+            notifying[peer, default: []].insert(characteristic)
+        } else {
+            notifying[peer]?.remove(characteristic)
+        }
+        schedule { [self] in events?.radioNotifyState(peer, characteristic, failure) }
     }
 
     public func readRSSI(_ peer: PeerKey) {

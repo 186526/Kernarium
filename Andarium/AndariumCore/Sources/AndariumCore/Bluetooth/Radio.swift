@@ -351,6 +351,9 @@ public protocol BluetoothRadio: AnyObject {
     /// `radioValue`, as is every notification.
     func read(_ peer: PeerKey, _ attribute: AttributeID)
     func write(_ peer: PeerKey, _ attribute: AttributeID, _ value: [UInt8], withResponse: Bool)
+    /// Starts or stops notifications of a characteristic; the answer is `radioNotifyState`. After a rediscovery the
+    /// bridge subscribes again by the new names, and ends by the old name a subscription whose characteristic did not
+    /// come through: a radio that no longer holds that name answers it without error.
     func setNotify(_ peer: PeerKey, _ characteristic: AttributeID, _ on: Bool)
     func readRSSI(_ peer: PeerKey)
     /// Whether a write without response can be sent now; if not, the radio

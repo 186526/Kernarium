@@ -142,7 +142,8 @@ struct BluetoothBridgeSeamTests {
         rig.bridge.radioValue(BridgeRig.key(77), AttributeID(raw: 1), .success([1]))
         rig.settle()
         #expect(rig.take(link.handle).isEmpty)
-        #expect(rig.bridge.counters.radioStale == 1)
+        // The three of the link, which name no attribute of its table, and the one of a peer nobody linked.
+        #expect(rig.bridge.counters.radioStale == 4)
     }
 
     // MARK: Discovery
