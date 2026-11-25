@@ -56,6 +56,10 @@ struct BluetoothWireTests {
             ("host-event-command-complete-reset", HciEvents.commandComplete(opcode: 0x0c03, returnParameters: [0])),
             ("host-event-command-status-le-create-connection", HciEvents.commandStatus(opcode: 0x200d, status: 0)),
             ("host-event-number-of-completed-packets", HciEvents.numberOfCompletedPackets([(1, 2)])),
+            (
+                "host-event-number-of-completed-packets-two-handles",
+                HciEvents.numberOfCompletedPackets([(1, 4), (2, 1)])
+            ),
             ("host-event-disconnection-complete", HciEvents.disconnectionComplete(handle: 1, reason: 0x16)),
             (
                 "host-event-le-advertising-report",
@@ -84,7 +88,7 @@ struct BluetoothWireTests {
 
     @Test func theHostFramesInTheFileAreAllCovered() throws {
         let names = try BluetoothFixture.frames().filter { $0.name.hasPrefix("host-") }.map(\.name)
-        #expect(names.count == 8)
+        #expect(names.count == 9)
     }
 
     // MARK: Reading

@@ -334,7 +334,7 @@ struct BluetoothHciLinkTests {
         #expect(rig.events().isEmpty)
         rig.advance(milliseconds: 1)
         let events = rig.events()
-        #expect(events == [BluetoothEvent(code: 0x13, parameters: [2, 1, 0, 2, 0, 4, 0, 1, 0])])
+        #expect(events == [BluetoothEvent(code: 0x13, parameters: [2, 1, 0, 4, 0, 2, 0, 1, 0])])
         #expect(rig.controller.nextDeadline == nil)
     }
 

@@ -144,10 +144,11 @@ public enum HciEvents {
             parameters: [0] + le16(handle) + [HciController.version] + le16(HciController.company) + le16(0))
     }
 
+    /// Number Of Completed Packets: the host reads records, so each handle is
+    /// immediately followed by its count.
     public static func numberOfCompletedPackets(_ credits: [(handle: UInt16, count: Int)]) -> HciEvent {
         var parameters = [UInt8(credits.count)]
-        for credit in credits { parameters += le16(credit.handle) }
-        for credit in credits { parameters += le16(UInt16(credit.count)) }
+        for credit in credits { parameters += le16(credit.handle) + le16(UInt16(credit.count)) }
         return HciEvent(code: HciEventCode.numberOfCompletedPackets, parameters: parameters)
     }
 
