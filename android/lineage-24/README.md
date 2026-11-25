@@ -1371,6 +1371,14 @@ sets `ro.kernarium.media_bridge=1`, which the release manifest records as
   and logged by the framework and does not end the tool, and the guest's low-memory
   killer is the backstop. The process costs about 133 MB Rss, 44 MB Pss and 35 MB
   private dirty while it runs.
+- **Limits.** The rates are counted when a call begins, so a call to a session that
+  returns late can let one more complete in a window than the limit says. A command
+  that passed its check just before the tool recorded a refusal may still reach its
+  session, with no RESULT written, and the guard that stops frames after a refusal
+  has the same gap between its check and its write. The image check names the tool's
+  files, the wrapper's mode (from the partition's filesystem config), and the version
+  property; it does not show that the DEX runs, which the guest run on the proof image
+  does.
 - **Kept by a later release.** The command's name and arguments, the frames, their
   bounds and the exit statuses (0 the host ended the stream, 1 the platform failed,
   2 a version the tool does not speak or bytes the protocol refuses, 64 usage). They
