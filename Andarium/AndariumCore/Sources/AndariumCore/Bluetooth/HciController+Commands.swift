@@ -42,7 +42,7 @@ extension HciController {
     func refuse(_ spec: HciCommandSpec, _ code: UInt8) {
         switch spec.answer {
         case .complete(let length):
-            if spec.action != .hostNumberOfCompletedPackets { complete(spec.opcode, [code] + [UInt8](repeating: 0, count: length - 1)) }
+            complete(spec.opcode, [code] + [UInt8](repeating: 0, count: length - 1))
         case .status:
             status(spec.opcode, code)
         }
@@ -177,7 +177,9 @@ extension HciController {
         case .deleteStoredLinkKey:
             ok([0, 0])
         case .hostNumberOfCompletedPackets:
-            break  // the one command with no event of its own
+            // The one command with no event of its own, unless it is malformed: a handle count, then each
+            // handle with its count of packets.
+            guard p[0] >= 1, p.count == 1 + 4 * Int(p[0]) else { return bad() }
         case .leSetRandomAddress:
             state.randomAddress = Array(p[0..<6])
             ok()
@@ -335,13 +337,31 @@ extension HciController {
     /// effect (the values are kept by no one: nothing reads them).
     func acceptedSetting(_ opcode: UInt16, _ p: [UInt8]) -> Bool {
         switch opcode {
-        case 0x0c05: p[0] <= 2  // Set Event Filter
+        case 0x0c05: eventFilterIsValid(p)
         case 0x0c0a, 0x0c20, 0x0c43, 0x0c47: p[0] <= 1  // PIN type, authentication, inquiry and page scan type
         case 0x0c45: p[0] <= 2  // Inquiry mode
         case 0x0c31: p[0] <= 3  // Host flow control
         case 0x0c3a: p.count >= 1 + 3 * Int(p[0])  // Current IAC LAP
         case 0x0c52: p[0] <= 1  // FEC required
         default: true
+        }
+    }
+
+    /// Set Event Filter's parameters (Core Specification, Volume 4 Part E,
+    /// 7.3.3): the filter type, and for a filter its condition type with the
+    /// condition that goes with it (a class of device and its mask, an address,
+    /// and for a connection setup filter the auto accept flag).
+    func eventFilterIsValid(_ p: [UInt8]) -> Bool {
+        switch p[0] {
+        case 0: return p.count == 1
+        case 1, 2:
+            guard p.count >= 2 else { return false }
+            let conditions = [0, 6, 6]  // any, class of device and mask, address
+            guard Int(p[1]) < conditions.count else { return false }
+            let accept = p[0] == 2 ? 1 : 0
+            guard p.count == 2 + conditions[Int(p[1])] + accept else { return false }
+            return accept == 0 || (1...3).contains(p[p.count - 1])
+        default: return false
         }
     }
 

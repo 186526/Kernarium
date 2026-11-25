@@ -212,10 +212,6 @@ struct BluetoothHciCommandTests {
         for spec in HciCommandTable.specs where spec.minimumParameters > 0 {
             let rig = BluetoothRig()
             let events = rig.command(spec.opcode, [UInt8](repeating: 0, count: spec.minimumParameters - 1))
-            if spec.opcode == 0x0c35 {
-                #expect(events.isEmpty)
-                continue
-            }
             guard let answer = events.first(where: { $0.opcode == spec.opcode }) else {
                 Issue.record("no answer to \(spec.name)")
                 continue
@@ -234,10 +230,48 @@ struct BluetoothHciCommandTests {
         #expect(rig.controller.counters.commandsTooShort == 1)
     }
 
-    @Test func hostNumberOfCompletedPacketsHasNoEvent() {
+    @Test func aValidHostNumberOfCompletedPacketsHasNoEventAndAMalformedOneGetsStatus12() {
         let rig = BluetoothRig()
+        // Valid, whatever the handles: silent.
         #expect(rig.command(0x0c35, [1, 1, 0, 1, 0]).isEmpty)
-        #expect(rig.command(0x0c35, []).isEmpty)
+        #expect(rig.command(0x0c35, [2, 1, 0, 2, 0, 3, 0, 4, 0]).isEmpty)
+        #expect(rig.command(0x0c35, [1, 0xff, 0x0e, 0xff, 0xff]).isEmpty)
+        // A handle without its count, no handle at all, a count too many or none declared: Command Complete 0x12.
+        let malformed: [[UInt8]] = [
+            [], [0], [1], [1, 1, 0], [1, 1, 0, 1], [2, 1, 0, 1, 0], [2, 1, 0, 2, 0, 1, 0, 1, 0, 9], [1, 1, 0, 1, 0, 9],
+            [255] + [UInt8](repeating: 1, count: 254),
+        ]
+        for parameters in malformed {
+            let events = rig.command(0x0c35, parameters)
+            #expect(events == [BluetoothEvent(code: 0x0e, parameters: [1, 0x35, 0x0c, 0x12])], "\(parameters)")
+        }
+        #expect(rig.controller.counters.commandsTooShort == 1)
+    }
+
+    @Test func setEventFilterChecksTheLengthOfItsConditionToo() {
+        let rig = BluetoothRig()
+        let address: [UInt8] = [1, 2, 3, 4, 5, 6]
+        let valid: [[UInt8]] = [
+            [0],  // clear all filters
+            [1, 0], [1, 1, 1, 2, 3, 0xff, 0xff, 0xff], [1, 2] + address,  // inquiry result: any, class of device, address
+            [2, 0, 1], [2, 0, 3],  // connection setup: all devices, with auto accept 1 to 3
+            [2, 1, 1, 2, 3, 0xff, 0xff, 0xff, 2], [2, 2] + address + [2],
+        ]
+        for parameters in valid {
+            #expect(rig.answer(0x0c05, parameters)?.status == 0, "\(parameters)")
+        }
+        let invalid: [[UInt8]] = [
+            [3], [1], [2], [0, 0], [0, 1, 2],  // no condition type, or a clear with more
+            [1, 3], [2, 3, 1],  // an unknown condition type
+            [1, 1, 1, 2, 3, 0xff, 0xff], [1, 1, 1, 2, 3, 0xff, 0xff, 0xff, 0], [1, 2, 1, 2, 3, 4, 5], [1, 2] + address + [0],
+            [1, 0, 0],
+            [2, 0], [2, 0, 0], [2, 0, 4], [2, 0, 1, 1],
+            [2, 1, 1, 2, 3, 0xff, 0xff, 0xff], [2, 1, 1, 2, 3, 0xff, 0xff, 0xff, 2, 2],
+            [2, 2] + address, [2, 2] + address + [0], [2, 2] + address + [2, 2],
+        ]
+        for parameters in invalid {
+            #expect(rig.answer(0x0c05, parameters)?.status == 0x12, "\(parameters)")
+        }
     }
 
     // MARK: Commands the controller does not handle
