@@ -13,31 +13,41 @@ public struct GuestIdentifiers: Equatable, Sendable {
     /// The host's adb public key as the kernel's command line carries it,
     /// base64 without a comment.
     public var adbKey: String?
-    /// The hardware addresses the guest has, as their six bytes.
+    /// The hardware addresses the installation has, as their six bytes: eth0's
+    /// and the Bluetooth controller's.
     public var hardwareAddresses: [[UInt8]]
     /// The names of the time zone the guest was given: the one it booted with,
     /// and the one the host is in now.
     public var timeZones: [String]
+    /// The salt the Bluetooth controller derives its peers' addresses from, as
+    /// the identity file spells it. It is the host's alone: the guest never has
+    /// it, so no text of the guest's should; it is here only to be taken out of
+    /// a text wherever it stands.
+    public var bluetoothSalt: String?
 
     public static let none = GuestIdentifiers()
 
     public init(
-        serial: String? = nil, adbKey: String? = nil, hardwareAddresses: [[UInt8]] = [], timeZones: [String] = []
+        serial: String? = nil, adbKey: String? = nil, hardwareAddresses: [[UInt8]] = [], timeZones: [String] = [],
+        bluetoothSalt: String? = nil
     ) {
         self.serial = serial
         self.adbKey = adbKey
         self.hardwareAddresses = hardwareAddresses
         self.timeZones = timeZones
+        self.bluetoothSalt = bluetoothSalt
     }
 
     /// The most of the identity file that is read; the runtime's own limit
     /// (`darwin/device/block/README.md`).
     static let identityFileLimit = 4096
 
-    /// The installation's serial number and eth0 address, from the file the
-    /// runtime keeps beside the data disk (`InstanceFiles.identity`), with the
-    /// key and the zones the application stated at the start. A file that is
-    /// absent, too long, not an object or without a value adds nothing.
+    /// The installation's serial number, eth0 address and Bluetooth address and
+    /// salt, from the file the runtime keeps beside the data disk
+    /// (`InstanceFiles.identity`), with the key and the zones the application
+    /// stated at the start. A file that is absent, too long, not an object or
+    /// without a value adds nothing; one of an earlier version has no Bluetooth
+    /// values until the runtime's next start gives it some.
     public static func reading(identityFile: URL, adbKey: String?, timeZones: [String]) -> GuestIdentifiers {
         var identifiers = GuestIdentifiers(adbKey: adbKey, timeZones: timeZones)
         guard let data = BoundedFile.read(identityFile, limit: identityFileLimit), data.count <= identityFileLimit,
@@ -46,10 +56,22 @@ public struct GuestIdentifiers: Equatable, Sendable {
         if let serial = object["serialno"] as? String, (4...32).contains(serial.utf8.count) {
             identifiers.serial = serial
         }
-        if let address = (object["ethernet_mac"] as? String).flatMap(hardwareAddress(_:)) {
-            identifiers.hardwareAddresses = [address]
+        identifiers.hardwareAddresses = ["ethernet_mac", "bluetooth_address"].compactMap {
+            (object[$0] as? String).flatMap(hardwareAddress(_:))
+        }
+        if let salt = object["bluetooth_salt"] as? String, isBluetoothSalt(salt) {
+            identifiers.bluetoothSalt = salt
         }
         return identifiers
+    }
+
+    /// Whether `text` is a salt as the identity file spells it: 64 hexadecimal
+    /// digits of either case, which are not all zero.
+    static func isBluetoothSalt(_ text: String) -> Bool {
+        func isDigit(_ byte: UInt8) -> Bool {
+            (0x30...0x39).contains(byte) || (0x61...0x66).contains(byte) || (0x41...0x46).contains(byte)
+        }
+        return text.utf8.count == 64 && text.utf8.allSatisfy(isDigit) && text.utf8.contains { $0 != 0x30 }
     }
 
     /// The six bytes of `aa:bb:cc:dd:ee:ff` in either case; nil for any other text.

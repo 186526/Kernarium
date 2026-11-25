@@ -3,10 +3,10 @@
 
 An instance is a directory holding the guest's writable disk, `data.img`, and
 `instance.json`, which says which release the disk was last started with, and
-`identity.json`, the installation's serial number and eth0 address, which the
-launcher makes (the emulator, from `--android-identity=`) and this module only
-keeps or deletes with the disk, under the installation's lock (`identity.lock`,
-see `installation_lock`). A
+`identity.json`, the installation's serial number, eth0 address and Bluetooth
+address and salt, which the launcher makes (the emulator, from
+`--android-identity=`) and this module only keeps or deletes with the disk,
+under the installation's lock (`identity.lock`, see `installation_lock`). A
 launcher decides before every start whether the release it carries may run on
 that disk (`decide`) and applies the decision (`apply`); the moment it sees the
 guest reach `sys.boot_completed` it calls `booted`, which counts a pending

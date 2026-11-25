@@ -258,15 +258,18 @@ struct StorageTests {
         #expect(next.cores == host.processorCount)
     }
 
-    /// The serial number and eth0 address the runtime keeps beside the data disk
-    /// belong to the installation: a start, a resize and a clean shutdown leave
-    /// them, and an erase deletes them so that the next installation has values
-    /// of its own (the content is synthetic).
+    /// The serial number, eth0 address and Bluetooth address and salt the runtime
+    /// keeps beside the data disk belong to the installation: a start, a resize
+    /// and a clean shutdown leave them, and an erase deletes them so that the
+    /// next installation has values of its own (the content is synthetic).
     @Test func theInstallationIdentityLastsUntilTheGuestIsErased() async throws {
         let (storage, root) = try makeStorage()
         defer { try? FileManager.default.removeItem(at: root) }
         var guest = try await storage.create(Guest.fresh(on: host))
-        let content = Data(#"{"ethernet_mac": "02:aa:bb:cc:dd:ee", "schema": 1, "serialno": "0123456789abcdef"}"#.utf8)
+        let content = Data(
+            (#"{"bluetooth_address": "0a:51:62:73:84:95", "bluetooth_salt": ""#
+                + String(repeating: "ab", count: 32)
+                + #"", "ethernet_mac": "02:aa:bb:cc:dd:ee", "schema": 2, "serialno": "0123456789abcdef"}"#).utf8)
         let identity = storage.locations.directory.appendingPathComponent(InstanceFiles.identityFile)
         let leftover = storage.locations.directory.appendingPathComponent(InstanceFiles.identityFile + ".tmp-77")
         try Data(repeating: 1, count: 4096).write(to: storage.locations.data)

@@ -2561,6 +2561,11 @@ int runtimeRun(
                 std::puts(
                     "Kernarium: replaced an identity file that was not valid");
                 break;
+            case uml::android::IdentityOutcome::upgraded:
+                std::puts(
+                    "Kernarium: gave the installation's identity its "
+                    "Bluetooth values");
+                break;
             case uml::android::IdentityOutcome::unsaved:
                 std::puts(
                     "Kernarium: the identity file cannot be kept; this start "
@@ -2571,7 +2576,11 @@ int runtimeRun(
             case uml::android::IdentityOutcome::kept:
                 break;
             }
-            request.identity = resolved.identity;
+            /* The run keeps what the guest is given. The Bluetooth values
+             * are the application's controller's, which reads them from the
+             * file; nothing of the runtime holds them past this call. */
+            request.identity.serial = resolved.identity.serial;
+            request.identity.ethernetMac = resolved.identity.ethernetMac;
             request.androidStorage.emplace(release, dataDisk);
             /* The root ramdisk is the release's own file; a release that has
              * none cannot be asked for root. */

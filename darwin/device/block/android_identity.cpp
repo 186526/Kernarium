@@ -21,7 +21,11 @@ namespace uml::android {
 namespace {
 
 constexpr std::string_view hexDigits{"0123456789abcdef"};
-constexpr unsigned int identitySchema = 1;
+/* The schema the file is written in: serialno and ethernet_mac, and the
+ * Bluetooth address and salt. Schema 1, which has only the first two, is read
+ * and is made schema 2 by the first start that sees it. */
+constexpr unsigned int identitySchema = 2;
+constexpr unsigned int legacyIdentitySchema = 1;
 /* No identity file is larger than this; a file that is, is not one. */
 constexpr std::size_t maximumFileSize = 4096;
 constexpr unsigned int generationAttempts = 64;
@@ -206,9 +210,28 @@ std::string serialFrom(std::span<const std::uint8_t> bytes)
 
 std::string render(const InstallationIdentity &identity)
 {
-	return "{\n  \"ethernet_mac\": \"" + formatMac(*identity.ethernetMac) +
+	return "{\n  \"bluetooth_address\": \"" +
+	       formatMac(*identity.bluetoothAddress) +
+	       "\",\n  \"bluetooth_salt\": \"" +
+	       formatBluetoothSalt(*identity.bluetoothSalt) +
+	       "\",\n  \"ethernet_mac\": \"" + formatMac(*identity.ethernetMac) +
 	       "\",\n  \"schema\": " + std::to_string(identitySchema) +
 	       ",\n  \"serialno\": \"" + *identity.serial + "\"\n}\n";
+}
+
+/* The identity of a schema 1 file with the Bluetooth values added: its serial
+ * number and eth0 address are not touched. A file that cannot be written leaves
+ * the start with values it will not keep, and never fails it. */
+ResolvedIdentity upgradedIdentity(const IdentityRequest &request,
+				  InstallationIdentity identity)
+{
+	generateBluetoothIdentity(identity, request.random);
+	try {
+		writeIdentityFile(request.file, identity);
+	} catch (const std::system_error &) {
+		return {std::move(identity), IdentityOutcome::unsaved};
+	}
+	return {std::move(identity), IdentityOutcome::upgraded};
 }
 
 } // namespace
@@ -243,6 +266,38 @@ bool validEthernetMac(const MacAddress &mac) noexcept
 	       mac != defaultEthernetMac && mac != legacyWifiMac &&
 	       !std::equal(routerMacPrefix.begin(), routerMacPrefix.end(),
 			   mac.begin());
+}
+
+bool validBluetoothAddress(const MacAddress &mac) noexcept
+{
+	constexpr MacAddress none{0x02, 0x00, 0x00, 0x00, 0x00, 0x00};
+	return (mac[0] & 0x03U) == 0x02U && mac != none;
+}
+
+bool validBluetoothSalt(const BluetoothSalt &salt) noexcept
+{
+	return std::ranges::any_of(salt,
+				   [](std::uint8_t byte) { return byte != 0; });
+}
+
+std::string formatBluetoothSalt(const BluetoothSalt &salt)
+{
+	return serialFrom(salt);
+}
+
+std::optional<BluetoothSalt> parseBluetoothSalt(std::string_view text) noexcept
+{
+	BluetoothSalt salt{};
+	if (text.size() != salt.size() * 2U)
+		return std::nullopt;
+	for (std::size_t index = 0; index < salt.size(); ++index) {
+		const int high = hexValue(text[index * 2U]);
+		const int low = hexValue(text[index * 2U + 1U]);
+		if (high < 0 || low < 0)
+			return std::nullopt;
+		salt[index] = static_cast<std::uint8_t>(high << 4 | low);
+	}
+	return salt;
 }
 
 std::string formatMac(const MacAddress &mac)
@@ -290,11 +345,38 @@ InstallationIdentity generateIdentity(const RandomFill &random)
 		random(mac);
 		/* Locally administered, unicast: the other 46 bits are random. */
 		mac[0] = static_cast<std::uint8_t>((mac[0] & 0xfcU) | 0x02U);
-		if (validEthernetMac(mac))
-			return {serialFrom(serial), mac};
+		if (validEthernetMac(mac)) {
+			InstallationIdentity identity{serialFrom(serial), mac};
+			generateBluetoothIdentity(identity, random);
+			return identity;
+		}
 	}
 	throw std::runtime_error(
 		"the random source gave no usable installation identity");
+}
+
+void generateBluetoothIdentity(InstallationIdentity &identity,
+			       const RandomFill &random)
+{
+	for (unsigned int attempt = 0; attempt < generationAttempts; ++attempt) {
+		MacAddress address{};
+		random(address);
+		address[0] = static_cast<std::uint8_t>((address[0] & 0xfcU) | 0x02U);
+		if (!validBluetoothAddress(address))
+			continue;
+		for (unsigned int again = 0; again < generationAttempts; ++again) {
+			BluetoothSalt salt{};
+			random(salt);
+			if (validBluetoothSalt(salt)) {
+				identity.bluetoothAddress = address;
+				identity.bluetoothSalt = salt;
+				return;
+			}
+		}
+		break;
+	}
+	throw std::runtime_error(
+		"the random source gave no usable Bluetooth identity");
 }
 
 std::optional<InstallationIdentity> readIdentityFile(
@@ -347,24 +429,33 @@ InstallationIdentity readIdentityDescriptor(
 	}
 
 	const auto members = FlatObjectParser{text, file}.parse();
-	if (members.size() != 3U)
-		invalid(file, "it has other members than schema, serialno and "
-			      "ethernet_mac");
 	const Member *schema = nullptr;
 	const Member *serial = nullptr;
 	const Member *mac = nullptr;
+	const Member *bluetoothAddress = nullptr;
+	const Member *bluetoothSalt = nullptr;
 	for (const auto &member : members) {
-		const Member **slot = member.key == "schema" ? &schema :
-				      member.key == "serialno" ? &serial :
-				      member.key == "ethernet_mac" ? &mac :
-								     nullptr;
+		const Member **slot =
+			member.key == "schema" ? &schema :
+			member.key == "serialno" ? &serial :
+			member.key == "ethernet_mac" ? &mac :
+			member.key == "bluetooth_address" ? &bluetoothAddress :
+			member.key == "bluetooth_salt" ? &bluetoothSalt :
+							 nullptr;
 		if (slot == nullptr || *slot != nullptr)
 			invalid(file, "it has an unknown or repeated member");
 		*slot = &member;
 	}
 	if (schema == nullptr || !schema->isNumber ||
-	    schema->number != identitySchema)
-		invalid(file, "its schema is not 1");
+	    (schema->number != legacyIdentitySchema &&
+	     schema->number != identitySchema))
+		invalid(file, "its schema is neither 1 nor 2");
+	/* Schema 1 has exactly schema, serialno and ethernet_mac; schema 2 has
+	 * those and both Bluetooth members. With no member unknown or repeated,
+	 * the count says which. */
+	const bool legacy = schema->number == legacyIdentitySchema;
+	if (members.size() != (legacy ? 3U : 5U))
+		invalid(file, "it has other members than its schema's");
 	if (serial == nullptr || serial->isNumber || !validSerial(serial->text))
 		invalid(file, "its serial number is not valid");
 	std::optional<MacAddress> address;
@@ -372,17 +463,35 @@ InstallationIdentity readIdentityDescriptor(
 		address = parseMac(mac->text);
 	if (!address || !validEthernetMac(*address))
 		invalid(file, "its ethernet address is not valid");
-	return InstallationIdentity{serial->text, *address};
+	InstallationIdentity identity{serial->text, *address};
+	if (legacy)
+		return identity;
+	std::optional<MacAddress> bluetooth;
+	if (bluetoothAddress != nullptr && !bluetoothAddress->isNumber)
+		bluetooth = parseMac(bluetoothAddress->text);
+	if (!bluetooth || !validBluetoothAddress(*bluetooth))
+		invalid(file, "its Bluetooth address is not valid");
+	std::optional<BluetoothSalt> salt;
+	if (bluetoothSalt != nullptr && !bluetoothSalt->isNumber)
+		salt = parseBluetoothSalt(bluetoothSalt->text);
+	if (!salt || !validBluetoothSalt(*salt))
+		invalid(file, "its Bluetooth salt is not valid");
+	identity.bluetoothAddress = bluetooth;
+	identity.bluetoothSalt = salt;
+	return identity;
 }
 
 void writeIdentityFile(const std::filesystem::path &file,
 		       const InstallationIdentity &identity)
 {
 	if (!identity.serial || !validSerial(*identity.serial) ||
-	    !identity.ethernetMac || !validEthernetMac(*identity.ethernetMac))
+	    !identity.ethernetMac || !validEthernetMac(*identity.ethernetMac) ||
+	    !identity.bluetoothAddress ||
+	    !validBluetoothAddress(*identity.bluetoothAddress) ||
+	    !identity.bluetoothSalt || !validBluetoothSalt(*identity.bluetoothSalt))
 		throw std::invalid_argument(
-			"an identity file holds a valid serial number and "
-			"ethernet address");
+			"an identity file holds a valid serial number, ethernet "
+			"address and Bluetooth address and salt");
 	const auto content = render(identity);
 	/* A name of its own: no other writer, in this process or another, shares
 	 * it, and a leftover of a crash still starts with the file's name. */
@@ -433,8 +542,12 @@ ResolvedIdentity resolveIdentity(const IdentityRequest &request)
 	auto outcome = IdentityOutcome::created;
 	if (!request.diskCreated) {
 		try {
-			if (auto kept = readIdentityFile(request.file))
-				return {*kept, IdentityOutcome::kept};
+			if (auto kept = readIdentityFile(request.file)) {
+				if (kept->bluetoothAddress)
+					return {std::move(*kept),
+						IdentityOutcome::kept};
+				return upgradedIdentity(request, std::move(*kept));
+			}
 		} catch (const std::invalid_argument &) {
 			outcome = IdentityOutcome::replaced;
 		} catch (const std::system_error &) {

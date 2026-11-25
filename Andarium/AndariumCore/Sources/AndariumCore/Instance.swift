@@ -445,9 +445,9 @@ public struct InstanceFiles: Sendable {
     /// that ended before the kernel ran, is still the first when the guest
     /// starts again. A guest an earlier version made has none, and is past it.
     public static let firstBootMarker = "first-boot-pending"
-    /// The installation's serial number and eth0 address, which the runtime
-    /// makes beside the data disk (`darwin/device/block/android_identity.hpp`
-    /// owns the file). It belongs to the data disk's life: an update, a resize,
+    /// The installation's serial number, eth0 address and Bluetooth address and
+    /// salt, which the runtime makes beside the data disk
+    /// (`darwin/device/block/android_identity.hpp` owns the file). It belongs to the data disk's life: an update, a resize,
     /// a snapshot restore and the guest's own factory reset leave it, and an
     /// erase deletes it, so the next installation gets values of its own. The
     /// temporary name a write of it uses starts with the same text.

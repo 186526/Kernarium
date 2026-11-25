@@ -1625,7 +1625,8 @@ topic in route `p0007` owns this policy.
 A guest instance is the writable half of a guest: a directory holding the data
 disk, `data.img` (the creation and growth rules are in
 [`darwin/device/block`](../../darwin/device/block/README.md)), `identity.json`,
-the installation's own serial number and eth0 address (made by the host and kept
+the installation's own serial number and eth0 address, and the Bluetooth
+identity the host's controller reads (made by the host and kept
 with the disk,
 [`darwin/device/block`](../../darwin/device/block/README.md#installation-identity)),
 and `instance.json`, which records the release the disk was last started with. The

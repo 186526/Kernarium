@@ -402,6 +402,11 @@ screenshot script, the String Catalogs' check and their sync with the
 compiler's extraction ([the gate after a build](../Andarium/README.md#languages)),
 and `kernarium-host-features` (unit) the table of host features the boot
 request carries to an Android guest (the high-refresh bit included), and
+`android-installation-identity` and `kernarium-identity` (unit) the installation
+identity file: the formats of its serial number, eth0 address and Bluetooth
+address and salt, its read and write as schema 2, and the upgrade of an earlier
+file (schema 1), whose serial number and eth0 address stay while it gains the
+Bluetooth values, on a synthetic source and under the installation's lock, and
 `kernarium-aot-release` (unit) the boot request's word that keeps the
 ahead-of-time component out of a launch and the release argument a start then
 gives the emulator. The 120 Hz
@@ -1402,8 +1407,9 @@ instances and check the setup wizard's flow and end state, the product's adb
 defaults, that the command Andarium's bug report sends for the guest's
 `/proc` counters (`GuestProcFiles`, its one source) reads each file or says why
 not, and that each instance's guest reports its own serial number and eth0
-address, kept across a reboot and a new launch
-(`android-installation-identity-image` registers when
+address, kept across a reboot and a new launch, from a file of the five members
+of schema 2 whose Bluetooth address and salt the guest's command line never
+carries (`android-installation-identity-image` registers when
 `UML_ANDROID_INSTALLATION_IDENTITY_IMAGE_RELEASE` names a release built with the
 overlay and also checks wlan0's derived address, the Wi-Fi lease, that eth0 and
 the macvlan carry no IPv6 link-local address, and that a probe application in an

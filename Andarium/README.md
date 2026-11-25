@@ -679,7 +679,8 @@ address space holds, so this is a fallback.
   run began: `BootRecordBinding`, which compares no clock); an ended record,
   another process's or an earlier boot's gives "(nothing yet)". What
   identifies the installation is masked: the serial, the adb key, the hardware
-  address and the time zone the application knows, wherever they stand, and by
+  addresses (eth0's and the Bluetooth controller's), the Bluetooth salt and the
+  time zone the application knows, wherever they stand, and by
   shape every `adb_key=`, `serialno=` and `timezone=` value,
   init's `Init cannot set 'NAME' to 'VALUE'`, any UUID, any IPv6 address
   (`::1` stays), any colon hardware address and the application's folders. Its
@@ -1585,7 +1586,7 @@ A bug report is never attached to a public issue: an attachment is readable by
 anyone and stays reachable after it is deleted, and Android's own report holds
 what an Android device's report holds, account names, installed apps,
 notifications, logs, the position while Location is on, and the installation's
-serial number, adb key, time zone and eth0 address
+serial number, adb key, time zone and eth0 address (never the Bluetooth values)
 ([installation identity](../darwin/device/block/README.md#installation-identity)).
 The reporter sends it by e-mail from the application with Send feedback, which
 attaches the bug report, and names the issue's number in the message so the two

@@ -442,6 +442,11 @@ void announce_identity(uml::android::IdentityOutcome outcome)
 		std::fputs("Android: replaced an identity file that was not valid\n",
 			   stderr);
 		break;
+	case uml::android::IdentityOutcome::upgraded:
+		std::fputs("Android: gave the installation's identity its "
+			   "Bluetooth values\n",
+			   stderr);
+		break;
 	case uml::android::IdentityOutcome::unsaved:
 		std::fputs("Android: the identity file cannot be kept; this start "
 			   "uses values it will not keep\n",

@@ -39,6 +39,16 @@ SPEC.loader.exec_module(runner)
 SERIAL = "0123456789abcdef"
 ETHERNET = "02:aa:bb:cc:dd:ee"
 OTHER_ETHERNET = "02:aa:bb:cc:dd:ef"
+BLUETOOTH_ADDRESS = "06:11:22:33:44:55"
+BLUETOOTH_SALT = "00112233445566778899aabbccddeeffffeeddccbbaa99887766554433221100"
+
+
+def identity_members(**changes: object) -> dict:
+    """The five members of a schema 2 file, with the changes a case makes."""
+    members = {"schema": 2, "serialno": SERIAL, "ethernet_mac": ETHERNET,
+               "bluetooth_address": BLUETOOTH_ADDRESS, "bluetooth_salt": BLUETOOTH_SALT}
+    members.update(changes)
+    return members
 
 
 def listing(address: str) -> str:
@@ -74,8 +84,7 @@ class InstanceDirectory:
         self.path = Path(self.scratch.name)
 
     def write(self, members: dict | None = None, mode: int = 0o600) -> Path:
-        members = members if members is not None else {
-            "schema": 1, "serialno": SERIAL, "ethernet_mac": ETHERNET}
+        members = members if members is not None else identity_members()
         file = self.path / runner.IDENTITY_FILE
         file.write_text(json.dumps(members))
         os.chmod(file, mode)
@@ -94,21 +103,40 @@ class EthernetAddressTests(unittest.TestCase):
 
 
 class IdentityFileTests(unittest.TestCase):
-    def test_a_private_file_of_schema_one_is_read(self) -> None:
+    def test_a_private_file_of_schema_two_is_read(self) -> None:
         directory = InstanceDirectory(self)
         directory.write()
         content, members = runner.read_identity_file(directory.path)
         self.assertEqual((members["serialno"], members["ethernet_mac"]), (SERIAL, ETHERNET))
+        self.assertEqual((members["bluetooth_address"], members["bluetooth_salt"]),
+                         (BLUETOOTH_ADDRESS, BLUETOOTH_SALT))
         self.assertEqual(json.loads(content), members)
 
     def test_what_the_runner_refuses(self) -> None:
+        legacy = {"schema": 1, "serialno": SERIAL, "ethernet_mac": ETHERNET}
         refused = {
             "no file": None,
             "readable by the group": (None, 0o640),
             "readable by everyone": (None, 0o644),
-            "another schema": ({"schema": 2, "serialno": SERIAL, "ethernet_mac": ETHERNET}, 0o600),
-            "another member": ({"schema": 1, "serialno": SERIAL, "ethernet_mac": ETHERNET, "x": 1}, 0o600),
-            "a missing member": ({"schema": 1, "serialno": SERIAL}, 0o600),
+            # What a launcher of an earlier version wrote: this build writes schema 2.
+            "schema one": (legacy, 0o600),
+            "another schema": (identity_members(schema=3), 0o600),
+            "another member": (identity_members(x=1), 0o600),
+            "a missing member": ({k: v for k, v in identity_members().items() if k != "serialno"}, 0o600),
+            "no Bluetooth address": ({k: v for k, v in identity_members().items() if k != "bluetooth_address"}, 0o600),
+            "no Bluetooth salt": ({k: v for k, v in identity_members().items() if k != "bluetooth_salt"}, 0o600),
+            "schema one with the Bluetooth members": (identity_members(schema=1), 0o600),
+            "not an object": ([1, 2], 0o600),
+            "a multicast Bluetooth address": (identity_members(bluetooth_address="07:11:22:33:44:55"), 0o600),
+            "a universal Bluetooth address": (identity_members(bluetooth_address="04:11:22:33:44:55"), 0o600),
+            "no Bluetooth address value": (identity_members(bluetooth_address="02:00:00:00:00:00"), 0o600),
+            "a short Bluetooth address": (identity_members(bluetooth_address="06:11:22:33:44"), 0o600),
+            "a Bluetooth address that is a number": (identity_members(bluetooth_address=6), 0o600),
+            "a short Bluetooth salt": (identity_members(bluetooth_salt=BLUETOOTH_SALT[2:]), 0o600),
+            "a long Bluetooth salt": (identity_members(bluetooth_salt=BLUETOOTH_SALT + "00"), 0o600),
+            "a Bluetooth salt that is not digits": (identity_members(bluetooth_salt="g" * 64), 0o600),
+            "a Bluetooth salt of zeros": (identity_members(bluetooth_salt="0" * 64), 0o600),
+            "an upper case Bluetooth salt": (identity_members(bluetooth_salt=BLUETOOTH_SALT.upper()), 0o600),
         }
         for name, case in refused.items():
             with self.subTest(name):
@@ -157,11 +185,21 @@ class GuestMatchesFileTests(unittest.TestCase):
             with self.subTest(name), self.assertRaises(runner.Failure):
                 self.check(device)
 
+    def test_a_guest_that_is_given_a_bluetooth_value_fails(self) -> None:
+        for name, value in (("address", BLUETOOTH_ADDRESS), ("upper case address", BLUETOOTH_ADDRESS.upper()),
+                            ("salt", BLUETOOTH_SALT)):
+            device = FakeDevice()
+            device.command_line += f" androidboot.kernarium.x={value}"
+            with self.subTest(name), self.assertRaises(runner.Failure) as raised:
+                self.check(device)
+            # A failure names the member and never the value.
+            self.assertNotIn(value, str(raised.exception))
+
     def test_the_releases_own_values_fail_even_when_the_file_holds_them(self) -> None:
-        legacy_serial = {"schema": 1, "serialno": runner.LEGACY_SERIAL, "ethernet_mac": ETHERNET}
+        legacy_serial = identity_members(serialno=runner.LEGACY_SERIAL)
         with self.assertRaises(runner.Failure):
             self.check(FakeDevice(serial=runner.LEGACY_SERIAL, boot_serial=runner.LEGACY_SERIAL), legacy_serial)
-        default_address = {"schema": 1, "serialno": SERIAL, "ethernet_mac": runner.DEFAULT_ETHERNET_MAC}
+        default_address = identity_members(ethernet_mac=runner.DEFAULT_ETHERNET_MAC)
         with self.assertRaises(runner.Failure):
             self.check(FakeDevice(address=runner.DEFAULT_ETHERNET_MAC), default_address)
 
@@ -194,7 +232,15 @@ class MaskTests(unittest.TestCase):
         directory = InstanceDirectory(self)
         directory.write()
         known = runner.known_values([directory.path, directory.path / "absent"])
-        self.assertEqual(set(known), {SERIAL, ETHERNET})
+        self.assertEqual(set(known), {SERIAL, ETHERNET, BLUETOOTH_ADDRESS, BLUETOOTH_SALT})
+
+    def test_the_bluetooth_salt_is_masked_where_no_pattern_finds_it(self) -> None:
+        text = f"bluetooth: salt {BLUETOOTH_SALT} and controller {BLUETOOTH_ADDRESS}\n"
+        masked = runner.mask(text, (BLUETOOTH_SALT, BLUETOOTH_ADDRESS))
+        self.assertNotIn(BLUETOOTH_SALT, masked)
+        self.assertNotIn(BLUETOOTH_ADDRESS, masked)
+        # The address is a hardware address by its shape, known or not.
+        self.assertNotIn(BLUETOOTH_ADDRESS, runner.mask(text))
 
 
 class FakeProcess:
@@ -241,11 +287,12 @@ class RunnerLifecycleTests(unittest.TestCase):
 
             def start(self) -> None:
                 self.instance.mkdir(parents=True, exist_ok=True)
-                (self.instance / runner.IDENTITY_FILE).write_text(json.dumps(
-                    {"schema": 1, "serialno": "abcd1234efgh5678", "ethernet_mac": "02:11:22:33:44:99"}))
+                (self.instance / runner.IDENTITY_FILE).write_text(json.dumps(identity_members(
+                    serialno="abcd1234efgh5678", ethernet_mac="02:11:22:33:44:99")))
                 self.log.write_text(
                     f"Kernel command line: androidboot.serialno={serial}\nlink/ether {address}\n"
-                    "Build.SERIAL abcd1234efgh5678 on 02:11:22:33:44:99\n")
+                    "Build.SERIAL abcd1234efgh5678 on 02:11:22:33:44:99\n"
+                    f"bluetooth salt {BLUETOOTH_SALT}\n")
                 raise runner.Failure(f"ro.serialno {serial} is not the file's")
 
             def stop(self) -> None:
@@ -254,7 +301,8 @@ class RunnerLifecycleTests(unittest.TestCase):
         result, text, _ = self.run_main(Failing)
         self.assertEqual(result, 1)
         self.assertIn("FAIL:", text)
-        for value in (serial, address, "abcd1234efgh5678", "02:11:22:33:44:99"):
+        for value in (serial, address, "abcd1234efgh5678", "02:11:22:33:44:99", BLUETOOTH_SALT,
+                      BLUETOOTH_ADDRESS):
             self.assertNotIn(value, text)
         self.assertIn("launcher log tail", text)
         self.assertIn("androidboot.serialno=", text)

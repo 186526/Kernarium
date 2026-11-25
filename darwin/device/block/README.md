@@ -57,12 +57,22 @@ disk; `validateDataDisk` checks it.
 
 `android_identity.hpp` gives each installation of the guest its own serial
 number and its own eth0 address, in place of the release's `umlandroid17` and
-the user network's default. `resolveIdentity` keeps them in `identity.json`
-beside the data disk: it is made at random when it is absent or invalid and
-when a start created the data disk, is private to its owner, and is never
-rewritten while valid, so the values follow the disk through updates, resizes,
-snapshot restores and the guest's own factory reset and go with it when the
-instance is erased. A start holds the installation's lock (`identity.lock`, an
+the user network's default. It also keeps the installation's Bluetooth
+identity, which the guest is never given: the Bluetooth controller's address (a
+random locally administered unicast one) and the 256-bit salt that the
+addresses of its peers derive from, both for the application's controller to
+read. `resolveIdentity` keeps the four values in `identity.json` beside the data
+disk (schema 2: `serialno`, `ethernet_mac`, `bluetooth_address`,
+`bluetooth_salt`): it is made at random when it is absent or invalid and when a
+start created the data disk, is private to its owner, and is never rewritten
+while valid, so the values follow the disk through updates, resizes, snapshot
+restores and the guest's own factory reset and go with it when the instance is
+erased. A file an earlier version wrote (schema 1: the serial number and the
+eth0 address only) is read as it is and, by the first start that finds it under
+the lock, written again as schema 2 with new Bluetooth values and the same
+serial number and eth0 address; a start that cannot write it uses the new values
+for that start only. A run that states values has no Bluetooth identity and
+touches no file. A start holds the installation's lock (`identity.lock`, an
 exclusive flock beside the file that is never removed) from preparing the data
 disk to resolving the identity, as the tools' reset, restore and create do (a
 create or restore decided before the lock is checked again under it and refused
@@ -75,9 +85,11 @@ address. A launcher that states a value uses it and touches no file.
 when the launcher sets its own, a quoted word included, so exactly one serial
 number reaches Android; it refuses a release command line whose `"` group spans
 words or never closes, because the launcher's arguments follow the release's. The host's own messages never contain the values (the
-session record masks the serial number, the adb key and the time zone the kernel
-echoes); what the guest itself reports,
-such as an Android bug report, carries them as on any Android device.
+session record masks the serial number, the adb key, the time zone the kernel
+echoes and any hardware address, and the application's start log also takes out
+the Bluetooth address and salt it reads from the file); what the guest itself
+reports, such as an Android bug report, carries the serial number and the eth0
+address as on any Android device, and no value of the Bluetooth identity.
 
 ## Exactly two disks
 

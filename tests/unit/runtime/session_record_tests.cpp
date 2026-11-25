@@ -808,6 +808,12 @@ const std::string made_up_key =
 const std::string made_up_serial = "TESTSERIAL0123";
 const std::string made_up_zone = "Test/Nowhere";
 const std::string made_up_address = "02:ab:cd:00:11:22";
+/* The Bluetooth controller's address, as the installation's identity makes it
+ * (locally administered, unicast). The runtime puts it on no kernel argument,
+ * so no session learns it, and the record takes it out as any hardware address
+ * by its shape. The salt the controller derives its peers' addresses from is
+ * known to the application alone: the guest and the record never see it. */
+const std::string made_up_bluetooth_address = "0a:51:62:73:84:95";
 
 /* The kernel arguments through which the runtime states them. */
 std::vector<std::string> identity_arguments()
@@ -834,6 +840,7 @@ void require_no_identity(const std::string &record, const std::string &where)
 	require_no_part_of(record, made_up_serial, where);
 	require_no_part_of(record, made_up_zone, where);
 	require_no_part_of(record, made_up_address, where);
+	require_no_part_of(record, made_up_bluetooth_address, where);
 }
 
 /* The kernel echoes its command line, which carries the guest's serial
@@ -856,6 +863,7 @@ void test_the_record_keeps_no_identity_values()
 		"[ro.serialno]: [" + made_up_serial + "]\n",
 		"[persist.sys.timezone]: [" + made_up_zone + "]\n",
 		"eth0: link up, address " + made_up_address + "\n",
+		"bluetooth: controller " + made_up_bluetooth_address + " up\n",
 		"unrelated: 05:04:50 dead:beef::1 12:34:56 serial OTHERSERIAL99 "
 		"zone Other/Elsewhere\n",
 		"the last: " + made_up_key,
@@ -875,6 +883,7 @@ void test_the_record_keeps_no_identity_values()
 		has(record, "[ro.serialno]: [<masked>]\n") &&
 		has(record, "[persist.sys.timezone]: [<time zone>]\n") &&
 		has(record, "eth0: link up, address <address>\n") &&
+		has(record, "bluetooth: controller <address> up\n") &&
 		has(record, "the last: <masked>"),
 		"the output was not kept with its values masked: " + record);
 	/* What is not an identity value stays: a time of day, an IPv6 address,
