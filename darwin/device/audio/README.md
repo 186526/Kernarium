@@ -156,7 +156,10 @@ returns promptly.
   digital silence, in frames, or nothing at all for 60 s of the host's clock
   while it ran (a period covers its own length of the stream's time, up to the
   buffer; time stopped, released, prepared or held by the host counts for
-  nothing). The count is the output's, not a stream's: it
+  nothing). A stop of the whole process that no hold covers (system sleep, a
+  suspension the guest did not confirm, a debugger) counts as idle time, since
+  the clock keeps running, so `silent` and `sound` can be published together at
+  the first wake. The count is the output's, not a stream's: it
   accumulates across streams, so a stream that is stopped, released and opened
   again does not restart it. A period counts when it reaches a running stream,
   at its acceptance, whatever the output does with it afterwards; the periods
