@@ -306,6 +306,26 @@ struct BluetoothHciCommandTests {
         #expect(rig.logs.allSatisfy { !$0.contains("1, 2, 3") })
     }
 
+    @Test func theOpcodesAnsweredByCommandStatusAreTheStacksOwn56AndTheVendorGroup() {
+        // The stack's packet definitions give each of these opcodes a Command Status response; a typed sender
+        // of the others expects Command Complete.
+        #expect(HciCommandTable.statusOpcodes.count == 56)
+        for spec in HciCommandTable.specs {
+            switch spec.answer {
+            case .status: #expect(HciCommandTable.statusOpcodes.contains(spec.opcode), "\(spec.name)")
+            case .complete: #expect(!HciCommandTable.statusOpcodes.contains(spec.opcode), "\(spec.name)")
+            }
+        }
+        let rig = BluetoothRig()
+        #expect(rig.command(0x2077, [1, 0, 0]) == [status(0x2077, 0x01)])  // LE Read Remote Transmit Power Level
+        #expect(rig.command(0x0c53, [1, 0]) == [status(0x0c53, 0x01)])  // Refresh Encryption Key
+        #expect(rig.command(0x0291, []) == [status(0x0291, 0x01)])  // LE CS Remove Config, as the definition has it
+        #expect(rig.command(0x0c08, [1, 0]) == [complete(0x0c08, [0x01])])  // Flush: Command Complete, status only
+        #expect(rig.command(0xfc00, []) == [status(0xfc00, 0x01)])  // a vendor command
+        // Never in the supported commands, however it is answered.
+        #expect(HciCommandTable.specs.map(\.opcode).contains(0x2077) == false)
+    }
+
     @Test func everyOpcodeOfTheVendorGroupIsAnsweredByStatus() {
         for opcode in stride(from: UInt16(0xfc00), through: 0xffff, by: 0x55) {
             #expect(HciCommandTable.answersWithStatus(opcode))

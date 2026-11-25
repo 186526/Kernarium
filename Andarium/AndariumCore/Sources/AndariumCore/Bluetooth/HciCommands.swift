@@ -167,23 +167,22 @@ public enum HciCommandTable {
         return bitmap
     }()
 
-    /// Opcodes the specification answers with Command Status when the
-    /// controller does not handle them (the ones whose result comes in a later
-    /// event), the rest being answered with Command Complete. Vendor commands
-    /// (OGF 0x3F) are answered by Command Status; see `answersWithStatus`.
+    /// The opcodes whose response in the stack's own packet definitions is a
+    /// Command Status (the 56 of them, whose result comes in a later event). A
+    /// typed sender of one of these aborts on any other answer type, and a
+    /// sender of any other opcode expects Command Complete. Vendor commands
+    /// (OGF 0x3F) are answered by Command Status too; see `answersWithStatus`.
     static let statusOpcodes: Set<UInt16> = [
         // Link control
-        0x0401, 0x0405, 0x0406, 0x0407, 0x0409, 0x040a, 0x040f, 0x0411, 0x0413, 0x0415, 0x0417, 0x0419, 0x041b,
-        0x041c, 0x041d, 0x041f, 0x0428, 0x0429, 0x042a, 0x043d, 0x043e, 0x043f, 0x0443, 0x0444,
+        0x0291, 0x0401, 0x0405, 0x0406, 0x0407, 0x0409, 0x040a, 0x040f, 0x0411, 0x0413, 0x0415, 0x0417, 0x0419,
+        0x041b, 0x041c, 0x041d, 0x041f, 0x0428, 0x0429, 0x042a, 0x043d, 0x043e,
         // Link policy
         0x0801, 0x0803, 0x0804, 0x0805, 0x0806, 0x0807, 0x080b, 0x0810,
-        // Controller and baseband: Enhanced Flush
-        0x0c5f,
-        // LE: Create Connection, Connection Update, Read Remote Features, Start Encryption, Read Local P-256
-        // Public Key, Generate DHKey (v1 and v2), Set PHY, Extended Create Connection (v1 and v2), Periodic
-        // Advertising Create Sync, Create CIS, Accept CIS Request, Request Peer SCA
-        0x200d, 0x2013, 0x2016, 0x2019, 0x2025, 0x2026, 0x205e, 0x2032, 0x2043, 0x2085, 0x2044, 0x2064, 0x2066,
-        0x206d,
+        // Controller and baseband: Refresh Encryption Key, Enhanced Flush
+        0x0c53, 0x0c5f,
+        // LE
+        0x200d, 0x2013, 0x2016, 0x2019, 0x2025, 0x2026, 0x2032, 0x2043, 0x2044, 0x205e, 0x2064, 0x2066, 0x2068,
+        0x206a, 0x206b, 0x206d, 0x2077, 0x207e, 0x208a, 0x208c, 0x208e, 0x2090, 0x2094, 0x2096,
     ]
 
     /// Whether an opcode the controller does not handle is answered with
