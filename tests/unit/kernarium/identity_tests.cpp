@@ -13,7 +13,6 @@
 #include <cstdio>
 #include <filesystem>
 #include <string>
-#include <string_view>
 
 namespace {
 
@@ -155,90 +154,6 @@ void theFileBesideTheDataDiskIsTheInstallationsIdentity()
             "a lock was taken in a directory that is not there");
 }
 
-std::string readText(const fs::path& path)
-{
-    std::FILE* file = std::fopen(path.c_str(), "rb");
-    require(file != nullptr);
-    std::string text(static_cast<std::size_t>(fs::file_size(path)), '\0');
-    require(std::fread(text.data(), 1, text.size(), file) == text.size());
-    require(std::fclose(file) == 0);
-    return text;
-}
-
-/* The identity file an earlier version wrote (schema 1): synthetic values. */
-constexpr std::string_view earlierContent {
-    "{\n  \"ethernet_mac\": \"02:aa:bb:cc:dd:ee\",\n  \"schema\": 1,\n"
-    "  \"serialno\": \"0123456789abcdef\"\n}\n"
-};
-
-void anInstallationOfAnEarlierVersionGainsTheBluetoothValuesAndKeepsItsOthers()
-{
-    const uml::testing::ScratchSubdirectory scratch { "uml-kernarium-identity.XXXXXX" };
-    const auto directory = scratch.path() / "earlier";
-    fs::create_directory(directory);
-    const auto file = directory / "identity.json";
-    const auto write = [&] {
-        std::FILE* out = std::fopen(file.c_str(), "wb");
-        require(out != nullptr);
-        require(std::fwrite(earlierContent.data(), 1, earlierContent.size(), out)
-                == earlierContent.size());
-        require(std::fclose(out) == 0);
-    };
-    const Request nothing;
-    const android::MacAddress earlierMac { 0x02, 0xaa, 0xbb, 0xcc, 0xdd, 0xee };
-
-    // A request never states a Bluetooth value: its only values are the two the
-    // guest is given, and nothing it carries reaches the file's other members.
-    auto boot = fullBoot();
-    static const char serial[] = "TESTSERIAL01";
-    static const char mac[] = "02:11:22:33:44:55";
-    boot.android_serial_number = serial;
-    boot.android_ethernet_mac = mac;
-    const auto stated = readRequest(boot);
-    require(stated.stated.serial && stated.stated.ethernetMac);
-    require(!stated.stated.bluetoothAddress && !stated.stated.bluetoothSalt);
-    require(!readRequest(fullBoot()).stated.bluetoothAddress);
-
-    // A run that states values neither reads nor upgrades the file.
-    write();
-    const auto given = resolveLocked(stated, directory / "data.img", false);
-    require(given.outcome == android::IdentityOutcome::stated);
-    require(!given.identity.bluetoothAddress && !given.identity.bluetoothSalt);
-    require(readText(file) == earlierContent, "a stated run changed the file");
-
-    // The first start that reads it upgrades it: the serial number and the eth0
-    // address are what they were, and the file now holds all four.
-    const auto upgraded = resolveLocked(nothing, directory / "data.img", false);
-    require(upgraded.outcome == android::IdentityOutcome::upgraded);
-    require(upgraded.identity.serial == "0123456789abcdef"
-            && upgraded.identity.ethernetMac == earlierMac);
-    require(upgraded.identity.bluetoothAddress && upgraded.identity.bluetoothSalt);
-    require(android::validBluetoothAddress(*upgraded.identity.bluetoothAddress));
-    require(android::validBluetoothSalt(*upgraded.identity.bluetoothSalt));
-    require(android::readIdentityFile(file) == upgraded.identity);
-    const auto text = readText(file);
-    require(text.find("\"schema\": 2") != std::string::npos
-            && text.find("\"serialno\": \"0123456789abcdef\"") != std::string::npos
-            && text.find("\"ethernet_mac\": \"02:aa:bb:cc:dd:ee\"") != std::string::npos);
-
-    // The next starts keep it, and a data disk this start made is a new
-    // installation with values of its own throughout.
-    const auto kept = resolveLocked(nothing, directory / "data.img", false);
-    require(kept.outcome == android::IdentityOutcome::kept && kept.identity == upgraded.identity);
-    require(readText(file) == text);
-    const auto anew = resolveLocked(nothing, directory / "data.img", true);
-    require(anew.outcome == android::IdentityOutcome::created);
-    require(anew.identity.serial != upgraded.identity.serial
-            && anew.identity.ethernetMac != upgraded.identity.ethernetMac
-            && anew.identity.bluetoothAddress != upgraded.identity.bluetoothAddress
-            && anew.identity.bluetoothSalt != upgraded.identity.bluetoothSalt);
-
-    // What the runtime hands to a guest is the identity request's own: the two
-    // values the guest is given, with no Bluetooth member.
-    require(identityRequest(nothing, directory / "data.img").stated
-            == android::InstallationIdentity {});
-}
-
 } // namespace
 
 int main()
@@ -247,8 +162,6 @@ int main()
         { "a-request-that-states-nothing-states-no-value", aRequestThatStatesNothingStatesNoValue },
         { "a-value-that-is-not-one-is-invalid-and-never-guessed", aValueThatIsNotOneIsInvalidAndNeverGuessed },
         { "the-file-beside-the-data-disk-is-the-installations-identity", theFileBesideTheDataDiskIsTheInstallationsIdentity },
-        { "an-installation-of-an-earlier-version-gains-the-bluetooth-values-and-keeps-its-others",
-          anInstallationOfAnEarlierVersionGainsTheBluetoothValuesAndKeepsItsOthers },
     };
     return uml::testing::runNamedTests(tests);
 }

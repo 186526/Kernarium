@@ -15,32 +15,23 @@
 #include <string_view>
 
 /* What tells one installation of the Android guest from another: the serial
- * number the guest reads as ro.serialno and the hardware address of its eth0,
- * and the two values of its Bluetooth identity (the controller's own address,
- * and the salt its peers' addresses are derived from). All are chosen at
- * random once for an installation and kept beside the instance's data disk, in
- * a small file the host owns, so they follow the data disk through an image
- * update, a storage resize, a snapshot restore and the guest's own factory
- * reset, and go with it when the instance is erased.
+ * number the guest reads as ro.serialno and the hardware address of its eth0.
+ * Both are chosen at random once for an installation and kept beside the
+ * instance's data disk, in a small file the host owns, so they follow the data
+ * disk through an image update, a storage resize, a snapshot restore and the
+ * guest's own factory reset, and go with it when the instance is erased.
  *
  * The host's own messages never contain the values, and they are not a tracked
  * fixture: a test makes its own. What the guest itself reports (an Android bug
- * report, the kernel's echo of its command line in the console) carries the
- * serial number and the eth0 address as on any Android device. They reach the
- * guest as the kernel argument `androidboot.serialno=` (readKernelCommandLine
- * drops the release's own) and as the hardware address the user network gives
- * eth0. The guest's Wi-Fi address is derived from the eth0 address by the
- * guest's own network setup tool and is not stored here. The Bluetooth values
- * reach the guest by no argument: the Bluetooth controller is the application's
- * (its address is what the guest reads from the controller, and the salt never
- * leaves the host), and this file is where it keeps both. */
+ * report, the kernel's echo of its command line in the console) carries them as
+ * on any Android device. They reach the guest as the kernel argument
+ * `androidboot.serialno=` (readKernelCommandLine drops the release's own) and
+ * as the hardware address the user network gives eth0. The guest's Wi-Fi
+ * address is derived from the eth0 address by the guest's own network setup
+ * tool and is not stored here. */
 namespace uml::android {
 
 using MacAddress = std::array<std::uint8_t, 6>;
-
-/* The random bytes the Bluetooth peers' addresses are derived from, as the
- * file keeps them in 64 hexadecimal digits. */
-using BluetoothSalt = std::array<std::uint8_t, 32>;
 
 /* The identity file's name; it sits in the directory of the data disk. */
 inline constexpr std::string_view identityFileName{"identity.json"};
@@ -67,14 +58,10 @@ inline constexpr std::array<std::uint8_t, 5> routerMacPrefix{
 /* What a launcher resolved for one run: the serial number for the kernel
  * command line and the address for eth0. A member that is empty leaves the
  * guest with what it has without one (the release's serial, the user
- * network's default address). The Bluetooth members are for the application's
- * controller alone and no launcher passes them on; a run that states values
- * has none. */
+ * network's default address). */
 struct InstallationIdentity {
 	std::optional<std::string> serial;
 	std::optional<MacAddress> ethernetMac;
-	std::optional<MacAddress> bluetoothAddress = std::nullopt;
-	std::optional<BluetoothSalt> bluetoothSalt = std::nullopt;
 
 	bool operator==(const InstallationIdentity &) const = default;
 };
@@ -89,20 +76,6 @@ struct InstallationIdentity {
  * default, the legacy Wi-Fi address or an address of the user network's router
  * and servers (routerMacPrefix). */
 [[nodiscard]] bool validEthernetMac(const MacAddress &mac) noexcept;
-
-/* Whether `mac` can be the Bluetooth controller's address: unicast, locally
- * administered, and not 02:00:00:00:00:00 (the platform's "no address"
- * value). */
-[[nodiscard]] bool validBluetoothAddress(const MacAddress &mac) noexcept;
-
-/* Whether `salt` can be the Bluetooth salt: not all zero. */
-[[nodiscard]] bool validBluetoothSalt(const BluetoothSalt &salt) noexcept;
-
-/* The salt as the file spells it (64 digits `0-9a-f`), and the salt in such a
- * text (either case), or empty when the text is anything else. */
-[[nodiscard]] std::string formatBluetoothSalt(const BluetoothSalt &salt);
-[[nodiscard]] std::optional<BluetoothSalt> parseBluetoothSalt(
-	std::string_view text) noexcept;
 
 /* `aa:bb:cc:dd:ee:ff`, lower case. */
 [[nodiscard]] std::string formatMac(const MacAddress &mac);
@@ -119,25 +92,16 @@ void systemRandom(std::span<std::uint8_t> bytes);
 
 /* A new identity: a serial number of 16 digits `0-9a-f` (64 random bits) and a
  * locally administered unicast address of 46 random bits that validEthernetMac
- * accepts, then (see generateBluetoothIdentity) the Bluetooth values. */
+ * accepts. */
 [[nodiscard]] InstallationIdentity generateIdentity(const RandomFill &random);
-
-/* Sets the Bluetooth members of `identity`: a locally administered unicast
- * address of 46 random bits that validBluetoothAddress accepts, and a salt of
- * 256 random bits that is not all zero. The other members are left as they are.
- * Throws std::runtime_error when the source gives no usable values. */
-void generateBluetoothIdentity(InstallationIdentity &identity,
-			       const RandomFill &random);
 
 /* The identity file's content, or empty when `file` does not exist. The file
  * is opened once, without following a link and without waiting for a writer,
  * and what is read is the opened file: a name that is replaced meanwhile is
  * not read through. Throws std::invalid_argument for a file that is not a
- * valid identity (a regular file of at most 4096 bytes; schema 2 with exactly
- * the five members, or schema 1 with exactly the three that the file had
- * before the Bluetooth values, whose identity then has no Bluetooth member;
- * valid values; a link, a pipe, a directory and a file cut short are not) and
- * std::system_error when it cannot be read. */
+ * valid identity (a regular file of at most 4096 bytes, schema 1, exactly the
+ * three members, valid values; a link, a pipe, a directory and a file cut
+ * short are not) and std::system_error when it cannot be read. */
 [[nodiscard]] std::optional<InstallationIdentity> readIdentityFile(
 	const std::filesystem::path &file);
 
@@ -146,11 +110,9 @@ void generateBluetoothIdentity(InstallationIdentity &identity,
 [[nodiscard]] InstallationIdentity readIdentityDescriptor(
 	int descriptor, const std::filesystem::path &name);
 
-/* Replaces `file` with `identity`, which must hold all four members valid (the
- * file is always written as schema 2): the new content is written beside it
- * under a name of its own, flushed and renamed over it. Throws
- * std::invalid_argument for an identity that is not one and
- * std::system_error. */
+/* Replaces `file` with `identity`, which must hold both members valid: the
+ * new content is written beside it under a name of its own, flushed and
+ * renamed over it. Throws std::system_error. */
 void writeIdentityFile(const std::filesystem::path &file,
 		       const InstallationIdentity &identity);
 
@@ -223,12 +185,7 @@ enum class IdentityOutcome {
 	created,
 	/* A new identity, written over a file that was not a valid one. */
 	replaced,
-	/* The file's identity, which was a schema 1 file without the Bluetooth
-	 * values, with new ones: the file is written again as schema 2, and the
-	 * serial number and the address of eth0 are what they were. */
-	upgraded,
-	/* A new identity (or the Bluetooth values of an old one) that could not be
-	 * written, used for this start only. */
+	/* A new identity that could not be written, used for this start only. */
 	unsaved,
 };
 
@@ -238,8 +195,7 @@ struct ResolvedIdentity {
 };
 
 /* The identity this start gives the guest. A stated value wins and touches no
- * file. Otherwise the file decides: its identity is kept (an older file gains
- * the Bluetooth values and keeps its other two), and a new one is
+ * file. Otherwise the file decides: its identity is kept, and a new one is
  * written when the file is absent or invalid, or the data disk is new. Under
  * the installation's lock the first start to find no identity makes it and
  * every other start reads that one. A file that cannot be written, or a lock

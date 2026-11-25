@@ -179,7 +179,11 @@ set_property(TARGET KernariumRuntime APPEND PROPERTY LINK_DEPENDS
 # the kernel series the framework is named for. The bundle version is the
 # loader ABI version the application checks before it loads a runtime, so it
 # moves exactly when the application and a runtime stop being interchangeable.
-# CMake fills the template from the MACOSX_FRAMEWORK_ properties below.
+# CMake fills the template from the MACOSX_FRAMEWORK_ properties below. The
+# header is read at configure time, so a change of its number configures again:
+# a build that only compiled would leave the bundle version behind.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/KernariumRuntime.h")
 file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/KernariumRuntime.h"
     _kernarium_api_line
     REGEX "^#define KERNARIUM_RUNTIME_API_VERSION [0-9]+U$")

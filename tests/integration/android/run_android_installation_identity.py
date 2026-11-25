@@ -5,19 +5,15 @@
 Every installation (one instance directory, one data disk) gives the guest its
 own serial number and its own eth0 address instead of the release's fixed ones;
 the host keeps them in `identity.json` beside the data disk
-(darwin/device/block/android_identity.hpp), with the two values of the
-installation's Bluetooth identity, which the guest is never given. The guest is
-the release started with the macOS launcher (tools/boot_android.py), and the
-runner checks that:
+(darwin/device/block/android_identity.hpp). The guest is the release started
+with the macOS launcher (tools/boot_android.py), and the runner checks that:
 
-- the file exists, is private to its owner, holds the five members of schema 2
-  (the Bluetooth address and salt among them, valid), and the guest's
-  `ro.serialno`, `ro.boot.serialno` and eth0 address are the file's, not the
-  release's `umlandroid17` or the user network's default address, and the
-  kernel's command line carries one serial number, the file's (the release's own
-  token stays in the image as the fallback of a launch that states no serial
-  number, and the launcher drops it when it states one) and neither Bluetooth
-  value;
+- the file exists, is private to its owner, and the guest's `ro.serialno`,
+  `ro.boot.serialno` and eth0 address are the file's, not the release's
+  `umlandroid17` or the user network's default address, and the kernel's command
+  line carries one serial number, the file's (the release's own token stays in
+  the image as the fallback of a launch that states no serial number, and the
+  launcher drops it when it states one);
 - eth0 is configured and the host reaches adbd through it, so the user network
   answers the guest under its own address;
 - a guest reboot (the restart loop passes the address on) and a new launch of
@@ -110,8 +106,6 @@ STOP_SECONDS = 120
 SETTLE_SECONDS = 60
 TERMINATION_SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
 MAC_PATTERN = re.compile(r"^[0-9a-f]{2}(:[0-9a-f]{2}){5}$")
-BLUETOOTH_SALT_PATTERN = re.compile(r"^[0-9a-f]{64}$")
-IDENTITY_MEMBERS = {"schema", "serialno", "ethernet_mac", "bluetooth_address", "bluetooth_salt"}
 ANY_MAC = re.compile(r"(?i)(?<![0-9a-z])(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}(?![0-9a-z])")
 SERIAL_ASSIGNMENT = re.compile(r"(?i)(serialno\W{0,4})[0-9a-z]{6,20}")
 KEY_ASSIGNMENT = re.compile(r"(?i)(adb_key\]?\s*[=:]\s*\[?)[^\s\]\"']+")
@@ -133,14 +127,13 @@ def mask(text: str, known: tuple[str, ...] = ()) -> str:
 
 
 def known_values(instances: list[pathlib.Path], probes: "Probes | None" = None) -> tuple[str, ...]:
-    """The serial numbers, addresses and Bluetooth salts of the identity files that exist, best
-    effort, and the values the run put on the kernel command line itself."""
+    """The serial numbers and addresses of the identity files that exist, best effort, and the
+    values the run put on the kernel command line itself."""
     values: list[str] = [probes.key, probes.control] if probes else []
     for instance in instances:
         try:
             members = json.loads((instance / IDENTITY_FILE).read_text())
-            values += [str(members.get(name, ""))
-                       for name in ("serialno", "ethernet_mac", "bluetooth_address", "bluetooth_salt")]
+            values += [str(members.get("serialno", "")), str(members.get("ethernet_mac", ""))]
         except (OSError, ValueError, AttributeError):
             pass
     return tuple(values)
@@ -314,15 +307,8 @@ def read_identity_file(instance: pathlib.Path) -> tuple[bytes, dict]:
         members = json.loads(content)
     except ValueError as problem:
         raise Failure(f"{IDENTITY_FILE} is not JSON: {problem}") from problem
-    if not isinstance(members, dict) or set(members) != IDENTITY_MEMBERS or members["schema"] != 2:
-        raise Failure(f"{IDENTITY_FILE} has other members than schema 2's")
-    address = members["bluetooth_address"]
-    if (not isinstance(address, str) or not MAC_PATTERN.match(address)
-            or int(address[:2], 16) & 3 != 2 or address == "02:00:00:00:00:00"):
-        raise Failure(f"{IDENTITY_FILE}'s Bluetooth address is not a locally administered unicast address")
-    salt = members["bluetooth_salt"]
-    if not isinstance(salt, str) or not BLUETOOTH_SALT_PATTERN.match(salt) or set(salt) == {"0"}:
-        raise Failure(f"{IDENTITY_FILE}'s Bluetooth salt is not 64 hexadecimal digits that are not all zero")
+    if set(members) != {"schema", "serialno", "ethernet_mac"} or members["schema"] != 1:
+        raise Failure(f"{IDENTITY_FILE} has other members than schema 1's")
     return content, members
 
 
@@ -337,14 +323,10 @@ def check_guest_matches_file(device: Device, instance: pathlib.Path) -> Identity
     if guest.serial == LEGACY_SERIAL:
         raise Failure("the guest kept the release's fixed serial number")
     # The release's own serial number is dropped from the command line, so the guest is given one.
-    command_line = device.shell("cat /proc/cmdline")
-    arguments = [token for token in command_line.split() if token.startswith("androidboot.serialno=")]
+    arguments = [token for token in device.shell("cat /proc/cmdline").split()
+                 if token.startswith("androidboot.serialno=")]
     if arguments != [f"androidboot.serialno={members['serialno']}"]:
         raise Failure("the kernel command line does not carry exactly the installation's serial number")
-    # The Bluetooth values are the host's: no argument gives them to the guest.
-    for name in ("bluetooth_address", "bluetooth_salt"):
-        if members[name].lower() in command_line.lower():
-            raise Failure(f"the kernel command line carries the identity file's {name}")
     if not MAC_PATTERN.match(guest.ethernet) or guest.ethernet != members["ethernet_mac"]:
         raise Failure("eth0's address is not the identity file's")
     if guest.ethernet == DEFAULT_ETHERNET_MAC:
