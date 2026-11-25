@@ -208,15 +208,26 @@ def release_claim_problems() -> list[str]:
     with zipfile.ZipFile(jar, "w") as archive:
         archive.writestr("classes.dex", b"dex\n035\0Lcom/kernarium/media/Main;")
     wrapper = read(MODULE / "kernarium_media").encode()
-    for mode, accepted in ((0, True), (0o100755, True), (0o755, True), (0o100644, False), (0o100750, False),
-                           (0o100700, False), (0o100751, False)):
+    # The mode that the image gives the command is the partition's filesystem config's, whatever the staged file's mode is:
+    # the shell user is neither the owner nor in the group, so everyone must be able to read and run it.
+    other = "system_ext/bin/other 0 2000 600 capabilities=0x0\n"
+    for line, accepted in (("755", True), ("0755", True), ("775", True), ("555", True), ("644", False), ("750", False),
+                           ("700", False), ("751", False), ("640", False), (None, False)):
+        config = other + ("" if line is None else f"system_ext/bin/kernarium_media 0 2000 {line} capabilities=0x0\n")
         try:
-            verifier.check_media_command(wrapper, jar.getvalue(), set(), mode)
+            verifier.check_media_command(wrapper, jar.getvalue(), set(), config)
             runs = True
         except BaseException as stop:  # noqa: BLE001  (the verifier's failure ends the run, whatever its type)
             runs = False if "could not run it" in str(stop) else None
         if runs is None or runs != accepted:
-            problems.append(f"the verifier {'refuses' if accepted else 'accepts'} a wrapper of mode {mode:o}")
+            problems.append(f"the verifier {'refuses' if accepted else 'accepts'} the config line {line} for the command")
+    # Two lines that name the command are two modes: the worse one decides.
+    twice = other + "system_ext/bin/kernarium_media 0 2000 755 capabilities=0x0\nsystem_ext/bin/kernarium_media 0 2000 640 capabilities=0x0\n"
+    try:
+        verifier.check_media_command(wrapper, jar.getvalue(), set(), twice)
+        problems.append("the verifier accepts a config that gives the command a mode of 640 as well as 755")
+    except BaseException:  # noqa: BLE001
+        pass
     return problems
 
 
