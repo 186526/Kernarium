@@ -1461,6 +1461,43 @@ packages, install times and processes, and `android17-oldapp-switch-command`
 (tooling; skipped without a JDK) runs the command's rule, listing, cleanup,
 lock file (on real files), writes and exit statuses on a plain JVM; the Android
 calls need a built image.
+`android-media-bridge` (integration) registers when
+`UML_ANDROID_MEDIA_BRIDGE_RELEASE` names a release built with the media reader
+tool ([README](../android/lineage-24/README.md#media-sessions)): as the adb shell
+user, `kernarium_media` and its jar are in the image, `ro.kernarium.media_bridge`
+is 1, bad command lines give status 64 and a version it does not speak status 2, and
+the stream it writes is read by the runner's own decoder
+(`media_bridge_wire.py`, written from the header of the golden file, which the
+tool's JVM test and the host read too) and judged frame by frame: HELLO first,
+serials in order, a picture right before the NOW that names it, every bound of the
+header, and the rates. With no session the tool says so once and then stays quiet,
+and the end of the host's side of the stream ends it with status 0 and no process
+left; every `refuse-tool` vector of the golden file ends it with status 2, one line on
+standard error and no frame after it, a frame of an unknown type and a command split
+over three writes are handled, every command with no session is answered as the
+header says, a burst of 40 is answered in order with the excess failed, no
+`avc: denied` of the shell domain follows from the tool, and the tool's process is
+measured (its Rss, Pss and private dirty memory, and the ceiling of its Java heap
+against a cap that its wrapper claims, which fails when the runtime's own options win;
+the wrapper claims none). With the image's music app
+(`--player-package`) the runner writes three MP3 files (an ID3 tag, a picture and
+silent frames, no codec needed), has the media store index them, plays one by
+driving the app's screen, and checks that the first NOW of the session names the
+package and the tags exactly, music and local playback, a duration near the
+file's and actions that offer pause, that the stream then settles and stays quiet,
+that pause, play, toggle, seek, next, previous, skip forward and backward and stop
+are answered as the actions allow and change the session as the NOW and
+`dumpsys media_session` show, that a command for any other name changes
+nothing, and that the end of the session is reported. Not automated: a suspended
+guest and the host client's own handling (the host's tests). `--no-player` runs
+the steps that need no session. `android17-media-bridge` (tooling; skipped without a
+JDK) runs the tool's logic on a plain JVM against the golden frames and
+a scripted platform, with each rule removed one at a time, and runs the platform
+glue against stand-ins that script the sessions, their fields and their callbacks,
+and holds the version the product claims to the tool's, the golden file's and the
+publisher's; `android17-media-bridge-runner` (tooling) holds the runner's
+decoder to every vector of the golden file and runs its steps against a stand-in
+tool over real pipes, with one rule removed at a time.
 `android-app-shortcuts` (integration) registers when
 `UML_ANDROID_APP_SHORTCUTS_RELEASE` names a release built with the launcher-application
 command ([README](../android/lineage-24/README.md#launcher-applications)): as the adb shell
