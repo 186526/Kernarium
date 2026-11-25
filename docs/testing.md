@@ -356,10 +356,13 @@ descriptor parser, and the stream and session on a fake relay; the Bluetooth
 controller (`Bluetooth*Tests`): its stream's wire against that directory's
 Bluetooth frames, the answer of every HCI command it handles (and that the
 Supported Commands bitmap lists exactly those), its event masks, accept list,
-connections, credits and advertising reports on a scripted layer below it, each
-bound of `BluetoothLimits` exceeded and each violation's close, its memory
-ceiling with every bound full, and a seeded run of random frames that must
-not trap; the session
+connections, credits and advertising reports on a scripted layer below it, the
+layer's contract (a layer that calls back from inside its own calls, stale
+attempts, back-pressure), each bound of `BluetoothLimits` exceeded and each
+violation's close, its memory ceiling with every bound full, and seeded runs
+of random frames, of a stack-like guest against a radio, and of hostile bytes
+against a layer that breaks the contract, none of which may trap or break an
+invariant; the session
 record's stall, network, storage and camera slots (a camera's mounting and
 connection lines and its failed stills) against the golden slots there, which
 `runtime-stall-record` and `runtime-session-record` check the runtime's writers
