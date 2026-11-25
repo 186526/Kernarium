@@ -128,6 +128,10 @@ public final class PauseController {
     /// What the host knows of Android's media, updated by `mediaSessionDidChange`
     /// and `audioEvent`.
     public var mediaState: MediaState { machine.media }
+    /// Runs on the main actor after an input changed what the host knows of
+    /// the media or the phase, once its effects were carried out: whoever
+    /// shows the media (the Now Playing card) takes the new state from here.
+    public var onMediaChanged: (@MainActor () -> Void)?
     /// What the rule says now, over the state the host has read.
     public var mediaVerdict: MediaVerdict {
         guard let media else { return .refuse(.noSession) }
@@ -323,9 +327,14 @@ public final class PauseController {
     /// It reaches the session the card names, and only if the session offers
     /// it. A command to a guest that paused in the background resumes the guest
     /// first; a pause or a stop to one that is paused is already done.
-    public func remoteCommand(_ command: RemoteCommand) {
+    ///
+    /// `card` is the card iOS gave the command for. A command whose card is no
+    /// longer the selected session of this run (another session became current
+    /// while the command waited its turn) reaches nobody; one with no card is
+    /// for whatever is selected.
+    public func remoteCommand(_ command: RemoteCommand, for card: RemoteCardBinding? = nil) {
         guard media != nil else { return }
-        feed(.remote(command))
+        feed(.remote(command, card: card))
     }
 
     // MARK: Carrying out
@@ -342,11 +351,13 @@ public final class PauseController {
         queued.append((input, media?.now() ?? 0))
         guard !draining else { return }
         draining = true
-        defer { draining = false }
+        let before = (machine.media, machine.phase)
         while !queued.isEmpty {
             let next = queued.removeFirst()
             step(next.input, at: next.now)
         }
+        draining = false
+        if machine.media != before.0 || machine.phase != before.1 { onMediaChanged?() }
     }
 
     private func environment(for input: BackgroundMediaMachine.Input) -> BackgroundMediaMachine.Environment {

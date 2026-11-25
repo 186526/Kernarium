@@ -65,6 +65,9 @@ struct Ghost {
     var live = false
     var frame: GhostFrame?
     var renewedAt = -1e9
+    /// When the guest last told its session: nil until it does, and again
+    /// once the guest is suspended.
+    var readAt: Double?
     var outputRunning = false
     var stoppedAt = -1e9
     /// When a stream stopped (not released) and so still sounds for a moment.
@@ -91,6 +94,10 @@ struct Ghost {
     var cardPackage: String?
     var cardAt = -1e9
     var debts: [Debt] = []
+    /// The session that an interruption or a route loss was sent a Pause for,
+    /// and that has gone on playing since: the Pause went out, and nothing
+    /// says it was obeyed.
+    var askedEnd: String?
     /// The session an interruption that paused it still holds (its claim and
     /// its card stand for as long as the interruption does), and whether the
     /// interruption ended advising to resume while it held it.
@@ -102,6 +109,8 @@ struct Ghost {
 
     static let duration = 3_600_000.0
     static let soundWindow = 3.0
+    /// How long what the guest last told of its session stands.
+    static let readingLifetime = 40.0
     static let cardRetention = 600.0
     /// How old the end of an interruption may be when its Play is sent.
     static let recoveryAge = 5.0
@@ -154,6 +163,16 @@ struct Ghost {
         guard live, let frame, frame.playing, !silent else { return false }
         return outputRunning || now - windowFrom <= Self.soundWindow
     }
+
+    /// Whether the guest told its session within the reading's lifetime.
+    func readingStands(at now: Double) -> Bool {
+        guard let readAt else { return false }
+        return now - readAt <= Self.readingLifetime
+    }
+
+    /// Whether the rule keeps the guest running at `now`: sound reaches the
+    /// output of the session that plays, on a reading that stands.
+    func keeps(at now: Double) -> Bool { sounds(at: now) && readingStands(at: now) }
 
     /// Whether the session `package` still has its card at `now`.
     func cardKept(for package: String, at now: Double) -> Bool {
@@ -224,8 +243,11 @@ extension Sim {
                 ghost.held = ghost.personPaused ? nil : frame.package
             } else if wasLive, before.env.mode == .media, before.ghost.pausable(at: before.now), let frame = ghost.frame {
                 // A session that offers no Pause is paused by the quiesce of a
-                // guest behind the edge; it is held all the same.
+                // guest behind the edge; it is held all the same. In front
+                // nothing could be sent, and the host wants it ended: the
+                // next edge keeps nothing that still plays under the call.
                 ghost.held = ghost.personPaused ? nil : frame.package
+                if case .foreground(.awake, .none) = before.machine.run { ghost.askedEnd = frame.package }
             } else {
                 // An interruption that overtakes an end still waiting inherits
                 // its claim; one that begins with nothing to pause has none.
@@ -290,11 +312,13 @@ extension Sim {
                     personDebt(mode: before.env.mode, stop: false, audible: liveBefore)
                 }
             } else {
+                ghost.askedEnd = nil
                 ghost.personPaused = false
                 ghost.userPlay = wasLive && !before.front
                 ghost.debts.removeAll()
             }
         case .some(.cmdPlay):
+            ghost.askedEnd = nil
             ghost.personPaused = false
             ghost.userPlay = wasLive && !before.front
             ghost.debts.removeAll()
@@ -335,6 +359,7 @@ extension Sim {
             ghost.renewedAt = -1e9
             ghost.stoppedAt = -1e9
             ghost.windowFrom = -1e9
+            ghost.readAt = nil
         }
         let moves = Self.audible(self) && ghost.frame.map { $0.rate != 0 } == true
             && ghost.outputRunning && !ghost.silent && ghost.anchorMs != nil
@@ -375,9 +400,14 @@ extension Sim {
                     fail("I4: \(op) to \(package), which asked for the other")
                 }
                 observed.paused = true
+                if asked.contains(where: { $0.kind != .person }) { ghost.askedEnd = package }
                 ghost.debts.removeAll { $0.package == package }
+            case .dispatch(.play, let package):
+                // A Play the host sends answers the Pause it asked for.
+                if ghost.askedEnd == package { ghost.askedEnd = nil }
             case .quiesce, .beginSpacePauser:
                 observed.paused = true
+                ghost.askedEnd = nil
                 ghost.debts.removeAll()
                 ghost.playSent = nil
                 // The guest that is suspended takes nothing more from its wake.
@@ -396,7 +426,9 @@ extension Sim {
 
     mutating func ghostFrame(_ ev: Ev, live: Bool) {
         let frame = Frames.of(ev)!
+        ghost.readAt = now
         guard let session = frame.session else {
+            ghost.askedEnd = nil
             ghost.frame = nil
             ghost.anchorMs = nil
             ghost.renewedAt = -1e9
@@ -436,6 +468,11 @@ extension Sim {
             if ghost.beganSinceStart { ghost.selectedOtherSinceBegan = true }
         }
         ghost.debts.removeAll { $0.package == new.package && (!new.playing || !(old?.playing ?? false)) }
+        // A session that no longer plays, another one, or one that plays
+        // afresh, answered the Pause.
+        if let asked = ghost.askedEnd, asked != new.package || !new.playing || !(old?.playing ?? false) {
+            ghost.askedEnd = nil
+        }
         ghost.frame = new
         if session.positionMs < 0 {
             ghost.anchorMs = nil
