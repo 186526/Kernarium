@@ -374,3 +374,29 @@ struct BluetoothBridgeSeamTests {
         _ = link
     }
 }
+
+// MARK: Work started from the pump
+
+extension BluetoothBridgeSeamTests {
+    @Test func aRadioThatDisconnectsFromInsideAQueryOfWorkStartedByThePumpIsHeardAfterTheCallReturns() {
+        let (rig, link, _) = box()
+        discover(rig, link)
+        rig.radio.latency = 100 * BluetoothLimits.nanosecondsPerMillisecond
+        // A read is served by the radio and a write request waits behind it; when the read's response is taken,
+        // the pump starts the write, which asks the radio how much it writes at once.
+        rig.sendPDU(link.handle, channel: 4, [0x0a] + rig.le(Box.readable))
+        rig.sendPDU(link.handle, channel: 4, [0x12] + rig.le(Box.writable) + [1])
+        var linksSeenInsideTheQuery: Int?
+        let peer = link.key
+        rig.radio.onMaximumWriteLength = { [unowned rig] _ in
+            rig.radio.onMaximumWriteLength = nil
+            rig.radio.deliverDisconnected(peer, .connectionTimeout)
+            linksSeenInsideTheQuery = rig.bridge.linkCount
+        }
+        rig.advance(milliseconds: 300)
+        // The event was said from inside the bridge's own call: it waited until the call returned, then ended the link.
+        #expect(linksSeenInsideTheQuery == 1)
+        #expect(rig.bridge.linkCount == 0)
+        #expect(BridgeRig.disconnections(rig.takeEvents()).map(\.1) == [0x08])
+    }
+}

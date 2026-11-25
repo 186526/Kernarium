@@ -213,6 +213,8 @@ public final class ScriptedRadio: BluetoothRadio {
     public var deliverInline = false
     /// The advertisement interval of a present peripheral while the radio scans.
     public var advertisingInterval: UInt64 = 100 * BluetoothLimits.nanosecondsPerMillisecond
+    /// Called at the start of every `maximumWriteLength` query, for a test that makes the radio talk from inside one.
+    public var onMaximumWriteLength: ((PeerKey) -> Void)?
     public private(set) var scanning = false
     public private(set) var allowingDuplicates = false
 
@@ -543,6 +545,8 @@ public final class ScriptedRadio: BluetoothRadio {
     }
 
     public func maximumWriteLength(_ peer: PeerKey, withResponse: Bool) -> Int {
+        // A radio that talks from inside a query (a test sets this to make it say something there).
+        onMaximumWriteLength?(peer)
         guard let peripheral = peripherals[peer] else { return 0 }
         return withResponse ? peripheral.maximumWriteWithResponse : peripheral.maximumWriteWithoutResponse
     }

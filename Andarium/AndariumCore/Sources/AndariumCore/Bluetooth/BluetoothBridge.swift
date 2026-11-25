@@ -191,7 +191,12 @@ public final class BluetoothBridge: HciLinkLayer, BluetoothRadioEvents {
         guard !flushing, depth == 0 else { return scheduleFlush() }
         flushing = true
         defer { flushing = false }
-        while !outbox.isEmpty { outbox.removeFirst()() }
+        // Each piece of posted work runs as a call of the bridge: a radio that answers from inside what the work
+        // asks of it is heard after the work has returned, as for the controller's own calls.
+        while !outbox.isEmpty {
+            let work = outbox.removeFirst()
+            entry { work() }
+        }
     }
 
     /// Runs `work` from `post`: never inside a call of the controller or the bridge.
@@ -792,23 +797,36 @@ final class BridgeLink: AttServerHost {
 
     // MARK: AttServerHost
 
-    func attRead(_ id: AttributeID) { bridge.radioCall { $0.read(peer, id) } }
+    // The radio is asked nothing for a link that has ended: work that was under way when it ended finds it closed.
+    func attRead(_ id: AttributeID) {
+        guard open else { return }
+        bridge.radioCall { $0.read(peer, id) }
+    }
 
     func attWrite(_ id: AttributeID, _ value: [UInt8], withResponse: Bool) {
+        guard open else { return }
         bridge.radioCall { $0.write(peer, id, value, withResponse: withResponse) }
     }
 
-    func attSetNotify(_ id: AttributeID, _ on: Bool) { bridge.radioCall { $0.setNotify(peer, id, on) } }
+    func attSetNotify(_ id: AttributeID, _ on: Bool) {
+        guard open else { return }
+        bridge.radioCall { $0.setNotify(peer, id, on) }
+    }
 
-    func attDiscover() -> RadioOperation { bridge.discover(peer) }
+    func attDiscover() -> RadioOperation {
+        guard open else { return RadioOperation(raw: 0) }
+        return bridge.discover(peer)
+    }
 
     var attCanWriteWithoutResponse: Bool {
+        guard open else { return false }
         var can = false
         bridge.radioCall { can = $0.canSendWriteWithoutResponse(peer) }
         return can
     }
 
     func attMaximumWriteLength(withResponse: Bool) -> Int {
+        guard open else { return 0 }
         var length = 0
         bridge.radioCall { length = $0.maximumWriteLength(peer, withResponse: withResponse) }
         return length
