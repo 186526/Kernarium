@@ -153,7 +153,10 @@ returns promptly.
   device reset ends the stream the way the guest would: `stopped` if it ran,
   then `released` if it had been prepared.
 - `silent` is said once when the guest has given a running stream 60 s of
-  digital silence, in frames. The count is the output's, not a stream's: it
+  digital silence, in frames, or nothing at all for 60 s of the host's clock
+  while it ran (a period covers its own length of the stream's time, up to the
+  buffer; time stopped, released, prepared or held by the host counts for
+  nothing). The count is the output's, not a stream's: it
   accumulates across streams, so a stream that is stopped, released and opened
   again does not restart it. A period counts when it reaches a running stream,
   at its acceptance, whatever the output does with it afterwards; the periods
