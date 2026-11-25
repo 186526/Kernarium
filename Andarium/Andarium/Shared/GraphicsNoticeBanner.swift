@@ -42,11 +42,12 @@ struct GraphicsNoticeBanner: View {
 }
 
 /// The banners over the top of the session when the model has a notice to
-/// show: iOS denying Andarium the network, the guest's graphics memory, the
-/// lowered frame rate, the camera (paused for other apps sharing the
-/// screen, or off when the guest opens it) and the location (Android asked
-/// for it while Location is off, and the confirmation after Turn On), one
-/// below the other in that order, below the statistics capsule when that is up. The stack is one column at the
+/// show: iOS denying Andarium the network, the guest's graphics memory, Android
+/// keeping to the safe area, the lowered frame rate, the camera (paused for
+/// other apps sharing the screen, or off when the guest opens it) and the
+/// location (Android asked for it while Location is off, and the confirmation
+/// after Turn On), one below the other in that order, below the statistics
+/// capsule when that is up. The stack is one column at the
 /// top, each banner as wide as its words, clear of the side keys and the
 /// capsule.
 ///
@@ -64,8 +65,8 @@ struct SessionNoticesOverlay: View {
         let denial = model.networkDenialShowing
         let opening = model.androidApps.open.pending.flatMap { $0.stage == .opening || $0.stage == .launching ? $0.request : nil }
         let failure = model.androidApps.open.banner
-        let showing = denial != nil || model.graphicsNotice.isShowing || model.thermalNotice.isShowing
-            || model.cameraNoticeShowing || opening != nil || failure != nil
+        let showing = denial != nil || model.graphicsNotice.isShowing || model.edgesNoticeShowing
+            || model.thermalNotice.isShowing || model.cameraNoticeShowing || opening != nil || failure != nil
             || model.locationBanner != nil || model.locationConfirmationShowing
         NoticeColumn {
             column(denial: denial, opening: opening, failure: failure)
@@ -73,6 +74,7 @@ struct SessionNoticesOverlay: View {
         .padding(.top, showing ? StatsPlacement.noticeTop(statsShowing: model.session.showStats) : 0)
         .animation(.easeInOut(duration: 0.2), value: denial)
         .animation(.easeInOut(duration: 0.2), value: model.graphicsNotice.isShowing)
+        .animation(.easeInOut(duration: 0.2), value: model.edgesNoticeShowing)
         .animation(.easeInOut(duration: 0.2), value: model.thermalNotice.isShowing)
         .animation(.easeInOut(duration: 0.2), value: model.cameraNoticeKind)
         .animation(.easeInOut(duration: 0.2), value: model.locationBanner)
@@ -126,6 +128,10 @@ struct SessionNoticesOverlay: View {
             }
             if model.graphicsNotice.isShowing {
                 GraphicsNoticeBanner { model.dismissGraphicsNotice() }
+                    .transition(.move(edge: .top).combined(with: .opacity))
+            }
+            if let kind = model.edgesNoticeKind {
+                EdgesNoticeBanner(kind: kind) { model.dismissEdgesNotice() }
                     .transition(.move(edge: .top).combined(with: .opacity))
             }
             if model.thermalNotice.isShowing {

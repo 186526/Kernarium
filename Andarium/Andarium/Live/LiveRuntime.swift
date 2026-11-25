@@ -212,6 +212,12 @@ final class LiveRuntime: RuntimeDriver {
     private var observers: [NSObjectProtocol] = []
     /// Writes what the person sets, for the next launch.
     private let preferences: PreferenceKeeper
+    /// What Android is told of the screen's edges (`EdgesRuntime`), over the
+    /// guest's own adb shell.
+    private(set) lazy var edges = EdgesRuntime(model: model!, shell: { [weak self] command, limit in
+        guard let self else { throw CancellationError() }
+        return try await self.operations.shell(command, limit: limit)
+    })
 
     private var pending: PendingRun? { didSet { publishSnapshotActivity() } }
     /// Which start the preparation in hand belongs to: a start the person
@@ -708,6 +714,10 @@ final class LiveRuntime: RuntimeDriver {
         let dataGiB = storage.dataGiB(for: run.guest)
         reachedBootCompleted = false
         normalRun = run.mode == .normal
+        // Nothing Android was told in an earlier run stands, and the person's
+        // dismissal of the notice was for that run.
+        model?.edgesRunBegan()
+        edges.begin()
         beginPartialSweep()
         // The 120 Hz display is asked for at the start, for the size it boots
         // at, and the runtime decides once whether the run has it: the run
@@ -1198,6 +1208,7 @@ final class LiveRuntime: RuntimeDriver {
         if recoveryStarted { model.bootTracker.noteRecovery() }
         if bootCompleted {
             reachedBootCompleted = true
+            edges.androidIsUp()
             partialSweep?.guestBooted()
             updateThermal()
             updateGuestRotation()
@@ -1223,6 +1234,7 @@ final class LiveRuntime: RuntimeDriver {
         // The boot that follows is another one: it ends an update only by
         // reaching sys.boot_completed itself, and its console is read afresh.
         reachedBootCompleted = false
+        edges.begin()
         console?.restarted()
         // No import outlives the restart (the browser stops its transfer
         // below and the guest's adb connections end with it), so the files of
@@ -1253,6 +1265,7 @@ final class LiveRuntime: RuntimeDriver {
     private func finished(result: Int32) {
         partialSweep?.runEnded()
         partialSweep = nil
+        edges.end()
         normalRun = false
         runActive = false
         inputRunReady = false
@@ -1926,6 +1939,7 @@ final class LiveRuntime: RuntimeDriver {
         }
         guard let model else { return }
         model.applicationActive = true
+        edges.foreground()
         let free = freeSpace()
         model.host.freeStorageBytes = free
         // A guest paused for space waits for the person, who may have made

@@ -1,0 +1,246 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import Foundation
+
+// What the host tells Android of the screen's edges in one guest boot, and what it knows of what Android holds.
+// The state is this one value type; the application only runs the exchanges it hands out, one at a time, and tells
+// it what came back (`EdgesRuntime`). The rectangle the guest takes and the notice follow from it by pure rules
+// (`EdgesAreaRule`). The helper in the image answers an apply of the shape it already holds by verifying it only,
+// with no commit and no rate-limit cost, so one exchange is both the check and the repair.
+
+/// The host's state for telling Android the screen's edges, per guest boot.
+///
+/// - **Strict boot.** The guest starts in the safe area. Nothing is sent before Android is up (`androidIsUp`), and
+///   the guest takes more than the safe area only on an answer to a request of this boot.
+/// - **Triggers.** Android finishing its boot, a return to the foreground, and a settled change of the shape the
+///   scene needs or of the window's size each state the whole desired shape: one apply with a fresh id.
+/// - **One exchange at a time.** A trigger during one asks for exactly one follow-up, which is sent when the
+///   exchange ends, with the shape the scene needs then.
+/// - **An answer counts** only with the id of the request in flight in this boot (`finished(_:_:)`). A reply of
+///   another boot, an earlier request or another id changes nothing.
+/// - **What Android holds** (`held`) is what its last answer confirmed, and is forgotten by a failure, by a
+///   trigger whose need it or the exchange in flight does not cover, and by a start. A success that a trigger
+///   overtook moves it to the shape confirmed while something is held, and never raises what the guest takes.
+public struct EdgesLink: Equatable, Sendable {
+    /// What the boot's exchanges have come to.
+    public enum Outcome: Equatable, Sendable {
+        /// No exchange of this boot has ended.
+        case none
+        /// The last exchange was answered: Android holds `held`.
+        case told
+        /// The last exchange failed, and the failure is announced.
+        case failed
+    }
+
+    /// Why an exchange failed.
+    public enum Failure: Equatable, Sendable {
+        /// No final answer within the limit.
+        case timedOut(pendingSeen: Bool)
+        /// The user check found another user or profile.
+        case ineligible
+        /// The key could not be written.
+        case notWritten
+        /// Any other output or status.
+        case unexpected
+        /// adb could not be reached, or the connection ended with no result.
+        case unreachable
+        /// An answer for another request, or for a shape that is not the request's.
+        case mismatch
+        case refused(EdgesAnswer.Refusal)
+        case error(EdgesAnswer.Failure)
+
+        /// A scene change during the verification can bring this one, and nothing else: the verification found
+        /// the shape out of range for a display that changed under it.
+        var isSceneChange: Bool { self == .refused(.range) }
+
+        public var logText: String {
+            switch self {
+            case .timedOut(let pendingSeen): pendingSeen ? "no final answer" : "no answer"
+            case .ineligible: "ineligible"
+            case .notWritten: "not written"
+            case .unexpected: "unexpected result"
+            case .unreachable: "adb unreachable"
+            case .mismatch: "answer does not match the request"
+            case .refused(let reason): "refused:\(reason.rawValue)"
+            case .error(let failure): "error:\(failure.rawValue)"
+            }
+        }
+    }
+
+    /// One request of one boot: what the runtime runs, and what it brings back.
+    public struct Ticket: Equatable, Sendable {
+        public var boot: Int
+        public var request: EdgesRequest
+    }
+
+    /// What the shell returned: its exit status (nil for a stream that ended without one) and the bytes it
+    /// printed, or no result.
+    public enum Reply: Equatable, Sendable {
+        case shell(status: Int?, stdout: Data)
+        case unreachable
+    }
+
+    /// What `finished(_:_:)` came to, for the log and for the runtime.
+    public struct Finish: Equatable, Sendable {
+        /// The one follow-up exchange to run now: a trigger arrived during this one.
+        public var next: Ticket?
+        /// The failure the exchange ended with, overtaken or not; nil for an answer and for a reply that is not
+        /// the one in flight.
+        public var failure: Failure?
+    }
+
+    /// The guest boots since the process started, which a ticket carries.
+    public private(set) var boot = 0
+    /// Android has finished booting.
+    public private(set) var up = false
+    public private(set) var outcome = Outcome.none
+    /// What Android last confirmed it holds; nil is unknown.
+    public private(set) var held: EdgesPayload?
+    /// The exchange in flight.
+    public private(set) var sending: Ticket?
+    /// A trigger arrived during the exchange in flight.
+    public private(set) var again = false
+    /// The requests of this boot so far.
+    private var count = 0
+
+    public init() {}
+
+    // MARK: Events
+
+    /// A guest starts: at a launch, a restart in the process, and the end of a run. Nothing of an earlier boot
+    /// survives, and a reply that comes later carries the old boot and is ignored. The runtime ends the exchange
+    /// that runs.
+    public mutating func guestStarted() {
+        boot &+= 1
+        count = 0
+        up = false
+        outcome = .none
+        held = nil
+        sending = nil
+        again = false
+    }
+
+    /// Android has finished booting; `need` is what the scene needs told now.
+    @discardableResult
+    public mutating func androidIsUp(_ need: EdgesPayload?, makeID: () -> String = EdgesRequest.randomID) -> Ticket? {
+        guard !up else { return nil }
+        up = true
+        return request(need, makeID: makeID)
+    }
+
+    /// A return to the foreground, or a settled change of the shape the scene needs or of the window's size;
+    /// `need` is nil while the readings disagree.
+    @discardableResult
+    public mutating func trigger(_ need: EdgesPayload?, makeID: () -> String = EdgesRequest.randomID) -> Ticket? {
+        request(need, makeID: makeID)
+    }
+
+    private mutating func request(_ need: EdgesPayload?, makeID: () -> String) -> Ticket? {
+        // 1. Nothing before Android is up.
+        guard up else { return nil }
+        // 2. A trigger for a need that what Android holds does not cover, or that the exchange in flight does not
+        // cover (`covered`), forgets it: Android is about to be told another shape, and the old answer says nothing
+        // of that one. So Whole screen, once dropped, is not raised again by coverage before an answer to a check
+        // that came after the trigger: Android may have lost what was held, and the link can know no sooner.
+        if let need, !covered(need) { held = nil }
+        // 3. One exchange at a time; a trigger during one asks for exactly one follow-up, even with no need yet.
+        if sending != nil {
+            again = true
+            return nil
+        }
+        // 4. With no need, the settle that follows is a trigger.
+        guard let need else { return nil }
+        // 5. State the whole desired shape.
+        count += 1
+        guard let request = EdgesRequest(id: makeID(), generation: (count - 1) % 99999 + 1, mode: .apply, payload: need)
+        else { return nil }
+        let ticket = Ticket(boot: boot, request: request)
+        sending = ticket
+        return ticket
+    }
+
+    /// What `ticket` came to. Nothing happens unless it is the exchange in flight: this boot, this id.
+    @discardableResult
+    public mutating func finished(
+        _ ticket: Ticket, _ reply: Reply, need: EdgesPayload?, makeID: () -> String = EdgesRequest.randomID
+    ) -> Finish {
+        guard let flight = sending, flight == ticket else { return Finish(next: nil, failure: nil) }
+        let sent = flight.request.payload
+        sending = nil
+        let overtaken = again
+        again = false
+        let failure = Self.failure(of: reply, for: flight.request)
+        if overtaken {
+            // An overtaken result never raises. A success moves what is held to the shape it confirmed while
+            // something is held, so that a grant the new shape still covers stands (Android holds the shape just
+            // applied, and what covers the need is what counts), and creates none; a failure forgets it, and is
+            // announced unless a scene change can have caused it.
+            if failure == nil {
+                if held != nil { held = sent }
+            } else {
+                held = nil
+                if failure?.isSceneChange != true { outcome = .failed }
+            }
+        } else if failure == nil {
+            held = sent
+            outcome = .told
+        } else {
+            held = nil
+            outcome = .failed
+        }
+        let follow = overtaken ? request(need, makeID: makeID) : nil
+        return Finish(next: follow, failure: failure)
+    }
+
+    // MARK: Questions
+
+    /// Whether what Android holds covers `need`, and so does the shape in flight, if any: the one answer the
+    /// guest may take the option's whole area for. While an apply runs, Android holds either the old shape or the
+    /// new one.
+    public func covered(_ need: EdgesPayload?) -> Bool {
+        guard let need else { return false }
+        return Self.covers(held, need) && (sending.map { $0.request.payload.covers(need) } ?? true)
+    }
+
+    /// Whether `held` tells Android at least what `need` does. An unknown shape covers nothing, and nothing
+    /// is needed of `off`.
+    public static func covers(_ held: EdgesPayload?, _ need: EdgesPayload) -> Bool {
+        need.body == nil || held?.covers(need) == true
+    }
+
+    // MARK: Parts
+
+    /// The failure of a reply to `request`, nil where it is its success: an `applied` answer for a shape or an
+    /// `off` answer for `off`, with the request's id, generation and digest.
+    static func failure(of reply: Reply, for request: EdgesRequest) -> Failure? {
+        guard case .shell(let status, let stdout) = reply else { return .unreachable }
+        switch EdgesShell.outcome(status: status, stdout: stdout) {
+        case .answer(let answer):
+            guard answer.subject == .request(request.id), answer.generation == request.generation else { return .mismatch }
+            let digest: EdgesAnswer.Digest = request.payload == .off ? .off : .value(request.payload.digest)
+            switch answer.state {
+            case .applied:
+                return request.payload.body != nil && answer.digest == digest ? nil : .mismatch
+            case .off:
+                return request.payload == .off && answer.digest == digest ? nil : .mismatch
+            case .lost, .pending:
+                return .unexpected
+            case .refused(let reason):
+                // A genuine range refusal carries the digest of the shape it refused; one that does not is not that
+                // answer, and so is not taken for the scene changing under the exchange (`Failure.isSceneChange`).
+                if reason == .range, answer.digest != digest { return .mismatch }
+                return .refused(reason)
+            case .error(let failure):
+                return .error(failure)
+            }
+        case .timedOut(let pendingSeen, _):
+            return .timedOut(pendingSeen: pendingSeen)
+        case .ineligible:
+            return .ineligible
+        case .notWritten:
+            return .notWritten
+        case .unexpected:
+            return .unexpected
+        }
+    }
+}

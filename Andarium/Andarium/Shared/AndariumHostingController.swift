@@ -46,6 +46,8 @@ final class AndariumHostingController<Content: View>: UIHostingController<Conten
     private var phaseWatcher: PhaseWatcher?
     private var pointerLockWatcher: PointerLockWatcher?
     let foldReader = FoldSceneReader()
+    /// What the window says of its edges, for the whole-screen layout.
+    let screenReader = ScreenSceneReader()
     /// The backing of the root view and of its window as they were before
     /// the guest's display painted them black, for the screens that follow
     /// the system appearance to get back.
@@ -102,6 +104,8 @@ final class AndariumHostingController<Content: View>: UIHostingController<Conten
         super.viewDidLoad()
         foldReader.hingeDidChange = { [weak self] in self?.updateFold() }
         foldReader.attach(to: view)
+        screenReader.probeDidLayout = { [weak self] in self?.updateFold() }
+        screenReader.attach(to: view)
     }
 
     override func viewWillAppear(_ animated: Bool) {
@@ -115,11 +119,16 @@ final class AndariumHostingController<Content: View>: UIHostingController<Conten
     /// the inner display changes whether the interface turns.
     private func updateFold() {
         let reading = foldReader.read(view)
-        guard reading != model.fold else { return }
-        let rotated = interfaceRotates
-        model.fold = reading
-        if interfaceRotates != rotated { setNeedsUpdateOfSupportedInterfaceOrientations() }
-        scheduleUpdate()
+        if reading != model.fold {
+            let rotated = interfaceRotates
+            model.fold = reading
+            if interfaceRotates != rotated { setNeedsUpdateOfSupportedInterfaceOrientations() }
+            scheduleUpdate()
+        }
+        // The window's edges, which the whole-screen layout reads on every
+        // device; the folding display's reading is part of it.
+        let screen = screenReader.read(view, fold: reading)
+        if screen != model.screen { model.screen = screen }
     }
 
     override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {

@@ -243,28 +243,136 @@ struct LaunchEnvironmentTests {
         #expect(TranslatedLibrariesPreference(defaults: defaults).isOn, "the launch replaced the person's choice")
     }
 
-    /// The model the application builds: a harness launch (one that states any setting) starts the whole
-    /// screen on the default and keeps nothing, and the person's own launch reads what is stored.
+    /// The model the application builds: a harness launch (one that states any setting) starts the screen area
+    /// on the default and keeps nothing, and the person's own launch reads what is stored and carries the earlier
+    /// switch over.
     @MainActor
-    @Test func theModelOfAHarnessLaunchDoesNotInheritTheWholeScreenChoice() {
+    @Test func theModelOfAHarnessLaunchDoesNotInheritTheScreenAreaChoice() {
         let defaults = UserDefaults.standard
-        let kept = defaults.object(forKey: WholeScreenPreference.key)
+        let kept = [ScreenAreaPreference.key, ScreenAreaPreference.legacyKey].map { ($0, defaults.object(forKey: $0)) }
         defer {
-            if let kept { defaults.set(kept, forKey: WholeScreenPreference.key) }
-            else { defaults.removeObject(forKey: WholeScreenPreference.key) }
+            for (key, value) in kept {
+                if let value { defaults.set(value, forKey: key) } else { defaults.removeObject(forKey: key) }
+            }
         }
-        let stored = !WholeScreenPreference.defaultIsOn
-        WholeScreenPreference(defaults: defaults).keep(stored)
+        defaults.removeObject(forKey: ScreenAreaPreference.legacyKey)
+        let stored = ScreenArea.safeArea
+        ScreenAreaPreference(defaults: defaults).keep(stored)
         var states = LaunchOverrides()
         states.statistics = false
-        let harness = AppEntry(overrides: states).makeModel()
-        #expect(harness.wholeScreen == WholeScreenPreference.defaultIsOn)
-        #expect(harness.wholeScreenDecidedByLaunch)
-        #expect(harness.wholeScreenToKeep == nil)
-        let person = AppEntry(overrides: LaunchOverrides()).makeModel()
-        #expect(person.wholeScreen == stored)
-        #expect(!person.wholeScreenDecidedByLaunch)
-        #expect(person.wholeScreenToKeep == stored)
+        let harness = AppEntry(overrides: states).makeModel(environment: [:])
+        #expect(harness.screenArea == ScreenAreaPreference.defaultArea)
+        #expect(harness.screenAreaDecidedByLaunch)
+        #expect(harness.screenAreaToKeep == nil)
+        let person = AppEntry(overrides: LaunchOverrides()).makeModel(environment: [:])
+        #expect(person.screenArea == stored)
+        #expect(!person.screenAreaDecidedByLaunch)
+        #expect(person.screenAreaToKeep == stored)
+    }
+
+    /// A harness that states only the environment's setting (the JIT's) is a harness: it starts the screen area
+    /// on the default and keeps nothing, like every other choice, so a stored whole screen neither shows in its
+    /// run nor is replaced by it.
+    @MainActor
+    @Test func theModelOfAJitOnlyLaunchDoesNotInheritOrKeepTheScreenAreaChoice() {
+        let defaults = UserDefaults.standard
+        let kept = defaults.object(forKey: ScreenAreaPreference.key)
+        defer {
+            if let kept { defaults.set(kept, forKey: ScreenAreaPreference.key) } else { defaults.removeObject(forKey: ScreenAreaPreference.key) }
+        }
+        ScreenAreaPreference(defaults: defaults).keep(.whole)
+        let entry = AppEntry(overrides: LaunchOverrides())
+        let harness = entry.makeModel(environment: ["ANDARIUM_JIT": "0"])
+        #expect(harness.screenArea == ScreenAreaPreference.defaultArea)
+        #expect(harness.screenAreaDecidedByLaunch)
+        #expect(harness.screenAreaToKeep == nil)
+        harness.setScreenArea(.safeArea)
+        #expect(harness.screenAreaToKeep == nil, "what a harness run sets is not kept")
+        let person = entry.makeModel(environment: [:])
+        #expect(person.screenArea == .whole)
+        #expect(person.screenAreaToKeep == .whole)
+    }
+
+    /// A harness launch can state the Screen area it starts with, by name or as the preview's `-screenArea`: it is
+    /// that run's, and the stored choice stays.
+    @MainActor
+    @Test func aLaunchThatStatesTheScreenAreaStartsWithItAndKeepsNothing() {
+        let defaults = UserDefaults.standard
+        let kept = defaults.object(forKey: ScreenAreaPreference.key)
+        defer {
+            if let kept { defaults.set(kept, forKey: ScreenAreaPreference.key) } else { defaults.removeObject(forKey: ScreenAreaPreference.key) }
+        }
+        ScreenAreaPreference(defaults: defaults).keep(.whole)
+        var states = LaunchOverrides()
+        states.screenArea = .safeArea
+        let model = AppEntry(overrides: states).makeModel(environment: [:])
+        #expect(model.screenArea == .safeArea)
+        #expect(model.screenAreaDecidedByLaunch && model.screenAreaToKeep == nil)
+        #expect(ScreenAreaPreference(defaults: defaults).area == .whole, "the stored choice stays")
+        let named = LaunchOverrides(environment: ["ANDARIUM_SCREEN_AREA": "safeArea", "ANDARIUM_START": "normal"], processorCount: 6)
+        #expect(named.screenArea == .safeArea && named.start == .normal)
+    }
+
+    /// The input probe's model is a harness's too: it starts on the default with nothing kept, so a preference
+    /// written for another setting (Show on screen) never replaces the stored whole screen with the default.
+    @MainActor
+    @Test func theInputProbeModelNeitherInheritsNorWritesTheScreenAreaChoice() {
+        let defaults = UserDefaults.standard
+        let kept = defaults.object(forKey: ScreenAreaPreference.key)
+        defer {
+            if let kept { defaults.set(kept, forKey: ScreenAreaPreference.key) } else { defaults.removeObject(forKey: ScreenAreaPreference.key) }
+        }
+        ScreenAreaPreference(defaults: defaults).keep(.whole)
+        let probe = AppEntry(overrides: LaunchOverrides()).makeModel(environment: ["ANDARIUM_INPUT_PROBE": "1"])
+        #expect(probe.screenArea == ScreenAreaPreference.defaultArea)
+        #expect(probe.screenAreaDecidedByLaunch)
+        #expect(probe.screenAreaToKeep == nil)
+        let suite = "InputProbeScreenArea.\(UUID().uuidString)"
+        let store = UserDefaults(suiteName: suite)!
+        defer { store.removePersistentDomain(forName: suite) }
+        ScreenAreaPreference(defaults: store).keep(.whole)
+        PreferenceKeeper(model: probe, defaults: store).keep()
+        #expect(ScreenAreaPreference(defaults: store).area == .whole, "a write for another setting leaves it")
+    }
+
+    /// The input probe honours the Screen area a launch states, like the ordinary harness launch: it is that
+    /// run's, and the stored choice stays.
+    @MainActor
+    @Test func theInputProbeModelStartsWithTheScreenAreaALaunchStates() {
+        let defaults = UserDefaults.standard
+        let kept = defaults.object(forKey: ScreenAreaPreference.key)
+        defer {
+            if let kept { defaults.set(kept, forKey: ScreenAreaPreference.key) } else { defaults.removeObject(forKey: ScreenAreaPreference.key) }
+        }
+        ScreenAreaPreference(defaults: defaults).keep(.whole)
+        var states = LaunchOverrides()
+        states.screenArea = .safeArea
+        let probe = AppEntry(overrides: states).makeModel(environment: ["ANDARIUM_INPUT_PROBE": "1"])
+        #expect(probe.screenArea == .safeArea)
+        #expect(probe.screenAreaDecidedByLaunch && probe.screenAreaToKeep == nil)
+        #expect(ScreenAreaPreference(defaults: defaults).area == .whole, "the stored choice stays")
+    }
+
+    /// The person's own launch carries over what the earlier switch stored; a harness launch leaves it.
+    @MainActor
+    @Test func theModelOfAPersonsLaunchCarriesTheEarlierSwitchOver() {
+        let defaults = UserDefaults.standard
+        let kept = [ScreenAreaPreference.key, ScreenAreaPreference.legacyKey].map { ($0, defaults.object(forKey: $0)) }
+        defer {
+            for (key, value) in kept {
+                if let value { defaults.set(value, forKey: key) } else { defaults.removeObject(forKey: key) }
+            }
+        }
+        defaults.removeObject(forKey: ScreenAreaPreference.key)
+        defaults.set(false, forKey: ScreenAreaPreference.legacyKey)
+        var states = LaunchOverrides()
+        states.statistics = false
+        _ = AppEntry(overrides: states).makeModel(environment: [:])
+        #expect(defaults.object(forKey: ScreenAreaPreference.legacyKey) as? Bool == false, "a harness launch touches nothing")
+        let person = AppEntry(overrides: LaunchOverrides()).makeModel(environment: [:])
+        #expect(person.screenArea == .safeArea)
+        #expect(defaults.object(forKey: ScreenAreaPreference.legacyKey) == nil)
+        #expect(defaults.string(forKey: ScreenAreaPreference.key) == ScreenArea.safeArea.rawValue)
     }
 
     /// The model the application builds reads the person's kept opacity of the
