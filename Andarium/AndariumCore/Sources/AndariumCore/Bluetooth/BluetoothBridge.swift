@@ -558,8 +558,15 @@ public final class BluetoothBridge: HciLinkLayer, BluetoothRadioEvents {
     }
 
     fileprivate func violation(_ link: BridgeLink) {
+        guard links[link.handle] === link else { return }
         stats.value.linksEndedByViolation += 1
         end(link, reason: 0x08, tellRadio: true)
+    }
+
+    fileprivate func controlOverflow(_ link: BridgeLink) {
+        guard links[link.handle] === link else { return }
+        stats.value.controlQueueOverflows += 1
+        violation(link)
     }
 
     /// Serves one PDU of a fixed channel.
@@ -592,14 +599,11 @@ public final class BluetoothBridge: HciLinkLayer, BluetoothRadioEvents {
         return .consumed
     }
 
-    /// A signaling or pairing answer for the guest. A link holds at most
-    /// `controlResponsesQueued` of them while the output is full; the PDU that
-    /// would make another is dropped, as an L2CAP drop.
+    /// A signaling or pairing answer for the guest, never dropped silently. A link holds at most
+    /// `controlResponsesQueued` of them while the output is full; a request that would need another
+    /// ends the link, so that the guest can tell a failed bearer from a request still waiting for its answer.
     fileprivate func queueControl(_ link: BridgeLink, channel: UInt16, payload: [UInt8]) {
-        guard link.controlQueued < BluetoothLimits.controlResponsesQueued else {
-            stats.value.controlResponsesDropped += 1
-            return noteDrop(link)
-        }
+        guard link.controlQueued < BluetoothLimits.controlResponsesQueued else { return controlOverflow(link) }
         link.append(OutEntry(kind: .control, channel: channel, payload: payload))
         requestPump()
     }
@@ -771,10 +775,7 @@ final class BridgeLink: AttServerHost {
     }
 
     func attSend(_ pdu: [UInt8], kind: AttOutKind) {
-        if kind == .control, controlQueued >= BluetoothLimits.controlResponsesQueued {
-            stats.value.controlResponsesDropped += 1
-            return
-        }
+        if kind == .control, controlQueued >= BluetoothLimits.controlResponsesQueued { return bridge.controlOverflow(self) }
         append(OutEntry(kind: kind, channel: L2capChannel.att, payload: pdu))
         bridge.requestPumpFromLink()
     }

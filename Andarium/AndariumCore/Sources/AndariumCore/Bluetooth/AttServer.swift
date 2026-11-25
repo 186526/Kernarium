@@ -19,7 +19,8 @@ public struct BluetoothBridgeCounters: Equatable, Sendable {
     /// Requests dropped because the link had one in service and four queued.
     public var attRequestsDropped = 0
     public var attMalformed = 0
-    public var controlResponsesDropped = 0
+    /// Links ended because the guest asked for more answers than a link holds while its output was full.
+    public var controlQueueOverflows = 0
     public var tableEntriesOmitted = 0
     public var valuesCut = 0
     public var notificationsSent = 0

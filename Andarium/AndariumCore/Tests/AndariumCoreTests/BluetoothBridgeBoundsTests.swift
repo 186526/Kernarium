@@ -58,7 +58,8 @@ struct BluetoothBridgeBoundsTests {
     // notifications (BluetoothBridgeSeamTests), peers (BluetoothPeerAddressTests), advertising
     // (BluetoothAdvertisingTests); here the control answers, the values, the write queue and the memory.
 
-    @Test func aLinkHoldsAtMostEightSignalingAnswersWhileTheOutputIsFullAndDropsTheRest() {
+    /// A link whose output is full: the guest does not read, and a characteristic that notifies has filled it.
+    private func fullOutput() -> (rig: BridgeRig, link: BridgeRig.Link) {
         let (rig, link, peripheral) = box()
         _ = rig.request(link.handle, [0x02, 0x05, 0x02])
         // Subscribe to the characteristic that will fill the output.
@@ -70,16 +71,43 @@ struct BluetoothBridgeBoundsTests {
         }
         rig.settle()
         #expect(rig.controller.counters.aclRefused > 0)
-        for index in 0..<12 {
+        return (rig, link)
+    }
+
+    @Test func aLinkHoldsEightSignalingAnswersWhileTheOutputIsFullAndTheNinthEndsTheLink() {
+        let (rig, link) = fullOutput()
+        for index in 0..<8 {
             rig.send(.acl(handleAndFlags: link.handle | 0x2000, data: L2capChannel.frame(channel: 5, payload: [0x08, UInt8(index + 1), 0, 0])))
             rig.advance(milliseconds: 11)
         }
-        #expect(rig.bridge.counters.controlResponsesDropped == 4)
+        #expect(rig.bridge.linkCount == 1)
+        // An answer is never dropped silently: the ninth request cannot be answered, so the link ends and the guest knows.
+        rig.send(.acl(handleAndFlags: link.handle | 0x2000, data: L2capChannel.frame(channel: 5, payload: [0x08, 9, 0, 0])))
+        rig.advance(milliseconds: 11)
+        #expect(rig.bridge.linkCount == 0)
+        #expect(rig.bridge.counters.linksEndedByViolation == 1)
+        #expect(rig.bridge.counters.controlQueueOverflows == 1)
         rig.readOutput = true
         rig.settle()
-        #expect(rig.take(link.handle, channel: L2capChannel.signaling).count == 8)
-        #expect(rig.bridge.counters.l2capDrops == 4)
+        #expect(BridgeRig.disconnections(rig.takeEvents()).map(\.1) == [0x08])
+    }
+
+    @Test func aGuestsIndicationsAreConfirmedOrTheLinkEnds() {
+        let (rig, link) = fullOutput()
+        // The guest's own server indicates to the peer: each one is confirmed, and the confirmations are control answers.
+        for _ in 0..<8 {
+            rig.send(.acl(handleAndFlags: link.handle | 0x2000, data: L2capChannel.frame(channel: 4, payload: [0x1d, 0x03, 0x00, 0x01])))
+            rig.advance(milliseconds: 11)
+        }
         #expect(rig.bridge.linkCount == 1)
+        rig.send(.acl(handleAndFlags: link.handle | 0x2000, data: L2capChannel.frame(channel: 4, payload: [0x1d, 0x03, 0x00, 0x01])))
+        rig.advance(milliseconds: 11)
+        #expect(rig.bridge.linkCount == 0)
+        #expect(rig.bridge.counters.controlQueueOverflows == 1)
+        #expect(rig.bridge.counters.linksEndedByViolation == 1)
+        rig.readOutput = true
+        rig.settle()
+        #expect(BridgeRig.disconnections(rig.takeEvents()).map(\.1) == [0x08])
     }
 
     @Test func aValueLongerThan512BytesIsCutAndCounted() {
