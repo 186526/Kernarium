@@ -234,7 +234,6 @@ extension HciController {
         case .leClearAcceptList:
             guard !acceptListInUse else { return bad(0x0c) }
             state.acceptList.removeAll()
-            state.lastSeen.removeAll()
             ok()
         case .leAddAcceptList:
             guard p[0] <= 1 else { return bad() }
@@ -250,7 +249,6 @@ extension HciController {
             guard !acceptListInUse else { return bad(0x0c) }
             let entry = HciAddress(type: p[0], bytes: Array(p[1..<7]))
             state.acceptList.removeAll { $0 == entry }
-            state.lastSeen[entry] = nil
             ok()
 
         // Connections

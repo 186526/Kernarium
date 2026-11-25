@@ -72,6 +72,8 @@ public final class HciController: HciLinkEvents {
     /// Until when a peer without an entry in `heldOff` is held off, because an
     /// entry that had not expired was evicted for room.
     var holdOffFloor: UInt64 = 0
+    /// When each address was last heard, kept for the stream and across a Reset.
+    var sightings = HciSightings()
     /// The next radio attempt: rises through the run and survives a Reset, so
     /// no attempt is used twice and an answer from before a Reset is not mistaken
     /// for a live one.
@@ -175,6 +177,7 @@ public final class HciController: HciLinkEvents {
         violation = nil
         closePending = false
         owesRoom = false
+        sightings.removeAll()
         ready = false
         streamOpen = true
         counters.streamOpens += 1
@@ -189,6 +192,7 @@ public final class HciController: HciLinkEvents {
         streamOpen = false
         ready = false
         resetController()
+        sightings.removeAll()
         output.removeAll()
         outputHead = 0
         owesRoom = false
@@ -375,7 +379,7 @@ public final class HciController: HciLinkEvents {
         let table = 64  // a table entry: an address or key and its bookkeeping
         return output.count + reader.pendingByteCount + 4096
             + state.duplicates.count * table + rate.perPeer.count * table
-            + state.acceptList.count * table + state.lastSeen.count * table + heldOff.count * table
+            + state.acceptList.count * table + sightings.count * table + heldOff.count * table
             + state.links.count * 256 + state.returnQueue.count * table
             + (state.pending?.candidates.count ?? 0) * table
     }
@@ -406,8 +410,6 @@ struct HciControllerState {
     var scanStartDeadline: UInt64?
 
     var acceptList: [HciAddress] = []
-    var lastSeen: [HciAddress: UInt64] = [:]
-    var sightings: UInt64 = 0
     var pending: HciPendingConnection?
     /// The addresses the layer was told the open procedure wants.
     var wanted: [HciAddress] = []
@@ -435,10 +437,10 @@ struct HciPendingConnection {
         case untried
         /// Asked, and the layer does not know the peer.
         case unknown
-        /// Held off until the time (the guest just disconnected the peer).
+        /// Waits until the time: the guest just disconnected the peer, or the
+        /// radio's connect failed and is asked again then.
         case waiting(UInt64)
         case active
-        case failed
     }
 
     struct Candidate {
@@ -446,6 +448,8 @@ struct HciPendingConnection {
         var state: State
         /// The radio connect asked of the layer: set while the candidate is active.
         var attempt: HciConnectAttempt?
+        /// Failures of the radio's connects to it in this procedure.
+        var failures: Int
     }
 
     var policy: UInt8
@@ -514,5 +518,33 @@ struct HciReportRate {
         for _ in 0..<count { admitted.append((now, address)) }
         perPeer[address, default: 0] += count
         return true
+    }
+}
+
+/// When each address was last heard, as a number that rises with every
+/// sighting: at most `heardAddresses` of them, the least recently heard evicted.
+struct HciSightings {
+    private var heard: [HciAddress: UInt64] = [:]
+    private var sequence: UInt64 = 0
+
+    var count: Int { heard.count }
+
+    /// The address's order of hearing (higher is later), or nil when it is not
+    /// remembered.
+    func rank(_ address: HciAddress) -> UInt64? { heard[address] }
+
+    mutating func note(_ address: HciAddress) {
+        sequence &+= 1
+        heard[address] = sequence
+        if heard.count > BluetoothLimits.heardAddresses,
+            let oldest = heard.min(by: { $0.value < $1.value })?.key
+        {
+            heard[oldest] = nil
+        }
+    }
+
+    mutating func removeAll() {
+        heard.removeAll()
+        sequence = 0
     }
 }

@@ -88,14 +88,22 @@ struct BluetoothHciLinkTests {
         #expect(rig.events().isEmpty)
     }
 
-    @Test func aRadioConnectFailureCompletesWith3EAndFreesTheProcedure() {
+    @Test func aRadioConnectFailureIsRetriedAndTheThirdCompletesWith3ENamingThePeer() {
         let rig = rig()
         let peer = BluetoothRig.peer(1)
         rig.link.knownPeers.insert(peer)
         rig.command(0x200d, BluetoothRig.createConnection(peer: peer))
         rig.connectFailed(peer)
+        #expect(rig.events().isEmpty)
+        rig.advance(milliseconds: 1000)
+        rig.connectFailed(peer)
+        #expect(rig.events().isEmpty)
+        rig.advance(milliseconds: 2000)
+        #expect(rig.layerCalls.filter { $0 == .connect(peer, known: true) }.count == 3)
+        rig.connectFailed(peer)
         let events = rig.events()
         #expect(events.count == 1 && events[0].parameters[0] == 0x01 && events[0].parameters[1] == 0x3e)
+        #expect(Array(events[0].parameters[6..<12]) == peer.bytes)
         #expect(rig.answer(0x200e)?.status == 0x0c)
         #expect(rig.controller.counters.linksOpened == 0)
     }
@@ -173,11 +181,89 @@ struct BluetoothHciLinkTests {
         rig.connectFailed(peers[0])
         #expect(rig.layerCalls == [.connect(peers[8], known: true)])
         #expect(rig.events().isEmpty)
-        // Every one of them failing is the failure of the procedure.
-        for peer in peers.dropFirst() { rig.connectFailed(peer) }
+        #expect(BluetoothLimits.pendingConnects == 8)
+    }
+
+    @Test func nineKnownPeersHeardBeforeTheyWereAddedAreAskedTheEightMostRecentlyHeard() {
+        let rig = rig()
+        let peers = (1...9).map { BluetoothRig.peer($0) }
+        for peer in peers { rig.link.knownPeers.insert(peer) }
+        // Heard, in this order, before any of them is on the accept list: peer 5 longest ago, peer 6 last.
+        let order = [5, 1, 9, 2, 8, 3, 7, 4, 6]
+        for number in order {
+            rig.controller.linkAdvertisement(HciAdvertisingReport(address: peers[number - 1], connectable: true, data: []))
+        }
+        for peer in peers { rig.command(0x2011, BluetoothRig.acceptEntry(peer)) }
+        rig.link.clearCalls()
+        rig.command(0x200d, BluetoothRig.createConnection(peer: BluetoothRig.peer(99), policy: 1))
+        let asked = rig.layerCalls.compactMap { call -> HciAddress? in
+            if case .connect(let address, _) = call { return address }
+            return nil
+        }
+        #expect(asked == order.reversed().prefix(8).map { peers[$0 - 1] })
+        #expect(!asked.contains(peers[4]))
+        // An address that is not on the accept list is remembered too, up to 256 of them, the least recently heard going.
+        let other = rig
+        for number in 100..<(100 + BluetoothLimits.heardAddresses + 5) {
+            other.controller.linkAdvertisement(HciAdvertisingReport(address: BluetoothRig.peer(number), connectable: true, data: []))
+        }
+        #expect(other.controller.sightings.count == BluetoothLimits.heardAddresses)
+        #expect(other.controller.sightings.rank(BluetoothRig.peer(100)) == nil)
+        #expect(other.controller.sightings.rank(BluetoothRig.peer(100 + BluetoothLimits.heardAddresses + 4)) != nil)
+    }
+
+    @Test func aFailedCandidateIsAskedAgainAfterOneAndTwoSecondsAndItsThirdFailureEndsTheProcedure() {
+        let rig = rig()
+        let a = BluetoothRig.peer(1), b = BluetoothRig.peer(2)
+        for peer in [a, b] {
+            rig.command(0x2011, BluetoothRig.acceptEntry(peer))
+            rig.link.knownPeers.insert(peer)
+        }
+        rig.command(0x200d, BluetoothRig.createConnection(peer: BluetoothRig.peer(99), policy: 1))
+        let started = rig.now
+        func connects(_ peer: HciAddress) -> Int { rig.layerCalls.filter { $0 == .connect(peer, known: true) }.count }
+        #expect(connects(a) == 1 && connects(b) == 1)
+        // A fails while B is open: nothing is reported, A is asked again one second after its failure.
+        rig.connectFailed(a)
+        #expect(rig.events().isEmpty)
+        #expect(rig.controller.nextDeadline == started + 1000 * BluetoothLimits.nanosecondsPerMillisecond)
+        rig.advance(milliseconds: 999)
+        #expect(connects(a) == 1)
+        rig.advance(milliseconds: 1)
+        #expect(connects(a) == 2)
+        // It fails again: two seconds later.
+        rig.connectFailed(a)
+        rig.advance(milliseconds: 1999)
+        #expect(connects(a) == 2)
+        rig.advance(milliseconds: 1)
+        #expect(connects(a) == 3)
+        #expect(rig.now == started + 3000 * BluetoothLimits.nanosecondsPerMillisecond)
+        #expect(rig.events().isEmpty)
+        // The third failure ends the procedure with 0x3E naming A, and B's attempt is cancelled.
+        rig.link.clearCalls()
+        rig.connectFailed(a)
         let events = rig.events()
         #expect(events.count == 1 && events[0].parameters[1] == 0x3e)
-        #expect(BluetoothLimits.pendingConnects == 8)
+        #expect(Array(events[0].parameters[6..<12]) == a.bytes)
+        #expect(rig.layerCalls == [.cancelConnect(b)])
+        #expect(rig.link.calls.last == .setWanted([]))
+        #expect(rig.controller.nextDeadline == nil)
+    }
+
+    @Test func aRetryIsANewAttemptAndTheFirstAttemptsLateResultIsInert() {
+        let rig = rig()
+        let peer = BluetoothRig.peer(1)
+        rig.link.knownPeers.insert(peer)
+        rig.command(0x200d, BluetoothRig.createConnection(peer: peer))
+        let first = rig.link.lastAttempt(for: peer)!
+        rig.controller.linkConnectFailed(first)
+        rig.advance(milliseconds: 1000)
+        let second = rig.link.lastAttempt(for: peer)!
+        #expect(second != first)
+        rig.controller.linkConnectFailed(first)  // the layer repeats itself: ignored
+        rig.advance(milliseconds: 5000)
+        #expect(rig.layerCalls.filter { $0 == .connect(peer, known: true) }.count == 2)
+        #expect(rig.controller.linkConnected(second) == 1)
     }
 
     @Test func aPeerTheGuestJustDisconnectedWaitsASecondBeforeItIsConnectedAgain() {

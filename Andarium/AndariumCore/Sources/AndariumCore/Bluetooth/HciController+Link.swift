@@ -76,13 +76,11 @@ extension HciController {
         emit(HciEvents.leAdvertisingReports(entries))
     }
 
-    /// An address was heard: it is how recently an accept-listed peer was seen,
-    /// and a pending connect that could not reach the peer tries again.
+    /// An address was heard: its time is kept (for the order of a procedure's
+    /// candidates, whether or not it is on the accept list), and a pending
+    /// connect to it that could not reach it yet is asked again.
     private func noteSighting(_ address: HciAddress) {
-        if state.acceptList.contains(address) {
-            state.sightings += 1
-            state.lastSeen[address] = state.sightings
-        }
+        sightings.note(address)
         if let candidate = state.pending?.candidates.first(where: { $0.address == address }) {
             switch candidate.state {
             case .untried, .unknown: attempt(address)
@@ -118,17 +116,18 @@ extension HciController {
         }
         var addresses = [peer]
         if policy == 1 {
-            // The most recently heard first; each is connected to at most once.
+            // The most recently heard first, then the ones never heard in the order of the list; each is
+            // connected to at most once.
             let linked = Set(state.links.values.map(\.address))
             addresses = state.acceptList.filter { !linked.contains($0) }
                 .enumerated().sorted {
-                    let left = state.lastSeen[$0.element] ?? 0, right = state.lastSeen[$1.element] ?? 0
+                    let left = sightings.rank($0.element) ?? 0, right = sightings.rank($1.element) ?? 0
                     return left != right ? left > right : $0.offset < $1.offset
                 }.map(\.element)
         }
         state.pending = HciPendingConnection(
             policy: policy, interval: maximum, latency: latency, timeout: timeout,
-            candidates: addresses.map { .init(address: $0, state: .untried, attempt: nil) })
+            candidates: addresses.map { .init(address: $0, state: .untried, attempt: nil, failures: 0) })
         // The layer learns what the procedure wants: the accept list, or the one peer.
         state.wanted = policy == 1 ? state.acceptList : [peer]
         let wanted = state.wanted
@@ -174,7 +173,7 @@ extension HciController {
     /// disconnected the peer. The peer the layer does not know waits to be heard.
     func attempt(_ address: HciAddress) {
         guard let candidate = state.pending?.candidates.first(where: { $0.address == address }) else { return }
-        if candidate.state == .active || candidate.state == .failed { return }
+        if candidate.state == .active { return }
         guard activeCandidates < BluetoothLimits.pendingConnects else { return setCandidate(address, .untried) }
         if let until = heldOffUntil(address) { return setCandidate(address, .waiting(until)) }
         let token = newAttempt()
@@ -249,19 +248,26 @@ extension HciController {
         return violation == nil ? handle : nil
     }
 
+    /// The radio failed an attempt. The candidate is asked again after the
+    /// delays of `connectRetryDelays`, and its failure after the last ends the
+    /// procedure with 0x3E naming it; its slot passes to the next candidate.
     public func linkConnectFailed(_ attempt: HciConnectAttempt) {
         if deferIfReentrant({ [self] in linkConnectFailed(attempt) }) { return }
         enterCall()
         defer { leaveCall() }
         guard ready, violation == nil,
-            let candidate = state.pending?.candidates.first(where: { $0.state == .active && $0.attempt == attempt })
+            let index = state.pending?.candidates.firstIndex(where: { $0.state == .active && $0.attempt == attempt })
         else { return }
-        let address = candidate.address
-        setCandidate(address, .failed)
-        if let next = state.pending?.candidates.first(where: { $0.state == .untried }) { self.attempt(next.address) }
-        if state.pending?.candidates.allSatisfy({ $0.state == .failed }) == true {
-            finishPending(status: 0x3e, peer: address)
+        let address = state.pending?.candidates[index].address ?? HciAddress(type: 0, bytes: [])
+        state.pending?.candidates[index].failures += 1
+        let failures = state.pending?.candidates[index].failures ?? 0
+        guard failures <= BluetoothLimits.connectRetryDelays.count else {
+            // Its own attempt ended with the failure: only the others are cancelled.
+            setCandidate(address, .unknown)
+            return finishPending(status: 0x3e, peer: address)
         }
+        setCandidate(address, .waiting(clock() &+ BluetoothLimits.connectRetryDelays[failures - 1]))
+        if let next = state.pending?.candidates.first(where: { $0.state == .untried }) { self.attempt(next.address) }
     }
 
     /// Ends the pending procedure with a status, and cancels its radio connects.

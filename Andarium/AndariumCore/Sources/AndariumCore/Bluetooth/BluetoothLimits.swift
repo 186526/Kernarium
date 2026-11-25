@@ -54,6 +54,13 @@ public enum BluetoothLimits {
     public static let pendingConnects = 8
     /// Entries of the duplicate filter of one scan; the oldest is forgotten.
     public static let duplicateFilter = 256
+    /// Addresses remembered with when they were last heard (any address, not
+    /// only the accept list's), the least recently heard going first.
+    public static let heardAddresses = 256
+    /// A candidate of a create-connection procedure whose radio connect failed
+    /// is asked again after these delays, and its failure after the last of them
+    /// ends the procedure (so `connectRetryDelays.count + 1` failures).
+    public static let connectRetryDelays: [UInt64] = [1 * nanosecondsPerSecond, 2 * nanosecondsPerSecond]
     /// Peers the guest disconnected that are remembered, for the hold-off.
     public static let disconnectedPeers = 16
 
