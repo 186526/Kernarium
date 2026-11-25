@@ -10,31 +10,48 @@ import Foundation
 ///
 /// What a source returns reaches the policy as `mediaSessionDidChange`, with
 /// the guest run the read began in: a frame of an earlier run is dropped there.
+/// A read has `readTimeout`: one that does not answer in time is given up on,
+/// its late answer says nothing of the present and is dropped, and nothing more
+/// is asked of a source that has not returned it. Work queued for a run that
+/// ended finds the run changed before it reaches the source.
 @MainActor
 final class MediaChannel {
+    /// How long a read may take before the channel stops waiting for it.
+    static let readTimeout = 15.0
+
     private let source: any MediaSource
     private let pause: PauseController
     private let timers: any PauseTimers
+    private let now: @MainActor () -> Double
     private var scheduler = MediaReadScheduler()
     private var timer: (any PauseTimerHandle)?
     private var reads: Task<Void, Never>?
+    private var readTimer: (any PauseTimerHandle)?
     /// Tells a read that ended from the one that replaced it.
     private var generation = 0
+    private var readID = 0
+    /// The reads given up on whose source has not returned yet.
+    private var abandoned: Set<Int> = []
 
-    init(source: any MediaSource, pause: PauseController, timers: any PauseTimers) {
+    init(
+        source: any MediaSource, pause: PauseController, timers: any PauseTimers,
+        now: @escaping @MainActor () -> Double = { MonotonicClock.continuousSeconds() }
+    ) {
         self.source = source
         self.pause = pause
         self.timers = timers
+        self.now = now
     }
 
     isolated deinit {
         timer?.cancel()
+        readTimer?.cancel()
         reads?.cancel()
     }
 
     /// The output reported something (the policy was told too).
     func audio(_ event: AudioEvent) {
-        perform(scheduler.audio(event))
+        perform(scheduler.audio(event, now: now()))
     }
 
     /// Sends `op` to the session of `package`, which the host shows, and reads
@@ -42,8 +59,11 @@ final class MediaChannel {
     func send(_ op: AndroidMediaOp, to package: String) {
         let run = generation
         Task { [weak self, source] in
-            let result = try? await source.send(op, to: package)
+            // The run may have ended while this waited its turn: the source
+            // is asked only for the run that asked.
             guard let self, run == generation else { return }
+            let result = try? await source.send(op, to: package)
+            guard run == generation else { return }
             if result != nil { perform(scheduler.commandSent()) }
         }
     }
@@ -53,6 +73,9 @@ final class MediaChannel {
         generation += 1
         reads?.cancel()
         reads = nil
+        readTimer?.cancel()
+        readTimer = nil
+        abandoned = []
         perform(scheduler.reset())
     }
 
@@ -68,7 +91,7 @@ final class MediaChannel {
             timer = timers.schedule(after: seconds) { [weak self] in
                 guard let self else { return }
                 timer = nil
-                perform(scheduler.timerFired())
+                perform(scheduler.timerFired(now: now()))
             }
         case .read:
             timer?.cancel()
@@ -79,19 +102,45 @@ final class MediaChannel {
 
     private func read() {
         let run = generation
+        readID += 1
+        let id = readID
+        // A source that has not returned a read the channel gave up on is not
+        // asked again: the read ends at once, and the next comes later.
+        guard abandoned.isEmpty else {
+            reads = nil
+            perform(scheduler.readFinished(now: now()))
+            return
+        }
+        readTimer?.cancel()
+        readTimer = timers.schedule(after: Self.readTimeout) { [weak self] in
+            guard let self, readID == id, generation == run else { return }
+            readTimer = nil
+            abandoned.insert(id)
+            reads?.cancel()
+            reads = nil
+            perform(scheduler.readFinished(now: now()))
+        }
         reads = Task { [weak self, source] in
-            guard let self else { return }
+            // Whether the run that asked still stands is looked at before the
+            // source is, not after it.
+            guard let self, run == generation, readID == id, !Task.isCancelled else { return }
             var reading: MediaReading?
             let guestRun = pause.guestRun
             if pause.guestCanBeAsked {
                 reading = try? await source.read()
             }
-            guard run == generation, !Task.isCancelled else { return }
+            guard run == generation else { return }
+            // A read the channel gave up on: its answer is of a time long past
+            // and renews nothing; the source is free again.
+            if abandoned.remove(id) != nil { return }
+            guard readID == id, !Task.isCancelled else { return }
+            readTimer?.cancel()
+            readTimer = nil
             if let reading, guestRun == pause.guestRun, case .session(let session) = reading.outcome {
                 pause.mediaSessionDidChange(session, uptimeMs: reading.uptimeMs, guestRun: guestRun)
             }
             reads = nil
-            perform(scheduler.readFinished())
+            perform(scheduler.readFinished(now: now()))
         }
     }
 }

@@ -646,7 +646,10 @@ address space holds, so this is a fallback.
   session still plays 8 s after it, or at the next edge, is paused whether or
   not Android obeyed. The GPU hold has its own 1.5 s deadline (`GuestGPUHoldBound`),
   which holds through a camera's shutdown, and the release in front is the last
-  word over a hold of it that is under way. The microphone is closed first at every edge, whatever
+  word over a hold of it that is under way. The media channel reads at most once
+  a second, gives a read 15 s and drops its late answer, asks a source nothing
+  while a read it gave up on is still out, and sends or reads only for the run
+  that asked. The microphone is closed first at every edge, whatever
   happens to the guest, and opened again on the return: a recording guest would
   keep iOS's audio session, and the process, alive behind the screen. Nothing
   else keeps the process running: the `audio`

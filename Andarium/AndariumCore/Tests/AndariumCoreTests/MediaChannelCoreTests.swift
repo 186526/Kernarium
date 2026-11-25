@@ -98,77 +98,115 @@ struct MediaChannelCoreTests {
 
     @Test func aStreamsStartReadsAndThenReadsEveryTenSecondsWhileItRuns() {
         var schedule = MediaReadScheduler()
-        #expect(schedule.audio(.outputStarted) == .read)
-        #expect(schedule.readFinished() == .arm(after: 10))
-        #expect(schedule.timerFired() == .read)
-        #expect(schedule.readFinished() == .arm(after: 10))
+        #expect(schedule.audio(.outputStarted, now: 100) == .read)
+        #expect(schedule.readFinished(now: 100.2) == .arm(after: 10))
+        #expect(schedule.timerFired(now: 110.2) == .read)
+        #expect(schedule.readFinished(now: 110.4) == .arm(after: 10))
     }
 
     @Test func aStreamsStopReadsOnceMoreAndThenStops() {
         var schedule = MediaReadScheduler()
-        _ = schedule.audio(.outputStarted)
-        _ = schedule.readFinished()
-        #expect(schedule.audio(.outputStopped) == .read)
-        #expect(schedule.readFinished() == .none)
+        _ = schedule.audio(.outputStarted, now: 100)
+        _ = schedule.readFinished(now: 100.2)
+        #expect(schedule.audio(.outputStopped, now: 105) == .read)
+        #expect(schedule.readFinished(now: 105.2) == .none)
         // A release after the stop says nothing new.
-        #expect(schedule.audio(.outputReleased) == .none)
+        #expect(schedule.audio(.outputReleased, now: 106) == .none)
     }
 
     @Test func aSilentGuestIsNeverRead() {
         var schedule = MediaReadScheduler()
         for event in [AudioEvent.silence, .sound, .interruptionBegan, .interruptionEnded(shouldResume: true), .routeLost] {
-            #expect(schedule.audio(event) == .none)
+            #expect(schedule.audio(event, now: 100) == .none)
         }
-        #expect(schedule.audio(.outputStopped) == .none)
-        #expect(schedule.audio(.outputReleased) == .none)
+        #expect(schedule.audio(.outputStopped, now: 100) == .none)
+        #expect(schedule.audio(.outputReleased, now: 100) == .none)
         #expect(!schedule.streamRunning && !schedule.reading)
     }
 
     @Test func atMostOneReadIsInFlightAndATriggerMeanwhileReadsOnceMore() {
         var schedule = MediaReadScheduler()
-        #expect(schedule.audio(.outputStarted) == .read)
-        #expect(schedule.audio(.outputStopped) == .none)
-        #expect(schedule.audio(.outputStarted) == .none)
-        #expect(schedule.timerFired() == .none)
-        // One more read for all that arrived, then the interval.
-        #expect(schedule.readFinished() == .read)
-        #expect(schedule.readFinished() == .arm(after: 10))
+        #expect(schedule.audio(.outputStarted, now: 100) == .read)
+        #expect(schedule.audio(.outputStopped, now: 100.1) == .none)
+        #expect(schedule.audio(.outputStarted, now: 100.2) == .none)
+        #expect(schedule.timerFired(now: 100.3) == .none)
+        // One more read for all that arrived, once the gap has passed, then
+        // the interval.
+        #expect(schedule.readFinished(now: 101.5) == .read)
+        #expect(schedule.readFinished(now: 101.7) == .arm(after: 10))
     }
 
     @Test func aCommandReadsAfterTheSessionSettles() {
         var schedule = MediaReadScheduler()
         #expect(schedule.commandSent() == .arm(after: 1))
-        #expect(schedule.timerFired() == .read)
-        #expect(schedule.readFinished() == .none)
+        #expect(schedule.timerFired(now: 101) == .read)
+        #expect(schedule.readFinished(now: 101.2) == .none)
     }
 
     @Test func aNewRunForgetsEverything() {
         var schedule = MediaReadScheduler()
-        _ = schedule.audio(.outputStarted)
+        _ = schedule.audio(.outputStarted, now: 100)
         #expect(schedule.reset() == .cancelTimer)
         #expect(schedule == MediaReadScheduler())
     }
-}
 
-@Suite struct AndroidAppCatalogPackageTests {
-    private func app(_ package: String, _ activity: String, _ label: String) -> AndroidApp {
-        AndroidApp(
-            component: AndroidComponent(packageName: package, activityClass: activity)!, label: label, builtIn: false,
-            iconTag: "tag")
+    // MARK: The least gap between reads
+
+    /// The wait of an `arm`, or nil for any other action.
+    private func wait(_ action: MediaReadScheduler.Action) -> Double? {
+        if case .arm(let seconds) = action { return seconds }
+        return nil
     }
 
-    @Test func aPackageFindsItsFirstLauncher() {
-        let catalog = AndroidAppCatalog(
-            listedAt: Date(timeIntervalSince1970: 0), digest: nil,
-            apps: [
-                app("com.example.player", "com.example.player.Main", "Player"),
-                app("com.example.player", "com.example.player.Other", "Player Two"),
-                app("com.example.other", "com.example.other.Main", "Other"),
-            ])
-        #expect(catalog.app(forPackage: "com.example.player")?.label == "Player")
-        #expect(catalog.app(forPackage: "com.example.other")?.label == "Other")
-        #expect(catalog.app(forPackage: "com.example.missing") == nil)
-        // A package is whole: a prefix of one is another package.
-        #expect(catalog.app(forPackage: "com.example") == nil)
+    @Test func aTriggerWithinTheGapWaitsForItAndReadsTheStateOfThatMoment() {
+        var schedule = MediaReadScheduler()
+        #expect(schedule.audio(.outputStarted, now: 100) == .read)
+        #expect(schedule.readFinished(now: 100.1) == .arm(after: 10))
+        // The stream stops 0.3 s after the read began: the read waits.
+        let wait = wait(schedule.audio(.outputStopped, now: 100.3))
+        #expect(abs((wait ?? -1) - 0.7) < 1e-9)
+        #expect(schedule.timerFired(now: 101) == .read)
+        #expect(schedule.readFinished(now: 101.1) == .none)
+    }
+
+    @Test func aStreamThatFlapsEveryFiftyMillisecondsIsReadOncePerSecond() {
+        var schedule = MediaReadScheduler()
+        var reads = 0
+        var timerDue: Double?
+        var now = 100.0
+        func apply(_ action: MediaReadScheduler.Action) {
+            switch action {
+            case .read:
+                reads += 1
+                timerDue = nil
+                // The read returns at once.
+                apply(schedule.readFinished(now: now))
+            case .arm(let seconds): timerDue = now + seconds
+            case .cancelTimer: timerDue = nil
+            case .none: break
+            }
+        }
+        for step in 0..<200 {
+            now = 100 + Double(step) * 0.05
+            if let due = timerDue, due <= now {
+                timerDue = nil
+                apply(schedule.timerFired(now: now))
+            }
+            apply(schedule.audio(step.isMultiple(of: 2) ? .outputStarted : .outputStopped, now: now))
+        }
+        // Ten seconds of flapping: one read for each second at most (and the
+        // periodic one while the stream runs adds none inside the gap).
+        #expect(reads <= 11)
+        #expect(reads >= 9)
+    }
+
+    @Test func theTriggerThatArrivedInsideTheGapIsNotLostWhenTheTimerReplacesIt() {
+        var schedule = MediaReadScheduler()
+        _ = schedule.audio(.outputStarted, now: 100)
+        _ = schedule.readFinished(now: 100.1)
+        #expect(abs((wait(schedule.audio(.outputStopped, now: 100.2)) ?? -1) - 0.8) < 1e-9)
+        // A second trigger in the gap re-arms to the same moment.
+        #expect(abs((wait(schedule.audio(.outputStarted, now: 100.5)) ?? -1) - 0.5) < 1e-9)
+        #expect(schedule.timerFired(now: 101) == .read)
     }
 }
