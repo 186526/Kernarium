@@ -996,8 +996,22 @@ class Session:
         self.g.broadcast("reset")
         self.g.broadcast(cmd, **extras)
 
-    def connect(self, name: str, auto: bool = False) -> None:
-        """connectGatt to a peripheral and wait for the connected state."""
+    def see(self, name: str) -> None:
+        """A scan until the peripheral is heard, as an app has one before it connects: the addresses are static random,
+        and the stack takes an address it has not heard for a public one."""
+        address = self.address(name)
+        self.g.broadcast("reset")
+        self.g.broadcast("scan", mode="low-latency")
+        try:
+            self.g.wait_state(f"the scan hearing {name}", SCAN_SECONDS * 2,
+                              lambda state: None if any(peer["address"] == address for peer in state["peers"]) else "not heard yet")
+        finally:
+            self.g.broadcast("stopscan")
+
+    def connect(self, name: str, auto: bool = False, scan: bool = True) -> None:
+        """connectGatt to a peripheral (after a scan that hears it) and wait for the connected state."""
+        if scan:
+            self.see(name)
         self.g.broadcast("reset")
         self.g.broadcast("connect", address=self.address(name), auto=auto)
         self.wait_event(f"connecting to {name}", EVENT_SECONDS, "connection",
