@@ -2563,3 +2563,41 @@ struct PauseMediaRemoteCardTests {
         #expect(rig.controller.phase == .paused)
     }
 }
+
+// MARK: The host's Pause, to its end
+
+/// A Pause the host asked for (a route lost, a call) is held to its deadline
+/// and carried to the next edge, whatever the stream does meanwhile; a Play
+/// that iOS authorised or the person asked for answers it.
+@MainActor
+struct PauseMediaFinalDeadlineTests {
+    @Test func aStreamThatStopsAndStartsAgainDoesNotEscapeTheDeadline() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.controller.audioEvent(.routeLost)
+        rig.clearCalls()
+        // The output is released at 7 s, so the guest is in its grace when the
+        // 8 s deadline comes, and the sound restarts at 9 s: Android said
+        // "playing" at every read.
+        rig.timers.advance(by: 7)
+        rig.controller.audioEvent(.outputStopped)
+        rig.timers.advance(by: 1.5)
+        #expect(rig.controller.phase == .paused, "the grace let a session that still plays go on")
+        #expect(rig.calls.contains("quiesce(pause not obeyed,wait)"))
+        rig.timers.advance(by: 1)
+        rig.controller.audioEvent(.outputStarted)
+        rig.timers.advance(by: 120)
+        #expect(rig.controller.phase == .paused)
+    }
+
+    @Test func aCallThatBeginsInFrontOverASessionWithNoPauseIsNotKeptAtTheEdge() throws {
+        let rig = try Rig()
+        rig.play(musicSession(actions: [.play]))
+        rig.controller.audioEvent(.interruptionBegan)
+        #expect(!rig.calls.contains("dispatch(pause)"))
+        rig.clearCalls()
+        rig.controller.didEnterBackground()
+        #expect(rig.controller.phase == .paused)
+        #expect(rig.calls.contains("quiesce(background,wait)"))
+    }
+}

@@ -1521,9 +1521,10 @@ struct BackgroundMediaMachine {
             }
             quiesceFromMedia(reason: "media ended")
         case .pauseDeadline:
-            // The guest that is in a grace is ended by it; one that is kept
-            // for a session that still plays is paused.
-            guard case .backgroundMedia(.keeping, _) = run, askedToEndStands, let asked = askedToEnd else { return }
+            // The deadline is final: a session that still plays when it comes
+            // is not the media to keep, whatever the stream did meanwhile (a
+            // grace that the stream's restart would end changes nothing).
+            guard case .backgroundMedia = run, askedToEndStands, let asked = askedToEnd else { return }
             let owed = OwedPause(target: asked, origin: .routeLoss, ending: .pauseElseStop)
             quiesceFromMedia(reason: "pause not obeyed", pause: owed)
         case .interruptionSettle:
@@ -1669,9 +1670,11 @@ struct BackgroundMediaMachine {
         switch run {
         case .foreground(.awake, .none):
             var sent = false
-            if wasActive, let session, send(.pause, to: session.package) {
-                sent = true
-                // The Pause went out; whether Android obeys it is not known.
+            if wasActive, let session, env.mode.passesMediaThrough, effectiveRun.allowsMedia {
+                sent = send(.pause, to: session.package)
+                // The host wants it ended. Whether Android obeys is not known,
+                // and a session that offers no Pause plays on under the call:
+                // the next edge keeps nothing that still plays.
                 askedToEnd = Target(package: session.package, run: runGeneration)
             }
             if sent, authorised, let session {
