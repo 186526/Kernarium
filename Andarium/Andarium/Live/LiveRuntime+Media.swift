@@ -26,12 +26,58 @@ final class LiveMedia {
     /// it was given, so one center serves every run.
     var nowPlaying: NowPlayingCenter?
     /// Writes a guest kept behind its screen back every minute.
-    var syncTask: Task<Void, Never>?
+    let minute = MediaMinuteSync()
     /// Looks at a paused card again, which expires by itself.
     var cardTimer: (any PauseTimerHandle)?
     var active = false
     /// How often a guest kept behind its screen is written back.
     static let syncInterval: Duration = .seconds(60)
+}
+
+/// The minute's write-back of a guest kept behind its screen, for the run that
+/// began it: a run that ended or restarted takes its minute with it, and the
+/// next `update` of the run that stands begins another.
+@MainActor
+final class MediaMinuteSync {
+    private var task: Task<Void, Never>?
+    private var run: Int?
+    private let interval: Duration
+
+    init(interval: Duration = LiveMedia.syncInterval) {
+        self.interval = interval
+    }
+
+    /// Begins the minute of `run` while the guest is `kept` and none of this
+    /// run's is under way; ends the one that is not wanted or is of an earlier
+    /// run. `owns` says whether a run still stands, and `tick` writes back.
+    func update(
+        kept: Bool, run: Int, owns: @escaping @Sendable (Int) -> Bool, tick: @escaping @MainActor () -> Void
+    ) {
+        guard kept else {
+            stop()
+            return
+        }
+        if task != nil, self.run == run { return }
+        task?.cancel()
+        self.run = run
+        let interval = interval
+        task = Task { @MainActor in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: interval)
+                // A run that ended takes its minute with it.
+                guard !Task.isCancelled, owns(run) else { return }
+                tick()
+            }
+        }
+    }
+
+    func stop() {
+        task?.cancel()
+        task = nil
+        run = nil
+    }
+
+    var isRunning: Bool { task != nil }
 }
 
 extension LiveRuntime {
@@ -96,8 +142,7 @@ extension LiveRuntime {
         media.channel = nil
         media.effects?.dispatch = { _, _ in }
         media.nowPlaying?.clear()
-        media.syncTask?.cancel()
-        media.syncTask = nil
+        media.minute.stop()
         media.cardTimer?.cancel()
         media.cardTimer = nil
     }
@@ -148,22 +193,13 @@ extension LiveRuntime {
     /// written back every minute: iOS may end the application without a word,
     /// and a write-back at the edge alone would be all that is on disk.
     private func updateMediaSync() {
-        guard pause.phase == .media else {
-            media.syncTask?.cancel()
-            media.syncTask = nil
-            return
-        }
-        guard media.syncTask == nil else { return }
-        let run = pauseEffects.owner.current
-        media.syncTask = Task { @MainActor [weak self] in
-            while !Task.isCancelled {
-                try? await Task.sleep(for: LiveMedia.syncInterval)
-                // A run that ended takes its minute with it.
-                guard !Task.isCancelled, let self, pauseEffects.owner.owns(run) else { return }
-                guard pause.phase == .media else { continue }
+        let owner = pauseEffects.owner
+        media.minute.update(
+            kept: pause.phase == .media, run: owner.current, owns: { owner.owns($0) },
+            tick: { [weak self] in
+                guard let self, pause.phase == .media else { return }
                 pauseEffects.syncGuest(reason: "media")
-            }
-        }
+            })
     }
 
     /// iOS is short of memory: a guest kept behind its screen has what it
