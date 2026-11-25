@@ -401,6 +401,58 @@ struct EdgesRuntimeTests {
         #expect(model.edgesLink.outcome == .told)
     }
 
+    @Test func aReturnWhileTheReadingsDisagreeOwesItsRecheckEvenWhenTheSettleIsTheShapeThatWasTold() async throws {
+        let guest = FakeShell()
+        let island = ScreenFixtures.island()
+        let model = model(screen: island)
+        let runtime = runtime(for: model, guest: guest, settle: .milliseconds(40))
+        runtime.begin()
+        runtime.androidIsUp()
+        #expect(await until { model.edgesLink.outcome == .told })
+        // The application is returned to while the readings disagree: nothing can be stated, and the settle that
+        // follows, on the very shape that was told, is the return's recheck.
+        var unsettled = island
+        unsettled.cornersWindow = nil
+        model.screen = unsettled
+        #expect(model.edgesNeed == nil)
+        runtime.foreground()
+        try await Task.sleep(for: .milliseconds(6))
+        model.screen = island
+        #expect(await until { guest.requests.count == 2 })
+        await settled(model, guest)
+        #expect(guest.requests.count == 2 && model.edgesLink.outcome == .told)
+        #expect(guest.requests.dropFirst().first?.payload == model.edgesNeed?.payload)
+        runtime.end()
+    }
+
+    @Test func aReturnQueuedBehindAnExchangeOwesItsRecheckWhenTheReplyFindsNoNeed() async throws {
+        let guest = FakeShell()
+        let island = ScreenFixtures.island()
+        let model = model(screen: island)
+        let runtime = runtime(for: model, guest: guest, settle: .milliseconds(40))
+        runtime.begin()
+        runtime.androidIsUp()
+        #expect(await until { model.edgesLink.outcome == .told })
+        let gate = Gate()
+        guest.behaviour = .parked(gate)
+        runtime.foreground()
+        #expect(await until { guest.requests.count == 2 })
+        // A second return is queued behind the first one's recheck, whose reply comes while the readings disagree:
+        // nothing can be stated at the hand-off, and the settle back to the shape that was told is the recheck.
+        runtime.foreground()
+        #expect(model.edgesLink.again)
+        var unsettled = island
+        unsettled.cornersWindow = nil
+        model.screen = unsettled
+        gate.open()
+        #expect(await until { model.edgesLink.sending == nil })
+        await settled(model, guest)
+        #expect(guest.requests.count == 2, "nothing could be stated at the hand-off")
+        model.screen = island
+        #expect(await until { guest.requests.count == 3 }, "the second return is rechecked")
+        runtime.end()
+    }
+
     // MARK: The scene while it changes
 
     /// The waits of the settle, which a test ends one at a time.

@@ -78,9 +78,11 @@ final class EdgesRuntime {
     /// The application is in the foreground again: state it once more.
     func foreground() {
         guard running, let model, model.displayEdges >= 1 else { return }
-        let need = model.edgesNeed?.payload
-        let ticket = link.trigger(need, makeID: makeID)
-        if link.up { noteTold(need) }
+        let ticket = link.trigger(model.edgesNeed?.payload, makeID: makeID)
+        // A return that sent nothing (no need while the readings disagree, or a check already running) still owes
+        // its recheck: nothing counts as told until a request goes out, so the settle that follows states the shape
+        // even when it is the shape told before.
+        if ticket == nil { lastTold = nil }
         run(ticket)
     }
 
