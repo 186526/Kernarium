@@ -2669,6 +2669,29 @@
         }
       }
     },
+    "Android pauses when you leave Andarium and carries on when you return." : {
+      "comment" : "The note under Home's Background section while Pause Android is chosen.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andariumを離れるとAndroidは一時停止し、戻ると再開します。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "离开Andarium时，Android会暂停，返回后继续运行。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "離開Andarium時，Android會暫停，返回後繼續執行。"
+          }
+        }
+      }
+    },
     "Android receives it as an incoming text." : {
       "localizations" : {
         "ja" : {
@@ -3469,6 +3492,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "返回"
+          }
+        }
+      }
+    },
+    "Background" : {
+      "comment" : "Home section: what Android does when the person leaves Andarium.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "バックグラウンド"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "后台"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "背景"
           }
         }
       }
@@ -5203,6 +5249,29 @@
         }
       }
     },
+    "Everything pauses" : {
+      "comment" : "The line under \"Pause Android\" in the \"When you leave\" menu.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "すべて一時停止"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "全部暂停"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "全部暫停"
+          }
+        }
+      }
+    },
     "Everything the virtual machine has stored is deleted, and its %lld snapshots with it. This can’t be undone." : {
       "localizations" : {
         "ja" : {
@@ -6761,6 +6830,29 @@
         }
       }
     },
+    "Keep media playing" : {
+      "comment" : "A choice of Home's \"When you leave\": Android keeps running while one of its apps plays music, a podcast or other media.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "メディアの再生を続ける"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "继续播放媒体"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "持續播放媒體"
+          }
+        }
+      }
+    },
     "Kernel" : {
       "comment" : "The Linux kernel the virtual machine runs.",
       "localizations" : {
@@ -7499,6 +7591,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "上移"
+          }
+        }
+      }
+    },
+    "Music and podcasts go on" : {
+      "comment" : "The line under \"Keep media playing\" in the \"When you leave\" menu.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "音楽とポッドキャストは再生を続けます"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "音乐和播客继续播放"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "音樂和Podcast繼續播放"
           }
         }
       }
@@ -8700,6 +8815,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "作業系統"
+          }
+        }
+      }
+    },
+    "Pause Android" : {
+      "comment" : "A choice of Home's \"When you leave\": Android pauses while Andarium is out of the foreground.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidを一時停止"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "暂停Android"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "暫停Android"
           }
         }
       }
@@ -15164,6 +15302,29 @@
         }
       }
     },
+    "When an Android app is playing music, a podcast or other media, it keeps playing after you leave, with its controls on the Lock Screen and in Control Center. Games and other apps pause." : {
+      "comment" : "The note under Home's Background section while Keep media playing is chosen.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidアプリが音楽やポッドキャストなどのメディアを再生しているときは、離れたあとも再生が続き、ロック画面とコントロールセンターで操作できます。ゲームなどそのほかのアプリは一時停止します。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android应用正在播放音乐、播客或其他媒体时，你离开后会继续播放，并可在锁定屏幕和控制中心中操控。游戏和其他应用会暂停。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android應用程式正在播放音樂、Podcast或其他媒體時，你離開後會繼續播放，並可在鎖定畫面和控制中心中操控。遊戲和其他應用程式會暫停。"
+          }
+        }
+      }
+    },
     "When hot" : {
       "comment" : "The row in Settings under Performance, with its current choice beside it and a menu of two choices: Limit frame rate and Full frame rate. Read as 'when this device is hot'.",
       "localizations" : {
@@ -15183,6 +15344,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "高溫時"
+          }
+        }
+      }
+    },
+    "When you leave" : {
+      "comment" : "The row of Home's Background section whose menu says what Android does when the person leaves Andarium. Its current choice is the line under it.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "離れたとき"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "离开时"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "離開時"
           }
         }
       }

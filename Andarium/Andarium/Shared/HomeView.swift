@@ -223,10 +223,12 @@ struct HomeView: View {
     }
 
     /// Performance (120 Hz, AOT where the build carries it, and JIT), right below
-    /// Virtual machine.
+    /// Virtual machine, and Background (what Android does when Andarium is left)
+    /// below it.
     @ViewBuilder
     private var developmentSections: some View {
         HomePerformanceSection()
+        BackgroundSection()
     }
 
     /// Capabilities, Root and Backup: what the guest may use.

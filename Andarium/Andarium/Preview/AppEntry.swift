@@ -146,6 +146,8 @@ struct AppEntry {
         "home-backup": "backup",
         "home-jit": "performance", "home-jit-no-debugger": "performance", "home-jit-fallback": "performance",
         "home-performance": "performance", "home-performance-on": "performance",
+        "home-background": "background", "home-background-pause": "background",
+        "home-background-no-bridge": "performance",
         "home-aot": "performance", "home-aot-off": "performance", "home-aot-jit": "performance",
         "home-aot-60hz": "performance",
     ]
@@ -230,6 +232,10 @@ struct AppEntry {
         // row unless a screen plays a build that does (`home-aot`,
         // `home-aot-off`, `home-aot-jit`).
         model.translatedLibrariesAvailable = screen.hasPrefix("home-aot")
+        // The preview's image passes Android's media through only on the
+        // screens of the Background section that say so: an image without the
+        // media reader tool has no such section (`home-background-no-bridge`).
+        model.mediaPassthroughOffered = ["home-background", "home-background-pause"].contains(screen)
         // Only an iPhone has a Taptic Engine for the guest's haptics: an iPad's
         // preview, like the device, has no Haptics row.
         model.hapticsAvailable = host.hasHaptics
@@ -331,6 +337,10 @@ struct AppEntry {
             break
         case "home-aot", "home-aot-60hz":
             break
+        case "home-background", "home-background-no-bridge":
+            break
+        case "home-background-pause":
+            model.guest?.background = .pause
         case "home-aot-off":
             model.translatedLibrariesOn = false
         case "home-aot-jit":

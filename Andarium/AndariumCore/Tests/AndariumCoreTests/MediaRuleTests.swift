@@ -99,7 +99,7 @@ struct MediaRuleTests {
         var state = mediaState(musicSession(), at: 100)
         state.apply(.outputStopped, at: 110)
         state.apply(.outputStarted, at: 150)
-        #expect(MediaRule.verdict(run: .init(), state: state, now: 400).keeps)
+        #expect(keeps(state, at: 400))
     }
 
     @Test func sixtySecondsOfSilenceIsNoMediaUntilSoundIsReported() {
@@ -112,7 +112,7 @@ struct MediaRuleTests {
         state.apply(.outputStarted, at: 200)
         #expect(MediaRule.verdict(run: .init(), state: state, now: 201) == .refuse(.silent))
         state.apply(.sound, at: 210)
-        #expect(MediaRule.verdict(run: .init(), state: state, now: 211).keeps)
+        #expect(keeps(state, at: 211))
     }
 
     @Test func postStopSilenceLatchesAcrossStreamsUntilSound() {
@@ -140,10 +140,60 @@ struct MediaRuleTests {
         #expect(keeps(state, at: 164))
     }
 
+    // MARK: Condition 6, the reading is current
+
+    @Test func aReadingStandsForItsLifetimeOnTheHostsClock() {
+        var state = mediaState(musicSession(), at: 100)
+        #expect(MediaRule.verdict(run: .init(), state: state, now: 100 + MediaState.readingLifetime).keeps)
+        #expect(
+            MediaRule.verdict(run: .init(), state: state, now: 100 + MediaState.readingLifetime + 0.01)
+                == .refuse(.staleReading))
+        // The guest says the session once more: it stands again from then.
+        state.update(session: musicSession(), at: 130)
+        #expect(MediaRule.verdict(run: .init(), state: state, now: 169).keeps)
+        #expect(MediaRule.verdict(run: .init(), state: state, now: 171) == .refuse(.staleReading))
+    }
+
+    @Test func aStateNeverReadIsNoReading() {
+        var state = MediaState()
+        state.apply(.outputStarted, at: 100)
+        #expect(!state.readingIsCurrent(at: 100))
+        #expect(state.readingExpiresAt == nil)
+    }
+
+    @Test func aQuiescedGuestsOldReadingIsNoWordAfterTheWake() {
+        var state = mediaState(musicSession(), at: 100)
+        state.quiesced(at: 105)
+        state.apply(.outputStarted, at: 120)
+        #expect(MediaRule.verdict(run: .init(), state: state, now: 121) == .refuse(.staleReading))
+        state.update(session: musicSession(), at: 122)
+        #expect(MediaRule.verdict(run: .init(), state: state, now: 123).keeps)
+    }
+
+    @Test func theOutputsRefusalComesBeforeTheReadingsAge() {
+        var state = mediaState(musicSession(), at: 100)
+        state.apply(.silence, at: 160)
+        #expect(MediaRule.verdict(run: .init(), state: state, now: 500) == .refuse(.silent))
+        let stopped = mediaState(musicSession(), sounding: false, at: 100)
+        #expect(MediaRule.verdict(run: .init(), state: stopped, now: 500) == .refuse(.noSound))
+    }
+
+    @Test func aPausedCardIsKeptWhateverTheAgeOfTheReading() {
+        var state = mediaState(musicSession(), at: 100)
+        state.update(session: musicSession(state: 2), at: 101)
+        state.apply(.outputStopped, at: 101)
+        #expect(state.cardIsKept(at: 400))
+    }
+
     // MARK: Silence across streams
 
+    /// Whether the rule keeps the guest at `now`, for a guest whose reader
+    /// told the session once more at `now`: these tests are about the output,
+    /// and the reader tells the session every ten seconds while it plays.
     private func keeps(_ state: MediaState, at now: Double) -> Bool {
-        MediaRule.verdict(run: .init(), state: state, now: now).keeps
+        var read = state
+        read.update(session: state.session, at: now)
+        return MediaRule.verdict(run: .init(), state: read, now: now).keeps
     }
 
     @Test func aStreamThatReopensDuringTheGraceIsStillSilent() {
