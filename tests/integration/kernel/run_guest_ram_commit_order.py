@@ -62,7 +62,7 @@ DELAY_MICROSECONDS = 1000
 # What each round must at least do: the guest releases this much, and over the
 # run this many commits are delayed and this many delayed commits have every
 # page of their range queried, or the run proved nothing. A run delays 3700 to
-# 5100 commits, and each is sampled unless its query fails, which fails the run.
+# 4400 commits, and each is sampled unless its query fails, which fails the run.
 RELEASED_MINIMUM_KIB = 32 * 1024
 DELAYED_MINIMUM = 500
 SAMPLED_MINIMUM = 2000
