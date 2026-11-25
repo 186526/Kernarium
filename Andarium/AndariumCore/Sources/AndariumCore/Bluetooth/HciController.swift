@@ -379,13 +379,10 @@ struct HciPendingConnection {
     var candidates: [Candidate]
 }
 
-/// The addresses and kinds of reports already given in one scan: the first
-/// `duplicateFilter` of them, the oldest forgotten.
+/// The addresses already reported in one scan (an advertisement and its scan
+/// response are one): the first `duplicateFilter` of them, the oldest forgotten.
 struct HciDuplicateFilter {
-    struct Key: Hashable {
-        var address: HciAddress
-        var scanResponse: Bool
-    }
+    typealias Key = HciAddress
 
     private var keys = Set<Key>()
     private var order: [Key] = []
@@ -423,7 +420,8 @@ struct HciReportRate {
     private var admitted: [(time: UInt64, address: HciAddress)] = []
     private(set) var perPeer: [HciAddress: Int] = [:]
 
-    mutating func admit(_ address: HciAddress, now: UInt64) -> Bool {
+    /// Admits `count` reports of one peer together, or none.
+    mutating func admit(_ address: HciAddress, now: UInt64, count: Int = 1) -> Bool {
         var expired = 0
         while expired < admitted.count {
             let time = admitted[expired].time
@@ -434,11 +432,11 @@ struct HciReportRate {
             expired += 1
         }
         if expired > 0 { admitted.removeFirst(expired) }
-        guard admitted.count < BluetoothLimits.reportsPerSecond,
-            perPeer[address, default: 0] < BluetoothLimits.reportsPerPeerPerSecond
+        guard admitted.count + count <= BluetoothLimits.reportsPerSecond,
+            perPeer[address, default: 0] + count <= BluetoothLimits.reportsPerPeerPerSecond
         else { return false }
-        admitted.append((now, address))
-        perPeer[address, default: 0] += 1
+        for _ in 0..<count { admitted.append((now, address)) }
+        perPeer[address, default: 0] += count
         return true
     }
 }

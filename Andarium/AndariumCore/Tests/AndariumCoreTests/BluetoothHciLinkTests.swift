@@ -577,20 +577,73 @@ struct BluetoothHciLinkTests {
         #expect(rig.events().isEmpty)
     }
 
-    @Test func aScanResponseGoesToAnActiveScanOnly() {
+    @Test func theKindOfAdvertisementDecidesTheEventTypeAndAnActiveScanAddsItsScanResponse() throws {
+        let peer = HciAddress(type: 1, bytes: sourceAddress)
+        let response: [UInt8] = [3, 9, 0x41, 0x42]
+        let cases: [(name: String, report: HciAdvertisingReport)] = [
+            ("host-event-le-advertising-report-active-connectable-with-response", report(peer, response: response)),
+            ("host-event-le-advertising-report-active-connectable-without-response", report(peer)),
+            ("host-event-le-advertising-report-active-scannable", report(peer, connectable: false, response: response)),
+            ("host-event-le-advertising-report-active-nonconnectable", report(peer, connectable: false)),
+        ]
+        for (name, advertisement) in cases {
+            let rig = rig()
+            scanning(rig, active: true)
+            rig.controller.linkAdvertisement(advertisement)
+            let events = rig.events()
+            #expect(events.count == 1, "\(name)")
+            let golden = try BluetoothFixture.bytes(name)
+            #expect(
+                events.first.map { BluetoothWire.encode(.event(code: $0.code, parameters: $0.parameters)) } == golden, "\(name)")
+        }
+    }
+
+    @Test func aPassiveScanReportsEachAdvertisementOnceAndNeverAScanResponse() {
         let rig = rig()
         scanning(rig, active: false)
         let peer = BluetoothRig.peer(1)
         rig.controller.linkAdvertisement(report(peer, response: [3, 9, 0x41, 0x42]))
-        #expect(rig.events().count == 1)
-        rig.command(0x200c, [0, 0])
-        rig.advance(milliseconds: 600)
-        scanning(rig, active: true)
-        rig.controller.linkAdvertisement(report(peer, response: [3, 9, 0x41, 0x42]))
-        rig.controller.linkAdvertisement(report(BluetoothRig.peer(2), response: []))
+        rig.controller.linkAdvertisement(report(peer, connectable: false, response: [3, 9, 0x41, 0x42]))
+        rig.controller.linkAdvertisement(report(peer, connectable: false))
         let events = rig.events()
-        #expect(events.count == 3)
-        #expect(events[1].parameters == [0x02, 1, 0x04, 1] + peer.bytes + [4, 3, 9, 0x41, 0x42, 0xce])
+        #expect(events.map { $0.parameters[1] } == [1, 1, 1])
+        #expect(events.map { $0.parameters[2] } == [0x00, 0x02, 0x03])
+    }
+
+    @Test func aScanResponseOver31BytesIsCut() {
+        let rig = rig()
+        scanning(rig, active: true)
+        rig.controller.linkAdvertisement(report(BluetoothRig.peer(1), response: [UInt8](repeating: 7, count: 40)))
+        let parameters = rig.events()[0].parameters
+        // Two records: the advertisement's (13 bytes) and the response's, 31 bytes of data.
+        #expect(parameters[1] == 2)
+        #expect(parameters[2 + 13 + 8] == 31)
+    }
+
+    @Test func theTwoReportsOfAnActiveScanAreAdmittedOrDroppedTogether() {
+        // The rate: ten reports a second for a peer, and a pair costs two.
+        let rate = rig()
+        scanning(rate, active: true)
+        let peer = BluetoothRig.peer(1)
+        for _ in 0..<7 { rate.controller.linkAdvertisement(report(peer, response: [2, 9, 0x41])) }
+        #expect(rate.events().count == 5)
+        #expect(rate.controller.counters.reportsDroppedByRate == 4)
+        // A single report of another peer is not affected.
+        rate.controller.linkAdvertisement(report(BluetoothRig.peer(2), connectable: false))
+        #expect(rate.events().count == 1)
+        // The output: a pair is dropped as one when the guest has not read 64 KiB.
+        let output = rig()
+        scanning(output, active: true)
+        while output.controller.outputByteCount < BluetoothLimits.outboundForReports { output.send(.command(opcode: 0x1002, parameters: [])) }
+        output.controller.linkAdvertisement(report(peer, response: [2, 9, 0x41]))
+        #expect(output.controller.counters.reportsDroppedByOutput == 2)
+        // The duplicate filter: the second sighting of an address is dropped as a pair.
+        let filtered = rig()
+        scanning(filtered, active: true, duplicates: true)
+        for _ in 0..<3 { filtered.controller.linkAdvertisement(report(peer, response: [2, 9, 0x41])) }
+        #expect(filtered.events().count == 1)
+        filtered.controller.linkAdvertisement(report(BluetoothRig.peer(2), response: [2, 9, 0x41]))
+        #expect(filtered.events().count == 1)
     }
 
     @Test func theAcceptListFiltersWhenThePolicyIsOne() {
@@ -605,12 +658,12 @@ struct BluetoothHciLinkTests {
         #expect(Array(events[0].parameters[4..<10]) == wanted.bytes)
     }
 
-    @Test func theDuplicateFilterPassesEachAddressAndKindOncePerScan() {
+    @Test func theDuplicateFilterPassesEachAddressOncePerScan() {
         let rig = rig()
         scanning(rig, active: true, duplicates: true)
         let peer = BluetoothRig.peer(1)
         for _ in 0..<3 { rig.controller.linkAdvertisement(report(peer, response: [2, 9, 0x41])) }
-        #expect(rig.events().count == 2)  // the advertisement and its response, once each
+        #expect(rig.events().count == 1)  // the advertisement and its response, once
         // Enabling the scan again starts a new filter.
         rig.command(0x200c, [1, 1])
         rig.controller.linkAdvertisement(report(peer))

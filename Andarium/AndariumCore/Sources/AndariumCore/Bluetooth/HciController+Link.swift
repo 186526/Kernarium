@@ -45,26 +45,34 @@ extension HciController {
         guard state.scanEnabled, state.radioScanning else { return }
         if state.scanFilterPolicy == 1, !state.acceptList.contains(report.address) { return }
         guard state.mask.allows(leSubevent: HciEventCode.LE.advertisingReport) else { return }
-        deliverReport(type: report.connectable ? 0x00 : 0x03, report: report, data: report.data, scanResponse: false)
-        if state.scanActive, let response = report.scanResponse, !response.isEmpty {
-            deliverReport(type: 0x04, report: report, data: response, scanResponse: true)
-        }
+        deliverReports(of: report)
     }
 
-    /// One report, if the output, the duplicate filter and the rates allow it.
-    private func deliverReport(type: UInt8, report: HciAdvertisingReport, data: [UInt8], scanResponse: Bool) {
+    /// The reports of one advertisement. Its type follows from the kind of
+    /// advertisement: connectable (0, ADV_IND), scannable (2, ADV_SCAN_IND: not
+    /// connectable and with scan response bytes) or not (3). An active scan
+    /// follows every connectable or scannable one with its scan response (4, empty
+    /// when there is none), the second report of the same event; a passive scan
+    /// has one report and no scan response. The duplicate filter, the rates and
+    /// the output budget admit or drop the reports together.
+    private func deliverReports(of report: HciAdvertisingReport) {
+        let response = Array((report.scanResponse ?? []).prefix(31))
+        let type: UInt8 = report.connectable ? 0x00 : (response.isEmpty ? 0x03 : 0x02)
+        var entries = [HciEvents.AdvertisingEntry(type: type, address: report.address, data: report.data, rssi: report.rssi)]
+        if state.scanActive, type != 0x03 {
+            entries.append(HciEvents.AdvertisingEntry(type: 0x04, address: report.address, data: response, rssi: report.rssi))
+        }
         guard outputByteCount < BluetoothLimits.outboundForReports else {
-            counters.reportsDroppedByOutput += 1
+            counters.reportsDroppedByOutput += entries.count
             return
         }
-        let key = HciDuplicateFilter.Key(address: report.address, scanResponse: scanResponse)
-        if state.filterDuplicates, state.duplicates.contains(key) { return }
-        guard rate.admit(report.address, now: clock()) else {
-            counters.reportsDroppedByRate += 1
+        if state.filterDuplicates, state.duplicates.contains(report.address) { return }
+        guard rate.admit(report.address, now: clock(), count: entries.count) else {
+            counters.reportsDroppedByRate += entries.count
             return
         }
-        if state.filterDuplicates { state.duplicates.insert(key) }
-        emit(HciEvents.leAdvertisingReport(type: type, address: report.address, data: data, rssi: report.rssi))
+        if state.filterDuplicates { state.duplicates.insert(report.address) }
+        emit(HciEvents.leAdvertisingReports(entries))
     }
 
     /// An address was heard: it is how recently an accept-listed peer was seen,

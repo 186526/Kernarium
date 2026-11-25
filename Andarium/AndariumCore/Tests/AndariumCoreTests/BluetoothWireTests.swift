@@ -88,7 +88,7 @@ struct BluetoothWireTests {
 
     @Test func theHostFramesInTheFileAreAllCovered() throws {
         let names = try BluetoothFixture.frames().filter { $0.name.hasPrefix("host-") }.map(\.name)
-        #expect(names.count == 9)
+        #expect(names.count == 13)
     }
 
     // MARK: Reading

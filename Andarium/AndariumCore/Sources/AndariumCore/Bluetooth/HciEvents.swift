@@ -180,12 +180,35 @@ public enum HciEvents {
         le(HciEventCode.LE.readRemoteFeaturesComplete, [0] + le16(handle) + le64(features))
     }
 
-    /// LE Advertising Report with one report: `type` is the event type
-    /// (0 connectable, 3 non-connectable, 4 scan response).
+    /// One report of an LE Advertising Report event.
+    public struct AdvertisingEntry: Sendable {
+        public var type: UInt8
+        public var address: HciAddress
+        public var data: [UInt8]
+        public var rssi: Int8
+
+        public init(type: UInt8, address: HciAddress, data: [UInt8], rssi: Int8) {
+            self.type = type
+            self.address = address
+            self.data = Array(data.prefix(31))
+            self.rssi = rssi
+        }
+    }
+
+    /// LE Advertising Report with the given reports, each a record of its own: the
+    /// event type (0 connectable, 2 scannable, 3 non-connectable, 4 scan response),
+    /// the address, the data (at most 31 bytes) and the signal strength.
+    public static func leAdvertisingReports(_ entries: [AdvertisingEntry]) -> HciEvent {
+        var parameters = [UInt8(entries.count)]
+        for entry in entries {
+            parameters += [entry.type, entry.address.type] + entry.address.bytes + [UInt8(entry.data.count)] + entry.data
+                + [UInt8(bitPattern: entry.rssi)]
+        }
+        return le(HciEventCode.LE.advertisingReport, parameters)
+    }
+
+    /// LE Advertising Report with one report.
     public static func leAdvertisingReport(type: UInt8, address: HciAddress, data: [UInt8], rssi: Int8) -> HciEvent {
-        let data = Array(data.prefix(31))
-        return le(
-            HciEventCode.LE.advertisingReport,
-            [1, type, address.type] + address.bytes + [UInt8(data.count)] + data + [UInt8(bitPattern: rssi)])
+        leAdvertisingReports([AdvertisingEntry(type: type, address: address, data: data, rssi: rssi)])
     }
 }
