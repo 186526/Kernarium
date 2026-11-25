@@ -453,6 +453,50 @@ struct EdgesRuntimeTests {
         runtime.end()
     }
 
+    /// The island's screen with a strip of another height under its safe area: a bigger shape or a smaller one.
+    private func island(strip: CGFloat) -> ScreenReading {
+        let size = CGSize(width: 402, height: 874)
+        return ScreenReading(
+            device: .phone, window: CGRect(origin: .zero, size: size),
+            safeArea: CGRect(x: 0, y: 62, width: 402, height: size.height - 62 - strip),
+            corners: .uniform(62), cornersWindow: size, model: "iPhone19,2", nativeScale: 3)
+    }
+
+    @Test func aShapeQueuedBehindAnExchangeIsNotToldUntilItIsSent() async throws {
+        // The shape settles while the re-check of the one before runs, whose reply comes while the readings
+        // disagree: nothing is sent for it, so it is stated when it settles again. The same for a bigger shape and
+        // for a smaller one that the first covers.
+        for (first, second) in [(CGFloat(34), CGFloat(24)), (24, 34)] {
+            let guest = FakeShell()
+            let model = model(screen: island(strip: first))
+            let runtime = runtime(for: model, guest: guest, settle: .milliseconds(40))
+            runtime.begin()
+            runtime.androidIsUp()
+            #expect(await until { model.edgesLink.outcome == .told })
+            let gate = Gate()
+            guest.behaviour = .parked(gate)
+            runtime.foreground()
+            #expect(await until { guest.requests.count == 2 })
+            model.screen = island(strip: second)
+            let need = try #require(model.edgesNeed).payload
+            #expect(need != guest.requests.first?.payload, "\(first) then \(second)")
+            #expect(await until { model.edgesLink.again })
+            var unsettled = island(strip: second)
+            unsettled.cornersWindow = nil
+            model.screen = unsettled
+            gate.open()
+            #expect(await until { model.edgesLink.sending == nil })
+            await settled(model, guest)
+            #expect(guest.requests.count == 2, "no need at the hand-off: nothing is sent")
+            model.screen = island(strip: second)
+            #expect(await until { guest.requests.count == 3 }, "\(first) then \(second)")
+            #expect(guest.requests.dropFirst(2).first?.payload == need)
+            await settled(model, guest)
+            #expect(model.edgesLink.outcome == .told && model.edgesLink.covered(need))
+            runtime.end()
+        }
+    }
+
     // MARK: The scene while it changes
 
     /// The waits of the settle, which a test ends one at a time.

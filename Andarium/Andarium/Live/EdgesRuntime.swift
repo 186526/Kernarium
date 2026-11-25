@@ -33,9 +33,9 @@ final class EdgesRuntime {
     private var changes = 0
     /// The runtime is writing the model's last settled need, which is no change of the scene.
     private var applying = false
-    /// What the link was last told in this boot: the need and the window it was for. Only what an up link took in
-    /// counts, never what was merely observed, so a settle back to a shape seen before Android was up is not a
-    /// duplicate.
+    /// What the link last sent in this boot: the need and the window it was for. Only a request that went out
+    /// counts, never a shape that was merely seen or queued behind an exchange (which can come to nothing), so a
+    /// settle on such a shape is not a duplicate.
     private var lastTold: (need: EdgesPayload, window: CGSize?)?
     /// How long the scene's inputs stay unchanged before they are read.
     var settleDelay = GuestEdges.settleDelay
@@ -68,11 +68,7 @@ final class EdgesRuntime {
     /// Android finished booting: state what the scene needs.
     func androidIsUp() {
         guard running, let model, model.displayEdges >= 1 else { return }
-        let need = model.edgesNeed?.payload
-        let wasUp = link.up
-        let ticket = link.androidIsUp(need, makeID: makeID)
-        if !wasUp { noteTold(need) }
-        run(ticket)
+        run(link.androidIsUp(model.edgesNeed?.payload, makeID: makeID))
     }
 
     /// The application is in the foreground again: state it once more.
@@ -152,15 +148,7 @@ final class EdgesRuntime {
             return
         }
         if let lastTold, lastTold.need == payload, lastTold.window == window { return }
-        let ticket = link.trigger(payload, makeID: makeID)
-        if link.up { noteTold(payload) }
-        run(ticket)
-    }
-
-    /// The link took `need` in, as an exchange or as the follow-up it now owes.
-    private func noteTold(_ need: EdgesPayload?) {
-        guard let need else { return }
-        lastTold = (need, model?.screen?.window.size)
+        run(link.trigger(payload, makeID: makeID))
     }
 
     // MARK: The exchange
@@ -169,7 +157,7 @@ final class EdgesRuntime {
     private func run(_ ticket: EdgesLink.Ticket?) {
         publish()
         guard let ticket else { return }
-        noteTold(ticket.request.payload)
+        lastTold = (ticket.request.payload, model?.screen?.window.size)
         let command = EdgesShell.command(for: ticket.request)
         exchange = Task { @MainActor [weak self] in
             // A start or the end of the run that came before this task began cancelled it: nothing reaches the
