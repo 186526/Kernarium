@@ -709,8 +709,9 @@ address space holds, so this is a fallback.
   first and once) and the host's own limits, which count frames and bytes in
   windows and never require a gap between two arrivals (frames, bytes and
   state frames per second with a burst allowance, unknown frames, pictures and
-  their bytes per minute, a stalled frame, and the shell traffic that carries
-  no media); the host applies at most four state frames a second. A violation,
+  their bytes per minute, a stalled frame, the shell traffic that carries no
+  media, and the reader's own work in messages and packets); the host applies
+  at most four state frames a second. A violation,
   a stall and an end inside a frame close the stream as violations, a stream
   that failed is shown as no media, and the tool is started again with a
   growing wait up to a count. Every deadline of the client (the hold of a state
@@ -718,7 +719,9 @@ address space holds, so this is a fallback.
   on the guest run clock, which stands still while the guest is paused, so a
   paused guest costs no wake-up. A read or a command belongs to its run: the
   channel cancels it with the run, and the client touches no guest for a
-  cancelled call and gives it no result. A picture belongs to the session whose
+  cancelled call and gives it no result. A command is owed to the tool from
+  the moment its bytes are handed to the transport, after adb's wait for the
+  write before: one given up on or overtaken meanwhile is not sent. A picture belongs to the session whose
   state frame names it and is keyed on the host's token of the frame it
   received, never on the tool's id; the tokens stay distinct across the
   streams of a run. It is built from the guest's RGBA bytes at their exact
