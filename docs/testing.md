@@ -1475,8 +1475,10 @@ and the end of the host's side of the stream ends it with status 0 and no proces
 left; every `refuse-tool` vector of the golden file ends it with status 2, one line on
 standard error and no frame after it, a frame of an unknown type and a command split
 over three writes are handled, every command with no session is answered as the
-header says, a burst of 40 is answered in order with the excess failed, and no
-`avc: denied` of the shell domain follows from the tool. With the image's music app
+header says, a burst of 40 is answered in order with the excess failed, no
+`avc: denied` of the shell domain follows from the tool, and the tool's process is
+measured (its Rss, Pss and private dirty memory and the Java heap that the
+wrapper's `-Xmx` leaves it). With the image's music app
 (`--player-package`) the runner writes three MP3 files (an ID3 tag, a picture and
 silent frames, no codec needed), has the media store index them, plays one by
 driving the app's screen, and checks that the first NOW of the session names the
@@ -1489,8 +1491,10 @@ nothing, and that the end of the session is reported. Not automated: a suspended
 guest and the host client's own handling (the host's tests). `--no-player` runs
 the steps that need no session. `android17-media-bridge` (tooling; skipped without a
 JDK) runs the tool's logic on a plain JVM against the golden frames and
-a scripted platform, with each rule removed one at a time, and compiles the platform
-glue against stand-ins; `android17-media-bridge-runner` (tooling) holds the runner's
+a scripted platform, with each rule removed one at a time, and runs the platform
+glue against stand-ins that script the sessions, their fields and their callbacks,
+and holds the version the product claims to the tool's, the golden file's and the
+publisher's; `android17-media-bridge-runner` (tooling) holds the runner's
 decoder to every vector of the golden file and runs its steps against a stand-in
 tool over real pipes, with one rule removed at a time.
 `android-app-shortcuts` (integration) registers when

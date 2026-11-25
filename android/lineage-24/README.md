@@ -1323,21 +1323,26 @@ sets `ro.kernarium.media_bridge=1`, which the release manifest records as
   reads sessions and sends a session its transport controls (play, pause, next,
   previous, seek, fast forward, rewind, stop); it writes nothing and starts nothing.
 - **Session.** The one the host is told about is the media key session, else the
-  playing session whose state changed most recently, else none. A NOW frame carries
+  playing session whose state changed most recently (a change is noted when the
+  session's callback says it happened), else none. A session that cannot be read, or
+  has ended, is skipped; so is a field of it that cannot be read. A NOW frame carries
   the whole state of that session (package, state, position, speed, actions, audio
   usage and content type, local or remote playback, title, artist, album, duration
   and the picture's id) and is written only when the host would learn something. The
-  position is the session's own, carried forward to the time of the frame, so the
-  tool needs no timer while a session plays: every change of a session is called back.
+  position is the session's own, carried forward to the time the frame is written
+  (unknown when the session says so), so the tool needs no timer while a session
+  plays: every change of a session is called back.
 - **Picture.** The session's bitmap is read when it has pixels (a hardware bitmap
   has none), scaled down with a box filter to at most 512 by 512, and written as
-  straight RGBA with an id of the picture's own; a session without a usable picture,
-  or one that must wait for the rate limit, names none and the host shows the
-  application's icon.
+  straight RGBA with an id from the picture's digest (another id when the host holds
+  that one for a different picture); a picture is named between two reads by its
+  size, a sample of its pixels and the track's text, so that a state update does not
+  convert it again. A session without a usable picture, or one that must wait for the
+  rate limit, names none and the host shows the application's icon.
 - **Commands.** A command names the package that the host was shown; the tool
-  carries it out only for the session it now reports and only for an operation that
-  the session's actions offer, and answers each with one RESULT (sent, no such
-  session, not supported, failed).
+  carries it out only for the session of its last read, which every callback of the
+  platform renews, and only for an operation that the session's actions offer, and
+  answers each with one RESULT (sent, no such session, not supported, failed).
 - **Hostile applications.** Every byte of a session is an application's. What one
   can make the tool write is therefore bounded in the tool, and again in the host:
   text of at most 1024 bytes of valid UTF-8 per field, a package name of the
@@ -1346,7 +1351,13 @@ sets `ro.kernarium.media_bridge=1`, which the release manifest records as
   eight commands a second). An application cannot make the tool read a file or a URL
   (it reads only the bitmaps that the session service hands over), start anything,
   write anywhere but its standard streams, or emit a frame that is not one of the
-  four kinds. A picture that is huge or fails to decode is no picture.
+  four kinds. A picture that is huge or fails to decode is no picture. The platform
+  hands a controller a session's queue (in slices) and the bitmaps of its metadata
+  before the tool's bounds can apply, as it does for every media controller, so the
+  bounds are on what the tool keeps, converts and writes; the wrapper caps the tool's
+  Java heap at 64 MiB (`-Xmx64m`), so that a flood ends the tool, which the host
+  starts again, and not the guest. The process costs about 133 MB Rss, 44 MB Pss and
+  35 MB private dirty while it runs.
 - **Kept by a later release.** The command's name and arguments, the frames, their
   bounds and the exit statuses (0 the host ended the stream, 1 the platform failed,
   2 a version the tool does not speak or bytes the protocol refuses, 64 usage). They
