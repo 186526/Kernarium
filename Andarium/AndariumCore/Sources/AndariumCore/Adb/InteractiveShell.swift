@@ -53,6 +53,10 @@ public final class AdbInteractiveShell: @unchecked Sendable {
     /// Guards `awaitingOkay` and `ended`; the writer waits on it.
     private let flow = NSCondition()
     private var awaitingOkay = false
+    /// When the flow was last cleared (the acknowledgement was taken, or the
+    /// write it was for was given up), on the shell's clock: a writer that
+    /// waited judges its wait by this, and not by when it woke.
+    private var flowClearedAt = 0.0
     private var ended = false
     // The reader thread's own.
     private var transport = AdbInteractiveShell.transportBudget
@@ -155,11 +159,9 @@ public final class AdbInteractiveShell: @unchecked Sendable {
             case AdbWire.okay:
                 // The acknowledgement of a write is the one an awaiting writer expects.
                 let awaited = flow.withLock { () -> Bool in
-                    defer {
-                        awaitingOkay = false
-                        flow.broadcast()
-                    }
-                    return awaitingOkay
+                    let was = awaitingOkay
+                    if was { clearFlow() }
+                    return was
                 }
                 if !awaited { try charge() }
             case AdbWire.close:
@@ -228,9 +230,10 @@ public final class AdbInteractiveShell: @unchecked Sendable {
                         try deadline.wait(on: flow)
                     }
                     if ended { throw AdbError.streamClosed }
-                    // A wait that ran out stays out when the acknowledgement it waited for
-                    // took the lock before the writer did.
-                    if waited, deadline.remaining <= 0 { throw AdbError.timedOut }
+                    // The wait is judged by when the flow was cleared. One that ran out
+                    // stays out when the acknowledgement took the lock before the writer
+                    // did; one that did not run out is not made to by a late wake.
+                    if waited, deadline.isOver(at: flowClearedAt) { throw AdbError.timedOut }
                     awaitingOkay = true
                 }
                 let message = AdbMessage(command: AdbWire.write, arg0: localID, arg1: remoteID, payload: encoded[sent..<stop])
@@ -238,19 +241,13 @@ public final class AdbInteractiveShell: @unchecked Sendable {
                 do {
                     went = try send(message, admit: asked ? { true } : admit)
                 } catch {
-                    flow.withLock {
-                        awaitingOkay = false
-                        flow.broadcast()
-                    }
+                    flow.withLock { clearFlow() }
                     throw error
                 }
                 asked = true
                 guard went else {
                     // Nothing was sent: no acknowledgement is coming.
-                    flow.withLock {
-                        awaitingOkay = false
-                        flow.broadcast()
-                    }
+                    flow.withLock { clearFlow() }
                     return false
                 }
                 sent = stop
@@ -258,6 +255,13 @@ public final class AdbInteractiveShell: @unchecked Sendable {
             offset = end
         } while offset < data.endIndex
         return true
+    }
+
+    /// The flow is clear for the next write, now (`flow` held).
+    private func clearFlow() {
+        awaitingOkay = false
+        flowClearedAt = clock()
+        flow.broadcast()
     }
 
     // MARK: Ending
@@ -322,6 +326,9 @@ struct MonotonicDeadline {
     }
 
     var remaining: Double { due - now() }
+
+    /// Whether `time` (a reading of the same clock) is at or after the deadline.
+    func isOver(at time: Double) -> Bool { time >= due }
 
     /// Waits on `condition` (locked by the caller) for a signal, or until the
     /// deadline: throws `AdbError.timedOut` once it has passed. The wait is cut

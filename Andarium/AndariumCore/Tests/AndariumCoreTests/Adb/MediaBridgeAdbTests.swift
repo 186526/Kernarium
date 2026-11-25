@@ -730,6 +730,51 @@ struct MediaBridgeAdbTests {
         shell.abort()
     }
 
+    @Test func aWriteIsJudgedByWhenTheAcknowledgementCameAndNotByWhenTheWriterLooksAgain() throws {
+        // The acknowledgement is taken at 1 s, inside the write's five; the writer, which a busy host
+        // wakes late, looks at the clock at 6 s. The clock the reader's thread reads is the moment of
+        // the events it takes; the other threads' is the clock's own, which moves on when the
+        // acknowledgement arrives.
+        let clock = Clock()
+        let release = DispatchSemaphore(value: 0)
+        let taken = FrameBox()
+        let adbd = FakeAdbd(services: [Self.service: { stream in
+            release.wait()
+            while let chunk = try stream.receive() { taken.add(chunk) }
+        }])
+        let transport = OkayWatcher(adbd.client)
+        defer { transport.shutdown(); adbd.shutdown() }
+        let connection = AdbConnection(transport: transport)
+        try connection.handshake(signer: nil)
+        let shell = try AdbInteractiveShell(
+            connection: connection, command: MediaBridgeProtocol.startCommand(),
+            clock: { Thread.current.name == "test-reader" ? 1 : clock.value })
+        let reader = Thread { while (try? shell.readStdout()) != nil {} }
+        reader.name = "test-reader"
+        reader.start()
+        try shell.writeStdin(Data([1]), wait: .seconds(5))
+        let outcome = Box<String>()
+        let writer = Thread {
+            do {
+                // The session it was for is no longer shown by then: the answer is no.
+                let wrote = try shell.writeStdin(Data([2]), wait: .seconds(5), admit: { false })
+                outcome.value = "wrote \(wrote)"
+            } catch {
+                outcome.value = "\(error)"
+            }
+        }
+        writer.start()
+        Thread.sleep(forTimeInterval: 0.3)
+        #expect(outcome.value == nil, "the write did not wait for the acknowledgement")
+        transport.onNextOkay { clock.value = 6 }
+        release.signal()
+        #expect(waitUntil { outcome.value != nil })
+        #expect(outcome.value == "wrote false", "a timely acknowledgement was judged by the late wake: \(String(describing: outcome.value))")
+        Thread.sleep(forTimeInterval: 0.2)
+        #expect(taken.frames.count == 1, "the write that was refused was sent")
+        shell.abort()
+    }
+
     @Test func aDeadlineFollowsTheMonitorsClockAndNotADateOfTheCalendar() {
         let clock = Clock()
         let monitor = SendDeadlineMonitor(now: { clock.value })
@@ -822,6 +867,33 @@ private final class BackpressuredTransport: AdbTransport, @unchecked Sendable {
         }
         inner.shutdown()
     }
+}
+
+/// A transport that runs something when the next acknowledgement (OKAY) has been read from it, before
+/// the reader goes on with it.
+private final class OkayWatcher: AdbTransport, @unchecked Sendable {
+    private let inner: any AdbTransport
+    private let lock = NSLock()
+    private var hook: (@Sendable () -> Void)?
+
+    init(_ inner: any AdbTransport) { self.inner = inner }
+
+    func onNextOkay(_ hook: @escaping @Sendable () -> Void) { lock.withLock { self.hook = hook } }
+
+    func readExactly(_ count: Int) throws -> Data {
+        let data = try inner.readExactly(count)
+        if count == AdbWire.headerSize, (try? AdbMessage.Header(data))?.command == AdbWire.okay {
+            let run = lock.withLock { () -> (@Sendable () -> Void)? in
+                defer { hook = nil }
+                return hook
+            }
+            run?()
+        }
+        return data
+    }
+
+    func writeAll(_ data: Data) throws { try inner.writeAll(data) }
+    func shutdown() { inner.shutdown() }
 }
 
 /// A clock that is a second later every time it is read.
