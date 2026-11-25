@@ -159,6 +159,14 @@ phase may fail. A phase with too few judged holds, and a host so busy that an
 echo without a hold is already slow, fail the run. The library is test support
 and nothing in the product loads it.
 
+`guest-ram-commit-order` checks the order of the guest's commits of RAM to the
+host: its runner inserts a library into the launcher that delays each commit
+and, from Darwin's page state, finds a page written before the commit that
+covers it returned, while every vCPU allocates memory the guest has released.
+The same run requires that no commit names memory past the end of a guest RAM
+that is not a whole number of chunks. The library is test support and nothing
+in the product loads it.
+
 ## Integration prerequisites and workflows
 
 Integration needs four local inputs: the accepted kernel bundle below
