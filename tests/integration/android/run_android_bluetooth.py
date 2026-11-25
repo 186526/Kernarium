@@ -1011,6 +1011,8 @@ class Session:
     def connect(self, name: str, auto: bool = False, scan: bool = True) -> None:
         """connectGatt to a peripheral (after a scan that hears it) and wait for the connected state."""
         if scan:
+            # A connected peripheral is not heard: the connection the app still holds goes first.
+            self.g.broadcast("close")
             self.see(name)
         self.g.broadcast("reset")
         self.g.broadcast("connect", address=self.address(name), auto=auto)
