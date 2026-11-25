@@ -1164,10 +1164,12 @@ enum {
      * nothing. */
     KERNARIUM_RUNTIME_AUDIO_EVENT_RELEASED = 2,
     /* 60 seconds of digital silence, counted in the frames the guest gave a
-     * running stream, across the guest's streams: a stream that is stopped,
-     * released and opened again does not restart the count. It is reported
-     * once; a running guest that is not heard (a game's muted menu) and one
-     * that plays a pause both end up here. */
+     * running stream and in the host's time in which a running stream was
+     * given none, across the guest's streams: a stream that is stopped,
+     * released and opened again does not restart the count, and the time it
+     * does not run counts for nothing. It is reported once; a running guest
+     * that is not heard (a game's muted menu), one that plays a pause and one
+     * that gives its stream nothing all end up here. */
     KERNARIUM_RUNTIME_AUDIO_EVENT_SILENT = 3,
     /* After SILENT, the first audible period the guest gives a running
      * stream, on any stream, also a new one that was never reported itself. It
