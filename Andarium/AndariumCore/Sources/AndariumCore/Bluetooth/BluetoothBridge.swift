@@ -88,6 +88,8 @@ public final class BluetoothBridge: HciLinkLayer, BluetoothRadioEvents {
     private var deferredDataAdmitted = 0
     /// Advertisement reports waiting in the outbox for the post.
     private var reportsQueued = 0
+    /// The wanted addresses whose sighting waits in the outbox apart from that count: a connect waits for it.
+    private var wantedReports: Set<HciAddress> = []
     /// Peers whose readiness for writes without response is already waiting among the deferred events.
     private var readyPending: Set<PeerKey> = []
 
@@ -309,7 +311,10 @@ public final class BluetoothBridge: HciLinkLayer, BluetoothRadioEvents {
     /// Drops links, attempts, wanted addresses and the scan; the peers' keys stay (`streamChanged`).
     public func reset() {
         entry {
+            // What was posted and is discarded held reservations of the bounds: they go with it.
             outbox.removeAll()
+            reportsQueued = 0
+            wantedReports.removeAll()
             pumpQueued = false
             blockedOnRoom = false
             for link in links.values { radio.disconnect(link.peer, link.connectOperation) }
@@ -422,7 +427,17 @@ public final class BluetoothBridge: HciLinkLayer, BluetoothRadioEvents {
             let report = HciAdvertisingReport(
                 address: address, connectable: advertisement.connectable, data: synthesized.data,
                 scanResponse: synthesized.scanResponse, rssi: advertisement.rssi)
-            // Reports wait for the post, and a radio may talk faster than the post runs: the rest are dropped.
+            // The sighting of a peer that a pending connect waits for is state: the first of it that waits for the post
+            // is kept whatever the queue holds, and reaches the connect (the controller asks again only at a sighting).
+            if wanted.contains(address), !wantedReports.contains(address) {
+                wantedReports.insert(address)
+                later { [weak self] in
+                    self?.wantedReports.remove(address)
+                    self?.events?.linkAdvertisement(report)
+                }
+                return
+            }
+            // Other reports wait for the post, and a radio may talk faster than the post runs: the rest are dropped.
             guard reportsQueued < BluetoothLimits.queuedAdvertisementReports else {
                 stats.value.radioEventsDropped += 1
                 return

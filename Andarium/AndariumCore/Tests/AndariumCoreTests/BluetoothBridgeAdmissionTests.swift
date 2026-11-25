@@ -93,6 +93,88 @@ struct BluetoothBridgeAdmissionTests {
         #expect(recorder.reports == BluetoothLimits.queuedAdvertisementReports + 1)
     }
 
+    // MARK: Reports and resets
+
+    private func advertise(_ rig: BridgeRig, _ key: PeerKey, times: Int = 1) {
+        for _ in 0..<times { rig.bridge.radioAdvertisement(Advertisement(peer: key, rssi: -40, localName: "Ad")) }
+    }
+
+    @Test func aResetThatDiscardsPostedReportsReleasesTheirReservations() {
+        let cap = BluetoothLimits.queuedAdvertisementReports
+        // A burst as long as the bound waits for the post when the guest's Reset arrives, by either way of resetting.
+        for byControllerReset in [true, false] {
+            let rig = BridgeRig()
+            let key = BridgeRig.key(9)
+            advertise(rig, key, times: cap)
+            if byControllerReset { rig.send(.command(opcode: 0x0c03, parameters: [])) } else { rig.bridge.reset() }
+            rig.settle()
+            _ = rig.takeEvents()
+            let dropped = rig.bridge.counters.radioEventsDropped
+            advertise(rig, key)
+            rig.settle()
+            #expect(rig.bridge.counters.radioEventsDropped == dropped)
+        }
+    }
+
+    @Test func fewReportsWaitingAtEachOfManyResetsDoNotAddUp() {
+        let rig = BridgeRig()
+        let key = BridgeRig.key(9)
+        for cycle in 0..<86 {
+            advertise(rig, key, times: 3)
+            if cycle % 2 == 0 {
+                rig.send(.command(opcode: 0x0c03, parameters: []))
+            } else {
+                rig.send(.control(.closed, body: []))
+                rig.send(.control(.open, body: []))
+            }
+            rig.settle()
+        }
+        _ = rig.takeEvents()
+        let dropped = rig.bridge.counters.radioEventsDropped
+        for _ in 0..<5 {
+            advertise(rig, key)
+            rig.settle()
+        }
+        #expect(rig.bridge.counters.radioEventsDropped == dropped)
+    }
+
+    @Test func theSightingOfAPeerAPendingConnectWaitsForReachesItWhateverTheReportQueueHolds() {
+        let rig = BridgeRig()
+        // A peer the guest remembers but the bridge never heard: the connect waits for its sighting, and the scan
+        // that learns it is all the radio is asked for.
+        let box = rig.add(ScriptedPeripheral.box(key: BridgeRig.key(1)), heard: false)
+        box.present = false
+        _ = rig.takeEvents()
+        rig.send(.command(opcode: 0x200d, parameters: BluetoothRig.createConnection(peer: BridgeRig.address(of: box.key))))
+        rig.settle()
+        #expect(rig.radio.calls.contains(.scanning(true, allowDuplicates: false)))
+        #expect(!rig.radio.calls.contains(.connect(box.key)))
+        // The report queue is full of other peers when the wanted one is heard.
+        for number in 0..<BluetoothLimits.queuedAdvertisementReports {
+            rig.bridge.radioAdvertisement(Advertisement(peer: PeerKey(bytes: [UInt8(number & 0xff), UInt8(number >> 8), 5])))
+        }
+        box.present = true
+        rig.bridge.radioAdvertisement(Advertisement(peer: box.key, localName: "Box"))
+        // The sighting is state: it was not dropped, and a repeat of it is data again.
+        #expect(rig.bridge.counters.radioEventsDropped == 0)
+        rig.settle()
+        #expect(rig.radio.calls.contains(.connect(box.key)))
+        #expect(rig.takeEvents().compactMap(BridgeRig.connectionHandle).count == 1)
+    }
+
+    @Test func repeatedSightingsOfAWantedPeerBeyondTheFirstFaceTheReportBound() {
+        let rig = BridgeRig()
+        let box = rig.add(ScriptedPeripheral.box(key: BridgeRig.key(1)), heard: false)
+        box.present = false
+        rig.radio.silent.insert(box.key)
+        rig.send(.command(opcode: 0x200d, parameters: BluetoothRig.createConnection(peer: BridgeRig.address(of: box.key))))
+        rig.settle()
+        let cap = BluetoothLimits.queuedAdvertisementReports
+        for _ in 0..<(cap + 100) { rig.bridge.radioAdvertisement(Advertisement(peer: box.key)) }
+        // The first is kept apart; of the rest the bound lets `cap` through.
+        #expect(rig.bridge.counters.radioEventsDropped == 99)
+    }
+
     // MARK: What is copied of a large tree or value
 
     @Test func aHugeTreeGivesATableOfTheFirstSixtyFourServicesAndCountsTheRest() {
