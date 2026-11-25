@@ -439,6 +439,73 @@ struct SendFeedbackStartLogTests {
             && GuestIdentifiers.hardwareAddress("02:1A:2B:3C:4D:5E") == [2, 0x1A, 0x2B, 0x3C, 0x4D, 0x5E])
     }
 
+    /// The sheet reads both files on the main actor while the guest boots, so a name that holds
+    /// anything but a regular file must neither be waited for nor read through: a pipe with no
+    /// writer would hold the sheet until something wrote, and a link would read what it names.
+    @Test func aNameThatIsNotARegularFileIsNeitherWaitedForNorReadThrough() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("andarium-identity-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let files = InstanceFiles(directory: directory)
+        let identityContent = Data(
+            "{\"ethernet_mac\": \"\(mac)\", \"schema\": 1, \"serialno\": \"\(serial)\"}".utf8)
+        let bluetoothContent = Data(
+            ("{\"bluetooth_address\": \"\(bluetoothAddress)\", \"bluetooth_salt\": \"\(bluetoothSalt)\", "
+                + "\"schema\": 1, \"serialno\": \"\(serial)\"}").utf8)
+
+        /// The read, on another thread, and whether it came back within the bound.
+        func read(timeout: TimeInterval = 5) -> GuestIdentifiers? {
+            final class Box: @unchecked Sendable { var value: GuestIdentifiers? }
+            let box = Box()
+            let done = DispatchSemaphore(value: 0)
+            let file = files.identity
+            DispatchQueue.global().async {
+                box.value = GuestIdentifiers.reading(identityFile: file, adbKey: nil, timeZones: [])
+                done.signal()
+            }
+            return done.wait(timeout: .now() + timeout) == .success ? box.value : nil
+        }
+
+        // Both names are pipes with no writer: the read returns at once with nothing.
+        #expect(mkfifo(files.identity.path, 0o600) == 0 && mkfifo(files.bluetooth.path, 0o600) == 0)
+        #expect(read() == GuestIdentifiers.none, "a pipe with no writer held the read")
+
+        // A pipe that has a writer is still not read: only a regular file is.
+        let writer = open(files.identity.path, O_RDWR)
+        defer { if writer >= 0 { close(writer) } }
+        #expect(writer >= 0)
+        let bytes = Array(identityContent)
+        #expect(write(writer, bytes, bytes.count) == bytes.count)
+        #expect(read() == GuestIdentifiers.none, "a pipe was read")
+        try FileManager.default.removeItem(at: files.identity)
+        try FileManager.default.removeItem(at: files.bluetooth)
+
+        // A link to a regular file, a link that points nowhere and a directory: nothing.
+        let target = directory.appendingPathComponent("target.json")
+        let blueTarget = directory.appendingPathComponent("blue-target.json")
+        try identityContent.write(to: target)
+        try bluetoothContent.write(to: blueTarget)
+        try FileManager.default.createSymbolicLink(at: files.identity, withDestinationURL: target)
+        try FileManager.default.createSymbolicLink(at: files.bluetooth, withDestinationURL: blueTarget)
+        #expect(read() == GuestIdentifiers.none, "a link was read through")
+        try FileManager.default.removeItem(at: files.identity)
+        try FileManager.default.removeItem(at: files.bluetooth)
+        try FileManager.default.createSymbolicLink(
+            at: files.bluetooth, withDestinationURL: directory.appendingPathComponent("nowhere"))
+        try FileManager.default.createDirectory(at: files.identity, withIntermediateDirectories: false)
+        #expect(read() == GuestIdentifiers.none)
+        try FileManager.default.removeItem(at: files.identity)
+        try FileManager.default.removeItem(at: files.bluetooth)
+
+        // The regular files are read as before.
+        try identityContent.write(to: files.identity)
+        try bluetoothContent.write(to: files.bluetooth)
+        let regular = read()
+        #expect(regular?.serial == serial && regular?.bluetoothSalt == bluetoothSalt)
+        #expect(regular?.hardwareAddresses.count == 2)
+    }
+
     /// The salt is the host's alone and no guest text has it, but a text that did would not keep it:
     /// the value is taken out in either case, wherever it stands, and through the finished text.
     @Test func theBluetoothSaltIsTakenOutWhereverItStands() {

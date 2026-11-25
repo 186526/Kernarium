@@ -558,7 +558,9 @@ public struct InstanceFiles: Sendable {
         doomed.append(firstBoot)
         doomed.append(directory.appendingPathComponent(Self.textMessageNotice))
         var failure: Error?
-        for url in doomed where manager.fileExists(atPath: url.path) {
+        // What is there is judged without following a link: a link that points
+        // nowhere is there, and goes.
+        for url in doomed where (try? manager.attributesOfItem(atPath: url.path)) != nil {
             do { try manager.removeItem(at: url) } catch { failure = failure ?? error }
         }
         if let failure { throw failure }

@@ -299,6 +299,29 @@ struct StorageTests {
         }
     }
 
+    /// A link that points nowhere at the name of an identity file is still there, and an
+    /// erase takes it out with the rest: it is the installation's, and the next one must not
+    /// find a name that something else could follow.
+    @Test func eraseAlsoRemovesALinkThatPointsNowhereWhereTheIdentityFilesGo() async throws {
+        let (storage, root) = try makeStorage()
+        defer { try? FileManager.default.removeItem(at: root) }
+        _ = try await storage.create(Guest.fresh(on: host))
+        let directory = storage.locations.directory
+        let links = [
+            directory.appendingPathComponent(InstanceFiles.bluetoothFile),
+            directory.appendingPathComponent(InstanceFiles.bluetoothFile + ".tmp-5-0a1b2c3d"),
+            directory.appendingPathComponent(InstanceFiles.identityFile + ".tmp-6"),
+        ]
+        for link in links {
+            try FileManager.default.createSymbolicLink(
+                at: link, withDestinationURL: root.appendingPathComponent("not-there"))
+        }
+        try await storage.erase()
+        for link in links {
+            #expect((try? FileManager.default.attributesOfItem(atPath: link.path)) == nil, "\(link.lastPathComponent)")
+        }
+    }
+
     @Test func eraseWithNoGuestChangesNothing() async throws {
         let (storage, root) = try makeStorage()
         defer { try? FileManager.default.removeItem(at: root) }

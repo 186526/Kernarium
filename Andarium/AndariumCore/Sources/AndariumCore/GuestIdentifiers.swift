@@ -68,9 +68,11 @@ public struct GuestIdentifiers: Equatable, Sendable {
     }
 
     /// The object a file the runtime keeps holds, or nil for a file that is
-    /// absent, too long or not an object.
+    /// absent, too long or not an object, and for a name that is not a regular
+    /// file (a link, a pipe, a directory): the feedback sheet reads these on
+    /// the main actor, and a pipe with no writer would hold it.
     private static func members(of file: URL) -> [String: Any]? {
-        guard let data = BoundedFile.read(file, limit: identityFileLimit), data.count <= identityFileLimit else {
+        guard let data = BoundedFile.readRegular(file, limit: identityFileLimit), data.count <= identityFileLimit else {
             return nil
         }
         return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
