@@ -75,7 +75,7 @@ struct MediaBridgeAdbTests {
         shell.abort()
     }
 
-    @Test func aWriteIsSplitAtTheSizeTheConnectionNegotiated() throws {
+    @Test func aWriteIsSplitAtTheSizeTheConnectionNegotiated() async throws {
         // adbd takes 128 bytes a message; a valid package name of 140 bytes makes a command of 163 bytes,
         // and the shell packet around it 168.
         let chunks = FrameBox()
@@ -91,7 +91,7 @@ struct MediaBridgeAdbTests {
         let reader = Thread { while (try? shell.readStdout()) != nil {} }
         reader.start()
         try shell.writeStdin(command, wait: .seconds(5))
-        #expect(waitUntil { chunks.frames.reduce(0) { $0 + $1.count } >= 168 })
+        #expect(await waitUntil { chunks.frames.reduce(0) { $0 + $1.count } >= 168 })
         shell.abort()
         let sizes = chunks.frames.map(\.count)
         #expect(sizes.allSatisfy { $0 <= 128 }, "\(sizes)")
@@ -190,7 +190,7 @@ struct MediaBridgeAdbTests {
         #expect(error != nil)
     }
 
-    @Test func aWriteFromAnotherThreadGoesWhileTheReaderBlocks() throws {
+    @Test func aWriteFromAnotherThreadGoesWhileTheReaderBlocks() async throws {
         let received = FrameBox()
         let adbd = FakeAdbd(services: [Self.service: { stream in
             try Self.read(stream) { frame in
@@ -209,7 +209,7 @@ struct MediaBridgeAdbTests {
             let frame = try #require(MediaBridgeEncoder.frame(for: MediaBridgeCommand(id: UInt32(index), op: 1, package: "a.b")))
             try shell.writeStdin(frame, wait: .seconds(5))
         }
-        #expect(waitUntil { received.frames.count == 5 && received.outputs.count == 5 })
+        #expect(await waitUntil { received.frames.count == 5 && received.outputs.count == 5 })
         shell.abort()
     }
 
@@ -335,7 +335,7 @@ struct MediaBridgeAdbTests {
         #expect(connector.attemptCount == 1)
         // The reset ends the stream on the guest's side too.
         client.reset()
-        #expect(waitUntil { adbd.servicesOpened.count == 1 && !client.isLive })
+        #expect(await waitUntil { adbd.servicesOpened.count == 1 && !client.isLive })
     }
 
     /// The client over a scripted adbd whose service is `script`, with short frame limits.
@@ -360,7 +360,7 @@ struct MediaBridgeAdbTests {
         }
         defer { adbd.shutdown(); client.reset() }
         _ = try await client.read()
-        #expect(waitUntil { client.lastViolationSeen == .stalled }, "\(String(describing: client.lastViolationSeen))")
+        #expect(await waitUntil { client.lastViolationSeen == .stalled }, "\(String(describing: client.lastViolationSeen))")
         #expect(try await client.read().outcome == .session(nil))
     }
 
@@ -394,7 +394,7 @@ struct MediaBridgeAdbTests {
         }
         defer { adbd.shutdown(); client.reset() }
         _ = try await client.read()
-        #expect(waitUntil { client.lastViolationSeen == .stalled }, "\(String(describing: client.lastViolationSeen))")
+        #expect(await waitUntil { client.lastViolationSeen == .stalled }, "\(String(describing: client.lastViolationSeen))")
         // What came too late is not shown.
         #expect(try await client.read().outcome == .session(nil))
     }
@@ -409,7 +409,7 @@ struct MediaBridgeAdbTests {
         }
         defer { adbd.shutdown(); client.reset() }
         _ = try await client.read()
-        #expect(waitUntil { client.lastViolationSeen == .stalled }, "\(String(describing: client.lastViolationSeen))")
+        #expect(await waitUntil { client.lastViolationSeen == .stalled }, "\(String(describing: client.lastViolationSeen))")
         #expect(try await client.read().outcome == .session(nil))
     }
 
@@ -426,7 +426,7 @@ struct MediaBridgeAdbTests {
         server.value = adbd
         defer { adbd.shutdown(); client.reset() }
         _ = try await client.read()
-        #expect(waitUntil { client.lastViolationSeen == .stalled }, "\(String(describing: client.lastViolationSeen))")
+        #expect(await waitUntil { client.lastViolationSeen == .stalled }, "\(String(describing: client.lastViolationSeen))")
         #expect(try await client.read().outcome == .session(nil))
     }
 
@@ -456,7 +456,7 @@ struct MediaBridgeAdbTests {
             }
         }
         _ = try await client.read()
-        #expect(waitUntil { client.lastViolationSeen == .stalled }, "\(String(describing: client.lastViolationSeen))")
+        #expect(await waitUntil { client.lastViolationSeen == .stalled }, "\(String(describing: client.lastViolationSeen))")
         #expect(try await client.read().outcome == .session(nil))
     }
 
@@ -470,7 +470,7 @@ struct MediaBridgeAdbTests {
         }
         defer { adbd.shutdown(); client.reset() }
         _ = try await client.read()
-        #expect(waitUntil { client.lastViolationSeen == .flood(.standardError) }, "\(String(describing: client.lastViolationSeen))")
+        #expect(await waitUntil { client.lastViolationSeen == .flood(.standardError) }, "\(String(describing: client.lastViolationSeen))")
         #expect(try await client.read().outcome == .session(nil))
     }
 
@@ -484,7 +484,7 @@ struct MediaBridgeAdbTests {
             timers: SystemMediaBridgeTimers(clock: clock), limits: limits)
         defer { adbd.shutdown(); client.reset() }
         _ = try await client.read()
-        #expect(waitUntil { client.lastViolationSeen == .stalled }, "\(String(describing: client.lastViolationSeen))")
+        #expect(await waitUntil { client.lastViolationSeen == .stalled }, "\(String(describing: client.lastViolationSeen))")
     }
 
     @Test func aGuestThatCannotBeReachedIsAFailureNotAHang() async throws {
@@ -495,7 +495,7 @@ struct MediaBridgeAdbTests {
             timers: SystemMediaBridgeTimers(clock: clock))
         defer { client.reset() }
         #expect(try await client.read().outcome == .unreadable)
-        #expect(waitUntil { client.streamsStarted == 1 })
+        #expect(await waitUntil { client.streamsStarted == 1 })
         #expect(try await client.send(.play, to: "a.b") == .noSuchSession)
     }
 
@@ -509,7 +509,7 @@ struct MediaBridgeAdbTests {
         func set(_ value: Bool) { lock.withLock { on = value } }
     }
 
-    @Test func aWriteThatIsNoLongerWantedWhenItsTurnComesIsNotSentAndFreesTheFlow() throws {
+    @Test func aWriteThatIsNoLongerWantedWhenItsTurnComesIsNotSentAndFreesTheFlow() async throws {
         let chunks = FrameBox()
         let adbd = FakeAdbd(services: [Self.service: { stream in
             while let chunk = try stream.receive() { chunks.add(chunk) }
@@ -526,19 +526,19 @@ struct MediaBridgeAdbTests {
             outcome.add(Data([result == true ? 1 : 0]))
         }
         writer.start()
-        Thread.sleep(forTimeInterval: 0.3)
+        try await Task.sleep(for: .milliseconds(300))
         #expect(outcome.frames.isEmpty && !admitted.value, "the write did not wait for the one before it")
         // The command is no longer wanted; then the acknowledgement comes (the reader runs).
         wanted.set(false)
         let reader = Thread { while (try? shell.readStdout()) != nil {} }
         reader.start()
-        #expect(waitUntil { outcome.frames.count == 1 })
+        #expect(await waitUntil { outcome.frames.count == 1 })
         #expect(outcome.frames.first == Data([0]), "the write that was no longer wanted went on")
-        Thread.sleep(forTimeInterval: 0.2)
+        try await Task.sleep(for: .milliseconds(200))
         #expect(chunks.frames.count == 1, "its bytes reached the peer")
         // The flow is free: a later write goes.
         #expect(try shell.writeStdin(Data([3]), wait: .seconds(5), admit: { true }))
-        #expect(waitUntil { chunks.frames.count == 2 })
+        #expect(await waitUntil { chunks.frames.count == 2 })
         shell.abort()
     }
 
@@ -652,7 +652,7 @@ struct MediaBridgeAdbTests {
         func add() { lock.withLock { n += 1 } }
     }
 
-    @Test func aDeadlineHasOneOwnerAtTheBoundary() {
+    @Test func aDeadlineHasOneOwnerAtTheBoundary() async throws {
         let clock = Clock()
         let monitor = SendDeadlineMonitor(now: { clock.value })
         defer { monitor.stop() }
@@ -663,13 +663,13 @@ struct MediaBridgeAdbTests {
         // Due, and taken by the monitor: its work runs, and the caller is told it lost.
         let late = monitor.add(after: 5) { ran.add() }
         clock.value = 6
-        #expect(waitUntil { ran.count == 1 })
+        #expect(await waitUntil { ran.count == 1 })
         #expect(!monitor.remove(late), "a deadline the monitor ran was given back to the caller")
-        Thread.sleep(forTimeInterval: 0.4)
+        try await Task.sleep(for: .milliseconds(400))
         #expect(ran.count == 1)
     }
 
-    @Test func aCompletionThatClaimsADeadlineAfterItsTimeHonoursTheExpiry() {
+    @Test func aCompletionThatClaimsADeadlineAfterItsTimeHonoursTheExpiry() async {
         let clock = Clock()
         let monitor = SendDeadlineMonitor(now: { clock.value })
         defer { monitor.stop() }
@@ -683,16 +683,16 @@ struct MediaBridgeAdbTests {
             hold.wait()
         }
         clock.value = 0.02
-        #expect(waitUntil { started.count == 1 })
+        #expect(await waitUntil { started.count == 1 })
         // A deadline of 30 ms, and a completion that comes 90 ms after it was set: the monitor has
         // not looked at it, but its time was over, and the completion does not take it back.
         let late = monitor.add(after: 0.03) { ran.add() }
         clock.value = 0.11
         #expect(!monitor.remove(late), "a deadline that was over was given back to the caller")
-        #expect(waitUntil { ran.count == 1 }, "the work of a deadline that was over did not run")
+        #expect(await waitUntil { ran.count == 1 }, "the work of a deadline that was over did not run")
     }
 
-    @Test func aWriteWhoseWaitRanOutStaysTimedOutWhenTheAcknowledgementComesInTheGap() throws {
+    @Test func aWriteWhoseWaitRanOutStaysTimedOutWhenTheAcknowledgementComesInTheGap() async throws {
         let clock = Clock()
         let release = DispatchSemaphore(value: 0)
         let taken = FrameBox()
@@ -717,20 +717,20 @@ struct MediaBridgeAdbTests {
             }
         }
         writer.start()
-        Thread.sleep(forTimeInterval: 0.3)
+        try await Task.sleep(for: .milliseconds(300))
         #expect(outcome.value == nil, "the write did not wait for the acknowledgement")
         // The write's time is over, and the acknowledgement comes before the writer looks at the
         // clock again.
         clock.value = 10
         release.signal()
-        #expect(waitUntil { outcome.value != nil })
+        #expect(await waitUntil { outcome.value != nil })
         #expect(outcome.value == "\(AdbError.timedOut)", "a wait that had run out went on: \(String(describing: outcome.value))")
-        Thread.sleep(forTimeInterval: 0.2)
+        try await Task.sleep(for: .milliseconds(200))
         #expect(taken.frames.count == 1, "the write whose wait had run out was sent")
         shell.abort()
     }
 
-    @Test func aWriteIsJudgedByWhenTheAcknowledgementCameAndNotByWhenTheWriterLooksAgain() throws {
+    @Test func aWriteIsJudgedByWhenTheAcknowledgementCameAndNotByWhenTheWriterLooksAgain() async throws {
         // The acknowledgement is taken at 1 s, inside the write's five; the writer, which a busy host
         // wakes late, looks at the clock at 6 s. The clock the reader's thread reads is the moment of
         // the events it takes; the other threads' is the clock's own, which moves on when the
@@ -764,28 +764,28 @@ struct MediaBridgeAdbTests {
             }
         }
         writer.start()
-        Thread.sleep(forTimeInterval: 0.3)
+        try await Task.sleep(for: .milliseconds(300))
         #expect(outcome.value == nil, "the write did not wait for the acknowledgement")
         transport.onNextOkay { clock.value = 6 }
         release.signal()
-        #expect(waitUntil { outcome.value != nil })
+        #expect(await waitUntil { outcome.value != nil })
         #expect(outcome.value == "wrote false", "a timely acknowledgement was judged by the late wake: \(String(describing: outcome.value))")
-        Thread.sleep(forTimeInterval: 0.2)
+        try await Task.sleep(for: .milliseconds(200))
         #expect(taken.frames.count == 1, "the write that was refused was sent")
         shell.abort()
     }
 
-    @Test func aDeadlineFollowsTheMonitorsClockAndNotADateOfTheCalendar() {
+    @Test func aDeadlineFollowsTheMonitorsClockAndNotADateOfTheCalendar() async throws {
         let clock = Clock()
         let monitor = SendDeadlineMonitor(now: { clock.value })
         defer { monitor.stop() }
         let ran = Counter()
         _ = monitor.add(after: 30) { ran.add() }
-        Thread.sleep(forTimeInterval: 0.5)
+        try await Task.sleep(for: .milliseconds(500))
         #expect(ran.count == 0)
         // The clock moves on (as a long wait of real time would): the thread sees it within a slice.
         clock.value = 31
-        #expect(waitUntil { ran.count == 1 })
+        #expect(await waitUntil { ran.count == 1 })
     }
 
     @Test func aSendThatTheDeadlineTookFirstReportsTimedOutEvenWhenItsBytesWent() throws {
@@ -818,11 +818,11 @@ private final class FrameBox: @unchecked Sendable {
     func output(_ data: Data) { lock.withLock { outs.append(data) } }
 }
 
-private func waitUntil(_ condition: () -> Bool) -> Bool {
+private func waitUntil(_ condition: () -> Bool) async -> Bool {
     let deadline = Date(timeIntervalSinceNow: 10)
     while Date() < deadline {
         if condition() { return true }
-        Thread.sleep(forTimeInterval: 0.002)
+        try? await Task.sleep(for: .milliseconds(2))
     }
     return condition()
 }

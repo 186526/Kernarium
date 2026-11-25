@@ -17,32 +17,32 @@ struct MediaBridgeTimersTests {
         var first: Double? { lock.withLock { times.first } }
     }
 
-    private func waitUntil(_ seconds: Double = 5, _ condition: () -> Bool) -> Bool {
+    private func waitUntil(_ seconds: Double = 5, _ condition: () -> Bool) async -> Bool {
         let deadline = Date(timeIntervalSinceNow: seconds)
         while Date() < deadline {
             if condition() { return true }
-            Thread.sleep(forTimeInterval: 0.005)
+            try? await Task.sleep(for: .milliseconds(5))
         }
         return condition()
     }
 
-    @Test func aTimerDoesNotFireWhileTheGuestIsPausedAndFiresAfterItsRunningTimeOnResume() {
+    @Test func aTimerDoesNotFireWhileTheGuestIsPausedAndFiresAfterItsRunningTimeOnResume() async throws {
         let clock = GuestRunClock()
         let timers = SystemMediaBridgeTimers(clock: clock)
         let fired = Fired()
         let started = clock.seconds
         _ = timers.schedule(after: 0.3) { fired.add(clock.seconds) }
         clock.pause()
-        Thread.sleep(forTimeInterval: 0.8)
+        try await Task.sleep(for: .milliseconds(800))
         #expect(fired.count == 0, "a timer fired in the time the guest did not run")
         clock.resume()
-        #expect(waitUntil { fired.count == 1 })
+        #expect(await waitUntil { fired.count == 1 })
         #expect((fired.first ?? 0) - started >= 0.3 - 0.001, "it fired after \((fired.first ?? 0) - started) s of running time")
         // Cancelled, it never fires.
         let never = Fired()
         let cancel = timers.schedule(after: 0.05) { never.add(0) }
         cancel()
-        Thread.sleep(forTimeInterval: 0.3)
+        try await Task.sleep(for: .milliseconds(300))
         #expect(never.count == 0)
     }
 
@@ -70,13 +70,13 @@ struct MediaBridgeTimersTests {
         pipe.feed(MediaBridgeGuestFrames.hello())
         var wire = MediaBridgeNowWire()
         pipe.feed(wire.frame())
-        #expect(waitUntil { pipe.readCount >= 3 })
+        #expect(await waitUntil { pipe.readCount >= 3 })
         // The next NOW arrives inside the quarter second and waits for its turn; the guest is paused
         // just before the turn, with a few milliseconds left of it.
         wire.serial = 1
         wire.title = Array("Held".utf8)
         pipe.feed(wire.frame())
-        #expect(waitUntil { pipe.readCount >= 4 })
+        #expect(await waitUntil { pipe.readCount >= 4 })
         try await Task.sleep(for: .milliseconds(200))
         clock.pause()
         let armedBefore = timers.count
@@ -104,7 +104,7 @@ struct MediaBridgeTimersTests {
         // The observer reads again, as the scheduler of the app does when the client tells it to.
         client.observe { Task { _ = try? await client.read() } }
         _ = try await client.read()
-        #expect(waitUntil { link.attempts == 1 })
+        #expect(await waitUntil { link.attempts == 1 })
         // The first start failed; the wait before the next one is a second of the guest's running time.
         clock.pause()
         let armedBefore = timers.count
@@ -112,6 +112,6 @@ struct MediaBridgeTimersTests {
         #expect(link.attempts == 1, "the tool was started again in time the guest did not run")
         #expect(timers.count - armedBefore <= 2)
         clock.resume()
-        #expect(waitUntil(4) { link.attempts >= 2 }, "the restart never came after the resume")
+        #expect(await waitUntil(4) { link.attempts >= 2 }, "the restart never came after the resume")
     }
 }
