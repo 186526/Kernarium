@@ -1274,6 +1274,7 @@ final class LiveRuntime: RuntimeDriver {
         pause.guestDidEnd()
         endMedia()
         runStop = nil
+        pauseEffects.launchHold = nil
         view = nil
         geometry = nil
         launching = false
@@ -2010,6 +2011,9 @@ final class LivePauseEffects: PauseEffects {
     }
 
     func quiesceGuest(reason: String, until deadline: DispatchTime?) {
+        // A boot that waits for the return waits again, if the application
+        // left once more before it went.
+        launchHold?.close()
         settle(reason: reason, quiesce: true, until: deadline)
     }
 
@@ -2050,6 +2054,7 @@ final class LivePauseEffects: PauseEffects {
     /// Writes the guest's storage back and suspends it with its RAM left in
     /// the process: the device is short of the space an image of it takes.
     func suspendGuestResident(reason: String, finished: @escaping @MainActor () -> Void) {
+        launchHold?.close()
         let assertion = PauseTaskAssertion(named: "guest-sync")
         queue.async {
             let settle = GuestSettle.quiesceResident()

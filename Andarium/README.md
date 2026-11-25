@@ -667,7 +667,9 @@ address space holds, so this is a fallback.
   keep iOS's audio session, and the process, alive behind the screen. A guest
   whose start is ready behind the screen (the person left while the files were
   prepared) is registered paused and boots at the return, not before
-  (`LaunchHold`). Nothing
+  (`LaunchHold`); a leave before the boot went holds it again. One after it went,
+  inside the runtime's own start-up, reaches no guest yet: the runtime's first
+  boot runs as asked and gives the host no registration signal. Nothing
   else keeps the process running: the `audio`
   background mode of `Config/Info.plist` is the only one, and a guest whose
   sound has no media session behind it (a game) is paused at the edge. The
