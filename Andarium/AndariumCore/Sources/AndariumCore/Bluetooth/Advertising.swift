@@ -104,6 +104,11 @@ public enum Advertising {
         for entry in advertisement.serviceData.prefix(listEntries) {
             let uuid = entry.uuid.advertisingBytes
             let type: UInt8 = uuid.count == 2 ? 0x16 : (uuid.count == 4 ? 0x20 : 0x21)
+            // A value that cannot fit 31 bytes is dropped before a copy of it is made.
+            if 2 + uuid.count + entry.data.count > capacity {
+                dropped += 1
+                continue
+            }
             place(type, uuid + entry.data)
         }
         if let manufacturer = advertisement.manufacturerData { place(0xff, manufacturer) }

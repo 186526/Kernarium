@@ -82,7 +82,14 @@ public final class BluetoothBridge: HciLinkLayer, BluetoothRadioEvents {
     private var blockedOnRoom = false
     private var servedAfter: UInt16 = 0
     private var depth = 0
-    private var deferredEvents: [() -> Void] = []
+    /// Events the radio sent from inside a call, in order; `data` marks the ones that are not state.
+    private var deferredEvents: [(data: Bool, body: () -> Void)] = []
+    /// The events that are not state admitted since the outermost call began.
+    private var deferredDataAdmitted = 0
+    /// Advertisement reports waiting in the outbox for the post.
+    private var reportsQueued = 0
+    /// Peers whose readiness for writes without response is already waiting among the deferred events.
+    private var readyPending: Set<PeerKey> = []
 
     /// `salt` is the installation's Bluetooth salt, which the addresses of the
     /// peers derive from. `clock` is a monotonic time in nanoseconds, the
@@ -147,20 +154,30 @@ public final class BluetoothBridge: HciLinkLayer, BluetoothRadioEvents {
         return result
     }
 
-    private func radioEvent(_ body: @escaping () -> Void) {
-        if depth > 0 { deferredEvents.append(body) } else { entry(body) }
+    /// A radio's event. `data` marks what is not state (an advertisement, a value): while a call is on the stack
+    /// only `deferredRadioEvents` of those are admitted, and the rest are counted and dropped before anything is
+    /// kept of them. State (a connect result, a disconnect, a power change, readiness) is never dropped: it waits
+    /// its turn, and a peer's readiness waits once however often it is said.
+    private func radioEvent(data: Bool = false, _ body: @escaping () -> Void) {
+        guard depth > 0 else {
+            entry(body)
+            return
+        }
+        if data {
+            guard deferredDataAdmitted < BluetoothLimits.deferredRadioEvents else {
+                stats.value.radioEventsDropped += 1
+                return
+            }
+            deferredDataAdmitted += 1
+        }
+        deferredEvents.append((data, body))
     }
 
     private func runDeferredEvents() {
         depth += 1
         defer { depth -= 1 }
-        var runs = 0
-        // A radio that answers every call from inside it would never end: what it says after this is not heard.
-        while !deferredEvents.isEmpty, runs < 1024 {
-            runs += 1
-            deferredEvents.removeFirst()()
-        }
-        deferredEvents.removeAll()
+        while !deferredEvents.isEmpty { deferredEvents.removeFirst().body() }
+        deferredDataAdmitted = 0
     }
 
     private func scheduleFlush() {
@@ -378,7 +395,7 @@ public final class BluetoothBridge: HciLinkLayer, BluetoothRadioEvents {
     }
 
     public func radioAdvertisement(_ advertisement: Advertisement) {
-        radioEvent { [self] in
+        radioEvent(data: true) { [self] in
             stats.value.advertisementsHeard += 1
             let known = peers.address(of: advertisement.peer) != nil
             guard let address = peers.hear(advertisement.peer, pinned: { pinnedKeys() }, wanted: wanted) else { return }
@@ -390,7 +407,16 @@ public final class BluetoothBridge: HciLinkLayer, BluetoothRadioEvents {
             let report = HciAdvertisingReport(
                 address: address, connectable: advertisement.connectable, data: synthesized.data,
                 scanResponse: synthesized.scanResponse, rssi: advertisement.rssi)
-            later { [weak self] in self?.events?.linkAdvertisement(report) }
+            // Reports wait for the post, and a radio may talk faster than the post runs: the rest are dropped.
+            guard reportsQueued < BluetoothLimits.queuedAdvertisementReports else {
+                stats.value.radioEventsDropped += 1
+                return
+            }
+            reportsQueued += 1
+            later { [weak self] in
+                self?.reportsQueued -= 1
+                self?.events?.linkAdvertisement(report)
+            }
         }
     }
 
@@ -492,7 +518,10 @@ public final class BluetoothBridge: HciLinkLayer, BluetoothRadioEvents {
     }
 
     public func radioDiscovered(_ peer: PeerKey, _ operation: RadioOperation, _ result: Result<AttributeTree, RadioError>) {
-        radioEvent { [self] in forLink(peer) { $0.att.discovered(operation, result) } }
+        // A tree is bounded at the door: the services, characteristics and descriptors the table can take.
+        var kept = result
+        if case .success(let tree) = result { kept = .success(tree.bounded()) }
+        radioEvent { [self] in forLink(peer) { $0.att.discovered(operation, kept) } }
     }
 
     public func radioServicesChanged(_ peer: PeerKey) {
@@ -500,7 +529,12 @@ public final class BluetoothBridge: HciLinkLayer, BluetoothRadioEvents {
     }
 
     public func radioValue(_ peer: PeerKey, _ attribute: AttributeID, _ result: Result<[UInt8], RadioError>) {
-        radioEvent { [self] in forLink(peer) { $0.att.radioValue(attribute, result) } }
+        // What is kept of a value is bounded at the door: one more byte than the longest value, which says it was cut.
+        var kept = result
+        if case .success(let value) = result, value.count > BluetoothLimits.attributeValue + 1 {
+            kept = .success(Array(value.prefix(BluetoothLimits.attributeValue + 1)))
+        }
+        radioEvent(data: true) { [self] in forLink(peer) { $0.att.radioValue(attribute, kept) } }
     }
 
     public func radioWrote(_ peer: PeerKey, _ attribute: AttributeID, _ error: RadioError?) {
@@ -512,7 +546,13 @@ public final class BluetoothBridge: HciLinkLayer, BluetoothRadioEvents {
     }
 
     public func radioReadyToWriteWithoutResponse(_ peer: PeerKey) {
-        radioEvent { [self] in forLink(peer) { $0.att.radioReady() } }
+        if depth > 0 {
+            guard readyPending.insert(peer).inserted else { return }
+        }
+        radioEvent { [self] in
+            readyPending.remove(peer)
+            forLink(peer) { $0.att.radioReady() }
+        }
     }
 
     public func radioRSSI(_ peer: PeerKey, _ rssi: Int8) {

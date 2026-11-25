@@ -109,12 +109,15 @@ struct AttTable {
 
     init(tree: AttributeTree) {
         addSyntheticServices(peerName: tree.peerName)
-        let candidates = tree.services.enumerated().filter { service in
-            let uuid = service.element.uuid
-            return uuid != BluetoothUUID(short: 0x1800) && uuid != BluetoothUUID(short: 0x1801)
+        // The first services the table takes, found without making a list of all the tree has.
+        var capped: [(offset: Int, element: AttributeTree.Service)] = []
+        var candidates = 0
+        for (offset, service) in tree.services.enumerated()
+        where service.uuid != BluetoothUUID(short: 0x1800) && service.uuid != BluetoothUUID(short: 0x1801) {
+            candidates += 1
+            if capped.count < BluetoothLimits.tableServices { capped.append((offset, service)) }
         }
-        let capped = Array(candidates.prefix(BluetoothLimits.tableServices))
-        omitted += candidates.count - capped.count
+        omitted += candidates - capped.count
         // The services that fit, taking an include as kept while its target is.
         let first = AttTable.layOut(capped, known: AttTable.uuids(of: capped))
         let kept = Array(capped.prefix(first.services.count))

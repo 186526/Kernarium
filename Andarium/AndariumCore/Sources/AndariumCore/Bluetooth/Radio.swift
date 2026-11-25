@@ -269,6 +269,33 @@ public struct AttributeTree: Equatable, Sendable {
         self.peerName = peerName
         self.services = services
     }
+
+    /// What the bridge can use of the tree, copied out of a tree the radio made as large as it liked: the services
+    /// the table takes (and the peer's own Generic Access and Generic Attribute, which it skips), each with the
+    /// characteristics that fit its handles and the descriptors it keeps. Smaller trees are returned as they are.
+    func bounded() -> AttributeTree {
+        let serviceLimit = BluetoothLimits.tableServices + 2
+        let characteristicLimit = BluetoothLimits.attributeHandles
+        let descriptorLimit = BluetoothLimits.descriptorsPerCharacteristic
+        let fits =
+            services.count <= serviceLimit
+            && services.allSatisfy { service in
+                service.characteristics.count <= characteristicLimit
+                    && service.characteristics.allSatisfy { $0.descriptors.count <= descriptorLimit }
+            }
+        if fits { return self }
+        var copy = AttributeTree(peerName: peerName)
+        for service in services.prefix(serviceLimit) {
+            var kept = service
+            kept.characteristics = service.characteristics.prefix(characteristicLimit).map { characteristic in
+                var shortened = characteristic
+                shortened.descriptors = Array(characteristic.descriptors.prefix(descriptorLimit))
+                return shortened
+            }
+            copy.services.append(kept)
+        }
+        return copy
+    }
 }
 
 /// What the bridge asks of the radio. Every call is on the controller's queue

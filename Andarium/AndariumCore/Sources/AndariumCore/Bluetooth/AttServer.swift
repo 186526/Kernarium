@@ -37,6 +37,9 @@ public struct BluetoothBridgeCounters: Equatable, Sendable {
     /// What the radio said that is not about anything live: an operation that is not the live one of its
     /// kind for the peer or was never issued, and an attribute of no link or of an old discovery.
     public var radioStale = 0
+    /// Advertisements and values the bridge did not admit: more than it holds of such events for the call it is
+    /// inside or for the posted work that has not run. State is never among them.
+    public var radioEventsDropped = 0
 
     public init() {}
 }

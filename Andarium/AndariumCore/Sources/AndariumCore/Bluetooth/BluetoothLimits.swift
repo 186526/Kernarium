@@ -192,6 +192,12 @@ public enum BluetoothLimits {
     /// The peers whose keys the bridge keeps (the least recently heard goes
     /// first, never a linked or wanted one).
     public static let peerKeys = 256
+    /// What the bridge admits of a radio that talks without being asked, per call it is inside and
+    /// while its posted work has not run: events of the kinds that are not state (advertisements and values)
+    /// beyond these are dropped and counted. State (a connect result, a disconnect, a power change, readiness)
+    /// is never dropped.
+    public static let deferredRadioEvents = 1024
+    public static let queuedAdvertisementReports = 256
     /// Entries the bridge reads of a list the radio gives (the services of a
     /// tree, the UUIDs of an advertisement, the service data of one).
     public static let advertisementListEntries = 64
