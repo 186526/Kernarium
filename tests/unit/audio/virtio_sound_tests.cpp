@@ -2387,6 +2387,51 @@ void aHoldCountsTheTimeBeforeItAndNotTheHeldTime()
     }
 }
 
+/* A period of a second, four to the buffer. */
+protocol::PcmSetParameters secondPeriodParameters()
+{
+    auto chosen = parameters();
+    chosen.periodBytes = protocol::sampleRate * protocol::frameBytes;
+    chosen.bufferBytes = 4 * chosen.periodBytes;
+    return chosen;
+}
+
+/* A period covers its own length of the stream's time, and the part of it
+ * that has not passed when the stream stops, or the host holds the guest,
+ * still covers the stream's time after: it was counted once, as a period. */
+void theUnexpiredTimeOfAPeriodIsNotCountedAgainAfterAStopOrAHold()
+{
+    const auto selected = secondPeriodParameters();
+    for (const bool hold : {false, true}) {
+        const auto background = std::make_shared<uml::audio::AudioBackground>();
+        Heard heard(*background);
+        Fixture fixture(background);
+        prepareStream(fixture, selected);
+        command(fixture, protocol::Request::pcmStart);
+        play(fixture, selected.periodBytes, 0);
+        runFor(fixture, 100ms);
+        if (hold) {
+            require(background->beginHold());
+            runFor(fixture, 0ns);
+        } else {
+            command(fixture, protocol::Request::pcmStop);
+        }
+        fixture.clock->time += 10s;
+        if (hold) {
+            background->endHold();
+            runFor(fixture, 0ns);
+        } else {
+            command(fixture, protocol::Request::pcmStart);
+        }
+        // 59 seconds of the minute are left after the 900 milliseconds of the
+        // period that remain.
+        runFor(fixture, 59s + 500ms);
+        require(silenceEvents(heard).empty());
+        runFor(fixture, 500ms);
+        require(silenceEvents(heard) == std::vector {ActivityEvent::silent});
+    }
+}
+
 /* A stream that was started and is handed no period reaches SILENT a minute
  * after the start, on the host's clock, in every mode of the output; the one
  * deadline the device asks of the clock is that minute's end. */
@@ -2881,6 +2926,7 @@ int main()
     RUN(aDeviceWithoutABackgroundReportsAndWakesNothing);
     RUN(aRunningStreamThatIsGivenNothingReachesSilentAtTheMinute);
     RUN(aHoldCountsTheTimeBeforeItAndNotTheHeldTime);
+    RUN(theUnexpiredTimeOfAPeriodIsNotCountedAgainAfterAStopOrAHold);
     RUN(anAudiblePeriodAfterTheDrainedSilencePublishesSoundOnce);
     RUN(stopAndStartCyclesCannotPostponeTheDrain);
     RUN(aPreparedStreamCannotPostponeTheDrain);

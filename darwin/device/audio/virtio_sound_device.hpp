@@ -160,9 +160,11 @@ private:
     // periods the guest gave it cover (up to its buffer's worth ahead of now)
     // ends at `fedUntil_`, and the time up to `settledAt_` is counted. The
     // time after both is idle. `holdSeen_` is the host's hold as the last
-    // count found it.
+    // count found it. A stopped stream keeps what its periods still cover in
+    // `coverLeft_` for its start.
     ClockTime settledAt_ {};
     ClockTime fedUntil_ {};
+    std::chrono::nanoseconds coverLeft_ {};
     AudioBackground::Hold holdSeen_ {};
     // The pair the device published last: the stream's state and the silence.
     ActivityEvent streamActivity_ {ActivityEvent::released};

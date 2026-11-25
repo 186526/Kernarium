@@ -277,12 +277,20 @@ void VirtioSoundDevice::settleIdle(ClockTime now) noexcept
         hold.generation != holdSeen_.generation;
     holdSeen_ = hold;
     if (held && !begins) {
+        // The held time passes for nothing, and the time the given periods
+        // still cover waits through it.
+        if (fedUntil_ > settledAt_)
+            fedUntil_ += now - settledAt_;
         settledAt_ = std::max(settledAt_, now);
         return;
     }
     const auto from = std::max(settledAt_, fedUntil_);
-    if (now <= from)
+    if (now <= from) {
+        // Covered by the given periods: the time is accounted for, and a
+        // hold that begins here starts from this moment.
+        settledAt_ = std::max(settledAt_, now);
         return;
+    }
     // More than the minute saturates any count; the rest is dropped, and what
     // is less than a frame stays for the next count.
     const auto idle = framesOfTime(now - from);
@@ -510,17 +518,28 @@ uml::virtio::VhostUserQueueResult VirtioSoundDevice::processControl(
             // start counted for nothing.
             if (background_) {
                 const auto now = clock_->now();
+                const auto period = playbackPeriod();
+                const auto limit = static_cast<std::int64_t>(outstandingLimit());
                 settledAt_ = now;
-                fedUntil_ = now + playbackPeriod() *
-                    static_cast<std::int64_t>(
-                        std::min(periods, outstandingLimit()));
+                fedUntil_ = now + std::min(
+                    coverLeft_ + period *
+                        static_cast<std::int64_t>(std::min(
+                            periods, outstandingLimit())),
+                    period * limit);
                 holdSeen_ = background_->hold();
             }
+            coverLeft_ = {};
         } else if (command == protocol::Request::pcmStop) {
             if (state_ != StreamState::running)
                 return status(protocol::Status::ioError, responseCapacity);
             // The time the stream ran counts up to the stop, and none after.
-            settleIdle(clock_->now());
+            const auto now = clock_->now();
+            settleIdle(now);
+            // What the given periods still cover waits for the start.
+            coverLeft_ = fedUntil_ > now
+                ? std::chrono::duration_cast<std::chrono::nanoseconds>(
+                      fedUntil_ - now)
+                : std::chrono::nanoseconds {};
             sink_->stop();
             state_ = StreamState::stopped;
             for (auto& transfer : paced_)
@@ -534,6 +553,7 @@ uml::virtio::VhostUserQueueResult VirtioSoundDevice::processControl(
             sink_->release();
             state_ = StreamState::released;
             dropPreparedPeriods();
+            coverLeft_ = {};
             // A release returns every queued period at once.
             for (const auto& transfer : paced_)
                 ready_.push_back({.requestId = transfer.requestId});
@@ -632,6 +652,7 @@ void VirtioSoundDevice::reset() noexcept
     const bool live = running || state_ == StreamState::prepared ||
         state_ == StreamState::stopped;
     silentFrames_ = 0;
+    coverLeft_ = {};
     dropPreparedPeriods();
     if (background_) {
         streamActivity_ = ActivityEvent::released;
