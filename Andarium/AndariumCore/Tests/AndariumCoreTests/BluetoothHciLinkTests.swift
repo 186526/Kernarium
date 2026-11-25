@@ -978,6 +978,62 @@ struct BluetoothHciLinkTests {
         #expect(rig.controller.linkACL(handle: handle, pdu: pdu))
     }
 
+    @Test func aPduOfferedFromInsideALayerCallIsNotTakenAndTheLayerIsToldOnceTheDrainEnds() {
+        let rig = rig()
+        rig.controller.assertsOnReentry = false
+        let handle = rig.connect(BluetoothRig.peer(1))!
+        // The bridge's notifications fill the output above 128 KiB; the guest has read nothing.
+        let notification = [UInt8](repeating: 7, count: 500)
+        while rig.controller.linkACL(handle: handle, pdu: notification) {}
+        #expect(rig.controller.outputByteCount > BluetoothLimits.outboundForLayer - 520)
+        let response = [UInt8](repeating: 9, count: 20)
+        var answer: Bool?
+        rig.link.reenter = { [unowned rig] call in
+            guard case .acl = call else { return }
+            answer = rig.controller.linkACL(handle: handle, pdu: response)
+        }
+        rig.link.clearCalls()
+        // The guest's ATT request: the bridge answers it from inside the call it was handed to.
+        rig.send(.acl(handleAndFlags: handle, data: [0x0a, 1, 0]))
+        #expect(answer == false)
+        let refused = rig.controller.counters.aclRefused
+        // Nothing was kept; the layer is told once, when the entry point's drain ended, and offers it again.
+        let rooms = { rig.link.calls.filter { $0 == .outputRoom }.count }
+        #expect(rooms() == 1)
+        #expect(rig.link.calls.last == .outputRoom)
+        rig.link.reenter = nil
+        _ = rig.frames()
+        let afterRead = rig.link.calls.filter { $0 == .outputRoom }.count
+        #expect(afterRead == 2)  // the size refusal of the fill, told at 64 KiB
+        #expect(rig.controller.linkACL(handle: handle, pdu: response))
+        _ = rig.events()
+        #expect(rig.acl.last?.data == response)
+        #expect(rig.controller.counters.aclRefused == refused)
+        #expect(rig.controller.violation == nil)
+    }
+
+    @Test func aLayerThatOffersEachPduFromInsideOutputRoomEndsInASeamFault() {
+        let rig = rig()
+        rig.controller.assertsOnReentry = false
+        let handle = rig.connect(BluetoothRig.peer(1))!
+        // The bridge offers from inside the very call that tells it there is room, and each offer is refused.
+        var offers = 0
+        rig.link.reenter = { [unowned rig] call in
+            switch call {
+            case .acl, .outputRoom:
+                guard offers < 5000 else { return }
+                offers += 1
+                _ = rig.controller.linkACL(handle: handle, pdu: [2])
+            default: break
+            }
+        }
+        rig.send(.acl(handleAndFlags: handle, data: [1]))
+        #expect(rig.controller.violation == .seamFault)
+        #expect(rig.closes == [.seamFault])
+        // The 65th offer, counted with the call that began it, is the fault.
+        #expect(offers == BluetoothLimits.deferredLayerCalls + 1)
+    }
+
     @Test func theRoomLeftAbove128KiBIsEnoughForEveryMandatoryEventThenAGuestThatReadsNothingIsClosed() {
         let rig = rig()
         let handle = rig.connect(BluetoothRig.peer(1))!

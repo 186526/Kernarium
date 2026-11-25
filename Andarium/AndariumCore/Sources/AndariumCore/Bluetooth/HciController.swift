@@ -97,6 +97,9 @@ public final class HciController: HciLinkEvents {
     var deferredCalls: [() -> Void] = []
     var deferredCount = 0
     var drainingDeferred = false
+    /// A PDU was offered from inside a layer call and refused: the layer is told
+    /// it may offer again when the drain ends.
+    var roomAfterDrain = false
     /// The layer's data was refused: it is told when the output has room again.
     var owesRoom = false
     /// Whether a call of the layer from inside its own call asserts in a Debug
@@ -148,14 +151,22 @@ public final class HciController: HciLinkEvents {
     }
 
     /// Runs the kept calls in order, those they keep in turn included, until
-    /// none is left or the stream is closed.
+    /// none is left or the stream is closed, and then tells the layer that it may
+    /// offer again if it offered a PDU from inside one of its calls (which was
+    /// refused).
     func drainDeferred() {
         guard !drainingDeferred, layerDepth == 0 else { return }
         drainingDeferred = true
         defer { drainingDeferred = false }
-        while violation == nil, !deferredCalls.isEmpty {
-            let next = deferredCalls.removeFirst()
-            next()
+        while violation == nil, !deferredCalls.isEmpty || roomAfterDrain {
+            while violation == nil, !deferredCalls.isEmpty {
+                let next = deferredCalls.removeFirst()
+                next()
+            }
+            if violation == nil, roomAfterDrain {
+                roomAfterDrain = false
+                layer { $0.outputRoom() }
+            }
         }
         discardDeferred()
     }
@@ -165,20 +176,26 @@ public final class HciController: HciLinkEvents {
     func discardDeferred() {
         deferredCalls.removeAll()
         deferredCount = 0
+        roomAfterDrain = false
     }
 
     /// True when a call from the layer arrived inside a layer call: it is
     /// counted, asserted and kept to run afterwards, and `call` is that run.
-    /// More than `deferredLayerCalls` in one drain is a seam fault.
     func deferIfReentrant(_ call: @escaping () -> Void) -> Bool {
         guard layerDepth > 0 else { return false }
+        if countReentry() { deferredCalls.append(call) }
+        return true
+    }
+
+    /// Counts a call made from inside a layer call against the bound of one
+    /// drain: more than `deferredLayerCalls` is a seam fault, and false.
+    func countReentry() -> Bool {
         noteReentry()
-        if deferredCount >= BluetoothLimits.deferredLayerCalls {
+        guard deferredCount < BluetoothLimits.deferredLayerCalls else {
             violate(.seamFault)
-        } else {
-            deferredCount += 1
-            deferredCalls.append(call)
+            return false
         }
+        deferredCount += 1
         return true
     }
 

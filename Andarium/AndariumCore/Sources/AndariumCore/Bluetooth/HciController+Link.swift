@@ -437,7 +437,12 @@ extension HciController {
     /// is told when it falls to `outboundRoom`.
     @discardableResult
     public func linkACL(handle: UInt16, pdu: [UInt8]) -> Bool {
-        if deferIfReentrant({ [self] in linkACL(handle: handle, pdu: pdu) }) { return true }
+        // From inside a layer call a PDU is not taken, whatever the output holds, and nothing of it is
+        // kept: the layer keeps it, and is told when the drain ends that it may offer it again.
+        if layerDepth > 0 {
+            if countReentry() { roomAfterDrain = true }
+            return false
+        }
         enterCall()
         defer { leaveCall() }
         guard ready, violation == nil, state.links[handle] != nil, !pdu.isEmpty else { return true }
