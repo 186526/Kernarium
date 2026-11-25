@@ -702,6 +702,35 @@ struct BluetoothHciLinkTests {
         #expect(rig.answer(0x200e)?.status == 0x0c)
     }
 
+    @Test func theLinksAnHciResetEndedLeaveTheSameTwoSecondGraceAsAnyEndedHandle() {
+        // A link is up and the stack resets the controller; its packet for the handle was already on the stream.
+        let rig = rig()
+        let handles = [BluetoothRig.peer(1), BluetoothRig.peer(2)].map { rig.connect($0)! }
+        rig.command(0x0c03)
+        rig.setMasks()
+        for handle in handles { rig.send(.acl(handleAndFlags: handle, data: [1])) }
+        #expect(rig.controller.violation == nil)
+        #expect(rig.controller.counters.aclUnknownHandle == 0)
+        #expect(rig.controller.state.creditsInUse == 0)
+        // It is a race, not a charge: with 64 counted drops in the window one more would close the stream.
+        for _ in 0..<BluetoothLimits.packetViolationsBeforeClose { rig.send(.acl(handleAndFlags: 0x0eee, data: [1])) }
+        #expect(rig.controller.counters.aclUnknownHandle == 64 && rig.controller.violation == nil)
+        for handle in handles { rig.send(.acl(handleAndFlags: handle, data: [1])) }
+        #expect(rig.controller.counters.aclUnknownHandle == 64 && rig.controller.violation == nil)
+        // Two seconds later it is an ordinary unknown handle again.
+        rig.advance(milliseconds: 2000)
+        rig.send(.acl(handleAndFlags: handles[0], data: [1]))
+        #expect(rig.controller.counters.aclUnknownHandle == 65)
+        #expect(rig.controller.violation == .packetFlood)
+        // A close of the stream and an open of the next leave no grace behind.
+        let other = BluetoothRig()
+        let linked = other.connect(BluetoothRig.peer(1))!
+        other.reopen()
+        other.setMasks()
+        other.send(.acl(handleAndFlags: linked, data: [1]))
+        #expect(other.controller.counters.aclUnknownHandle == 1)
+    }
+
     @Test func theRadioEndingLinksWithGuestPacketsInFlightTenThousandTimesCountsAndClosesNothing() {
         let rig = rig()
         let peer = BluetoothRig.peer(1)

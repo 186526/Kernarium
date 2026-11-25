@@ -13,6 +13,8 @@ extension HciController {
     /// its links, connects and scan.
     func resetController() {
         counters.linksEndedByReset += state.links.count
+        // The links go with their handles' grace: the guest's packets for them are still on the stream.
+        for handle in state.links.keys.sorted() { noteEnded(handle) }
         let hadWanted = !state.wanted.isEmpty
         let lastScanStart = state.lastScanStart
         state = HciControllerState()

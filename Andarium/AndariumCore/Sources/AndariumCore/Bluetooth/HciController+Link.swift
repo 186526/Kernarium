@@ -299,12 +299,17 @@ extension HciController {
         state.creditsInUse = max(0, state.creditsInUse - removed.inUse)
         state.returnQueue.removeAll { $0.handle == handle }
         if state.returnQueue.isEmpty { state.creditDeadline = nil }
-        // The guest may have packets for it in flight: for a moment they are a race, not a violation.
+        noteEnded(handle)
+        return removed
+    }
+
+    /// The handle ended, however: the guest may have packets for it in flight,
+    /// which for a moment are a race, not a violation.
+    func noteEnded(_ handle: UInt16) {
         let now = clock()
         recentlyEnded.removeAll { $0.handle == handle || now &- $0.endedAt >= BluetoothLimits.endedHandleGrace }
         if recentlyEnded.count >= BluetoothLimits.recentlyEndedHandles { recentlyEnded.removeFirst() }
         recentlyEnded.append((handle, now))
-        return removed
     }
 
     public func linkDisconnected(handle: UInt16, reason: UInt8) {
