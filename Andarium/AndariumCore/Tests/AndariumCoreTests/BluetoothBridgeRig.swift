@@ -58,6 +58,7 @@ final class BridgeRig {
         controller.onClose = { [unowned self] in closes.append($0) }
         if open {
             controller.streamOpened()
+            bridge.streamChanged()
             controller.receive(BluetoothWire.hello)
             send(.control(.open, body: []))
             settle()
@@ -70,7 +71,9 @@ final class BridgeRig {
     /// A new stream, as after the owner closed the old and connected again.
     func reopen() {
         controller.streamClosed()
+        bridge.streamChanged()
         controller.streamOpened()
+        bridge.streamChanged()
         hostReader = BluetoothHostFrameReader()
         partial.removeAll()
         received.removeAll()

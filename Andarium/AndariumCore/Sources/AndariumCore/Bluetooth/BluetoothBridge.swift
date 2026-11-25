@@ -306,6 +306,7 @@ public final class BluetoothBridge: HciLinkLayer, BluetoothRadioEvents {
         }
     }
 
+    /// Drops links, attempts, wanted addresses and the scan; the peers' keys stay (`streamChanged`).
     public func reset() {
         entry {
             outbox.removeAll()
@@ -326,6 +327,15 @@ public final class BluetoothBridge: HciLinkLayer, BluetoothRadioEvents {
             attemptByPeer.removeAll()
             wanted = []
             guestScanning = false
+            updateRadioScan()
+        }
+    }
+
+    /// The stream to the guest was opened or closed: the owner calls this beside the controller's `streamOpened`
+    /// and `streamClosed`. The peers' keys outlive a Reset and the guest's OPEN and CLOSED (a peer that does not
+    /// advertise can be connected again after the guest's Bluetooth is switched off and on), and go here.
+    public func streamChanged() {
+        entry {
             peers.removeAll()
             updateRadioScan()
         }

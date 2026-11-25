@@ -145,6 +145,7 @@ for peripheral in scriptedPeers {
     say("peer \(peripheral.name ?? "") address \(text(PeerAddress.derive(salt: salt, key: peripheral.key)))")
 }
 controller.streamOpened()
+bridge.streamChanged()
 
 var hostFrames = BluetoothHostFrameReader()
 /// What the guest sends, read a second time only to say what it is (the controller reads the same bytes).

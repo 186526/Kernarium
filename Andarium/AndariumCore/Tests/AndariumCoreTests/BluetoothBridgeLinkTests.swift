@@ -157,9 +157,33 @@ struct BluetoothBridgeLinkTests {
         rig.scan(true)
         rig.command(0x0c03)
         #expect(rig.bridge.linkCount == 0)
-        #expect(rig.bridge.peerCount == 0)
+        #expect(rig.bridge.peerCount == 1)
         #expect(rig.radio.calls.contains(.disconnect(link.key)))
         #expect(rig.radio.scanning == false)
+    }
+
+    @Test func thePeersSurviveAResetAndTheGuestsOpenAndClosedAndGoWhenTheStreamChanges() {
+        let rig = BridgeRig()
+        let box = rig.add(ScriptedPeripheral.box(key: BridgeRig.key(12)))
+        #expect(rig.bridge.peerCount == 1)
+        rig.command(0x0c03)
+        rig.send(.control(.closed, body: []))
+        rig.settle()
+        rig.send(.control(.open, body: []))
+        rig.settle()
+        #expect(rig.bridge.peerCount == 1)
+        // The guest connects to the peer without the radio having said anything of it since (its stack sets its masks again).
+        rig.command(0x0c01, HciEvents.le64(.max))
+        rig.command(0x2001, HciEvents.le64(.max))
+        let events = rig.command(0x200d, BluetoothRig.createConnection(peer: BridgeRig.address(of: box.key)))
+        #expect(events.compactMap(BridgeRig.connectionHandle).count == 1)
+        // The stream changes: the owner tells the bridge, and what it kept of the peers goes.
+        rig.controller.streamClosed()
+        rig.bridge.streamChanged()
+        #expect(rig.bridge.peerCount == 0)
+        rig.reopen()
+        #expect(rig.bridge.peerCount == 0)
+        #expect(!rig.bridge.connect(BridgeRig.address(of: box.key), attempt: HciConnectAttempt(raw: 9_000)))
     }
 
     @Test func theLinkLimitIsFourAndAFifthStaysPending() {
