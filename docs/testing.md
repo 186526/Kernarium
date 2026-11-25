@@ -375,10 +375,11 @@ eight to sixteen events over the same alphabet (`MEDIA_MODEL_SOAK` runs many
 more), a pair of audio levels merged away, and the sequences the reviews and the
 search once found replayed by name), and the host's client of the image's media
 reader tool (`MediaBridgeProtocolTests`, `MediaBridgeClientTests`,
-`MediaBridgeModelTests` and `MediaBridgeAdbTests` of `AndariumCoreTests`: the
-golden frames both ways, every refusal vector of the golden file, seeded
-fuzzing of the bounds and the rates, a stream cut or stalled in mid-frame, and
-the restarts' backoff on a scripted stream);
+`MediaBridgeModelTests`, `MediaBridgeAdbTests`, `MediaBridgeTimersTests` and
+`MediaChangeNoticesTests` of `AndariumCoreTests`: the golden frames both ways,
+every refusal vector of the golden file, seeded fuzzing of the bounds and the
+rates, a stream cut or stalled in mid-frame, the restarts' backoff on a
+scripted stream, and the deadlines on the guest run clock);
 `andarium-motion-protocol`, `andarium-device-orientation`,
 `andarium-haptics-protocol`, `andarium-haptics-player`,
 `andarium-thermal-protocol` (the MODERATE record included),
