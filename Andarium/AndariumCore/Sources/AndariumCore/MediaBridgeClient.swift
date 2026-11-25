@@ -271,6 +271,10 @@ public final class MediaBridgeClient: MediaSource, @unchecked Sendable {
     /// Whether HELLO of the running stream has come.
     public var isLive: Bool { lock.withLock { helloAt != nil && pipe != nil } }
 
+    /// `changed` is called, with the client's lock held, when what the client
+    /// would answer a read has changed or a restart is due (and never for a
+    /// stream a reset has ended): it must be quick and must not call back into
+    /// the client.
     public func observe(_ changed: @escaping @Sendable () -> Void) {
         lock.withLock { changeHandler = changed }
     }
@@ -291,7 +295,11 @@ public final class MediaBridgeClient: MediaSource, @unchecked Sendable {
 
     public func read() async throws -> MediaReading {
         try Task.checkCancellation()
-        return lock.withLock {
+        // The task may have been cancelled (its run ended) between the check
+        // and the lock, and the effect, a tool started, is looked at again
+        // under the lock. The channel cancels before it resets the source.
+        return try lock.withLock {
+            guard !Task.isCancelled else { throw CancellationError() }
             wanted = true
             startIfAllowed()
             if model.hasReading { return model.reading }
@@ -372,41 +380,47 @@ public final class MediaBridgeClient: MediaSource, @unchecked Sendable {
         }
     }
 
-    /// The write of a command, on the writer's queue: whatever was true when it
-    /// was admitted is checked again now. A command whose caller has its answer
-    /// (it timed out, the stream ended) is never written, and one for a session
-    /// that is no longer shown is answered and not written.
+    /// The write of a command, on the writer's queue. The command is owed to the
+    /// tool from the moment its bytes are handed to the transport, which is
+    /// after the wait for the transport's flow control, and not before: until
+    /// then its caller may be answered (cancelled, timed out, the stream ended)
+    /// or the session it names may stop being the one shown, and then nothing
+    /// is written. The decision is taken by `admitWrite`, under the client's
+    /// lock, by the pipe at that moment.
     private func transmit(_ frame: Data, id: UInt32, over pipe: any MediaBridgePipe, generation mine: Int) {
-        enum Check {
-            case write
-            case skip
-            case drop
-        }
         // The write counts in the bound until it is over, a blocked one included.
         defer { lock.withLock { queuedWrites -= 1 } }
-        let check = lock.withLock { () -> Check in
+        let stillOwed = lock.withLock {
+            generation == mine && self.pipe === pipe && helloAt != nil && commands[id]?.generation == mine
+        }
+        guard stillOwed else { return }
+        do {
+            let handedOver = try pipe.write(frame, ifStillWanted: { [self] in admitWrite(id, over: pipe, generation: mine) })
+            if handedOver {
+                lock.withLock { commands[id]?.writing = false }
+            } else {
+                // Not written: its caller has its answer already, or the session is gone.
+                complete(id, .noSuchSession)
+            }
+        } catch {
+            // A tool that does not take its input is a stream to end.
+            complete(id, .failed)
+            pipe.close()
+        }
+    }
+
+    /// The last look before a command's bytes go: the command is still its
+    /// caller's, on this stream, and for the session that is shown. True marks
+    /// it written (an answer to it is an answer from then on) and writing (a
+    /// timeout ends the pipe from then on).
+    private func admitWrite(_ id: UInt32, over pipe: any MediaBridgePipe, generation mine: Int) -> Bool {
+        lock.withLock {
             guard generation == mine, self.pipe === pipe, helloAt != nil, let pending = commands[id],
-                  pending.generation == mine
-            else { return .skip }
-            guard model.shownPackage == pending.package else { return .drop }
+                  pending.generation == mine, model.shownPackage == pending.package
+            else { return false }
             commands[id]?.written = true
             commands[id]?.writing = true
-            return .write
-        }
-        switch check {
-        case .skip:
-            return
-        case .drop:
-            complete(id, .noSuchSession)
-        case .write:
-            do {
-                try pipe.write(frame)
-                lock.withLock { commands[id]?.writing = false }
-            } catch {
-                // A tool that does not take its input is a stream to end.
-                complete(id, .failed)
-                pipe.close()
-            }
+            return true
         }
     }
 
@@ -462,6 +476,8 @@ public final class MediaBridgeClient: MediaSource, @unchecked Sendable {
     /// Starts the tool when the host wants it and may (lock held).
     private func startIfAllowed() {
         guard wanted, !running, policy.mayStart(at: timers.now()) else { return }
+        // The effect: a task cancelled by now belongs to a run that ended.
+        guard !Task.isCancelled else { return }
         generation += 1
         started += 1
         running = true
@@ -482,6 +498,9 @@ public final class MediaBridgeClient: MediaSource, @unchecked Sendable {
         // HELLO is owed within its time of this moment, which is before the
         // connection is made.
         let began = timers.now()
+        // The guest's time at which the last bytes were taken: a frame's idle
+        // limit runs from there, not from whenever the next read begins.
+        var lastArrival = began
         do {
             try attempt.run(version: MediaBridgeProtocol.version, helloWithin: limits.helloWithin) { pipe in
                 let adopted = lock.withLock { () -> Bool in
@@ -495,7 +514,7 @@ public final class MediaBridgeClient: MediaSource, @unchecked Sendable {
                 }
                 while true {
                     let before = timers.now()
-                    let deadline = readDeadline(decoder, began: began, now: before)
+                    let deadline = readDeadline(decoder, began: began, lastArrival: lastArrival)
                     var limit: Duration?
                     if let deadline {
                         guard deadline > before else { throw MediaBridgeViolation.stalled }
@@ -507,6 +526,14 @@ public final class MediaBridgeClient: MediaSource, @unchecked Sendable {
                     } catch MediaBridgePipeError.timedOut {
                         // The tool did not finish what it began, or did not begin.
                         throw MediaBridgeViolation.stalled
+                    } catch let violation as MediaBridgeViolation {
+                        throw violation
+                    } catch {
+                        // The connection to the guest ended inside a frame: the same
+                        // as the tool ending its output there, a frame that did not
+                        // complete and not a stream that ended.
+                        if decoder.isMidFrame { throw MediaBridgeViolation.stalled }
+                        throw error
                     }
                     guard let chunk else {
                         // The tool ended its output inside a frame: that is a frame
@@ -518,6 +545,7 @@ public final class MediaBridgeClient: MediaSource, @unchecked Sendable {
                     // complete: the watchdog looks only every so often.
                     let arrived = timers.now()
                     if let deadline, arrived > deadline { throw MediaBridgeViolation.stalled }
+                    lastArrival = arrived
                     let events = try decoder.feed(chunk, at: arrived)
                     guard handle(events, generation: mine) else { return }
                 }
@@ -533,12 +561,13 @@ public final class MediaBridgeClient: MediaSource, @unchecked Sendable {
     /// The time (on the guest's clock) by which the next bytes are owed, or nil
     /// when the tool may be silent for as long as it likes: HELLO is owed
     /// within `helloWithin` of the start, and a frame that has begun within
-    /// `frameIdle` of each byte and `frameTotal` of its first.
-    private func readDeadline(_ decoder: MediaBridgeDecoder, began: Double, now: Double) -> Double? {
+    /// `frameIdle` of the bytes taken last and `frameTotal` of its first. Both
+    /// are fixed by what arrived and when, whenever the next read is made.
+    private func readDeadline(_ decoder: MediaBridgeDecoder, began: Double, lastArrival: Double) -> Double? {
         var deadline: Double?
         if !decoder.sawHello { deadline = began + limits.helloWithin }
         if decoder.isMidFrame, let started = decoder.frameStartedAt {
-            let frame = min(now + limits.frameIdle, started + limits.frameTotal)
+            let frame = min(lastArrival + limits.frameIdle, started + limits.frameTotal)
             deadline = min(deadline ?? frame, frame)
         }
         return deadline
@@ -588,7 +617,7 @@ public final class MediaBridgeClient: MediaSource, @unchecked Sendable {
             pending.cancelTimeout()
             pending.continuation.resume(returning: result)
         }
-        if changed { notify() }
+        if changed { notify(for: mine) }
         return current
     }
 
@@ -608,7 +637,7 @@ public final class MediaBridgeClient: MediaSource, @unchecked Sendable {
             }
             return action
         }
-        if action == .changed { notify() }
+        if action == .changed { notify(for: mine) }
     }
 
     /// The stream ended: what it said goes, the commands that waited for it
@@ -646,7 +675,7 @@ public final class MediaBridgeClient: MediaSource, @unchecked Sendable {
             if wanted, !policy.givenUp {
                 cancelWake?()
                 let wait = policy.wait(at: now)
-                cancelWake = timers.schedule(after: wait) { [weak self] in self?.notify() }
+                cancelWake = timers.schedule(after: wait) { [weak self] in self?.notify(for: mine) }
             }
             return true
         }
@@ -655,14 +684,19 @@ public final class MediaBridgeClient: MediaSource, @unchecked Sendable {
             pending.cancelTimeout()
             pending.continuation.resume(returning: .failed)
         }
-        // Not for a stream that a reset ended meanwhile: its observer reads
-        // the new run's state and has nothing of this one to be told.
-        if lock.withLock({ generation == mine }) { notify() }
+        notify(for: mine)
     }
 
-    private func notify() {
-        let handler = lock.withLock { changeHandler }
-        handler?()
+    /// Tells the observer, if the stream `mine` is still the client's: the
+    /// check and the call are one step under the lock, so that a reset cannot
+    /// come between them and have the notice of the run it ended counted in the
+    /// next. The observer is therefore called with the lock held: it must be
+    /// quick and must not call back into the client (`observe`).
+    private func notify(for mine: Int) {
+        lock.withLock {
+            guard generation == mine else { return }
+            changeHandler?()
+        }
     }
 
     private func complete(_ id: UInt32, _ result: MediaSendResult) {

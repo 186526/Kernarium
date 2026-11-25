@@ -103,7 +103,9 @@ final class MediaChannel {
     /// stream the source holds ends.
     func reset() {
         generation += 1
-        notices.invalidate()
+        // The calls of the run that ended are cancelled before the source is
+        // reset (`MediaSource`): a read that has not yet taken the source's lock
+        // sees it, and starts nothing.
         for task in sends.values { task.cancel() }
         sends = [:]
         reads?.cancel()
@@ -112,7 +114,12 @@ final class MediaChannel {
         readTimer = nil
         abandoned = []
         perform(scheduler.reset())
+        // The source ends its stream, and with it every notice of the run that
+        // ended, even one that is raised in the middle of the reset; the
+        // notices that are on their way are void only then. The other way
+        // round, a notice of the old stream would be counted in the new run.
         source.reset()
+        notices.invalidate()
     }
 
     private func perform(_ action: MediaReadScheduler.Action) {

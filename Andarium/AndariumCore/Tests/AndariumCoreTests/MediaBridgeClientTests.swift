@@ -60,6 +60,30 @@ private final class CancelHookTimers: MediaBridgeTimers, @unchecked Sendable {
     }
 }
 
+/// Timers that hand the test the work of the timers it arms, to run after the timer was cancelled:
+/// a timer that was taken for execution when its cancel came.
+private final class KeepWorkTimers: MediaBridgeTimers, @unchecked Sendable {
+    let inner = ManualMediaTimers()
+    private let lock = NSLock()
+    private var kept: [@Sendable () -> Void] = []
+    private var nowHook: (@Sendable () -> Void)?
+    var works: [@Sendable () -> Void] { lock.withLock { kept } }
+    /// Runs once, in the next call of `now()`.
+    func onNextNow(_ hook: @escaping @Sendable () -> Void) { lock.withLock { nowHook = hook } }
+    func now() -> Double {
+        let hook = lock.withLock { () -> (@Sendable () -> Void)? in
+            defer { nowHook = nil }
+            return nowHook
+        }
+        hook?()
+        return inner.now()
+    }
+    func schedule(after seconds: Double, _ work: @escaping @Sendable () -> Void) -> @Sendable () -> Void {
+        lock.withLock { kept.append(work) }
+        return inner.schedule(after: seconds, work)
+    }
+}
+
 /// A client over a scripted tool, with time and the tool's stream in the test's hands.
 private final class Rig: @unchecked Sendable {
     let timers = ManualMediaTimers()
@@ -845,5 +869,178 @@ struct MediaBridgeClientTests {
             }
         }
         #expect(title == "After")
+    }
+
+    // MARK: The point of effect
+
+    @Test func aCommandThatIsCancelledWhileTheWriteWaitsForTheTransportIsNeverWritten() async throws {
+        let rig = Rig()
+        try await rig.goLive()
+        let pipe = rig.pipe
+        pipe.holdFlow()
+        let task = Task { try await rig.client.send(.pause, to: package) }
+        #expect(waitFor { pipe.waitingWrites == 1 })
+        task.cancel()
+        await #expect(throws: CancellationError.self) { _ = try await task.value }
+        pipe.releaseFlow()
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(pipe.written.isEmpty, "a command whose caller had its answer reached the tool")
+        // The next command goes.
+        let next = Task { try await rig.client.send(.play, to: package) }
+        #expect(waitFor { pipe.written.count == 1 })
+        pipe.feed(MediaBridgeGuestFrames.frame(type: 0x04, payload: Data([2, 0, 0, 0, 0])))
+        #expect(try await next.value == .sent)
+    }
+
+    @Test func aCommandForASessionThatIsNoLongerShownWhenItsWriteIsDueIsNotWritten() async throws {
+        let rig = Rig()
+        try await rig.goLive()
+        let pipe = rig.pipe
+        pipe.holdFlow()
+        let task = Task { try await rig.client.send(.pause, to: package) }
+        #expect(waitFor { pipe.waitingWrites == 1 })
+        // Another package becomes the shown one while the write waits.
+        pipe.feed(MediaBridgeGuestFrames.now(playing(serial: 1, package: "org.example.other")))
+        var other = false
+        for _ in 0..<400 where !other {
+            rig.timers.advance(by: 0.25)
+            try await Task.sleep(for: .milliseconds(5))
+            if case .session(let session?) = try await rig.outcome(), session.package == "org.example.other" { other = true }
+        }
+        #expect(other)
+        pipe.releaseFlow()
+        #expect(try await task.value == .noSuchSession)
+        #expect(pipe.written.isEmpty, "a command for a package that was no longer shown was written")
+    }
+
+    @Test func anAnswerToACommandWhoseWriteHasNotBeenHandedOverIsNotAnAnswer() async throws {
+        let rig = Rig()
+        try await rig.goLive()
+        let pipe = rig.pipe
+        pipe.holdFlow()
+        let task = Task { try await rig.client.send(.pause, to: package) }
+        #expect(waitFor { pipe.waitingWrites == 1 })
+        // The tool answers an id that the host has allocated and has not written.
+        pipe.feed(MediaBridgeGuestFrames.frame(type: 0x04, payload: Data([1, 0, 0, 0, 0])))
+        try await Task.sleep(for: .milliseconds(100))
+        pipe.releaseFlow()
+        #expect(waitFor { pipe.written.count == 1 })
+        pipe.feed(MediaBridgeGuestFrames.frame(type: 0x04, payload: Data([1, 0, 0, 0, 2])))
+        #expect(try await task.value == .notSupported, "the early answer ended the command")
+    }
+
+    @Test func theIdleLimitOfAFrameRunsFromItsLastBytesAndNotFromTheNextRead() async throws {
+        let timers = CancelHookTimers()
+        let pipe = ScriptedMediaPipe()
+        let client = MediaBridgeClient(link: ScriptedMediaLink { _ in .stream(pipe) }, timers: timers)
+        let changes = Tally()
+        client.observe { changes.bump() }
+        _ = try await client.read()
+        pipe.feed(MediaBridgeGuestFrames.hello())
+        pipe.feed(MediaBridgeGuestFrames.now(playing(serial: 0, title: "First")))
+        #expect(waitFor { changes.count >= 1 })
+        let sent = Task { try await client.send(.pause, to: package) }
+        #expect(waitFor { pipe.written.count == 1 })
+        // One chunk: the tool's answer, and the first bytes of the next frame. The host is busy with
+        // the answer for six seconds (of the guest's running time) before it reads again.
+        let second = MediaBridgeGuestFrames.now(playing(serial: 1, title: "Late"))
+        let inner = timers.inner
+        timers.onNextCancel { inner.advance(by: 6) }
+        pipe.feed(MediaBridgeGuestFrames.frame(type: 0x04, payload: Data([1, 0, 0, 0, 0])) + second.prefix(4))
+        #expect(try await sent.value == .sent)
+        pipe.feed(second.dropFirst(4))
+        #expect(waitFor { pipe.isClosed }, "the rest of a frame came 6 s after its first bytes, with 5 s allowed")
+        #expect(client.lastViolationSeen == .stalled)
+        client.reset()
+    }
+
+    @Test func aSocketThatEndsInsideAFrameIsAViolationEvenAfterAHealthyRun() async throws {
+        let rig = Rig()
+        try await rig.goLive()
+        rig.timers.advance(by: 11)
+        // Part of the next frame, then the connection to the guest goes.
+        rig.pipe.feed(MediaBridgeGuestFrames.now(playing(serial: 1, title: "Cut")).prefix(10))
+        try await Task.sleep(for: .milliseconds(50))
+        rig.pipe.fail(AdbError.guestGone)
+        #expect(waitFor { rig.client.lastViolationSeen != nil })
+        #expect(rig.client.lastViolationSeen == .stalled)
+        // It shows no media, and the tool waits out the violation's backoff.
+        #expect(try await rig.outcome() == .session(nil))
+        #expect(rig.link.attempts == 1)
+    }
+
+    @Test func aTransportThatEndsBetweenFramesAfterAHealthyRunIsStillAHealthyEnd() async throws {
+        let rig = Rig()
+        try await rig.goLive()
+        rig.timers.advance(by: 11)
+        rig.pipe.fail(AdbError.guestGone)
+        #expect(waitFor { rig.client.streamsStarted == 1 && rig.client.lastViolationSeen == nil })
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(rig.client.lastViolationSeen == nil)
+        // The host is told nothing (it keeps what it knew), and the tool is started again at once.
+        #expect(try await rig.outcome() == .unreadable)
+    }
+
+    @Test func aNoticeOfANowThatPassedItsCheckBeforeAResetIsNotToldAfterIt() async throws {
+        let timers = CancelHookTimers()
+        let pipe = ScriptedMediaPipe()
+        let client = MediaBridgeClient(link: ScriptedMediaLink { _ in .stream(pipe) }, timers: timers)
+        let changes = Tally()
+        let atReset = Tally()
+        client.observe { changes.bump() }
+        _ = try await client.read()
+        pipe.feed(MediaBridgeGuestFrames.hello())
+        pipe.feed(MediaBridgeGuestFrames.now(playing(serial: 0)))
+        #expect(waitFor { changes.count >= 1 })
+        let sent = Task { try await client.send(.pause, to: package) }
+        #expect(waitFor { pipe.written.count == 1 })
+        // The tool's answer and the next NOW come in one chunk. The answer's timer is cancelled
+        // (with no lock held) after the NOW passed the stream's check and before it is told of.
+        timers.inner.advance(by: 1)
+        let before = changes.count
+        timers.onNextCancel {
+            client.reset()
+            for _ in 0..<changes.count { atReset.bump() }
+        }
+        pipe.feed(MediaBridgeGuestFrames.frame(type: 0x04, payload: Data([1, 0, 0, 0, 0]))
+            + MediaBridgeGuestFrames.now(playing(serial: 1, title: "Old")))
+        #expect(try await sent.value == .sent)
+        #expect(waitFor { atReset.count > 0 || changes.count > before })
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(changes.count == atReset.count, "the client told its observer of a stream that was reset")
+        client.reset()
+    }
+
+    @Test func aWakeThatWasTakenForExecutionWhenItsResetCameDoesNotTellTheObserver() async throws {
+        let timers = KeepWorkTimers()
+        let pipe = ScriptedMediaPipe()
+        let client = MediaBridgeClient(link: ScriptedMediaLink { _ in .stream(pipe) }, timers: timers)
+        let changes = Tally()
+        client.observe { changes.bump() }
+        _ = try await client.read()
+        pipe.feed(MediaBridgeGuestFrames.hello())
+        pipe.endOutput()
+        // The stream ended at once: a wake is armed for the restart.
+        #expect(waitFor { !timers.works.isEmpty && changes.count >= 1 })
+        let wake = try #require(timers.works.last)
+        let before = changes.count
+        client.reset()
+        // The wake had been taken for execution: its cancel came too late and it runs now.
+        wake()
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(changes.count == before, "a wake of the run that was reset told the observer")
+    }
+
+    @Test func aReadThatIsCancelledAfterItsEntryCheckStartsNoTool() async throws {
+        let timers = KeepWorkTimers()
+        let link = ScriptedMediaLink { _ in .stream(ScriptedMediaPipe()) }
+        let client = MediaBridgeClient(link: link, timers: timers)
+        // The read has passed the check where it is entered; the run ends while it takes the lock
+        // (the cancellation comes in the first look at the clock the lock's holder makes).
+        timers.onNextNow { withUnsafeCurrentTask { $0?.cancel() } }
+        let read = Task { try await client.read() }
+        _ = try? await read.value
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(link.attempts == 0 && client.streamsStarted == 0, "a cancelled read started the tool")
     }
 }

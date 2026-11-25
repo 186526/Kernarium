@@ -119,8 +119,18 @@ private final class GatedSource: MediaSource, @unchecked Sendable {
         lock.withLock { self.changed = changed }
     }
 
+    private var changeOnReset = false
+
+    /// The source reports a change in the middle of its own reset, as a stream
+    /// of the run that ends does while it is torn down.
+    func reportChangeWhenReset() { lock.withLock { changeOnReset = true } }
+
     func reset() {
-        lock.withLock { resetCount += 1 }
+        let handler = lock.withLock { () -> (@Sendable () -> Void)? in
+            resetCount += 1
+            return changeOnReset ? changed : nil
+        }
+        handler?()
     }
 
     var resets: Int { lock.withLock { resetCount } }
@@ -338,6 +348,18 @@ struct MediaChannelTests {
         rig.channel.reset()
         await rig.settle()
         #expect(rig.source.reads == 0, "a notice of the run that ended read the source of the next one")
+        // A change of the new run is read.
+        rig.source.fireChange()
+        #expect(await rig.until { rig.source.reads == 1 })
+    }
+
+    @Test func aChangeTheSourceReportsWhileItIsResetBelongsToTheRunThatEnded() async throws {
+        let rig = try Rig()
+        rig.source.answerAlways(Rig.reading())
+        rig.source.reportChangeWhenReset()
+        rig.channel.reset()
+        await rig.settle()
+        #expect(rig.source.reads == 0, "a change of the run that ended read the source in the next")
         // A change of the new run is read.
         rig.source.fireChange()
         #expect(await rig.until { rig.source.reads == 1 })
