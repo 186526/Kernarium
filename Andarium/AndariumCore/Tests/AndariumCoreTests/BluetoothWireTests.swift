@@ -280,6 +280,20 @@ struct BluetoothWireTests {
         #expect(split.controller.violation == .helloTimeout)
     }
 
+    @Test func aLargeReceiveIsDecodedAndServedASliceAtATime() {
+        // Read Class of Device, 100,000 times in one call: its answers fill the 256 KiB output after about
+        // 26,000 commands, and what follows is not decoded: only the slice that held the close was.
+        let rig = BluetoothRig()
+        var bytes: [UInt8] = []
+        for _ in 0..<100_000 { bytes += [0x01, 0x23, 0x0c, 0x00] }
+        rig.controller.receive(bytes)
+        #expect(rig.controller.violation == .outboundOverflow)
+        let slice = BluetoothLimits.streamReadBuffer / 4
+        #expect(rig.controller.counters.commandsAnswered <= BluetoothLimits.outbound / 10 + 1)
+        #expect(rig.controller.framesDecoded <= BluetoothLimits.outbound / 10 + slice)
+        #expect(rig.controller.framesDecoded < 100_000 / 2)
+    }
+
     @Test func theHostsHelloIsTheFirstThingTheGuestReads() {
         let rig = BluetoothRig(open: false)
         rig.controller.streamOpened()

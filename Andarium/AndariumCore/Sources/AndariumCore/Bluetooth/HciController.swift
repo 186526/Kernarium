@@ -57,6 +57,9 @@ public final class HciController: HciLinkEvents {
     var streamOpen = false
     var ready = false
     var reader = BluetoothGuestFrameReader()
+    /// Frames decoded from the guest's bytes, in all (what a test reads to see
+    /// how much of a large receive was decoded).
+    var framesDecoded = 0
     var helloDeadline: UInt64?
     var output: [UInt8] = []
     var outputHead = 0
@@ -141,13 +144,21 @@ public final class HciController: HciLinkEvents {
         defer { leaveCall() }
         guard streamOpen, violation == nil else { return }
         if let deadline = helloDeadline, !reader.helloReceived, clock() >= deadline { return violate(.helloTimeout) }
-        let result = reader.feed(bytes)
-        if result.helloRead { helloDeadline = nil }
-        for frame in result.frames {
-            dispatch(frame)
-            if violation != nil { return }
+        // A slice at a time: what a slice decodes to is served before the next is read, so no call, however
+        // large, holds more than a slice's frames.
+        var index = bytes.startIndex
+        while index != bytes.endIndex {
+            let end = bytes.index(index, offsetBy: BluetoothLimits.streamReadBuffer, limitedBy: bytes.endIndex) ?? bytes.endIndex
+            let result = reader.feed(bytes[index..<end])
+            index = end
+            framesDecoded += result.frames.count
+            if result.helloRead { helloDeadline = nil }
+            for frame in result.frames {
+                dispatch(frame)
+                if violation != nil { return }
+            }
+            if let failure = result.failure { return violate(failure.violation) }
         }
-        if let failure = result.failure { violate(failure.violation) }
     }
 
     /// Bytes waiting for the guest.

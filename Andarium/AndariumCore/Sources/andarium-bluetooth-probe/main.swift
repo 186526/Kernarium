@@ -112,8 +112,11 @@ var commands = 0
 var alive = flush()
 var buffer = [UInt8](repeating: 0, count: BluetoothLimits.streamReadBuffer)
 while alive, controller.violation == nil, now() < deadline {
+    // One reading of the clock decides both whether to wait and for how long: the deadline may pass
+    // between two readings, and the difference of the second from it would then be negative.
+    let sampled = now()
     let wake = min(controller.nextDeadline ?? deadline, deadline)
-    let wait = wake > now() ? Int32(min((wake - now()) / BluetoothLimits.nanosecondsPerMillisecond + 1, 1000)) : 0
+    let wait = wake > sampled ? Int32(min((wake - sampled) / BluetoothLimits.nanosecondsPerMillisecond + 1, 1000)) : 0
     var poller = pollfd(fd: stream, events: Int16(POLLIN), revents: 0)
     let ready = poll(&poller, 1, wait)
     if ready > 0 {
