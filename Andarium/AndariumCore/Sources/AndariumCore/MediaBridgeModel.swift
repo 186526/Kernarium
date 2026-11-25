@@ -94,7 +94,11 @@ public struct MediaBridgeModel: Sendable {
                 return .none
             }
             newestSerial = frame.serial
+            // The picture's life follows the frames in the order they arrive,
+            // while what is shown follows the applied ones: a held end, a held
+            // NOW that another replaces, cannot revive or delete a picture.
             bindPicture(to: frame)
+            endPicture(for: frame)
             if now - lastAppliedAt >= MediaBridgeProtocol.nowApplyInterval {
                 apply(frame, at: now)
                 return .changed
@@ -137,18 +141,24 @@ public struct MediaBridgeModel: Sendable {
         }
     }
 
+    /// The session the frame says is another than the one the picture is bound
+    /// to, or none: the picture goes at that point of the stream, whenever
+    /// the frame is applied.
+    private mutating func endPicture(for frame: MediaBridgeNow) {
+        guard let held = picture, let package = held.package else { return }
+        if frame.session?.package != package { picture = nil }
+    }
+
     private mutating func apply(_ frame: MediaBridgeNow, at now: Double) {
         pending = nil
         lastAppliedAt = now
         guard let playing = frame.session else {
             known = .session(nil)
             shownPackage = nil
-            picture = nil
             return
         }
-        // The session changed package: its picture goes with it, whatever id
-        // the next one names.
-        if let held = picture, let package = held.package, package != playing.package { picture = nil }
+        // A picture is shown for the package it is bound to and the id the
+        // frame names; the picture itself came and went in arrival order.
         let named: UInt32?
         if let held = picture, playing.artworkID != 0, held.art.id == playing.artworkID,
            held.package == playing.package {

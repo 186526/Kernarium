@@ -177,6 +177,35 @@ struct MediaBridgeModelTests {
         #expect(shown(model)?.artworkID == nil, "B took the picture that was sent for A")
     }
 
+    @Test func aHeldSessionEndTakesThePictureAwayEvenWhenANewNowReplacesIt() {
+        var model = MediaBridgeModel()
+        _ = model.receive(picture(7), at: 0)
+        _ = model.receive(playing(serial: 0, artwork: 7), at: 0)
+        #expect(shown(model)?.artworkID == 1)
+        // The session ends and the end waits for its turn; a NOW of the same package replaces it
+        // before it is applied, and names the picture of the session that ended.
+        #expect(model.receive(.now(MediaBridgeNow(serial: 1, session: nil)), at: 0.1) == .hold(until: 0.25))
+        _ = model.receive(playing(serial: 2, artwork: 7), at: 0.15)
+        #expect(model.release(at: 0.25) == .changed)
+        #expect(shown(model)?.artworkID == nil, "the picture of the session that ended came back")
+        #expect(model.artwork(id: 1) == nil)
+    }
+
+    @Test func aHeldSessionEndAppliedLaterDoesNotDeleteThePictureSentAfterIt() {
+        var model = MediaBridgeModel()
+        _ = model.receive(picture(7), at: 0)
+        _ = model.receive(playing(serial: 0, package: "org.example.a", artwork: 7), at: 0)
+        _ = model.receive(.now(MediaBridgeNow(serial: 1, session: nil)), at: 0.1)
+        // The picture of the next session arrives while the end waits; the end is applied; the NOW
+        // that names the picture follows.
+        _ = model.receive(picture(9), at: 0.12)
+        #expect(model.release(at: 0.25) == .changed)
+        _ = model.receive(playing(serial: 2, package: "org.example.b", artwork: 9), at: 0.3)
+        #expect(model.release(at: 0.5) == .changed)
+        #expect(shown(model)?.package == "org.example.b" && shown(model)?.artworkID == 2)
+        #expect(model.artwork(id: 2)?.id == 9)
+    }
+
     @Test func aRefusedPictureTakesTheHeldOneAway() {
         var model = MediaBridgeModel()
         _ = model.receive(picture(9), at: 0)
