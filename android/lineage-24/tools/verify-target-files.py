@@ -293,6 +293,8 @@ REQUIRED_ENTRIES = {
     "SYSTEM_EXT/framework/kernarium_oldapp.jar",
     "SYSTEM_EXT/bin/kernarium_apps",
     "SYSTEM_EXT/framework/kernarium_apps.jar",
+    "SYSTEM_EXT/bin/kernarium_media",
+    "SYSTEM_EXT/framework/kernarium_media.jar",
     "VENDOR/usr/keylayout/Vendor_1af4_Product_0002.kl",
     "VENDOR/usr/idc/Vendor_1af4_Product_0003.idc",
     "VENDOR/usr/idc/Vendor_1af4_Product_0004.idc",
@@ -1007,6 +1009,19 @@ APPS_WRAPPER_REQUIRED = (
     "base=/system_ext",
     f"exec app_process $base/bin {APPS_CLASS}",
 )
+# The media reader of the Lock Screen's Now Playing (overlay/media_bridge) is the same kind of shell tool. It keeps no
+# property and no file and the shell domain reaches the media session service as it is, so it has no policy of its own
+# for the verifier to check; the property that names its protocol version is the publisher's to read.
+MEDIA_COMMAND = "kernarium_media"
+MEDIA_WRAPPER = "SYSTEM_EXT/bin/kernarium_media"
+MEDIA_JAR = "SYSTEM_EXT/framework/kernarium_media.jar"
+MEDIA_CLASS = "com.kernarium.media.Main"
+MEDIA_WRAPPER_REQUIRED = (
+    "#!/system/bin/sh",
+    "CLASSPATH=$base/framework/kernarium_media.jar",
+    "base=/system_ext",
+    f"exec app_process $base/bin {MEDIA_CLASS}",
+)
 OLDAPP_PROPERTY_PREFIX = "persist.sys.kernarium.oldapp."
 OLDAPP_PROPERTY_TYPE = "kernarium_oldapp_prop"
 OLDAPP_SETTER = "shell"
@@ -1647,6 +1662,11 @@ def check_boot_policy(
     check_apps_command(
         read_small(archive, infos[APPS_WRAPPER]),
         read_small(archive, infos[APPS_JAR]),
+        set(infos),
+    )
+    check_media_command(
+        read_small(archive, infos[MEDIA_WRAPPER]),
+        read_small(archive, infos[MEDIA_JAR]),
         set(infos),
     )
     check_icons_app(
@@ -4977,6 +4997,10 @@ def check_oldapp_switch(wrapper: bytes, jar: bytes, packaged: set[str]) -> None:
 
 def check_apps_command(wrapper: bytes, jar: bytes, packaged: set[str]) -> None:
     check_shell_java_tool(wrapper, jar, packaged, APPS_COMMAND, APPS_JAR, APPS_CLASS, APPS_WRAPPER_REQUIRED)
+
+
+def check_media_command(wrapper: bytes, jar: bytes, packaged: set[str]) -> None:
+    check_shell_java_tool(wrapper, jar, packaged, MEDIA_COMMAND, MEDIA_JAR, MEDIA_CLASS, MEDIA_WRAPPER_REQUIRED)
 
 
 def check_shell_java_tool(
