@@ -78,15 +78,18 @@ public struct BluetoothHostFrameReader {
 /// A layer below the controller that records what the controller asks of it
 /// and answers as scripted: it knows the peers it is told of, and the test
 /// plays what the radio would say through `events`. With no peer it is the
-/// radio of an empty room.
+/// radio of an empty room. `reenter` is called from inside every call (after it
+/// is recorded), for tests that make the layer break the seam's contract.
 public final class ScriptedHciLink: HciLinkLayer {
     public enum Call: Equatable {
         case scanning(Bool)
+        case setWanted([HciAddress])
         case connect(HciAddress, known: Bool)
         case cancelConnect(HciAddress)
         case disconnect(UInt16)
         case acl(handle: UInt16, boundary: UInt8, data: [UInt8])
         case readRSSI(UInt16)
+        case outputRoom
         case reset
     }
 
@@ -94,28 +97,48 @@ public final class ScriptedHciLink: HciLinkLayer {
     public var knownPeers: Set<HciAddress> = []
     /// What `sendACL` answers.
     public var aclDisposition: HciACLDisposition = .consumed
+    public var reenter: ((Call) -> Void)?
     public private(set) var calls: [Call] = []
+    /// Every attempt the controller asked for, known peer or not, in order.
+    public private(set) var attempts: [(address: HciAddress, attempt: HciConnectAttempt)] = []
 
     public init() {}
 
     public func clearCalls() { calls.removeAll() }
 
-    public func setScanning(_ on: Bool) { calls.append(.scanning(on)) }
+    /// The latest attempt for an address.
+    public func lastAttempt(for address: HciAddress) -> HciConnectAttempt? {
+        attempts.last { $0.address == address }?.attempt
+    }
 
-    public func connect(_ address: HciAddress) -> Bool {
+    private func record(_ call: Call) {
+        calls.append(call)
+        reenter?(call)
+    }
+
+    public func setScanning(_ on: Bool) { record(.scanning(on)) }
+    public func setWanted(_ addresses: [HciAddress]) { record(.setWanted(addresses)) }
+
+    public func connect(_ address: HciAddress, attempt: HciConnectAttempt) -> Bool {
         let known = knownPeers.contains(address)
-        calls.append(.connect(address, known: known))
+        attempts.append((address, attempt))
+        record(.connect(address, known: known))
         return known
     }
 
-    public func cancelConnect(_ address: HciAddress) { calls.append(.cancelConnect(address)) }
-    public func disconnect(handle: UInt16) { calls.append(.disconnect(handle)) }
-
-    public func sendACL(handle: UInt16, boundary: UInt8, data: [UInt8]) -> HciACLDisposition {
-        calls.append(.acl(handle: handle, boundary: boundary, data: data))
-        return aclDisposition
+    public func cancelConnect(_ attempt: HciConnectAttempt) {
+        record(.cancelConnect(attempts.first { $0.attempt == attempt }?.address ?? HciAddress(type: 0, bytes: [])))
     }
 
-    public func readRSSI(handle: UInt16) { calls.append(.readRSSI(handle)) }
-    public func reset() { calls.append(.reset) }
+    public func disconnect(handle: UInt16) { record(.disconnect(handle)) }
+
+    public func sendACL(handle: UInt16, boundary: UInt8, data: [UInt8]) -> HciACLDisposition {
+        let answer = aclDisposition
+        record(.acl(handle: handle, boundary: boundary, data: data))
+        return answer
+    }
+
+    public func readRSSI(handle: UInt16) { record(.readRSSI(handle)) }
+    public func outputRoom() { record(.outputRoom) }
+    public func reset() { record(.reset) }
 }

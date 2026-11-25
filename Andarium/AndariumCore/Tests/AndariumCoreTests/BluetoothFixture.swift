@@ -138,6 +138,14 @@ final class BluetoothRig {
         return all
     }
 
+    /// What the controller asked of the layer, but for the wanted addresses.
+    var layerCalls: [ScriptedHciLink.Call] {
+        link.calls.filter {
+            if case .setWanted = $0 { return false }
+            return true
+        }
+    }
+
     /// The events among the frames the controller has for the guest.
     func events() -> [BluetoothEvent] {
         var events: [BluetoothEvent] = []
@@ -182,12 +190,24 @@ final class BluetoothRig {
         }
     }
 
+    /// The radio connected the latest attempt for `peer`: the handle, or nil.
+    @discardableResult
+    func connected(_ peer: HciAddress) -> UInt16? {
+        guard let attempt = link.lastAttempt(for: peer) else { return nil }
+        return controller.linkConnected(attempt)
+    }
+
+    /// The radio failed the latest attempt for `peer`.
+    func connectFailed(_ peer: HciAddress) {
+        if let attempt = link.lastAttempt(for: peer) { controller.linkConnectFailed(attempt) }
+    }
+
     /// A link, made through LE Create Connection to a known peer.
     @discardableResult
     func connect(_ peer: HciAddress, interval: UInt16 = 0x18, timeout: UInt16 = 0x1f4) -> UInt16? {
         link.knownPeers.insert(peer)
         command(0x200d, BluetoothRig.createConnection(peer: peer, interval: interval, timeout: timeout))
-        guard let handle = controller.linkConnected(peer) else { return nil }
+        guard let handle = connected(peer) else { return nil }
         _ = events()
         return handle
     }

@@ -13,10 +13,12 @@ extension HciController {
     /// its links, connects and scan.
     func resetController() {
         counters.linksEndedByReset += state.links.count
+        let hadWanted = !state.wanted.isEmpty
         let lastScanStart = state.lastScanStart
         state = HciControllerState()
         state.lastScanStart = lastScanStart
-        link?.reset()
+        if hadWanted { layer { $0.setWanted([]) } }
+        layer { $0.reset() }
     }
 
     // MARK: Answers
@@ -255,9 +257,10 @@ extension HciController {
         case .leCreateConnection:
             createLEConnection(p)
         case .leCreateConnectionCancel:
-            guard let pending = state.pending else { return bad(0x0c) }
-            for candidate in pending.candidates where candidate.state == .active { link?.cancelConnect(candidate.address) }
+            guard state.pending != nil else { return bad(0x0c) }
+            cancelAttempts()
             state.pending = nil
+            endWanted()
             ok()
             emit(
                 HciEvents.leConnectionComplete(
@@ -269,7 +272,7 @@ extension HciController {
             guard violation == nil else { return }
             counters.linksEndedByGuest += 1
             holdOff(ended.address)
-            link?.disconnect(handle: handle)
+            layer { $0.disconnect(handle: handle) }
             emit(HciEvents.disconnectionComplete(handle: handle, reason: 0x16))
         case .leConnectionUpdate:
             let handle = uint16(p, 0)
@@ -298,7 +301,7 @@ extension HciController {
             let now = clock()
             if known.lastRSSIRead.map({ now < $0 || now - $0 >= BluetoothLimits.rssiRead }) ?? true {
                 state.links[handle]?.lastRSSIRead = now
-                link?.readRSSI(handle: handle)
+                layer { $0.readRSSI(handle: handle) }
             }
             complete(opcode, [0] + Array(p[0..<2]) + [UInt8(bitPattern: state.links[handle]?.rssi ?? 127)])
         case .leStartEncryption:

@@ -19,7 +19,7 @@ extension HciController {
         guard wanted else {
             state.radioScanning = false
             state.scanStartDeadline = nil
-            link?.setScanning(false)
+            layer { $0.setScanning(false) }
             return
         }
         let now = clock()
@@ -31,12 +31,13 @@ extension HciController {
         state.lastScanStart = now
         state.scanStartDeadline = nil
         state.radioScanning = true
-        link?.setScanning(true)
+        layer { $0.setScanning(true) }
     }
 
     // MARK: Advertisements
 
     public func linkAdvertisement(_ report: HciAdvertisingReport) {
+        if deferIfReentrant({ [self] in linkAdvertisement(report) }) { return }
         enterCall()
         defer { leaveCall() }
         guard ready, violation == nil else { return }
@@ -127,13 +128,41 @@ extension HciController {
         }
         state.pending = HciPendingConnection(
             policy: policy, interval: maximum, latency: latency, timeout: timeout,
-            candidates: addresses.map { .init(address: $0, state: .untried) })
+            candidates: addresses.map { .init(address: $0, state: .untried, attempt: nil) })
+        // The layer learns what the procedure wants: the accept list, or the one peer.
+        state.wanted = policy == 1 ? state.acceptList : [peer]
+        let wanted = state.wanted
+        layer { $0.setWanted(wanted) }
         for address in addresses { attempt(address) }
     }
 
-    private func setCandidate(_ address: HciAddress, _ newState: HciPendingConnection.State) {
+    /// The procedure no longer wants anything: the layer is told.
+    func endWanted() {
+        guard !state.wanted.isEmpty else { return }
+        state.wanted = []
+        layer { $0.setWanted([]) }
+    }
+
+    /// Ends every radio attempt of the open procedure but the one of `winner`.
+    func cancelAttempts(except winner: HciConnectAttempt? = nil) {
+        guard let pending = state.pending else { return }
+        for candidate in pending.candidates {
+            if candidate.state == .active, let attempt = candidate.attempt, attempt != winner {
+                layer { $0.cancelConnect(attempt) }
+            }
+        }
+    }
+
+    private func setCandidate(_ address: HciAddress, _ newState: HciPendingConnection.State, attempt: HciConnectAttempt? = nil) {
         guard let index = state.pending?.candidates.firstIndex(where: { $0.address == address }) else { return }
         state.pending?.candidates[index].state = newState
+        state.pending?.candidates[index].attempt = newState == .active ? attempt : nil
+    }
+
+    private func newAttempt() -> HciConnectAttempt {
+        let attempt = HciConnectAttempt(raw: nextAttempt)
+        nextAttempt = nextAttempt == UInt32.max ? 1 : nextAttempt + 1
+        return attempt
     }
 
     private var activeCandidates: Int {
@@ -148,9 +177,11 @@ extension HciController {
         if candidate.state == .active || candidate.state == .failed { return }
         guard activeCandidates < BluetoothLimits.pendingConnects else { return setCandidate(address, .untried) }
         if let until = heldOffUntil(address) { return setCandidate(address, .waiting(until)) }
-        setCandidate(address, .active)
-        let known = link?.connect(address) ?? false
-        if !known, state.pending?.candidates.first(where: { $0.address == address })?.state == .active {
+        let token = newAttempt()
+        setCandidate(address, .active, attempt: token)
+        let known = layer { $0.connect(address, attempt: token) } ?? false
+        if !known {
+            // The layer holds no attempt for a peer it does not know: it is attempted when heard.
             setCandidate(address, .unknown)
             // The slot is free for a peer that was not asked yet.
             if let next = state.pending?.candidates.first(where: { $0.state == .untried }) { attempt(next.address) }
@@ -188,21 +219,26 @@ extension HciController {
         heldOff.append((address, now &+ BluetoothLimits.reconnectHoldOff))
     }
 
-    public func linkConnected(_ address: HciAddress) -> UInt16? {
+    public func linkConnected(_ attempt: HciConnectAttempt) -> UInt16? {
+        // A result from inside a layer call is not taken: the layer disconnects that radio link.
+        if layerDepth > 0 {
+            noteReentry()
+            return nil
+        }
         enterCall()
         defer { leaveCall() }
         guard ready, violation == nil, let pending = state.pending,
-            pending.candidates.contains(where: { $0.address == address && $0.state == .active })
+            let winner = pending.candidates.first(where: { $0.state == .active && $0.attempt == attempt })
         else { return nil }
+        let address = winner.address
         guard state.links.count < BluetoothLimits.links, let handle = allocateHandle() else {
             finishPending(status: 0x09, peer: address)
             return nil
         }
         // The first to connect wins; every other radio connect is cancelled.
-        for candidate in pending.candidates where candidate.state == .active && candidate.address != address {
-            link?.cancelConnect(candidate.address)
-        }
+        cancelAttempts(except: attempt)
         state.pending = nil
+        endWanted()
         state.links[handle] = HciLinkState(address: address)
         counters.linksOpened += 1
         emit(
@@ -213,24 +249,27 @@ extension HciController {
         return violation == nil ? handle : nil
     }
 
-    public func linkConnectFailed(_ address: HciAddress) {
+    public func linkConnectFailed(_ attempt: HciConnectAttempt) {
+        if deferIfReentrant({ [self] in linkConnectFailed(attempt) }) { return }
         enterCall()
         defer { leaveCall() }
-        guard ready, violation == nil, let candidate = state.pending?.candidates.first(where: { $0.address == address }),
-            candidate.state == .active
+        guard ready, violation == nil,
+            let candidate = state.pending?.candidates.first(where: { $0.state == .active && $0.attempt == attempt })
         else { return }
+        let address = candidate.address
         setCandidate(address, .failed)
-        if let next = state.pending?.candidates.first(where: { $0.state == .untried }) { attempt(next.address) }
+        if let next = state.pending?.candidates.first(where: { $0.state == .untried }) { self.attempt(next.address) }
         if state.pending?.candidates.allSatisfy({ $0.state == .failed }) == true {
             finishPending(status: 0x3e, peer: address)
         }
     }
 
     /// Ends the pending procedure with a status, and cancels its radio connects.
-    private func finishPending(status code: UInt8, peer: HciAddress) {
-        guard let pending = state.pending else { return }
-        for candidate in pending.candidates where candidate.state == .active { link?.cancelConnect(candidate.address) }
+    func finishPending(status code: UInt8, peer: HciAddress) {
+        guard state.pending != nil else { return }
+        cancelAttempts()
         state.pending = nil
+        endWanted()
         emit(HciEvents.leConnectionComplete(status: code, handle: 0, peer: peer, interval: 0, latency: 0, timeout: 0))
     }
 
@@ -255,6 +294,7 @@ extension HciController {
     }
 
     public func linkDisconnected(handle: UInt16, reason: UInt8) {
+        if deferIfReentrant({ [self] in linkDisconnected(handle: handle, reason: reason) }) { return }
         enterCall()
         defer { leaveCall() }
         guard ready, violation == nil, removeLink(handle) != nil else { return }
@@ -263,6 +303,7 @@ extension HciController {
     }
 
     public func linkRSSI(handle: UInt16, rssi: Int8) {
+        if deferIfReentrant({ [self] in linkRSSI(handle: handle, rssi: rssi) }) { return }
         state.links[handle]?.rssi = rssi
     }
 
@@ -285,7 +326,7 @@ extension HciController {
         }
         state.creditsInUse += 1
         state.links[handle]?.inUse += 1
-        switch link?.sendACL(handle: handle, boundary: boundary, data: data) ?? .consumed {
+        switch layer({ $0.sendACL(handle: handle, boundary: boundary, data: data) }) ?? .consumed {
         case .consumed: queueCredit(handle)
         case .held: state.links[handle]?.held += 1
         }
@@ -298,6 +339,7 @@ extension HciController {
     }
 
     public func linkReleaseCredit(handle: UInt16) {
+        if deferIfReentrant({ [self] in linkReleaseCredit(handle: handle) }) { return }
         guard ready, violation == nil, let held = state.links[handle]?.held, held > 0 else { return }
         state.links[handle]?.held -= 1
         queueCredit(handle)
@@ -329,19 +371,29 @@ extension HciController {
     }
 
     /// An L2CAP PDU for the guest: ACL packets of at most `aclData` bytes, the
-    /// first with the start flag and the rest as continuations.
-    public func linkACL(handle: UInt16, pdu: [UInt8]) {
+    /// first with the start flag and the rest as continuations. False, and not
+    /// taken, while more than `outboundForLayer` waits for the guest: the layer
+    /// is told when it falls to `outboundRoom`.
+    @discardableResult
+    public func linkACL(handle: UInt16, pdu: [UInt8]) -> Bool {
+        if deferIfReentrant({ [self] in linkACL(handle: handle, pdu: pdu) }) { return true }
         enterCall()
         defer { leaveCall() }
-        guard ready, violation == nil, state.links[handle] != nil, !pdu.isEmpty else { return }
+        guard ready, violation == nil, state.links[handle] != nil, !pdu.isEmpty else { return true }
+        guard outputByteCount <= BluetoothLimits.outboundForLayer else {
+            owesRoom = true
+            counters.aclRefused += 1
+            return false
+        }
         var offset = 0
         while offset < pdu.count {
             let end = min(pdu.count, offset + BluetoothLimits.aclData)
             let flags: UInt16 = offset == 0 ? 0x2000 : 0x1000
             enqueue(
                 BluetoothWire.encode(.acl(handleAndFlags: handle | flags, data: Array(pdu[offset..<end]))), droppable: false)
-            if violation != nil { return }
+            if violation != nil { return true }
             offset = end
         }
+        return true
     }
 }

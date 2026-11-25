@@ -357,7 +357,7 @@ struct BluetoothHciCommandTests {
         rig.link.clearCalls()
         #expect(rig.command(0x0c03) == [complete(0x0c03, [0])])
         // The layer below drops its links, connects and scan itself.
-        #expect(rig.link.calls == [.reset])
+        #expect(rig.layerCalls == [.reset])
         // Gone: the link, the host bits, the masks (LE meta is off by default), the scan.
         #expect(rig.answer(0x0406, [1, 0, 0x13])?.status == 0x02)
         #expect(rig.command(0x1004, [1])[0].returned == [0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0])
@@ -378,7 +378,7 @@ struct BluetoothHciCommandTests {
         // Default masks: no LE meta event, but the connection and disconnection events.
         rig.link.knownPeers.insert(peer)
         #expect(rig.command(0x200d, BluetoothRig.createConnection(peer: peer)) == [status(0x200d, 0)])
-        let handle = rig.controller.linkConnected(peer)
+        let handle = rig.connected(peer)
         #expect(handle == 1)
         #expect(rig.events().isEmpty)
         // Event mask with no bit: nothing but the answers.
@@ -433,7 +433,7 @@ struct BluetoothHciCommandTests {
                 rig.link.knownPeers.insert(peer)
                 rig.command(0x200c, [1, 0])
                 var events = rig.command(0x200d, BluetoothRig.createConnection(peer: peer))
-                if let handle = rig.controller.linkConnected(peer) {
+                if let handle = rig.connected(peer) {
                     events += rig.events()
                     events += rig.command(0x2013, HciEvents.le16(handle) + HciEvents.le16(0x18) + HciEvents.le16(0x18) + [0, 0, 0xf4, 1, 0, 0, 0, 0])
                     events += rig.command(0x2016, HciEvents.le16(handle))
@@ -515,7 +515,7 @@ struct BluetoothHciCommandTests {
         #expect(rig.answer(0x2009, [32] + [UInt8](repeating: 1, count: 31))?.status == 0x12)
         #expect(rig.answer(0x200a, [1])?.status == 0)
         #expect(rig.answer(0x200a, [2])?.status == 0x12)
-        #expect(rig.link.calls.isEmpty)
+        #expect(rig.layerCalls.isEmpty)
     }
 
     // MARK: Scan parameters and enable
@@ -545,15 +545,15 @@ struct BluetoothHciCommandTests {
         let rig = BluetoothRig()
         #expect(rig.answer(0x200c, [2, 0])?.status == 0x12)
         #expect(rig.answer(0x200c, [1, 2])?.status == 0x12)
-        #expect(rig.link.calls.isEmpty)
+        #expect(rig.layerCalls.isEmpty)
         #expect(rig.answer(0x200c, [1, 0])?.status == 0)
-        #expect(rig.link.calls == [.scanning(true)])
+        #expect(rig.layerCalls == [.scanning(true)])
         #expect(rig.answer(0x200c, [1, 1])?.status == 0)
-        #expect(rig.link.calls == [.scanning(true)])
+        #expect(rig.layerCalls == [.scanning(true)])
         #expect(rig.answer(0x200c, [0, 0])?.status == 0)
-        #expect(rig.link.calls == [.scanning(true), .scanning(false)])
+        #expect(rig.layerCalls == [.scanning(true), .scanning(false)])
         #expect(rig.answer(0x200c, [0, 0])?.status == 0)
-        #expect(rig.link.calls.count == 2)
+        #expect(rig.layerCalls.count == 2)
     }
 
     @Test func theRadioScanStartsAtMostTwiceASecondHoweverFastTheGuestToggles() {
@@ -563,12 +563,12 @@ struct BluetoothHciCommandTests {
         rig.advance(milliseconds: 100)
         rig.command(0x200c, [1, 0])
         // The stop was at once; the start waits for the half second since the last one.
-        #expect(rig.link.calls == [.scanning(true), .scanning(false)])
+        #expect(rig.layerCalls == [.scanning(true), .scanning(false)])
         #expect(rig.controller.nextDeadline == rig.now + 400 * BluetoothLimits.nanosecondsPerMillisecond)
         rig.advance(milliseconds: 399)
-        #expect(rig.link.calls.count == 2)
+        #expect(rig.layerCalls.count == 2)
         rig.advance(milliseconds: 1)
-        #expect(rig.link.calls == [.scanning(true), .scanning(false), .scanning(true)])
+        #expect(rig.layerCalls == [.scanning(true), .scanning(false), .scanning(true)])
         #expect(rig.controller.nextDeadline == nil)
         // A storm of toggles over ten seconds starts the scan no more than twice a second.
         rig.link.clearCalls()
@@ -576,7 +576,7 @@ struct BluetoothHciCommandTests {
             rig.command(0x200c, [UInt8(step % 2), 0])
             rig.advance(milliseconds: 10)
         }
-        let starts = rig.link.calls.filter { $0 == .scanning(true) }.count
+        let starts = rig.layerCalls.filter { $0 == .scanning(true) }.count
         #expect(starts <= 2 * 10 + 1)
         #expect(starts >= 10)
     }
@@ -589,7 +589,7 @@ struct BluetoothHciCommandTests {
         rig.command(0x200c, [0, 0])
         rig.link.clearCalls()
         rig.advance(milliseconds: 1000)
-        #expect(rig.link.calls.isEmpty)
+        #expect(rig.layerCalls.isEmpty)
         #expect(rig.controller.nextDeadline == nil)
     }
 

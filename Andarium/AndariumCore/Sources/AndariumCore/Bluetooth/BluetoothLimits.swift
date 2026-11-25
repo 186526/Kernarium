@@ -63,6 +63,15 @@ public enum BluetoothLimits {
     /// delivered and does not fit means the guest is not reading: the stream is
     /// closed.
     public static let outbound = 256 * 1024
+    /// The layer's ACL data is refused (not a violation) while more than this
+    /// much waits for the guest, and the layer is told when it falls to
+    /// `outboundRoom`. Mandatory events then always have this much room.
+    public static let outboundForLayer = 128 * 1024
+    /// The output falls to this much after a refusal: the layer may offer again.
+    public static let outboundRoom = 64 * 1024
+    /// Calls from the layer made while a layer call was on the stack, that are
+    /// kept to run when it returns; more is a seam fault.
+    public static let deferredLayerCalls = 64
     /// Advertising reports are dropped (counted) while this much is waiting.
     public static let outboundForReports = 64 * 1024
 
@@ -130,6 +139,10 @@ public enum BluetoothViolation: String, CaseIterable, Sendable {
     case packetFlood
     /// The guest is not reading what the controller must deliver.
     case outboundOverflow
+    /// The layer below broke its contract: more than
+    /// `BluetoothLimits.deferredLayerCalls` calls made from inside its own
+    /// calls.
+    case seamFault
 }
 
 /// What happened in a run, as numbers and classes only: never an address, a
@@ -159,6 +172,10 @@ public struct BluetoothCounters: Equatable, Sendable {
     public var reportsDroppedByRate = 0
     public var reportsDroppedByOutput = 0
     public var framesDroppedByOutput = 0
+    /// Calls of the layer below made from inside a call to it (the contract
+    /// forbids it), and the data it offered that the controller refused.
+    public var layerReentries = 0
+    public var aclRefused = 0
 
     public var totalViolationCloses: Int { violationCloses.values.reduce(0, +) }
 

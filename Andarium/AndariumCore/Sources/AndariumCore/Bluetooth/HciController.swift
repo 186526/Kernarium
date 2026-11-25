@@ -72,6 +72,20 @@ public final class HciController: HciLinkEvents {
     /// Until when a peer without an entry in `heldOff` is held off, because an
     /// entry that had not expired was evicted for room.
     var holdOffFloor: UInt64 = 0
+    /// The next radio attempt: rises through the run and survives a Reset, so
+    /// no attempt is used twice and an answer from before a Reset is not mistaken
+    /// for a live one.
+    var nextAttempt: UInt32 = 1
+    /// Layer calls on the stack, calls from the layer made inside them that wait
+    /// for the outermost to return, and whether those are running.
+    var layerDepth = 0
+    var deferredCalls: [() -> Void] = []
+    var drainingDeferred = false
+    /// The layer's data was refused: it is told when the output has room again.
+    var owesRoom = false
+    /// Whether a call of the layer from inside its own call asserts in a Debug
+    /// build; the tests that misuse the seam on purpose clear it.
+    public var assertsOnReentry = true
     /// The reports given in the last second. It is the controller's, not the
     /// state Reset restores, so a Reset or an open does not renew the budget.
     var rate = HciReportRate()
@@ -102,6 +116,53 @@ public final class HciController: HciLinkEvents {
         return bytes
     }
 
+    // MARK: The layer below
+
+    /// A call of the layer below. While it is on the stack, calls from the layer
+    /// are not run but kept (`deferIfReentrant`), and run in order once the
+    /// controller's own call, the one that made the layer call, has returned: the
+    /// operation that asked is finished, so it never finds its state changed
+    /// under it.
+    @discardableResult
+    func layer<T>(_ call: (any HciLinkLayer) -> T) -> T? {
+        guard let link else { return nil }
+        layerDepth += 1
+        defer { layerDepth -= 1 }
+        return call(link)
+    }
+
+    private func runDeferred() {
+        drainingDeferred = true
+        defer { drainingDeferred = false }
+        while !deferredCalls.isEmpty {
+            let next = deferredCalls.removeFirst()
+            next()
+            if violation != nil { deferredCalls.removeAll() }
+        }
+    }
+
+    /// True when a call from the layer arrived inside a layer call: it is
+    /// counted, asserted and kept to run afterwards, and `call` is that run.
+    /// More kept than `deferredLayerCalls` is a seam fault.
+    func deferIfReentrant(_ call: @escaping () -> Void) -> Bool {
+        guard layerDepth > 0 else { return false }
+        noteReentry()
+        if deferredCalls.count >= BluetoothLimits.deferredLayerCalls {
+            violate(.seamFault)
+        } else {
+            deferredCalls.append(call)
+        }
+        return true
+    }
+
+    /// A call from the layer made inside a layer call, which the contract forbids.
+    func noteReentry() {
+        counters.layerReentries += 1
+        #if DEBUG
+        if assertsOnReentry { assertionFailure("HciLinkEvents call from inside an HciLinkLayer call") }
+        #endif
+    }
+
     // MARK: The stream
 
     /// A stream to the guest was opened: the hello goes first. The controller
@@ -113,6 +174,7 @@ public final class HciController: HciLinkEvents {
         outputHead = 0
         violation = nil
         closePending = false
+        owesRoom = false
         ready = false
         streamOpen = true
         counters.streamOpens += 1
@@ -129,6 +191,7 @@ public final class HciController: HciLinkEvents {
         resetController()
         output.removeAll()
         outputHead = 0
+        owesRoom = false
         reader.reset()
         helloDeadline = nil
     }
@@ -174,6 +237,8 @@ public final class HciController: HciLinkEvents {
 
     /// Removes the first `count` bytes of the output: the stream took them.
     public func consumeOutput(_ count: Int) {
+        enterCall()
+        defer { leaveCall() }
         outputHead += min(max(count, 0), outputByteCount)
         if outputHead == output.count {
             output.removeAll(keepingCapacity: true)
@@ -181,6 +246,10 @@ public final class HciController: HciLinkEvents {
         } else if outputHead >= 64 * 1024 {
             output.removeFirst(outputHead)
             outputHead = 0
+        }
+        if owesRoom, outputByteCount <= BluetoothLimits.outboundRoom {
+            owesRoom = false
+            layer { $0.outputRoom() }
         }
     }
 
@@ -210,7 +279,9 @@ public final class HciController: HciLinkEvents {
 
     func leaveCall() {
         callDepth -= 1
-        guard callDepth == 0, closePending, let reason = violation else { return }
+        guard callDepth == 0 else { return }
+        if !drainingDeferred, !deferredCalls.isEmpty { runDeferred() }
+        guard closePending, let reason = violation else { return }
         closePending = false
         onClose?(reason)
     }
@@ -226,6 +297,7 @@ public final class HciController: HciLinkEvents {
         resetController()
         output.removeAll()
         outputHead = 0
+        owesRoom = false
         reader.reset()
         helloDeadline = nil
         // Not inside an entry point: nothing will return to report it.
@@ -337,6 +409,8 @@ struct HciControllerState {
     var lastSeen: [HciAddress: UInt64] = [:]
     var sightings: UInt64 = 0
     var pending: HciPendingConnection?
+    /// The addresses the layer was told the open procedure wants.
+    var wanted: [HciAddress] = []
     var links: [UInt16: HciLinkState] = [:]
     var inquiryDeadline: UInt64?
 
@@ -370,6 +444,8 @@ struct HciPendingConnection {
     struct Candidate {
         var address: HciAddress
         var state: State
+        /// The radio connect asked of the layer: set while the candidate is active.
+        var attempt: HciConnectAttempt?
     }
 
     var policy: UInt8

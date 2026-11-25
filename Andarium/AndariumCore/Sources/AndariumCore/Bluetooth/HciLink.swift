@@ -34,18 +34,49 @@ public struct HciAdvertisingReport: Equatable, Sendable {
     }
 }
 
+/// One radio connect the controller asked of the layer below, as a number that
+/// rises through the run, is never used twice and survives a Reset. The layer
+/// answers each attempt at most once, by the attempt, and never after the
+/// controller cancelled it or reset the layer; an answer for an attempt that is
+/// not live is inert.
+public struct HciConnectAttempt: Hashable, Sendable {
+    public let raw: UInt32
+
+    public init(raw: UInt32) { self.raw = raw }
+}
+
 /// What the controller asks of the layer below it: the radio, behind the
 /// layers that turn its peers into addresses and its attributes into L2CAP and
-/// ATT. Every call is on the controller's queue and returns at once; the answers
-/// come back through `HciLinkEvents`, later.
+/// ATT (the bridge, which keeps the keys of the radio's peers; the controller
+/// knows addresses and handles only).
+///
+/// The contract, both directions:
+/// - Every call, in both directions, is on the controller's queue, and returns
+///   at once.
+/// - No `HciLinkEvents` call may be made while an `HciLinkLayer` call is on the
+///   stack: the layer posts its results to the queue. The controller counts a
+///   call made that way, asserts in a Debug build, and runs it when the layer
+///   call has returned, in order (a `linkConnected` it answers with nil).
+/// - The controller holds the layer strongly; the layer holds the controller
+///   weakly.
+/// - The layer, not the controller, keeps one radio connect to a peer at a time:
+///   after `cancelConnect` for a peer it makes no new radio connect to it until
+///   the radio ended the old one or two seconds passed. A connect that arrives
+///   meanwhile is held, and dropped if its cancel comes first.
 public protocol HciLinkLayer: AnyObject {
-    /// Scans, or stops scanning. The controller starts a scan at most twice a
-    /// second, however fast the guest toggles.
+    /// Scans, or stops scanning, as the guest's scan says. The controller
+    /// starts a scan at most twice a second, however fast the guest toggles.
     func setScanning(_ on: Bool)
+    /// The addresses an open create-connection procedure wants (the accept
+    /// list, or the one peer), empty when it ends. The layer keeps their keys
+    /// and, while one has no key, scans to learn it.
+    func setWanted(_ addresses: [HciAddress])
     /// Connects to a peer. False when the layer does not know the peer (it has
-    /// not heard it): the controller asks again when the peer is next heard.
-    func connect(_ address: HciAddress) -> Bool
-    func cancelConnect(_ address: HciAddress)
+    /// not heard it): the attempt is dead, no answer comes for it, and the
+    /// controller asks again with a new attempt when the peer is next heard.
+    func connect(_ address: HciAddress, attempt: HciConnectAttempt) -> Bool
+    /// Ends an attempt. No answer for it follows.
+    func cancelConnect(_ attempt: HciConnectAttempt)
     /// Ends a link the guest disconnected. No event is wanted for it.
     func disconnect(handle: UInt16)
     /// An ACL packet of the guest on a live link, with its packet boundary flag
@@ -54,27 +85,36 @@ public protocol HciLinkLayer: AnyObject {
     func sendACL(handle: UInt16, boundary: UInt8, data: [UInt8]) -> HciACLDisposition
     /// Asks for the link's signal strength, answered by `linkRSSI`.
     func readRSSI(handle: UInt16)
-    /// Drops every link, connect and scan: the controller was reset or closed.
+    /// The output toward the guest fell to 64 KiB after `linkACL` refused data:
+    /// the layer may offer what it kept (it posts, it does not call back from here).
+    func outputRoom()
+    /// Drops every link, attempt, wanted address and scan: the controller was
+    /// reset or closed.
     func reset()
 }
 
 /// What the layer below tells the controller. Every call is on the
-/// controller's queue.
+/// controller's queue, and none is made from inside a `HciLinkLayer` call.
 public protocol HciLinkEvents: AnyObject {
     /// An advertisement was heard. The controller applies the guest's scan and
     /// filter settings, so the layer sends every one it hears, also when only
     /// a connect needs it.
     func linkAdvertisement(_ report: HciAdvertisingReport)
-    /// A connect succeeded. The answer is the new link's handle, or nil when the
-    /// controller wants no link (none was asked for, or the limit is reached): the
-    /// layer then disconnects it and never reports it.
-    func linkConnected(_ address: HciAddress) -> UInt16?
-    func linkConnectFailed(_ address: HciAddress)
+    /// The radio connected the attempt. The answer is the new link's handle, or
+    /// nil when the controller wants no link (the attempt is not live: it was
+    /// cancelled, or the procedure ended): the layer then disconnects the radio
+    /// link and never reports it.
+    func linkConnected(_ attempt: HciConnectAttempt) -> UInt16?
+    /// The radio failed the attempt. Ignored when the attempt is not live.
+    func linkConnectFailed(_ attempt: HciConnectAttempt)
     /// A link ended, with the HCI reason (0x08 timeout, 0x13 remote user,
     /// 0x3e failed to be established, and so on).
     func linkDisconnected(handle: UInt16, reason: UInt8)
-    /// An L2CAP PDU for the guest. The controller fragments it.
-    func linkACL(handle: UInt16, pdu: [UInt8])
+    /// An L2CAP PDU for the guest; the controller fragments it. False when the
+    /// controller did not take it, because more than 128 KiB wait for the guest
+    /// (not a violation): the layer keeps the PDU, in its order, and offers it
+    /// again after `outputRoom`.
+    func linkACL(handle: UInt16, pdu: [UInt8]) -> Bool
     /// The credit of a packet that `sendACL` answered `held`.
     func linkReleaseCredit(handle: UInt16)
     func linkRSSI(handle: UInt16, rssi: Int8)

@@ -329,6 +329,16 @@ struct BluetoothWireTests {
             ("outboundOverflow", { rig in
                 for _ in 0..<10_000 where rig.controller.violation == nil { rig.send(.command(opcode: 0x1002, parameters: [])) }
             }),
+            ("seamFault", { rig in
+                // The layer calls back 65 times from inside one of its own calls.
+                rig.controller.assertsOnReentry = false
+                rig.link.reenter = { [unowned rig] call in
+                    guard case .acl = call else { return }
+                    for _ in 0...BluetoothLimits.deferredLayerCalls { rig.controller.linkRSSI(handle: 1, rssi: -40) }
+                }
+                let handle = rig.connect(BluetoothRig.peer(1))!
+                rig.send(.acl(handleAndFlags: handle, data: [1]))
+            }),
         ]
         for (name, probe) in probes {
             let rig = BluetoothRig()
