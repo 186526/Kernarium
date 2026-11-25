@@ -294,6 +294,31 @@ struct MediaChannelTests {
         #expect(await rig.until { rig.controller.mediaState.session?.title == "Next" })
     }
 
+    // MARK: The clock at receipt
+
+    @Test func anAnswerThatCameAfterTheTimeoutIsDroppedBeforeTheTimeoutCallbackRan() async throws {
+        let rig = try Rig()
+        rig.controller.audioEvent(.outputStarted)
+        rig.channel.audio(.outputStarted)
+        #expect(await rig.until { rig.source.pendingReads == 1 })
+        // The main actor was busy for 16 s: the clock passed the read's time,
+        // and the callback of its timer has not run.
+        rig.timers.now += 16
+        rig.source.answerOne(Rig.reading("Late"))
+        await rig.settle()
+        #expect(rig.controller.mediaState.session == nil)
+    }
+
+    @Test func anAnswerWithinTheTimeoutIsKept() async throws {
+        let rig = try Rig()
+        rig.controller.audioEvent(.outputStarted)
+        rig.channel.audio(.outputStarted)
+        #expect(await rig.until { rig.source.pendingReads == 1 })
+        rig.timers.now += 14
+        rig.source.answerOne(Rig.reading("Slow"))
+        #expect(await rig.until { rig.controller.mediaState.session?.title == "Slow" })
+    }
+
     // MARK: Work queued for a run that ended
 
     @Test func aSendThatWaitsInTheQueueWhenTheRunEndsReachesNoSource() async throws {

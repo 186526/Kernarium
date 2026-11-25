@@ -11,9 +11,10 @@ import Foundation
 /// What a source returns reaches the policy as `mediaSessionDidChange`, with
 /// the guest run the read began in: a frame of an earlier run is dropped there.
 /// A read has `readTimeout`: one that does not answer in time is given up on,
-/// its late answer says nothing of the present and is dropped, and nothing more
-/// is asked of a source that has not returned it. Work queued for a run that
-/// ended finds the run changed before it reaches the source.
+/// its late answer says nothing of the present and is dropped, whether or not
+/// the timeout's callback has run when it arrives, and nothing more is asked of
+/// a source that has not returned it. Work queued for a run that ended finds
+/// the run changed before it reaches the source.
 @MainActor
 final class MediaChannel {
     /// How long a read may take before the channel stops waiting for it.
@@ -104,6 +105,7 @@ final class MediaChannel {
         let run = generation
         readID += 1
         let id = readID
+        let started = now()
         // A source that has not returned a read the channel gave up on is not
         // asked again: the read ends at once, and the next comes later.
         guard abandoned.isEmpty else {
@@ -136,6 +138,10 @@ final class MediaChannel {
             guard readID == id, !Task.isCancelled else { return }
             readTimer?.cancel()
             readTimer = nil
+            // The time the read took is the clock's at receipt: an answer that
+            // came after the timeout is of a time past, even when the main
+            // actor was busy and the timeout's callback has not run.
+            if now() - started > Self.readTimeout { reading = nil }
             if let reading, guestRun == pause.guestRun, case .session(let session) = reading.outcome {
                 pause.mediaSessionDidChange(session, uptimeMs: reading.uptimeMs, guestRun: guestRun)
             }
