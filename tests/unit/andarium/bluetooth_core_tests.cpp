@@ -670,6 +670,56 @@ void check_bounded_write() {
                     [&](int64_t milliseconds) { now += milliseconds; }, [&] { return now; }),
                 "EAGAIN to the deadline fails");
     }
+    {  // the final send is what crosses the deadline: the frame went whole, but not within the second, so the stream is
+       // retired (the host has read a frame it was not given in time); a send that ends exactly on it is in time
+        int64_t now = 0;
+        require(!write_bounded(
+                    frame, write_timeout,
+                    [&](const uint8_t*, std::size_t size) -> ssize_t { now += write_timeout + 1; return ssize_t(size); },
+                    [](int64_t) {}, [&] { return now; }),
+                "a last send that returns after the deadline is a failure");
+        now = 0;
+        require(write_bounded(
+                    frame, write_timeout,
+                    [&](const uint8_t*, std::size_t size) -> ssize_t { now += write_timeout; return ssize_t(size); },
+                    [](int64_t) {}, [&] { return now; }),
+                "a last send that ends on the deadline is in time");
+        now = 0;
+        int calls = 0;
+        require(!write_bounded(
+                    frame, write_timeout,
+                    [&](const uint8_t*, std::size_t size) -> ssize_t {
+                        if (calls++ == 0) { now += 900; return 4; }
+                        now += 200;
+                        return ssize_t(size);
+                    },
+                    [](int64_t) {}, [&] { return now; }),
+                "a partial send then a last one past the deadline is a failure");
+    }
+    {  // a send that would block after the deadline finishes at once: it is not given another second to poll
+        int64_t now = 0;
+        int waits = 0;
+        require(!write_bounded(
+                    frame, write_timeout,
+                    [&](const uint8_t*, std::size_t) -> ssize_t { now += write_timeout + 1; errno = EAGAIN; return -1; },
+                    [&](int64_t) { ++waits; }, [&] { return now; }),
+                "EAGAIN after the deadline fails");
+        require(waits == 0, "and waits for nothing");
+    }
+    {  // the poll budget is what is left when the wait begins, not what was left before the send
+        int64_t now = 0;
+        int calls = 0;
+        int64_t waited = -1;
+        require(write_bounded(
+                    frame, write_timeout,
+                    [&](const uint8_t*, std::size_t size) -> ssize_t {
+                        if (calls++ == 0) { now += 400; errno = EAGAIN; return -1; }
+                        return ssize_t(size);
+                    },
+                    [&](int64_t milliseconds) { waited = milliseconds; now += 100; }, [&] { return now; }),
+                "a buffer that drains after a slow attempt");
+        require(waited == write_timeout - 400, "the wait is given the time left after the attempt");
+    }
     {  // an error, and a send that takes nothing
         int64_t now = 0;
         require(!write_bounded(
