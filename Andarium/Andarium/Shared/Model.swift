@@ -136,6 +136,10 @@ final class AppModel {
     }
     /// The system this build of Andarium carries.
     var system: SystemInfo
+    /// Whether Android's media is passed through to iOS on this system
+    /// (`MediaPassthrough`): the system's own answer, which a preview or a test
+    /// that plays another sets.
+    var mediaPassthroughOffered: Bool
     /// What the runtime behind the screens can do; a screen shows only the
     /// controls whose capability exists.
     var capabilities: Capabilities
@@ -998,6 +1002,7 @@ final class AppModel {
         lifecycle = Lifecycle(guest: guest)
         self.host = host
         self.system = system
+        mediaPassthroughOffered = MediaPassthrough.isOffered(system: system)
         self.capabilities = capabilities
         self.createRequirementBytes = createRequirementBytes
         snapshots.app = self
@@ -1028,6 +1033,18 @@ final class AppModel {
             lifecycle.guest = newValue
             persistSoon()
         }
+    }
+
+    /// The background modes Home offers on this system, and the one in force
+    /// for the guest's choice (`BackgroundModeOffer`).
+    var backgroundOffer: BackgroundModeOffer { BackgroundModeOffer(mediaPassthrough: mediaPassthroughOffered) }
+
+    /// Home's "When you leave": the choice is the guest's own and applies at
+    /// the next edge.
+    func setBackgroundMode(_ mode: BackgroundMode) {
+        guard guest != nil, guest?.background != mode else { return }
+        guest?.background = mode
+        persistNow()
     }
 
     var phase: Phase {

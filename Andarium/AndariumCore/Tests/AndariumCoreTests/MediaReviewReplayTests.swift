@@ -772,8 +772,10 @@ struct MediaReviewReplayTests {
     /// the return withdrew, lapses after its bound like the one owed in front.
     /// Long afterwards the next edge keeps the guest for the media that plays.
     @Test func finalARouteLossNothingCouldEndLapsesAlthoughItWaitedForAQuiesce() {
+        // The reader's word just before the last edge: a session that was
+        // last told 700 s ago is no word on what plays now.
         let sim = replay([.enterBackground, .enterForeground, .started, .aNoActions, .enterBackground, .routeLost,
-                          .enterForeground, .wait700, .enterBackground])
+                          .enterForeground, .wait700, .aNoActions, .enterBackground])
         guard case .backgroundMedia = sim.machine.run else {
             Issue.record("the guest was not kept for the media that plays: \(sim.machine.run)")
             return
