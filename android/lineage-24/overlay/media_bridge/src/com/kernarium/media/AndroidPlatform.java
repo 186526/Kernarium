@@ -47,13 +47,20 @@ final class AndroidPlatform implements Bridge.Platform {
     /** A session that is being watched, and when its state last changed. */
     private static final class Watched {
         final MediaController controller;
-        final MediaController.Callback callback;
+        MediaController.Callback callback;
         int state = -1;
         long changedAtMs;
 
-        Watched(MediaController controller, MediaController.Callback callback) {
+        Watched(MediaController controller) {
             this.controller = controller;
-            this.callback = callback;
+        }
+
+        /** Notes the state of the session at {@code now}; the time moves only when the state does. */
+        void observe(int code, long now) {
+            if (code != state) {
+                state = code;
+                changedAtMs = now;
+            }
         }
     }
 
@@ -123,10 +130,7 @@ final class AndroidPlatform implements Bridge.Platform {
                 }
                 PlaybackState state = controller.getPlaybackState();
                 int code = state == null ? 0 : state.getState();
-                if (code != entry.state) {
-                    entry.state = code;
-                    entry.changedAtMs = now;
-                }
+                entry.observe(code, now);
                 candidates.add(new SessionChoice.Candidate(entry, controller.getPackageName(), token.equals(key),
                         Snapshot.isPlayingState(code), entry.changedAtMs));
             } catch (RuntimeException problem) {
@@ -154,9 +158,17 @@ final class AndroidPlatform implements Bridge.Platform {
     }
 
     private Watched watch(MediaController controller, MediaSession.Token token, long now) {
-        MediaController.Callback callback = new MediaController.Callback() {
+        Watched entry = new Watched(controller);
+        entry.changedAtMs = now;
+        entry.callback = new MediaController.Callback() {
             @Override
             public void onPlaybackStateChanged(PlaybackState state) {
+                // The change is noted when the platform says it happened: a session that pauses and plays again
+                // between two reads has changed, though a read finds it as it found it.
+                long at = SystemClock.uptimeMillis();
+                synchronized (AndroidPlatform.this) {
+                    entry.observe(state == null ? 0 : state.getState(), at);
+                }
                 wake.poke();
             }
 
@@ -175,9 +187,7 @@ final class AndroidPlatform implements Bridge.Platform {
                 wake.poke();
             }
         };
-        controller.registerCallback(callback, handler);
-        Watched entry = new Watched(controller, callback);
-        entry.changedAtMs = now;
+        controller.registerCallback(entry.callback, handler);
         watched.put(token, entry);
         return entry;
     }

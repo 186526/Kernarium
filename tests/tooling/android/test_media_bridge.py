@@ -327,6 +327,8 @@ MUTANTS = [
 
 # The same for the glue, which GlueTest runs against its stand-ins.
 GLUE_MUTANTS = [
+    ("AndroidPlatform.java", "entry.observe(state == null ? 0 : state.getState(), at);", "entry.state = state == null ? 0 : state.getState();",
+     "GlueTest"),
     ("AndroidPlatform.java", "} catch (RuntimeException problem) {\n            return absent;",
      "} catch (IllegalArgumentException problem) {\n            return absent;", "GlueTest"),
     ("AndroidPlatform.java", "} catch (RuntimeException problem) {\n                continue;",

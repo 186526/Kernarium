@@ -72,6 +72,7 @@ public final class GlueTest {
         dispatch();
         failure();
         guards();
+        transitions();
         Check.pass("GlueTest");
     }
 
@@ -312,5 +313,33 @@ public final class GlueTest {
         }
         Check.equal(2, sink.frames.size(), "a session that cannot be read ends nothing: HELLO and one NOW");
         Check.equal("0", sink.decoded(1).get("present"), "which says that no session qualifies");
+    }
+
+    /**
+     * With no media key session the one that plays and changed last is chosen, and a change is when the platform said
+     * it happened: a session that paused and played again between two reads changed after the one that began to play
+     * between them, though a read finds it playing as it found it.
+     */
+    private static void transitions() throws Exception {
+        Pokes pokes = new Pokes();
+        AndroidPlatform platform = fresh(pokes);
+        MediaController a = session(ONE, 3, 0, "A");
+        Check.equal(ONE, platform.read().packageName, "the one that plays");
+        SystemClock.uptime = 2000;
+        MediaController b = session(TWO, 3, 0, "B");
+        Check.equal(TWO, platform.read().packageName, "the one that began to play after it");
+        SystemClock.uptime = 3000;
+        a.state = state(2, 0, 0, 0f);
+        a.callbacks.get(0).onPlaybackStateChanged(a.state);
+        SystemClock.uptime = 4000;
+        a.state = state(3, 0, 0, 1f);
+        a.callbacks.get(0).onPlaybackStateChanged(a.state);
+        SystemClock.uptime = 5000;
+        Check.equal(ONE, platform.read().packageName, "the one that paused and played again, between two reads, changed last");
+        SystemClock.uptime = 6000;
+        b.state = state(3, 1000, 0, 1f);
+        b.callbacks.get(0).onPlaybackStateChanged(b.state);
+        Check.equal(ONE, platform.read().packageName, "a state that stays is no change: a new position is not");
+        Check.equal(3, pokes.count, "and each callback wakes the tool");
     }
 }
