@@ -266,6 +266,7 @@ extension HciController {
             let handle = uint16(p, 0)
             guard let ended = removeLink(handle) else { return bad(0x02) }
             status(opcode, 0)
+            guard violation == nil else { return }
             counters.linksEndedByGuest += 1
             holdOff(ended.address)
             link?.disconnect(handle: handle)
@@ -310,6 +311,7 @@ extension HciController {
             guard (0x9e8b00...0x9e8b3f).contains(lap), (1...0x30).contains(p[3]) else { return bad() }
             guard state.inquiryDeadline == nil else { return bad(0x0c) }
             status(opcode, 0)
+            guard violation == nil else { return }
             let length = min(UInt64(p[3]) * 1_280_000_000, BluetoothLimits.inquiryLimit)
             state.inquiryDeadline = clock() &+ length
         case .inquiryCancel:

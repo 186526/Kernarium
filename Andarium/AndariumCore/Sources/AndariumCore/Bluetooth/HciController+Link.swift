@@ -96,6 +96,8 @@ extension HciController {
         let peer = HciAddress(type: peerType, bytes: Array(p[6..<12]))
         if policy == 0, state.links.values.contains(where: { $0.address == peer }) { return status(opcode, 0x0b) }
         status(opcode, 0)
+        // A status that did not fit closed the stream and reset the layer: nothing is started after it.
+        guard violation == nil else { return }
         guard state.links.count < BluetoothLimits.links else {
             // The fifth link: the answer is the event, and the radio is not asked.
             emit(
@@ -195,7 +197,8 @@ extension HciController {
             HciEvents.leConnectionComplete(
                 status: 0, handle: handle, peer: address, interval: pending.interval, latency: pending.latency,
                 timeout: pending.timeout))
-        return handle
+        // A completion that did not fit closed the stream, and the reset removed the link.
+        return violation == nil ? handle : nil
     }
 
     public func linkConnectFailed(_ address: HciAddress) {

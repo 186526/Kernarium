@@ -165,6 +165,20 @@ final class BluetoothRig {
         command(0x2001, HciEvents.le64(le))
     }
 
+    /// Fills the output with answers the guest has not read, until fewer than
+    /// seven bytes (a Command Status) of the 256 KiB are left: the next
+    /// mandatory event no longer fits.
+    func fillOutput() {
+        // Read Local Name (255 bytes of answer), Read Class of Device (10), Read Page Timeout (9),
+        // Read Scan Enable (8) and Inquiry Cancel with nothing to cancel (7).
+        let answers: [(opcode: UInt16, size: Int)] = [(0x0c14, 255), (0x0c23, 10), (0x0c17, 9), (0x0c19, 8), (0x0402, 7)]
+        while BluetoothLimits.outbound - controller.outputByteCount >= 7, controller.violation == nil {
+            let room = BluetoothLimits.outbound - controller.outputByteCount
+            let answer = answers.first { $0.size <= room }!
+            send(.command(opcode: answer.opcode, parameters: []))
+        }
+    }
+
     /// A link, made through LE Create Connection to a known peer.
     @discardableResult
     func connect(_ peer: HciAddress, interval: UInt16 = 0x18, timeout: UInt16 = 0x1f4) -> UInt16? {

@@ -752,6 +752,52 @@ struct BluetoothHciLinkTests {
         #expect(rig.controller.outputByteCount == 0)
     }
 
+    // MARK: A mandatory event that does not fit
+
+    @Test func aCreateConnectionWhoseStatusDoesNotFitStartsNothingAfterTheReset() {
+        let rig = rig()
+        let peer = BluetoothRig.peer(1)
+        rig.link.knownPeers.insert(peer)
+        rig.fillOutput()
+        rig.link.clearCalls()
+        rig.send(.command(opcode: 0x200d, parameters: BluetoothRig.createConnection(peer: peer)))
+        #expect(rig.controller.violation == .outboundOverflow)
+        #expect(rig.link.calls == [.reset])
+        #expect(rig.controller.nextDeadline == nil)
+        #expect(rig.controller.memoryUse < 8192)
+    }
+
+    @Test func aConnectionWhoseCompletionDoesNotFitReturnsNoHandleForTheLinkTheResetRemoved() {
+        let rig = rig()
+        let peer = BluetoothRig.peer(2)
+        rig.link.knownPeers.insert(peer)
+        rig.command(0x200d, BluetoothRig.createConnection(peer: peer))
+        rig.fillOutput()
+        rig.link.clearCalls()
+        #expect(rig.controller.linkConnected(peer) == nil)
+        #expect(rig.controller.violation == .outboundOverflow)
+        #expect(rig.link.calls == [.reset])
+        #expect(rig.controller.counters.linksOpened == 1)
+    }
+
+    @Test func aDisconnectWhoseStatusDoesNotFitDoesNotAskTheLayerToDisconnectAfterTheReset() {
+        let rig = rig()
+        let handle = rig.connect(BluetoothRig.peer(1))!
+        rig.fillOutput()
+        rig.link.clearCalls()
+        rig.send(.command(opcode: 0x0406, parameters: HciEvents.le16(handle) + [0x13]))
+        #expect(rig.controller.violation == .outboundOverflow)
+        #expect(rig.link.calls == [.reset])
+    }
+
+    @Test func anInquiryWhoseStatusDoesNotFitLeavesNoTimerBehind() {
+        let rig = rig()
+        rig.fillOutput()
+        rig.send(.command(opcode: 0x0401, parameters: [0x33, 0x8b, 0x9e, 1, 0]))
+        #expect(rig.controller.violation == .outboundOverflow)
+        #expect(rig.controller.nextDeadline == nil)
+    }
+
     @Test func aScanHeardForAConnectAloneGivesTheGuestNothing() {
         let rig = rig()
         let peer = BluetoothRig.peer(1)
