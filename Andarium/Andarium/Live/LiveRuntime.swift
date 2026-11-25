@@ -1931,20 +1931,31 @@ final class LivePauseEffects: PauseEffects {
     /// The bound on the hold the edge arms (`MediaBackgroundEffects`): the
     /// hold or the release that comes first withdraws it.
     private let bound: GuestGPUHoldBound
+    /// The runtime's hold (1), hold at once (2) and release (0).
+    private let gpuHold: @Sendable (Int32) -> Int32
 
-    init(bound: GuestGPUHoldBound = GuestGPUHoldBound()) {
+    init(
+        bound: GuestGPUHoldBound = GuestGPUHoldBound(),
+        gpuHold: @escaping @Sendable (Int32) -> Int32 = { kernarium_runtime_loader_set_gpu_hold($0) }
+    ) {
         self.bound = bound
+        self.gpuHold = gpuHold
     }
 
     func holdGuestGPU() {
+        // The bound is withdrawn after the hold, not before: the hold waits
+        // for a camera's video to end, and the bound still takes the gate at
+        // its deadline meanwhile.
+        let result = gpuHold(1)
         bound.withdraw()
-        let result = kernarium_runtime_loader_set_gpu_hold(1)
         print("Andarium: guest GPU requests held on background (\(result))")
     }
 
     func releaseGuestGPU() {
+        // The release is the last word: a hold of the bound under way finishes
+        // before the withdrawal returns, and none lands after it.
         bound.withdraw()
-        let result = kernarium_runtime_loader_set_gpu_hold(0)
+        let result = gpuHold(0)
         print("Andarium: guest GPU requests released (\(result))")
     }
 

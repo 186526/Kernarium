@@ -9,9 +9,13 @@ import UIKit
 /// The bound on the GPU hold at the background edge: a timer of its own, off
 /// the main thread, that takes the hold by itself when the edge's own path has
 /// not (the edge waits for Android's screen to go off, and the main thread may
-/// be busy meanwhile). Whichever comes first takes the hold; the one that
-/// comes second finds it taken, and the runtime answers a hold that finds the
-/// gate held with what the first found.
+/// be busy meanwhile, and the ordinary hold waits for a camera's video to end).
+/// Whichever comes first takes the hold; the one that comes second finds it
+/// taken, and the runtime answers a hold that finds the gate held with what the
+/// first found. The bound stays armed until the ordinary hold has returned, so
+/// the deadline holds through the camera's wait, and it takes the hold under
+/// the lock that `withdraw` takes: a release that follows a withdrawal is the
+/// last word, however late the timer ran.
 nonisolated final class GuestGPUHoldBound: @unchecked Sendable {
     private let lock = NSLock()
     private var generation = 0
@@ -29,13 +33,18 @@ nonisolated final class GuestGPUHoldBound: @unchecked Sendable {
             return generation
         }
         DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + max(seconds, 0)) { [self] in
-            guard lock.withLock({ generation == mine }) else { return }
-            hold()
+            // The check and the hold are one step: a withdrawal waits for a
+            // hold that is under way, and one that came first takes nothing.
+            lock.withLock {
+                guard generation == mine else { return }
+                hold()
+            }
         }
     }
 
     /// The hold was taken or released by the edge's own path: the bound has
-    /// nothing left to do.
+    /// nothing left to do. A hold of the bound that is under way finishes
+    /// first.
     func withdraw() {
         lock.withLock { generation += 1 }
     }
