@@ -205,8 +205,10 @@ device-orientation sensor; the compass bit, API 38, becomes
 `androidboot.kernarium.compass=1`, which lists its magnetometer; the
 high-refresh bit, API 44, becomes `androidboot.kernarium.high_refresh=1` and
 also makes the display's one mode 120 Hz on an iOS device whose screen can show
-it, see [Display refresh rate](#display-refresh-rate)), and ignores the others;
-Kernarium sends none. The
+it, see [Display refresh rate](#display-refresh-rate); the Bluetooth bit, API
+48, becomes `androidboot.kernarium.bluetooth=1`, which tells the guest that the
+application serves it a Bluetooth Low Energy controller, and the runtime does
+nothing more with it), and ignores the others; Kernarium sends none. The
 runtime validates the values (`KernariumAdbChannel.hpp`,
 `KernariumGuestTimeZone.hpp`). An Android guest has its own serial number and
 eth0 address, which the runtime keeps in `identity.json` beside the data disk

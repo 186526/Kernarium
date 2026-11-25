@@ -401,7 +401,8 @@ ranges of every field and the frame reader), system image staging, the
 screenshot script, the String Catalogs' check and their sync with the
 compiler's extraction ([the gate after a build](../Andarium/README.md#languages)),
 and `kernarium-host-features` (unit) the table of host features the boot
-request carries to an Android guest (the high-refresh bit included), and
+request carries to an Android guest (the high-refresh and Bluetooth bits
+included, and that no argument carries an identity value), and
 `android-installation-identity` and `kernarium-identity` (unit) the installation
 identity file: the formats of its serial number, eth0 address and Bluetooth
 address and salt, its read and write as schema 2, and the upgrade of an earlier
