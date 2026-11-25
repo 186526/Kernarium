@@ -71,6 +71,8 @@ final class BluetoothRig {
     let link = ScriptedHciLink()
     let controller: HciController
     var logs: [String] = []
+    /// The closes the controller reported to its owner.
+    var closes: [BluetoothViolation] = []
     var randomBytes: [UInt8] = [1, 2, 3, 4, 5, 6, 7, 8]
     private var hostReader = BluetoothHostFrameReader()
     private(set) var acl: [(handleAndFlags: UInt16, data: [UInt8])] = []
@@ -91,6 +93,7 @@ final class BluetoothRig {
         rigRandom = { [unowned self] count in Array((randomBytes + [UInt8](repeating: 0, count: count)).prefix(count)) }
         rigLog = { [unowned self] in logs.append($0) }
         link.events = controller
+        controller.onClose = { [unowned self] in closes.append($0) }
         if open {
             controller.streamOpened()
             hello()

@@ -45,6 +45,14 @@ public final class HciController: HciLinkEvents {
     public internal(set) var counters = BluetoothCounters()
     /// Set when the stream must be closed: it breaks the format or the bounds.
     public internal(set) var violation: BluetoothViolation?
+    /// The owner's end of a close: called once for each violation, when the call
+    /// that raised it has returned (whoever made the call: the guest's bytes, the
+    /// timer or the layer below). The stream must be closed.
+    public var onClose: ((BluetoothViolation) -> Void)?
+    /// Depth of the controller's own entry points on the stack, and whether a
+    /// close waits for the outermost one to return.
+    private var callDepth = 0
+    private var closePending = false
 
     var streamOpen = false
     var ready = false
@@ -98,6 +106,7 @@ public final class HciController: HciLinkEvents {
         output.removeAll()
         outputHead = 0
         violation = nil
+        closePending = false
         ready = false
         streamOpen = true
         counters.streamOpens += 1
@@ -128,6 +137,8 @@ public final class HciController: HciLinkEvents {
     /// is not complete by its deadline is late, whether or not the timer has
     /// run: the owner may read a stream before it services the timer.
     public func receive(_ bytes: some Collection<UInt8>) {
+        enterCall()
+        defer { leaveCall() }
         guard streamOpen, violation == nil else { return }
         if let deadline = helloDeadline, !reader.helloReceived, clock() >= deadline { return violate(.helloTimeout) }
         let result = reader.feed(bytes)
@@ -179,10 +190,22 @@ public final class HciController: HciLinkEvents {
         }
     }
 
+    /// An entry point of the controller begins, and ends: the owner hears of a
+    /// close when the outermost one returns, with the controller consistent.
+    func enterCall() { callDepth += 1 }
+
+    func leaveCall() {
+        callDepth -= 1
+        guard callDepth == 0, closePending, let reason = violation else { return }
+        closePending = false
+        onClose?(reason)
+    }
+
     /// Ends the stream's use. Every close of the controller's making is here.
     func violate(_ reason: BluetoothViolation) {
         guard violation == nil else { return }
         violation = reason
+        closePending = true
         counters.violationCloses[reason, default: 0] += 1
         log("bluetooth: stream closed, \(reason.rawValue)")
         ready = false
@@ -191,6 +214,8 @@ public final class HciController: HciLinkEvents {
         outputHead = 0
         reader.reset()
         helloDeadline = nil
+        // Not inside an entry point: nothing will return to report it.
+        if callDepth == 0 { enterCall(); leaveCall() }
     }
 
     // MARK: Output
@@ -241,6 +266,8 @@ public final class HciController: HciLinkEvents {
     /// Does what is due: the hello's deadline, returned credits, the end of an
     /// inquiry, a postponed scan start and connects held off.
     public func tick() {
+        enterCall()
+        defer { leaveCall() }
         guard streamOpen, violation == nil else { return }
         let now = clock()
         if let helloDeadline, now >= helloDeadline, !reader.helloReceived { return violate(.helloTimeout) }

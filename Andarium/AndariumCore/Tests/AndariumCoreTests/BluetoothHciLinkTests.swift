@@ -798,6 +798,50 @@ struct BluetoothHciLinkTests {
         #expect(rig.controller.nextDeadline == nil)
     }
 
+    @Test func everyCloseReachesTheOwnerOnceWhateverRaisedIt() {
+        // From the layer below: data for the guest that does not fit.
+        let fromLayer = rig()
+        let handle = fromLayer.connect(BluetoothRig.peer(1))!
+        fromLayer.fillOutput()
+        fromLayer.controller.linkACL(handle: handle, pdu: [UInt8](repeating: 1, count: 300))
+        #expect(fromLayer.controller.violation == .outboundOverflow)
+        #expect(fromLayer.closes == [.outboundOverflow])
+        // From the layer below, with a mandatory event.
+        let fromEvent = rig()
+        fromEvent.link.knownPeers.insert(BluetoothRig.peer(9))
+        fromEvent.command(0x200d, BluetoothRig.createConnection(peer: BluetoothRig.peer(9)))
+        fromEvent.fillOutput()
+        #expect(fromEvent.controller.linkConnected(BluetoothRig.peer(9)) == nil)
+        #expect(fromEvent.closes == [.outboundOverflow])
+        // From the guest's bytes, and from the timer.
+        let fromBytes = rig()
+        fromBytes.controller.receive([0x03, 0, 0, 0, 0])
+        fromBytes.controller.receive([0x03, 0, 0, 0, 0])
+        #expect(fromBytes.closes == [.unknownFrameType])
+        let fromTimer = BluetoothRig(open: false)
+        fromTimer.controller.streamOpened()
+        fromTimer.advance(milliseconds: 5000)
+        #expect(fromTimer.closes == [.helloTimeout])
+        // The owner closing the stream is not a close of the controller's making.
+        let byOwner = rig()
+        byOwner.controller.streamClosed()
+        #expect(byOwner.closes.isEmpty)
+    }
+
+    @Test func theOwnerIsToldOnlyOnceTheControllerIsConsistentAgain() {
+        let rig = rig()
+        var seen: (violation: BluetoothViolation?, output: Int, deadline: UInt64?)?
+        rig.controller.onClose = { [unowned rig] _ in
+            seen = (rig.controller.violation, rig.controller.outputByteCount, rig.controller.nextDeadline)
+        }
+        let handle = rig.connect(BluetoothRig.peer(1))!
+        rig.fillOutput()
+        rig.controller.linkACL(handle: handle, pdu: [UInt8](repeating: 1, count: 300))
+        #expect(seen?.violation == .outboundOverflow)
+        #expect(seen?.output == 0)
+        #expect(seen?.deadline == nil)
+    }
+
     @Test func aScanHeardForAConnectAloneGivesTheGuestNothing() {
         let rig = rig()
         let peer = BluetoothRig.peer(1)

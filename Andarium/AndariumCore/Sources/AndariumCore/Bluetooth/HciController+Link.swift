@@ -37,6 +37,8 @@ extension HciController {
     // MARK: Advertisements
 
     public func linkAdvertisement(_ report: HciAdvertisingReport) {
+        enterCall()
+        defer { leaveCall() }
         guard ready, violation == nil else { return }
         noteSighting(report.address)
         // A report belongs to the scan the radio runs: not to one whose start is still deferred.
@@ -179,6 +181,8 @@ extension HciController {
     }
 
     public func linkConnected(_ address: HciAddress) -> UInt16? {
+        enterCall()
+        defer { leaveCall() }
         guard ready, violation == nil, let pending = state.pending,
             pending.candidates.contains(where: { $0.address == address && $0.state == .active })
         else { return nil }
@@ -202,6 +206,8 @@ extension HciController {
     }
 
     public func linkConnectFailed(_ address: HciAddress) {
+        enterCall()
+        defer { leaveCall() }
         guard ready, violation == nil, let candidate = state.pending?.candidates.first(where: { $0.address == address }),
             candidate.state == .active
         else { return }
@@ -241,6 +247,8 @@ extension HciController {
     }
 
     public func linkDisconnected(handle: UInt16, reason: UInt8) {
+        enterCall()
+        defer { leaveCall() }
         guard ready, violation == nil, removeLink(handle) != nil else { return }
         counters.linksEndedByRadio += 1
         emit(HciEvents.disconnectionComplete(handle: handle, reason: reason))
@@ -315,6 +323,8 @@ extension HciController {
     /// An L2CAP PDU for the guest: ACL packets of at most `aclData` bytes, the
     /// first with the start flag and the rest as continuations.
     public func linkACL(handle: UInt16, pdu: [UInt8]) {
+        enterCall()
+        defer { leaveCall() }
         guard ready, violation == nil, state.links[handle] != nil, !pdu.isEmpty else { return }
         var offset = 0
         while offset < pdu.count {
