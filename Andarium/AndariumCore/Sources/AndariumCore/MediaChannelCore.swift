@@ -40,6 +40,11 @@ public enum MediaSendResult: Equatable, Sendable {
 /// media bridge tool's client is the reader of an image that carries the tool;
 /// `DumpMediaSource` is the fallback that reads `dumpsys`, which no image
 /// offers passthrough with (`MediaPassthrough`) and tests use.
+///
+/// The channel cancels the task of a call whose run ended before the call
+/// returned, and a source checks `Task.checkCancellation()` where it is entered
+/// (a call that waits for the source's own queue is entered after the run
+/// ended): a cancelled call touches no guest.
 public protocol MediaSource: Sendable {
     func read() async throws -> MediaReading
     /// Sends `op` to the session of `package`, which is the one the host last
@@ -72,6 +77,9 @@ public final class DumpMediaSource: MediaSource, @unchecked Sendable {
     }
 
     public func read() async throws -> MediaReading {
+        // The channel cancels the work of a run that ended: a source that is
+        // entered after that touches no guest.
+        try Task.checkCancellation()
         let output = try await shell.run(Self.readCommand, limit: readLimit)
         let dump = MediaSessionDump.parse(output.text)
         let chosen = dump.chosen
@@ -81,6 +89,7 @@ public final class DumpMediaSource: MediaSource, @unchecked Sendable {
     }
 
     public func send(_ op: AndroidMediaOp, to package: String) async throws -> MediaSendResult {
+        try Task.checkCancellation()
         guard let command = Self.dispatchCommand(for: op) else { return .notSupported }
         guard lock.withLock({ reachable }) == package else { return .noSuchSession }
         let output = try await shell.run(command, limit: readLimit)

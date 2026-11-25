@@ -14,7 +14,8 @@ import Foundation
 /// its late answer says nothing of the present and is dropped, whether or not
 /// the timeout's callback has run when it arrives, and nothing more is asked of
 /// a source that has not returned it. Work queued for a run that ended finds
-/// the run changed before it reaches the source.
+/// the run changed before it reaches the source, and a call that waits for the
+/// source's own queue is cancelled with the run (`MediaSource`).
 @MainActor
 final class MediaChannel {
     /// How long a read may take before the channel stops waiting for it.
@@ -33,6 +34,9 @@ final class MediaChannel {
     private var readID = 0
     /// The reads given up on whose source has not returned yet.
     private var abandoned: Set<Int> = []
+    /// The commands whose source has not returned yet, cancelled with their run.
+    private var sends: [Int: Task<Void, Never>] = [:]
+    private var sendID = 0
 
     init(
         source: any MediaSource, pause: PauseController, timers: any PauseTimers,
@@ -48,6 +52,7 @@ final class MediaChannel {
         timer?.cancel()
         readTimer?.cancel()
         reads?.cancel()
+        for task in sends.values { task.cancel() }
     }
 
     /// The output reported something (the policy was told too).
@@ -59,11 +64,15 @@ final class MediaChannel {
     /// the session again once Android has settled.
     func send(_ op: AndroidMediaOp, to package: String) {
         let run = generation
-        Task { [weak self, source] in
+        sendID += 1
+        let id = sendID
+        sends[id] = Task { [weak self, source] in
             // The run may have ended while this waited its turn: the source
-            // is asked only for the run that asked.
+            // is asked only for the run that asked, and a run that ends while
+            // the call waits for the source cancels it.
             guard let self, run == generation else { return }
             let result = try? await source.send(op, to: package)
+            sends.removeValue(forKey: id)
             guard run == generation else { return }
             if result != nil { perform(scheduler.commandSent()) }
         }
@@ -72,6 +81,8 @@ final class MediaChannel {
     /// A guest run began or ended: nothing of the last one carries over.
     func reset() {
         generation += 1
+        for task in sends.values { task.cancel() }
+        sends = [:]
         reads?.cancel()
         reads = nil
         readTimer?.cancel()

@@ -170,6 +170,18 @@ struct StartHandoverTests {
         #expect(!run.hasBegun)
     }
 
+    /// A restart's replacement registers before its console answers: work
+    /// queued for the old guest is not for it from the moment the restart
+    /// begins.
+    @Test func aRestartBeginningEndsTheOwnershipOfWorkQueuedForTheOldGuest() throws {
+        let rig = try rig()
+        defer { try? FileManager.default.removeItem(at: rig.directory) }
+        let owner = rig.runtime.pauseEffects.owner
+        let before = owner.current
+        rig.runtime.guestRestarted(.began(restart: 1))
+        #expect(!owner.owns(before))
+    }
+
     @Test func aStartAfterAFailedOneBegins() async throws {
         let rig = try rig()
         defer { try? FileManager.default.removeItem(at: rig.directory) }

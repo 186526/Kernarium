@@ -1213,6 +1213,10 @@ final class LiveRuntime: RuntimeDriver {
 
     func guestRestarted(_ event: GuestRestartEvent) {
         print("Andarium: \(event)")
+        // The old guest is gone as the restart begins, and the replacement
+        // registers before its console answers: work queued for the old one
+        // starts on neither.
+        if case .began = event { pauseEffects.owner.advance() }
         if case .booted = event { guestRestartedMedia() }
         guard case let .began(restartCount) = event, let model else { return }
         model.guestRestartsCounted(restartCount)

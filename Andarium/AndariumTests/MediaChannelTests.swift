@@ -113,15 +113,60 @@ private final class GatedSource: MediaSource, @unchecked Sendable {
     }
 }
 
+/// A source whose own queue is busy: each call waits for the test before it is
+/// entered, and one entered after its task was cancelled does nothing, as a
+/// source must (`MediaSource`).
+private final class BusySource: MediaSource, @unchecked Sendable {
+    private let lock = NSLock()
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+    private var entered = 0
+    private var sentCommands: [String] = []
+
+    /// The calls that got past the cancellation check.
+    var entries: Int { lock.withLock { entered } }
+    var sent: [String] { lock.withLock { sentCommands } }
+    var waitingCalls: Int { lock.withLock { waiting.count } }
+
+    func releaseAll() {
+        let all = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
+            defer { waiting = [] }
+            return waiting
+        }
+        for continuation in all { continuation.resume() }
+    }
+
+    private func entry() async {
+        await withCheckedContinuation { continuation in lock.withLock { waiting.append(continuation) } }
+    }
+
+    func read() async throws -> MediaReading {
+        await entry()
+        try Task.checkCancellation()
+        lock.withLock { entered += 1 }
+        return Rig.reading("Busy")
+    }
+
+    func send(_ op: AndroidMediaOp, to package: String) async throws -> MediaSendResult {
+        await entry()
+        try Task.checkCancellation()
+        lock.withLock {
+            entered += 1
+            sentCommands.append(package)
+        }
+        return .sent
+    }
+}
+
 @MainActor
 private struct Rig {
     let source = GatedSource()
+    let busy = BusySource()
     let timers = ManualTimers()
     let effects = Effects()
     let controller: PauseController
     let channel: MediaChannel
 
-    init() throws {
+    init(busy useBusy: Bool = false) throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("andarium-media-channel-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -132,11 +177,12 @@ private struct Rig {
             media: MediaBackground(
                 effects: effects, timers: timers, mode: { .media }, run: { MediaRunConditions() },
                 now: { timers.now }))
+        let source: any MediaSource = useBusy ? busy : self.source
         channel = MediaChannel(source: source, pause: controller, timers: timers, now: { timers.now })
         controller.guestDidStart()
     }
 
-    static func reading(_ title: String = "Tone") -> MediaReading {
+    nonisolated static func reading(_ title: String = "Tone") -> MediaReading {
         MediaReading(
             outcome: .session(
                 MediaSession(
@@ -340,6 +386,26 @@ struct MediaChannelTests {
         await rig.settle()
         #expect(rig.source.reads == 0)
         #expect(rig.controller.mediaState.session == nil)
+    }
+
+    @Test func aSendThatReachesABusySourceAfterTheRunEndedIsCancelled() async throws {
+        let rig = try Rig(busy: true)
+        rig.channel.send(.pause, to: "com.example.music")
+        #expect(await rig.until { rig.busy.waitingCalls == 1 })
+        // The run ends while the call waits for the source's queue.
+        rig.channel.reset()
+        rig.busy.releaseAll()
+        await rig.settle()
+        #expect(rig.busy.sent.isEmpty)
+        #expect(rig.busy.entries == 0)
+    }
+
+    @Test func aSendOfTheRunThatStandsReachesABusySource() async throws {
+        let rig = try Rig(busy: true)
+        rig.channel.send(.pause, to: "com.example.music")
+        #expect(await rig.until { rig.busy.waitingCalls == 1 })
+        rig.busy.releaseAll()
+        #expect(await rig.until { rig.busy.sent == ["com.example.music"] })
     }
 
     // MARK: A flapping stream

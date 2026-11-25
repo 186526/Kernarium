@@ -210,3 +210,38 @@ struct MediaChannelCoreTests {
         #expect(schedule.timerFired(now: 101) == .read)
     }
 }
+
+/// A source that is entered after its run ended touches no guest.
+struct DumpMediaSourceCancellationTests {
+    @Test func aCancelledReadOrSendReachesNoShell() async throws {
+        let shell = ScriptedShell([:])
+        let source = DumpMediaSource(shell: shell)
+        let gate = AsyncGate()
+        let task = Task {
+            await gate.wait()
+            var thrown = 0
+            do { _ = try await source.read() } catch is CancellationError { thrown += 1 } catch {}
+            do { _ = try await source.send(.pause, to: "com.example.music") } catch is CancellationError { thrown += 1 } catch {}
+            return thrown
+        }
+        task.cancel()
+        await gate.open()
+        #expect(await task.value == 2)
+        #expect(shell.commands.isEmpty)
+    }
+
+    /// Opens once, for any number of waiters.
+    private actor AsyncGate {
+        private var isOpen = false
+        private var waiters: [CheckedContinuation<Void, Never>] = []
+        func wait() async {
+            if isOpen { return }
+            await withCheckedContinuation { waiters.append($0) }
+        }
+        func open() {
+            isOpen = true
+            for waiter in waiters { waiter.resume() }
+            waiters = []
+        }
+    }
+}
