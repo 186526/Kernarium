@@ -430,6 +430,36 @@ struct MediaBridgeAdbTests {
         #expect(try await client.read().outcome == .session(nil))
     }
 
+    @Test func aFrameThatBeganInAMessageWithAnotherIsTimedFromThatMessage() async throws {
+        // One message carries a whole NOW and the first nine bytes of the next, in two shell packets.
+        // The reader is busy with the first for longer than the frame's idle limit (0.3 s here), and
+        // the rest of the second is already waiting when it looks again: the bytes of the second
+        // frame arrived with the first, and its time runs from there.
+        var second = MediaBridgeNowWire()
+        second.serial = 1
+        second.title = Array("Second".utf8)
+        let first = ShellPacket(id: ShellPacket.stdout, data: MediaBridgeNowWire().frame()).encoded()
+        let next = ShellPacket(id: ShellPacket.stdout, data: second.frame()).encoded()
+        let (client, adbd) = client { stream in
+            try stream.send(ShellPacket(id: ShellPacket.stdout, data: MediaBridgeGuestFrames.hello()).encoded())
+            try stream.send(first + next.prefix(5 + 9))
+            try stream.send(Data(next.dropFirst(5 + 9)))
+            _ = try? stream.receive()
+        }
+        defer { adbd.shutdown(); client.reset() }
+        let slowOnce = Box<Bool>()
+        slowOnce.value = true
+        client.observe {
+            if slowOnce.value == true {
+                slowOnce.value = false
+                Thread.sleep(forTimeInterval: 0.5)
+            }
+        }
+        _ = try await client.read()
+        #expect(waitUntil { client.lastViolationSeen == .stalled }, "\(String(describing: client.lastViolationSeen))")
+        #expect(try await client.read().outcome == .session(nil))
+    }
+
     @Test func tooMuchStandardErrorOverAdbIsAViolation() async throws {
         let (client, adbd) = client { stream in
             try stream.send(ShellPacket(id: ShellPacket.stdout, data: MediaBridgeGuestFrames.hello()).encoded())
@@ -509,6 +539,22 @@ struct MediaBridgeAdbTests {
         // The flow is free: a later write goes.
         #expect(try shell.writeStdin(Data([3]), wait: .seconds(5), admit: { true }))
         #expect(waitUntil { chunks.frames.count == 2 })
+        shell.abort()
+    }
+
+    @Test func theStandardOutputOfOneMessageIsGivenTogether() throws {
+        // Two packets and the head of a third in one message: they came at one time.
+        var message = ShellPacket(id: ShellPacket.stdout, data: Data("ab".utf8)).encoded()
+        message.append(ShellPacket(id: ShellPacket.stdout, data: Data("cd".utf8)).encoded())
+        message.append(Data(ShellPacket(id: ShellPacket.stdout, data: Data("efgh".utf8)).encoded().prefix(7)))
+        let payload = message
+        let adbd = FakeAdbd(services: [Self.service: { stream in
+            try stream.send(payload)
+            _ = try stream.receive()
+        }])
+        defer { adbd.shutdown() }
+        let shell = try AdbInteractiveShell(connection: connect(adbd), command: MediaBridgeProtocol.startCommand())
+        #expect(try shell.readStdout() == Data("abcdef".utf8))
         shell.abort()
     }
 

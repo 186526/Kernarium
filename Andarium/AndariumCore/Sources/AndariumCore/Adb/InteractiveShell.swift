@@ -85,7 +85,8 @@ public final class AdbInteractiveShell: @unchecked Sendable {
     // MARK: Reading
 
     /// The next standard output of the command, or nil when the stream has
-    /// ended. Blocks. Call it from one thread. It is given as it comes: a
+    /// ended. Blocks. Call it from one thread. It is given as it comes: the
+    /// output of a message is given together, whatever packets it holds, and a
     /// packet that spans messages is given in as many pieces, the first as
     /// soon as its first bytes are in, so that whoever reads frames out of the
     /// bytes counts a frame's time from its beginning.
@@ -116,6 +117,7 @@ public final class AdbInteractiveShell: @unchecked Sendable {
                         try charge()
                     }
                 }
+                var output = Data()
                 for piece in pieces {
                     switch piece {
                     case .stdout(let bytes, let begins):
@@ -125,7 +127,7 @@ public final class AdbInteractiveShell: @unchecked Sendable {
                             packetsHandled += 1
                             try chargeWork()
                         }
-                        queued.append(bytes)
+                        output.append(bytes)
                         unproductive = 0
                     case .packet(let packet):
                         packetsHandled += 1
@@ -146,6 +148,10 @@ public final class AdbInteractiveShell: @unchecked Sendable {
                         }
                     }
                 }
+                // What one message carried is given out together: it came at one moment, and
+                // whoever reads frames out of it counts each frame's time from that moment, not
+                // from the moment it gets to the part of the message the frame is in.
+                if !output.isEmpty { queued.append(output) }
             case AdbWire.okay:
                 // The acknowledgement of a write is the one an awaiting writer expects.
                 let awaited = flow.withLock { () -> Bool in
