@@ -526,13 +526,15 @@ shortcut left disabled) would win over the override, so Settings'
 `BluetoothComponentReset` returns the seven components to the default state on
 `PRE_BOOT_COMPLETED`, which the platform sends each user once, before
 `BOOT_COMPLETED`, when the build fingerprint changes; a user's own choice made
-after the update survives ordinary boots. On that first boot after an update,
-a package query made before the receiver has run can still see the earlier
-state. The pairing, device picker, hearing, audio sharing and media output
-pages, the Bluetooth developer page and the "Pair new device" rows stay
-unavailable. A release names `bluetooth` in its `android.boot_options` only
-when its image carries the HAL, and `verify-target-files.py` checks all of the
-above.
+after the update survives ordinary boots. On the first start after an image
+update, until the reset has run, the stored state of an earlier image can still
+apply. The reset runs at every image change, so a state set by hand on one of
+the seven components (possible only with developer tools) is returned to the
+default at the next update. The pairing, device picker, hearing, audio sharing
+and media output pages, the Bluetooth developer page and the "Pair new device"
+rows stay unavailable. A release names `bluetooth` in its
+`android.boot_options` only when its image carries the HAL, and
+`verify-target-files.py` checks all of the above.
 
 ### Camera
 
