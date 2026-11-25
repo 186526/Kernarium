@@ -50,11 +50,11 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  .../AccessibilityDetailsSettingsFragment.java |  3 +-
  .../accessibility/AccessibilitySettings.java  |  7 ---
  .../accessibility/HearingAidHelper.java       | 17 ++++-
- .../bluetooth/BluetoothComponentReset.java    | 62 +++++++++++++++++++
+ .../bluetooth/BluetoothComponentReset.java    | 63 +++++++++++++++++++
  .../BluetoothPairingPreferenceController.java |  4 +-
  .../AddDevicePreferenceController.java        |  6 +-
  .../DevelopmentSettingsDashboardFragment.java |  2 -
- 12 files changed, 104 insertions(+), 52 deletions(-)
+ 12 files changed, 105 insertions(+), 52 deletions(-)
  create mode 100644 src/com/android/settings/bluetooth/BluetoothComponentReset.java
 
 diff --git a/AndroidManifest.xml b/AndroidManifest.xml
@@ -343,10 +343,10 @@ index a2c6925d2ec4dc0a7d7b9eaf78233eec133b23e3..dbca981b250135701dfe36bb996900fa
              return false;
 diff --git a/src/com/android/settings/bluetooth/BluetoothComponentReset.java b/src/com/android/settings/bluetooth/BluetoothComponentReset.java
 new file mode 100644
-index 0000000000000000000000000000000000000000..808747256861e8c405453f704575909847cba766
+index 0000000000000000000000000000000000000000..a7cdb614f5620fcfe1cd2f1fe9ce1beb6c497cda
 --- /dev/null
 +++ b/src/com/android/settings/bluetooth/BluetoothComponentReset.java
-@@ -0,0 +1,62 @@
+@@ -0,0 +1,63 @@
 +/*
 + * Copyright (C) 2026 The Android Open Source Project
 + *
@@ -385,12 +385,13 @@ index 0000000000000000000000000000000000000000..808747256861e8c405453f7045759098
 + * state, so a user's own choice made after the update is not touched by an ordinary boot.
 + */
 +public class BluetoothComponentReset extends BroadcastReceiver {
++    private static final String PRE_BOOT_COMPLETED = "android.intent.action.PRE_BOOT_COMPLETED";
 +    private static final String BLUETOOTH_SETTINGS_ALIAS =
 +            "com.android.settings.bluetooth.BluetoothSettings";
 +
 +    @Override
 +    public void onReceive(Context context, Intent intent) {
-+        if (!Intent.ACTION_PRE_BOOT_COMPLETED.equals(intent.getAction())) {
++        if (!PRE_BOOT_COMPLETED.equals(intent.getAction())) {
 +            return;
 +        }
 +        final PackageManager pm = context.getPackageManager();
