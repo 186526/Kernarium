@@ -29,8 +29,10 @@ final class EdgesRuntime {
     private var exchange: Task<Void, Never>?
     private var settling: Task<Void, Never>?
     private var observing = false
-    /// What the last settle stated to the link: the need and the window it was for.
-    private var lastSettled: (need: EdgesPayload, window: CGSize?)?
+    /// What the link was last told in this boot: the need and the window it was for. Only what an up link took in
+    /// counts, never what was merely observed, so a settle back to a shape seen before Android was up is not a
+    /// duplicate.
+    private var lastTold: (need: EdgesPayload, window: CGSize?)?
     /// How long the scene's inputs stay unchanged before they are read.
     var settleDelay = GuestEdges.settleDelay
     /// A test replaces the wait.
@@ -57,7 +59,7 @@ final class EdgesRuntime {
     func begin() {
         exchange?.cancel()
         link.guestStarted()
-        lastSettled = nil
+        lastTold = nil
         running = true
         model?.lastSettledNeed = nil
         publish()
@@ -68,13 +70,20 @@ final class EdgesRuntime {
     /// Android finished booting: state what the scene needs.
     func androidIsUp() {
         guard running, let model, model.displayEdges >= 1 else { return }
-        run(link.androidIsUp(model.edgesNeed?.payload, makeID: makeID))
+        let need = model.edgesNeed?.payload
+        let wasUp = link.up
+        let ticket = link.androidIsUp(need, makeID: makeID)
+        if !wasUp { noteTold(need) }
+        run(ticket)
     }
 
     /// The application is in the foreground again: state it once more.
     func foreground() {
         guard running, let model, model.displayEdges >= 1 else { return }
-        run(link.trigger(model.edgesNeed?.payload, makeID: makeID))
+        let need = model.edgesNeed?.payload
+        let ticket = link.trigger(need, makeID: makeID)
+        if link.up { noteTold(need) }
+        run(ticket)
     }
 
     /// The run ended: nothing of it stands.
@@ -84,7 +93,7 @@ final class EdgesRuntime {
         settling = nil
         exchange?.cancel()
         link.guestStarted()
-        lastSettled = nil
+        lastTold = nil
         model?.lastSettledNeed = nil
         publish()
     }
@@ -125,8 +134,8 @@ final class EdgesRuntime {
         }
     }
 
-    /// Reads what the scene needs now and states it when it, or the window's size, is not what the last
-    /// settle stated. While the readings disagree there is no need, and the settle that follows is the trigger.
+    /// Reads what the scene needs now and states it when it, or the window's size, is not what the link was last
+    /// told. While the readings disagree there is no need, and the settle that follows is the trigger.
     func settleNow() {
         guard running, let model, model.displayEdges >= 1 else { return }
         let need = model.edgesNeed
@@ -134,13 +143,19 @@ final class EdgesRuntime {
         if let need, model.lastSettledNeed != need { model.lastSettledNeed = need }
         let window = model.screen?.window.size
         guard let payload = need?.payload else {
-            lastSettled = nil
             run(link.trigger(nil, makeID: makeID))
             return
         }
-        if let lastSettled, lastSettled.need == payload, lastSettled.window == window { return }
-        lastSettled = (payload, window)
-        run(link.trigger(payload, makeID: makeID))
+        if let lastTold, lastTold.need == payload, lastTold.window == window { return }
+        let ticket = link.trigger(payload, makeID: makeID)
+        if link.up { noteTold(payload) }
+        run(ticket)
+    }
+
+    /// The link took `need` in, as an exchange or as the follow-up it now owes.
+    private func noteTold(_ need: EdgesPayload?) {
+        guard let need else { return }
+        lastTold = (need, model?.screen?.window.size)
     }
 
     // MARK: The exchange
@@ -149,6 +164,7 @@ final class EdgesRuntime {
     private func run(_ ticket: EdgesLink.Ticket?) {
         publish()
         guard let ticket else { return }
+        noteTold(ticket.request.payload)
         let command = EdgesShell.command(for: ticket.request)
         exchange = Task { @MainActor [weak self] in
             guard let self else { return }

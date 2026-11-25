@@ -326,6 +326,55 @@ struct EdgesRuntimeTests {
         #expect(guest.requests.count == 1 && model.guestArea == nil)
     }
 
+    // MARK: What the link was told
+
+    @Test func aShapeSeenBeforeAndroidWasUpIsStatedWhenItSettlesAgain() async throws {
+        let guest = FakeShell()
+        let island = ScreenFixtures.island()
+        let model = model(screen: island)
+        let runtime = runtime(for: model, guest: guest, settle: .milliseconds(40))
+        // The shape is read at the start, and Android finishes booting while the readings disagree: the link is
+        // told nothing, so the settle back to the same shape is the first time it is told.
+        runtime.begin()
+        var unsettled = island
+        unsettled.cornersWindow = nil
+        model.screen = unsettled
+        #expect(model.edgesNeed == nil)
+        runtime.androidIsUp()
+        try await Task.sleep(for: .milliseconds(6))
+        model.screen = island
+        #expect(await until { guest.requests.count == 1 })
+        #expect(await until { model.guestArea != nil })
+        #expect(model.edgesLink.outcome == .told && guest.requests.first?.payload == model.edgesNeed?.payload)
+    }
+
+    @Test func aShapeStatedForAnotherDisplayOwesTheFollowUpOfTheDisplayTheSceneIsBackOn() async throws {
+        let guest = FakeShell()
+        let model = model(screen: ScreenFixtures.cover(), area: .whole)
+        let runtime = runtime(for: model, guest: guest, settle: .milliseconds(80))
+        runtime.begin()
+        runtime.androidIsUp()
+        #expect(await until { model.edgesLink.outcome == .told })
+        let coverNeed = try #require(model.edgesNeed).payload
+        // The phone opens and the application is returned to: the inner display's shape is stated, and the
+        // phone folds again before the answer comes.
+        let gate = Gate()
+        guest.behaviour = .parked(gate)
+        model.fold = ScreenFixtures.inner().fold
+        model.screen = ScreenFixtures.inner()
+        runtime.foreground()
+        #expect(await until { guest.requests.count == 2 })
+        model.fold = ScreenFixtures.cover().fold
+        model.screen = ScreenFixtures.cover()
+        // The cover's shape settles while the inner display's exchange runs: it is owed.
+        #expect(await until { model.edgesLink.again })
+        gate.open()
+        #expect(await until { guest.requests.count == 3 })
+        await settled(model, guest)
+        #expect(guest.requests[2].payload == coverNeed && model.edgesLink.covered(coverNeed))
+        #expect(model.edgesLink.outcome == .told)
+    }
+
     // MARK: The scene while it changes
 
     @Test func aTriggerWhileTheReadingsDisagreeStatesNothingAndTheSettleStatesTheNeed() async throws {
