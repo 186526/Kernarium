@@ -22,7 +22,9 @@ unwired, and a hibernation could miss it. Two things must hold:
   chunks, so its last chunk is partial, and a commit of the whole chunk would
   name pages beyond the backing; the host refuses it and the guest warns.
 
-The run reports every failed check, not the first.
+The run reports every failed check, not the first. It reads the whole console,
+from the first line of boot, for kernel and lock-debugging reports, and fails
+on a query of the pages' state that failed or came back incomplete.
 """
 
 from __future__ import annotations
@@ -57,10 +59,13 @@ ROUNDS = 5
 # Every commit waits this long, so another CPU that takes a page of the chunk
 # meanwhile has all of it to write before the commit returns.
 DELAY_MICROSECONDS = 1000
-# What each round must at least do: the guest releases this much, and this
-# many commits are delayed over the run, or the run proved nothing.
+# What each round must at least do: the guest releases this much, and over the
+# run this many commits are delayed and this many delayed commits have every
+# page of their range queried, or the run proved nothing. A run delays 3700 to
+# 5100 commits, and each is sampled unless its query fails, which fails the run.
 RELEASED_MINIMUM_KIB = 32 * 1024
 DELAYED_MINIMUM = 500
+SAMPLED_MINIMUM = 2000
 # Each CPU holds this share of the memory the guest had free, in tmpfs files,
 # and forks for the rest of the round.
 HOLD_SHARE = 0.5
@@ -73,8 +78,10 @@ COMMIT_REFUSED = "Darwin guest RAM: host could not commit"
 FAILURE = re.compile(
     r"WARNING:|BUG:|Oops|Call Trace:|Kernel panic|Darwin UML panic|"
     r"Darwin POSIX|Kernel mode fault|rcu: INFO|INFO: task|"
-    r"inconsistent .*lock state|possible .*deadlock|possible recursive locking"
+    r"possible circular locking|possible recursive locking|"
+    r"inconsistent lock state|possible irq lock inversion|possible .*deadlock"
 )
+LOCKDEP_STARTED = "Lock dependency validator:"
 
 GUEST_LOAD = r'''
 import os, sys, time
@@ -115,16 +122,18 @@ class Probe:
         (self._directory / "delay").unlink(missing_ok=True)
 
     def counts(self) -> dict[str, int]:
-        """Releases, commits, delayed commits and violating pages so far, and
-        the first violating address. The library rewrites them every 50 ms."""
+        """What the library has counted so far: releases, commits, delayed
+        commits, those of them sampled and the pages that took, queries that
+        failed, violating pages, and the first violating address. The library
+        rewrites them every 50 ms."""
         path = self._directory / "counts"
+        names = ("releases", "commits", "delayed", "sampled", "pages", "failed",
+                 "violations", "first")
         for _ in range(100):
             try:
                 fields = path.read_text().split()
-                if len(fields) == 5:
-                    return dict(zip(
-                        ("releases", "commits", "delayed", "violations", "first"),
-                        map(int, fields)))
+                if len(fields) == len(names):
+                    return dict(zip(names, map(int, fields)))
             except (OSError, ValueError):
                 pass
             time.sleep(0.05)
@@ -200,19 +209,23 @@ def run(emulator: pathlib.Path, rootfs: pathlib.Path, engine: str,
             "echo AVAILABLE=$(awk '/^MemAvailable:/ { print $2 }' /proc/meminfo)",
             30), "AVAILABLE")
         hold_mib = int(available // 1024 * HOLD_SHARE) // VCPUS
-        request = len(guest.output())
         rounds = []
         for index in range(1, ROUNDS + 1):
             rounds.append(one_round(guest, console, probe, index, hold_mib))
         counts = probe.settled()
-        tail = guest.output()[request:]
-        failure = FAILURE.search(tail)
+        # Every chunk's first use takes its stripe during boot, and lockdep
+        # turns itself off after its first report, so the whole console is
+        # read, from the first line of boot to the power-off.
+        powered_off = guest.shutdown(60)
+        transcript = guest.output()
+        lines = len(transcript.splitlines())
+        failure = FAILURE.search(transcript)
         if failure is not None:
             failures.append(
                 f"the guest printed {failure[0]!r}:\n"
-                + tail[max(0, failure.start() - 2000):][:6000]
+                + transcript[max(0, failure.start() - 2000):][:6000]
             )
-        refused = re.search(rf"^.*{COMMIT_REFUSED}.*$", guest.output(),
+        refused = re.search(rf"^.*{COMMIT_REFUSED}.*$", transcript,
                             re.MULTILINE)
         if refused is not None:
             failures.append(
@@ -231,14 +244,32 @@ def run(emulator: pathlib.Path, rootfs: pathlib.Path, engine: str,
                 f"only {counts['delayed']} commits were delayed; the run needs "
                 f"{DELAYED_MINIMUM} to prove anything"
             )
+        if counts["failed"]:
+            failures.append(
+                f"{counts['failed']} queries of the pages' state failed or "
+                "came back incomplete, so those ranges were not checked"
+            )
+        if counts["sampled"] < SAMPLED_MINIMUM:
+            failures.append(
+                f"only {counts['sampled']} delayed commits had every page of "
+                f"their range queried; the run needs {SAMPLED_MINIMUM} to "
+                "prove anything"
+            )
+        if not powered_off:
+            failures.append("the guest did not power off")
         print("\n".join(rounds))
         print(
             f"{counts['releases']} releases, {counts['commits']} commits of "
             f"which {counts['delayed']} delayed by {DELAY_MICROSECONDS} us, "
+            f"{counts['sampled']} of them sampled over {counts['pages']} "
+            f"pages ({counts['failed']} queries failed), "
             f"{counts['violations']} pages written before their commit"
         )
-        if not failures and not guest.shutdown(60):
-            failures.append("the guest did not power off")
+        print(
+            f"scanned {lines} console lines from the first line of boot; the "
+            "lock dependency validator's start line is "
+            + ("among them" if LOCKDEP_STARTED in transcript else "not among them")
+        )
     return failures
 
 

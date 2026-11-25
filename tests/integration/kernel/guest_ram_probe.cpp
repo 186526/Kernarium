@@ -17,12 +17,16 @@
  *     marks it dirty without taking the mark away; only the commit does, so a
  *     page in both states was written before the commit that covers it. Free
  *     pages are never written, so the guest must not produce one. The first
- *     such address is kept.
+ *     such address is kept. A query that fails, or that names fewer pages
+ *     than the range holds, is counted as failed: the range was not checked,
+ *     so a runner must not pass on it. A range whose every page was queried
+ *     counts as sampled, with its pages.
  *
  * A thread of the library rewrites the file "counts" in the directory every
  * 50 ms with one line of decimal numbers:
  *
- *   <releases> <commits> <delayed> <violations> <first violating address>
+ *   <releases> <commits> <delayed> <sampled> <sampled pages> <failed>
+ *   <violations> <first violating address>
  *
  * The file is replaced atomically, so a runner never reads half of it. The
  * library does nothing in any process that is not a launcher, or without the
@@ -63,6 +67,9 @@ char delay_path[path_capacity];
 std::atomic<std::uint64_t> releases{0};
 std::atomic<std::uint64_t> commits{0};
 std::atomic<std::uint64_t> delayed{0};
+std::atomic<std::uint64_t> sampled{0};
+std::atomic<std::uint64_t> sampled_pages{0};
+std::atomic<std::uint64_t> failed{0};
 std::atomic<std::uint64_t> violations{0};
 std::atomic<std::uint64_t> first_violation{0};
 
@@ -93,21 +100,28 @@ unsigned requested_delay()
 }
 
 /* Count the pages of [address, address + length) that Darwin lists as both
- * reusable and dirty, and remember the first. */
+ * reusable and dirty, and remember the first. The range counts as sampled
+ * only when every one of its pages was queried. */
 void check_range(std::uintptr_t address, std::size_t length)
 {
 	const auto page = static_cast<std::size_t>(getpagesize());
 	int dispositions[query_pages];
 	std::uintptr_t cursor = address & ~(page - 1);
 	const std::uintptr_t end = address + length;
+	std::uint64_t pages = 0;
 	while (cursor < end) {
 		const std::size_t bytes = std::min<std::size_t>(
 			end - cursor, query_pages * page);
+		const std::size_t wanted = (bytes + page - 1) / page;
 		mach_vm_size_t count = query_pages;
 		if (mach_vm_page_range_query(mach_task_self(), cursor, bytes,
 			    reinterpret_cast<mach_vm_address_t>(dispositions),
-			    &count) != KERN_SUCCESS)
+			    &count) != KERN_SUCCESS ||
+		    count != wanted) {
+			failed.fetch_add(1, std::memory_order_relaxed);
 			return;
+		}
+		pages += count;
 		for (mach_vm_size_t index = 0; index < count; ++index) {
 			constexpr int both =
 				VM_PAGE_QUERY_PAGE_REUSABLE | VM_PAGE_QUERY_PAGE_DIRTY;
@@ -121,6 +135,8 @@ void check_range(std::uintptr_t address, std::size_t length)
 		}
 		cursor += bytes;
 	}
+	sampled.fetch_add(1, std::memory_order_relaxed);
+	sampled_pages.fetch_add(pages, std::memory_order_relaxed);
 }
 
 int uml_guest_ram_probe_madvise(void *address, size_t length, int advice)
@@ -154,12 +170,15 @@ const Interposer interposers[] = {
 
 void publish(const std::string &counts, const std::string &staging)
 {
-	char line[160];
+	char line[240];
 	const int length = std::snprintf(
-		line, sizeof(line), "%llu %llu %llu %llu %llu\n",
+		line, sizeof(line), "%llu %llu %llu %llu %llu %llu %llu %llu\n",
 		static_cast<unsigned long long>(releases.load()),
 		static_cast<unsigned long long>(commits.load()),
 		static_cast<unsigned long long>(delayed.load()),
+		static_cast<unsigned long long>(sampled.load()),
+		static_cast<unsigned long long>(sampled_pages.load()),
+		static_cast<unsigned long long>(failed.load()),
 		static_cast<unsigned long long>(violations.load()),
 		static_cast<unsigned long long>(first_violation.load()));
 	const int descriptor = open(staging.c_str(),
