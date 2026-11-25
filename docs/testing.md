@@ -159,6 +159,14 @@ phase may fail. A phase with too few judged holds, and a host so busy that an
 echo without a hold is already slow, fail the run. The library is test support
 and nothing in the product loads it.
 
+`guest-ram-commit-order` checks the order of the guest's commits of RAM to the
+host: its runner inserts a library into the launcher that delays each commit
+and, from Darwin's page state, finds a page written before the commit that
+covers it returned, while every vCPU allocates memory the guest has released.
+The same run requires that no commit names memory past the end of a guest RAM
+that is not a whole number of chunks. The library is test support and nothing
+in the product loads it.
+
 ## Integration prerequisites and workflows
 
 Integration needs four local inputs: the accepted kernel bundle below
@@ -352,7 +360,18 @@ fake guests and players, the haptics wire against the golden frames in
 `tests/unit/andarium/fixtures`, which the guest's vibrator, thermal and gamepad
 relay test against too; the game controllers' wire against that directory's
 gamepad frames, each family's reports read back through a test-only HID
-descriptor parser, and the stream and session on a fake relay; the session
+descriptor parser, and the stream and session on a fake relay; the Bluetooth
+controller (`Bluetooth*Tests`): its stream's wire against that directory's
+Bluetooth frames, the answer of every HCI command it handles (and that the
+Supported Commands bitmap lists exactly those), its event masks, accept list,
+connections, credits and advertising reports on a scripted layer below it, the
+layer's contract (a layer that calls back from inside its own calls, stale
+attempts, back-pressure), each bound of `BluetoothLimits` exceeded and each
+violation's close, its memory ceiling with every bound full, and seeded runs
+of random frames, of a stack-like guest against a radio that keeps the
+contract and one that calls back from inside its calls, and of hostile bytes
+against a layer that breaks the contract, none of which may trap or break an
+invariant; the session
 record's stall, network, storage and camera slots (a camera's mounting and
 connection lines and its failed stills) against the golden slots there, which
 `runtime-stall-record` and `runtime-session-record` check the runtime's writers
@@ -407,7 +426,19 @@ ranges of every field and the frame reader), system image staging, the
 screenshot script, the String Catalogs' check and their sync with the
 compiler's extraction ([the gate after a build](../Andarium/README.md#languages)),
 and `kernarium-host-features` (unit) the table of host features the boot
-request carries to an Android guest (the high-refresh bit included), and
+request carries to an Android guest (the high-refresh and Bluetooth bits
+included, and that no argument carries an identity value), and
+`android-installation-identity` and `kernarium-identity` (unit) the installation
+identity: the formats of its serial number, eth0 address and Bluetooth address
+and salt, the identity file as every earlier build reads it (never changed for
+the Bluetooth values, also through a start of the build before it and a write
+cut short in a child process), the Bluetooth file beside it that is named after
+its identity file, bound to its serial number and made again when it is absent,
+damaged or another installation's, that a file at that name which is not a small
+regular file is never replaced and that a start whose identity or Bluetooth file
+is a selected disk or image is refused, and that the guest is given nothing but
+the serial number and eth0's address, on a synthetic source and under the
+installation's lock, and
 `kernarium-aot-release` (unit) the boot request's word that keeps the
 ahead-of-time component out of a launch and the release argument a start then
 gives the emulator. The 120 Hz
@@ -623,7 +654,9 @@ harness launch, which hides it. No test attaches, scans for or pairs a real
 controller: the game controller tests use software controllers and the
 system's virtual controller (which needs the host's window) against a fake
 relay, and the package's test-only `andarium-gamepad-probe` plays a script to a
-TCP port, where the macOS launcher's `--vsock-forward` reaches a guest's relay.
+TCP port, where the macOS launcher's `--vsock-forward` reaches a guest's relay;
+its `andarium-bluetooth-probe` runs the Bluetooth controller, with no radio
+behind it, against the port that reaches the guest's Bluetooth stream.
 The script and the guest end of the wire are the package's
 `AndariumCoreTestSupport` target, which only the package's tests, the probe
 and `AndariumTests` link, and the test bundle carries in its own Frameworks
@@ -1480,7 +1513,10 @@ instances and check the setup wizard's flow and end state, the product's adb
 defaults, that the command Andarium's bug report sends for the guest's
 `/proc` counters (`GuestProcFiles`, its one source) reads each file or says why
 not, and that each instance's guest reports its own serial number and eth0
-address, kept across a reboot and a new launch
+address, kept across a reboot and a new launch, from an identity file of the
+three members of schema 1 beside a Bluetooth file whose address and salt the
+guest's command line never carries, and that an installation without the
+Bluetooth file gets one and keeps its identity file
 (`android-installation-identity-image` registers when
 `UML_ANDROID_INSTALLATION_IDENTITY_IMAGE_RELEASE` names a release built with the
 overlay and also checks wlan0's derived address, the Wi-Fi lease, that eth0 and

@@ -861,7 +861,8 @@ address space holds, so this is a fallback.
   run began: `BootRecordBinding`, which compares no clock); an ended record,
   another process's or an earlier boot's gives "(nothing yet)". What
   identifies the installation is masked: the serial, the adb key, the hardware
-  address and the time zone the application knows, wherever they stand, and by
+  addresses (eth0's and the Bluetooth controller's), the Bluetooth salt and the
+  time zone the application knows, wherever they stand, and by
   shape every `adb_key=`, `serialno=` and `timezone=` value,
   init's `Init cannot set 'NAME' to 'VALUE'`, any UUID, any IPv6 address
   (`::1` stays), any colon hardware address and the application's folders. Its
@@ -971,6 +972,22 @@ address space holds, so this is a fallback.
   profile. There is no switch. An image without the relay is given up on
   quietly after boot; the [Android README](../android/lineage-24/README.md)
   owns the relay.
+- **Bluetooth controller.** `AndariumCore` carries the emulated LE controller
+  that the Android guest's Bluetooth stack talks to over the guest HAL's vsock
+  stream on port 5561 (`HciController`; the wire is `BluetoothWire`, whose golden
+  frames in `tests/unit/andarium/fixtures` the HAL's test shares). It answers
+  every HCI command at once and never waits for the radio, which it reaches only
+  through `HciLinkLayer` (address-based; the layer keeps the radio's keys, posts
+  its results instead of calling back from inside its own call, and answers each
+  connect attempt at most once) and reports every close to its owner through `onClose`. The
+  guest is hostile: each length, count and table it
+  drives has a named bound in `BluetoothLimits`, and a stream that breaks the
+  format or a bound is closed (`BluetoothViolation`) and opened again with a
+  backoff, not after a third such close in a run. Logs and counters carry
+  numbers and classes, never an address, a name or a value. The application
+  does not start it. The package's test-only `andarium-bluetooth-probe` runs it
+  with no radio against a TCP port that the macOS launcher's `--vsock-forward`
+  points at the guest's stream.
 - **Location.** Location is a per-guest switch under Capabilities on Home,
   off for a new guest and for one stored before. iOS is asked, for
   when-in-use access, only when the person turns it on; Andarium has no
@@ -1777,7 +1794,7 @@ A bug report is never attached to a public issue: an attachment is readable by
 anyone and stays reachable after it is deleted, and Android's own report holds
 what an Android device's report holds, account names, installed apps,
 notifications, logs, the position while Location is on, and the installation's
-serial number, adb key, time zone and eth0 address
+serial number, adb key, time zone and eth0 address (never the Bluetooth values)
 ([installation identity](../darwin/device/block/README.md#installation-identity)).
 The reporter sends it by e-mail from the application with Send feedback, which
 attaches the bug report, and names the issue's number in the message so the two

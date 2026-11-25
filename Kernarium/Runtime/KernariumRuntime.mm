@@ -2545,7 +2545,10 @@ int runtimeRun(
                 uml::android::readLayout(release / uml::android::releaseLayout),
                 dataDisk,
                 boot->android_data_gib,
-                kernarium::identity::identityRequest(statedIdentity, dataDisk));
+                kernarium::identity::identityRequest(
+                    statedIdentity, dataDisk,
+                    { release / uml::android::releaseSystemDisk,
+                      release / uml::android::releaseRootBootImage }));
             const auto& resolved = prepared.identity;
             if (prepared.disk.change != uml::android::DataDiskChange::none)
                 std::printf(
@@ -2571,7 +2574,21 @@ int runtimeRun(
             case uml::android::IdentityOutcome::kept:
                 break;
             }
-            request.identity = resolved.identity;
+            /* The Bluetooth values are the application's controller's, which
+             * reads them from their file; the run keeps what the guest is
+             * given, and nothing of the runtime holds them past this call. */
+            if (resolved.outcome == uml::android::IdentityOutcome::kept &&
+                resolved.bluetoothOutcome ==
+                    uml::android::BluetoothOutcome::created)
+                std::puts(
+                    "Kernarium: made the installation's Bluetooth values");
+            else if (resolved.outcome != uml::android::IdentityOutcome::unsaved &&
+                     resolved.bluetoothOutcome ==
+                         uml::android::BluetoothOutcome::unsaved)
+                std::puts(
+                    "Kernarium: the Bluetooth values cannot be kept; this "
+                    "start uses values it will not keep");
+            request.identity = kernarium::identity::guestIdentity(resolved);
             request.androidStorage.emplace(release, dataDisk);
             /* The root ramdisk is the release's own file; a release that has
              * none cannot be asked for root. */
