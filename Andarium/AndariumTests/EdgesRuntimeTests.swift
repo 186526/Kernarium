@@ -530,6 +530,47 @@ struct EdgesRuntimeTests {
         timers.end()
     }
 
+    @Test func aChangeOfTheBottomDeferralAfterTheFirstShapeIsStatedLikeAnyChangeOfTheScene() async throws {
+        // The runtime watches the scene before it has a screen: what it needs is read again from every input.
+        let guest = FakeShell()
+        let model = model(screen: nil)
+        model.sessionDefersBottomEdge = false
+        let runtime = runtime(for: model, guest: guest)
+        runtime.begin()
+        runtime.androidIsUp()
+        model.screen = ScreenFixtures.island()
+        #expect(await until { model.edgesLink.outcome == .told })
+        let first = try #require(model.edgesNeed).payload
+        model.sessionDefersBottomEdge = true
+        let second = try #require(model.edgesNeed).payload
+        #expect(first != second)
+        #expect(await until { guest.requests.count == 2 }, "the shape of the new deferral is stated")
+        #expect(guest.requests.dropFirst().first?.payload == second)
+        runtime.end()
+    }
+
+    @Test func aChangeOfTheBottomDeferralInsideTheSettleOfTheFirstShapeRestartsTheQuietInterval() async throws {
+        let guest = FakeShell()
+        let model = model(screen: nil)
+        model.sessionDefersBottomEdge = false
+        let runtime = runtime(for: model, guest: guest)
+        let timers = Timers()
+        runtime.sleep = { _ in await withCheckedContinuation { timers.pending.append($0) } }
+        runtime.begin()
+        runtime.androidIsUp()
+        model.screen = ScreenFixtures.island()
+        #expect(await until { timers.pending.count == 1 })
+        model.sessionDefersBottomEdge = true
+        timers.pending.removeFirst().resume()
+        #expect(await until({ timers.pending.count == 1 }, for: .seconds(2)), "another quiet interval is waited")
+        #expect(guest.requests.isEmpty, "nothing is sent at the first expiry")
+        timers.pending.removeFirst().resume()
+        #expect(await until { guest.requests.count == 1 })
+        #expect(guest.requests.first?.payload == model.edgesNeed?.payload)
+        runtime.end()
+        timers.end()
+    }
+
     @Test func aTriggerWhileTheReadingsDisagreeStatesNothingAndTheSettleStatesTheNeed() async throws {
         let guest = FakeShell()
         var reading = ScreenFixtures.island()

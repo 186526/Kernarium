@@ -369,11 +369,16 @@ final class AppModel {
     /// option in force, whether or not the release can be told anything; nil
     /// while the readings disagree.
     private var areaNeed: EdgesNeed? {
+        // Every input is read before the screen is looked at: a watch that starts with no screen
+        // (`EdgesRuntime`) then watches the rest too, and a change of any of them reaches it.
+        let bottomDeferred = sessionDefersBottomEdge
+        _ = screenArea
+        let pixelsPerPoint = resolution.resolved(nativeScale: screenNativeScale) ?? 1
+        let previous = lastSettledNeed?.layout?.shape
         guard let screen else { return nil }
         return GuestEdges.need(
-            for: screen, bottomDeferred: sessionDefersBottomEdge, area: areaInForce,
-            pixelsPerPoint: resolution.resolved(nativeScale: screenNativeScale) ?? 1,
-            previous: lastSettledNeed?.layout?.shape)
+            for: screen, bottomDeferred: bottomDeferred, area: areaInForce, pixelsPerPoint: pixelsPerPoint,
+            previous: previous)
     }
 
     /// What this scene needs of Android, which the runtime states to it; nil with a
