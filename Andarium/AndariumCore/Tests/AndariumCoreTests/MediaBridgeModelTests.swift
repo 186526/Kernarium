@@ -216,6 +216,18 @@ struct MediaBridgeModelTests {
         #expect(session.artworkID == nil)
     }
 
+    @Test func aRefusalClearsThePublishedArtworkAndSaysSo() {
+        var model = MediaBridgeModel()
+        _ = model.receive(picture(9), at: 0)
+        _ = model.receive(playing(serial: 0, artwork: 9), at: 0)
+        #expect(shown(model)?.artworkID == 1)
+        // The refusal changes the card: the session no longer names a picture, with no NOW after it.
+        #expect(model.receive(.artworkRefused, at: 0.5) == .changed)
+        #expect(shown(model)?.artworkID == nil && model.artwork(id: 1) == nil)
+        // A refusal that changes nothing the card shows says nothing.
+        #expect(model.receive(.artworkRefused, at: 0.6) == .none)
+    }
+
     @Test func theSessionIsOfTheBridgeAndStatesNoUpdateTime() {
         var model = MediaBridgeModel()
         _ = model.receive(playing(serial: 0), at: 0)

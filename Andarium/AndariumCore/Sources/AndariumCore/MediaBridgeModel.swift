@@ -112,10 +112,20 @@ public struct MediaBridgeModel: Sendable {
             return .none
         case .artworkRefused:
             picture = nil
-            return .none
+            return clearShownArtwork()
         case .hello, .result, .skipped:
             return .none
         }
+    }
+
+    /// The picture the shown session names is gone: the session names none,
+    /// and the card is told, so that it draws the application's icon without
+    /// waiting for the next NOW.
+    private mutating func clearShownArtwork() -> Action {
+        guard case .session(var session?) = known, session.artworkID != nil else { return .none }
+        session.artworkID = nil
+        known = .session(session)
+        return .changed
     }
 
     /// The time a held NOW was waiting for has come.
