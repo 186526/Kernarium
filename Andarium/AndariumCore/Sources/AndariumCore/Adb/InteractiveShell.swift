@@ -223,27 +223,82 @@ public final class AdbInteractiveShell: @unchecked Sendable {
 }
 
 /// Calls `onFire` once, `wait` of real time from now, unless it is cancelled
-/// first.
+/// first. The deadline of a send is what ends a stream whose peer stopped
+/// reading, so it runs on a thread of its own and never waits for a dispatch
+/// queue, whose pool a host busy with blocking work can hold for a long time.
 private final class SendDeadline: @unchecked Sendable {
-    private let lock = NSLock()
-    private var cancelled = false
-    private var didFire = false
+    private let key: UInt64
+    private let didFire = Flag()
+
+    private final class Flag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = false
+        var isSet: Bool { lock.withLock { value } }
+        func set() { lock.withLock { value = true } }
+    }
 
     init(after wait: Duration, onFire: @escaping @Sendable () -> Void) {
         let components = wait.components
         let seconds = Double(components.seconds) + Double(components.attoseconds) / 1e18
-        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + seconds) { [self] in
-            let run = lock.withLock { () -> Bool in
-                guard !cancelled else { return false }
-                didFire = true
-                return true
-            }
-            if run { onFire() }
+        let fired = didFire
+        key = SendDeadlineMonitor.shared.add(after: seconds) {
+            fired.set()
+            onFire()
         }
     }
 
-    var fired: Bool { lock.withLock { didFire } }
-    func cancel() { lock.withLock { cancelled = true } }
+    var fired: Bool { didFire.isSet }
+    func cancel() { SendDeadlineMonitor.shared.remove(key) }
+}
+
+/// The one thread that serves every send deadline. A deadline's work is the
+/// abort of a connection, which does not block.
+private final class SendDeadlineMonitor: @unchecked Sendable {
+    static let shared = SendDeadlineMonitor()
+
+    private let condition = NSCondition()
+    private var entries: [UInt64: (due: Date, work: @Sendable () -> Void)] = [:]
+    private var nextKey: UInt64 = 0
+    private var running = false
+
+    func add(after seconds: Double, _ work: @escaping @Sendable () -> Void) -> UInt64 {
+        condition.lock()
+        defer { condition.unlock() }
+        nextKey += 1
+        entries[nextKey] = (Date(timeIntervalSinceNow: max(seconds, 0)), work)
+        if !running {
+            running = true
+            let thread = Thread { [self] in serve() }
+            thread.name = "andarium.adb.send-deadlines"
+            thread.qualityOfService = .userInitiated
+            thread.start()
+        }
+        condition.signal()
+        return nextKey
+    }
+
+    func remove(_ key: UInt64) {
+        condition.lock()
+        entries.removeValue(forKey: key)
+        condition.unlock()
+    }
+
+    private func serve() {
+        condition.lock()
+        while true {
+            let now = Date()
+            if let due = entries.filter({ $0.value.due <= now }).min(by: { $0.value.due < $1.value.due }) {
+                entries.removeValue(forKey: due.key)
+                condition.unlock()
+                due.value.work()
+                condition.lock()
+            } else if let next = entries.values.map(\.due).min() {
+                _ = condition.wait(until: next)
+            } else {
+                condition.wait()
+            }
+        }
+    }
 }
 
 /// A `MediaBridgePipe` over an interactive shell: the tool's standard output

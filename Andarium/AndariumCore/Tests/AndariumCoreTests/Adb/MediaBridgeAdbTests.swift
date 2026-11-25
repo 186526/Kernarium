@@ -138,6 +138,37 @@ struct MediaBridgeAdbTests {
         #expect(later && laterError != nil)
     }
 
+    /// Blocks the dispatch pool: more blocked work items than the pool has threads, on every
+    /// quality of service a timer may use, for `seconds`.
+    private func starveDispatchPool(for seconds: Double) {
+        let started = DispatchSemaphore(value: 0)
+        for qos in [DispatchQoS.QoSClass.utility, .default, .userInitiated, .userInteractive, .background] {
+            for _ in 0..<80 {
+                DispatchQueue.global(qos: qos).async {
+                    started.signal()
+                    Thread.sleep(forTimeInterval: seconds)
+                }
+            }
+        }
+        // Most of them are running (the pool is full) before the test goes on.
+        for _ in 0..<64 { _ = started.wait(timeout: .now() + 5) }
+    }
+
+    @Test func theDeadlineOfASendDoesNotWaitForADispatchPoolThatIsBlocked() throws {
+        let adbd = FakeAdbd(services: [Self.service: { stream in _ = try stream.receive() }])
+        let transport = BackpressuredTransport(adbd.client)
+        defer { transport.shutdown(); adbd.shutdown() }
+        let connection = AdbConnection(transport: transport)
+        try connection.handshake(signer: nil)
+        let shell = try AdbInteractiveShell(
+            connection: connection, command: MediaBridgeProtocol.startCommand(), sendWait: .milliseconds(300))
+        transport.stopTakingWrites()
+        starveDispatchPool(for: 2.5)
+        let (finished, error) = finishes(within: 1.5) { try shell.writeStdin(Data([1, 2, 3]), wait: .seconds(5)) }
+        #expect(finished, "the deadline of a send waited for the dispatch pool")
+        #expect(error as? AdbError == .timedOut, "\(String(describing: error))")
+    }
+
     @Test func theAcknowledgementOfTheReaderIsBoundedToo() throws {
         let go = DispatchSemaphore(value: 0)
         let adbd = FakeAdbd(services: [Self.service: { stream in
