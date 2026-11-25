@@ -2010,6 +2010,105 @@ struct BluetoothHciLinkTests {
         #expect(rig.controller.state.pending == nil)
     }
 
+    @Test func aSeamFaultWhileTheWinnerClearsTheWantedSetOpensNoLinkAndCountsNone() {
+        let rig = rig()
+        rig.controller.assertsOnReentry = false
+        let peer = BluetoothRig.peer(1)
+        rig.link.knownPeers.insert(peer)
+        rig.command(0x200d, BluetoothRig.createConnection(peer: peer))
+        // The layer's answer to "nothing is wanted" is more calls than the bound allows.
+        rig.link.reenter = { [unowned rig] call in
+            guard case .setWanted(let wanted) = call, wanted.isEmpty else { return }
+            for _ in 0...BluetoothLimits.deferredLayerCalls { rig.controller.linkRSSI(handle: 1, rssi: -1) }
+        }
+        #expect(rig.connected(peer) == nil)
+        #expect(rig.closes == [.seamFault])
+        #expect(rig.controller.state.links.isEmpty)
+        #expect(rig.controller.counters.linksOpened == 0)
+        #expect(rig.controller.state.pending == nil)
+        #expect(rig.controller.outputByteCount == 0)
+    }
+
+    @Test func aHandleIsNeverReturnedForAStreamThatClosedAndTheOwnerIsToldOutsideTheLayersCall() {
+        let rig = rig()
+        rig.controller.assertsOnReentry = false
+        let peer = BluetoothRig.peer(1)
+        rig.link.knownPeers.insert(peer)
+        rig.command(0x200d, BluetoothRig.createConnection(peer: peer))
+        var insideNotification = false
+        var closedInsideNotification = false
+        rig.controller.onClose = { [unowned rig] reason in
+            closedInsideNotification = closedInsideNotification || insideNotification
+            rig.closes.append(reason)
+        }
+        rig.link.reenter = { [unowned rig] call in
+            switch call {
+            case .setWanted(let wanted) where wanted.isEmpty:
+                // The winner's call is answered with an offer that is refused: the layer is owed a notification.
+                _ = rig.controller.linkACL(handle: 1, pdu: [1])
+            case .outputRoom:
+                // The notification is answered with more calls than the bound allows.
+                insideNotification = true
+                defer { insideNotification = false }
+                for _ in 0...BluetoothLimits.deferredLayerCalls { rig.controller.linkRSSI(handle: 1, rssi: -1) }
+            default: break
+            }
+        }
+        let handle = rig.connected(peer)
+        #expect(handle == nil)
+        #expect(rig.closes == [.seamFault])
+        #expect(!closedInsideNotification)
+        #expect(rig.controller.state.links.isEmpty)
+        #expect(rig.controller.violation == .seamFault)
+    }
+
+    @Test func aSeamFaultInTheFirstCancelOfTheLosersEndsTheWinnerAndAsksNoMoreCancels() {
+        let rig = rig()
+        rig.controller.assertsOnReentry = false
+        let peers = (1...3).map { BluetoothRig.peer($0) }
+        for peer in peers {
+            rig.command(0x2011, BluetoothRig.acceptEntry(peer))
+            rig.link.knownPeers.insert(peer)
+            rig.controller.linkAdvertisement(HciAdvertisingReport(address: peer, connectable: true, data: []))
+        }
+        rig.command(0x200d, BluetoothRig.createConnection(peer: BluetoothRig.peer(9), policy: 1))
+        rig.link.clearCalls()
+        var cancels = 0
+        rig.link.reenter = { [unowned rig] call in
+            guard case .cancelConnect = call else { return }
+            cancels += 1
+            if cancels == 1 { for _ in 0...BluetoothLimits.deferredLayerCalls { rig.controller.linkRSSI(handle: 1, rssi: -1) } }
+        }
+        #expect(rig.connected(peers[0]) == nil)
+        #expect(rig.closes == [.seamFault])
+        // The reset ends the other attempts itself; the winner's own loop asked for no more after the fault.
+        #expect(cancels == 1)
+        #expect(rig.controller.state.links.isEmpty)
+        #expect(rig.controller.counters.linksOpened == 0)
+    }
+
+    @Test func aWinnerThatReturnsAHandleIsAliveWhenTheLayerLearnsIt() {
+        // The same orders without a fault: the handle comes back, after what the layer said while it was made.
+        let rig = rig()
+        rig.controller.assertsOnReentry = false
+        let peer = BluetoothRig.peer(1)
+        rig.link.knownPeers.insert(peer)
+        rig.command(0x200d, BluetoothRig.createConnection(peer: peer))
+        rig.link.reenter = { [unowned rig] call in
+            guard case .setWanted(let wanted) = call, wanted.isEmpty else { return }
+            _ = rig.controller.linkACL(handle: 1, pdu: [1])
+            rig.controller.linkRSSI(handle: 1, rssi: -33)
+        }
+        rig.link.clearCalls()
+        let handle = rig.connected(peer)
+        #expect(handle == 1)
+        #expect(rig.controller.state.links[1]?.rssi == -33)
+        let notifications = rig.link.calls.filter { $0 == .outputRoom }.count
+        #expect(notifications == 1)
+        #expect(rig.controller.violation == nil && rig.closes.isEmpty)
+        #expect(rig.events().filter { $0.subevent == 0x01 }.count == 1)
+    }
+
     @Test func theOwnerIsToldOnlyOnceTheControllerIsConsistentAgain() {
         let rig = rig()
         var seen: (violation: BluetoothViolation?, output: Int, deadline: UInt64?)?

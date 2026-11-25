@@ -127,6 +127,8 @@ extension HciController {
     func cancelAttempts(except winner: HciConnectAttempt? = nil) {
         guard let pending = state.pending else { return }
         for candidate in pending.candidates {
+            // A seam fault in one cancel closed the stream and ended every attempt with it.
+            guard violation == nil else { return }
             if candidate.state == .active, let attempt = candidate.attempt, attempt != winner {
                 layer { $0.cancelConnect(attempt) }
             }
@@ -282,19 +284,38 @@ extension HciController {
             return nil
         }
         enterCall()
-        defer { leaveCall() }
-        guard ready, violation == nil, let pending = state.pending,
+        let handle = publishWinner(attempt)
+        // What the layer said while it was answered runs now, before the answer is given: a close it
+        // causes (a seam fault) ends the link, and the owner hears of it when this entry point returns.
+        drainDeferred()
+        let published = handle.flatMap { violation == nil && state.links[$0] != nil ? $0 : nil }
+        leaveCall()
+        return published
+    }
+
+    /// True while `attempt` is still the active attempt of the open procedure of this stream. Attempt
+    /// numbers are not used again, so nothing but that attempt satisfies it.
+    private func isActive(_ attempt: HciConnectAttempt) -> Bool {
+        guard ready, violation == nil, let pending = state.pending else { return false }
+        return pending.candidates.contains { $0.state == .active && $0.attempt == attempt }
+    }
+
+    /// The first to connect wins: its link is made, and the other radio connects end. Every layer call
+    /// comes first, and the stream and the attempt are checked after each, because a seam fault in one
+    /// of them resets the controller; only then is the state changed. No handle is returned for a link
+    /// that is not there.
+    private func publishWinner(_ attempt: HciConnectAttempt) -> UInt16? {
+        guard isActive(attempt), let pending = state.pending,
             let winner = pending.candidates.first(where: { $0.state == .active && $0.attempt == attempt })
         else { return nil }
         let address = winner.address
         // No fifth link: an attempt is only made below the limit, so this is not reached with a live attempt.
         guard state.links.count < BluetoothLimits.links, let handle = allocateHandle() else { return nil }
-        // The first to connect wins; every other radio connect is cancelled.
         cancelAttempts(except: attempt)
-        // A close that a cancel caused (a seam fault) reset it all: there is no link to make.
-        guard violation == nil else { return nil }
-        state.pending = nil
+        guard isActive(attempt) else { return nil }
         endWanted()
+        guard isActive(attempt) else { return nil }
+        state.pending = nil
         state.links[handle] = HciLinkState(address: address)
         counters.linksOpened += 1
         emit(

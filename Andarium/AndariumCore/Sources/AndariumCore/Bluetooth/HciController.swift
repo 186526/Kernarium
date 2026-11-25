@@ -382,9 +382,11 @@ public final class HciController: HciLinkEvents {
     func enterCall() { callDepth += 1 }
 
     func leaveCall() {
+        // The kept calls run while the entry point is still open, so a close they cause, or one that
+        // happens inside a layer call they make, is told below and never from inside that call.
+        if callDepth == 1 { drainDeferred() }
         callDepth -= 1
         guard callDepth == 0 else { return }
-        drainDeferred()
         guard closePending, let reason = violation else { return }
         closePending = false
         onClose?(reason)
