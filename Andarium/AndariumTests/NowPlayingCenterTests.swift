@@ -407,6 +407,34 @@ struct NowPlayingCenterTests {
         #expect(rig.surface.card == RemoteCardBinding(package: Rig.package, run: 1))
     }
 
+    // MARK: A lookup inside the interval does not keep a card the plan took away
+
+    @Test func aLookupThatLandsWhileTheCardWaitsToGoDoesNotKeepTheCard() async {
+        var now = 100.0
+        let rig = Rig(clock: { now })
+        rig.apps.labels[Rig.package] = "Example Music"
+        let gate = DispatchSemaphore(value: 0)
+        rig.apps.gate = gate
+        let center = rig.center
+        center.show(Rig.plan(Rig.session()), now: 100, run: 1)
+        #expect(rig.info.info != nil)
+        // The session goes inside the interval; the lookup finishes before the
+        // clear is written.
+        now = 100.5
+        center.show(nil, now: 100.5, run: 1)
+        #expect(rig.info.info != nil)
+        center.refresh = { center.show(nil, now: now, run: 1) }
+        gate.signal()
+        #expect(await until { rig.apps.log.count == 1 })
+        // The lookup lands on the main actor; the interval ends.
+        try? await Task.sleep(for: .milliseconds(100))
+        now = 101.6
+        rig.timers.advance(by: 2)
+        center.show(nil, now: now, run: 1)
+        #expect(rig.info.info == nil, "the old card stayed on the display")
+        #expect(rig.info.state == .stopped)
+    }
+
     @Test func clearCancelsAChangeThatWaits() {
         let rig = Rig()
         rig.center.show(Rig.plan(Rig.session(title: "One")), now: 100, run: 1)

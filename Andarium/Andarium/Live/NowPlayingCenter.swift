@@ -152,7 +152,8 @@ final class NowPlayingCenter {
         // A change that comes inside the interval waits for its end and is
         // decided again then: every state in between is skipped, and the last
         // one is shown.
-        if let lastWrite, now - lastWrite < Self.minimumInterval, publication.wouldPublish(plan, now: now) {
+        let takesCardAway = plan == nil && shown != nil
+        if let lastWrite, now - lastWrite < Self.minimumInterval, takesCardAway || publication.wouldPublish(plan, now: now) {
             deferred?.cancel()
             deferred = timers.schedule(after: Self.minimumInterval - max(now - lastWrite, 0) + 0.01) { [weak self] in
                 self?.deferred = nil
@@ -160,7 +161,9 @@ final class NowPlayingCenter {
             }
             return
         }
-        guard publication.shouldPublish(plan, now: now) else { return }
+        // A lookup that landed makes the publication forget what it wrote, and
+        // a card that is still on the display is taken away all the same.
+        guard publication.shouldPublish(plan, now: now) || takesCardAway else { return }
         deferred?.cancel()
         deferred = nil
         lastWrite = now
