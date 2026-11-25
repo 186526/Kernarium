@@ -747,6 +747,9 @@ struct BackgroundMediaMachine {
         out.append(.dispatch(op, package: package))
         // What ends the playback pays a route loss that was carried.
         if op == .pause || op == .stop { ledger.settle(package: package) }
+        // A Play that iOS authorised, or the person asked for, answers the
+        // Pause the host asked: it is no longer awaited.
+        if op == .play, askedToEnd?.package == package { endAskedToEnd() }
         return true
     }
 

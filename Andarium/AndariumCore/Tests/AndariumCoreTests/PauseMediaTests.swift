@@ -2600,4 +2600,18 @@ struct PauseMediaFinalDeadlineTests {
         #expect(rig.controller.phase == .paused)
         #expect(rig.calls.contains("quiesce(background,wait)"))
     }
+
+    @Test func aShortCallThatPausedAndResumedAtOnceDoesNotPauseTheNextEdge() throws {
+        let rig = try Rig()
+        rig.play()
+        // The call begins and ends between two readings of the session.
+        rig.controller.audioEvent(.interruptionBegan)
+        #expect(rig.calls.contains("dispatch(pause)"))
+        rig.controller.audioEvent(.interruptionEnded(shouldResume: true))
+        #expect(rig.calls.contains("dispatch(play)"))
+        rig.timers.advance(by: 2)
+        rig.clearCalls()
+        rig.controller.didEnterBackground()
+        #expect(rig.controller.phase == .media)
+    }
 }
