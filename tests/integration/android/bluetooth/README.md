@@ -22,7 +22,7 @@ Build it either as an explicit Soong module in the Android workspace
 (`m AndariumBluetoothProbe`, with a temporary source copy under `test/`), or
 without Soong from the SDK tools in a tree's prebuilts with
 `build-apk.sh ANDROID_ROOT OUTPUT_DIR`, which writes only below the output
-directory and signs with the AOSP test key. It is not a product package and is never installed in a release image: after
-exporting a Soong build's APK, remove that copy and
-`system/app/AndariumBluetoothProbe` below the product output before a release
-build.
+directory and signs with the AOSP test key. It is not a product package and is
+never installed in a release image: after exporting a Soong build's APK, remove
+that copy and `system/app/AndariumBluetoothProbe` below the product output
+before a release build.

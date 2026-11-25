@@ -1,0 +1,625 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""The Bluetooth runner without a guest.
+
+run_android_bluetooth.py boots a release, serves scripted peripherals over the guest's Bluetooth stream with
+andarium-bluetooth-probe, drives the probe application and judges rows B1 to B13. This test runs everything of it that
+does not need the guest: every parser on text in the layout the guest and the probe host print, each judgement on
+records it must accept and on records that differ one way at a time, the model of the peripherals against the Swift
+sources that serve them, the commands the runner sends against the commands the application and the probe host take,
+and the rows themselves against a scripted guest.
+"""
+
+from __future__ import annotations
+
+__import__("sys").dont_write_bytecode = True
+
+import argparse
+import contextlib
+import importlib.util
+import io
+from pathlib import Path
+import re
+import stat
+import sys
+import tempfile
+import time
+import unittest
+from unittest import mock
+
+TESTS = Path(__file__).resolve().parents[2]
+REPOSITORY = TESTS.parent
+INTEGRATION = TESTS / "integration/android"
+SCRIPT = INTEGRATION / "run_android_bluetooth.py"
+SPEC = importlib.util.spec_from_file_location("run_android_bluetooth", SCRIPT)
+assert SPEC is not None and SPEC.loader is not None
+runner = importlib.util.module_from_spec(SPEC)
+# Dataclasses resolve their annotations through sys.modules.
+sys.modules[SPEC.name] = runner
+SPEC.loader.exec_module(runner)
+
+PACKAGE = REPOSITORY / "Andarium/AndariumCore"
+ACTIVITY = INTEGRATION / "bluetooth/app/src/org/example/andarium/bluetoothprobe/BluetoothActivity.java"
+MANIFEST = INTEGRATION / "bluetooth/app/AndroidManifest.xml"
+PROBE_MAIN = PACKAGE / "Sources/andarium-bluetooth-probe/main.swift"
+SCRIPTED_RADIO = PACKAGE / "Sources/AndariumCoreTestSupport/ScriptedRadio.swift"
+RIG = PACKAGE / "Tests/AndariumCoreTests/BluetoothBridgeRig.swift"
+
+STATUS_BLOCK = """\
+connected
+status commands 41 violations 0 unknown-opcodes 0 advertisements 120 att-requests 33 notifications 50 indications 2 pairing-refused 1 links 3 stream-opens 1
+status opcodes 0x0c01 0x0c03 0x2001
+status end
+"""
+
+
+def status_lines(extra: str = "") -> list[str]:
+    return (STATUS_BLOCK + extra).splitlines()
+
+
+class ParserTests(unittest.TestCase):
+    def test_the_status_block(self) -> None:
+        status = runner.parse_probe_status(status_lines())
+        assert status is not None
+        self.assertEqual((status.commands, status.violations, status.unknown_opcodes), (41, 0, 0))
+        self.assertEqual((status.notifications, status.indications, status.pairing_refused), (50, 2, 1))
+        self.assertEqual((status.links, status.stream_opens, status.att_requests), (3, 1, 33))
+        self.assertEqual(status.opcodes, ["0x0c01", "0x0c03", "0x2001"])
+        self.assertEqual(status.unknown_list, [])
+
+    def test_unknown_opcodes_are_listed(self) -> None:
+        lines = status_lines().copy()
+        lines.insert(2, "status unknown-opcode 0x2123")
+        status = runner.parse_probe_status(lines)
+        assert status is not None
+        self.assertEqual(status.unknown_list, ["0x2123"])
+
+    def test_the_last_block_is_the_one_read_and_an_unfinished_one_is_nothing(self) -> None:
+        first = status_lines()
+        second = [line.replace("commands 41", "commands 50") for line in first]
+        status = runner.parse_probe_status(first + ["radio scan on"] + second)
+        assert status is not None
+        self.assertEqual(status.commands, 50)
+        self.assertIsNone(runner.parse_probe_status(first[:-1]))
+        self.assertIsNone(runner.parse_probe_status(["connected"]))
+        # A block that starts after `start` is the only one looked at.
+        self.assertIsNone(runner.parse_probe_status(first, start=len(first)))
+
+    def test_addresses(self) -> None:
+        lines = ["peer Heart address C2:11:22:33:44:55", "peer Box address FF:00:01:02:03:04", "peer Bad address 1:2", "connected"]
+        self.assertEqual(runner.parse_probe_addresses(lines), {"Heart": "C2:11:22:33:44:55", "Box": "FF:00:01:02:03:04"})
+
+    def test_radio_writes(self) -> None:
+        lines = [
+            "radio write Box command 20 00000001aabbccddeeff00112233...",
+            "radio write Box response 3 0a0b0c",
+            "radio write Small command 1 ff",
+            "radio notify Box on",
+        ]
+        writes = runner.parse_radio_writes(lines)
+        self.assertEqual([(w.peer, w.with_response, w.length) for w in writes], [("Box", False, 20), ("Box", True, 3), ("Small", False, 1)])
+        self.assertEqual(writes[0].prefix[:4], bytes([0, 0, 0, 1]))
+        self.assertEqual(len(runner.parse_radio_writes(lines, "Box")), 2)
+
+    def test_radio_calls_are_counted_per_peer(self) -> None:
+        lines = ["radio read Small", "radio read Small", "radio read Box", "radio readrssi Box", "radio discover Box"]
+        self.assertEqual(runner.radio_calls(lines, "read", "Small"), 2)
+        self.assertEqual(runner.radio_calls(lines, "discover"), 1)
+
+    def test_guest_controls(self) -> None:
+        self.assertEqual(runner.guest_controls(["guest control open", "guest control closed", "guest control open", "guest control other"]),
+                         {"open": 2, "closed": 1})
+
+    def test_the_apps_state_file(self) -> None:
+        state = runner.parse_probe_state(
+            '{"nonce":"n","now":5,"failure":"","adapter":{},"scan":{},"peers":[],"discovery":{},"gatt":{},"burst":{},'
+            '"events":[{"k":"read"},{"k":"write"},{"k":"read"}]}')
+        self.assertEqual(len(runner.events_of(state, "read")), 2)
+        self.assertEqual(len(runner.events_of(state, "read", since=1)), 1)
+        for bad in ("", "{", '{"nonce":"n"}', "[]"):
+            with self.assertRaises(runner.Failure):
+                runner.parse_probe_state(bad)
+
+    def test_small_readers(self) -> None:
+        self.assertEqual(runner.parse_pid("1234\n"), 1234)
+        self.assertIsNone(runner.parse_pid(""))
+        self.assertIsNone(runner.parse_pid("not a pid"))
+        self.assertEqual(runner.parse_meminfo_pss("Foo\n TOTAL PSS:    41234    TOTAL RSS:    77000 TOTAL SWAP"), 41234)
+        self.assertEqual(runner.parse_meminfo_rss("TOTAL PSS: 1 TOTAL RSS:   77000"), 77000)
+        self.assertIsNone(runner.parse_meminfo_pss("No process found"))
+        self.assertEqual(runner.parse_proc_meminfo("MemTotal:  3999 kB\nMemAvailable:   1234 kB\nHugePages_Total: 0\n"),
+                         {"MemTotal": 3999, "MemAvailable": 1234})
+        self.assertTrue(runner.parse_service_check("Service bluetooth_manager: found"))
+        self.assertFalse(runner.parse_service_check("Service bluetooth_manager: not found"))
+        self.assertEqual(runner.parse_focus("  mCurrentFocus=Window{abc u0 org.example.andarium.bluetoothprobe/org.example.andarium.bluetoothprobe.BluetoothActivity}"),
+                         "org.example.andarium.bluetoothprobe/org.example.andarium.bluetoothprobe.BluetoothActivity")
+        self.assertIsNone(runner.parse_focus("mCurrentFocus=null"))
+
+    def test_the_managers_state(self) -> None:
+        self.assertEqual(runner.parse_manager_state("Bluetooth Status:\n  State:         ON\n  Address:       XX:XX\n"), "ON")
+        self.assertEqual(runner.parse_manager_state("  State:         BLE_ON\n"), "BLE_ON")
+        self.assertEqual(runner.parse_manager_state("  State:         TURNING_OFF\n"), "TURNING_OFF")
+        self.assertIsNone(runner.parse_manager_state("Can't find service: bluetooth_manager"))
+
+    def test_the_pid_of_a_process_by_its_command(self) -> None:
+        text = "  PID ARGS\n    1 init\n  812 /vendor/bin/hw/android.hardware.bluetooth-service.andarium\n  900 ps -A\n"
+        self.assertEqual(runner.parse_ps_pid(text, runner.HAL_NAME), 812)
+        self.assertIsNone(runner.parse_ps_pid(text, "nothing"))
+
+    def test_fatals_of_the_log(self) -> None:
+        log = "\n".join([
+            "11-26 00:00:01 100 100 I Bluetooth: fine",
+            "11-26 00:00:02 100 100 E AndroidRuntime: FATAL EXCEPTION: main",
+            "11-26 00:00:02 100 100 E AndroidRuntime: Process: com.android.bluetooth, PID: 100",
+            "11-26 00:00:03 200 200 E AndroidRuntime: FATAL EXCEPTION: main",
+            "11-26 00:00:03 200 200 E AndroidRuntime: Process: com.example.other, PID: 200",
+            "11-26 00:00:04 300 300 F libc: Fatal signal 11 (SIGSEGV) in tid 300 (android.hardware.bluetooth-service.andarium)",
+        ])
+        found = runner.bluetooth_fatals(log)
+        self.assertEqual(len(found), 2)
+        self.assertEqual(runner.new_fatals(found[:1], found), found[1:])
+        self.assertEqual(runner.bluetooth_fatals("all well"), [])
+
+    def test_selinux_denials_of_the_hal_domain(self) -> None:
+        text = ("avc: denied { read } scontext=u:r:hal_bluetooth_default:s0 tcontext=u:object_r:x:s0\n"
+                "avc: denied { read } scontext=u:r:other:s0 tcontext=u:object_r:x:s0\n")
+        self.assertEqual(len(runner.selinux_denials(text)), 1)
+
+
+def box_state_tree(peripheral, drop: str | None = None, change_properties: bool = False) -> list[dict]:
+    """The app's list of services for a peripheral, as the model says it must be (with one difference on request)."""
+    tree = []
+    for service in runner.expected_tree(peripheral):
+        characteristics = []
+        for uuid, properties, declaration, value, descriptors in service.characteristics:
+            entry = {"uuid": uuid, "instance": declaration, "properties": properties, "descriptors": list(descriptors)}
+            if drop == uuid:
+                continue
+            if change_properties and uuid == runner.box_uuid(2):
+                entry["properties"] = 0x02
+            characteristics.append(entry)
+        tree.append({"uuid": service.uuid, "instance": service.start, "characteristics": characteristics})
+    return tree
+
+
+class ModelTests(unittest.TestCase):
+    def test_the_box_handles_are_the_rigs(self) -> None:
+        # The bridge's tests name the box's handles; the runner's model of the table must be the same table.
+        rig = RIG.read_text()
+        named = {name: int(value, 16) for name, value in re.findall(r"static let (\w+): UInt16 = 0x([0-9a-f]+)", rig)}
+        tree = runner.expected_tree(runner.peripheral_named("Box"))
+        values = [value for _, _, _, value, _ in tree[2].characteristics]
+        self.assertEqual(values, [named["readable"], named["writable"], named["noResponse"], named["indicate"], named["described"], named["encrypted"]])
+        self.assertEqual(tree[2].start, named["service"])
+        indicate = tree[2].characteristics[3]
+        self.assertEqual(indicate[3] + 1, named["indicateCCCD"])
+        self.assertEqual(tree[2].characteristics[4][3] + 1, named["description"])
+
+    def test_the_box_is_the_scripted_box(self) -> None:
+        source = SCRIPTED_RADIO.read_text()
+        body = source[source.index("public static func box("):source.index("public static func beacon(")]
+        swift = [(int(number), int(properties, 16)) for number, properties in re.findall(r"uuid: custom\((\d)\), properties: 0x([0-9a-f]+)", body)]
+        model = [(index + 1, item.properties) for index, item in enumerate(runner.BOX_CHARACTERISTICS)]
+        self.assertEqual(model, swift)
+        self.assertIn("peripheral.writeBurst = 8", body)
+
+    def test_the_peers_file_is_what_the_probe_loads(self) -> None:
+        import json
+
+        entries = json.loads(runner.peers_file_text())["peers"]
+        main = PROBE_MAIN.read_text()
+        for entry in entries:
+            self.assertIn(f'case "{entry["kind"]}"', main)
+        self.assertEqual([entry["name"] for entry in entries], [item.name for item in runner.PERIPHERALS])
+        self.assertEqual(entries[2]["maxWrite"], 20)
+
+    def test_the_heart_rate_notifier_counts_in_its_last_byte(self) -> None:
+        source = SCRIPTED_RADIO.read_text()
+        self.assertIn("value[value.count - 1] = stream.counter", source)
+        self.assertIn("uuid: BluetoothUUID(short: 0x2a37), properties: 0x10, value: [0x00, 60]", source)
+
+    def test_every_command_the_runner_sends_exists(self) -> None:
+        text = SCRIPT.read_text()
+        app = ACTIVITY.read_text()
+        for command in set(re.findall(r'\.(?:broadcast|act)\("(\w+)"', text)):
+            self.assertIn(f'case "{command}"', app, command)
+        probe = PROBE_MAIN.read_text()
+        for command in set(re.findall(r'\.send\(f?"(\w+)', text)):
+            self.assertTrue(f'"{command}"' in probe or f'case "{command}"' in probe, command)
+
+    def test_every_extra_the_runner_sends_is_read_by_the_app(self) -> None:
+        text = SCRIPT.read_text()
+        app = ACTIVITY.read_text()
+        extras = set()
+        for call in re.findall(r"\.(?:broadcast|act)\(([^)]*)\)", text):
+            extras |= set(re.findall(r"(\w+)=", call))
+        for extra in extras:
+            self.assertRegex(app, rf'(Extra|BooleanExtra|IntExtra|StringExtra)\("{extra}"', extra)
+
+    def test_the_manifest_has_the_names_and_permissions_the_runner_uses(self) -> None:
+        manifest = MANIFEST.read_text()
+        self.assertIn(f'package="{runner.PROBE_PACKAGE}"', manifest)
+        self.assertIn(".BluetoothActivity", manifest)
+        for permission in runner.PROBE_PERMISSIONS:
+            self.assertIn(f'<uses-permission android:name="{permission}"', manifest)
+        self.assertIn(f'ACTION = "{runner.PROBE_ACTION}"', ACTIVITY.read_text())
+
+    def test_the_hal_name_is_the_images(self) -> None:
+        overlay = (REPOSITORY / "android/lineage-24/overlay/bluetooth").rglob("*")
+        names = "\n".join(path.read_text(errors="ignore") for path in overlay if path.is_file() and path.suffix in {".rc", ".bp", ".xml", ".mk"})
+        self.assertIn(runner.HAL_NAME, names)
+
+
+class RecordTests(unittest.TestCase):
+    def peer(self, item, **changes) -> dict:
+        record = runner.expected_scan_record(item)
+        base = {
+            "address": "C0:00:00:00:00:01", "localName": item.name, "connectable": item.connectable, "flags": item.flags,
+            "serviceUuids": [item.service] if item.service else [], "serviceData": {}, "manufacturer": {}, "txPower": -2147483648,
+            "raw": (record + bytes(62 - len(record))).hex(),
+        }
+        if item.kind == "beacon":
+            base["serviceData"] = {"0000feaa" + runner.BASE_UUID_SUFFIX: "100001"}
+            base["manufacturer"] = {"65535": "010203"}
+            base["txPower"] = runner.BEACON_TX_POWER
+        base.update(changes)
+        return base
+
+    def test_literal_records(self) -> None:
+        # The bytes the bridge's advertising synthesis makes of each peripheral (flags, list, power, data, name).
+        expected = {
+            "Heart": "020106" "03030d18" "06094865617274",
+            "Box": "020106" "050500786f6b" "0409426f78",
+            "Beacon": "020104" "020af4" "0616aafe100001" "06ffffff010203" "0709426561636f6e",
+        }
+        for name, hexed in expected.items():
+            self.assertEqual(runner.expected_scan_record(runner.peripheral_named(name)).hex(), hexed.replace(" ", ""), name)
+
+    def test_every_peripheral_passes_and_each_difference_is_named(self) -> None:
+        for item in runner.PERIPHERALS:
+            self.assertEqual(runner.scan_record_problems(item, self.peer(item)), [], item.name)
+        heart = runner.peripheral_named("Heart")
+        beacon = runner.peripheral_named("Beacon")
+        differences = [
+            (heart, {"localName": "Hear"}, "name"),
+            (heart, {"connectable": False}, "connectable"),
+            (heart, {"flags": 4}, "flags"),
+            (heart, {"serviceUuids": []}, "service UUIDs"),
+            (heart, {"manufacturer": {"1": "00"}}, "service or manufacturer"),
+            (beacon, {"serviceData": {}}, "service data"),
+            (beacon, {"manufacturer": {}}, "manufacturer"),
+            (beacon, {"txPower": -11}, "transmit power"),
+            (beacon, {"raw": "00"}, "record"),
+        ]
+        for item, change, word in differences:
+            problems = runner.scan_record_problems(item, self.peer(item, **change))
+            self.assertTrue(any(word in problem for problem in problems), (item.name, change, problems))
+
+    def test_the_tree_of_each_peripheral_passes_and_a_difference_does_not(self) -> None:
+        for item in runner.PERIPHERALS:
+            self.assertEqual(runner.tree_problems(item, box_state_tree(item)), [], item.name)
+        box = runner.peripheral_named("Box")
+        self.assertTrue(runner.tree_problems(box, box_state_tree(box, drop=runner.box_uuid(6))))
+        self.assertTrue(any("properties" in text for text in runner.tree_problems(box, box_state_tree(box, change_properties=True))))
+        self.assertTrue(runner.tree_problems(box, box_state_tree(box)[:2]))
+
+    def test_instance_numbers_may_be_value_handles_but_not_a_mixture(self) -> None:
+        box = runner.peripheral_named("Box")
+        tree = box_state_tree(box)
+        for service, wanted in zip(tree, runner.expected_tree(box)):
+            for entry, (_, _, _, value, _) in zip(service["characteristics"], wanted.characteristics):
+                entry["instance"] = value
+        self.assertEqual(runner.tree_problems(box, tree), [])
+        tree[2]["characteristics"][0]["instance"] = 99
+        self.assertTrue(runner.tree_problems(box, tree))
+
+    def test_the_cccd_is_added_for_a_characteristic_that_notifies_and_lists_none(self) -> None:
+        heart = runner.expected_tree(runner.peripheral_named("Heart"))[2]
+        self.assertEqual(heart.characteristics[0][4], [runner.CCCD])
+        item = runner.Peripheral("box", "X", True, 6, runner.BOX_SERVICE, (runner.Characteristic(runner.box_uuid(9), 0x10),))
+        self.assertEqual(runner.expected_tree(item)[2].characteristics[0][4], [runner.CCCD])
+
+
+class JudgementTests(unittest.TestCase):
+    def test_notification_counter(self) -> None:
+        good = [f"00{(10 + i) & 0xff:02x}" for i in range(60)]
+        self.assertEqual(runner.counter_problems(good, 50), [])
+        wrapped = [f"00{(250 + i) & 0xff:02x}" for i in range(20)]
+        self.assertEqual(runner.counter_problems(wrapped, 20), [])
+        self.assertTrue(runner.counter_problems(good[:10], 50))
+        self.assertTrue(runner.counter_problems(good[:5] + good[7:], 50))
+        self.assertTrue(runner.counter_problems(["01ff"], 1))
+
+    def test_gaps_are_counted(self) -> None:
+        self.assertEqual(runner.counter_gaps(["0001", "0002", "0005", "0006"]), 2)
+        self.assertEqual(runner.counter_gaps(["00fe", "0001"]), 2)
+        self.assertEqual(runner.counter_gaps([]), 0)
+
+    def burst(self, numbers: list[int], size: int = 20, response: bool = False) -> list:
+        return [runner.RadioWrite("Box", response, size, number.to_bytes(4, "big") + bytes([number & 0xFF]) * 12) for number in numbers]
+
+    def test_a_burst_in_order_passes_and_any_difference_is_named(self) -> None:
+        self.assertEqual(runner.burst_problems(self.burst(list(range(200))), 200, 20), [])
+        self.assertTrue(runner.burst_problems(self.burst(list(range(199))), 200, 20))
+        self.assertTrue(runner.burst_problems(self.burst([0, 1, 3, 2] + list(range(4, 200))), 200, 20))
+        self.assertTrue(runner.burst_problems(self.burst(list(range(100)) + list(range(99, 200))), 200, 20))
+        # Writes of another size or with a response are not the burst's.
+        mixed = self.burst(list(range(200))) + self.burst([7], size=3) + self.burst([8], response=True)
+        self.assertEqual(runner.burst_problems(mixed, 200, 20), [])
+
+    def test_service_characteristics(self) -> None:
+        tree = box_state_tree(runner.peripheral_named("Box"))
+        self.assertEqual(len(runner.service_characteristics(tree, runner.BOX_SERVICE)), 6)
+        self.assertEqual(runner.service_characteristics(tree, "nothing"), [])
+
+    def test_the_memory_summary(self) -> None:
+        def make(server: int, available: int, bluetooth: int | None = None, hal: int | None = None, boot: float = 100.0):
+            return runner.Measure(boot, bluetooth, hal, None, server, available)
+
+        runs = {
+            "absent": [(make(100_000, 2_000_000, boot=100), None), (make(110_000, 1_900_000, boot=110), None)],
+            "present": [(make(120_000, 1_800_000, 30_000, 4000, boot=120), make(125_000, 1_790_000, 31_000, 4100, boot=120))],
+        }
+        text = "\n".join(runner.memory_summary(runs))
+        self.assertIn("mean absent (2 boots)", text)
+        self.assertIn("idle system_server PSS kB 105000", text)
+        self.assertIn("present - absent", text)
+        self.assertIn("idle system_server PSS kB +15000", text)
+        self.assertIn("idle com.android.bluetooth PSS kB +30000", text)
+        self.assertEqual(runner.mean([]), 0.0)
+
+
+FAKE_PROBE = """#!{python}
+import pathlib, sys, time
+counter = pathlib.Path(sys.argv[0] + ".count")
+number = int(counter.read_text()) + 1 if counter.exists() else 1
+counter.write_text(str(number))
+mode = pathlib.Path(sys.argv[0] + ".mode").read_text().strip()
+print("connected", flush=True)
+if number <= int(mode.split()[0]):
+    print("guest closed the stream", flush=True)
+    sys.exit(0)
+for index, name in enumerate({names}):
+    print(f"peer {{name}} address C{{index}}:00:00:00:00:{{index:02X}}", flush=True)
+if "speak" in mode:
+    print("guest control open", flush=True)
+if "exit" in mode:
+    sys.exit(0)
+time.sleep(40)
+"""
+
+
+class PeerHostTests(unittest.TestCase):
+    def fake(self, directory: Path, mode: str) -> Path:
+        binary = directory / "probe"
+        binary.write_text(FAKE_PROBE.format(python=sys.executable, names=[item.name for item in runner.PERIPHERALS]))
+        binary.chmod(binary.stat().st_mode | stat.S_IXUSR)
+        (directory / "probe.mode").write_text(mode)
+        return binary
+
+    def counted(self, binary: Path) -> int:
+        return int(Path(str(binary) + ".count").read_text())
+
+    def test_a_probe_the_forward_closed_is_started_again_until_the_guest_answers(self) -> None:
+        with tempfile.TemporaryDirectory() as name:
+            directory = Path(name)
+            binary = self.fake(directory, "2")
+            peers = runner.PeerHost(binary, 1, directory, 60, supervise_seconds=20)
+            try:
+                addresses = peers.wait_addresses(15)
+                self.assertEqual(sorted(addresses), sorted(item.name for item in runner.PERIPHERALS))
+                self.assertEqual(peers.generation, 3)
+                self.assertTrue(peers.alive())
+                self.assertEqual(peers.log.name, "peers-3.log")
+            finally:
+                peers.stop()
+            self.assertFalse(peers.alive())
+
+    def test_a_probe_that_ends_after_the_guest_spoke_is_not_started_again(self) -> None:
+        with tempfile.TemporaryDirectory() as name:
+            directory = Path(name)
+            binary = self.fake(directory, "0 speak exit")
+            peers = runner.PeerHost(binary, 1, directory, 60, supervise_seconds=20)
+            try:
+                deadline = time.monotonic() + 10
+                while peers.alive() and time.monotonic() < deadline:
+                    time.sleep(0.1)
+                time.sleep(1.0)
+                self.assertEqual(peers.generation, 1)
+                self.assertTrue(peers.spoke())
+                with self.assertRaises(runner.Failure):
+                    peers.send("status")
+            finally:
+                peers.stop()
+
+    def test_without_supervision_a_closed_probe_stays_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as name:
+            directory = Path(name)
+            binary = self.fake(directory, "1")
+            peers = runner.PeerHost(binary, 1, directory, 60)
+            try:
+                time.sleep(1.5)
+                self.assertEqual(peers.generation, 1)
+                with self.assertRaises(runner.Failure):
+                    peers.wait_addresses(1)
+            finally:
+                peers.stop()
+
+
+class FakePeers:
+    def __init__(self, status=None) -> None:
+        self.addresses = {item.name: f"C{index}:00:00:00:00:{index:02X}" for index, item in enumerate(runner.PERIPHERALS)}
+        self._status = status or runner.ProbeStatus(commands=40, opcodes=["0x0c01"], pairing_refused=1)
+        self.sent: list[str] = []
+
+    def status(self):
+        return self._status
+
+    def lines(self) -> list[str]:
+        return []
+
+    def send(self, command: str) -> None:
+        self.sent.append(command)
+
+
+class FakeGuest:
+    def __init__(self, features: str = "", states: list[dict] | None = None, debuggable: bool = False) -> None:
+        self.features = features
+        self.states = states or []
+        self._debuggable = debuggable
+        self.process = mock.Mock()
+        self.process.poll.return_value = None
+        self.broadcasts: list[tuple] = []
+        self.services = "Service bluetooth_manager: not found"
+        self.pids: dict[str, int] = {}
+
+    def shell(self, command: str, timeout: float = 0) -> str:
+        return self.features if command == "pm list features" else ""
+
+    def try_shell(self, command: str, timeout: float = 0) -> str:
+        if command.startswith("service check"):
+            return self.services
+        return ""
+
+    def pid_of(self, name: str):
+        return self.pids.get(name)
+
+    def debuggable(self) -> bool:
+        return self._debuggable
+
+    def broadcast(self, cmd: str, **extras) -> None:
+        self.broadcasts.append((cmd, extras))
+
+    def state(self) -> dict:
+        return self.states[min(len(self.broadcasts), len(self.states) - 1)] if len(self.states) > 1 else self.states[0]
+
+    def wait_state(self, description: str, seconds: float, check) -> dict:
+        for state in self.states:
+            message = check(state)
+            if message is None:
+                return state
+        raise runner.Failure(f"{description}: {message}")
+
+    def alive(self) -> None:
+        return None
+
+
+def make_session(guest: FakeGuest, peers: FakePeers | None = None):
+    options = argparse.Namespace(boot_timeout=60)
+    session = runner.Session(options, "adb", Path("/nonexistent"), None)
+    session.guest = guest  # type: ignore[assignment]
+    session.peers = peers  # type: ignore[assignment]
+    return session
+
+
+def app_state(**adapter) -> dict:
+    base = {"manager": True, "present": True, "featureBluetooth": True, "featureBluetoothLe": True, "state": runner.STATE_ON,
+            "scanner": True, "advertiser": True, "multipleAdvertisement": False, "offloadedFiltering": False}
+    base.update(adapter)
+    return {"nonce": "n", "now": 1, "adapter": base, "scan": {}, "peers": [], "discovery": {}, "gatt": {}, "burst": {}, "events": []}
+
+
+class RowTests(unittest.TestCase):
+    def test_b1_passes_on_a_guest_without_bluetooth(self) -> None:
+        guest = FakeGuest(features="feature:android.hardware.wifi\n", states=[app_state(present=False, featureBluetooth=False, featureBluetoothLe=False)])
+        self.assertIn("no Bluetooth feature", runner.row_b1(make_session(guest)))
+
+    def test_b1_names_each_way_a_guest_has_bluetooth(self) -> None:
+        absent = app_state(present=False, featureBluetooth=False, featureBluetoothLe=False)
+        cases = [
+            (FakeGuest(features="feature:android.hardware.bluetooth_le\n", states=[absent]), "features"),
+            (FakeGuest(states=[app_state()]), "adapter"),
+        ]
+        guest = FakeGuest(states=[absent])
+        guest.services = "Service bluetooth_manager: found"
+        cases.append((guest, "bluetooth_manager"))
+        hal = FakeGuest(states=[absent])
+        hal.pids[runner.HAL_NAME] = 5
+        cases.append((hal, "HAL"))
+        for guest, word in cases:
+            with self.assertRaisesRegex(runner.Failure, word):
+                runner.row_b1(make_session(guest))
+
+    def test_b2_judges_the_time_the_state_the_log_and_the_opcodes(self) -> None:
+        guest = FakeGuest(states=[app_state()])
+        session = make_session(guest, FakePeers())
+        session.adapter_on_seconds = 12.0
+        with mock.patch.object(runner.Session, "new_fatals", return_value=[]):
+            detail = runner.row_b2(session)
+            self.assertIn("adapter ON 12 s", detail)
+            self.assertIn("isMultipleAdvertisementSupported False", detail)
+            session.adapter_on_seconds = None
+            with self.assertRaisesRegex(runner.Failure, "within 60 s"):
+                runner.row_b2(session)
+            session.adapter_on_seconds = 61.0
+            session.adapter_on_seconds = 12.0
+            session.peers = FakePeers(runner.ProbeStatus(unknown_opcodes=1, unknown_list=["0x2123"]))  # type: ignore[assignment]
+            with self.assertRaisesRegex(runner.Failure, "unknown opcodes"):
+                runner.row_b2(session)
+        session.peers = FakePeers()  # type: ignore[assignment]
+        with mock.patch.object(runner.Session, "new_fatals", return_value=["F libc: Fatal signal"]):
+            with self.assertRaisesRegex(runner.Failure, "fatal"):
+                runner.row_b2(session)
+        guest.states = [app_state(state=runner.STATE_OFF)]
+        with mock.patch.object(runner.Session, "new_fatals", return_value=[]):
+            with self.assertRaisesRegex(runner.Failure, "sees the adapter"):
+                runner.row_b2(session)
+
+    def test_b9_is_not_run_on_a_user_build(self) -> None:
+        with self.assertRaises(runner.NotRun):
+            runner.row_b9(make_session(FakeGuest(debuggable=False)))
+
+    def test_rows_are_reported_each_on_its_own(self) -> None:
+        def passes(session) -> str:
+            return "fine"
+
+        def fails(session) -> str:
+            raise runner.Failure("broken")
+
+        def skipped(session) -> str:
+            raise runner.NotRun("a user build")
+
+        session = make_session(FakeGuest(states=[app_state()]))
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            rows = runner.run_rows(session, (("B2", passes), ("B3", fails), ("B9", skipped)), None)
+        self.assertEqual([(row.name, row.status) for row in rows], [("B2", "passed"), ("B3", "failed"), ("B9", "not run")])
+        self.assertIn("B3 failed: broken", output.getvalue())
+        with contextlib.redirect_stdout(io.StringIO()):
+            only = runner.run_rows(session, (("B2", passes), ("B3", fails)), {"B2"})
+        self.assertEqual([row.name for row in only], ["B2"])
+
+    def test_a_step_says_which_part_failed(self) -> None:
+        def broken() -> None:
+            raise runner.Failure("no reply")
+
+        with self.assertRaisesRegex(runner.Failure, "service changed: no reply"):
+            runner.step("service changed", broken)
+        self.assertEqual(runner.step("fine", lambda: 5), 5)
+
+    def test_the_rows_of_each_mode(self) -> None:
+        self.assertEqual([name for name, _ in runner.ABSENT_ROWS], ["B1", "B11"])
+        names = [name for name, _ in runner.ON_ROWS]
+        self.assertEqual(sorted(names, key=lambda text: int(text[1:])), [f"B{n}" for n in range(2, 12)] + ["B13"])
+        # B10 replaces the probe host, so it runs after every row that reads the peripherals' addresses.
+        self.assertGreater(names.index("B10"), names.index("B13"))
+
+    def test_the_command_line(self) -> None:
+        parser = runner.build_parser()
+        options = parser.parse_args(["--probe-apk", "x.apk", "--mode", "absent", "--rows", "B1"])
+        self.assertEqual((options.mode, options.rows, options.boots), ("absent", "B1", 3))
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(runner.main(["--mode", "absent"]), 2)
+            with self.assertRaises(SystemExit):
+                parser.parse_args(["--mode", "other"])
+
+    def test_the_boot_argument_and_the_forward_are_the_halls(self) -> None:
+        self.assertEqual(runner.BLUETOOTH_ARGUMENT, "androidboot.kernarium.bluetooth=1")
+        self.assertEqual(runner.HAL_PORT, 5561)
+        text = (REPOSITORY / "android/lineage-24/overlay/bluetooth").rglob("*")
+        sources = "\n".join(path.read_text(errors="ignore") for path in text if path.is_file())
+        self.assertIn("5561", sources)
+
+
+if __name__ == "__main__":
+    unittest.main()

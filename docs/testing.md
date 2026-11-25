@@ -1873,6 +1873,28 @@ Android sees (devices, keys, axes), what comes back (rumble, lights, the
 drivers' feature requests), hot plug, the relay's recovery, and reports the
 guest's cost per report and the relay's memory. `android17-gamepad-runner`
 (tooling) runs its wire, controllers and parsers without a guest.
+`android-bluetooth` and `android-bluetooth-absent` (integration) register when
+`UML_ANDROID_BLUETOOTH_RELEASE` names a release that carries the Bluetooth HAL
+and `UML_ANDROID_BLUETOOTH_PROBE_APK` the probe application
+([`bluetooth/build-apk.sh`](../tests/integration/android/bluetooth/README.md)):
+the runner boots the release with `androidboot.kernarium.bluetooth=1` and a vsock
+forward to the HAL's stream, serves scripted peripherals with
+`andarium-bluetooth-probe` (built with `swift build` unless `--probe-binary` names
+it), and judges what the platform's own scanner and GATT client see: the adapter
+on soon after boot completed, scan records and a stable static random address,
+the attribute tree and its handle order, reads, writes, a burst of writes without
+response, a reliable write, descriptors, notifications, indications, service
+changes with rediscovery, the remote RSSI, a refused bond, a reconnect by
+`autoConnect`, classic discovery and a failing BR/EDR connect, Bluetooth switched
+off and on ten times, the Settings and Quick Settings surfaces, a screen that goes
+off with a subscription held, and the probe host's stream dropped and restarted.
+The absent test boots without the argument and checks that the guest has no
+Bluetooth feature, HAL process, `bluetooth_manager` or adapter. The rows that
+need a debuggable image (killing the HAL) are not run on a user build, and
+`--mode memory`, which measures the guest's cost with and without the argument,
+is run by hand. `android17-bluetooth-runner` (tooling) runs the runner's parsers
+and judgements, its model of the peripherals against the Swift that serves them,
+and the rows' reporting against a scripted guest.
 `android-sms-channel` and `android-sms-record` (integration) register when
 `UML_ANDROID_SMS_RELEASE` names the release and `UML_ANDROID_SMS_PROBE_APK` and
 `UML_ANDROID_SMS_VSOCKPROBE_DEX` the output of
