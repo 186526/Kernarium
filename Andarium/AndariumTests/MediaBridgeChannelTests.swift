@@ -230,6 +230,41 @@ struct MediaBridgeChannelTests {
         #expect(rig.channel.albumArt(id: 1) == nil)
     }
 
+    @Test func aCallOfARunThatEndedReachesNoToolAndAWaitingCommandEndsWithIt() async throws {
+        let rig = Rig()
+        // A call entered after its task was cancelled (the run ended while it waited) starts no tool.
+        let late = Task { () -> MediaReading in
+            while !Task.isCancelled { await Task.yield() }
+            return try await rig.channel.read()
+        }
+        late.cancel()
+        await #expect(throws: CancellationError.self) { _ = try await late.value }
+        #expect(rig.link.attempts == 0)
+        // A command that waits for its answer when the run ends is over at once and gives no result.
+        _ = try await rig.channel.read()
+        rig.pipe.feed(MediaBridgeGuestFrames.hello())
+        rig.pipe.feed(now())
+        var shown = false
+        for _ in 0..<400 where !shown {
+            if case .session(let session?) = try await rig.channel.read().outcome, session.package == package {
+                shown = true
+            } else {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+        }
+        try #require(shown)
+        let waiting = Task.detached { try await rig.channel.send(.pause, to: package) }
+        var written = false
+        for _ in 0..<1000 where !written {
+            written = rig.pipe.written.count == 1
+            if !written { try await Task.sleep(for: .milliseconds(5)) }
+        }
+        #expect(written)
+        waiting.cancel()
+        await #expect(throws: CancellationError.self) { _ = try await waiting.value }
+        #expect(rig.timers.pending == 0)
+    }
+
     @Test func aHostileStreamEndsAndTheChannelSaysNoMediaAndStaysQuiet() async throws {
         let rig = Rig()
         _ = try await rig.channel.read()

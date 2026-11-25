@@ -269,8 +269,14 @@ public final class MediaBridgeClient: MediaSource, @unchecked Sendable {
 
     // MARK: MediaSource
 
+    // The channel cancels the task of a call whose run ended (`MediaSource`):
+    // a call entered after that starts no tool and writes nothing, and a send
+    // that waits for its answer ends at once and delivers no result of the
+    // run that ended, which nobody is waiting for.
+
     public func read() async throws -> MediaReading {
-        lock.withLock {
+        try Task.checkCancellation()
+        return lock.withLock {
             wanted = true
             startIfAllowed()
             if model.hasReading { return model.reading }
@@ -280,6 +286,41 @@ public final class MediaBridgeClient: MediaSource, @unchecked Sendable {
     }
 
     public func send(_ op: AndroidMediaOp, to package: String) async throws -> MediaSendResult {
+        try Task.checkCancellation()
+        let slot = CancelSlot()
+        let result = await withTaskCancellationHandler {
+            await sendAwaiting(op, to: package, slot: slot)
+        } onCancel: {
+            slot.cancel { [weak self] id in self?.complete(id, .failed) }
+        }
+        try Task.checkCancellation()
+        return result
+    }
+
+    /// The command of a task that was cancelled, found by its id once it has one.
+    private final class CancelSlot: @unchecked Sendable {
+        private let lock = NSLock()
+        private var id: UInt32?
+        private var cancelled = false
+
+        /// The command has its id; true when the task was cancelled before.
+        func admit(_ id: UInt32) -> Bool {
+            lock.withLock {
+                self.id = id
+                return cancelled
+            }
+        }
+
+        func cancel(_ end: (UInt32) -> Void) {
+            let id = lock.withLock { () -> UInt32? in
+                cancelled = true
+                return self.id
+            }
+            if let id { end(id) }
+        }
+    }
+
+    private func sendAwaiting(_ op: AndroidMediaOp, to package: String, slot: CancelSlot) async -> MediaSendResult {
         await withCheckedContinuation { continuation in
             enum Plan {
                 case answer(MediaSendResult)
@@ -308,6 +349,9 @@ public final class MediaBridgeClient: MediaSource, @unchecked Sendable {
             case .answer(let result):
                 continuation.resume(returning: result)
             case .write(let pipe, let frame, let id, let mine):
+                // Cancelled before it had an id: the answer is given now, and the
+                // write that finds no command skips itself.
+                if slot.admit(id) { complete(id, .failed) }
                 writes.async { [weak self] in self?.transmit(frame, id: id, over: pipe, generation: mine) }
             }
         }

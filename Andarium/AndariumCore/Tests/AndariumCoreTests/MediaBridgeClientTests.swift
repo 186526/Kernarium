@@ -787,4 +787,60 @@ struct MediaBridgeClientTests {
         #expect(changes.count == atReset.count, "the client told its observer of a stream that was reset")
         client.reset()
     }
+
+    // MARK: Calls that belong to their run
+
+    @Test func aReadEnteredAfterItsTaskWasCancelledTouchesNoGuest() async throws {
+        let rig = Rig()
+        let task = Task { () -> MediaReading in
+            while !Task.isCancelled { await Task.yield() }
+            return try await rig.client.read()
+        }
+        task.cancel()
+        await #expect(throws: CancellationError.self) { _ = try await task.value }
+        // The tool was not started for a run that had ended.
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(rig.link.attempts == 0 && rig.client.streamsStarted == 0)
+        // A read of the run that stands starts it.
+        _ = try await rig.client.read()
+        #expect(waitFor { rig.link.attempts == 1 })
+    }
+
+    @Test func aSendEnteredAfterItsTaskWasCancelledWritesNothing() async throws {
+        let rig = Rig()
+        try await rig.goLive()
+        let task = Task { () -> MediaSendResult in
+            while !Task.isCancelled { await Task.yield() }
+            return try await rig.client.send(.pause, to: package)
+        }
+        task.cancel()
+        await #expect(throws: CancellationError.self) { _ = try await task.value }
+        #expect(rig.pipe.written.isEmpty)
+    }
+
+    @Test func aSendCancelledWhileItWaitsForItsAnswerEndsAtOnceAndDeliversNothing() async throws {
+        let rig = Rig()
+        try await rig.goLive()
+        let task = Task { try await rig.client.send(.pause, to: package) }
+        #expect(waitFor { rig.pipe.written.count == 1 })
+        #expect(rig.timers.pending >= 1)
+        task.cancel()
+        // It ends at once, not after the five seconds of the answer, and it throws: a result of the
+        // run that ended is delivered to nobody.
+        await #expect(throws: CancellationError.self) { _ = try await task.value }
+        #expect(rig.timers.pending == 0, "the answer's timer of a command nobody waits for is still armed")
+        // The answer that comes late is ignored, and the stream goes on.
+        let pipe = rig.pipe
+        pipe.feed(MediaBridgeGuestFrames.frame(type: 0x04, payload: Data([1, 0, 0, 0, 0])))
+        rig.pipe.feed(MediaBridgeGuestFrames.now(playing(serial: 1, title: "After")))
+        var title: String?
+        for _ in 0..<400 where title != "After" {
+            title = try await rig.session()?.title
+            if title != "After" {
+                rig.timers.advance(by: 0.25)
+                try await Task.sleep(for: .milliseconds(5))
+            }
+        }
+        #expect(title == "After")
+    }
 }
