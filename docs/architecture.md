@@ -1153,9 +1153,10 @@ From the host's hold on a guest confirmed asleep to its resume the output
 behaves as paused; the runtime's one participant (see the hold below) begins
 and ends that hold, and the hold is accepted only when the device's thread is
 outside every call and has acknowledged it. The
-events are the stream's start, stop and release, a minute of digital silence and
-the sound that ends it; they come in order on the sound thread, and the loader
-queues each, at most 32, to the main queue. `get_audio_activity` reads the state
+events are the stream's start, stop and release, a minute of digital silence
+(or of a running stream given nothing) and the sound that ends it; they come in
+order on the sound thread, and the loader queues each, at most 32, to the main
+queue. `get_audio_activity` reads the state
 they leave. The application observes the interruptions of
 the session and the loss of the route from iOS itself. Neither mode opens or closes the microphone, which the
 application closes through `set_microphone`.
