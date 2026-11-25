@@ -16,9 +16,9 @@ import pathlib
 
 STUBS = {
     'android/content/Context.java':
-        'package android.content; public abstract class Context { public abstract String getPackageName(); public String getOpPackageName(){return null;} }',
+        'package android.content; public abstract class Context { public abstract String getPackageName(); public String getOpPackageName(){return null;} public abstract Object getSystemService(String name); public final <T> T getSystemService(Class<T> c){return null;} }',
     'android/content/ContextWrapper.java':
-        'package android.content; public class ContextWrapper extends Context { public ContextWrapper(Context base){} public String getPackageName(){return null;} }',
+        'package android.content; public class ContextWrapper extends Context { public ContextWrapper(Context base){} public String getPackageName(){return null;} public Object getSystemService(String name){return null;} }',
     'android/graphics/Bitmap.java':
         'package android.graphics; public final class Bitmap { public enum Config { ALPHA_8, ARGB_8888, HARDWARE } public Config getConfig(){return null;} public int getWidth(){return 0;} public int getHeight(){return 0;} public void getPixels(int[] p, int o, int s, int x, int y, int w, int h){} }',
     'android/media/AudioAttributes.java':
@@ -40,8 +40,12 @@ STUBS = {
         ' public interface OnActiveSessionsChangedListener { void onActiveSessionsChanged(java.util.List<MediaController> controllers); }\n'
         ' public interface OnMediaKeyEventSessionChangedListener { void onMediaKeyEventSessionChanged(String packageName, MediaSession.Token sessionToken); }\n'
         ' public MediaSessionManager(android.content.Context c){} public java.util.List<MediaController> getActiveSessions(android.content.ComponentName n){return null;} public MediaSession.Token getMediaKeyEventSession(){return null;}\n'
-        ' public void addOnActiveSessionsChangedListener(OnActiveSessionsChangedListener l, android.content.ComponentName n, java.util.concurrent.Executor e){}\n'
+        ' public void addOnActiveSessionsChangedListener(OnActiveSessionsChangedListener l, android.content.ComponentName n, android.os.Handler h){}\n'
         ' public void addOnMediaKeyEventSessionChangedListener(java.util.concurrent.Executor e, OnMediaKeyEventSessionChangedListener l){} }',
+    'android/media/MediaServiceManager.java':
+        'package android.media; public class MediaServiceManager { public MediaServiceManager(){} }',
+    'android/media/MediaFrameworkPlatformInitializer.java':
+        'package android.media; public class MediaFrameworkPlatformInitializer { private MediaFrameworkPlatformInitializer(){} public static void setMediaServiceManager(MediaServiceManager m){} }',
     'android/content/ComponentName.java':
         'package android.content; public class ComponentName { }',
     'android/os/Handler.java':

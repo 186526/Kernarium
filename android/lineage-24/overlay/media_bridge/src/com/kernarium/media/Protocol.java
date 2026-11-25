@@ -75,8 +75,6 @@ final class Protocol {
     static final long ARTWORK_BYTES_PER_MINUTE = 4L * 1024 * 1024;
     /** The most commands the tool carries out in any second; the rest get STATUS_FAILED. */
     static final int COMMANDS_PER_SECOND = 8;
-    /** While the session plays the tool reads it again this often, though nothing called back. */
-    static final long REREAD_PLAYING_MS = 10_000;
     /** A position further than this from where the last NOW said it would be is a seek. */
     static final long SEEK_TOLERANCE_MS = 2000;
     /** The most milliseconds that a position is carried forward from the session's own update time. */

@@ -26,7 +26,6 @@ public final class BridgeTest {
         start();
         pacing();
         changes();
-        rereads();
         absence();
         artwork();
         artworkBudget();
@@ -55,12 +54,12 @@ public final class BridgeTest {
         Check.equal("1000", now.get("position"), "position as read");
         Check.equal("200000", now.get("duration"), "duration");
         Check.equal("0", now.get("artwork"), "no artwork");
-        Check.equal(0L, next - 10_000, "a playing session is read again in 10 s");
+        Check.equal(Bridge.NEVER, next, "a playing session sets no timer: its changes call back");
         Check.equal(1, platform.reads, "one read");
-        Check.equal(10_000L, bridge.step(1), "nothing but the reread is due");
+        Check.equal(Bridge.NEVER, bridge.step(1), "nothing is due");
         Check.equal(1, sink.frames.size() - 1, "nothing more was written");
 
-        // A session that is not playing needs no timer: a silent guest is not woken for this.
+        // Nor does a session that is not playing: a silent guest is not woken for this.
         Fakes.Platform quiet = new Fakes.Platform();
         Fakes.Sink quietSink = new Fakes.Sink();
         Bridge quietBridge = bridge(quiet, quietSink);
@@ -129,7 +128,7 @@ public final class BridgeTest {
         platform.current = Fakes.snapshot(3, 10_000, "Song");
         bridge.step(0);
         sink.clear();
-        // The playback goes on as it said: no NOW at 5 s, 10 s, 15 s (a reread each time).
+        // The playback goes on as it said: no NOW at 5 s, 10 s, 15 s (a poke each time).
         long time = 0;
         for (int i = 1; i <= 3; i++) {
             time = i * 5000;
@@ -199,25 +198,6 @@ public final class BridgeTest {
             Check.equal(1, eachSink.frames.size(), "a change of field " + i + " is sent");
             when += 1000;
         }
-    }
-
-    /** While the session plays it is read again every 10 s, though nothing called back. */
-    private static void rereads() throws Exception {
-        Fakes.Platform platform = new Fakes.Platform();
-        Fakes.Sink sink = new Fakes.Sink();
-        Bridge bridge = bridge(platform, sink);
-        platform.current = Fakes.snapshot(3, 0, "Song");
-        long wake = bridge.step(1000);
-        Check.equal(11_000L, wake, "10 s after the read");
-        Check.equal(1, platform.reads, "one read so far");
-        wake = bridge.step(5000);
-        Check.equal(11_000L, wake, "an early step changes nothing");
-        Check.equal(1, platform.reads, "and reads nothing");
-        platform.current = Fakes.snapshot(2, 10_000, "Song");
-        wake = bridge.step(11_000);
-        Check.equal(2, platform.reads, "the timer reads");
-        Check.equal(3, sink.frames.size(), "and the pause it found is sent (HELLO, NOW, NOW)");
-        Check.equal(Bridge.NEVER, wake, "a pause ends the timer");
     }
 
     /** A session that goes is one NOW with present 0, and no more until another comes. */

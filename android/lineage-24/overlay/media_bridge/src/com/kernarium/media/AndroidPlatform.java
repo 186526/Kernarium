@@ -5,7 +5,9 @@ import android.content.Context;
 import android.content.ContextWrapper;
 import android.graphics.Bitmap;
 import android.media.AudioAttributes;
+import android.media.MediaFrameworkPlatformInitializer;
 import android.media.MediaMetadata;
+import android.media.MediaServiceManager;
 import android.media.session.MediaController;
 import android.media.session.MediaSession;
 import android.media.session.MediaSessionManager;
@@ -24,9 +26,13 @@ import java.util.concurrent.Executor;
 /**
  * {@link Bridge.Platform} on Android, for a process that runs as the adb shell user: the media
  * session manager and a controller per session, with the permission the shell user holds
- * ({@code MEDIA_CONTENT_CONTROL}). Nothing here opens a file or a socket, writes a setting or a
- * property, or holds a wake lock; the only way out is the binder calls of the session service and
- * of the sessions themselves.
+ * ({@code MEDIA_CONTENT_CONTROL}, which the session service checks by the caller's uid). Nothing
+ * here opens a file or a socket, writes a setting or a property, or holds a wake lock; the only
+ * way out is the binder calls of the session service and of the sessions themselves.
+ *
+ * <p>Every change of a session reaches the tool as a callback (the list of sessions, the media key
+ * session, and a session's state, metadata, audio info and end), and a session is watched before it
+ * is first read, so the tool needs no timer of its own.
  */
 final class AndroidPlatform implements Bridge.Platform {
     /** The package that owns the shell user's uid: the name the session service sees for a caller. */
@@ -50,10 +56,19 @@ final class AndroidPlatform implements Bridge.Platform {
         }
     }
 
-    /** The context the session classes ask for: only the package name of the caller is ever read. */
+    /**
+     * The context the session classes ask for. They read the caller's package name (the session
+     * service lets the shell uid use any name, and this is its own) and, in the manager's
+     * constructor only, the communication service, which only creating a session uses.
+     */
     private static final class ShellContext extends ContextWrapper {
         ShellContext() {
             super(null);
+        }
+
+        @Override
+        public Object getSystemService(String name) {
+            return null;
         }
 
         @Override
@@ -75,13 +90,16 @@ final class AndroidPlatform implements Bridge.Platform {
 
     AndroidPlatform(Wake wake) throws Exception {
         this.wake = wake;
+        // The manager takes the session service from this initializer, which a zygote child gets from
+        // ActivityThread and a tool that app_process starts does not get from anywhere. Once per process.
+        MediaFrameworkPlatformInitializer.setMediaServiceManager(new MediaServiceManager());
         HandlerThread thread = new HandlerThread("kernarium_media");
         thread.setDaemon(true);
         thread.start();
         handler = new Handler(thread.getLooper());
         executor = handler::post;
         manager = new MediaSessionManager(new ShellContext());
-        manager.addOnActiveSessionsChangedListener(controllers -> wake.poke(), null, executor);
+        manager.addOnActiveSessionsChangedListener(controllers -> wake.poke(), null, handler);
         manager.addOnMediaKeyEventSessionChangedListener(executor, (packageName, token) -> wake.poke());
     }
 

@@ -77,7 +77,6 @@ final class Bridge {
     private boolean started;
     private boolean dirty;
     private long lastReadAt = -1;
-    private long rereadAt = NEVER;
     private long retryAt = NEVER;
     private long artworkRetryAt = NEVER;
     private int failures;
@@ -120,7 +119,7 @@ final class Bridge {
             sink.write(Frames.hello(version));
             dirty = true;
         }
-        boolean wanted = dirty || now >= rereadAt || now >= retryAt || now >= artworkRetryAt;
+        boolean wanted = dirty || now >= retryAt || now >= artworkRetryAt;
         if (wanted) {
             long due = lastReadAt < 0 ? now : lastReadAt + Protocol.MIN_INTERVAL_MS;
             if (now < due) {
@@ -128,13 +127,12 @@ final class Bridge {
             }
             readAndSend(now);
         }
-        return Math.min(rereadAt, Math.min(retryAt, artworkRetryAt));
+        return Math.min(retryAt, artworkRetryAt);
     }
 
     private void readAndSend(long now) throws IOException, FatalException {
         lastReadAt = now;
         dirty = false;
-        rereadAt = NEVER;
         retryAt = NEVER;
         artworkRetryAt = NEVER;
         Snapshot snapshot;
@@ -158,9 +156,6 @@ final class Bridge {
                 sentArtworkId = 0;
             }
             return;
-        }
-        if (snapshot.isPlaying()) {
-            rereadAt = now + Protocol.REREAD_PLAYING_MS;
         }
         Artwork artwork = snapshot.artworkKey == null ? null : artworkFor(snapshot.artworkKey);
         long artworkId = artwork == null ? 0 : artwork.id;

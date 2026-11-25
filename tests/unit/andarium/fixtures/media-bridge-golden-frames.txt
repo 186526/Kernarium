@@ -63,10 +63,9 @@
 # Rates. The tool reads the platform and writes a NOW at most every 250 ms (four a second), and only when the host
 # would learn something: a change of a field, or a position more than 2 s from where the last NOW said it would be. It
 # writes an ARTWORK at most once in 1000 ms and at most 4194304 payload bytes in any 60 s, and only before the first NOW that
-# names its id; the NOW of a picture that has to wait names no picture, and the host shows the application's icon. While the
-# session plays, the tool reads it again every 10 s whether or not anything called back. It carries out at most 8
-# commands in a second. The host applies at most four NOW a second (the newest wins), takes at most one ARTWORK a
-# second and 4 MiB a minute, and shows the application's icon for 60 s after it refused a picture.
+# names its id; the NOW of a picture that has to wait names no picture, and the host shows the application's icon. It
+# carries out at most 8 commands in a second. The host applies at most four NOW a second (the newest wins), takes at
+# most one ARTWORK a second and 4 MiB a minute, and shows the application's icon for 60 s after it refused a picture.
 # The tool reads no source picture of more than 4194304 pixels or with a side over 4096; such a source is no picture.
 # Order. An ARTWORK comes right before the NOW that names it. The host keeps the last ARTWORK it took until the stream
 # ends: a NOW whose artwork id is that ARTWORK's names it, and any other id names no picture. The serial counts the NOW

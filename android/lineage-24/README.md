@@ -1327,8 +1327,8 @@ sets `ro.kernarium.media_bridge=1`, which the release manifest records as
   the whole state of that session (package, state, position, speed, actions, audio
   usage and content type, local or remote playback, title, artist, album, duration
   and the picture's id) and is written only when the host would learn something. The
-  position is the session's own, carried forward to the time of the frame, and the
-  tool reads a playing session again every 10 s whether or not anything called back.
+  position is the session's own, carried forward to the time of the frame, so the
+  tool needs no timer while a session plays: every change of a session is called back.
 - **Picture.** The session's bitmap is read when it has pixels (a hardware bitmap
   has none), scaled down with a box filter to at most 512 by 512, and written as
   straight RGBA with an id of the picture's own; a session without a usable picture,
