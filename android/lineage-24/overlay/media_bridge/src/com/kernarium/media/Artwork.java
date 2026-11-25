@@ -17,14 +17,33 @@ final class Artwork {
     final int width;
     final int height;
     final byte[] rgba;
-    /** From the first four bytes of a SHA-256 of the size and the pixels; never 0. */
+    /** The SHA-256 of the size and the pixels: what two pictures have in common when they are the same. */
+    final byte[] digest;
+    /** From the first four bytes of the digest; never 0. Two pictures can have one id: the digest tells them apart. */
     final long id;
 
     private Artwork(int width, int height, byte[] rgba) {
         this.width = width;
         this.height = height;
         this.rgba = rgba;
-        this.id = idOf(width, height, rgba);
+        this.digest = digestOf(width, height, rgba);
+        this.id = idOfDigest(digest);
+    }
+
+    /**
+     * An id for this picture that is not {@code held}, the id of the picture the host has: the first four bytes
+     * of the digest, else the next four, and so on, else the id after {@code held}. The id that goes on the wire
+     * names a picture only among the pictures the host has had, so a picture whose id is the one the host holds
+     * must go by another, or the host would take its NOW for the picture it holds.
+     */
+    long idAvoiding(long held) {
+        for (int at = 0; at + 4 <= digest.length; at += 4) {
+            long candidate = idAt(digest, at);
+            if (candidate != held) {
+                return candidate;
+            }
+        }
+        return held == 0xFFFFFFFFL ? 1 : held + 1;
     }
 
     /** The ARTWORK payload's length. */
@@ -91,13 +110,13 @@ final class Artwork {
         return new Artwork(ow, oh, out);
     }
 
-    private static long idOf(int width, int height, byte[] rgba) {
+    private static byte[] digestOf(int width, int height, byte[] rgba) {
         try {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
             digest.update(ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN)
                     .putShort((short) width).putShort((short) height).array());
             digest.update(rgba);
-            return idOfDigest(digest.digest());
+            return digest.digest();
         } catch (NoSuchAlgorithmException problem) {
             throw new IllegalStateException(problem);
         }
@@ -105,7 +124,11 @@ final class Artwork {
 
     /** The first four bytes of the digest, little endian; 1 where they are 0, because 0 means no picture. */
     static long idOfDigest(byte[] digest) {
-        long id = ByteBuffer.wrap(digest).order(ByteOrder.LITTLE_ENDIAN).getInt() & 0xFFFFFFFFL;
+        return idAt(digest, 0);
+    }
+
+    private static long idAt(byte[] digest, int at) {
+        long id = ByteBuffer.wrap(digest, at, 4).order(ByteOrder.LITTLE_ENDIAN).getInt() & 0xFFFFFFFFL;
         return id == 0 ? 1 : id;
     }
 }

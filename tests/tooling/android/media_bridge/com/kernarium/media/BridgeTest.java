@@ -36,6 +36,7 @@ public final class BridgeTest {
         absence();
         artwork();
         artworkBudget();
+        pictureIdentity();
         artworkFailures();
         commands();
         commandRate();
@@ -342,6 +343,50 @@ public final class BridgeTest {
         }
         Check.isTrue(times.get(0) == 0 && times.get(1) == 1000 && times.get(2) == 2000, "the first three go at once, a second apart: " + times);
         Check.equal(60_000L, (long) times.get(3), "the fourth waits until the first leaves the minute: " + times);
+    }
+
+    /**
+     * Two pictures of one id are two pictures: 0xFF00841A and 0xFF009910 (opaque, 1 by 1) have the same first four bytes
+     * of their digest. A NOW that names the id the host holds would show the host the picture it holds, so the second
+     * goes by another id, and an ARTWORK is sent for it.
+     */
+    private static void pictureIdentity() throws Exception {
+        Object a = new Object();
+        Object b = new Object();
+        Fakes.Platform platform = new Fakes.Platform();
+        platform.pictures.put(a, Fakes.solid(1, 1, 0xFF00841A));
+        platform.pictures.put(b, Fakes.solid(1, 1, 0xFF009910));
+        Artwork first = Artwork.from(platform.pictures.get(a));
+        Artwork second = Artwork.from(platform.pictures.get(b));
+        Check.equal(first.id, second.id, "the two pictures have one id");
+        Check.isTrue(!java.util.Arrays.equals(first.digest, second.digest), "and two digests");
+        Fakes.Sink sink = new Fakes.Sink();
+        Bridge bridge = bridge(platform, sink);
+        platform.current = Fakes.withKey(Fakes.snapshot(3, 0, "Song"), a);
+        bridge.step(0);
+        Check.equal(Arrays.asList(HELLO, ARTWORK, NOW), sink.types(), "the first picture goes out");
+        String held = sink.decoded(1).get("id");
+        Check.equal(String.valueOf(first.id), held, "by the id of its digest");
+        sink.clear();
+        platform.current = Fakes.withKey(Fakes.snapshot(3, 0, "Song 2"), b);
+        bridge.poke();
+        bridge.step(2000);
+        Check.equal(Arrays.asList(ARTWORK, NOW), sink.types(), "the other picture goes out too");
+        String other = sink.decoded(0).get("id");
+        Check.isTrue(!other.equals(held), "by an id that the host does not hold: " + other);
+        Check.equal(other, sink.decoded(1).get("artwork"), "which its NOW names");
+        sink.clear();
+        platform.current = Fakes.withKey(Fakes.snapshot(3, 0, "Song 3"), b);
+        bridge.poke();
+        bridge.step(2500);
+        Check.equal(Arrays.asList(NOW), sink.types(), "the picture that the host holds is not sent again");
+        Check.equal(other, sink.decoded(0).get("artwork"), "and its NOW names the id it was sent by");
+        sink.clear();
+        platform.current = Fakes.withKey(Fakes.snapshot(3, 0, "Song 4"), a);
+        bridge.poke();
+        bridge.step(3500);
+        Check.equal(Arrays.asList(ARTWORK, NOW), sink.types(), "the first picture again is sent again");
+        Check.isTrue(!sink.decoded(0).get("id").equals(other), "by an id other than the one the host holds");
     }
 
     /** A picture that cannot be read, or is not worth reading, is no picture; it is not tried again. */

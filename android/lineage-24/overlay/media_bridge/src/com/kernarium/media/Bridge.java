@@ -3,6 +3,7 @@ package com.kernarium.media;
 
 import java.io.IOException;
 import java.util.ArrayDeque;
+import java.util.Arrays;
 
 /**
  * What the tool does with the platform's media sessions and the host's commands, as a machine
@@ -102,7 +103,9 @@ final class Bridge {
 
     private Object cachedKey;
     private Artwork cachedArtwork;
+    /** The id and the digest of the picture the host holds, the last ARTWORK written; 0 and null before the first. */
     private long lastArtworkId;
+    private byte[] heldDigest;
     private long lastArtworkAt = -1;
     private final ArrayDeque<long[]> artworkWindow = new ArrayDeque<>();
 
@@ -190,9 +193,13 @@ final class Bridge {
         Artwork artwork = snapshot.artworkKey == null ? null : artworkFor(snapshot.artworkKey);
         // The picture's conversion took the time it took: what may be written is judged by the time now.
         long at = sample(start);
-        long artworkId = artwork == null ? 0 : artwork.id;
+        long artworkId = 0;
         boolean sendArtwork = false;
-        if (artworkId != 0 && artworkId != lastArtworkId) {
+        if (artwork != null && Arrays.equals(artwork.digest, heldDigest)) {
+            artworkId = lastArtworkId;
+        } else if (artwork != null) {
+            // The picture is not the one the host holds, though its id may be: it goes by an id the host does not hold.
+            artworkId = artwork.idAvoiding(lastArtworkId);
             long allowedAt = artworkAllowedAt(at, artwork.payloadBytes());
             if (allowedAt <= at) {
                 sendArtwork = true;
@@ -206,8 +213,9 @@ final class Bridge {
             return;
         }
         if (sendArtwork) {
-            sink.write(Frames.artwork(artwork.id, artwork.width, artwork.height, artwork.rgba));
-            lastArtworkId = artwork.id;
+            sink.write(Frames.artwork(artworkId, artwork.width, artwork.height, artwork.rgba));
+            lastArtworkId = artworkId;
+            heldDigest = artwork.digest;
             lastArtworkAt = sample(at);
             artworkWindow.addLast(new long[] {lastArtworkAt, artwork.payloadBytes()});
         }
