@@ -11,8 +11,9 @@ Bluetooth LE controller (androidboot.kernarium.bluetooth=1,
 ro.boot.kernarium.bluetooth in the guest). A guest booted without it
 declares neither feature and starts no Bluetooth. As for the compass,
 read one more permission directory of the vendor partition,
-kernarium_bluetooth, when that property is true; nothing else declares
-the two features.
+kernarium_bluetooth, when that property is exactly 1, as the init
+actions that start the HAL and set the stack up read it; nothing else
+declares the two features.
 
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
@@ -20,7 +21,7 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  1 file changed, 10 insertions(+)
 
 diff --git a/services/core/java/com/android/server/SystemConfig.java b/services/core/java/com/android/server/SystemConfig.java
-index 6a95bf51daf3745c3e16bcf160e5c897b13fc61d..b004399499bf6c5bb89f69b48d7ed5cd906438c3 100644
+index 6a95bf51daf3745c3e16bcf160e5c897b13fc61d..e8f5b2377fa295a8046c1396c6a4d56829b916ba 100644
 --- a/services/core/java/com/android/server/SystemConfig.java
 +++ b/services/core/java/com/android/server/SystemConfig.java
 @@ -757,6 +757,16 @@ public class SystemConfig {
@@ -31,7 +32,7 @@ index 6a95bf51daf3745c3e16bcf160e5c897b13fc61d..b004399499bf6c5bb89f69b48d7ed5cd
 +        // shares a Bluetooth LE controller. Only then does the product have Bluetooth, so its
 +        // two features are declared in a directory of their own, which nothing else reads, and
 +        // the system server starts the Bluetooth service for that declaration alone.
-+        if (SystemProperties.getBoolean("ro.boot.kernarium.bluetooth", false)) {
++        if ("1".equals(SystemProperties.get("ro.boot.kernarium.bluetooth"))) {
 +            readPermissions(parser, Environment.buildPath(
 +                    Environment.getVendorDirectory(), "etc", "permissions", "kernarium_bluetooth"),
 +                    vendorPermissionFlag);

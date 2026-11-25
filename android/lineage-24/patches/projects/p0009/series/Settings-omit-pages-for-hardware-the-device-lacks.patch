@@ -17,7 +17,7 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  1 file changed, 6 insertions(+)
 
 diff --git a/AndroidManifest.xml b/AndroidManifest.xml
-index eea6ef3c21641de0e66995f796b8cf4af830a6fc..5b994877f1ec87d1aba7bd73bf8f8f4efcd6c6d2 100644
+index 904d33195fe732516f090396600d0633fedbe89f..a7db1f86b4e6158969aa42edae771a0909f10617 100644
 --- a/AndroidManifest.xml
 +++ b/AndroidManifest.xml
 @@ -315,6 +315,7 @@
@@ -36,7 +36,7 @@ index eea6ef3c21641de0e66995f796b8cf4af830a6fc..5b994877f1ec87d1aba7bd73bf8f8f4e
                  android:label="@string/apn_settings"
                  android:exported="true"
                  android:configChanges="orientation|keyboardHidden|screenSize">
-@@ -806,6 +808,7 @@
+@@ -807,6 +809,7 @@
          </activity-alias>
  
          <activity android:name="Settings$FaceSettingsActivity"
@@ -44,7 +44,7 @@ index eea6ef3c21641de0e66995f796b8cf4af830a6fc..5b994877f1ec87d1aba7bd73bf8f8f4e
              android:label="@string/security_settings_face_preference_title"
              android:exported="true"
              android:enableOnBackInvokedCallback="false"
-@@ -835,6 +838,7 @@
+@@ -836,6 +839,7 @@
          </activity>
  
          <activity android:name="Settings$FingerprintSettingsActivity"
@@ -52,7 +52,7 @@ index eea6ef3c21641de0e66995f796b8cf4af830a6fc..5b994877f1ec87d1aba7bd73bf8f8f4e
                    android:label="@string/security_settings_fingerprint_preference_title"
                    android:exported="true"
                    android:enableOnBackInvokedCallback="false"
-@@ -3671,6 +3675,7 @@
+@@ -3672,6 +3676,7 @@
          </activity>
  
          <activity android:name=".Settings$UsbDetailsActivity"
@@ -60,7 +60,7 @@ index eea6ef3c21641de0e66995f796b8cf4af830a6fc..5b994877f1ec87d1aba7bd73bf8f8f4e
                    android:excludeFromRecents="true"
                    android:permission="android.permission.MANAGE_USB"
                    android:exported="true">
-@@ -5665,6 +5670,7 @@
+@@ -5658,6 +5663,7 @@
  
          <activity
              android:name="Settings$WifiCallingDisclaimerActivity"
