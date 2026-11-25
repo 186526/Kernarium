@@ -191,7 +191,8 @@ final class AttServer {
     private var notifyQueue: [NotifyOperation] = []
     private var notifyOut: [AttributeID: NotifyOperation] = [:]
     private var current: Current?
-    private var queue: [[UInt8]] = []
+    /// The requests that wait for the one in service, with the time each was received: its 30 seconds run from there.
+    private var queue: [(pdu: [UInt8], received: UInt64)] = []
     private var queueDrops = DropWindow(
         limit: BluetoothLimits.attQueueDropsBeforeDisconnect, window: BluetoothLimits.attQueueDropWindow)
     private var cache = ReadCache()
@@ -214,7 +215,7 @@ final class AttServer {
     /// What the server holds, by its own count.
     var memoryUse: Int {
         (table?.memoryUse ?? 0) + cache.bytes + preparedBytes + prepared.count * 48 + writeBytes + writes.count * 48
-            + queue.reduce(0) { $0 + $1.count + 24 } + queuedIndications.reduce(0) { $0 + $1.count + 24 } + cccd.count * 48
+            + queue.reduce(0) { $0 + $1.pdu.count + 32 } + queuedIndications.reduce(0) { $0 + $1.count + 24 } + cccd.count * 48
             + notifying.count * 96 + carried.count * 96 + (notifyQueue.count + notifyOut.count) * 96 + (current?.request.count ?? 0)
             + 512
     }
@@ -222,38 +223,36 @@ final class AttServer {
     /// The oldest write without response waits for the radio at most as long as a radio transaction.
     private var heldWriteDeadline: UInt64? { writes.first.map { $0.since &+ BluetoothLimits.attTransaction } }
 
+    /// When the oldest request that waits for the one in service is due: its 30 seconds run from its receipt.
+    private var queuedDeadline: UInt64? { queue.first.map { $0.received &+ BluetoothLimits.attTransaction } }
+
     var nextDeadline: UInt64? {
-        [discoveryDeadline, current?.deadline, outstandingIndication?.deadline, heldWriteDeadline].compactMap { $0 }.min()
+        [discoveryDeadline, current?.deadline, queuedDeadline, outstandingIndication?.deadline, heldWriteDeadline]
+            .compactMap { $0 }.min()
     }
 
     func tick() { expire() }
 
-    /// Looks at every deadline: a discovery that is over its 20 seconds fails, and a guest request that is over its
-    /// 30 (however many radio operations served it), an indication that was not confirmed in 30 and a write
-    /// without response that waited 30 for the radio end the link, which returns the credits it held. It runs at
-    /// `tick` and whenever an answer or a confirmation is about to be accepted, so a late one is a timeout.
-    /// True when it ended the link.
+    /// Looks at every deadline: a guest request that is over its 30 seconds (from its receipt, whether it waited or was
+    /// served, however many radio operations served it), an indication that was not confirmed in 30 and a write without
+    /// response that waited 30 for the radio end the link, which returns the credits it held; a discovery that is over
+    /// its 20 seconds fails. The deadlines that end the link are judged first: no other expiry answers or clears a
+    /// request that is over its own. It runs at `tick` and whenever an answer or a confirmation is about to be accepted,
+    /// so a late one is a timeout. True when it ended the link.
     @discardableResult
     private func expire() -> Bool {
         let now = clock()
+        // ATT's transaction timeout, which ends the bearer: the radio never answered the guest's request in time.
+        let due = [current?.deadline, queuedDeadline, outstandingIndication?.deadline, heldWriteDeadline]
+        if due.contains(where: { $0.map { now >= $0 } ?? false }) {
+            host.attDisconnect()
+            return true
+        }
         if let deadline = discoveryDeadline, now >= deadline {
             discoveryDeadline = nil
             discoveryOperation = nil
             discoverAgain = false
             discoveryFailed(.other)
-        }
-        // ATT's transaction timeout, which ends the bearer: the radio never answered the guest's request in time.
-        if let deadline = current?.deadline, now >= deadline {
-            host.attDisconnect()
-            return true
-        }
-        if let deadline = outstandingIndication?.deadline, now >= deadline {
-            host.attDisconnect()
-            return true
-        }
-        if let deadline = heldWriteDeadline, now >= deadline {
-            host.attDisconnect()
-            return true
         }
         return false
     }
@@ -287,28 +286,34 @@ final class AttServer {
 
     private func request(_ pdu: [UInt8]) {
         stats.value.attRequests += 1
-        guard current != nil else { return begin(pdu) }
+        let received = clock()
+        guard current != nil else { return begin(pdu, received: received) }
         guard queue.count < BluetoothLimits.queuedAttRequests else {
             stats.value.attRequestsDropped += 1
-            if queueDrops.note(clock()) { host.attDisconnect() }
+            if queueDrops.note(received) { host.attDisconnect() }
             return
         }
-        queue.append(pdu)
+        queue.append((pdu, received))
     }
 
     /// The response was taken by the controller: the next request starts.
     func responseTaken() {
         guard let step = current?.step, case .responding = step else { return }
         current = nil
-        while current == nil, !queue.isEmpty { begin(queue.removeFirst()) }
+        // What waited past its 30 seconds ends the link instead of starting.
+        if expire() { return }
+        while current == nil, !queue.isEmpty {
+            let next = queue.removeFirst()
+            begin(next.pdu, received: next.received)
+        }
     }
 
     // MARK: Requests
 
-    private func begin(_ pdu: [UInt8]) {
+    private func begin(_ pdu: [UInt8], received: UInt64) {
         let opcode = pdu[0]
-        // One deadline for the whole request, set when it starts: no step restarts it.
-        current = Current(request: pdu, step: .responding, deadline: clock() &+ BluetoothLimits.attTransaction)
+        // One deadline for the whole request, 30 seconds from its receipt: no step restarts it, and waiting does not stop it.
+        current = Current(request: pdu, step: .responding, deadline: received &+ BluetoothLimits.attTransaction)
         guard pdu.count <= mtu || opcode == 0x02 else { return fail(opcode, 0, 0x04) }
         if opcode != 0x02, table == nil || discoveryDeadline != nil || !notifyIdle { return waitForTable() }
         dispatch(pdu)

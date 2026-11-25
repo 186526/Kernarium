@@ -669,6 +669,37 @@ struct BluetoothAttServerTests {
         #expect(BridgeRig.disconnections(rig.takeEvents()).map(\.1) == [0x08])
     }
 
+    @Test func aRequestsThirtySecondsRunFromItsReceiptWhileItWaitsBehindAnother() {
+        let (rig, link, _) = box()
+        discover(rig, link)
+        let second = BluetoothLimits.nanosecondsPerSecond
+        rig.radio.latency = 29 * second
+        rig.sendPDU(link.handle, channel: 4, [0x0a] + rig.le(Box.readable))
+        rig.advance(milliseconds: 1_000)
+        // Received at 1 s, behind a read the radio answers at 29 s; its own read would take 40 s.
+        rig.sendPDU(link.handle, channel: 4, [0x0a] + rig.le(Box.readable))
+        rig.radio.latency = 40 * second
+        for _ in 0..<29 { rig.advance(milliseconds: 1_000) }
+        #expect(rig.take(link.handle).count == 1)
+        #expect(rig.bridge.linkCount == 1)
+        // Thirty seconds after its receipt the link ends, not thirty after the first answer.
+        rig.advance(milliseconds: 2_000)
+        #expect(rig.bridge.linkCount == 0)
+        #expect(BridgeRig.disconnections(rig.takeEvents()).map(\.1) == [0x08])
+    }
+
+    @Test func aDiscoveryThatExpiresWithTheGuestsDeadlineDoesNotClearIt() {
+        let (rig, link, _) = box()
+        rig.radio.latency = 3600 * BluetoothLimits.nanosecondsPerSecond
+        rig.sendPDU(link.handle, channel: 4, [0x04, 1, 0, 1, 0])
+        // The first look at the timers is at 31 s: the discovery's 20 and the request's 30 are both over, and the one
+        // that ends the link is judged first, so the discovery's failure does not answer the request.
+        rig.advance(milliseconds: 31_000)
+        #expect(rig.bridge.linkCount == 0)
+        #expect(rig.take(link.handle).isEmpty)
+        #expect(BridgeRig.disconnections(rig.takeEvents()).map(\.1) == [0x08])
+    }
+
     @Test func aConfirmationAfterItsDeadlineIsNoConfirmation() {
         let (rig, link, peripheral) = box()
         _ = rig.request(link.handle, [0x12] + rig.le(Box.indicateCCCD) + [0x02, 0x00])
