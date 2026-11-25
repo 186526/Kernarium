@@ -79,8 +79,9 @@ private func fail(_ message: String) -> Never {
     exit(2)
 }
 
-/// The peripherals a peers file describes: `{"peers": [{"kind": "heart-rate" | "box" | "beacon", "name": "..."}]}`.
-/// The key of a peripheral is made from its name, so a run names each one once.
+/// The peripherals a peers file describes: `{"peers": [{"kind": "heart-rate" | "box" | "beacon", "name": "...",
+/// "maxWrite": 20}]}`; `maxWrite`, if present, is the most the radio writes in one operation (the guest's MTU is
+/// that and three). The key of a peripheral is made from its name, so a run names each one once.
 private func loadPeers(_ path: String) -> [ScriptedPeripheral] {
     guard let data = FileManager.default.contents(atPath: path),
         let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
@@ -98,6 +99,11 @@ private func loadPeers(_ path: String) -> [ScriptedPeripheral] {
         default: fail("unknown peer kind \(kind)")
         }
         if peripherals.dropLast().contains(where: { $0.key == key }) { fail("a peer name is used twice") }
+        if let maximum = entry["maxWrite"] as? Int, let peripheral = peripherals.last {
+            guard (1...512).contains(maximum) else { fail("maxWrite is not within 1 to 512") }
+            peripheral.maximumWriteWithoutResponse = maximum
+            peripheral.maximumWriteWithResponse = maximum
+        }
     }
     return peripherals
 }
@@ -227,11 +233,32 @@ var changed: Set<PeerKey> = []
 
 /// One line of a command from the test: `status` prints the counters, `change <name>` changes the
 /// services of a peripheral (it takes a characteristic, then loses it again), `lose <name>` takes it out
-/// of range and ends its link, `appear <name>` brings it back.
+/// of range and ends its link, `appear <name>` brings it back, `push <name> <service> <characteristic>
+/// <hex>` makes the peripheral send that value for the characteristic (positions in its services).
 @MainActor func run(command line: String) {
     let words = line.split(separator: " ").map(String.init)
     if words == ["status"] {
         printStatus()
+        return
+    }
+    if words.count == 5, words[0] == "push", let service = Int(words[2]), let characteristic = Int(words[3]),
+        let peripheral = scriptedPeers.first(where: { $0.name == words[1] }), service >= 0, characteristic >= 0,
+        service < peripheral.services.count, characteristic < peripheral.services[service].characteristics.count,
+        words[4].count % 2 == 0, words[4].count <= 1024
+    {
+        var value: [UInt8] = []
+        var index = words[4].startIndex
+        while index < words[4].endIndex {
+            let next = words[4].index(index, offsetBy: 2)
+            guard let byte = UInt8(words[4][index..<next], radix: 16) else {
+                say("command \(line) unknown")
+                return
+            }
+            value.append(byte)
+            index = next
+        }
+        radio.notify(peripheral.key, service: service, characteristic: characteristic, value: value)
+        say("command \(words[0]) \(words[1]) \(words[2]) \(words[3]) done")
         return
     }
     guard words.count == 2, let peripheral = scriptedPeers.first(where: { $0.name == words[1] }) else {
