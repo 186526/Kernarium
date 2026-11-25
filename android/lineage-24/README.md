@@ -1324,7 +1324,8 @@ sets `ro.kernarium.media_bridge=1`, which the release manifest records as
   previous, seek, fast forward, rewind, stop); it writes nothing and starts nothing.
 - **Session.** The one the host is told about is the media key session, else the
   playing session whose state changed most recently (a change is noted when the
-  session's callback says it happened), else none. A session that cannot be read, or
+  session's callback says it happened; of two that a read found at one time, the one
+  whose callback came last), else none. A session that cannot be read, or
   has ended, is skipped; so is a field of it that cannot be read. A NOW frame carries
   the whole state of that session (package, state, position, speed, actions, audio
   usage and content type, local or remote playback, title, artist, album, duration

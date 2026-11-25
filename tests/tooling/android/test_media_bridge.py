@@ -378,6 +378,7 @@ MUTANTS = [
     ("Artwork.java", "return id == 0 ? 1 : id;", "return id;", "ArtworkTest"),
     ("Snapshot.java", "this.state = state >= 0 && state <= Protocol.MAX_STATE ? state : 0;", "this.state = state;", "ChoiceTest"),
     ("SessionChoice.java", "if (!Protocol.isPackageName(candidate.packageName)) {", "if (false) {", "ChoiceTest"),
+    ("SessionChoice.java", "(changedAtMs == other.changedAtMs && order > other.order)", "false", "ChoiceTest"),
     ("Bridge.java", "!session.packageName.equals(command.packageName)", "false", "BridgeTest"),
     ("Bridge.java", "if ((session.actions & requiredActions(op)) == 0) {", "if (false) {", "BridgeTest"),
     ("Bridge.java", "return ACTION_PLAY | ACTION_PLAY_PAUSE;", "return ACTION_PLAY;", "BridgeTest"),
@@ -417,6 +418,9 @@ MUTANTS = [
 
 # The same for the glue, which GlueTest runs against its stand-ins.
 GLUE_MUTANTS = [
+    ("AndroidPlatform.java", "if (changed || !entry.announced) {", "if (changed) {", "GlueTest"),
+    ("AndroidPlatform.java", "entry.announced = first;", "entry.announced = false;", "GlueTest"),
+    ("AndroidPlatform.java", "entry.announced = first;", "entry.announced = true;", "GlueTest"),
     ("AndroidPlatform.java", "entry.unknownPosition = state != null && state.getPosition() < 0;", "entry.unknownPosition = false;", "GlueTest"),
     ("AndroidPlatform.java", "if (state == null && entry.hadState) {", "if (false) {", "GlueTest"),
     ("AndroidPlatform.java", "} catch (RuntimeException problem) {\n                candidates.remove(chosen);",

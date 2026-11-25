@@ -22,13 +22,25 @@ final class SessionChoice {
         final boolean playing;
         /** When its state last changed, on any clock that the tool uses for all of them. */
         final long changedAtMs;
+        /** Which of two changes at one time came later: the order in which the tool was told of them. */
+        final long order;
 
-        Candidate(Object handle, String packageName, boolean mediaKey, boolean playing, long changedAtMs) {
+        Candidate(Object handle, String packageName, boolean mediaKey, boolean playing, long changedAtMs, long order) {
             this.handle = handle;
             this.packageName = packageName;
             this.mediaKey = mediaKey;
             this.playing = playing;
             this.changedAtMs = changedAtMs;
+            this.order = order;
+        }
+
+        Candidate(Object handle, String packageName, boolean mediaKey, boolean playing, long changedAtMs) {
+            this(handle, packageName, mediaKey, playing, changedAtMs, 0);
+        }
+
+        /** Whether this one changed after {@code other}: later, or at the same time and told of later. */
+        boolean changedAfter(Candidate other) {
+            return changedAtMs > other.changedAtMs || (changedAtMs == other.changedAtMs && order > other.order);
         }
     }
 
@@ -40,10 +52,10 @@ final class SessionChoice {
             if (!Protocol.isPackageName(candidate.packageName)) {
                 continue;
             }
-            if (candidate.mediaKey && (key == null || candidate.changedAtMs > key.changedAtMs)) {
+            if (candidate.mediaKey && (key == null || candidate.changedAfter(key))) {
                 key = candidate;
             }
-            if (candidate.playing && (recent == null || candidate.changedAtMs > recent.changedAtMs)) {
+            if (candidate.playing && (recent == null || candidate.changedAfter(recent))) {
                 recent = candidate;
             }
         }

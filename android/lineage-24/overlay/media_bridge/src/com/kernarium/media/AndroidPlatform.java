@@ -58,17 +58,29 @@ final class AndroidPlatform implements Bridge.Platform {
          */
         boolean unknownPosition;
         long changedAtMs;
+        /**
+         * Which change came later, where two have one time: the order in which the callbacks told of them, 0 for a change
+         * that no callback has told of yet.
+         */
+        long order;
+        /**
+         * Whether the callback of the change that was last noted has come: a change that a read found, before its callback
+         * ran, is still owed one, and that callback is the platform's own telling of it.
+         */
+        boolean announced = true;
 
         Watched(MediaController controller) {
             this.controller = controller;
         }
 
-        /** Notes the state of the session at {@code now}; the time moves only when the state does. */
-        void observe(int code, long now) {
-            if (code != state) {
-                state = code;
-                changedAtMs = now;
+        /** Notes the state of the session at {@code now}; the time moves only when the state does. True when it did. */
+        boolean observe(int code, long now) {
+            if (code == state) {
+                return false;
             }
+            state = code;
+            changedAtMs = now;
+            return true;
         }
     }
 
@@ -103,6 +115,8 @@ final class AndroidPlatform implements Bridge.Platform {
     private final Handler handler;
     private final Executor executor;
     private final Map<MediaSession.Token, Watched> watched = new HashMap<>();
+    /** The count of changes of state noted so far, whichever way they came: see {@link Watched#order}. */
+    private long changes;
 
     AndroidPlatform(Wake wake) throws Exception {
         this.wake = wake;
@@ -139,9 +153,15 @@ final class AndroidPlatform implements Bridge.Platform {
                 PlaybackState state = controller.getPlaybackState();
                 int code = state == null ? 0 : state.getState();
                 entry.hadState = state != null;
-                entry.observe(code, now);
+                boolean first = entry.state == -1;
+                if (entry.observe(code, now)) {
+                    // A change that a read finds has no place among the others yet: it is owed its callback, which gives
+                    // it one, unless the read is the first sight of the session.
+                    entry.order = 0;
+                    entry.announced = first;
+                }
                 candidates.add(new SessionChoice.Candidate(entry, controller.getPackageName(), token.equals(key),
-                        Snapshot.isPlayingState(code), entry.changedAtMs));
+                        Snapshot.isPlayingState(code), entry.changedAtMs, entry.order));
             } catch (RuntimeException problem) {
                 continue;
             }
@@ -176,7 +196,13 @@ final class AndroidPlatform implements Bridge.Platform {
                 // between two reads has changed, though a read finds it as it found it.
                 long at = SystemClock.uptimeMillis();
                 synchronized (AndroidPlatform.this) {
-                    entry.observe(state == null ? 0 : state.getState(), at);
+                    boolean changed = entry.observe(state == null ? 0 : state.getState(), at);
+                    if (changed || !entry.announced) {
+                        // Two sessions that a read found changed stand at one time: their callbacks come in the order
+                        // in which the platform told of the changes, and that order says which changed last.
+                        entry.order = ++changes;
+                        entry.announced = true;
+                    }
                     entry.unknownPosition = state != null && state.getPosition() < 0;
                 }
                 wake.poke();

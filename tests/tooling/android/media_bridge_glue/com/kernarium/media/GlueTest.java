@@ -78,6 +78,8 @@ public final class GlueTest {
         failure();
         guards();
         transitions();
+        transitionsInOneRead();
+        firstSight();
         pictureCache();
         pictureExactness();
         pictureBounds();
@@ -351,6 +353,50 @@ public final class GlueTest {
         b.callbacks.get(0).onPlaybackStateChanged(b.state);
         Check.equal(ONE, platform.read().packageName, "a state that stays is no change: a new position is not");
         Check.equal(3, pokes.count, "and each callback wakes the tool");
+    }
+
+    /**
+     * Two sessions change between two reads and the tool reads before either callback has run: the read stamps both at one
+     * time, and which of them changed last is told by the order in which their callbacks arrive, not by the order in which
+     * the platform lists them.
+     */
+    private static void transitionsInOneRead() throws Exception {
+        for (int lastIsSecond = 0; lastIsSecond < 2; lastIsSecond++) {
+            Pokes pokes = new Pokes();
+            AndroidPlatform platform = fresh(pokes);
+            MediaController a = session(ONE, 6, 0, "A");
+            MediaController b = session(TWO, 6, 0, "B");
+            Check.equal(ONE, platform.read().packageName, "both are buffering, and the one listed first is chosen");
+            a.state = state(3, 0, 0, 1f);
+            b.state = state(3, 0, 0, 1f);
+            SystemClock.uptime = 3000;
+            platform.read();
+            MediaController first = lastIsSecond == 1 ? a : b;
+            MediaController last = lastIsSecond == 1 ? b : a;
+            SystemClock.uptime = 3002;
+            first.callbacks.get(0).onPlaybackStateChanged(first.state);
+            last.callbacks.get(0).onPlaybackStateChanged(last.state);
+            Check.equal(lastIsSecond == 1 ? TWO : ONE, platform.read().packageName,
+                    "the session whose callback came last changed last, whichever is listed first");
+            // A callback that carries no change of state (a new position) does not make a session newer.
+            SystemClock.uptime = 4000;
+            first.callbacks.get(0).onPlaybackStateChanged(state(3, 5000, 0, 1f));
+            Check.equal(lastIsSecond == 1 ? TWO : ONE, platform.read().packageName, "and a position that moves is no change");
+        }
+    }
+
+    /**
+     * Sessions that a read sees for the first time stand at one time and no callback has told of them: the one listed first is
+     * chosen, and a callback that carries no change of state does not make another of them newer.
+     */
+    private static void firstSight() throws Exception {
+        Pokes pokes = new Pokes();
+        AndroidPlatform platform = fresh(pokes);
+        MediaController a = session(ONE, 3, 0, "A");
+        MediaController b = session(TWO, 3, 0, "B");
+        Check.equal(ONE, platform.read().packageName, "two sessions first seen together: the one listed first");
+        b.callbacks.get(0).onPlaybackStateChanged(state(3, 5000, 0, 1f));
+        Check.equal(ONE, platform.read().packageName, "a position that moves in the other does not make it newer");
     }
 
     /**
