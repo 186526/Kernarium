@@ -279,6 +279,29 @@ struct MediaChannelTests {
         #expect(await rig.until { rig.controller.mediaState.session?.title == "Latest" })
     }
 
+    @Test func aChangeReportedBeforeAResetDoesNotReadInTheNewRun() async throws {
+        let rig = try Rig()
+        rig.source.answerAlways(Rig.reading())
+        // The source reports a change and the run ends before the main actor gets to it.
+        rig.source.fireChange()
+        rig.channel.reset()
+        await rig.settle()
+        #expect(rig.source.reads == 0, "a notice of the run that ended read the source of the next one")
+        // A change of the new run is read.
+        rig.source.fireChange()
+        #expect(await rig.until { rig.source.reads == 1 })
+    }
+
+    @Test func aBurstOfChangesWhileTheActorIsBusyIsOneRead() async throws {
+        let rig = try Rig()
+        rig.source.answerAlways(Rig.reading())
+        for _ in 0..<5_000 { rig.source.fireChange() }
+        await rig.settle()
+        #expect(await rig.until { rig.source.reads >= 1 })
+        await rig.settle()
+        #expect(rig.source.reads == 1, "\(rig.source.reads) reads for one burst")
+    }
+
     @Test func resetAndTheEndOfTheChannelLetTheSourceGo() async throws {
         let rig = try Rig()
         rig.channel.reset()

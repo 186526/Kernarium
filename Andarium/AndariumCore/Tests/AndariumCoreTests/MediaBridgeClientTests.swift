@@ -38,6 +38,28 @@ private func playing(
             artworkID: artwork))
 }
 
+/// Timers that run something, once, when the next timer is cancelled: a reset that lands in the
+/// time between the end of a stream and the client's wake (the cancel of a waiting command's
+/// timeout is the one call the client makes there, with no lock held).
+private final class CancelHookTimers: MediaBridgeTimers, @unchecked Sendable {
+    let inner = ManualMediaTimers()
+    private let lock = NSLock()
+    private var hook: (@Sendable () -> Void)?
+    func onNextCancel(_ hook: @escaping @Sendable () -> Void) { lock.withLock { self.hook = hook } }
+    func now() -> Double { inner.now() }
+    func schedule(after seconds: Double, _ work: @escaping @Sendable () -> Void) -> @Sendable () -> Void {
+        let cancel = inner.schedule(after: seconds, work)
+        return { [weak self] in
+            let hook = self?.lock.withLock { () -> (@Sendable () -> Void)? in
+                defer { self?.hook = nil }
+                return self?.hook
+            }
+            hook?()
+            cancel()
+        }
+    }
+}
+
 /// A client over a scripted tool, with time and the tool's stream in the test's hands.
 private final class Rig: @unchecked Sendable {
     let timers = ManualMediaTimers()
@@ -735,5 +757,34 @@ struct MediaBridgeClientTests {
             _ = try await rig.outcome()
             #expect(rig.client.streamsStarted <= 2)
         }
+    }
+
+    // MARK: A reset against the end of a stream
+
+    @Test func aResetThatLandsAfterTheEndOfAStreamLeavesNoWakeAndNoNotice() async throws {
+        let timers = CancelHookTimers()
+        let pipe = ScriptedMediaPipe()
+        let client = MediaBridgeClient(link: ScriptedMediaLink { _ in .stream(pipe) }, timers: timers)
+        let changes = Tally()
+        let atReset = Tally()
+        client.observe { changes.bump() }
+        _ = try await client.read()
+        pipe.feed(MediaBridgeGuestFrames.hello())
+        pipe.feed(MediaBridgeGuestFrames.now(playing(serial: 0)))
+        #expect(waitFor { changes.count >= 1 })
+        // A command waits for an answer that does not come while the stream ends.
+        let sent = Task { try await client.send(.pause, to: package) }
+        #expect(waitFor { pipe.written.count == 1 })
+        timers.onNextCancel {
+            client.reset()
+            for _ in 0..<changes.count { atReset.bump() }
+        }
+        pipe.endOutput()
+        #expect(try await sent.value == .failed)
+        #expect(waitFor { atReset.count > 0 })
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(timers.inner.pending == 0, "a wake of the stream that was reset is armed")
+        #expect(changes.count == atReset.count, "the client told its observer of a stream that was reset")
+        client.reset()
     }
 }

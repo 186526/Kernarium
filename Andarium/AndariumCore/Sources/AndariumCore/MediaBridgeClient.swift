@@ -557,7 +557,6 @@ public final class MediaBridgeClient: MediaSource, @unchecked Sendable {
     private func finish(generation mine: Int, end: End) {
         let now = timers.now()
         var waiting: [Pending] = []
-        var wake: Double?
         let current = lock.withLock { () -> Bool in
             guard generation == mine else { return false }
             running = false
@@ -581,7 +580,15 @@ public final class MediaBridgeClient: MediaSource, @unchecked Sendable {
             // exits at once, however often it is started, is no media. A
             // healthy run that ended (a guest suspend) leaves what was known.
             noMedia = violated || policy.failures > 0
-            if wanted, !policy.givenUp { wake = policy.wait(at: now) }
+            // The observer reads again when the wait is over, and that read
+            // starts the next stream. The wake is armed in the scope that
+            // ended the stream: a `reset` after it cancels the wake, and one
+            // before it never gets here.
+            if wanted, !policy.givenUp {
+                cancelWake?()
+                let wait = policy.wait(at: now)
+                cancelWake = timers.schedule(after: wait) { [weak self] in self?.notify() }
+            }
             return true
         }
         guard current else { return }
@@ -589,15 +596,9 @@ public final class MediaBridgeClient: MediaSource, @unchecked Sendable {
             pending.cancelTimeout()
             pending.continuation.resume(returning: .failed)
         }
-        if let wake {
-            // The observer reads again when the wait is over, and that read
-            // starts the next stream.
-            lock.withLock {
-                cancelWake?()
-                cancelWake = timers.schedule(after: wake) { [weak self] in self?.notify() }
-            }
-        }
-        notify()
+        // Not for a stream that a reset ended meanwhile: its observer reads
+        // the new run's state and has nothing of this one to be told.
+        if lock.withLock({ generation == mine }) { notify() }
     }
 
     private func notify() {

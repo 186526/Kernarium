@@ -20,6 +20,8 @@ final class MediaChannel {
     private var reads: Task<Void, Never>?
     /// Tells a read that ended from the one that replaced it.
     private var generation = 0
+    /// The source's changes on their way to the actor.
+    private let notices = MediaChangeNotices()
 
     init(source: any MediaSource, pause: PauseController, timers: any PauseTimers) {
         self.source = source
@@ -27,9 +29,15 @@ final class MediaChannel {
         self.timers = timers
         // A source that is told of a change by the guest (the bridge's stream)
         // says so, from any thread, and the channel reads it again at once.
+        // One notice waits for the actor at a time, however many changes come
+        // meanwhile, and a notice of a run that ended meanwhile is void.
+        let notices = notices
         source.observe { [weak self] in
-            guard let channel = self else { return }
-            Task { @MainActor in channel.sourceChanged() }
+            guard let run = notices.admit() else { return }
+            Task { @MainActor [weak self] in
+                guard notices.deliver(run) else { return }
+                self?.sourceChanged()
+            }
         }
     }
 
@@ -65,6 +73,7 @@ final class MediaChannel {
     /// stream the source holds ends.
     func reset() {
         generation += 1
+        notices.invalidate()
         reads?.cancel()
         reads = nil
         perform(scheduler.reset())
