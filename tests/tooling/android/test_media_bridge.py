@@ -121,7 +121,7 @@ def module_problems() -> list[str]:
     wrapper = [line for line in read(MODULE / "kernarium_media").splitlines()
                if line.strip() and not line.lstrip().startswith("#") or line.startswith("#!")]
     expected = ["#!/system/bin/sh", "base=/system_ext", "export CLASSPATH=$base/framework/kernarium_media.jar",
-                'exec app_process -Xmx64m $base/bin com.kernarium.media.Main "$@"']
+                'exec app_process $base/bin com.kernarium.media.Main "$@"']
     if wrapper != expected:
         problems.append(f"the wrapper is {wrapper}, not {expected}")
     if not read(MODULE / "kernarium_media").startswith("#!/system/bin/sh\n# SPDX-License-Identifier: Apache-2.0\n"):

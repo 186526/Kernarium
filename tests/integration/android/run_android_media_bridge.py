@@ -100,9 +100,10 @@ FRAME_SECONDS = 15
 EXIT_SECONDS = 20
 RESULT_SECONDS = 10
 IDLE_SECONDS = 4
-# What the wrapper asks of the runtime for the Java heap (-Xmx), and how long the tool idles before it is measured.
-HEAP_CAP_MIB = 64
+# How long the tool idles before it is measured, and what an idle tool may cost in private dirty memory: three times what a start
+# measured (35 MiB), a trip-wire for a start that costs far more and not a limit that the tool states.
 MEMORY_SETTLE_SECONDS = 5
+IDLE_PRIVATE_DIRTY_KB = 105 * 1024
 #: The state of the player after a command, as the NOW shows it.
 EFFECT_SECONDS = 15
 #: The tracks and what the player may take to index and play them.
@@ -437,9 +438,42 @@ def tool_memory(rollup: str, regions: str) -> tuple[dict[str, int], int | None]:
     return costs, (reserved >> 20) or None
 
 
+def heap_cap_mib(wrapper: str) -> int | None:
+    """The Java heap cap (-Xmx) that a wrapper script passes to the runtime, in MiB; None when it passes none."""
+    found = re.search(r"\s-Xmx(\d+)([kKmMgG]?)\b", wrapper)
+    if found is None:
+        return None
+    size, unit = int(found.group(1)), found.group(2).lower()
+    return max(1, size >> 10) if unit == "k" else size << 10 if unit == "g" else size
+
+
+def judge_tool_memory(costs: dict[str, int], reserved: int | None, growth: int | None, cap: int | None) -> tuple[str, str]:
+    """The row for the tool's idle process: its cost for the record; and, when the wrapper claims a heap cap, FAIL unless the
+    ceiling that the runtime really gives the tool (the Java heap it reserved, or the platform's growth limit when that is
+    lower) is no higher. The runtime appends its own heap options after the ones that a wrapper passes, so a flag in the
+    wrapper holds only if this says so. An idle process that costs far more than a start measured fails too."""
+    names = (("Rss", "Rss"), ("Pss", "Pss"), ("Private_Dirty", "private dirty"))
+    text = ", ".join(f"{costs.get(name, '?')} kB {label}" for name, label in names)
+    ceiling = min([size for size in (reserved, growth) if size is not None], default=None)
+    heap = (f"the Java heap reserves {reserved if reserved is not None else '?'} MiB under a platform growth limit of "
+            f"{growth if growth is not None else '?'} MiB")
+    if "Private_Dirty" not in costs:
+        return "NOTE", f"{text}; the process could not be measured"
+    if cap is not None:
+        if ceiling is None:
+            return "FAIL", f"{text}; the wrapper caps the Java heap at {cap} MiB and no heap region was found to hold it to"
+        if ceiling > cap:
+            return "FAIL", f"{text}; {heap}, above the wrapper's cap of {cap} MiB: the flag is not in force"
+    if costs["Private_Dirty"] > IDLE_PRIVATE_DIRTY_KB:
+        return "FAIL", f"{text}; an idle tool costs more than {IDLE_PRIVATE_DIRTY_KB >> 10} MiB of private dirty memory"
+    if cap is not None:
+        return "PASS", f"{text}; {heap}, under the wrapper's cap of {cap} MiB"
+    return "PASS", f"{text}; {heap}; the wrapper sets no cap of its own"
+
+
 def check_tool_memory(guest, report: "Report") -> None:
-    """The tool's process while it idles: its cost for the record, and the Java heap that the wrapper's -Xmx leaves it. A
-    reserved heap far over the cap says the flag is not in force; that is a NOTE, for the tool works either way."""
+    """The tool's process while it idles: its cost, and the ceiling of its Java heap against the cap that its wrapper claims, if
+    it claims one (see judge_tool_memory)."""
     tool, _ = first_absent(guest)
     try:
         time.sleep(MEMORY_SETTLE_SECONDS)
@@ -450,17 +484,11 @@ def check_tool_memory(guest, report: "Report") -> None:
             pid = found[0].split()[0]
             rollup = guest.run(f"cat /proc/{pid}/smaps_rollup").out
             regions = guest.run(f"grep -E '^[0-9a-f]+-[0-9a-f]+ .*dalvik-main space' /proc/{pid}/smaps").out
-            costs, heap = tool_memory(rollup, regions)
-            text = ", ".join(f"{costs.get(name, '?')} kB {label}" for name, label in
-                             (("Rss", "Rss"), ("Pss", "Pss"), ("Private_Dirty", "private dirty")))
-            if heap is None:
-                report.add("the tool's memory", "NOTE", f"{text}; no Java heap region was found to compare with the cap")
-            elif heap > 2 * HEAP_CAP_MIB:
-                report.add("the tool's memory", "NOTE", f"{text}; the Java heap reserves {heap} MiB against the wrapper's cap of "
-                           f"{HEAP_CAP_MIB}: the flag is not in force")
-            else:
-                report.add("the tool's memory", "PASS", f"{text}; the Java heap reserves {heap} MiB under the wrapper's cap of "
-                           f"{HEAP_CAP_MIB}")
+            costs, reserved = tool_memory(rollup, regions)
+            limit = re.fullmatch(r"(\d+)m", guest.run("getprop dalvik.vm.heapgrowthlimit").out.strip())
+            status, detail = judge_tool_memory(costs, reserved, int(limit.group(1)) if limit else None,
+                                               heap_cap_mib(guest.run(f"cat {WRAPPER_PATH}").out))
+            report.add("the tool's memory", status, detail)
         tool.finish()
     finally:
         tool.stop()

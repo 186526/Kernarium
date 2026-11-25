@@ -7276,7 +7276,7 @@ def verify_target_files_fixtures(verifier: Path) -> None:
             ("media-command-wrapper-wrong-jar", {"mediacmd_variant": "wrapper-wrong-jar"},
              "kernarium_media does not contain 'CLASSPATH=.base/framework/kernarium_media.jar'"),
             ("media-command-wrapper-wrong-class", {"mediacmd_variant": "wrapper-wrong-class"},
-             "kernarium_media does not contain 'exec app_process -Xmx64m .base/bin com.kernarium.media.Main'"),
+             "kernarium_media does not contain 'exec app_process .base/bin com.kernarium.media.Main'"),
             ("media-command-wrapper-no-exec", {"mediacmd_variant": "wrapper-no-exec"},
              "kernarium_media does not contain 'exec app_process"),
             ("media-command-wrapper-system-base", {"mediacmd_variant": "wrapper-system-base"},

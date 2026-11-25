@@ -1025,8 +1025,7 @@ MEDIA_WRAPPER_REQUIRED = (
     "#!/system/bin/sh",
     "CLASSPATH=$base/framework/kernarium_media.jar",
     "base=/system_ext",
-    # The tool's Java heap is capped: an application that floods the tool ends it, which the host starts again.
-    f"exec app_process -Xmx64m $base/bin {MEDIA_CLASS}",
+    f"exec app_process $base/bin {MEDIA_CLASS}",
 )
 OLDAPP_PROPERTY_PREFIX = "persist.sys.kernarium.oldapp."
 OLDAPP_PROPERTY_TYPE = "kernarium_oldapp_prop"

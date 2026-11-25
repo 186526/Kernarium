@@ -1477,8 +1477,9 @@ standard error and no frame after it, a frame of an unknown type and a command s
 over three writes are handled, every command with no session is answered as the
 header says, a burst of 40 is answered in order with the excess failed, no
 `avc: denied` of the shell domain follows from the tool, and the tool's process is
-measured (its Rss, Pss and private dirty memory and the Java heap that the
-wrapper's `-Xmx` leaves it). With the image's music app
+measured (its Rss, Pss and private dirty memory, and the ceiling of its Java heap
+against a cap that its wrapper claims, which fails when the runtime's own options win;
+the wrapper claims none). With the image's music app
 (`--player-package`) the runner writes three MP3 files (an ID3 tag, a picture and
 silent frames, no codec needed), has the media store index them, plays one by
 driving the app's screen, and checks that the first NOW of the session names the

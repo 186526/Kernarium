@@ -491,6 +491,10 @@ class StandIn:
         self.mode, self.prop, self.shell_context = "-rwxr-xr-x", "1", "u:r:shell:s0:"
         self.tools: list[runner.Tool] = []
         self.sessions = ""
+        #: When set, the guest has one tool process with this wrapper, this Java heap reserved (MiB), this private dirty memory
+        #: (kB) and this growth limit property: (wrapper text, reserved, private dirty, growth limit).
+        self.memory: tuple[str, int, int, str] | None = None
+        self.listed = False
         if player:
             self.write_state({"package": PLAYER, "state": 3, "position": 5000, "stamp": time.time(), "version": 0,
                               "title": tones.TONES[0].title, "artwork": 77, "gone": False,
@@ -513,6 +517,20 @@ class StandIn:
                     return runner.Row(status, "", "usage: kernarium_media serve VERSION\n")
         if command.startswith("am force-stop") and self.player:
             self.write_state({**json.loads(self.state.read_text()), "gone": True, "version": 99})
+        if self.memory is not None:
+            wrapper, reserved, dirty, growth = self.memory
+            if command.startswith("ps -A") and not self.listed:
+                self.listed = True  # the process is there for the first look, and gone when the stream ends
+                return runner.Row(0, "  PID ARGS\n  321 app_process /system_ext/bin com.kernarium.media.Main serve 1\n", "")
+            if command == "cat /proc/321/smaps_rollup":
+                return runner.Row(0, f"Rss:              135000 kB\nPss:               45000 kB\nPrivate_Dirty:  {dirty} kB\n", "")
+            if command.startswith("grep") and "/proc/321/smaps" in command:
+                end = 0x7a00000000 + (reserved << 20)
+                return runner.Row(0, f"7a00000000-{end:x} rw-p 00000000 00:00 0   [anon:dalvik-main space]\n", "")
+            if command == f"cat {runner.WRAPPER_PATH}":
+                return runner.Row(0, wrapper, "")
+            if command == "getprop dalvik.vm.heapgrowthlimit":
+                return runner.Row(0, growth + "\n", "")
         if command.startswith("ps -A"):
             return runner.Row(0, "  PID ARGS\n  123 ps -A\n", "")
         return runner.Row(0, "", "")
@@ -587,6 +605,26 @@ class Steps(unittest.TestCase):
         runner.check_tool_memory(guest, report)
         self.assertEqual("NOTE", report.rows[-1][1])
         self.assertIn("no process of the tool", report.rows[-1][2])
+
+    def test_the_tool_memory_is_held_to_the_cap_that_the_wrapper_claims(self) -> None:
+        runner.MEMORY_SETTLE_SECONDS = 0
+        plain = "base=/system_ext\nexec app_process $base/bin com.kernarium.media.Main \"$@\"\n"
+        capped = "base=/system_ext\nexec app_process -Xmx64m $base/bin com.kernarium.media.Main \"$@\"\n"
+        # (wrapper, reserved MiB, private dirty kB, growth limit) -> the row's status and a word of its detail
+        cases = (
+            (capped, 512, 35_000, "192m", "FAIL", "not in force"),      # the runtime's own options win: the cap holds nothing
+            (capped, 64, 35_000, "192m", "PASS", "under the wrapper's cap"),
+            (capped, 512, 35_000, "48m", "PASS", "under the wrapper's cap"),  # the platform's growth limit is the ceiling
+            (plain, 512, 35_000, "192m", "PASS", "no cap of its own"),
+            (plain, 512, 400_000, "192m", "FAIL", "private dirty"),     # a start that costs far more than it did
+        )
+        for wrapper, reserved, dirty, growth, status, word in cases:
+            guest = self.guest()
+            guest.memory = (wrapper, reserved, dirty, growth)
+            report = runner.Report()
+            runner.check_tool_memory(guest, report)
+            self.assertEqual(status, report.rows[-1][1], (wrapper, reserved, dirty, growth, report.rows[-1]))
+            self.assertIn(word, report.rows[-1][2])
 
     def test_the_image_and_the_command_line(self) -> None:
         guest = self.guest()

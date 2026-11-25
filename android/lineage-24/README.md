@@ -1362,10 +1362,182 @@ sets `ro.kernarium.media_bridge=1`, which the release manifest records as
   four kinds. A picture that is huge or fails to decode is no picture. The platform
   hands a controller a session's queue (in slices) and the bitmaps of its metadata
   before the tool's bounds can apply, as it does for every media controller, so the
-  bounds are on what the tool keeps, converts and writes; the wrapper caps the tool's
-  Java heap at 64 MiB (`-Xmx64m`), so that a flood ends the tool, which the host
-  starts again, and not the guest. The process costs about 133 MB Rss, 44 MB Pss and
-  35 MB private dirty while it runs.
+  bounds are on what the tool keeps, converts and writes. The tool's Java heap has the
+  platform's own limit and the tool does not lower it: the runtime appends its own heap
+  options after those that a wrapper passes, so a cap in the wrapper is not in force (a
+  start with `-Xmx64m` still reserved the platform's 512 MiB, under its growth limit of
+  192 MiB), and the wrapper passes none. A flood of slices or bitmaps can therefore grow
+  the heap to that limit; an out-of-memory on one of the tool's binder threads is caught
+  and logged by the framework and does not end the tool, and the guest's low-memory
+  killer is the backstop. The process costs about 133 MB Rss, 44 MB Pss and 35 MB
+  private dirty while it runs.
+- **Kept by a later release.** The property's name prefix, type and meaning, the
+  eligibility and persistence rules, and the command's name, arguments, listing
+  and statuses. `tests/integration/android/run_android_oldapp_switch.py`
+  qualifies it ([testing](../../docs/testing.md#android)).
+
+### Launcher applications
+
+Andarium's Add to Home Screen puts an Android application's icon on the iOS Home
+Screen, so the host asks the guest which applications have a launcher entry, with
+their labels and icons, and has one started. The image carries one command for
+both, `kernarium_apps` (`overlay/app_shortcuts`, a Java tool that `app_process`
+starts, installed on system_ext like `kernarium_oldapp`), and one application that
+draws, `KernariumIcons` (`overlay/app_icons`). The command runs as the adb shell
+user, holds no permission of its own and writes nothing: no file, property or
+setting. It reads the labels (string resources) and nothing else of an application's
+resources: it opens no image, drawable or icon file, and `icons` only asks the
+renderer for each picture and relays a PNG it has checked. It builds the framework's
+system assets for the labels itself, without the static
+overlays that target the framework (their idmaps come from `idmap2`, which the
+shell domain may not execute), and falls back to the framework's own
+initialisation when that is not possible. Reading any resources initialises the
+framework's display metrics, which read `qemu.sf.lcd_density` and fall back
+when the shell domain may not: the policy's one line for the tool
+(`overlay/sepolicy/system_ext/private/kernarium_apps.te`) is a `dontaudit` of
+that read, so no call draws a denial and the shell domain gains no permission.
+
+- **Renderer.** `KernariumIcons` (`com.kernarium.icons`) is an ordinary application of
+  system_ext: signed with the default key, in `app/` and not `priv-app/`, with no
+  launcher entry, no permission, no network, no backup, and no SELinux rule of its
+  own (its processes run as `untrusted_app` and `isolated_app`). Its one provider
+  (`content://com.kernarium.icons`) only brokers: the platform lets the shell user
+  and the system in (`ACCESS_CONTENT_PROVIDERS_EXTERNALLY`) and the provider
+  refuses any other uid again. It binds its one service, which runs in an isolated
+  process, and that process opens the target application's package files and
+  runtime overlays and draws the icon (a fixed density, day mode and locale, so
+  that a key is one picture); the PNG comes back to the tool through the provider. The shell
+  user cannot bind a service, so the tool reaches the provider through the activity
+  manager, for the user it listed the applications for, and takes only the image's own
+  provider (package, exact class, system application), checked at every acquisition.
+  A worker that dies or hangs costs the one icon (it is `error`, never
+  retried at a smaller size) and the next icon is drawn by a fresh one; a provider
+  that does not answer a call is no renderer at all. An image
+  without the renderer, or with another package's provider for its authority, fails
+  `icons` with status 1 and one line, and the tool's
+  other commands are unaffected. Each start of the isolated process leaves one
+  audit record, AOSP's own and tagged with its bug note: a denied `getattr` of the
+  application's data directory, which has no effect. `check_icons_app` in
+  `tools/verify-target-files.py` holds the package to this description.
+
+- **Entries.** One entry is a launcher activity of the foreground user: enabled for
+  that user (the package manager's own answer, so an alias the manifest disables
+  and `pm enable` enabled counts), exported, handling `MAIN` with `LAUNCHER`,
+  asking for no permission the shell user lacks. Its identity is `package/activity`, which an update or a
+  reinstall keeps. The grammar of both names (ASCII, at most 255 bytes each) is
+  the one place that says what the tool lists, takes and passes to a process.
+- **Commands.** `digest` prints a header block whose digest changes with the set
+  of entries, their versions and update times (a built-in application that was never
+  updated also carries the image's build time, an input of its own: its files carry one
+  fixed time), the foreground user and Android's language (it opens no application's
+  resources); `list` prints the
+  block and one row per entry with the label in Android's language list (read for one
+  fixed configuration, so the list is its only input), a built-in flag and an icon key; `icons` answers one PNG record (192 by 192, adaptive
+  icons composed from their layers with no mask, drawn for a fixed density, day mode
+  and locale so that a key is one picture) for each of up to eight components, with
+  its length and SHA-256; labels and icons come from the application's effective
+  resource files for the user (splits, shared libraries and overlays); the tool
+  passes on only a PNG whose signature, header (with its checksum), dimensions
+  (the size asked), 8-bit RGB or RGBA, non-interlaced layout and 96 KiB bound it has
+  checked, and an icon whose picture fails the check is `error`; `launch` starts exactly one entry as a
+  launcher's tap does, by running `cmd activity start-activity` with separate
+  arguments, and refuses (status 2) anything that is not an entry now.
+  A change of the set is noticed by comparing digests, and an icon is fetched only when
+  its key changed.
+- **Bounds.** A label is made safe (no control, separator, bidirectional or
+  invisible format character) and cut to 80 code points, and cleaned only as far as
+  the cut needs; one that cannot be read or does not fit in memory is listed under its
+  package name and costs no other entry; at most 8 entries per
+  package, 1024 rows, 8 icons per call, 96 KiB per PNG, 20 s before no further icon is
+  started and 7 s for one icon's request in the renderer (its queue, bind and drawing together: a drawing that
+  hangs or exhausts memory, which its isolated process contains, is `error` for that icon
+  alone) within 8 s of the tool's own, after which the renderer is taken as not there; every answer is under 1 MiB, and a command
+  that fails prints nothing on standard output and one line of the tool's own words
+  on standard error. A question without an answer (the foreground user, a
+  permission, the configuration) fails the command: there is no substitute.
+  The exit statuses are 0 done, 1 failure, 2 refused, 64 usage.
+- **Kept by a later release.** The command's name, verbs, answer framing, grammar,
+  bounds and statuses; an older image has no command (the shell's status 127) and
+  the host does not offer the feature. The renderer's authority, request and answer
+  are between the tool and the application of one image, which ship together. `tests/integration/android/run_android_app_shortcuts.py`
+  qualifies it ([testing](../../docs/testing.md#android)).
+
+### Media sessions
+
+Andarium passes the media that Android plays to iOS (Now Playing information, the
+artwork, the scrubber and the remote commands), so the host reads the guest's
+active media session and sends commands to it. The image carries one tool for
+both, `kernarium_media` (`overlay/media_bridge`, a Java tool that `app_process`
+starts, installed on system_ext like `kernarium_oldapp`). An image that carries it
+sets `ro.kernarium.media_bridge=1`, which the release manifest records as
+`media_bridge` (absent on an older image, whose host does not offer the feature).
+
+- **Reach.** The host starts `kernarium_media serve 1` as the adb shell user over
+  its adb connection and the tool lives exactly as long as that stream: frames go
+  out on standard output, the host's commands come in on standard input, and the
+  end of the stream ends the tool. It has no service, file, socket, property or
+  SELinux rule of its own, and it holds no wake lock.
+- **Permissions.** Only the shell user's own: the platform lets that uid list and
+  control the sessions of every application (`MEDIA_CONTENT_CONTROL`). The tool
+  reads sessions and sends a session its transport controls (play, pause, next,
+  previous, seek, fast forward, rewind, stop); it writes nothing and starts nothing.
+- **Session.** The one the host is told about is the media key session, else the
+  playing session whose state changed most recently (a change is noted when the
+  session's callback says it happened; of two that a read found at one time, the one
+  whose callback came last), else none. A session that cannot be read, or
+  has ended, is skipped; so is a field of it that cannot be read. A NOW frame carries
+  the whole state of that session (package, state, position, speed, actions, audio
+  usage and content type, local or remote playback, title, artist, album, duration
+  and the picture's id) and is written only when the host would learn something. The
+  position is the session's own, carried forward from before the read to the time the frame is written
+  (unknown when the session says so), so the tool needs no timer while a session
+  plays: every change of a session is called back.
+- **Picture.** The session's bitmap is read when it has pixels (a hardware bitmap
+  has none), scaled down with a box filter to at most 512 by 512, and written as
+  straight RGBA with an id from the picture's digest (another id when the host holds
+  that one for a different picture). The platform hands a new bitmap with every read
+  of a session, so a picture is the one converted before only when the platform
+  compares them and finds every pixel the same (`Bitmap.sameAs`), whichever session
+  or track it came with: a state update does not convert it again, and a picture that
+  differs in one pixel is another picture. Its size is judged first: no pixel of a
+  picture over 4096 on a side or 4194304 pixels is read or compared. A session
+  without a usable picture, or one that must wait for the rate limit, names none and
+  the host shows the application's icon.
+- **Commands.** A command names the package that the host was shown; the tool
+  carries it out only for the session of its last read, which every callback of the
+  platform renews, and only for an operation that the session's actions offer, and
+  answers each with one RESULT (sent, no such session, not supported, failed). A
+  toggle is play or pause by the session's state as last read, unless the tool itself
+  asked that session to play or pause in the last two seconds and the read still shows
+  the state it was in then: two toggles in a row are play and then pause.
+- **Hostile applications.** Every byte of a session is an application's. What one
+  can make the tool write is therefore bounded in the tool, and again in the host:
+  text of at most 1024 bytes of valid UTF-8 per field, a package name of the
+  package grammar, numbers inside their stated ranges, one picture of at most 512
+  by 512, and the rates (four NOW a second, one picture a second and 4 MiB a minute,
+  eight commands a second). An application cannot make the tool read a file or a URL
+  (it reads only the bitmaps that the session service hands over), start anything,
+  write anywhere but its standard streams, or emit a frame that is not one of the
+  four kinds. A picture that is huge or fails to decode is no picture. The platform
+  hands a controller a session's queue (in slices) and the bitmaps of its metadata
+  before the tool's bounds can apply, as it does for every media controller, so the
+  bounds are on what the tool keeps, converts and writes. The tool's Java heap has the
+  platform's own limit and the tool does not lower it: the runtime appends its own heap
+  options after those that a wrapper passes, so a cap in the wrapper is not in force (a
+  start with `-Xmx64m` still reserved the platform's 512 MiB, under its growth limit of
+  192 MiB), and the wrapper passes none. A flood of slices or bitmaps can therefore grow
+  the heap to that limit; an out-of-memory on one of the tool's binder threads is caught
+  and logged by the framework and does not end the tool, and the guest's low-memory
+  killer is the backstop. The process costs about 133 MB Rss, 44 MB Pss and 35 MB
+  private dirty while it runs.
+- **Limits.** The rates are counted when a call begins, so a call to a session that
+  returns late can let one more complete in a window than the limit says. A command
+  that passed its check just before the tool recorded a refusal may still reach its
+  session, with no RESULT written, and the guard that stops frames after a refusal
+  has the same gap between its check and its write. The image check names the tool's
+  files, the wrapper's mode (from the partition's filesystem config), and the version
+  property; it does not show that the DEX runs, which the guest run on the proof image
+  does.
 - **Kept by a later release.** The command's name and arguments, the frames, their
   bounds and the exit statuses (0 the host ended the stream, 1 the platform failed,
   2 a version the tool does not speak or bytes the protocol refuses, 64 usage). They
