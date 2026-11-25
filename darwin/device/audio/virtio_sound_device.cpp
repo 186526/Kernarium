@@ -192,6 +192,7 @@ bool VirtioSoundDevice::fold(
 {
     if (!silent) {
         tally.frames = 0;
+        tally.carry = 0;
         if (tally.level != ActivityEvent::silent)
             return false;
         tally.level = ActivityEvent::sound;
@@ -208,9 +209,10 @@ bool VirtioSoundDevice::fold(
 
 void VirtioSoundDevice::applySilence(bool silent, std::uint64_t frames) noexcept
 {
-    SilenceTally tally {silentFrames_, silenceActivity_};
+    SilenceTally tally {silentFrames_, idleCarry_, silenceActivity_};
     const bool changed = fold(tally, silent, frames);
     silentFrames_ = tally.frames;
+    idleCarry_ = tally.carry;
     if (changed)
         announce(tally.level);
 }
@@ -316,7 +318,10 @@ std::optional<ClockTime> VirtioSoundDevice::silenceDeadline() const noexcept
 void VirtioSoundDevice::countPrepared(bool silent) noexcept
 {
     if (!prepared_.any)
-        prepared_ = {.any = true, .tally = {silentFrames_, silenceActivity_}};
+        prepared_ = {
+            .any = true,
+            .tally = {silentFrames_, idleCarry_, silenceActivity_},
+        };
     ++prepared_.periods;
     if (fold(prepared_.tally, silent, parameters_.periodBytes / protocol::frameBytes))
         ++prepared_.changes;
@@ -501,6 +506,7 @@ uml::virtio::VhostUserQueueResult VirtioSoundDevice::processControl(
             // they leave.
             const auto changes = prepared_.changes;
             const auto frames = prepared_.tally.frames;
+            const auto carry = prepared_.tally.carry;
             const auto periods = prepared_.periods;
             const bool any = prepared_.any;
             dropPreparedPeriods();
@@ -509,8 +515,10 @@ uml::virtio::VhostUserQueueResult VirtioSoundDevice::processControl(
                         ? ActivityEvent::sound
                         : ActivityEvent::silent);
             }
-            if (any)
+            if (any) {
                 silentFrames_ = frames;
+                idleCarry_ = carry;
+            }
             // The stream's time counts from here: the periods it holds cover
             // their length of it, up to its buffer, and the time before the
             // start counted for nothing.

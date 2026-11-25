@@ -2492,6 +2492,41 @@ void aHoldRightAfterAStartCostsOnlyTheTimeSinceTheStart()
     require(fixture.clock->time == start + 61s);
 }
 
+/* An audible period leaves nothing of the tally: not the silent frames, and
+ * not the part of a frame the idle time before it had left over. Fifteen
+ * microseconds of idle time are 0.72 of a frame; after a second-long audible
+ * period, the minute is silence that ends 59.99999 seconds after the period's
+ * cover, ten microseconds short of it, and so is no silence at all. The
+ * period is given to a running stream, or to one that only prepared. */
+void anAudiblePeriodLeavesNothingOfTheTally()
+{
+    const auto selected = secondPeriodParameters();
+    for (const bool prepared : {false, true}) {
+        const auto background = std::make_shared<uml::audio::AudioBackground>();
+        Heard heard(*background);
+        Fixture fixture(background);
+        prepareStream(fixture, selected);
+        command(fixture, protocol::Request::pcmStart);
+        fixture.clock->time += 15us;
+        if (prepared) {
+            // The stop counts the 15 microseconds, and a new stream takes
+            // the period before it starts.
+            command(fixture, protocol::Request::pcmStop);
+            command(fixture, protocol::Request::pcmRelease);
+            prepareStream(fixture, selected);
+            play(fixture, selected.periodBytes, 0x01);
+            command(fixture, protocol::Request::pcmStart);
+        } else {
+            play(fixture, selected.periodBytes, 0x01);
+        }
+        // The second the period covers, and the silence short of a minute.
+        runFor(fixture, 1s + 59s + 999990us);
+        require(silenceEvents(heard).empty());
+        play(fixture, selected.periodBytes, 0x01);
+        require(silenceEvents(heard).empty());
+    }
+}
+
 /* Time shorter than a frame is carried, not dropped: a guest that stops and
  * starts the stream, or hands in a period of one frame, at intervals shorter
  * than a frame of the output's time cannot postpone the minute without bound.
@@ -3193,6 +3228,7 @@ int main()
     RUN(theUnexpiredTimeOfAPeriodIsNotCountedAgainAfterAStopOrAHold);
     RUN(theCoverOfAStoppedStreamEndsWithTheStream);
     RUN(aHoldRightAfterAStartCostsOnlyTheTimeSinceTheStart);
+    RUN(anAudiblePeriodLeavesNothingOfTheTally);
     RUN(idleTimeShorterThanAFrameIsNeverLost);
     RUN(aHoldAsksNoDeadlineForTheMinute);
     RUN(theMinuteEndsAtItsOwnDeadlineWhenNothingCallsTheDevice);

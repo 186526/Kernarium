@@ -116,10 +116,13 @@ private:
     void announce(ActivityEvent event, int detail = 0) noexcept;
     // How many periods the guest may have outstanding: its buffer's worth.
     [[nodiscard]] std::size_t outstandingLimit() const noexcept;
-    // The silence count: the frames of digital silence in a row, and whether
-    // the output last published SILENT or SOUND.
+    // The silence count: the frames of digital silence in a row, the part of
+    // a frame the idle time in them holds beyond the whole frames (in a
+    // billionth of a frame), and whether the output last published SILENT or
+    // SOUND. An audible period leaves nothing of it.
     struct SilenceTally final {
         std::uint64_t frames {};
+        std::uint64_t carry {};
         ActivityEvent level {ActivityEvent::sound};
     };
     // Folds `frames` frames, silent or audible, into a count; true when the
@@ -159,7 +162,7 @@ private:
     // them.
     std::uint64_t silentFrames_ {};
     // The part of a frame the idle time counted so far holds beyond the whole
-    // frames, in a billionth of a frame.
+    // frames, in a billionth of a frame; the count's `carry`.
     std::uint64_t idleCarry_ {};
     // The running stream's idle time, on the host's clock: the time the
     // periods the guest gave it cover (up to its buffer's worth ahead of now)
