@@ -20,6 +20,9 @@ public enum BluetoothLimits {
     /// The data of one ACL packet from the guest: the LE buffer size the
     /// controller reports. A longer one closes the stream.
     public static let aclData = 251
+    /// What an ACL frame adds to its data on the stream: the type, the handle
+    /// and flags, and the length.
+    public static let aclFrameHeader = 5
     /// The body of a control frame. A longer one closes the stream.
     public static let controlBody = 32
     /// How much of a stream is looked at at once; the reader keeps nothing
@@ -79,9 +82,10 @@ public enum BluetoothLimits {
     /// delivered and does not fit means the guest is not reading: the stream is
     /// closed.
     public static let outbound = 256 * 1024
-    /// The layer's ACL data is refused (not a violation) while more than this
-    /// much waits for the guest, and the layer is told when it falls to
-    /// `outboundRoom`. Mandatory events then always have this much room.
+    /// The layer's ACL data is refused (not a violation) when the PDU, whole as
+    /// it goes on the stream, would take what waits for the guest above this much,
+    /// and the layer is told when it falls to `outboundRoom`. Mandatory events
+    /// then always have the rest of the output, which is the same much.
     public static let outboundForLayer = 128 * 1024
     /// The output falls to this much after a refusal: the layer may offer again.
     public static let outboundRoom = 64 * 1024

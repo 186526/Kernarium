@@ -955,15 +955,17 @@ struct BluetoothHciLinkTests {
         #expect(rig.acl.suffix(2).map(\.data.count) == [251, 1])
     }
 
-    @Test func dataTheGuestDoesNotReadIsRefusedAbove128KiBAndTheLayerIsToldWhenThereIsRoom() {
+    @Test func aPduIsTakenOnlyIfItFitsWholeUnder128KiBAndTheLayerIsToldWhenThereIsRoom() {
         let rig = rig()
         let handle = rig.connect(BluetoothRig.peer(1))!
         let pdu = [UInt8](repeating: 7, count: 500)
+        // A 500-byte PDU is two ACL frames, 510 bytes on the stream: 257 of them make 131,070.
         var taken = 0
         while rig.controller.linkACL(handle: handle, pdu: pdu), taken < 10_000 { taken += 1 }
         #expect(rig.controller.violation == nil)
-        #expect(rig.controller.outputByteCount > BluetoothLimits.outboundForLayer)
-        #expect(rig.controller.outputByteCount <= BluetoothLimits.outboundForLayer + 520)
+        #expect(taken == 257)
+        #expect(rig.controller.outputByteCount == 131_070)
+        #expect(rig.controller.outputByteCount <= BluetoothLimits.outboundForLayer)
         #expect(rig.controller.counters.aclRefused == 1)
         // Refused again, and not counted as a violation; nothing is lost that was taken.
         #expect(rig.controller.linkACL(handle: handle, pdu: pdu) == false)
@@ -976,6 +978,45 @@ struct BluetoothHciLinkTests {
         rig.controller.consumeOutput(1000)
         #expect(rig.layerCalls == [.outputRoom])
         #expect(rig.controller.linkACL(handle: handle, pdu: pdu))
+    }
+
+    @Test func theLastBytesUnder128KiBAreTakenByAPduThatFitsExactlyAndNotByOneThatDoesNot() {
+        let rig = rig()
+        let handle = rig.connect(BluetoothRig.peer(1))!
+        // 256 PDUs of 500 bytes, and a 496-byte PDU of 506: 131,066 bytes.
+        for _ in 0..<256 { #expect(rig.controller.linkACL(handle: handle, pdu: [UInt8](repeating: 7, count: 500))) }
+        #expect(rig.controller.linkACL(handle: handle, pdu: [UInt8](repeating: 7, count: 496)))
+        #expect(rig.controller.outputByteCount == BluetoothLimits.outboundForLayer - 6)
+        // A byte of PDU is 6 on the stream: it fills the 128 KiB to the byte; the next does not fit.
+        #expect(rig.controller.linkACL(handle: handle, pdu: [1]))
+        #expect(rig.controller.outputByteCount == BluetoothLimits.outboundForLayer)
+        #expect(rig.controller.counters.aclRefused == 0)
+        #expect(rig.controller.linkACL(handle: handle, pdu: [1]) == false)
+        #expect(rig.controller.outputByteCount == BluetoothLimits.outboundForLayer)
+        #expect(rig.controller.counters.aclRefused == 1)
+        // A PDU of several frames that is one byte too large is refused whole: not one of its frames is queued.
+        rig.controller.consumeOutput(5)
+        let before = rig.controller.outputByteCount
+        #expect(rig.controller.linkACL(handle: handle, pdu: [UInt8](repeating: 3, count: 252)) == false)
+        #expect(rig.controller.outputByteCount == before)
+    }
+
+    @Test func theRoomLeftAbove128KiBIsEnoughForEveryMandatoryEventThenAGuestThatReadsNothingIsClosed() {
+        let rig = rig()
+        let handle = rig.connect(BluetoothRig.peer(1))!
+        while rig.controller.linkACL(handle: handle, pdu: [UInt8](repeating: 7, count: 500)) {}
+        let above = rig.controller.outputByteCount
+        // The layer's data never takes the 128 KiB that mandatory events keep.
+        #expect(above <= BluetoothLimits.outboundForLayer)
+        var sent = 0
+        while rig.controller.violation == nil, sent < 20_000 {
+            rig.send(.command(opcode: 0x1002, parameters: []))
+            sent += 1
+            #expect(rig.controller.outputByteCount <= BluetoothLimits.outbound)
+        }
+        #expect(rig.controller.violation == .outboundOverflow)
+        #expect(sent > (BluetoothLimits.outbound - above) / 80)
+        #expect(sent >= BluetoothLimits.outboundForLayer / 80)
     }
 
     @Test func aPduOfferedFromInsideALayerCallIsNotTakenAndTheLayerIsToldOnceTheDrainEnds() {
@@ -1032,22 +1073,6 @@ struct BluetoothHciLinkTests {
         #expect(rig.closes == [.seamFault])
         // The 65th offer, counted with the call that began it, is the fault.
         #expect(offers == BluetoothLimits.deferredLayerCalls + 1)
-    }
-
-    @Test func theRoomLeftAbove128KiBIsEnoughForEveryMandatoryEventThenAGuestThatReadsNothingIsClosed() {
-        let rig = rig()
-        let handle = rig.connect(BluetoothRig.peer(1))!
-        while rig.controller.linkACL(handle: handle, pdu: [UInt8](repeating: 7, count: 500)) {}
-        let above = rig.controller.outputByteCount
-        #expect(above <= BluetoothLimits.outboundForLayer + 520)
-        var sent = 0
-        while rig.controller.violation == nil, sent < 20_000 {
-            rig.send(.command(opcode: 0x1002, parameters: []))
-            sent += 1
-            #expect(rig.controller.outputByteCount <= BluetoothLimits.outbound)
-        }
-        #expect(rig.controller.violation == .outboundOverflow)
-        #expect(sent > (BluetoothLimits.outbound - above) / 80)
     }
 
     // MARK: Advertising reports

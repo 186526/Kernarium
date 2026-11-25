@@ -433,8 +433,10 @@ extension HciController {
 
     /// An L2CAP PDU for the guest: ACL packets of at most `aclData` bytes, the
     /// first with the start flag and the rest as continuations. False, and not
-    /// taken, while more than `outboundForLayer` waits for the guest: the layer
-    /// is told when it falls to `outboundRoom`.
+    /// taken, when the output and the whole PDU as it goes on the stream would be
+    /// more than `outboundForLayer`: the layer is told when it falls to
+    /// `outboundRoom`. False too from inside a layer call (the layer is told when
+    /// the drain ends).
     @discardableResult
     public func linkACL(handle: UInt16, pdu: [UInt8]) -> Bool {
         // From inside a layer call a PDU is not taken, whatever the output holds, and nothing of it is
@@ -446,7 +448,10 @@ extension HciController {
         enterCall()
         defer { leaveCall() }
         guard ready, violation == nil, state.links[handle] != nil, !pdu.isEmpty else { return true }
-        guard outputByteCount <= BluetoothLimits.outboundForLayer else {
+        // The PDU is taken whole or not at all: its frames, with their headers, must fit in what is left of
+        // the 128 KiB, so the mandatory events always keep the rest.
+        let frames = (pdu.count + BluetoothLimits.aclData - 1) / BluetoothLimits.aclData
+        guard outputByteCount + pdu.count + frames * BluetoothLimits.aclFrameHeader <= BluetoothLimits.outboundForLayer else {
             owesRoom = true
             counters.aclRefused += 1
             return false
