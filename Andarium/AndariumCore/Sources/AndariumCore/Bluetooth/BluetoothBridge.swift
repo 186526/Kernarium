@@ -322,7 +322,7 @@ public final class BluetoothBridge: HciLinkLayer, BluetoothRadioEvents {
         entry {
             guard let link = links[handle] else { return }
             remove(link)
-            radio.disconnect(link.peer, link.connectOperation)
+            if !link.radioGone { radio.disconnect(link.peer, link.connectOperation) }
         }
     }
 
@@ -345,7 +345,7 @@ public final class BluetoothBridge: HciLinkLayer, BluetoothRadioEvents {
 
     public func readRSSI(handle: UInt16) {
         entry {
-            guard let link = links[handle] else { return }
+            guard let link = links[handle], !link.radioGone else { return }
             radio.readRSSI(link.peer)
         }
     }
@@ -576,6 +576,9 @@ public final class BluetoothBridge: HciLinkLayer, BluetoothRadioEvents {
     }
 
     public func radioDisconnected(_ peer: PeerKey, _ operation: RadioOperation, _ error: RadioError?) {
+        // The radio has lost the link of this operation: from now on nothing more is asked of the radio for it, though
+        // the event itself waits for the call the radio spoke from inside to return.
+        if let link = linksByPeer[peer], link.connectOperation == operation { link.radioLost() }
         radioEvent(state: .disconnect(peer), peer: peer) { [self] in
             if let link = linksByPeer[peer], link.connectOperation == operation {
                 stats.value.linksEndedByRadio += 1
@@ -671,7 +674,7 @@ public final class BluetoothBridge: HciLinkLayer, BluetoothRadioEvents {
     fileprivate func end(_ link: BridgeLink, reason: UInt8, tellRadio: Bool) {
         guard links[link.handle] === link else { return }
         remove(link)
-        if tellRadio { radio.disconnect(link.peer, link.connectOperation) }
+        if tellRadio, !link.radioGone { radio.disconnect(link.peer, link.connectOperation) }
         let handle = link.handle
         later { [weak self] in self?.events?.linkDisconnected(handle: handle, reason: reason) }
     }
@@ -810,6 +813,10 @@ final class BridgeLink: AttServerHost {
     private var open = true
     /// The operation of the discovery that was asked last: what the radio says of a discovery is kept only under it.
     fileprivate(set) var discovering: RadioOperation?
+    /// The radio said the link is gone: nothing is asked of it for the link any more.
+    private(set) var radioGone = false
+
+    func radioLost() { radioGone = true }
 
     init(
         handle: UInt16, peer: PeerKey, connectOperation: RadioOperation, bridge: BluetoothBridge, stats: BridgeCounterBox,
@@ -882,34 +889,34 @@ final class BridgeLink: AttServerHost {
 
     // The radio is asked nothing for a link that has ended: work that was under way when it ended finds it closed.
     func attRead(_ id: AttributeID) {
-        guard open else { return }
+        guard open, !radioGone else { return }
         bridge.radioCall { $0.read(peer, id) }
     }
 
     func attWrite(_ id: AttributeID, _ value: [UInt8], withResponse: Bool) {
-        guard open else { return }
+        guard open, !radioGone else { return }
         bridge.radioCall { $0.write(peer, id, value, withResponse: withResponse) }
     }
 
     func attSetNotify(_ id: AttributeID, _ on: Bool) {
-        guard open else { return }
+        guard open, !radioGone else { return }
         bridge.radioCall { $0.setNotify(peer, id, on) }
     }
 
     func attDiscover() -> RadioOperation {
-        guard open else { return RadioOperation(raw: 0) }
+        guard open, !radioGone else { return RadioOperation(raw: 0) }
         return bridge.discover(self)
     }
 
     var attCanWriteWithoutResponse: Bool {
-        guard open else { return false }
+        guard open, !radioGone else { return false }
         var can = false
         bridge.radioCall { can = $0.canSendWriteWithoutResponse(peer) }
         return can
     }
 
     func attMaximumWriteLength(withResponse: Bool) -> Int {
-        guard open else { return 0 }
+        guard open, !radioGone else { return 0 }
         var length = 0
         bridge.radioCall { length = $0.maximumWriteLength(peer, withResponse: withResponse) }
         return length

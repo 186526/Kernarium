@@ -436,5 +436,8 @@ extension BluetoothBridgeSeamTests {
         #expect(linksSeenInsideTheQuery == 1)
         #expect(rig.bridge.linkCount == 0)
         #expect(BridgeRig.disconnections(rig.takeEvents()).map(\.1) == [0x08])
+        // The link was gone for the radio from the moment it said so: the write the pump went on to start never reached it.
+        #expect(!rig.radio.calls.contains { if case .write = $0 { true } else { false } })
+        #expect(!rig.radio.calls.contains(.disconnect(link.key)))
     }
 }
