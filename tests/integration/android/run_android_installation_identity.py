@@ -139,11 +139,26 @@ def mask(text: str, known: tuple[str, ...] = ()) -> str:
     return KEY_ASSIGNMENT.sub(r"\1" + MASKED, SERIAL_ASSIGNMENT.sub(r"\1" + MASKED, text))
 
 
+# Every value of an identity or Bluetooth file the run has read, kept for the rest of the run: a
+# file that the run deletes later (the Bluetooth file of an installation of an earlier build) is
+# no longer there to be read when a failure prints a log that holds its values.
+OBSERVED: set[str] = set()
+OBSERVED_MEMBERS = ("serialno", "ethernet_mac", "bluetooth_address", "bluetooth_salt")
+
+
+def remember(members: object) -> None:
+    """Keep the values of a file's members that are text, valid or not."""
+    if isinstance(members, dict):
+        OBSERVED.update(value for name in OBSERVED_MEMBERS if isinstance(value := members.get(name), str) and value)
+
+
 def known_values(instances: list[pathlib.Path], probes: "Probes | None" = None) -> tuple[str, ...]:
     """The serial numbers and addresses of the identity files that exist and the addresses and
-    salts of the Bluetooth files, best effort, and the values the run put on the kernel command
-    line itself. An address is known in the spelling without separators as well."""
+    salts of the Bluetooth files, best effort, every such value the run has read before, and the
+    values the run put on the kernel command line itself. An address is known in the spelling
+    without separators as well."""
     values: list[str] = [probes.key, probes.control] if probes else []
+    values += sorted(OBSERVED)
     for instance in instances:
         for file, names in ((IDENTITY_FILE, ("serialno", "ethernet_mac")),
                             (BLUETOOTH_FILE, ("bluetooth_address", "bluetooth_salt"))):
@@ -324,6 +339,7 @@ def read_identity_file(instance: pathlib.Path) -> tuple[bytes, dict]:
         members = json.loads(content)
     except ValueError as problem:
         raise Failure(f"{IDENTITY_FILE} is not JSON: {problem}") from problem
+    remember(members)
     if set(members) != {"schema", "serialno", "ethernet_mac"} or members["schema"] != 1:
         raise Failure(f"{IDENTITY_FILE} has other members than schema 1's")
     return content, members
@@ -344,6 +360,7 @@ def read_bluetooth_file(instance: pathlib.Path, serial: str) -> tuple[bytes, dic
         members = json.loads(content)
     except ValueError as problem:
         raise Failure(f"{BLUETOOTH_FILE} is not JSON: {problem}") from problem
+    remember(members)
     if not isinstance(members, dict) or set(members) != BLUETOOTH_MEMBERS or members["schema"] != 1:
         raise Failure(f"{BLUETOOTH_FILE} has other members than schema 1's")
     if members["serialno"] != serial:
@@ -682,6 +699,7 @@ def stop_all(guests: list[Guest]) -> None:
 
 def main() -> int:
     options = build_parser().parse_args()
+    OBSERVED.clear()
     options.adb = shutil.which(options.adb) or options.adb
     for name in TERMINATION_SIGNALS:
         signal.signal(name, terminate_on_signal)
