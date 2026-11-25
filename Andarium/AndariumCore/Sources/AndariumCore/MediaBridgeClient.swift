@@ -36,32 +36,106 @@ public protocol MediaBridgeLink: Sendable {
     func makeAttempt() -> any MediaBridgeAttempt
 }
 
-/// The clock and the timers of the client. `schedule` never runs its work
-/// before it returns.
+/// The clock and the timers of the client. One clock serves every deadline of
+/// the client: the hold of a NOW for its turn, a command's answer time and the
+/// wait before the tool is started again are all seconds of the guest's
+/// running time. The guest cannot answer, write or run while it is paused, and
+/// the clock the other limits of the stream use (`AdbWatchdog`) is the same, so
+/// a paused guest neither expires a command nor lets a backoff run out, and
+/// costs no wake-up at all.
 public protocol MediaBridgeTimers: Sendable {
     /// Seconds on a clock that does not go back: the guest's running time.
     func now() -> Double
-    /// Runs `work` once, after `seconds`, on a queue of its own. The result
-    /// cancels it.
+    /// Runs `work` once, after `seconds` of that clock, on a queue of its own;
+    /// the time stands still while the guest is paused. `schedule` never runs
+    /// its work before it returns. The result cancels it.
     func schedule(after seconds: Double, _ work: @escaping @Sendable () -> Void) -> @Sendable () -> Void
 }
 
-public final class SystemMediaBridgeTimers: MediaBridgeTimers {
+/// Timers on `GuestRunClock`. One host timer is armed at a time, for the
+/// soonest of them, and none while the clock is paused: the resume of the
+/// clock arms it again for what is left of the running time.
+public final class SystemMediaBridgeTimers: MediaBridgeTimers, @unchecked Sendable {
+    private struct Entry {
+        var target: Double
+        var work: @Sendable () -> Void
+    }
+
     private let clock: GuestRunClock
     private let queue = DispatchQueue(label: "andarium.media-bridge.timers", qos: .utility)
+    private let lock = NSLock()
+    private var entries: [Int: Entry] = [:]
+    private var nextEntry = 0
+    /// The host timer in flight, and the clock time it was armed for.
+    private var armed: CancelFlag?
+    private var armedFor: Double?
+    private var stopObserving: (@Sendable () -> Void)?
 
     public init(clock: GuestRunClock) {
         self.clock = clock
+        let queue = self.queue
+        stopObserving = clock.observeResume { [weak self] in
+            guard let self else { return }
+            queue.async { self.rearm() }
+        }
+    }
+
+    deinit {
+        stopObserving?()
+        armed?.cancel()
     }
 
     public func now() -> Double { clock.seconds }
 
     public func schedule(after seconds: Double, _ work: @escaping @Sendable () -> Void) -> @Sendable () -> Void {
-        let flag = CancelFlag()
-        queue.asyncAfter(deadline: .now() + max(seconds, 0)) {
-            if !flag.isCancelled { work() }
+        let id = lock.withLock { () -> Int in
+            nextEntry += 1
+            entries[nextEntry] = Entry(target: clock.seconds + max(seconds, 0), work: work)
+            return nextEntry
         }
-        return { flag.cancel() }
+        queue.async { [self] in rearm() }
+        return { [weak self] in
+            self?.lock.withLock { _ = self?.entries.removeValue(forKey: id) }
+        }
+    }
+
+    /// Arms the host timer for the soonest entry, or none while the clock is
+    /// paused or nothing waits. On the timers' queue.
+    private func rearm() {
+        lock.withLock {
+            guard let soonest = entries.values.map(\.target).min(), !clock.isPaused else {
+                armed?.cancel()
+                armed = nil
+                armedFor = nil
+                return
+            }
+            if armed != nil, armedFor == soonest { return }
+            armed?.cancel()
+            let flag = CancelFlag()
+            armed = flag
+            armedFor = soonest
+            let delay = max(soonest - clock.seconds, 0)
+            queue.asyncAfter(deadline: .now() + delay) { [weak self] in
+                if !flag.isCancelled { self?.fire(flag) }
+            }
+        }
+    }
+
+    /// The host timer came: what is due on the guest's clock runs, and the
+    /// rest waits for its running time (which a pause may have cut short).
+    private func fire(_ flag: CancelFlag) {
+        let due = lock.withLock { () -> [@Sendable () -> Void] in
+            if armed === flag {
+                armed = nil
+                armedFor = nil
+            }
+            let now = clock.seconds
+            let ready = entries.filter { $0.value.target <= now }
+            for id in ready.keys { entries.removeValue(forKey: id) }
+            return ready.values.map(\.work)
+        }
+        rearm()
+        for work in due { work() }
     }
 }
 
