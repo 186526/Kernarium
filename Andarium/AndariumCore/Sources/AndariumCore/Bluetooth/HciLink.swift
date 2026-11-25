@@ -60,8 +60,21 @@ public struct HciConnectAttempt: Hashable, Sendable {
 ///   or when any other entry point returns. More than 64 calls kept in one drain
 ///   (those kept while it runs included) is a seam fault: the stream is closed.
 ///   A `linkConnected` made that way is answered nil and counts as a failed
-///   attempt; a `linkACL` is answered false and nothing of it is kept (the layer
-///   keeps the PDU and is told through `outputRoom` when the drain ends).
+///   attempt; a `linkACL` is answered false, counts toward no bound and nothing
+///   of it is kept (the layer keeps the PDU and is told through `outputRoom`).
+/// - `outputRoom` is told at most once for each entry point of the controller
+///   (the guest's bytes, the owner's reading and timer, a call of the layer),
+///   when its drain ends. An offer made from inside `outputRoom` is refused and
+///   owed to the next entry point, so a layer that always offers again is told
+///   once per entry point and never in a loop; the controller makes no entry
+///   point and no wake of its own for it. An offer that is refused while the
+///   controller resets the layer (when a stream opens or ends) is owed nothing:
+///   a reset drops every link, so there is no handle left to offer for.
+/// - The answer of `linkConnected` is the controller's last word on the link:
+///   the handle is returned only if the stream is still open and the link is
+///   live after the calls the layer made while it was answered, and the owner
+///   hears of a close from the entry point's return, never from inside a layer
+///   call.
 /// - The controller holds the layer strongly; the layer holds the controller
 ///   weakly.
 /// - The layer, not the controller, keeps one radio connect to a peer at a time:
@@ -94,8 +107,8 @@ public protocol HciLinkLayer: AnyObject {
     func readRSSI(handle: UInt16)
     /// The output toward the guest fell to 64 KiB after `linkACL` refused data,
     /// or the drain of an entry point ended after a PDU offered from inside a
-    /// layer call was refused: the layer may offer what it kept (it posts, it does
-    /// not call back from here).
+    /// layer call was refused (once for each entry point): the layer may offer
+    /// what it kept (it posts, it does not call back from here).
     func outputRoom()
     /// Drops every link, attempt, wanted address and scan: the controller was
     /// reset or closed.

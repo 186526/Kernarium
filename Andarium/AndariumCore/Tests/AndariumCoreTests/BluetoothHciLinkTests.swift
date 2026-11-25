@@ -1746,6 +1746,25 @@ struct BluetoothHciLinkTests {
         #expect(numbers.last == UInt32(ScriptedHciLink.attemptHistory * 4))
     }
 
+    @Test func aCancelNamesTheAddressOfAnAttemptThatIsStillLiveWhateverTheHistoryHolds() {
+        let rig = rig()
+        let a = BluetoothRig.peer(1), b = BluetoothRig.peer(2)
+        for peer in [a, b] { rig.command(0x2011, BluetoothRig.acceptEntry(peer)) }
+        rig.link.knownPeers.insert(a)
+        rig.command(0x200d, BluetoothRig.createConnection(peer: BluetoothRig.peer(99), policy: 1))
+        // A is asked and stays live while the lookups of B (which the layer does not know) fill the history.
+        for _ in 0..<(ScriptedHciLink.attemptHistory + 8) {
+            rig.controller.linkAdvertisement(HciAdvertisingReport(address: b, connectable: true, data: []))
+        }
+        #expect(rig.link.attempts.count == ScriptedHciLink.attemptHistory)
+        #expect(!rig.link.attempts.contains { $0.address == a })
+        #expect(rig.link.lastAttempt(for: a) != nil)
+        rig.link.clearCalls()
+        rig.command(0x200e)
+        #expect(rig.layerCalls.contains(.cancelConnect(a)))
+        #expect(!rig.layerCalls.contains(.cancelConnect(HciAddress(type: 0, bytes: []))))
+    }
+
     @Test func theLayerIsToldWhatTheProcedureWantsAndWhenItEnds() {
         let a = BluetoothRig.peer(1), b = BluetoothRig.peer(2), c = BluetoothRig.peer(3)
         func started(policy: UInt8 = 1) -> BluetoothRig {
@@ -2060,6 +2079,26 @@ struct BluetoothHciLinkTests {
         #expect(!closedInsideNotification)
         #expect(rig.controller.state.links.isEmpty)
         #expect(rig.controller.violation == .seamFault)
+    }
+
+    @Test func anOfferRefusedDuringTheResetOfAnOpenOrACloseIsOwedNothing() {
+        let rig = rig()
+        rig.controller.assertsOnReentry = false
+        var answers: [Bool] = []
+        rig.link.reenter = { [unowned rig] call in
+            if case .reset = call { answers.append(rig.controller.linkACL(handle: 1, pdu: [1])) }
+        }
+        rig.link.clearCalls()
+        rig.controller.streamClosed()
+        #expect(answers == [false])
+        rig.controller.streamOpened()
+        #expect(answers == [false, false])
+        #expect(rig.controller.violation == nil && rig.closes.isEmpty)
+        // Reset dropped every link, so no handle is live to offer for: nothing is owed, now or at the next entry point.
+        rig.controller.tick()
+        #expect(!rig.link.calls.contains(.outputRoom))
+        #expect(rig.controller.peekOutput(maxBytes: 64) == BluetoothWire.hello)
+        #expect(rig.controller.counters.layerReentries == 2)
     }
 
     @Test func aSeamFaultInTheFirstCancelOfTheLosersEndsTheWinnerAndAsksNoMoreCancels() {
