@@ -38,8 +38,10 @@ if(UML_ANDROID_ADB_DEBUGGING_RELEASE AND TARGET uml-darwin-android17)
 endif()
 
 # Every installation's serial number and eth0 address (identity.json beside the
-# data disk): the guest reports the file's values, a reboot and a new launch
-# keep them, and a second instance gets its own. It boots Android three times
+# data disk, with the Bluetooth values in identity.json.bluetooth): the guest
+# reports the file's values, a reboot and a new launch keep them, an
+# installation of an earlier build gets its Bluetooth file and keeps its
+# identity file, and a second instance gets its own. It boots Android four times
 # with the macOS launcher, so it is opt-in: name the release under test.
 set(UML_ANDROID_INSTALLATION_IDENTITY_RELEASE "" CACHE PATH
     "Installed Android release directory that the android-installation-identity test boots")
@@ -70,6 +72,27 @@ if(UML_ANDROID_OLDAPP_SWITCH_RELEASE AND TARGET uml-darwin-android17)
         COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/run_android_oldapp_switch.py
             --release ${UML_ANDROID_OLDAPP_SWITCH_RELEASE}
+            --emulator $<TARGET_FILE:uml-darwin-android17>
+        LABELS guest;boot;android
+        TIMEOUT 1800
+        PROCESSORS 4
+        RESOURCE_GROUPS cpus:4)
+endif()
+
+# The media reader tool (android/lineage-24/overlay/media_bridge), as the adb shell user: the
+# runner reads the stream with its own decoder and checks the image, the command line, the
+# idle stream, the host bytes the tool must refuse, the commands with no session and the
+# rate, and, with the image's music player playing a track the runner writes, the session as
+# the frames show it and the commands that change it. It boots Android with the macOS
+# launcher, so it is opt-in: name a release built with the tool.
+set(UML_ANDROID_MEDIA_BRIDGE_RELEASE "" CACHE PATH
+    "Installed Android release directory, built with kernarium_media, that the android-media-bridge test boots")
+if(UML_ANDROID_MEDIA_BRIDGE_RELEASE AND TARGET uml-darwin-android17)
+    uml_add_integration_test(
+        NAME android-media-bridge
+        COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/run_android_media_bridge.py
+            --release ${UML_ANDROID_MEDIA_BRIDGE_RELEASE}
             --emulator $<TARGET_FILE:uml-darwin-android17>
         LABELS guest;boot;android
         TIMEOUT 1800

@@ -5,7 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define KERNARIUM_RUNTIME_API_VERSION 47U
+#define KERNARIUM_RUNTIME_API_VERSION 48U
 
 #if defined(__OBJC__)
 @class MTKView;
@@ -82,6 +82,12 @@ enum {
      * the display and the guest are what they have always been. The
      * statistics' display_refresh_hz says what the run was granted. */
     KERNARIUM_RUNTIME_ANDROID_HOST_HIGH_REFRESH = 1u << 3,
+    /* The application serves the guest a Bluetooth Low Energy controller
+     * (runtime API 48): it is the application's own, which the runtime neither
+     * starts nor reaches. The guest then declares Bluetooth Low Energy and runs
+     * its Bluetooth stack against that controller; without the bit it declares
+     * neither and starts no Bluetooth at all, as an image that has none does. */
+    KERNARIUM_RUNTIME_ANDROID_HOST_BLUETOOTH = 1u << 4,
 };
 
 /* What the camera does for an Android guest this run (runtime API 37), the
@@ -180,10 +186,12 @@ enum {
  * or a measurement wants. An Android guest otherwise has an identity of its
  * own: the runtime keeps a random serial number and a random eth0 address in
  * identity.json beside the data disk, made at the first start of a data disk
- * (and of an installation that has none), and gives them to the guest. A
- * request that states either value gets that one value, and the file is
- * neither read nor written. The other stays what the release and the user
- * network have without an identity: a request that states only the address
+ * (and of an installation that has none), and gives them to the guest; the
+ * file beside it, identity.json.bluetooth, keeps the Bluetooth address and salt
+ * that the application's controller reads (runtime API 48), which no request
+ * states and no guest argument carries. A request that states either value gets that one value, and the
+ * file is neither read nor written. The other stays what the release and the
+ * user network have without an identity: a request that states only the address
  * gets the release's own fallback serial number, and one that states only the
  * serial number gets the user network's default eth0 address. The serial is 6 through 20 characters of A-Z a-z
  * 0-9 other than "unknown"; the address is the text aa:bb:cc:dd:ee:ff of a
@@ -1164,10 +1172,12 @@ enum {
      * nothing. */
     KERNARIUM_RUNTIME_AUDIO_EVENT_RELEASED = 2,
     /* 60 seconds of digital silence, counted in the frames the guest gave a
-     * running stream, across the guest's streams: a stream that is stopped,
-     * released and opened again does not restart the count. It is reported
-     * once; a running guest that is not heard (a game's muted menu) and one
-     * that plays a pause both end up here. */
+     * running stream and in the host's time in which a running stream was
+     * given none, across the guest's streams: a stream that is stopped,
+     * released and opened again does not restart the count, and the time it
+     * does not run counts for nothing. It is reported once; a running guest
+     * that is not heard (a game's muted menu), one that plays a pause and one
+     * that gives its stream nothing all end up here. */
     KERNARIUM_RUNTIME_AUDIO_EVENT_SILENT = 3,
     /* After SILENT, the first audible period the guest gives a running
      * stream, on any stream, also a new one that was never reported itself. It

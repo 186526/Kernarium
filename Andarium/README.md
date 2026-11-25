@@ -44,8 +44,9 @@ project names no team.
 
 `Andarium` is the device application (iPhone and iPad, and an Apple silicon
 Mac in Designed for iPad mode). It embeds the Android runtime frameworks and
-carries the system image. It has no background mode: the guest runs while
-Andarium is in the foreground and is paused when it leaves. It runs one scene
+carries the system image. The guest runs while Andarium is in the foreground
+and is paused when it leaves, except while Android's own media plays on an image
+that passes it through ([Background](#runtime)). It runs one scene
 and one guest per process, and needs the increased memory limit and extended
 virtual addressing entitlements (`Config/Andarium.entitlements`). The model
 and the runtime belong to the process (`AndariumProcess`), so a scene that
@@ -119,27 +120,21 @@ every screen is laid out as on an iPad of the same size and shape.
   on its edge and the statistics and notices at its top. Bent, the device
   stands like a laptop: the guest is the upper half and the lower half is a
   deck with the keys in one row and the statistics and notices above them.
-- **Whole screen.** On either display the guest takes the strip the home
-  indicator keeps at the foot of the display (`FoldReading.sessionGuestArea`)
-  where the session defers the bottom edge's system gesture
-  (`SessionGestureDeferral`): a first swipe from the bottom then reaches
-  Android, and the indicator is drawn over it. On the inner display, held
-  upright, flat or bent, and turned flat, the guest is the whole display; on
-  the cover it is the display's full height beside the camera's strip.
-  Standing, the guest is the upper half, which does not reach the bottom edge,
-  and the switch changes nothing. Recovery, and a scene that does not fill its
-  screen, defer nothing, so the guest stays above the strip there. The side
-  keys, the cover's column, the statistics, the notices and the deck stay in
-  the safe area (`SessionPlan.controls`). Home's "Whole screen"
-  (`WholeScreenRow`, in the Virtual machine group after Resolution, in every
-  pose of a folding iPhone and nowhere else) turns it off, and the guest then
-  stays above the strip as on an iPhone. Its default is
-  `WholeScreenPreference.defaultIsOn`, a harness launch starts with it and
-  keeps nothing, and the stored key keeps its earlier name so that an install
-  keeps its value. Home shows only while no guest runs, so a change applies at
-  the next start, as Resolution's does, and Resolution's row states the pixels
-  the next start gives on the display in use. VoiceOver reads the row as its
-  switch, which carries the title, as it reads every option row.
+- **Screen area.** Home's "Screen area" ([below](#the-screen-area)) applies on
+  both displays: the cover is a display with a housing, the inner display one
+  without. The guest takes the strip the home indicator keeps at the foot of
+  the display (`FoldReading.sessionGuestArea`) where the session defers the
+  bottom edge's system gesture (`SessionGestureDeferral`): a first swipe from
+  the bottom then reaches Android, and the indicator is drawn over it. On the
+  inner display, held upright, flat or bent, and turned flat, the guest is the
+  whole display; on the cover it is the display's full height beside the
+  camera's column, and takes the column too only under "Whole screen", once
+  Android has been told the camera. Standing, the guest is the upper half,
+  which does not reach the bottom edge, and the choice changes nothing.
+  Recovery, and a scene that does not fill its screen, defer nothing, so the
+  guest stays above the strip there. The side keys, the cover's column, the
+  statistics, the notices and the deck stay in the safe area
+  (`SessionPlan.controls`).
 - **Other screens.** Bent, Home is one page each side of the fold; flat it is
   Home as on an iPad, one scrolling list with Start at the foot of the screen.
   Flat, Welcome, the boot, the busy, low-space and end cards, and the cards
@@ -155,6 +150,96 @@ every screen is laid out as on an iPad of the same size and shape.
   the turn does meanwhile.
   On the cover the file browser's Import is a round button in the toolbar's
   column beside the camera, between More and Done, and the bar keeps Export.
+
+### The screen area
+
+Home's "Screen area" (`ScreenAreaRow`, in the Virtual machine group after
+Resolution) is on every device that has a sensor housing, a home indicator's
+strip or rounded corners to gain from, whether or not the installed release
+carries the display edges helper (the Android release's
+`android.display_edges`, which the [Android README](../android/lineage-24/README.md)
+owns), and not on a Mac, a Vision Pro or a phone with a home button. The row
+states the choice the display will get, and Change opens a list of the
+display's choices, each with a picture and a line (`ScreenAreaSheet`). The
+guest's display is sized when Android starts, so a change applies at the next
+start, as Resolution's does.
+
+- **Safe area** keeps Android clear of the housing, the corners and the strip.
+  Android is told nothing, or `off` with the helper.
+- **Extend to bottom** carries the safe area down to the window's bottom edge
+  and keeps every other inset, so that Android's status bar stays below the
+  housing and its keys sit above the strip's indicator. It is the default.
+  With the helper Android is told the strip (a band 0.4 of the guest's width,
+  the guest's whole width beside the cover's camera) and the corners the guest
+  meets, never a housing or a top piece.
+- **Whole screen** takes every edge, and Android is told what the screen does
+  not show so that its status bar, navigation bar and apps keep clear of it:
+  the housing, the strip, and the corners' radii and padding, in the guest's own
+  pixels at rotation 0. It needs the helper on a display with a housing (an
+  island or notch iPhone, the folding phone's cover), where the list dims it
+  without. A display without a housing (an iPad, the folding phone's inner
+  display) lists two choices, and its whole screen is Extend to bottom's area;
+  an iPad window keeps the guest in its safe area and is told the window's
+  corners.
+
+One value is stored for every display (`ScreenAreaPreference`,
+`andarium.screenArea`: `safeArea`, `bottom` or `whole`; `bottom` by default), and
+what a display makes of it is `ScreenArea.inForce`: the option the guest runs
+with, which rewrites nothing, so that a stored `whole` returns to Whole screen
+when the release gains the helper. A display that shows only two choices shows
+a stored `bottom` as Whole screen, and Save writes only when the ticked row
+changed. An earlier install's switch (`andarium.wholeInnerDisplay`) is carried
+over once at a person's launch, and a harness launch starts with the default
+and keeps nothing.
+
+The rules are `AndariumCore`'s pure functions and value types, and the app only
+reads and runs them:
+
+- **Readings** are public APIs only: the safe area, the reserved regions (iOS
+  27.1 and later), a corner probe the size of the window, the scene's coverage
+  of its screen, and a table by model for the housing, which has no API
+  (`ScreenSceneReader`, `GuestEdges`, `HousingTable`). A model the table lacks
+  has its island estimated from the reserved band, or keeps its top inset.
+  `HousingTableDriftTests` is an opt-in check on a Mac with the Simulator: it
+  regenerates the notch rows from the device types' masks, requires a row for
+  each island model they list, and checks the running Simulator's own island
+  row, so one run checks the island of the model it runs on.
+- **One exchange at a time** (`EdgesLink`, run by `EdgesRuntime`). The state is
+  one value per guest boot, and the application only runs the exchanges it
+  hands out. Nothing is sent before Android has finished booting. A trigger
+  (Android's boot finishing, a return to the foreground, a settled change of what
+  the scene needs or of the window's size) states the whole shape the scene
+  needs: one adb shell that checks the user, writes the key and waits for the
+  helper's answer, in 30 s at most, with an id of its own (`EdgesProtocol`,
+  `EdgesShell`). A trigger while one runs asks for exactly one follow-up, sent
+  when it ends. An answer counts only with the boot and the id of the exchange
+  in flight, and is read as bytes: one ASCII line and its line ending. A start (a
+  launch, a restart in the process, the end of a run) cancels the exchange that
+  runs, and what it brings back is ignored. The scene is read again once it has
+  stopped changing for 300 ms, and while its readings disagree nothing is
+  needed. What Android holds is what its last answer confirmed; a failure, a
+  need that neither it nor the exchange in flight covers, and a start forget
+  it, so that Whole screen, once dropped, is not raised again before an answer
+  to a check sent after the trigger. An answer that a later trigger overtook
+  moves it to the shape confirmed while something is held, so that a grant the
+  new shape still covers stands. A release without the helper is asked nothing.
+- **What the guest takes** (`EdgesAreaRule`) follows from the option, the
+  helper, whether Extend to bottom's area is the safe area, and what the boot's
+  exchanges have come to. Safe area takes the safe area. Extend to bottom takes
+  its area from the first outcome, an answer or a failure, on, and from the
+  start without the helper. Whole screen takes the whole screen only while
+  Android holds, and any exchange in flight carries, a shape that covers what
+  the scene needs now; while Android holds another shape it takes Extend to
+  bottom's area, and before the first answer and after a failure the safe area.
+  The area follows the answer, so that a fold, a turn or a change of the
+  window's size changes it as Android is told; the application keeps no frame
+  of the old size.
+- **The notice** (`EdgesNoticeBanner`, `EdgesNotice.Kind`) says that Android was
+  not told what the guest takes, after a failed exchange: "Android kept to the
+  safe area" under "Whole screen", and "Android may be partly covered" under
+  "Extend to bottom" where the area stands below the safe area. It shows once a
+  run, and the person's dismissal holds for the run. A release without the helper
+  never shows one.
 
 The guest is resized only where its shape changes: between the cover and the
 inner display, between standing and the other turned poses, and where it takes
@@ -631,6 +716,78 @@ out-of-memory status is not, and the failure screen names the
 memory and says to lower it; the settings offer only sizes the process's
 address space holds, so this is a fallback.
 
+- **Background.** A guest left behind the screen is paused (`PauseController`),
+  except in the media mode (`BackgroundMode.media`): while an Android app plays
+  local media and its sound reaches the host's output (`MediaRule`), the guest
+  keeps running with its screen off (the power key, the GPU held, the vCPUs
+  throttled, the page cache trimmed), its storage is
+  written back every minute and at a memory warning, and iOS shows the Now
+  Playing card and the remote commands (`NowPlayingCenter`) that reach Android's
+  session through the media channel (`MediaChannel`); a command is for the card
+  that stood when iOS handed it over (`RemoteCardBinding`) and reaches nobody if
+  another session or run became current while it waited; a card that waits to be
+  taken away or replaced keeps the run it was shown for. The guest pauses once the
+  media has ended, or once the guest has not told its session for 40 s (a read
+  that stalls, fails or cannot be read renews nothing). A Pause the host asked
+  for (a route lost, a call) is held to a deadline of its own: a guest whose
+  session still plays 8 s after it, or at the next edge, is paused whether or
+  not Android obeyed and whatever the stream did meanwhile; a call over a
+  session that offers no Pause counts as asked, and a Play the host sends
+  answers the ask. A person who plays again in Android's own app within about a
+  second of the Pause is not told from Android ignoring it, and the guest is
+  paused all the same. The GPU hold has its own 1.5 s deadline (`GuestGPUHoldBound`),
+  which holds through a camera's shutdown, and the release in front is the last
+  word over a hold of it that is under way. The media channel reads at most once
+  a second (the request is stamped when the channel asks, so two source entries
+  can be closer when the main actor was busy), gives a read 15 s and drops its
+  late answer by the clock at receipt, asks a source nothing
+  while a read it gave up on is still out, and sends or reads only for the run
+  that asked: a call that waits for the source's own queue is cancelled with the
+  run, and a source checks `Task.checkCancellation()` where it is entered. Work that waits on the runtime's queue (the minute's and the memory
+  warning's write-back, the page-cache trim) is for the run that asked and starts
+  only while that run stands (`GuestRunOwner`, which a restart's beginning ends
+  for the old guest too), except the final trim-off of a run that ended, which
+  is made once; a page-cache trim the guest
+  refuses is asked again, a few times, unless a later request or the run's end
+  comes first. Writes to iOS's Now Playing display are a second apart at least
+  (`NowPlayingCenter`): a change inside the interval waits and the state that is
+  true at its end is the one written. A card looks again when it may change with
+  no input: the sound window of a stream that stopped ends, and a paused card ages
+  out (`NowPlayingPlan.look`). The Android app's label and icon come from the
+  host's cache through a lookup that runs off the main actor
+  (`MediaAppLookup.resolver`): the card never waits on the catalog's lock and is
+  shown again when the lookup lands, a run's end empties the cache (16 packages at
+  most), and a lookup that lands after it is dropped. The microphone is closed first at every edge, whatever
+  happens to the guest, and opened again on the return: a recording guest would
+  keep iOS's audio session, and the process, alive behind the screen. A guest
+  whose start is ready behind the screen (the person left while the files were
+  prepared) is registered paused and boots at the return, not before
+  (`LaunchHold`); a leave before the boot went holds it again. One after it went,
+  inside the runtime's own start-up, reaches no guest yet: the runtime's first
+  boot runs as asked and gives the host no registration signal. Nothing
+  else keeps the process running: the `audio`
+  background mode of `Config/Info.plist` is the only one, and a guest whose
+  sound has no media session behind it (a game) is paused at the edge. The
+  output's state comes from the runtime's audio-activity query, and iOS's
+  interruptions and route loss from the application's own observers
+  (`AudioActivityBridge`, `AudioSessionObserver`). A session that says
+  "playing" while its stream is started and handed nothing stops qualifying when
+  the runtime publishes SILENT, about 60 s after the last audible period. Two
+  limits stand: periods a sink discards while the output is unavailable still
+  count as sound, and the tally is guest-wide, so another app's sound can stand
+  in for a silent player. What the guest says of its
+  media (title, artist, album, artwork, durations) reaches iOS only through the
+  sanitiser and the bounds of `AndariumCore` (`MediaText`, `MediaSession`).
+  The passthrough is offered only where the image carries the media reader tool
+  (`android.media_bridge` of the release manifest, `SystemInfo.mediaBridge`) and
+  the application has a client that speaks its protocol
+  (`MediaPassthrough.clientVersions`): `LiveRuntime.makeMediaSource` makes the
+  reader (a `MediaSource`) of such an image and nothing exists on any other
+  image. No client exists yet, so no image is offered it: every guest pauses at
+  the edge and Home has no Background section. `DumpMediaSource` (a
+  `dumpsys media_session` reader that reaches only the media button session) is
+  for tests. The opt-in `MediaBackgroundGuestTests` run a real guest through the
+  edges ([`docs/testing.md`](../docs/testing.md)).
 - **No Google apps, on purpose.** The boot screen of a new installation's
   first Android boot (a first start, and the retry of one that ended before
   Android booted) carries a panel saying that Android has no Google apps.
@@ -679,7 +836,8 @@ address space holds, so this is a fallback.
   run began: `BootRecordBinding`, which compares no clock); an ended record,
   another process's or an earlier boot's gives "(nothing yet)". What
   identifies the installation is masked: the serial, the adb key, the hardware
-  address and the time zone the application knows, wherever they stand, and by
+  addresses (eth0's and the Bluetooth controller's), the Bluetooth salt and the
+  time zone the application knows, wherever they stand, and by
   shape every `adb_key=`, `serialno=` and `timezone=` value,
   init's `Init cannot set 'NAME' to 'VALUE'`, any UUID, any IPv6 address
   (`::1` stays), any colon hardware address and the application's folders. Its
@@ -789,6 +947,22 @@ address space holds, so this is a fallback.
   profile. There is no switch. An image without the relay is given up on
   quietly after boot; the [Android README](../android/lineage-24/README.md)
   owns the relay.
+- **Bluetooth controller.** `AndariumCore` carries the emulated LE controller
+  that the Android guest's Bluetooth stack talks to over the guest HAL's vsock
+  stream on port 5561 (`HciController`; the wire is `BluetoothWire`, whose golden
+  frames in `tests/unit/andarium/fixtures` the HAL's test shares). It answers
+  every HCI command at once and never waits for the radio, which it reaches only
+  through `HciLinkLayer` (address-based; the layer keeps the radio's keys, posts
+  its results instead of calling back from inside its own call, and answers each
+  connect attempt at most once) and reports every close to its owner through `onClose`. The
+  guest is hostile: each length, count and table it
+  drives has a named bound in `BluetoothLimits`, and a stream that breaks the
+  format or a bound is closed (`BluetoothViolation`) and opened again with a
+  backoff, not after a third such close in a run. Logs and counters carry
+  numbers and classes, never an address, a name or a value. The application
+  does not start it. The package's test-only `andarium-bluetooth-probe` runs it
+  with no radio against a TCP port that the macOS launcher's `--vsock-forward`
+  points at the guest's stream.
 - **Location.** Location is a per-guest switch under Capabilities on Home,
   off for a new guest and for one stored before. iOS is asked, for
   when-in-use access, only when the person turns it on; Andarium has no
@@ -1083,6 +1257,16 @@ address space holds, so this is a fallback.
   is stored as a scale and stays. Native's host allocations count against the
   same iOS process limit as guest RAM; neither the graphics-memory estimate
   nor the memory default counts the display's pixels.
+- **Background.** Home's Background section (`BackgroundSection`) has "When
+  you leave", a menu of the modes that work on the image (`BackgroundModeOffer`:
+  Pause Android, and Keep media playing where the media passes through), with
+  the mode in force under the title and its note under the panel. It is drawn
+  only where there is a choice, below Performance. The choice is the guest's
+  own (`Guest.background`, Keep media playing by default) and applies at the
+  next edge; a stored mode that does not work (Picture in Picture and Keep
+  running are not offered) is kept and in force as Pause. The Preview screens
+  `home-background`, `home-background-pause` and `home-background-no-bridge`
+  show it.
 - **JIT.** A build on a device has a JIT row in Home's Performance section,
   off until the person turns it on and kept for the install
   (`JitPreference`). An iOS
@@ -1585,7 +1769,7 @@ A bug report is never attached to a public issue: an attachment is readable by
 anyone and stays reachable after it is deleted, and Android's own report holds
 what an Android device's report holds, account names, installed apps,
 notifications, logs, the position while Location is on, and the installation's
-serial number, adb key, time zone and eth0 address
+serial number, adb key, time zone and eth0 address (never the Bluetooth values)
 ([installation identity](../darwin/device/block/README.md#installation-identity)).
 The reporter sends it by e-mail from the application with Send feedback, which
 attaches the bug report, and names the issue's number in the message so the two
@@ -1681,7 +1865,10 @@ runs the thermal session against a stand-in for the guest's HAL, and its log
 says what the guest would be told (`heat told <severity>`).
 `ANDARIUM_FOLLOW_ORIENTATION` (`1` or `0`) states whether the guest follows the
 device's orientation, where the device's idiom (an iPhone follows) would
-otherwise decide.
+otherwise decide. `ANDARIUM_SCREEN_AREA` (`safeArea`, `bottom` or `whole`), or
+`-screenArea` as the preview reads it, states Home's "Screen area" for the run;
+the stored choice stays, and a launch of any harness starts on the default and
+keeps nothing.
 `ANDARIUM_HAPTICS=0` plays none of the guest's haptics on the device for that
 launch, as with the Haptics switch off, and leaves the stored switch alone; any
 other value states nothing. A launch that states only it is still the person's

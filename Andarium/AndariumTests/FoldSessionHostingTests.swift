@@ -88,10 +88,10 @@ struct FoldSessionHostingTests {
             }
         }
 
-        /// The guest's rectangle in the window, from the design's table. `whole` is Home's "Whole screen": on,
-        /// the guest takes the whole display, the strip the home indicator keeps included (on the cover beside
-        /// the camera's strip); off, it stays in the session's safe area. The standing pose is the same either
-        /// way: its upper half does not reach the bottom edge.
+        /// The guest's rectangle in the window, from the design's table. `whole` is whether the guest takes more
+        /// than the safe area (Home's "Extend to bottom"): on, the guest takes the whole display, the strip the
+        /// home indicator keeps included (on the cover beside the camera's strip); off, it stays in the session's
+        /// safe area. The standing pose is the same either way: its upper half does not reach the bottom edge.
         func guest(whole: Bool) -> CGRect {
             switch self {
             case .cover: whole ? rect(0, 0, 382, 678) : rect(0, 0, 382, 644)
@@ -162,8 +162,9 @@ struct FoldSessionHostingTests {
 
         /// `phase` is what the root shows; Home and the boot have no guest's
         /// display to wait for, `withoutGuest` is the screen before a virtual
-        /// machine exists, and `withMachine` is Home with one to start. `whole` is Home's "Whole screen",
-        /// which the model is given whatever the install stored.
+        /// machine exists, and `withMachine` is Home with one to start. `whole` is whether the guest takes more than
+        /// the safe area: Home's "Extend to bottom" (the default) or its "Safe area", which the model is given
+        /// whatever the install stored. The model's release carries no helper, so nothing is asked of Android.
         init(
             _ pose: Pose, phase: Phase = .running(.normal), withoutGuest: Bool = false, withMachine: Bool = false,
             plain: Bool = false, whole: Bool = true, test: FoldSessionHostingTests
@@ -173,7 +174,7 @@ struct FoldSessionHostingTests {
             let entry = AppEntry.fromArguments()
             let model = steadyModel(entry)
             model.launchApplied = true
-            model.wholeScreen = whole
+            model.screenArea = whole ? .bottom : .safeArea
             self.model = model
             lease = try await HostWindow.take()
             windowBacking = lease.window.backgroundColor
@@ -272,8 +273,8 @@ struct FoldSessionHostingTests {
         var guestFrame: CGRect { guest.convert(guest.bounds, to: holder) }
 
         /// The guest's rectangle in the pose's window, from the design's table, for the model's
-        /// "Whole screen".
-        var guestRect: CGRect { pose.guest(whole: model.wholeScreen) }
+        /// "Screen area".
+        var guestRect: CGRect { pose.guest(whole: model.areaInForce != .safeArea) }
 
         func hit(_ point: CGPoint) -> UIView? { holder.hitTest(point, with: nil) }
 
@@ -602,7 +603,7 @@ struct FoldSessionHostingTests {
         #expect(
             await eventually { rig.controller.view.layoutIfNeeded(); return near(rig.guestFrame, pose.guest(whole: false)) },
             "\(pose): in a window the guest is at \(rig.guestFrame)")
-        #expect(rig.model.wholeScreen, "\(pose): the person's switch is untouched")
+        #expect(rig.model.screenArea == .bottom, "\(pose): the person's choice is untouched")
         #expect(rig.model.sessionPlan?.guest == pose.guest(whole: false), "\(pose)")
         rig.fillsScreen = true
         rig.sceneDidChange()
@@ -618,11 +619,11 @@ struct FoldSessionHostingTests {
         #expect(
             await eventually { rig.controller.view.layoutIfNeeded(); return near(rig.guestFrame, pose.guest(whole: false)) },
             "\(pose): in Recovery the guest is at \(rig.guestFrame)")
-        #expect(rig.model.wholeScreen && !rig.model.sessionDefersBottomEdge, "\(pose)")
+        #expect(rig.model.screenArea == .bottom && !rig.model.sessionDefersBottomEdge, "\(pose)")
     }
 
-    /// A change of "Whole screen" during a run resizes the guest once, to the size the switch's
-    /// state gives, through the same view-driven resize as a turn of the display: the guest's display is the one
+    /// A change of "Screen area" during a run resizes the guest once, to the size the choice
+    /// gives, through the same view-driven resize as a turn of the display: the guest's display is the one
     /// view throughout and takes no size in between, whatever the animation of the change does. Home's row, the
     /// only place the person sets it, shows while no guest runs; the plan reads the model's value live all the
     /// same, as it does the scene's, so this is the resize of every change that reaches a run.
@@ -641,7 +642,7 @@ struct FoldSessionHostingTests {
         defer { observation.invalidate() }
         for whole in [false, true, false] {
             let before = sizes.count
-            rig.model.setWholeScreen(whole)
+            rig.model.setScreenArea(whole ? .bottom : .safeArea)
             #expect(await eventually { near(rig.guestFrame, pose.guest(whole: whole)) }, "\(pose), whole \(whole): at \(rig.guestFrame)")
             // Long enough for the animation of the change to have ended.
             try await Task.sleep(for: .milliseconds(700))
@@ -657,33 +658,31 @@ struct FoldSessionHostingTests {
         }
     }
 
-    /// Home states the guest's resolution from the display the next start gives, and that follows the switch: the
-    /// row's words and the pixels the model reads, the switch turned through its own row on Home.
+    /// Home states the guest's resolution from the display the next start gives, and that follows the screen area:
+    /// the row's words and the pixels the model reads, with the choice stated by its own row on Home. The sheet's
+    /// own wiring is `ScreenAreaSheetTests`'.
     @Test(arguments: [Pose.cover, .coverTurned, .uprightFlat, .turnedFlat])
-    func homesResolutionFollowsTheSwitch(_ pose: Pose) async throws {
+    func homesResolutionFollowsTheScreenArea(_ pose: Pose) async throws {
         let rig = try await Rig(pose, phase: .home, withMachine: true, whole: true, test: self)
         defer { rig.end() }
         // A choice that is a point of the display to a pixel states the display's own size.
         rig.model.chooseResolution(.points)
-        func stated() -> String? {
+        func stated(_ prefix: String) -> String? {
             rig.controller.view.layoutIfNeeded()
-            return rig.labelled().first { $0.label.hasPrefix("Resolution, ") }?.label
+            return rig.labelled().first { $0.label.hasPrefix(prefix) }?.label
         }
-        func theSwitch() -> NSObject? {
-            rig.controller.view.layoutIfNeeded()
-            return Self.labelledNodes(in: rig.controller.view).first { $0.accessibilityLabel == "Whole screen" }
-        }
-        #expect(await eventually { theSwitch() != nil }, "\(pose): Home has no switch for the whole screen")
+        #expect(await eventually { stated("Screen area, ") != nil }, "\(pose): Home has no row for the screen area")
         for whole in [true, false, true] {
-            if rig.model.wholeScreen != whole {
-                let toggle = try #require(theSwitch(), "\(pose): the switch is gone")
-                #expect(toggle.accessibilityActivate(), "\(pose): the switch did not toggle")
-            }
-            #expect(rig.model.wholeScreen == whole, "\(pose): the model says \(rig.model.wholeScreen), not \(whole)")
+            rig.model.setScreenArea(whole ? .bottom : .safeArea)
             let size = pose.guest(whole: whole).size
             let words = "Resolution, \(Int(size.width)) by \(Int(size.height))"
             #expect(await eventually { rig.model.displayPoints == size }, "\(pose), whole \(whole): points \(String(describing: rig.model.displayPoints))")
-            #expect(await eventually { stated()?.hasPrefix(words) ?? false }, "\(pose), whole \(whole): Home says \(String(describing: stated())), not \(words)")
+            #expect(await eventually { stated("Resolution, ")?.hasPrefix(words) ?? false }, "\(pose), whole \(whole): Home says \(String(describing: stated("Resolution, "))), not \(words)")
+            // The row names the choice the display will get: the whole screen on a display without a housing, which
+            // is the inner display and an iPad's own, whatever pose the test plays on it.
+            let withoutHousing = pose.inner || UIDevice.current.userInterfaceIdiom == .pad
+            let name = !whole ? "Safe area" : (withoutHousing ? "Whole screen" : "Extend to bottom")
+            #expect(await eventually { stated("Screen area, ") == "Screen area, \(name)" }, "\(pose), whole \(whole): \(String(describing: stated("Screen area, ")))")
         }
     }
 
@@ -812,8 +811,8 @@ struct FoldSessionHostingTests {
             #expect(rig.model.phase == .running(.normal), "\(previous) to \(next)")
             #expect(
                 SessionPlan.resizesGuest(
-                    from: SessionPlan(previous.reading, wholeScreen: whole),
-                    to: SessionPlan(next.reading, wholeScreen: whole)) == resizes)
+                    from: SessionPlan(previous.reading, area: whole ? .bottom : .safeArea),
+                    to: SessionPlan(next.reading, area: whole ? .bottom : .safeArea)) == resizes)
             previous = next
         }
         // The sizes the guest took, one for each change of its shape, to the
@@ -1433,7 +1432,7 @@ struct TheRealDisplay {
         let entry = AppEntry.fromArguments()
         let model = steadyModel(entry)
         model.launchApplied = true
-        model.wholeScreen = true
+        model.screenArea = .bottom
         model.driver = StubDriver(plan: nil)
         let lease = try await HostWindow.take()
         defer { lease.give() }
@@ -1461,7 +1460,7 @@ struct TheRealDisplay {
         let shown = try #require(display)
         // The guest's display is where the plan puts it, with the switch on and then off.
         for whole in [true, false] {
-            model.wholeScreen = whole
+            model.screenArea = whole ? .bottom : .safeArea
             let want = pose.guest(whole: whole)
             var frame = CGRect.zero
             let arrived = ContinuousClock.now + .seconds(10)

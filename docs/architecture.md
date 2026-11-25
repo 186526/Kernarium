@@ -1061,7 +1061,10 @@ from the host application to a service in the guest (adbd) with no listening
 socket on the host; the guest cannot open a connection to the host. The
 [Virtio GNSS device](../darwin/device/gnss/README.md) is the guest's
 `/dev/gnssN`: it carries the host's fixes as an NMEA stream while the guest has
-the receiver open, and nothing else of the host's location. The
+the receiver open, and nothing else of the host's location. The Android
+guest's Bluetooth controller is no device of `darwin/device`: it is the
+application's own, in `AndariumCore`, and talks to the guest's HAL over a
+vsock stream the host opens (port 5561). The
 [Virtio camera device](../darwin/device/camera/README.md) serves the host's cameras
 through the video wire, on a platform camera the caller supplies; a blocked
 session never opens a capture session.
@@ -1150,9 +1153,10 @@ From the host's hold on a guest confirmed asleep to its resume the output
 behaves as paused; the runtime's one participant (see the hold below) begins
 and ends that hold, and the hold is accepted only when the device's thread is
 outside every call and has acknowledged it. The
-events are the stream's start, stop and release, a minute of digital silence and
-the sound that ends it; they come in order on the sound thread, and the loader
-queues each, at most 32, to the main queue. `get_audio_activity` reads the state
+events are the stream's start, stop and release, a minute of digital silence
+(or of a running stream given nothing) and the sound that ends it; they come in
+order on the sound thread, and the loader queues each, at most 32, to the main
+queue. `get_audio_activity` reads the state
 they leave. The application observes the interruptions of
 the session and the loss of the route from iOS itself. Neither mode opens or closes the microphone, which the
 application closes through `set_microphone`.

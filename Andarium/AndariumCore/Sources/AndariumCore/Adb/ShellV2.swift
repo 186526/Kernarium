@@ -112,6 +112,10 @@ extension AdbConnection {
                 throw AdbError.protocolViolation("more output than \(limit) bytes")
             }
         }
+        // A stream that ends inside a packet was cut, whatever it had said before.
+        guard decoder.pendingBytes == 0 else {
+            throw AdbError.protocolViolation("the shell stream ended inside a packet")
+        }
         return result
     }
 }

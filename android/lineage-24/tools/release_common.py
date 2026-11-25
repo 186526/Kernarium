@@ -166,11 +166,15 @@ ANDROID_KEYS = {
 # `display_edges` is the version of the display edges protocol the image's helper
 # speaks (ro.kernarium.display_edges); an image without the helper records none,
 # and the host then keeps the safe area.
+# `media_bridge` is the version of the media bridge protocol the image's reader tool
+# speaks (ro.kernarium.media_bridge); an image without the tool records none, and the
+# host then does not offer Android's media on the Lock Screen.
 # The same holds for the boot options: the names of what a start of the image can
 # take beyond the ordinary one, which the publisher derives from the image. The
 # host offers an option only where the release names it.
-ANDROID_OPTIONAL_KEYS = {"abi_list", "display_edges", "boot_options"}
+ANDROID_OPTIONAL_KEYS = {"abi_list", "display_edges", "media_bridge", "boot_options"}
 DISPLAY_EDGES_VERSIONS = range(1, 10)
+MEDIA_BRIDGE_VERSIONS = range(1, 10)
 ABI_NAME_RE = re.compile(r"[a-z0-9_]+(?:-[a-z0-9_]+)*")
 # The boot options a release may name, each with the target-files entry that makes
 # the image take it: "safe_mode" is the init file that turns the host's safe-mode
@@ -325,6 +329,14 @@ def validate_manifest(value: object) -> dict:
                 or version not in DISPLAY_EDGES_VERSIONS
             ):
                 fail("android.display_edges is not an integer from 1 to 9")
+        if "media_bridge" in android:
+            version = android["media_bridge"]
+            if (
+                isinstance(version, bool)
+                or not isinstance(version, int)
+                or version not in MEDIA_BRIDGE_VERSIONS
+            ):
+                fail("android.media_bridge is not an integer from 1 to 9")
         if "boot_options" in android:
             boot_options = android["boot_options"]
             if (

@@ -81,6 +81,14 @@ struct AppEntry {
     /// How many seconds the closed side keys stay whole once left alone
     /// ("-sideKeysIdleDelay 6"), instead of three.
     var sideKeysIdleDelay: Int?
+    /// The version of the display edges helper the mock system carries
+    /// ("-displayEdges 1"), so that "Whole screen" is available on a display
+    /// with a housing and Android is told the edges; absent, the mock system
+    /// has none, as the accepted release does.
+    var displayEdges: Int?
+    /// The stored "Screen area" this run starts with ("-screenArea safeArea",
+    /// "bottom" or "whole"); absent, the default.
+    var screenArea: ScreenArea?
 
     static func fromArguments() -> AppEntry {
         let defaults = UserDefaults.standard
@@ -107,7 +115,9 @@ struct AppEntry {
             talkBack: defaults.string(forKey: "talkBack"),
             talkBackAct: defaults.string(forKey: "talkBackAct"),
             sideKeysIdleOpacity: defaults.string(forKey: "sideKeysIdleOpacity").flatMap { Int($0) },
-            sideKeysIdleDelay: defaults.string(forKey: "sideKeysIdleDelay").flatMap { Int($0) }
+            sideKeysIdleDelay: defaults.string(forKey: "sideKeysIdleDelay").flatMap { Int($0) },
+            displayEdges: defaults.string(forKey: "displayEdges").flatMap { Int($0) },
+            screenArea: defaults.string(forKey: "screenArea").flatMap(ScreenArea.init(rawValue:))
         )
     }
 
@@ -120,7 +130,7 @@ struct AppEntry {
     /// Where Home scrolls to for a screen that shows a lower section.
     private static let scrollTargets: [String: String] = [
         "home-options": "erase", "home-erase": "erase", "erase": "erase",
-        "home-resolution": "resolution",
+        "home-resolution": "resolution", "home-screen-area": "screen-area",
         "home-capabilities": "capabilities", "home-mic-on": "capabilities", "home-mic-denied": "capabilities",
         "home-haptics-off": "capabilities",
         "home-mic-alert": "capabilities",
@@ -136,6 +146,8 @@ struct AppEntry {
         "home-backup": "backup",
         "home-jit": "performance", "home-jit-no-debugger": "performance", "home-jit-fallback": "performance",
         "home-performance": "performance", "home-performance-on": "performance",
+        "home-background": "background", "home-background-pause": "background",
+        "home-background-no-bridge": "performance",
         "home-aot": "performance", "home-aot-off": "performance", "home-aot-jit": "performance",
         "home-aot-60hz": "performance",
     ]
@@ -206,6 +218,8 @@ struct AppEntry {
             createRequirementBytes: PreviewData.createRequirementBytes
         )
         applyDisplay(to: model)
+        if let displayEdges { model.system.displayEdges = displayEdges }
+        if let screenArea { model.screenArea = screenArea }
         model.sideKeysIdleOpacity = SideKeysPreference.clampedIdleOpacity(Double(sideKeysIdleOpacity ?? 100) / 100)
         if let sideKeysIdleDelay { model.sideKeysIdleDelay = .seconds(max(sideKeysIdleDelay, 1)) }
         let files = MockGuestFiles()
@@ -218,6 +232,10 @@ struct AppEntry {
         // row unless a screen plays a build that does (`home-aot`,
         // `home-aot-off`, `home-aot-jit`).
         model.translatedLibrariesAvailable = screen.hasPrefix("home-aot")
+        // The preview's image passes Android's media through only on the
+        // screens of the Background section that say so: an image without the
+        // media reader tool has no such section (`home-background-no-bridge`).
+        model.mediaPassthroughOffered = ["home-background", "home-background-pause"].contains(screen)
         // Only an iPhone has a Taptic Engine for the guest's haptics: an iPad's
         // preview, like the device, has no Haptics row.
         model.hapticsAvailable = host.hasHaptics
@@ -319,6 +337,10 @@ struct AppEntry {
             break
         case "home-aot", "home-aot-60hz":
             break
+        case "home-background", "home-background-no-bridge":
+            break
+        case "home-background-pause":
+            model.guest?.background = .pause
         case "home-aot-off":
             model.translatedLibrariesOn = false
         case "home-aot-jit":
@@ -424,10 +446,10 @@ struct AppEntry {
             boot(.normal, stage: 1, seconds: 4)
         case "session", "session-closed-left", "session-tip", "session-tip-left", "session-open", "session-keyboard", "session-stats",
              "session-power", "session-setup", "session-off", "session-left", "session-volume",
-             "session-graphics-notice", "session-thermal-notice", "session-network-cellular", "session-network-wifi",
-             "session-camera-notice", "session-camera-off-notice", "session-thermal-alert", "session-thermal-off",
-             "session-location-off", "session-location-not-allowed", "session-location-services-off",
-             "session-location-on", "session-notices":
+             "session-graphics-notice", "session-edges-notice", "session-thermal-notice", "session-network-cellular",
+             "session-network-wifi", "session-camera-notice", "session-camera-off-notice", "session-thermal-alert",
+             "session-thermal-off", "session-location-off", "session-location-not-allowed",
+             "session-location-services-off", "session-location-on", "session-notices":
             model.session.showStats = screen == "session-stats"
             model.session.sideKeysOpen = ["session-open", "session-off", "session-left", "session-volume"].contains(screen)
             model.sessionPreset = SessionPreset(
@@ -449,6 +471,7 @@ struct AppEntry {
             )
             model.phase = .running(.normal)
             if screen == "session-graphics-notice" { model.previewGraphicsNotice() }
+            if screen == "session-edges-notice" { model.previewEdgesNotice() }
             if screen == "session-thermal-notice" || screen == "session-thermal-alert" { model.previewThermalNotice() }
             if screen == "session-network-cellular" { model.previewNetworkNotice(.cellular) }
             if screen == "session-network-wifi" { model.previewNetworkNotice(.wifi) }
@@ -827,6 +850,8 @@ struct AppEntry {
             model.sheet = .system
         case "resolution-sheet":
             model.sheet = .resolution
+        case "screen-area-sheet":
+            model.sheet = .screenArea
         case "home-mic-alert":
             model.setMicrophone(true)
         case "home-location-alert", "home-location-restricted-alert", "home-location-services-off-alert",

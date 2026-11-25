@@ -1,0 +1,511 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import Foundation
+import Testing
+@testable import AndariumCore
+
+// The exhaustive search of the rules of "Screen area": the real `EdgesLink` and `EdgesAreaRule`, driven through every
+// order of the events that matter (a start, Android being up, a fold, a window, the readings settling, a return, an
+// answer of the helper, its delivery late, twice or for another request, an outside loss of what Android holds) over
+// abstract shapes, scenes and options, and checked against the invariants (I1 to I12 of the design) in every state
+// reached. The world keeps what the helper may actually hold apart from the replies: an answer is made, and can
+// stay in transit while events happen. It keeps its own record of triggers, of the quarantine and of stale or wrong
+// replies, so that what it checks is not read from the link.
+//
+// The ordinary suite runs a reduced search (no outside loss, one quarantine variant). The full size takes minutes,
+// and is opt-in: `ANDARIUM_EDGES_SEARCH=full swift test -c release -Xswiftc -enable-testing --filter EdgesLinkSearch`.
+
+/// The needs, as shapes that cover only themselves, but for `Cs`, which `C` covers. `O` is nothing told, and needed of
+/// nothing.
+private enum NeedShape: Int, CaseIterable {
+    /// A housing display's whole screen, its bottom extension, a housing-less display's area, a window's corners, and
+    /// a housing display's whole screen with a smaller top piece (the strip of the scene getting shorter).
+    case C, Cb, I, W, O, Cs
+
+    var payload: EdgesPayload {
+        func body(top: EdgesBody.Top? = nil, band: EdgesBody.Band? = nil, rt: Int, rb: Int) -> EdgesPayload {
+            .shape(EdgesBody(top: top, band: band, topRadius: rt, bottomRadius: rb, padding: 1))
+        }
+        switch self {
+        case .C: return body(top: .init(x: 0, y: 28, width: 189, height: 73), rt: 1, rb: 0)
+        case .Cs: return body(top: .init(x: 10, y: 30, width: 100, height: 40), rt: 1, rb: 0)
+        case .Cb: return body(band: .init(width: 322, height: 68), rt: 0, rb: 1)
+        case .I: return body(rt: 2, rb: 0)
+        case .W: return body(rt: 0, rb: 3)
+        case .O: return .off
+        }
+    }
+
+    static func of(_ payload: EdgesPayload?) -> NeedShape? {
+        payload.flatMap { payload in allCases.first { $0.payload == payload } }
+    }
+
+    /// Whether what a helper holds covers `need`: the production rule, over the abstract shapes.
+    static func covers(_ have: NeedShape?, _ need: NeedShape) -> Bool {
+        EdgesLink.covers(have?.payload, need.payload)
+    }
+}
+
+private enum HelperAnswer: CaseIterable {
+    case success, range, rangeNoDigest, busy, fail, verifyFailed, quarantined
+
+    /// What the helper's answer property and the shell make of it.
+    func reply(to ticket: EdgesLink.Ticket) -> EdgesLink.Reply {
+        switch self {
+        case .success: LinkRig.answer(ticket)
+        case .range: LinkRig.answer(ticket, .refused(.range))
+        case .rangeNoDigest:
+            .shell(status: 0, stdout: Data((LinkRig.line(ticket, .refused(.range), digest: EdgesAnswer.Digest.none) + "\n").utf8))
+        case .busy: LinkRig.answer(ticket, .refused(.busy))
+        case .fail: LinkRig.timeout(ticket, pending: true)
+        case .verifyFailed: LinkRig.answer(ticket, .error(.verify))
+        case .quarantined: LinkRig.answer(ticket, .refused(.quarantined))
+        }
+    }
+
+    /// The failure the link classifies it as (nil for a success).
+    var failure: EdgesLink.Failure? {
+        switch self {
+        case .success: nil
+        case .range: .refused(.range)
+        case .rangeNoDigest: .mismatch
+        case .busy: .refused(.busy)
+        case .fail: .timedOut(pendingSeen: true)
+        case .verifyFailed: .error(.verify)
+        case .quarantined: .refused(.quarantined)
+        }
+    }
+}
+
+private enum LinkEvent: Hashable {
+    case newRun(keepQuarantine: Bool), restart(keepQuarantine: Bool), up, fold, window, unsettle, settle, foreground, resize
+    case answer(Int), deliver, redeliver, wrongId, staleDeliver, lose, dismiss
+}
+
+private struct LinkWorld {
+    var link = EdgesLink()
+    var helperPresent = true
+    var stored = ScreenArea.bottom
+    var housing = true, windowed = false, settled = true
+    /// The scene needs the smaller whole-screen shape (`Cs`) where it needs the whole-screen one.
+    var smaller = false
+    var dismissed = false
+    /// What the helper may actually hold.
+    var helper = Set(NeedShape.allCases)
+    /// At most one refused body, enough to exercise the rule.
+    var quarantined: NeedShape?
+    /// The helper's answer to the request in flight, in transit.
+    var answer: HelperAnswer?
+    /// A request of an earlier boot whose reply may still come.
+    var stale: EdgesLink.Ticket?
+    /// Whether the last id used was the first of the two (`ids`): the next request takes the other.
+    var lastID = 1
+    // What the search counts apart from the link: a trigger that no exchange sent after it has served, and a
+    // trigger during the exchange.
+    var owed = false
+    var triggeredInFlight = false
+    // An outside loss: whether a trigger followed it, whether Whole screen stood then, whether an exchange sent
+    // after that trigger has been answered, and whether the exchange in flight was sent after it.
+    var lossActive = false, triggerSinceLoss = false, standingAtTrigger = false, freshDelivered = false
+    var inflightFresh = false
+    /// While the readings disagree the area uses the last settled need, if it was for the same display.
+    var lastNeed: NeedShape?, lastHousing = true, lastWindowed = false
+    /// The requests sent by the step being checked; not state.
+    var sends: [EdgesLink.Ticket] = []
+
+    static let ids = ["0000000a", "0000000b"]
+
+    var option: ScreenArea { stored.inForce(on: housing ? .withHousing : .withoutHousing, releaseHasHelper: helperPresent) }
+    /// The need the scene has now.
+    var settledNeed: NeedShape {
+        switch option {
+        case .safeArea: .O
+        case .bottom: housing ? .Cb : (windowed ? .W : .I)
+        case .whole: smaller ? .Cs : .C
+        }
+    }
+    var need: NeedShape? { settled ? settledNeed : nil }
+    var areaNeed: NeedShape? { settled ? need : (lastHousing == housing && lastWindowed == windowed ? lastNeed : nil) }
+
+    var outcome: EdgesLink.Outcome { link.outcome }
+    var area: EdgesAreaRule.Area {
+        EdgesAreaRule.area(
+            option: option, helper: helperPresent, bottomIsSafe: windowed, outcome: outcome,
+            covered: link.covered(areaNeed?.payload))
+    }
+    var notice: EdgesNotice.Kind? {
+        EdgesAreaRule.notice(option: option, helper: helperPresent, outcome: outcome, area: area, dismissed: dismissed)
+    }
+
+    /// The link's own state, projected to what its future depends on in this search: a boot or a request count
+    /// would make the state space endless, and neither is read but through the ticket comparison, which the events
+    /// make relative to the exchange in flight.
+    var key: UInt64 {
+        var bits: UInt64 = 0
+        func put(_ value: Int, _ width: Int) { bits = bits << UInt64(width) | UInt64(value) }
+        put(link.up ? 1 : 0, 1)
+        put(link.outcome == .none ? 0 : (link.outcome == .told ? 1 : 2), 2)
+        put(NeedShape.of(link.held).map { $0.rawValue + 1 } ?? 0, 3)
+        put(NeedShape.of(link.sending?.request.payload).map { $0.rawValue + 1 } ?? 0, 3)
+        put(link.again ? 1 : 0, 1)
+        put(helperPresent ? 1 : 0, 1)
+        put(stored == .safeArea ? 0 : (stored == .bottom ? 1 : 2), 2)
+        put((housing ? 1 : 0) | (windowed ? 2 : 0) | (settled ? 4 : 0) | (dismissed ? 8 : 0) | (smaller ? 16 : 0), 5)
+        put(helper.reduce(0) { $0 | 1 << $1.rawValue }, 6)
+        put(quarantined.map { $0.rawValue + 1 } ?? 0, 3)
+        put(answer.map { HelperAnswer.allCases.firstIndex(of: $0)! + 1 } ?? 0, 3)
+        put(stale == nil ? 0 : 1, 1)
+        put(lastID, 1)
+        put(
+            (owed ? 1 : 0) | (triggeredInFlight ? 2 : 0) | (lossActive ? 4 : 0) | (triggerSinceLoss ? 8 : 0)
+                | (standingAtTrigger ? 16 : 0) | (freshDelivered ? 32 : 0) | (inflightFresh ? 64 : 0), 7)
+        put(lastNeed.map { $0.rawValue + 1 } ?? 0, 3)
+        put((lastHousing ? 1 : 0) | (lastWindowed ? 2 : 0), 2)
+        return bits
+    }
+
+    mutating func sent(_ ticket: EdgesLink.Ticket?) {
+        guard let ticket else { return }
+        helper.insert(NeedShape.of(ticket.request.payload)!)
+        owed = false
+        triggeredInFlight = false
+        inflightFresh = triggerSinceLoss
+        sends.append(ticket)
+    }
+
+    mutating func up() {
+        var last = lastID
+        let ticket = link.androidIsUp(need?.payload, makeID: { last = 1 - last; return Self.ids[last] })
+        lastID = last
+        if need != nil { owed = true }
+        sent(ticket)
+    }
+
+    mutating func trigger() {
+        let first = lossActive && !triggerSinceLoss
+        if first { triggerSinceLoss = true; freshDelivered = false }
+        if link.sending != nil && link.up && helperPresent { triggeredInFlight = true }
+        if helperPresent {
+            var last = lastID
+            let ticket = link.trigger(need?.payload, makeID: { last = 1 - last; return Self.ids[last] })
+            lastID = last
+            if link.up && need != nil { owed = true }
+            sent(ticket)
+        }
+        if first { standingAtTrigger = area == .whole }
+    }
+
+    mutating func restartBoot(keepQuarantine: Bool) {
+        if let sending = link.sending { stale = sending }
+        link.guestStarted()
+        answer = nil; owed = false; triggeredInFlight = false
+        if !keepQuarantine { quarantined = nil }
+        if lossActive { triggerSinceLoss = true; freshDelivered = false; standingAtTrigger = false }
+    }
+}
+
+private struct LinkSearch {
+    var failures: [String: Int] = [:]
+    var examples: [String: String] = [:]
+    var only: String?
+    var transitions = 0
+    /// The size: outside loss and the second quarantine variant.
+    let full: Bool
+
+    init(full: Bool) {
+        self.full = full
+    }
+
+    var events: [LinkEvent] {
+        var events: [LinkEvent] = [.newRun(keepQuarantine: false), .restart(keepQuarantine: false)]
+        if full { events += [.newRun(keepQuarantine: true), .restart(keepQuarantine: true)] }
+        events += [.up, .fold, .window, .unsettle, .settle, .foreground, .resize]
+        events += (0..<HelperAnswer.allCases.count).map { .answer($0) }
+        events += [.deliver, .redeliver, .wrongId, .staleDeliver, .dismiss]
+        if full { events.append(.lose) }
+        return events
+    }
+
+    mutating func check(_ ok: Bool, _ name: String, _ detail: @autoclosure () -> String) {
+        guard !ok else { return }
+        if let only, !name.hasPrefix(only) { return }
+        failures[name, default: 0] += 1
+        if examples[name] == nil { examples[name] = detail() }
+    }
+
+    func make(_ ticket: EdgesLink.Ticket, id: String? = nil, boot: Int? = nil, payload: NeedShape? = nil)
+        -> EdgesLink.Ticket
+    {
+        let request = ticket.request
+        let other = EdgesRequest(
+            id: id ?? request.id, generation: request.generation, mode: .apply, payload: (payload.map { $0.payload }) ?? request.payload)!
+        return EdgesLink.Ticket(boot: boot ?? ticket.boot, request: other)
+    }
+
+    mutating func step(_ w0: LinkWorld, _ e: LinkEvent) -> LinkWorld? {
+        var w = w0
+        w.sends = []
+        switch e {
+        case .newRun(let keep):
+            w.restartBoot(keepQuarantine: keep); w.dismissed = false
+        case .restart(let keep):
+            w.restartBoot(keepQuarantine: keep)
+        case .up:
+            // Without the helper the runtime never asks the link.
+            guard !w.link.up, w.helperPresent else { return nil }
+            if w.lossActive && !w.triggerSinceLoss { w.triggerSinceLoss = true; w.freshDelivered = false }
+            w.up()
+        case .fold, .window, .unsettle:
+            // A fold or a window change makes the readings disagree until they settle on the new display; the settle
+            // that follows is the trigger that owes the exchange.
+            guard w.settled else { return nil }
+            if e == .fold { guard !w.windowed else { return nil } }
+            if e == .window { guard !w.housing else { return nil } }
+            w.lastNeed = w.need; w.lastHousing = w.housing; w.lastWindowed = w.windowed
+            if e == .fold { w.housing.toggle() }
+            if e == .window { w.windowed.toggle() }
+            w.settled = false
+            w.owed = false
+        case .settle:
+            guard !w.settled else { return nil }
+            w.settled = true
+            w.trigger()
+        case .foreground:
+            w.trigger()
+        case .resize:
+            // The scene's need changes between two shapes one of which covers the other, with the readings agreeing.
+            guard w.settled, w.option == .whole else { return nil }
+            w.smaller.toggle()
+            w.trigger()
+        case .answer(let index):
+            let a = HelperAnswer.allCases[index]
+            guard let sending = w.link.sending, w.answer == nil, let shape = NeedShape.of(sending.request.payload) else { return nil }
+            if w.quarantined == shape {
+                guard a == .quarantined || a == .fail else { return nil }
+            } else {
+                guard a != .quarantined else { return nil }
+                if a == .verifyFailed { guard w.quarantined == nil else { return nil }; w.quarantined = shape }
+            }
+            if a == .success { w.helper = [shape]; w.lossActive = false; w.triggerSinceLoss = false; w.standingAtTrigger = false }
+            w.answer = a
+        case .deliver:
+            guard let sending = w.link.sending, let a = w.answer else { return nil }
+            let overtaken = w.triggeredInFlight
+            let before = w.area, noticeBefore = w.notice, outcomeBefore = w.outcome
+            if w.inflightFresh { w.freshDelivered = true }
+            w.answer = nil
+            w.triggeredInFlight = false
+            var last = w.lastID
+            let done = w.link.finished(
+                sending, a.reply(to: sending), need: w.need?.payload, makeID: { last = 1 - last; return LinkWorld.ids[last] })
+            w.lastID = last
+            w.sent(done.next)
+            // The link classified the reply as the answer was.
+            check(done.failure == a.failure, "I0 reply classified", "\(a): \(String(describing: done.failure))")
+            // I6: no exchange from a result alone.
+            if !overtaken { check(w.link.sending == nil, "I6 result started an exchange", "\(a)") }
+            // I8b: a completed failure is announced unless it is an overtaken range refusal.
+            if a != .success && !(overtaken && a == .range) {
+                check(w.outcome == .failed, "I8b failure not announced", "\(a) overtaken \(overtaken)")
+            }
+            // I11: an overtaken result never raises; an overtaken range refusal changes no notice or outcome.
+            if overtaken && a == .success {
+                check(w.area <= before, "I11 overtaken success raised the area", "\(before)->\(w.area)")
+            }
+            if overtaken && w.area == .whole { check(before == .whole, "I11 overtaken result raised Whole screen", "\(a)") }
+            // I9: an overtaken success does not drop a Whole screen that the shape it confirmed still covers.
+            if overtaken && a == .success && before == .whole, let d = w.areaNeed, NeedShape.covers(NeedShape.of(sending.request.payload), d) {
+                check(w.area == .whole, "I9 overtaken success dropped a covered Whole screen", "")
+            }
+            if overtaken && a == .range {
+                check(w.notice == noticeBefore && w.outcome == outcomeBefore, "I11 overtaken range refusal changed the notice", "")
+            }
+        case .redeliver:
+            // An earlier request of this boot (the one before the request in flight) answers again.
+            guard let sending = w.link.sending else { return nil }
+            let before = w.link
+            let earlier = make(sending, id: LinkWorld.ids[1 - LinkWorld.ids.firstIndex(of: sending.request.id)!])
+            w.link.finished(earlier, HelperAnswer.success.reply(to: earlier), need: w.need?.payload)
+            check(w.link == before, "I7 earlier reply of this boot counted", "")
+            w.link = before
+        case .wrongId:
+            guard let sending = w.link.sending else { return nil }
+            let before = w.link
+            // A reply with another id of this boot for another shape (a forged or misread line).
+            let shape = NeedShape.of(sending.request.payload)!
+            let other = make(
+                sending, id: LinkWorld.ids[1 - LinkWorld.ids.firstIndex(of: sending.request.id)!], payload: shape == .C ? .Cb : .C)
+            w.link.finished(other, HelperAnswer.success.reply(to: other), need: w.need?.payload)
+            check(w.link == before, "I7 reply with another id counted", "")
+            w.link = before
+        case .staleDeliver:
+            guard let stale = w.stale else { return nil }
+            let before = w.link
+            w.link.finished(stale, HelperAnswer.success.reply(to: stale), need: w.need?.payload)
+            check(w.link == before, "I7 reply of another boot counted", "")
+            w.link = before
+            w.stale = nil
+        case .lose:
+            guard !w.lossActive else { return nil }
+            w.helper = [.O]
+            w.lossActive = true; w.triggerSinceLoss = false; w.standingAtTrigger = false; w.freshDelivered = false
+            w.inflightFresh = false
+        case .dismiss:
+            guard w.notice != nil else { return nil }
+            w.dismissed = true
+        }
+        if w.area != .whole { w.standingAtTrigger = false }
+        return w
+    }
+
+    mutating func invariants(_ w0: LinkWorld, _ e: LinkEvent, _ w: LinkWorld) {
+        let a = w.area, o = w.option
+        // I1 housing, with the residual of an outside loss stated exactly: the Whole screen that stood at the first
+        // trigger since the loss may stand until the exchange sent after it is answered (one exchange of exposure);
+        // it is not raised again by coverage once dropped, nor by an answer older than that trigger.
+        if a == .whole, let d = w.areaNeed, !w.helper.allSatisfy({ NeedShape.covers($0, d) }) {
+            let residual = w.lossActive && (!w.triggerSinceLoss || (w.standingAtTrigger && !w.freshDelivered))
+            check(residual, "I1 whole over a helper that does not cover it", "after \(e)")
+            if w0.area != .whole { check(w.lossActive && !w.triggerSinceLoss, "I1 whole raised after a trigger that followed a loss", "after \(e)") }
+        }
+        if a == .whole { check(w.areaNeed != nil, "I1 whole with no settled need", "") }
+        // I2 strict boot.
+        if w.helperPresent && w.outcome == .none { check(a == .safe, "I2 extension before the first outcome", "after \(e)") }
+        // I3 the area never exceeds the option.
+        switch o {
+        case .safeArea: check(a == .safe, "I3 safe area exceeded", "")
+        case .bottom: check(a != .whole, "I3 bottom gave whole", "")
+        case .whole: check(w.housing && w.helperPresent, "I3 whole in force without housing or helper", "")
+        }
+        // I4 stability under Extend to bottom: after the first outcome the area changes only with the scene or a start.
+        if w0.option == .bottom, o == .bottom, w0.housing == w.housing, w0.windowed == w.windowed,
+           w0.outcome != .none || !w.helperPresent, w.outcome != .none || !w.helperPresent
+        {
+            check(w0.area == a, "I4 bottom area changed", "by \(e)")
+        }
+        // I5 every trigger while up with a settled need is served by an exchange sent after it.
+        if w.link.sending == nil && w.need != nil && w.link.up && w.helperPresent { check(!w.owed, "I5 trigger left unserved", "after \(e)") }
+        // I7 nothing is sent before Android is up, without the helper, or for anything but the settled need.
+        for ticket in w.sends {
+            check(w.link.up, "I7 sent while not up", "")
+            check(w.helperPresent, "I7 sent without the helper", "")
+            check(w.need != nil && NeedShape.of(ticket.request.payload) == w.need, "I7 sent something other than the settled need", "")
+        }
+        // I8 the notice table.
+        switch w.notice {
+        case .keptToSafeArea?: check(o == .whole && a == .safe, "I8 kept notice over a larger area", "\(a)")
+        case .partlyCovered?: check(o == .bottom && a == .bottom, "I8 partly-covered notice over the safe area", "\(a)")
+        case nil: break
+        }
+        if w.helperPresent, w.outcome == .failed, o != .safeArea, !w.dismissed, o == .whole || a == .bottom {
+            check(w.notice != nil, "I8 announced failure without notice", "")
+        }
+        if w.outcome == .told { check(w.notice == nil, "I8 notice after an answer", "") }
+        if !w.helperPresent { check(w.notice == nil && w.link.sending == nil, "I8 notice or exchange without the helper", "") }
+        // I9 a re-check never shrinks a standing Whole screen while it runs.
+        if e == .foreground, w0.area == .whole { check(a == .whole, "I9 re-check shrank the whole screen", "") }
+        // I12 while an exchange is in flight the held shape is nil or covers the shape sent.
+        if let sending = w.link.sending, let held = w.link.held {
+            check(
+                NeedShape.covers(NeedShape.of(held), NeedShape.of(sending.request.payload)!),
+                "I12 held does not cover the shape in flight", "")
+        }
+    }
+
+    /// From any state, a settle, a boot and one trigger with the helper's best answers reach one of two ends.
+    mutating func converges(_ start: LinkWorld) -> String? {
+        var w = start
+        func run(_ search: inout LinkSearch, _ e: LinkEvent) { w = search.step(w, e)! }
+        if !w.settled { run(&self, .settle) }
+        if !w.link.up && w.helperPresent { run(&self, .up) }
+        if w.answer != nil { run(&self, .deliver) }
+        run(&self, .foreground)
+        for _ in 0..<4 {
+            guard let sending = w.link.sending else { break }
+            if w.answer == nil {
+                let quarantined = w.quarantined == NeedShape.of(sending.request.payload)
+                let index = HelperAnswer.allCases.firstIndex(of: quarantined ? .quarantined : .success)!
+                run(&self, .answer(index))
+            }
+            run(&self, .deliver)
+        }
+        let full: EdgesAreaRule.Area = switch w.option {
+        case .safeArea: .safe
+        case .bottom: w.windowed ? .safe : .bottom
+        case .whole: .whole
+        }
+        guard w.link.sending == nil else { return "still sending" }
+        guard w.helperPresent else { return w.area == full && w.notice == nil ? nil : "no-helper area" }
+        if let q = w.quarantined, q == w.need {
+            // A refused body keeps the option's fallback and the notice until a restart clears it.
+            let fallback: EdgesAreaRule.Area = w.option == .whole ? .safe : full
+            let wantNotice: EdgesNotice.Kind? = w.dismissed ? nil : (w.option == .whole ? .keptToSafeArea : (full == .bottom ? .partlyCovered : nil))
+            return w.outcome == .failed && w.area == fallback && w.notice == wantNotice ? nil : "quarantined: \(w.outcome) \(w.area)"
+        }
+        return w.outcome == .told && NeedShape.of(w.link.held) == w.need && w.area == full && w.notice == nil ? nil : "told: \(w.outcome) \(w.area)"
+    }
+
+    /// Runs the search; returns the numbers and the failures.
+    mutating func run() -> (states: Int, transitions: Int, stuck: Int) {
+        var totalStates = 0, totalStuck = 0
+        let configs: [(Bool, ScreenArea)] = [
+            (true, .whole), (true, .bottom), (true, .safeArea), (false, .whole), (false, .bottom), (false, .safeArea),
+        ]
+        for (helper, option) in configs {
+            var seen: Set<UInt64> = []
+            var stack: [LinkWorld] = []
+            for housing in [true, false] {
+                var w = LinkWorld()
+                w.helperPresent = helper; w.stored = option; w.housing = housing
+                if seen.insert(w.key).inserted { stack.append(w) }
+            }
+            while let w0 = stack.popLast() {
+                if only == nil || only == "I10 ", let why = converges(w0) {
+                    totalStuck += 1
+                    check(false, "I10 does not converge", why)
+                }
+                for e in events {
+                    guard let w = step(w0, e) else { continue }
+                    transitions += 1
+                    invariants(w0, e, w)
+                    if seen.insert(w.key).inserted { stack.append(w) }
+                }
+            }
+            totalStates += seen.count
+        }
+        return (totalStates, transitions, totalStuck)
+    }
+}
+
+struct EdgesLinkSearchTests {
+    @Test func theSixShapesCoverOnlyThemselvesAndTheOneCStillCoversAndNothingNeedsOff() {
+        for have in NeedShape.allCases {
+            for need in NeedShape.allCases {
+                let expected = have == need || need == .O || (have == .C && need == .Cs)
+                #expect(NeedShape.covers(have, need) == expected, "\(have) covers \(need)")
+            }
+            #expect(NeedShape.covers(nil, .O) && !NeedShape.covers(nil, .C))
+        }
+    }
+
+    @Test func theReducedSearchFindsNoViolation() {
+        var search = LinkSearch(full: false)
+        search.only = ProcessInfo.processInfo.environment["ONLY_INV"]
+        let result = search.run()
+        print("EDGES SEARCH reduced: states \(result.states), transitions \(result.transitions), failures \(search.failures.values.reduce(0, +)), not converging \(result.stuck)")
+        #expect(search.failures.isEmpty, "\(search.failures.sorted { $0.key < $1.key }) e.g. \(search.examples)")
+        #expect(result.stuck == 0, "every state converges")
+        #expect(result.states > 1000)
+    }
+
+    /// The full size, which takes minutes (about 6 million states).
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["ANDARIUM_EDGES_SEARCH"] == "full"))
+    func theFullSearchFindsNoViolation() {
+        var search = LinkSearch(full: true)
+        search.only = ProcessInfo.processInfo.environment["ONLY_INV"]
+        let result = search.run()
+        print("EDGES SEARCH full: states \(result.states), transitions \(result.transitions), failures \(search.failures.values.reduce(0, +)), not converging \(result.stuck)")
+        #expect(search.failures.isEmpty, "\(search.failures.sorted { $0.key < $1.key }) e.g. \(search.examples)")
+        #expect(result.stuck == 0)
+    }
+}
