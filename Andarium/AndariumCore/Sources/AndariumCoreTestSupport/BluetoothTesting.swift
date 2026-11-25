@@ -99,8 +99,10 @@ public final class ScriptedHciLink: HciLinkLayer {
     public var aclDisposition: HciACLDisposition = .consumed
     public var reenter: ((Call) -> Void)?
     public private(set) var calls: [Call] = []
-    /// Every attempt the controller asked for, known peer or not, in order.
+    /// The attempts the controller asked for, known peer or not, in order: the
+    /// last `attemptHistory` (a run that asks without end keeps a bounded list).
     public private(set) var attempts: [(address: HciAddress, attempt: HciConnectAttempt)] = []
+    public static let attemptHistory = 256
 
     public init() {}
 
@@ -122,6 +124,7 @@ public final class ScriptedHciLink: HciLinkLayer {
     public func connect(_ address: HciAddress, attempt: HciConnectAttempt) -> Bool {
         let known = knownPeers.contains(address)
         attempts.append((address, attempt))
+        if attempts.count > ScriptedHciLink.attemptHistory { attempts.removeFirst(attempts.count - ScriptedHciLink.attemptHistory) }
         record(.connect(address, known: known))
         return known
     }

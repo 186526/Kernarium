@@ -1593,6 +1593,22 @@ struct BluetoothHciLinkTests {
         #expect(rig.controller.state.links.isEmpty)
     }
 
+    @Test func theScriptedLayersAttemptHistoryIsBoundedWhateverTheRunAsks() {
+        let rig = rig()
+        let peer = BluetoothRig.peer(1)
+        for _ in 0..<(ScriptedHciLink.attemptHistory * 4) {
+            rig.command(0x200d, BluetoothRig.createConnection(peer: peer))
+            rig.command(0x200e)
+            rig.link.clearCalls()
+        }
+        #expect(rig.link.attempts.count == ScriptedHciLink.attemptHistory)
+        // The newest are the ones kept, in order, and the latest of a peer is still found.
+        let numbers = rig.link.attempts.map(\.attempt.raw)
+        #expect(numbers == numbers.sorted() && Set(numbers).count == numbers.count)
+        #expect(rig.link.lastAttempt(for: peer)?.raw == numbers.last)
+        #expect(numbers.last == UInt32(ScriptedHciLink.attemptHistory * 4))
+    }
+
     @Test func theLayerIsToldWhatTheProcedureWantsAndWhenItEnds() {
         let a = BluetoothRig.peer(1), b = BluetoothRig.peer(2), c = BluetoothRig.peer(3)
         func started(policy: UInt8 = 1) -> BluetoothRig {
