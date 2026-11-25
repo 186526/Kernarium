@@ -76,6 +76,8 @@ public final class MediaController {
     public String packageName;
     public PlaybackState state;
     public MediaMetadata metadata;
+    /** When set, each read of the metadata is a new one made by this, as every Binder read is. */
+    public java.util.function.Supplier<MediaMetadata> metadataSource;
     public PlaybackInfo info;
     public final TransportControls controls = new TransportControls();
     public final List<Callback> callbacks = new ArrayList<>();
@@ -115,7 +117,7 @@ public final class MediaController {
         if (metadataProblem != null) {
             throw metadataProblem;
         }
-        return metadata;
+        return metadataSource != null ? metadataSource.get() : metadata;
     }
 
     public PlaybackInfo getPlaybackInfo() {

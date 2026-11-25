@@ -21,6 +21,7 @@ import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.Executor;
 import java.util.function.Supplier;
 
@@ -207,14 +208,16 @@ final class AndroidPlatform implements Bridge.Platform {
         long position = state == null ? -1 : Position.now(state.getPosition(), state.getLastPositionUpdateTime(),
                 SystemClock.elapsedRealtime(), speed, Snapshot.advancesState(code), duration);
         AudioAttributes attributes = info == null ? null : guarded(info::getAudioAttributes, null);
+        String title = first(metadata, MediaMetadata.METADATA_KEY_TITLE, MediaMetadata.METADATA_KEY_DISPLAY_TITLE);
+        String artist = first(metadata, MediaMetadata.METADATA_KEY_ARTIST, MediaMetadata.METADATA_KEY_ALBUM_ARTIST,
+                MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE);
+        String album = first(metadata, MediaMetadata.METADATA_KEY_ALBUM);
         return new Snapshot(packageName, code, position, speed, state == null ? 0 : state.getActions(),
                 attributes == null ? 0 : guarded(attributes::getUsage, 0),
                 attributes == null ? 0 : guarded(attributes::getContentType, 0),
-                info == null ? 0 : guarded(info::getPlaybackType, 0),
-                first(metadata, MediaMetadata.METADATA_KEY_TITLE, MediaMetadata.METADATA_KEY_DISPLAY_TITLE),
-                first(metadata, MediaMetadata.METADATA_KEY_ARTIST, MediaMetadata.METADATA_KEY_ALBUM_ARTIST,
-                        MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE),
-                first(metadata, MediaMetadata.METADATA_KEY_ALBUM), duration, artworkOf(metadata), controller);
+                info == null ? 0 : guarded(info::getPlaybackType, 0), title, artist, album, duration,
+                artworkOf(metadata, 31L * (31L * Objects.hashCode(title) + Objects.hashCode(artist)) + Objects.hashCode(album)),
+                controller);
     }
 
     /** A read of something that an application supplied, or {@code absent} when the platform cannot hand it over. */
@@ -239,21 +242,39 @@ final class AndroidPlatform implements Bridge.Platform {
         return null;
     }
 
-    private static Bitmap artworkOf(MediaMetadata metadata) {
+    /**
+     * The key of the session's picture, or null when it has none. A new Bitmap comes with every read of the
+     * metadata, so the key is made of what the picture holds (see {@link PictureKey}); one that cannot be
+     * sampled is a key of its own, which the tool converts every time, as it must.
+     */
+    private static PictureKey artworkOf(MediaMetadata metadata, long text) {
         if (metadata != null) {
             for (String key : ARTWORK_KEYS) {
                 Bitmap bitmap = guarded(() -> metadata.getBitmap(key), null);
                 if (bitmap != null) {
-                    return bitmap;
+                    return guarded(() -> keyOf(bitmap, text), null);
                 }
             }
         }
         return null;
     }
 
+    private static PictureKey keyOf(Bitmap bitmap, long text) {
+        int width = bitmap.getWidth();
+        int height = bitmap.getHeight();
+        if (width <= 0 || height <= 0 || bitmap.getConfig() == Bitmap.Config.HARDWARE) {
+            return PictureKey.unique(bitmap, width, height);
+        }
+        try {
+            return PictureKey.of(bitmap, width, height, bitmap::getPixel, text);
+        } catch (RuntimeException problem) {
+            return PictureKey.unique(bitmap, width, height);
+        }
+    }
+
     @Override
     public PixelSource loadArtwork(Object key) {
-        Bitmap bitmap = (Bitmap) key;
+        Bitmap bitmap = (Bitmap) ((PictureKey) key).handle;
         // A picture that sits in graphics memory has no pixels to read.
         if (bitmap.getConfig() == Bitmap.Config.HARDWARE) {
             return null;

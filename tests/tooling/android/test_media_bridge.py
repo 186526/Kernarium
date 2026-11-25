@@ -55,7 +55,7 @@ MAKEFILE = OVERLAY / "lineage_andarium.mk"
 GLUE = {"AndroidPlatform.java", "Main.java"}
 PLATFORM_FREE = {"Protocol.java", "Utf8.java", "Snapshot.java", "Position.java", "Command.java", "ProtocolException.java",
                  "Frames.java", "FrameReader.java", "PixelSource.java", "Artwork.java", "SessionChoice.java",
-                 "Bridge.java", "Halt.java", "Wake.java", "Runner.java", "Serve.java"}
+                 "Bridge.java", "Halt.java", "PictureKey.java", "Wake.java", "Runner.java", "Serve.java"}
 # The test classes that run, each printing PASS.
 MAINS = ("TextTest", "ChoiceTest", "ArtworkTest", "FrameCodecTest", "BridgeTest", "ServeTest")
 GLUE_MAIN = "GlueTest"
@@ -327,6 +327,11 @@ MUTANTS = [
 
 # The same for the glue, which GlueTest runs against its stand-ins.
 GLUE_MUTANTS = [
+    ("PictureKey.java", "width == key.width && height == key.height && sample == key.sample",
+     "width == key.width && height == key.height", "GlueTest"),
+    ("PictureKey.java", "long hash = 0xcbf29ce484222325L ^ text;", "long hash = 0xcbf29ce484222325L;", "GlueTest"),
+    ("AndroidPlatform.java", "return PictureKey.of(bitmap, width, height, bitmap::getPixel, text);",
+     "return PictureKey.unique(bitmap, width, height);", "GlueTest"),
     ("AndroidPlatform.java", "entry.observe(state == null ? 0 : state.getState(), at);", "entry.state = state == null ? 0 : state.getState();",
      "GlueTest"),
     ("AndroidPlatform.java", "} catch (RuntimeException problem) {\n            return absent;",

@@ -38,6 +38,11 @@ public final class GlueTest {
         return new String(utf8, java.nio.charset.StandardCharsets.UTF_8);
     }
 
+    /** The picture that the snapshot's key names. */
+    static Object handleOf(Snapshot snapshot) {
+        return ((PictureKey) snapshot.artworkKey).handle;
+    }
+
     static PlaybackState state(int code, long position, long updatedAt, float speed) {
         return new PlaybackState(code, position, updatedAt, speed, ACTIONS);
     }
@@ -73,6 +78,7 @@ public final class GlueTest {
         failure();
         guards();
         transitions();
+        pictureCache();
         Check.pass("GlueTest");
     }
 
@@ -199,14 +205,14 @@ public final class GlueTest {
         Bitmap display = new Bitmap(4, 4);
         Bitmap art = new Bitmap(8, 8);
         controller.metadata.values.put(MediaMetadata.METADATA_KEY_DISPLAY_ICON, display);
-        Check.isTrue(platform.read().artworkKey == display, "the display icon is a picture");
+        Check.isTrue(handleOf(platform.read()) == display, "the display icon is a picture");
         controller.metadata.values.put(MediaMetadata.METADATA_KEY_ART, art);
-        Check.isTrue(platform.read().artworkKey == art, "art comes before it");
+        Check.isTrue(handleOf(platform.read()) == art, "art comes before it");
         Bitmap album = new Bitmap(16, 16);
         album.colour = (x, y) -> 0xFF102030;
         controller.metadata.values.put(MediaMetadata.METADATA_KEY_ALBUM_ART, album);
         Snapshot snapshot = platform.read();
-        Check.isTrue(snapshot.artworkKey == album, "and the album art before that");
+        Check.isTrue(handleOf(snapshot) == album, "and the album art before that");
         PixelSource source = platform.loadArtwork(snapshot.artworkKey);
         Check.equal(16, source.width(), "the source has the picture's width");
         Check.equal(16, source.height(), "and height");
@@ -214,7 +220,7 @@ public final class GlueTest {
         source.readRow(3, row);
         Check.equal(0xFF102030, row[5], "and its pixels");
         album.config = Bitmap.Config.HARDWARE;
-        Check.equal(null, platform.loadArtwork(album), "a picture in graphics memory is no picture");
+        Check.equal(null, platform.loadArtwork(platform.read().artworkKey), "a picture in graphics memory is no picture");
     }
 
     /** Each operation is the session's own transport control. */
@@ -341,5 +347,63 @@ public final class GlueTest {
         b.callbacks.get(0).onPlaybackStateChanged(b.state);
         Check.equal(ONE, platform.read().packageName, "a state that stays is no change: a new position is not");
         Check.equal(3, pokes.count, "and each callback wakes the tool");
+    }
+
+    /**
+     * Every read of a session's metadata gives new Bitmaps. The picture is named by what it holds, so an update of the
+     * state that leaves the picture alone does not convert it again; a picture that changed, and a track that changed
+     * with a picture that did not, are converted.
+     */
+    private static void pictureCache() throws Exception {
+        Pokes pokes = new Pokes();
+        AndroidPlatform platform = fresh(pokes);
+        MediaController controller = session(ONE, 3, 0, "One");
+        java.util.List<Bitmap> made = new java.util.ArrayList<>();
+        int[] colour = {0xFF336699};
+        String[] title = {"One"};
+        controller.metadataSource = () -> {
+            MediaMetadata metadata = new MediaMetadata();
+            metadata.values.put(MediaMetadata.METADATA_KEY_TITLE, title[0]);
+            Bitmap bitmap = new Bitmap(600, 400);
+            int argb = colour[0];
+            bitmap.colour = (x, y) -> argb + (x / 40 + y / 40) % 7;
+            metadata.values.put(MediaMetadata.METADATA_KEY_ALBUM_ART, bitmap);
+            made.add(bitmap);
+            return metadata;
+        };
+        Fakes.Sink sink = new Fakes.Sink();
+        Bridge bridge = new Bridge(platform, sink, 1, () -> 0);
+        bridge.step(0);
+        Check.equal(java.util.Arrays.asList(Protocol.HELLO, Protocol.ARTWORK, Protocol.NOW), sink.types(), "the picture goes out");
+        sink.clear();
+        long converted = rowsRead(made);
+        Check.isTrue(converted >= 400, "it was read for its conversion: " + converted);
+        for (int update = 1; update <= 6; update++) {
+            controller.state = state(3, update * 1000L, 0, 1f);
+            bridge.poke();
+            bridge.step(update * 1000L);
+        }
+        Check.equal(converted, rowsRead(made), "six updates of the state, with a new Bitmap each, read no row of the picture again");
+        Check.equal(7, made.size(), "though the metadata was read each time");
+        colour[0] = 0xFF994411;
+        bridge.poke();
+        bridge.step(8000);
+        Check.equal(java.util.Arrays.asList(Protocol.ARTWORK, Protocol.NOW), sink.types(), "a picture that changed is sent");
+        sink.clear();
+        long afterChange = rowsRead(made);
+        Check.isTrue(afterChange > converted, "after it was converted");
+        title[0] = "Two";
+        bridge.poke();
+        bridge.step(9500);
+        Check.isTrue(rowsRead(made) > afterChange, "a track that changed converts the picture again");
+        Check.equal(java.util.Arrays.asList(Protocol.NOW), sink.types(), "and sends no picture, for it is the same");
+    }
+
+    private static long rowsRead(java.util.List<Bitmap> bitmaps) {
+        long rows = 0;
+        for (Bitmap bitmap : bitmaps) {
+            rows += bitmap.rowReads;
+        }
+        return rows;
     }
 }
