@@ -108,18 +108,109 @@ struct BluetoothHciLinkTests {
         #expect(rig.controller.counters.linksOpened == 0)
     }
 
-    @Test func aFifthLinkCompletesWith09AndTheRadioIsNotAsked() {
+    @Test func atFourLinksALeCreateConnectionIsAnsweredAndStaysPendingWithNothingCompleted() {
         let rig = rig()
         for number in 1...4 { #expect(rig.connect(BluetoothRig.peer(number)) == UInt16(number)) }
         rig.link.clearCalls()
         let fifth = BluetoothRig.peer(5)
         rig.link.knownPeers.insert(fifth)
         let events = rig.command(0x200d, BluetoothRig.createConnection(peer: fifth))
-        #expect(events.count == 2)
+        #expect(events.count == 1)
         #expect(events[0].isStatus && events[0].status == 0)
-        #expect(events[1].subevent == 0x01 && events[1].parameters[1] == 0x09)
         #expect(rig.layerCalls.isEmpty)
+        #expect(rig.link.calls == [.setWanted([fifth])])
+        rig.advance(milliseconds: 600_000)
+        #expect(rig.events().isEmpty)
+        #expect(rig.layerCalls.isEmpty)
+        // It is the procedure that is pending: another create is refused, and a cancel ends it with the zero address.
+        #expect(rig.answer(0x200d, BluetoothRig.createConnection(peer: fifth))?.status == 0x0c)
+        let cancel = rig.command(0x200e)
+        #expect(cancel.count == 2)
+        #expect(cancel[0].isComplete && cancel[0].status == 0)
+        #expect(cancel[1].subevent == 0x01 && cancel[1].parameters[1] == 0x02)
+        #expect(Array(cancel[1].parameters[5..<12]) == [0, 0, 0, 0, 0, 0, 0])
+        #expect(rig.link.calls.last == .setWanted([]))
         #expect(rig.answer(0x200e)?.status == 0x0c)
+    }
+
+    @Test func whenALinkEndsAPendingProcedureAsksTheRadioAndCompletesNamingTheCandidate() {
+        for byGuest in [false, true] {
+            let rig = rig()
+            let handles = (1...4).map { rig.connect(BluetoothRig.peer($0))! }
+            let candidates = (5...9).map { BluetoothRig.peer($0) }
+            for peer in candidates {
+                rig.link.knownPeers.insert(peer)
+                rig.command(0x2011, BluetoothRig.acceptEntry(peer))
+            }
+            rig.controller.linkAdvertisement(HciAdvertisingReport(address: candidates[2], connectable: true, data: []))
+            rig.link.clearCalls()
+            #expect(rig.command(0x200d, BluetoothRig.createConnection(peer: BluetoothRig.peer(99), policy: 1)).count == 1)
+            #expect(rig.layerCalls.isEmpty)
+            // A link ends: the radio is asked for every candidate, the one heard last first, and only then.
+            if byGuest {
+                rig.command(0x0406, HciEvents.le16(handles[0]) + [0x13])
+            } else {
+                rig.controller.linkDisconnected(handle: handles[0], reason: 0x08)
+            }
+            let asked = rig.layerCalls.compactMap { call -> HciAddress? in
+                if case .connect(let address, _) = call { return address }
+                return nil
+            }
+            #expect(asked.first == candidates[2] && asked.count == 5, "guest \(byGuest)")
+            let events = rig.events()
+            #expect(!events.contains { $0.subevent == 0x01 }, "guest \(byGuest)")
+            #expect(rig.connected(candidates[2]) == 5, "guest \(byGuest)")
+            let completion = rig.events().first { $0.subevent == 0x01 }
+            #expect(completion?.parameters[1] == 0)
+            #expect(Array(completion?.parameters[6..<12] ?? []) == candidates[2].bytes)
+        }
+    }
+
+    @Test func aGdLikeLoopAtTheLimitSendsOneCommandAndGetsNoCompletionForTenMinutes() {
+        let rig = rig()
+        let model = GdConnectModel(rig)
+        for number in 1...4 { #expect(rig.connect(BluetoothRig.peer(number)) == UInt16(number)) }
+        rig.link.clearCalls()
+        for number in 5...9 { rig.link.knownPeers.insert(BluetoothRig.peer(number)) }
+        model.add((5...9).map { BluetoothRig.peer($0) })
+        // Ten simulated minutes, a second at a time.
+        for _ in 0..<600 {
+            rig.advance(milliseconds: 1000)
+            model.react(to: rig.events())
+        }
+        #expect(model.createCommands == 1)
+        #expect(model.completions.isEmpty)
+        #expect(model.armed)
+        #expect(rig.layerCalls.isEmpty)
+        // A link ends: one radio connect follows for a candidate, and then a completion naming it.
+        rig.controller.linkDisconnected(handle: 1, reason: 0x08)
+        model.react(to: rig.events())
+        let connects = rig.layerCalls.filter { if case .connect = $0 { true } else { false } }
+        #expect(connects.count == 5)
+        #expect(model.completions.isEmpty)
+        let winner = BluetoothRig.peer(7)
+        model.react(to: { rig.connected(winner); return rig.events() }())
+        #expect(model.completions.count == 1 && model.completions[0].status == 0)
+        #expect(model.completions[0].address == winner.bytes)
+        // A cancel at the limit is the stack's ordinary path: Command Complete, then 0x02 with the zero address.
+        for number in 1...4 where rig.controller.state.links.count < BluetoothLimits.links {
+            rig.link.knownPeers.insert(BluetoothRig.peer(20 + number))
+            rig.connect(BluetoothRig.peer(20 + number))
+        }
+        model.cancel()
+        #expect(model.completions.last?.status == 0x02)
+        #expect(model.completions.last?.address == [0, 0, 0, 0, 0, 0])
+        #expect(model.createCommands <= 3)
+    }
+
+    @Test func aSuccessThatCouldOnlyBeAStaleAttemptAtTheLimitIsAnsweredNilAndNotReported() {
+        let rig = rig()
+        for number in 1...4 { rig.connect(BluetoothRig.peer(number)) }
+        _ = rig.events()
+        #expect(rig.controller.linkConnected(HciConnectAttempt(raw: 5000)) == nil)
+        rig.controller.linkConnectFailed(HciConnectAttempt(raw: 5001))
+        #expect(rig.events().isEmpty)
+        #expect(rig.controller.state.links.count == BluetoothLimits.links)
     }
 
     @Test func aDirectConnectToAPeerThatIsLinkedIsRefusedWith0B() {

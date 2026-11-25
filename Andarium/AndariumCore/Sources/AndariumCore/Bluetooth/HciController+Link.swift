@@ -107,13 +107,9 @@ extension HciController {
         status(opcode, 0)
         // A status that did not fit closed the stream and reset the layer: nothing is started after it.
         guard violation == nil else { return }
-        guard state.links.count < BluetoothLimits.links else {
-            // The fifth link: the answer is the event, and the radio is not asked.
-            emit(
-                HciEvents.leConnectionComplete(
-                    status: 0x09, handle: 0, peer: peer, interval: 0, latency: 0, timeout: 0))
-            return
-        }
+        // At the limit the procedure stays open all the same: the radio is not asked, no completion is
+        // made, and the attempts begin when a link ends (`resumeCandidates`). A completion of the
+        // controller's own would make the stack arm the connect again at once, without end.
         var addresses = [peer]
         if policy == 1 {
             // The most recently heard first, then the ones never heard in the order of the list; each is
@@ -174,7 +170,9 @@ extension HciController {
     func attempt(_ address: HciAddress) {
         guard let candidate = state.pending?.candidates.first(where: { $0.address == address }) else { return }
         if candidate.state == .active { return }
-        guard activeCandidates < BluetoothLimits.pendingConnects else { return setCandidate(address, .untried) }
+        guard activeCandidates < BluetoothLimits.pendingConnects, state.links.count < BluetoothLimits.links else {
+            return setCandidate(address, .untried)
+        }
         if let until = heldOffUntil(address) { return setCandidate(address, .waiting(until)) }
         let token = newAttempt()
         setCandidate(address, .active, attempt: token)
@@ -185,6 +183,13 @@ extension HciController {
             // The slot is free for a peer that was not asked yet.
             if let next = state.pending?.candidates.first(where: { $0.state == .untried }) { attempt(next.address) }
         }
+    }
+
+    /// A link ended: the candidates that waited for a free link or a free slot
+    /// are asked now, in order.
+    func resumeCandidates() {
+        guard state.links.count < BluetoothLimits.links else { return }
+        for candidate in state.pending?.candidates ?? [] where candidate.state == .untried { attempt(candidate.address) }
     }
 
     func startDuePending(now: UInt64) {
@@ -230,10 +235,8 @@ extension HciController {
             let winner = pending.candidates.first(where: { $0.state == .active && $0.attempt == attempt })
         else { return nil }
         let address = winner.address
-        guard state.links.count < BluetoothLimits.links, let handle = allocateHandle() else {
-            finishPending(status: 0x09, peer: address)
-            return nil
-        }
+        // No fifth link: an attempt is only made below the limit, so this is not reached with a live attempt.
+        guard state.links.count < BluetoothLimits.links, let handle = allocateHandle() else { return nil }
         // The first to connect wins; every other radio connect is cancelled.
         cancelAttempts(except: attempt)
         state.pending = nil
@@ -306,6 +309,7 @@ extension HciController {
         guard ready, violation == nil, removeLink(handle) != nil else { return }
         counters.linksEndedByRadio += 1
         emit(HciEvents.disconnectionComplete(handle: handle, reason: reason))
+        if violation == nil { resumeCandidates() }
     }
 
     public func linkRSSI(handle: UInt16, rssi: Int8) {

@@ -226,3 +226,68 @@ final class BluetoothRig {
 
     static func acceptEntry(_ address: HciAddress) -> [UInt8] { [address.type] + address.bytes }
 }
+
+/// The connectability of the stack's own LE connection manager, as far as the
+/// controller meets it: it arms a background connect with LE Create Connection
+/// through the accept list (the command's own peer a default address), and it
+/// re-arms only after an LE Connection Complete. A failure removes the address
+/// the event names from its list and, while the list is not empty, arms again;
+/// a command that fails at once leaves it disarmed. A completion naming an
+/// address it does not hold therefore loops without bound.
+final class GdConnectModel {
+    let rig: BluetoothRig
+    private(set) var acceptList: [HciAddress] = []
+    private(set) var armed = false
+    private(set) var createCommands = 0
+    private(set) var completions: [(status: UInt8, address: [UInt8])] = []
+    private(set) var connected: [(handle: UInt16, address: [UInt8])] = []
+    /// Commands the model may send, so a loop that never settles ends the test.
+    var commandBudget = 2000
+
+    init(_ rig: BluetoothRig) { self.rig = rig }
+
+    /// Adds entries to the accept list, which the stack does only while disarmed, and arms once.
+    func add(_ peers: [HciAddress]) {
+        if armed { cancel() }
+        for peer in peers {
+            acceptList.append(peer)
+            rig.command(0x2011, BluetoothRig.acceptEntry(peer))
+        }
+        arm()
+    }
+
+    private func arm() {
+        guard !armed, !acceptList.isEmpty, commandBudget > 0 else { return }
+        commandBudget -= 1
+        createCommands += 1
+        let events = rig.command(
+            0x200d, BluetoothRig.createConnection(peer: HciAddress(type: 0, bytes: []), policy: 1))
+        armed = events.first { $0.isStatus && $0.opcode == 0x200d }?.status == 0
+        react(to: events)
+    }
+
+    /// The guest's stack reads these events.
+    func react(to events: [BluetoothEvent]) {
+        for event in events where event.subevent == 0x01 && event.parameters.count >= 12 {
+            let status = event.parameters[1]
+            let handle = UInt16(event.parameters[2]) | UInt16(event.parameters[3]) << 8
+            let address = Array(event.parameters[6..<12])
+            completions.append((status, address))
+            armed = false
+            if status == 0 {
+                connected.append((handle, address))
+                acceptList.removeAll { $0.bytes == address }
+            } else if status != 0x02 {
+                acceptList.removeAll { $0.bytes == address }
+            }
+            if status != 0x02 { arm() }
+        }
+    }
+
+    /// Cancels the armed connect, as the stack does at its own timeout.
+    func cancel() {
+        let events = rig.command(0x200e)
+        armed = false
+        react(to: events)
+    }
+}

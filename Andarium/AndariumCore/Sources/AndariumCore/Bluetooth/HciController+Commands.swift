@@ -271,6 +271,7 @@ extension HciController {
             counters.linksEndedByGuest += 1
             holdOff(ended.address)
             layer { $0.disconnect(handle: handle) }
+            resumeCandidates()
             emit(HciEvents.disconnectionComplete(handle: handle, reason: 0x16))
         case .leConnectionUpdate:
             let handle = uint16(p, 0)
