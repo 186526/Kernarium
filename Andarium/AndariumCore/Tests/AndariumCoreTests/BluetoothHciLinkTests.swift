@@ -338,6 +338,21 @@ struct BluetoothHciLinkTests {
         #expect(rig.controller.nextDeadline == nil)
     }
 
+    @Test func theCompletedPacketsEventIsNotMaskableSoNoCreditIsFreedWithoutIt() {
+        let rig = rig()
+        let handle = rig.connect(BluetoothRig.peer(1))!
+        rig.command(0x0c01, [UInt8](repeating: 0, count: 8))
+        for _ in 0..<BluetoothLimits.leCredits { rig.send(.acl(handleAndFlags: handle, data: [1])) }
+        #expect(rig.events().isEmpty)
+        rig.advance(milliseconds: 10)
+        // The guest's mask is clear, and the event still reaches it: the credits are returned only with it.
+        #expect(rig.events() == [BluetoothEvent(code: 0x13, parameters: [1, 1, 0, UInt8(BluetoothLimits.leCredits), 0])])
+        rig.link.clearCalls()
+        rig.send(.acl(handleAndFlags: handle, data: [2]))
+        #expect(rig.link.calls == [.acl(handle: 1, boundary: 0, data: [2])])
+        #expect(rig.controller.counters.aclOverCredit == 0)
+    }
+
     @Test func aPacketTheRadioHoldsKeepsItsCreditUntilTheLayerReleasesIt() {
         let rig = rig()
         let handle = rig.connect(BluetoothRig.peer(1))!

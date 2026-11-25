@@ -281,16 +281,20 @@ extension HciController {
         if state.creditDeadline == nil { state.creditDeadline = clock() &+ BluetoothLimits.creditBatch }
     }
 
-    /// Returns the queued credits, one event for every handle.
+    /// Returns the queued credits in one event. The event is not maskable, and a
+    /// credit is freed only once the event is queued for the guest (a close that
+    /// the queueing causes resets the credits with the rest).
     func flushCredits() {
         let returned = state.returnQueue
         state.returnQueue.removeAll()
         state.creditDeadline = nil
+        guard !returned.isEmpty else { return }
+        emit(HciEvents.numberOfCompletedPackets(returned.map { ($0.handle, $0.count) }))
+        guard violation == nil else { return }
         for entry in returned {
             if let inUse = state.links[entry.handle]?.inUse { state.links[entry.handle]?.inUse = max(0, inUse - entry.count) }
             state.creditsInUse = max(0, state.creditsInUse - entry.count)
         }
-        if !returned.isEmpty { emit(HciEvents.numberOfCompletedPackets(returned.map { ($0.handle, $0.count) })) }
     }
 
     /// An L2CAP PDU for the guest: ACL packets of at most `aclData` bytes, the

@@ -202,7 +202,7 @@ public final class HciController: HciLinkEvents {
     /// Sends an event if the guest's event masks allow it.
     func emit(_ event: HciEvent) {
         switch event.code {
-        case HciEventCode.commandComplete, HciEventCode.commandStatus:
+        case HciEventCode.commandComplete, HciEventCode.commandStatus, HciEventCode.numberOfCompletedPackets:
             break
         case HciEventCode.leMeta:
             guard let subevent = event.parameters.first, state.mask.allows(leSubevent: subevent) else { return }

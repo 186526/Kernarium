@@ -71,8 +71,8 @@ public enum HciEventCode {
 /// The three event masks the guest sets. A maskable event goes only while its
 /// bit is set: bit n of the first mask is the event with code n + 1, and the
 /// LE subevents have their own mask (bit n for subevent n + 1) behind the first
-/// mask's bit 61 for the LE Meta event. Command Complete and Command Status
-/// are not maskable.
+/// mask's bit 61 for the LE Meta event. Command Complete, Command Status and
+/// Number Of Completed Packets are not maskable.
 public struct HciEventMask: Equatable, Sendable {
     public static let defaultPrimary: UInt64 = 0x0000_1fff_ffff_ffff
     public static let defaultLE: UInt64 = 0x1f
@@ -85,7 +85,7 @@ public struct HciEventMask: Equatable, Sendable {
 
     public func allows(_ code: UInt8) -> Bool {
         switch code {
-        case HciEventCode.commandComplete, HciEventCode.commandStatus: true
+        case HciEventCode.commandComplete, HciEventCode.commandStatus, HciEventCode.numberOfCompletedPackets: true
         default: code >= 1 && code <= 64 && primary & (1 << UInt64(code - 1)) != 0
         }
     }
