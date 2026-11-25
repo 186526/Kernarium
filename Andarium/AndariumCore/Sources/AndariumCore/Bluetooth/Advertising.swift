@@ -147,7 +147,7 @@ public enum Advertising {
 
     /// The longest prefix of `utf8` with at most `limit` bytes that ends at a
     /// character boundary.
-    private static func prefix(of utf8: [UInt8], atMost limit: Int) -> [UInt8] {
+    static func prefix(of utf8: [UInt8], atMost limit: Int) -> [UInt8] {
         guard limit > 0 else { return [] }
         guard utf8.count > limit else { return utf8 }
         var end = limit

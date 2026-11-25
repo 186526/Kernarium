@@ -348,12 +348,14 @@ final class AttServer {
     private func findByTypeValue(_ pdu: [UInt8]) {
         guard pdu.count >= 7 else { return fail(0x06, 0, 0x04) }
         guard let (start, end) = range(pdu, 0x06), let table else { return }
-        let type = u16(pdu, 5), value = Array(pdu[7...])
+        let type = u16(pdu, 5)
         guard type == 0x2800 || type == 0x2801 else { return fail(0x06, start, 0x0a) }
+        // The UUIDs are compared as UUIDs: the full 128 bit spelling of a 16 bit service finds it.
+        guard let wanted = BluetoothUUID(att: pdu[7...]) else { return fail(0x06, start, 0x0a) }
         var out: [UInt8] = [0x07]
         for handle in start...min(end, max(table.lastHandle, start)) where handle <= table.lastHandle {
             guard let entry = table.entry(handle), case .service(let primary) = entry.kind, primary == (type == 0x2800),
-                entry.value == value
+                let value = entry.value, BluetoothUUID(att: value) == wanted
             else { continue }
             guard out.count + 4 <= mtu else { break }
             out += le(handle) + le(entry.endGroup)
@@ -374,12 +376,16 @@ final class AttServer {
         guard pdu.count == 7 || pdu.count == 21 else { return fail(0x08, 0, 0x04) }
         guard let (start, end) = range(pdu, 0x08), let table else { return }
         guard let type = BluetoothUUID(att: pdu[5...]) else { return fail(0x08, 0, 0x04) }
+        // A declaration type lists declarations (selected by what the attribute is, never by a peripheral value that
+        // carries a declaration's UUID); any other type gives one pair, the first match (the value of a CCCD is the
+        // guest's own, one to a characteristic, and a value of the radio is read for one pair).
+        let listed = AttTable.isDeclarationType(type)
         var matches: [(handle: UInt16, entry: AttEntry)] = []
         if start <= table.lastHandle {
             for handle in start...min(end, table.lastHandle) {
-                guard let entry = table.entry(handle), entry.type == type else { continue }
+                guard let entry = table.entry(handle), entry.matches(type) else { continue }
                 matches.append((handle, entry))
-                if matches.count == 64 { break }
+                if matches.count == (listed ? 64 : 1) { break }
             }
         }
         guard let first = matches.first else { return fail(0x08, start, 0x0a) }

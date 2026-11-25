@@ -146,6 +146,48 @@ struct BluetoothAttServerTests {
         _ = peripheral
     }
 
+    @Test func aServiceIsFoundByItsFullBluetoothBaseSpellingAsByTheShortOne() {
+        let (rig, link, _) = box()
+        let base: [UInt8] = [0xfb, 0x34, 0x9b, 0x5f, 0x80, 0x00, 0x00, 0x80, 0x00, 0x10, 0x00, 0x00]
+        let full = base + [0x01, 0x18, 0x00, 0x00]
+        #expect(rig.request(link.handle, [0x06, 0x01, 0x00, 0xff, 0xff, 0x00, 0x28] + full) == [0x07, 6, 0, 9, 0])
+        #expect(rig.request(link.handle, [0x06, 0x01, 0x00, 0xff, 0xff, 0x00, 0x28, 0x01, 0x18]) == [0x07, 6, 0, 9, 0])
+        // A value that is no UUID finds nothing.
+        #expect(rig.request(link.handle, [0x06, 0x01, 0x00, 0xff, 0xff, 0x00, 0x28, 0x01, 0x18, 0x00]) == error(0x06, 1, 0x0a))
+    }
+
+    @Test func aReadByTypeOfAConfigurationGivesOnePairNotOneForEachCharacteristic() {
+        let (rig, link, _) = box()
+        // The Service Changed configuration is the first of two (the box's indicating value has another).
+        #expect(rig.request(link.handle, [0x08, 0x01, 0x00, 0xff, 0xff, 0x02, 0x29]) == [0x09, 4, 9, 0, 0, 0])
+        #expect(rig.request(link.handle, [0x08, 0x0a, 0x00, 0xff, 0xff, 0x02, 0x29]) == [0x09, 4, 0x13, 0, 0, 0])
+    }
+
+    @Test func aPeripheralValueThatCarriesADeclarationsUUIDIsNotADeclaration() {
+        let rig = BridgeRig()
+        let odd = ScriptedPeripheral.Characteristic(uuid: BluetoothUUID(short: 0x2803), properties: 0x02, value: [1])
+        let peripheral = ScriptedPeripheral(
+            key: BridgeRig.key(3), name: "Odd", services: [.init(uuid: BluetoothUUID(short: 0x1234), characteristics: [odd])])
+        let link = rig.link(peripheral)
+        // 0x0a service, 0x0b its declaration, 0x0c the value that is of type 0x2803.
+        #expect(rig.request(link.handle, [0x08, 0x0c, 0x00, 0x0c, 0x00, 0x03, 0x28]) == error(0x08, 0x0c, 0x0a))
+        #expect(rig.radio.calls.filter { if case .read = $0 { return true } else { return false } }.isEmpty)
+        // The real declaration is listed, once.
+        #expect(rig.request(link.handle, [0x08, 0x0a, 0x00, 0xff, 0xff, 0x03, 0x28]) == [0x09, 7, 0x0b, 0, 0x02, 0x0c, 0, 0x03, 0x28])
+    }
+
+    @Test func theDeviceNameIsCutAtACharacterBoundary() {
+        let rig = BridgeRig()
+        // 300 bytes of three byte characters: 248 falls inside the 83rd.
+        let name = String(repeating: "\u{20ac}", count: 100)
+        let peripheral = ScriptedPeripheral(key: BridgeRig.key(4), name: name, services: [])
+        let link = rig.link(peripheral)
+        _ = rig.request(link.handle, [0x02, 0x05, 0x02])
+        let value = rig.request(link.handle, [0x0a, 0x03, 0x00]).map { Array($0.dropFirst()) } ?? []
+        #expect(value.count == 246)
+        #expect(String(validatingUTF8: value.map { CChar(bitPattern: $0) } + [0]) == String(repeating: "\u{20ac}", count: 82))
+    }
+
     // MARK: Reads
 
     @Test func aListedValueIsCutToWhatTheLengthByteOfTheResponseCanSay() {

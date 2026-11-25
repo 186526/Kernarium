@@ -38,6 +38,17 @@ struct AttEntry: Equatable {
         if case .service = kind { return true }
         return false
     }
+
+    /// Whether a Read By Type of `type` selects this attribute. A declaration type selects the declarations of
+    /// that kind and nothing else; another type selects an attribute of that type that is not a declaration.
+    func matches(_ requested: BluetoothUUID) -> Bool {
+        switch kind {
+        case .service(let primary): return requested == (primary ? AttTable.primaryService : AttTable.secondaryService)
+        case .include: return requested == AttTable.includeDeclaration
+        case .characteristicDeclaration: return requested == AttTable.characteristicDeclaration
+        case .characteristicValue, .descriptor: return type == requested && !AttTable.isDeclarationType(requested)
+        }
+    }
 }
 
 /// The attribute table of one link, built from what the radio discovered of
@@ -72,6 +83,11 @@ struct AttTable {
     static let includeDeclaration = BluetoothUUID(short: 0x2802)
     static let characteristicDeclaration = BluetoothUUID(short: 0x2803)
     static let cccdType = BluetoothUUID(short: 0x2902)
+
+    /// The UUIDs of the declarations (service, include, characteristic): no peripheral attribute is of them.
+    static func isDeclarationType(_ uuid: BluetoothUUID) -> Bool {
+        uuid == primaryService || uuid == secondaryService || uuid == includeDeclaration || uuid == characteristicDeclaration
+    }
 
     private(set) var entries: [AttEntry] = []
     /// Services, characteristics, descriptors and includes the limits left out.
@@ -174,7 +190,7 @@ struct AttTable {
                 kind: .characteristicValue, type: BluetoothUUID(short: uuid), value: bytes ?? [], radio: nil,
                 readable: readable, writable: false, writableWithoutResponse: false)
         }
-        let name = Array((peerName ?? "").utf8.prefix(BluetoothLimits.deviceNameBytes))
+        let name = Advertising.prefix(of: Array((peerName ?? "").utf8.prefix(BluetoothLimits.deviceNameBytes + 1)), atMost: BluetoothLimits.deviceNameBytes)
         entries = [
             service(0x1800, end: 5),
             declaration(properties: 0x02, handle: 3, uuid: 0x2a00),
