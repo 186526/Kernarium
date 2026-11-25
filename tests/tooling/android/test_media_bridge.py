@@ -260,6 +260,16 @@ def compile_logic(javac: str, sources: pathlib.Path, classes: pathlib.Path) -> s
                 *(str(path) for path in sorted(TESTS.glob("*.java")))])
 
 
+def compile_glue(javac: str, sources: pathlib.Path, classes: pathlib.Path) -> subprocess.CompletedProcess[str]:
+    """The glue, the logic, their stand-ins and every test."""
+    classes.mkdir(parents=True, exist_ok=True)
+    return run([javac, "-Xlint:all", "-Werror", "-encoding", "UTF-8", "-d", str(classes),
+                *(str(path) for path in sorted(STUBS.rglob("*.java"))),
+                *(str(sources / name) for name in sorted(PLATFORM_FREE | GLUE)),
+                *(str(path) for path in sorted(TESTS.glob("*.java"))),
+                *(str(path) for path in sorted(GLUE_TESTS.glob("*.java")))])
+
+
 def run_main(java: str, classes: pathlib.Path, main_class: str) -> subprocess.CompletedProcess[str]:
     return run([java, f"-Dmedia.golden={GOLDEN}", "-cp", str(classes), f"com.kernarium.media.{main_class}"], timeout=300)
 
@@ -305,10 +315,20 @@ MUTANTS = [
 ]
 
 
+# The same for the glue, which GlueTest runs against its stand-ins.
+GLUE_MUTANTS = [
+    ("AndroidPlatform.java", "} catch (RuntimeException problem) {\n            return absent;",
+     "} catch (IllegalArgumentException problem) {\n            return absent;", "GlueTest"),
+    ("AndroidPlatform.java", "} catch (RuntimeException problem) {\n                continue;",
+     "} catch (IllegalArgumentException problem) {\n                continue;", "GlueTest"),
+]
+
+
 def mutant_problems(javac: str, java: str, base: pathlib.Path) -> list[str]:
     """Every row above fails the test that holds it, and compiles."""
     problems = []
-    for number, (name, old, new, main_class) in enumerate(MUTANTS):
+    rows = [(compile_logic, row) for row in MUTANTS] + [(compile_glue, row) for row in GLUE_MUTANTS]
+    for number, (compile_rows, (name, old, new, main_class)) in enumerate(rows):
         source = SOURCES / name
         text = read(source)
         if text.count(old) != 1:
@@ -317,7 +337,7 @@ def mutant_problems(javac: str, java: str, base: pathlib.Path) -> list[str]:
         copy = base / f"mutant{number}"
         shutil.copytree(SOURCES, copy)
         (copy / name).write_text(text.replace(old, new), encoding="utf-8")
-        compiled = compile_logic(javac, copy, base / f"mutant{number}-classes")
+        compiled = compile_rows(javac, copy, base / f"mutant{number}-classes")
         if compiled.returncode != 0:
             problems.append(f"mutant {number} ({name}: {old!r}) does not compile:\n{compiled.stdout}")
             continue
@@ -354,12 +374,7 @@ def main() -> int:
                 return 1
         # The glue runs against stand-ins that the test scripts: the platform's declarations, not its behaviour.
         glue_classes = base / "glue"
-        glue_classes.mkdir()
-        compiled = run([javac, "-Xlint:all", "-Werror", "-encoding", "UTF-8", "-d", str(glue_classes),
-                        *(str(path) for path in sorted(STUBS.rglob("*.java"))),
-                        *(str(SOURCES / name) for name in sorted(PLATFORM_FREE | GLUE)),
-                        *(str(path) for path in sorted(TESTS.glob("*.java"))),
-                        *(str(path) for path in sorted(GLUE_TESTS.glob("*.java")))])
+        compiled = compile_glue(javac, SOURCES, glue_classes)
         if compiled.returncode != 0:
             print(f"FAIL: javac of the glue against the platform's stand-ins:\n{compiled.stdout}", file=sys.stderr)
             return 1
@@ -372,7 +387,7 @@ def main() -> int:
         if problems:
             print("FAIL: a rule is held by no test: " + "; ".join(problems), file=sys.stderr)
             return 1
-        print(f"mutants: {len(MUTANTS)} rules removed one at a time, each caught")
+        print(f"mutants: {len(MUTANTS) + len(GLUE_MUTANTS)} rules removed one at a time, each caught")
     print("PASS")
     return 0
 

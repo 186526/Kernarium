@@ -34,6 +34,10 @@ public final class GlueTest {
         }
     }
 
+    static String text(byte[] utf8) {
+        return new String(utf8, java.nio.charset.StandardCharsets.UTF_8);
+    }
+
     static PlaybackState state(int code, long position, long updatedAt, float speed) {
         return new PlaybackState(code, position, updatedAt, speed, ACTIONS);
     }
@@ -67,6 +71,7 @@ public final class GlueTest {
         artwork();
         dispatch();
         failure();
+        guards();
         Check.pass("GlueTest");
     }
 
@@ -235,5 +240,77 @@ public final class GlueTest {
         session(ONE, 3, 0, "One");
         MediaSessionManager.listProblem = new IllegalStateException("the media service is gone");
         Check.throwsA(IllegalStateException.class, platform::read, "a listing that fails is the caller's");
+    }
+
+    /**
+     * A session is an application's, and so is each thing it hands over: a field that cannot be read is absent, a session
+     * that cannot be read is skipped, and neither is a failure of the platform that ends the tool.
+     */
+    private static void guards() throws Exception {
+        RuntimeException unreadable = new IllegalStateException("a value that cannot be unparcelled");
+        // A field that throws is absent; the next key that has the field is read.
+        Pokes pokes = new Pokes();
+        AndroidPlatform platform = fresh(pokes);
+        MediaController controller = session(ONE, 3, 0, "One");
+        MediaMetadata metadata = controller.metadata;
+        metadata.values.put(MediaMetadata.METADATA_KEY_DISPLAY_TITLE, "Display title");
+        metadata.values.put(MediaMetadata.METADATA_KEY_ARTIST, "Artist");
+        metadata.values.put(MediaMetadata.METADATA_KEY_ALBUM_ARTIST, "Album artist");
+        metadata.values.put(MediaMetadata.METADATA_KEY_ALBUM, "Album");
+        metadata.values.put(MediaMetadata.METADATA_KEY_DURATION, 90_000L);
+        metadata.values.put(MediaMetadata.METADATA_KEY_ART, new Bitmap(2, 2));
+        metadata.problems.put(MediaMetadata.METADATA_KEY_TITLE, unreadable);
+        Snapshot snapshot = platform.read();
+        Check.equal("Display title", text(snapshot.title), "a title that cannot be read is absent, and the display title is read");
+        metadata.problems.put(MediaMetadata.METADATA_KEY_DISPLAY_TITLE, unreadable);
+        metadata.problems.put(MediaMetadata.METADATA_KEY_ARTIST, unreadable);
+        metadata.problems.put(MediaMetadata.METADATA_KEY_ALBUM, unreadable);
+        metadata.problems.put(MediaMetadata.METADATA_KEY_DURATION, unreadable);
+        metadata.problems.put(MediaMetadata.METADATA_KEY_ART, unreadable);
+        snapshot = platform.read();
+        Check.equal("", text(snapshot.title), "no title can be read: none");
+        Check.equal("Album artist", text(snapshot.artist), "an artist that cannot be read gives way to the album artist");
+        Check.equal("", text(snapshot.album), "an album that cannot be read is none");
+        Check.equal(-1L, snapshot.durationMs, "and a duration");
+        Check.equal(null, snapshot.artworkKey, "and a picture");
+        Check.equal(ONE, snapshot.packageName, "the session is still reported");
+        // Its metadata, or its playback info, as a whole.
+        controller.metadataProblem = unreadable;
+        controller.infoProblem = unreadable;
+        snapshot = platform.read();
+        Check.equal(ONE, snapshot.packageName, "a session whose metadata and info cannot be read is still reported");
+        Check.equal("", text(snapshot.title), "with no text");
+        Check.equal(0, snapshot.playbackType, "and no playback type");
+        Check.equal(3, snapshot.state, "but its state");
+        // A session that cannot be read at all is skipped, whatever the way.
+        for (int way = 0; way < 3; way++) {
+            AndroidPlatform skipping = fresh(new Pokes());
+            MediaController broken = session(ONE, 3, 0, "Broken");
+            MediaController good = session(TWO, 3, 0, "Good");
+            SystemClock.uptime = 2000;
+            MediaSessionManager.mediaKey = broken.token;
+            if (way == 0) {
+                broken.stateProblem = unreadable;
+            } else if (way == 1) {
+                broken.packageProblem = unreadable;
+            } else {
+                broken.token = null;
+            }
+            Check.equal(TWO, skipping.read().packageName, "a session that cannot be read (" + way + ") is skipped");
+            MediaSessionManager.sessions.remove(good);
+            Check.equal(null, skipping.read(), "and with no other there is none (" + way + ")");
+        }
+        // The tool goes on: reads that skip a session are not failures, however many there are.
+        AndroidPlatform enduring = fresh(new Pokes());
+        MediaController failing = session(ONE, 3, 0, "Failing");
+        failing.stateProblem = unreadable;
+        Fakes.Sink sink = new Fakes.Sink();
+        Bridge bridge = new Bridge(enduring, sink, 1);
+        for (int step = 0; step < 4 * Bridge.MAX_READ_FAILURES; step++) {
+            bridge.poke();
+            bridge.step(step * 1000L);
+        }
+        Check.equal(2, sink.frames.size(), "a session that cannot be read ends nothing: HELLO and one NOW");
+        Check.equal("0", sink.decoded(1).get("present"), "which says that no session qualifies");
     }
 }

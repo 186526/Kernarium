@@ -22,6 +22,7 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Executor;
+import java.util.function.Supplier;
 
 /**
  * {@link Bridge.Platform} on Android, for a process that runs as the adb shell user: the media
@@ -111,20 +112,26 @@ final class AndroidPlatform implements Bridge.Platform {
         List<SessionChoice.Candidate> candidates = new ArrayList<>();
         Map<MediaSession.Token, Boolean> present = new HashMap<>();
         for (MediaController controller : controllers) {
-            MediaSession.Token token = controller.getSessionToken();
-            present.put(token, Boolean.TRUE);
-            Watched entry = watched.get(token);
-            if (entry == null) {
-                entry = watch(controller, token, now);
+            // A session is an application's, and so is everything it hands over: one that cannot be read is
+            // skipped, as if it were not there, and is no failure of the platform.
+            try {
+                MediaSession.Token token = controller.getSessionToken();
+                present.put(token, Boolean.TRUE);
+                Watched entry = watched.get(token);
+                if (entry == null) {
+                    entry = watch(controller, token, now);
+                }
+                PlaybackState state = controller.getPlaybackState();
+                int code = state == null ? 0 : state.getState();
+                if (code != entry.state) {
+                    entry.state = code;
+                    entry.changedAtMs = now;
+                }
+                candidates.add(new SessionChoice.Candidate(entry, controller.getPackageName(), token.equals(key),
+                        Snapshot.isPlayingState(code), entry.changedAtMs));
+            } catch (RuntimeException problem) {
+                continue;
             }
-            PlaybackState state = controller.getPlaybackState();
-            int code = state == null ? 0 : state.getState();
-            if (code != entry.state) {
-                entry.state = code;
-                entry.changedAtMs = now;
-            }
-            candidates.add(new SessionChoice.Candidate(entry, controller.getPackageName(), token.equals(key),
-                    Snapshot.isPlayingState(code), entry.changedAtMs));
         }
         for (Iterator<Map.Entry<MediaSession.Token, Watched>> it = watched.entrySet().iterator(); it.hasNext();) {
             Map.Entry<MediaSession.Token, Watched> gone = it.next();
@@ -133,8 +140,17 @@ final class AndroidPlatform implements Bridge.Platform {
                 it.remove();
             }
         }
-        SessionChoice.Candidate chosen = SessionChoice.choose(candidates);
-        return chosen == null ? null : snapshot(((Watched) chosen.handle).controller);
+        while (true) {
+            SessionChoice.Candidate chosen = SessionChoice.choose(candidates);
+            if (chosen == null) {
+                return null;
+            }
+            try {
+                return snapshot(((Watched) chosen.handle).controller, chosen.packageName);
+            } catch (RuntimeException problem) {
+                candidates.remove(chosen);
+            }
+        }
     }
 
     private Watched watch(MediaController controller, MediaSession.Token token, long now) {
@@ -166,30 +182,45 @@ final class AndroidPlatform implements Bridge.Platform {
         return entry;
     }
 
-    private static Snapshot snapshot(MediaController controller) {
+    /**
+     * What the session says now. Its state is read here once more, and a session that no longer has one is not
+     * answered for (the caller throws it out); every other field is the application's to get wrong, and one that
+     * cannot be read is absent.
+     */
+    private static Snapshot snapshot(MediaController controller, String packageName) {
         PlaybackState state = controller.getPlaybackState();
-        MediaMetadata metadata = controller.getMetadata();
-        MediaController.PlaybackInfo info = controller.getPlaybackInfo();
+        MediaMetadata metadata = guarded(controller::getMetadata, null);
+        MediaController.PlaybackInfo info = guarded(controller::getPlaybackInfo, null);
         int code = state == null ? 0 : state.getState();
-        long duration = metadata == null ? -1 : metadata.getLong(MediaMetadata.METADATA_KEY_DURATION);
+        long duration = metadata == null ? -1 : guarded(() -> metadata.getLong(MediaMetadata.METADATA_KEY_DURATION), -1L);
         float speed = state == null ? 0f : state.getPlaybackSpeed();
         long position = state == null ? -1 : Position.now(state.getPosition(), state.getLastPositionUpdateTime(),
                 SystemClock.elapsedRealtime(), speed, Snapshot.advancesState(code), duration);
-        AudioAttributes attributes = info == null ? null : info.getAudioAttributes();
-        return new Snapshot(controller.getPackageName(), code, position, speed, state == null ? 0 : state.getActions(),
-                attributes == null ? 0 : attributes.getUsage(), attributes == null ? 0 : attributes.getContentType(),
-                info == null ? 0 : info.getPlaybackType(), first(metadata, MediaMetadata.METADATA_KEY_TITLE,
-                        MediaMetadata.METADATA_KEY_DISPLAY_TITLE),
+        AudioAttributes attributes = info == null ? null : guarded(info::getAudioAttributes, null);
+        return new Snapshot(packageName, code, position, speed, state == null ? 0 : state.getActions(),
+                attributes == null ? 0 : guarded(attributes::getUsage, 0),
+                attributes == null ? 0 : guarded(attributes::getContentType, 0),
+                info == null ? 0 : guarded(info::getPlaybackType, 0),
+                first(metadata, MediaMetadata.METADATA_KEY_TITLE, MediaMetadata.METADATA_KEY_DISPLAY_TITLE),
                 first(metadata, MediaMetadata.METADATA_KEY_ARTIST, MediaMetadata.METADATA_KEY_ALBUM_ARTIST,
                         MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE),
                 first(metadata, MediaMetadata.METADATA_KEY_ALBUM), duration, artworkOf(metadata), controller);
+    }
+
+    /** A read of something that an application supplied, or {@code absent} when the platform cannot hand it over. */
+    private static <T> T guarded(Supplier<T> read, T absent) {
+        try {
+            return read.get();
+        } catch (RuntimeException problem) {
+            return absent;
+        }
     }
 
     /** The first of the keys that has a text: a metadata field that an application left out is empty. */
     private static String first(MediaMetadata metadata, String... keys) {
         if (metadata != null) {
             for (String key : keys) {
-                String text = metadata.getString(key);
+                String text = guarded(() -> metadata.getString(key), null);
                 if (text != null && !text.isEmpty()) {
                     return text;
                 }
@@ -201,7 +232,7 @@ final class AndroidPlatform implements Bridge.Platform {
     private static Bitmap artworkOf(MediaMetadata metadata) {
         if (metadata != null) {
             for (String key : ARTWORK_KEYS) {
-                Bitmap bitmap = metadata.getBitmap(key);
+                Bitmap bitmap = guarded(() -> metadata.getBitmap(key), null);
                 if (bitmap != null) {
                     return bitmap;
                 }
