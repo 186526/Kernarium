@@ -51,6 +51,12 @@ final class Artwork {
         return 8 + rgba.length;
     }
 
+    /** Whether a picture of this size is one the tool will read: judged from its size alone, before any pixel is touched. */
+    static boolean accepts(int width, int height) {
+        return width > 0 && height > 0 && width <= Protocol.MAX_SOURCE_SIDE && height <= Protocol.MAX_SOURCE_SIDE
+                && (long) width * height <= Protocol.MAX_SOURCE_PIXELS;
+    }
+
     /**
      * Scales and converts a picture, or returns null when it is not one the tool will read: no
      * pixels, or more than {@link Protocol#MAX_SOURCE_PIXELS}. The scaling is a box filter that
@@ -60,8 +66,7 @@ final class Artwork {
     static Artwork from(PixelSource source) throws Exception {
         int sw = source.width();
         int sh = source.height();
-        if (sw <= 0 || sh <= 0 || sw > Protocol.MAX_SOURCE_SIDE || sh > Protocol.MAX_SOURCE_SIDE
-                || (long) sw * sh > Protocol.MAX_SOURCE_PIXELS) {
+        if (!accepts(sw, sh)) {
             return null;
         }
         int longest = Math.max(sw, sh);

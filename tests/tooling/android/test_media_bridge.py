@@ -55,7 +55,7 @@ MAKEFILE = OVERLAY / "lineage_andarium.mk"
 GLUE = {"AndroidPlatform.java", "Main.java"}
 PLATFORM_FREE = {"Protocol.java", "Utf8.java", "Snapshot.java", "Position.java", "Command.java", "ProtocolException.java",
                  "Frames.java", "FrameReader.java", "PixelSource.java", "Artwork.java", "SessionChoice.java",
-                 "Bridge.java", "Halt.java", "PictureKey.java", "Wake.java", "Runner.java", "Serve.java"}
+                 "Bridge.java", "Halt.java", "Wake.java", "Runner.java", "Serve.java"}
 # The test classes that run, each printing PASS.
 MAINS = ("TextTest", "ChoiceTest", "ArtworkTest", "FrameCodecTest", "BridgeTest", "ServeTest")
 GLUE_MAIN = "GlueTest"
@@ -393,6 +393,11 @@ MUTANTS = [
     ("Bridge.java", "long expected = sentSnapshot.movedOn(sentAt, at).positionMs;", "long expected = sentSnapshot.positionMs\n                + (long) ((at - sentAt) * (double) sentSnapshot.speed);",
      "BridgeTest"),
     ("Snapshot.java", "if (positionMs < 0 || !advances() || laterMs <= sinceMs) {", "if (!advances() || laterMs <= sinceMs) {", "BridgeTest"),
+    ("Bridge.java", "&& source.sameAs(cachedSource)) {", "&& true) {", "BridgeTest"),
+    ("Bridge.java", "if (source == null || !Artwork.accepts(source.width(), source.height())) {", "if (source == null) {", "BridgeTest"),
+    ("Bridge.java", "if (cachedSource != null && cachedSource.width() == source.width() && cachedSource.height() == source.height()\n                    && source.sameAs",
+     "if (cachedSource != null\n                    && source.sameAs", "BridgeTest"),
+    ("Bridge.java", "if (key.equals(cachedKey)) {\n            return cachedArtwork;", "if (false) {\n            return cachedArtwork;", "BridgeTest"),
     ("Bridge.java", "Arrays.equals(artwork.digest, heldDigest)", "artwork.id == lastArtworkId", "BridgeTest"),
     ("Bridge.java", "artworkId = artwork.idAvoiding(lastArtworkId);", "artworkId = artwork.id;", "BridgeTest"),
     ("Artwork.java", "if (candidate != held) {", "if (false) {", "ArtworkTest"),
@@ -412,11 +417,10 @@ GLUE_MUTANTS = [
     ("AndroidPlatform.java", "if (state == null && entry.hadState) {", "if (false) {", "GlueTest"),
     ("AndroidPlatform.java", "} catch (RuntimeException problem) {\n                candidates.remove(chosen);",
      "} catch (IllegalArgumentException problem) {\n                candidates.remove(chosen);", "GlueTest"),
-    ("PictureKey.java", "width == key.width && height == key.height && sample == key.sample",
-     "width == key.width && height == key.height", "GlueTest"),
-    ("PictureKey.java", "long hash = 0xcbf29ce484222325L ^ text;", "long hash = 0xcbf29ce484222325L;", "GlueTest"),
-    ("AndroidPlatform.java", "return PictureKey.of(bitmap, width, height, bitmap::getPixel, text);",
-     "return PictureKey.unique(bitmap, width, height);", "GlueTest"),
+    ("AndroidPlatform.java", "return other instanceof BitmapSource && bitmap.sameAs(((BitmapSource) other).bitmap);",
+     "return other instanceof BitmapSource;", "GlueTest"),
+    ("AndroidPlatform.java", "if (bitmap.getConfig() == Bitmap.Config.HARDWARE) {\n            return null;",
+     "if (false) {\n            return null;", "GlueTest"),
     ("AndroidPlatform.java", "entry.observe(state == null ? 0 : state.getState(), at);", "entry.state = state == null ? 0 : state.getState();",
      "GlueTest"),
     ("AndroidPlatform.java", "} catch (RuntimeException problem) {\n            return absent;",

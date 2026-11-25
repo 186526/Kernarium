@@ -21,7 +21,6 @@ import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.concurrent.Executor;
 import java.util.function.Supplier;
 
@@ -231,8 +230,7 @@ final class AndroidPlatform implements Bridge.Platform {
                 attributes == null ? 0 : guarded(attributes::getUsage, 0),
                 attributes == null ? 0 : guarded(attributes::getContentType, 0),
                 info == null ? 0 : guarded(info::getPlaybackType, 0), title, artist, album, duration,
-                artworkOf(metadata, 31L * (31L * Objects.hashCode(title) + Objects.hashCode(artist)) + Objects.hashCode(album)),
-                controller);
+                artworkOf(metadata), controller);
     }
 
     /** A read of something that an application supplied, or {@code absent} when the platform cannot hand it over. */
@@ -258,58 +256,60 @@ final class AndroidPlatform implements Bridge.Platform {
     }
 
     /**
-     * The key of the session's picture, or null when it has none. A new Bitmap comes with every read of the
-     * metadata, so the key is made of what the picture holds (see {@link PictureKey}); one that cannot be
-     * sampled is a key of its own, which the tool converts every time, as it must.
+     * The session's picture, or null when it has none: the first of the keys that has one. The key that the tool is given
+     * is the bitmap itself, a new object with every read of the metadata, and nothing of its pixels is read here: whether
+     * it is the picture that was converted before is the bridge's question to {@link PixelSource#sameAs}, after it has
+     * judged the picture's size.
      */
-    private static PictureKey artworkOf(MediaMetadata metadata, long text) {
+    private static Bitmap artworkOf(MediaMetadata metadata) {
         if (metadata != null) {
             for (String key : ARTWORK_KEYS) {
                 Bitmap bitmap = guarded(() -> metadata.getBitmap(key), null);
                 if (bitmap != null) {
-                    return guarded(() -> keyOf(bitmap, text), null);
+                    return bitmap;
                 }
             }
         }
         return null;
     }
 
-    private static PictureKey keyOf(Bitmap bitmap, long text) {
-        int width = bitmap.getWidth();
-        int height = bitmap.getHeight();
-        if (width <= 0 || height <= 0 || bitmap.getConfig() == Bitmap.Config.HARDWARE) {
-            return PictureKey.unique(bitmap, width, height);
+    /** A bitmap of the platform, read one row at a time. */
+    private static final class BitmapSource implements PixelSource {
+        private final Bitmap bitmap;
+
+        BitmapSource(Bitmap bitmap) {
+            this.bitmap = bitmap;
         }
-        try {
-            return PictureKey.of(bitmap, width, height, bitmap::getPixel, text);
-        } catch (RuntimeException problem) {
-            return PictureKey.unique(bitmap, width, height);
+
+        @Override
+        public int width() {
+            return bitmap.getWidth();
+        }
+
+        @Override
+        public int height() {
+            return bitmap.getHeight();
+        }
+
+        @Override
+        public void readRow(int y, int[] argb) {
+            bitmap.getPixels(argb, 0, bitmap.getWidth(), 0, y, bitmap.getWidth(), 1);
+        }
+
+        @Override
+        public boolean sameAs(PixelSource other) {
+            return other instanceof BitmapSource && bitmap.sameAs(((BitmapSource) other).bitmap);
         }
     }
 
     @Override
     public PixelSource loadArtwork(Object key) {
-        Bitmap bitmap = (Bitmap) ((PictureKey) key).handle;
+        Bitmap bitmap = (Bitmap) key;
         // A picture that sits in graphics memory has no pixels to read.
         if (bitmap.getConfig() == Bitmap.Config.HARDWARE) {
             return null;
         }
-        return new PixelSource() {
-            @Override
-            public int width() {
-                return bitmap.getWidth();
-            }
-
-            @Override
-            public int height() {
-                return bitmap.getHeight();
-            }
-
-            @Override
-            public void readRow(int y, int[] argb) {
-                bitmap.getPixels(argb, 0, bitmap.getWidth(), 0, y, bitmap.getWidth(), 1);
-            }
-        };
+        return new BitmapSource(bitmap);
     }
 
     @Override

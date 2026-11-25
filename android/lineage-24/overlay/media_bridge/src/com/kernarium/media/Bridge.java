@@ -101,7 +101,9 @@ final class Bridge {
     private long sentAt;
     private long sentArtworkId;
 
+    /** The picture last converted: the object the platform named it by, its pixels, and what it came to (null if it failed). */
     private Object cachedKey;
+    private PixelSource cachedSource;
     private Artwork cachedArtwork;
     /** The id and the digest of the picture the host holds, the last ARTWORK written; 0 and null before the first. */
     private long lastArtworkId;
@@ -250,17 +252,42 @@ final class Bridge {
         return Math.abs(now.positionMs - expected) > Protocol.SEEK_TOLERANCE_MS;
     }
 
+    /**
+     * The picture that {@code key} names, converted, or null when it is no picture that the tool will use. Every read of a
+     * session's metadata gives the platform's picture as a new object, so the question is whether it is the picture that
+     * was converted last: the same object, or one that {@link PixelSource#sameAs} says is the same in every pixel (and then
+     * it is not converted again, whatever session or track it came with, and a picture that differs in one pixel is). Its
+     * size is judged first: of a picture that is refused no pixel is read or compared.
+     */
     private Artwork artworkFor(Object key) {
         if (key.equals(cachedKey)) {
             return cachedArtwork;
         }
         cachedKey = key;
+        PixelSource source = null;
+        try {
+            source = platform.loadArtwork(key);
+        } catch (Exception | OutOfMemoryError problem) {
+            // a picture that cannot be loaded is none
+        }
+        if (source == null || !Artwork.accepts(source.width(), source.height())) {
+            cachedSource = null;
+            cachedArtwork = null;
+            return null;
+        }
+        try {
+            if (cachedSource != null && cachedSource.width() == source.width() && cachedSource.height() == source.height()
+                    && source.sameAs(cachedSource)) {
+                cachedSource = source;
+                return cachedArtwork;
+            }
+        } catch (Exception | OutOfMemoryError problem) {
+            // not known to be the same: converted
+        }
+        cachedSource = source;
         cachedArtwork = null;
         try {
-            PixelSource source = platform.loadArtwork(key);
-            if (source != null) {
-                cachedArtwork = Artwork.from(source);
-            }
+            cachedArtwork = Artwork.from(source);
         } catch (Exception | OutOfMemoryError problem) {
             cachedArtwork = null;
         }

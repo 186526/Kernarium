@@ -19,6 +19,8 @@ public final class Bitmap {
     public int generation;
     public int rowReads;
     public int pixelReads;
+    /** How many times this picture was compared with another. */
+    public int comparisons;
 
     public Bitmap(int width, int height) {
         this.width = width;
@@ -44,6 +46,29 @@ public final class Bitmap {
     public int getPixel(int x, int y) {
         pixelReads++;
         return colour.applyAsInt(x, y);
+    }
+
+    /**
+     * The platform's own comparison: the same size, the same configuration and every pixel the same. It reads no row or
+     * pixel through the calls the glue counts, as it is the platform that looks.
+     */
+    public boolean sameAs(Bitmap other) {
+        comparisons++;
+        other.comparisons++;
+        if (other == this) {
+            return true;
+        }
+        if (config != other.config || width != other.width || height != other.height) {
+            return false;
+        }
+        for (int y = 0; y < height; y++) {
+            for (int x = 0; x < width; x++) {
+                if (colour.applyAsInt(x, y) != other.colour.applyAsInt(x, y)) {
+                    return false;
+                }
+            }
+        }
+        return true;
     }
 
     public void getPixels(int[] pixels, int offset, int stride, int x, int y, int w, int h) {

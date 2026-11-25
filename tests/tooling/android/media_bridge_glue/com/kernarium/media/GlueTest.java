@@ -40,7 +40,7 @@ public final class GlueTest {
 
     /** The picture that the snapshot's key names. */
     static Object handleOf(Snapshot snapshot) {
-        return ((PictureKey) snapshot.artworkKey).handle;
+        return snapshot.artworkKey;
     }
 
     static PlaybackState state(int code, long position, long updatedAt, float speed) {
@@ -79,6 +79,8 @@ public final class GlueTest {
         guards();
         transitions();
         pictureCache();
+        pictureExactness();
+        pictureBounds();
         ended();
         unknownPosition();
         Check.pass("GlueTest");
@@ -397,8 +399,86 @@ public final class GlueTest {
         title[0] = "Two";
         bridge.poke();
         bridge.step(9500);
-        Check.isTrue(rowsRead(made) > afterChange, "a track that changed converts the picture again");
+        Check.equal(afterChange, rowsRead(made), "a track that changed with the very same picture does not convert it again");
         Check.equal(java.util.Arrays.asList(Protocol.NOW), sink.types(), "and sends no picture, for it is the same");
+    }
+
+    /** A 17 by 17 picture, and pixel (15, 15) of it, which a grid of 16 by 16 samples of it does not take. */
+    private static Bitmap revision(boolean changed) {
+        Bitmap bitmap = new Bitmap(17, 17);
+        bitmap.colour = (x, y) -> changed && x == 15 && y == 15 ? 0xFFFFFFFF : 0xFF336699 + (x + y) % 5;
+        return bitmap;
+    }
+
+    /**
+     * A picture is the one before only when it is the same in every pixel: a picture that differs in one pixel, wherever it
+     * is, is another picture, and is sent, whatever the track and the size say; and that holds for a second session as for
+     * the first, which never inherits the picture of another that is not exactly its own.
+     */
+    private static void pictureExactness() throws Exception {
+        Pokes pokes = new Pokes();
+        AndroidPlatform platform = fresh(pokes);
+        MediaController controller = session(ONE, 3, 0, "Song");
+        boolean[] changed = {false};
+        controller.metadataSource = () -> {
+            MediaMetadata metadata = new MediaMetadata();
+            metadata.values.put(MediaMetadata.METADATA_KEY_TITLE, "Song");
+            metadata.values.put(MediaMetadata.METADATA_KEY_ALBUM_ART, revision(changed[0]));
+            return metadata;
+        };
+        Fakes.Sink sink = new Fakes.Sink();
+        Bridge bridge = new Bridge(platform, sink, 1, () -> 0);
+        bridge.step(0);
+        Check.equal(Arrays.asList(Protocol.HELLO, Protocol.ARTWORK, Protocol.NOW), sink.types(), "the picture goes out");
+        String first = sink.decoded(1).get("id");
+        sink.clear();
+        bridge.poke();
+        bridge.step(2000);
+        Check.equal(Arrays.asList(), sink.types(), "a read of the same picture sends nothing");
+        changed[0] = true;
+        bridge.poke();
+        bridge.step(4000);
+        Check.equal(Arrays.asList(Protocol.ARTWORK, Protocol.NOW), sink.types(),
+                "a picture that differs in one pixel outside any grid is sent");
+        Check.isTrue(!first.equals(sink.decoded(0).get("id")), "by another id");
+        Check.equal(sink.decoded(0).get("id"), sink.decoded(1).get("artwork"), "which its NOW names");
+        sink.clear();
+
+        // The media key session moves to another application, whose track has the same text and whose picture differs
+        // in that pixel: it is not shown the picture of the first.
+        MediaSessionManager.sessions.remove(controller);
+        MediaController second = session(TWO, 3, 0, "Song");
+        second.metadataSource = () -> {
+            MediaMetadata metadata = new MediaMetadata();
+            metadata.values.put(MediaMetadata.METADATA_KEY_TITLE, "Song");
+            metadata.values.put(MediaMetadata.METADATA_KEY_ALBUM_ART, revision(false));
+            return metadata;
+        };
+        MediaSessionManager.mediaKey = second.token;
+        bridge.poke();
+        bridge.step(6000);
+        Check.equal(Arrays.asList(Protocol.ARTWORK, Protocol.NOW), sink.types(), "another session's picture is its own");
+        Check.equal(TWO, sink.decoded(1).get("package"), "the NOW is of the session that changed");
+    }
+
+    /** What a picture's size says is judged before any pixel of it is read: nothing is read of a picture that is refused. */
+    private static void pictureBounds() throws Exception {
+        for (int[] size : new int[][] {{4097, 1}, {1, 4097}, {3000, 3000}, {4096, 1025}}) {
+            Pokes pokes = new Pokes();
+            AndroidPlatform platform = fresh(pokes);
+            MediaController controller = session(ONE, 3, 0, "Song");
+            Bitmap huge = new Bitmap(size[0], size[1]);
+            controller.metadata.values.put(MediaMetadata.METADATA_KEY_ALBUM_ART, huge);
+            Fakes.Sink sink = new Fakes.Sink();
+            Bridge bridge = new Bridge(platform, sink, 1, () -> 0);
+            bridge.step(0);
+            Check.equal(Arrays.asList(Protocol.HELLO, Protocol.NOW), sink.types(), "no picture of " + size[0] + " by " + size[1]);
+            Check.equal(0, huge.pixelReads + huge.rowReads + huge.comparisons,
+                    "and no pixel of it read or compared: " + size[0] + " by " + size[1]);
+            bridge.poke();
+            bridge.step(2000);
+            Check.equal(0, huge.pixelReads + huge.rowReads + huge.comparisons, "not by a second read of it either");
+        }
     }
 
     /** A session that ends between the choice and the snapshot is not published, present with state 0: the next one is. */

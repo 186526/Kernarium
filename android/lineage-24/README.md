@@ -1335,10 +1335,14 @@ sets `ro.kernarium.media_bridge=1`, which the release manifest records as
 - **Picture.** The session's bitmap is read when it has pixels (a hardware bitmap
   has none), scaled down with a box filter to at most 512 by 512, and written as
   straight RGBA with an id from the picture's digest (another id when the host holds
-  that one for a different picture); a picture is named between two reads by its
-  size, a sample of its pixels and the track's text, so that a state update does not
-  convert it again. A session without a usable picture, or one that must wait for the
-  rate limit, names none and the host shows the application's icon.
+  that one for a different picture). The platform hands a new bitmap with every read
+  of a session, so a picture is the one converted before only when the platform
+  compares them and finds every pixel the same (`Bitmap.sameAs`), whichever session
+  or track it came with: a state update does not convert it again, and a picture that
+  differs in one pixel is another picture. Its size is judged first: no pixel of a
+  picture over 4096 on a side or 4194304 pixels is read or compared. A session
+  without a usable picture, or one that must wait for the rate limit, names none and
+  the host shows the application's icon.
 - **Commands.** A command names the package that the host was shown; the tool
   carries it out only for the session of its last read, which every callback of the
   platform renews, and only for an operation that the session's actions offer, and

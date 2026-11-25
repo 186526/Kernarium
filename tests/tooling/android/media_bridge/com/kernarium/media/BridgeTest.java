@@ -37,6 +37,7 @@ public final class BridgeTest {
         artwork();
         artworkBudget();
         pictureIdentity();
+        pictureExactness();
         artworkFailures();
         commands();
         commandRate();
@@ -389,6 +390,85 @@ public final class BridgeTest {
         bridge.step(3500);
         Check.equal(Arrays.asList(ARTWORK, NOW), sink.types(), "the first picture again is sent again");
         Check.isTrue(!sink.decoded(0).get("id").equals(other), "by an id other than the one the host holds");
+    }
+
+    /**
+     * The platform hands a new object with every read of a session's metadata: a picture is the one converted before when it
+     * is the same in every pixel, and only then. A picture that differs in a single pixel is converted and sent, and the
+     * tool does not read or compare a picture that its size refuses.
+     */
+    private static void pictureExactness() throws Exception {
+        Object a = new Object();
+        Object b = new Object();
+        Object c = new Object();
+        Fakes.Platform platform = new Fakes.Platform();
+        Fakes.Picture first = Fakes.picture(17, 17, (x, y) -> 0xFF336699 + (x + y) % 5);
+        Fakes.Picture same = Fakes.picture(17, 17, (x, y) -> 0xFF336699 + (x + y) % 5);
+        Fakes.Picture other = Fakes.picture(17, 17, (x, y) -> x == 15 && y == 15 ? 0xFFFFFFFF : 0xFF336699 + (x + y) % 5);
+        platform.pictures.put(a, first);
+        platform.pictures.put(b, same);
+        platform.pictures.put(c, other);
+        Fakes.Sink sink = new Fakes.Sink();
+        Bridge bridge = bridge(platform, sink);
+        platform.current = Fakes.withKey(Fakes.snapshot(3, 0, "Song"), a);
+        bridge.step(0);
+        Check.equal(Arrays.asList(HELLO, ARTWORK, NOW), sink.types(), "the first picture goes out");
+        String id = sink.decoded(1).get("id");
+        Check.equal(17, first.rows, "after it was converted");
+        sink.clear();
+        // The same pixels in another object: compared, not converted, not sent again.
+        platform.current = Fakes.withKey(Fakes.snapshot(3, 0, "Song 2"), b);
+        bridge.poke();
+        bridge.step(300);
+        Check.equal(Arrays.asList(NOW), sink.types(), "the same picture in a new object is not sent again");
+        Check.equal(id, sink.decoded(0).get("artwork"), "and its NOW names the picture the host holds");
+        Check.equal(0, same.rows, "it was not converted");
+        Check.equal(1, same.comparisons, "it was compared");
+        sink.clear();
+        // One pixel that no sample of a grid would take: another picture.
+        platform.current = Fakes.withKey(Fakes.snapshot(3, 0, "Song 3"), c);
+        bridge.poke();
+        bridge.step(2000);
+        Check.equal(Arrays.asList(ARTWORK, NOW), sink.types(), "a picture that differs in one pixel is sent");
+        Check.equal(17, other.rows, "after it was converted");
+        Check.isTrue(!id.equals(sink.decoded(0).get("id")), "by another id");
+        sink.clear();
+        // A comparison that the platform cannot make is no match: the picture is converted.
+        Object d = new Object();
+        Fakes.Picture unknown = Fakes.picture(17, 17, (x, y) -> 0xFF336699 + (x + y) % 5);
+        unknown.comparisonThrows = true;
+        platform.pictures.put(d, unknown);
+        platform.current = Fakes.withKey(Fakes.snapshot(3, 0, "Song 4"), d);
+        bridge.poke();
+        bridge.step(4000);
+        Check.equal(Arrays.asList(ARTWORK, NOW), sink.types(), "a picture that cannot be compared is converted");
+        Check.equal(17, unknown.rows, "so");
+        // A picture of another size is another picture: it is not compared.
+        Object e = new Object();
+        Fakes.Picture smaller = Fakes.picture(16, 16, (x, y) -> 0xFF336699 + (x + y) % 5);
+        platform.pictures.put(e, smaller);
+        platform.current = Fakes.withKey(Fakes.snapshot(3, 0, "Song 5"), e);
+        sink.clear();
+        bridge.poke();
+        bridge.step(6000);
+        Check.equal(0, smaller.comparisons, "a picture of another size is not compared");
+        Check.equal(16, smaller.rows, "and is converted");
+        // A picture that its size refuses is neither read nor compared, whatever came before it, and nor is a second of the
+        // same size.
+        long at = 6000;
+        for (int[] size : new int[][] {{4097, 1}, {1, 4097}, {3000, 3000}}) {
+            for (int copy = 0; copy < 2; copy++) {
+                Object key = new Object();
+                Fakes.Picture huge = Fakes.picture(size[0], size[1], (x, y) -> 0xFF000000);
+                platform.pictures.put(key, huge);
+                platform.current = Fakes.withKey(Fakes.snapshot(3, 0, "Song " + size[0] + " " + copy), key);
+                sink.clear();
+                bridge.poke();
+                bridge.step(at += 1000);
+                Check.equal(0, huge.rows + huge.comparisons, "no pixel of a picture of " + size[0] + " by " + size[1]);
+                Check.equal("0", sink.decoded(sink.types().indexOf(NOW)).get("artwork"), "no picture is named");
+            }
+        }
     }
 
     /** A picture that cannot be read, or is not worth reading, is no picture; it is not tried again. */

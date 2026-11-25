@@ -173,22 +173,66 @@ final class Fakes {
     }
 
     /** A picture of one colour. */
-    static PixelSource solid(int width, int height, int argb) {
-        return new PixelSource() {
-            @Override
-            public int width() {
-                return width;
-            }
+    static Picture solid(int width, int height, int argb) {
+        return picture(width, height, (x, y) -> argb);
+    }
 
-            @Override
-            public int height() {
-                return height;
-            }
+    static Picture picture(int width, int height, java.util.function.IntBinaryOperator colour) {
+        return new Picture(width, height, colour);
+    }
 
-            @Override
-            public void readRow(int y, int[] row) {
-                java.util.Arrays.fill(row, 0, width, argb);
+    /** A picture that counts what is done to it: the rows read for a conversion, and the comparisons with another. */
+    static final class Picture implements PixelSource {
+        final int width;
+        final int height;
+        final java.util.function.IntBinaryOperator colour;
+        int rows;
+        int comparisons;
+        /** Whether the platform cannot compare this picture: asked to, it throws. */
+        boolean comparisonThrows;
+
+        Picture(int width, int height, java.util.function.IntBinaryOperator colour) {
+            this.width = width;
+            this.height = height;
+            this.colour = colour;
+        }
+
+        @Override
+        public int width() {
+            return width;
+        }
+
+        @Override
+        public int height() {
+            return height;
+        }
+
+        @Override
+        public void readRow(int y, int[] row) {
+            rows++;
+            for (int x = 0; x < width; x++) {
+                row[x] = colour.applyAsInt(x, y);
             }
-        };
+        }
+
+        @Override
+        public boolean sameAs(PixelSource other) {
+            comparisons++;
+            if (comparisonThrows) {
+                throw new IllegalStateException("the platform cannot compare the pictures");
+            }
+            if (!(other instanceof Picture) || other.width() != width || other.height() != height) {
+                return false;
+            }
+            Picture picture = (Picture) other;
+            for (int y = 0; y < height; y++) {
+                for (int x = 0; x < width; x++) {
+                    if (colour.applyAsInt(x, y) != picture.colour.applyAsInt(x, y)) {
+                        return false;
+                    }
+                }
+            }
+            return true;
+        }
     }
 }
