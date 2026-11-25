@@ -246,6 +246,25 @@ public struct NowPlayingPlan: Equatable, Sendable {
     /// that is not local media. A session that is not playing, or whose sound
     /// does not reach the output, keeps its card, paused, for
     /// `MediaState.cardRetention` after it last played.
+    /// How often a paused card is looked at again: it goes by itself, ten
+    /// minutes after the media last played.
+    public static let pausedLook = 60.0
+    /// Added to the end of the sound window, so that the look comes after it.
+    public static let lookSlack = 0.05
+
+    /// How long from `now` until the card may change with no input, or nil
+    /// when nothing waits on time: the sound window of a stream that stopped
+    /// ends (and the card that said playing then says paused), and a paused
+    /// card ages out. The owner looks again after this long.
+    public static func look(after plan: NowPlayingPlan?, state: MediaState, now: Double) -> Double? {
+        var delays: [Double] = []
+        if plan?.playback == .paused { delays.append(pausedLook) }
+        if plan != nil, let end = state.output.soundWindowExpiresAt(at: now) {
+            delays.append(max(end - now, 0) + lookSlack)
+        }
+        return delays.min()
+    }
+
     public static func make(
         state: MediaState, mode: BackgroundMode, now: Double, appLabel: String? = nil
     ) -> NowPlayingPlan? {

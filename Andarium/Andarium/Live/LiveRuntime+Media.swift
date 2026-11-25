@@ -134,8 +134,10 @@ extension LiveRuntime {
         center.show(plan, now: now, run: pause.guestRun)
         media.cardTimer?.cancel()
         media.cardTimer = nil
-        if plan?.playback == .paused {
-            media.cardTimer = LivePauseTimers().schedule(after: 60) { [weak self] in
+        // The card looks again when it may change with no input: a stream that
+        // stopped says playing for its sound window, and a paused card ages out.
+        if let delay = NowPlayingPlan.look(after: plan, state: state, now: now) {
+            media.cardTimer = LivePauseTimers().schedule(after: delay) { [weak self] in
                 self?.media.cardTimer = nil
                 self?.updateNowPlaying()
             }
