@@ -2806,8 +2806,9 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                             fail(f"the media reader's wrapper lacks '{old_text}' for the {variant} variant")
                         media_wrapper = media_wrapper.replace(old_text, new_text)
                 if mediacmd_variant != "missing-wrapper":
-                    # The mode the zip carries: what the build gives an installed command, or the variant's.
-                    media_mode = {"wrapper-not-executable": 0o100640, "wrapper-no-mode": 0}.get(mediacmd_variant, 0o100755)
+                    # The mode the zip carries: what the build gives an installed command, or the variant's. (An archive that
+                    # carries no mode is test_media_bridge.py's claim check.)
+                    media_mode = {"wrapper-not-executable": 0o100640}.get(mediacmd_variant, 0o100755)
                     media_info = zipfile.ZipInfo("SYSTEM_EXT/bin/kernarium_media")
                     media_info.external_attr = media_mode << 16
                     archive.writestr(media_info, media_wrapper)
