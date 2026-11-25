@@ -122,12 +122,21 @@ private:
         std::uint64_t frames {};
         ActivityEvent level {ActivityEvent::sound};
     };
-    // Folds one period into a count; true when the level changed.
+    // Folds `frames` frames, silent or audible, into a count; true when the
+    // level changed.
     [[nodiscard]] bool fold(
-        SilenceTally& tally, bool silent) const noexcept;
+        SilenceTally& tally, bool silent, std::uint64_t frames) const noexcept;
+    // Folds frames into the output's count and publishes the level change.
+    void applySilence(bool silent, std::uint64_t frames) noexcept;
     // One period the guest gave a running stream, silent or not (the silence
-    // count and the pair the output publishes).
+    // count and the pair the output publishes), and the time it covers.
     void countGiven(bool silent) noexcept;
+    // Counts into the silence the host's time in which the running stream was
+    // given nothing, from the last time it was counted to `now`.
+    void settleIdle(ClockTime now) noexcept;
+    // When the running stream's idle time reaches the minute, if it is given
+    // nothing more; none while it does not run or the output is silent.
+    [[nodiscard]] std::optional<ClockTime> silenceDeadline() const noexcept;
     // One period the guest handed in while the stream only prepared.
     void countPrepared(bool silent) noexcept;
     // The periods handed in while prepared are dropped: a release, new
@@ -143,8 +152,18 @@ private:
     std::shared_ptr<AudioBackground> background_;
     StreamState state_ {StreamState::unconfigured};
     // Frames of digital silence the guest gave a running stream in a row,
-    // across the streams it ran. Only a device reset clears them.
+    // and frames' worth of the host's time in which the running stream was
+    // given nothing, across the streams it ran. Only a device reset clears
+    // them.
     std::uint64_t silentFrames_ {};
+    // The running stream's idle time, on the host's clock: the time the
+    // periods the guest gave it cover (up to its buffer's worth ahead of now)
+    // ends at `fedUntil_`, and the time up to `settledAt_` is counted. The
+    // time after both is idle. `holdSeen_` is the host's hold as the last
+    // count found it.
+    ClockTime settledAt_ {};
+    ClockTime fedUntil_ {};
+    AudioBackground::Hold holdSeen_ {};
     // The pair the device published last: the stream's state and the silence.
     ActivityEvent streamActivity_ {ActivityEvent::released};
     ActivityEvent silenceActivity_ {ActivityEvent::sound};
@@ -159,6 +178,7 @@ private:
         bool any {};
         SilenceTally tally;
         std::size_t changes {};
+        std::size_t periods {};
     };
     PreparedPeriods prepared_;
     PlaybackParameters parameters_ {};
