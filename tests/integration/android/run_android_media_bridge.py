@@ -676,14 +676,15 @@ def launch(guest, package: str) -> None:
 
 def start_playback(guest, package: str, tone: tones.Tone) -> str:
     """Opens the player and taps the track, by what is on screen: a bounded search through the navigation labels a music app
-    commonly has. Ends when the platform lists a session of the package."""
+    commonly has. Ends when the platform shows a session of the package that plays: a player has a session, idle, from the
+    moment it starts."""
     launch(guest, package)
     tried: set[str] = set()
     nodes: list[UiNode] = []
     for step in range(CRAWL_STEPS):
         time.sleep(3)
-        if package in media_packages(guest):
-            return f"{package} has a session after {step} step(s)"
+        if is_playing(guest, package):
+            return f"{package} plays after {step} step(s)"
         nodes = ui_nodes(guest)
         track = labelled(nodes, tone.title)
         if track is not None and tone.title not in tried:
@@ -691,7 +692,7 @@ def start_playback(guest, package: str, tone: tones.Tone) -> str:
             guest.shell(f"input tap {track.center[0]} {track.center[1]}")
             deadline = time.monotonic() + PLAY_SECONDS
             while time.monotonic() < deadline:
-                if package in media_packages(guest):
+                if is_playing(guest, package):
                     return f"{package} plays {tone.title!r} after {step + 1} step(s)"
                 time.sleep(2)
             continue
@@ -706,6 +707,11 @@ def start_playback(guest, package: str, tone: tones.Tone) -> str:
             height = max(node.bounds[3] for node in nodes)
             guest.shell(f"input swipe {width // 2} {height * 3 // 4} {width // 2} {height // 4} 300")
     raise Failure(f"no way to play {tone.title!r} in {package} was found; the screen shows: {visible_labels(nodes)}")
+
+
+def is_playing(guest, package: str) -> bool:
+    """Whether the platform lists a session of `package` and a session plays."""
+    return package in media_packages(guest) and wire.STATE_PLAYING in dump_states(guest)
 
 
 def dump_states(guest) -> list[int]:
@@ -773,8 +779,12 @@ class Player:
 
     def first_now(self) -> str:
         self.tool, hello = open_stream(self.guest)
-        now = self.wait_now(lambda now: now.present and now.state == wire.STATE_PLAYING, "a NOW of a playing session",
-                            since=0, seconds=PLAY_SECONDS)
+        try:
+            now = self.wait_now(lambda now: now.present and now.state == wire.STATE_PLAYING, "a NOW of a playing session",
+                                since=0, seconds=PLAY_SECONDS)
+        except Failure as failure:
+            raise Failure(f"{failure}; the platform's own dump shows the states {self.guest_state()} and the sessions "
+                          f"{media_packages(self.guest)}; the stream's last NOW is {self.tool.current}") from failure
         problems = judge_player_now(now, self.tone, self.package)
         if problems:
             raise Failure("the NOW of the playing session differs: " + "; ".join(problems))
