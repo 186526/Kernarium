@@ -137,6 +137,11 @@ public final class ServeTest {
             this(args, platformFails, java.util.Map.of());
         }
 
+        /** With {@code initial}, the platform holds that state before the tool starts: its first read, however soon, sees it. */
+        Running(String[] args, boolean platformFails, Snapshot initial) {
+            this(args, platformFails, java.util.Map.of(), initial);
+        }
+
         /** With {@code hold}, the first write waits for it: the tool is busy writing HELLO. */
         Running(String[] args, boolean platformFails, java.util.concurrent.CountDownLatch hold) {
             this(args, platformFails, java.util.Map.of(1, hold));
@@ -144,7 +149,12 @@ public final class ServeTest {
 
         /** With {@code holds}, the writes that they number wait for their latch. */
         Running(String[] args, boolean platformFails, java.util.Map<Integer, java.util.concurrent.CountDownLatch> holds) {
+            this(args, platformFails, holds, null);
+        }
+
+        private Running(String[] args, boolean platformFails, java.util.Map<Integer, java.util.concurrent.CountDownLatch> holds, Snapshot initial) {
             out.holds = holds;
+            platform.current = initial;
             thread = new Thread(() -> status = Serve.run(args, in, out, err, w -> {
                 wake = w;
                 if (platformFails) {
@@ -217,8 +227,7 @@ public final class ServeTest {
 
     /** It starts with HELLO and the whole state, and ends when the host's side of the stream does. */
     private static void lifetime() throws Exception {
-        Running run = new Running(new String[] {"serve", "1"}, false);
-        run.platform.current = Fakes.snapshot(3, 5000, "Song");
+        Running run = new Running(new String[] {"serve", "1"}, false, Fakes.snapshot(3, 5000, "Song"));
         waitFor(() -> run.out.frames().size() >= 2, "HELLO and the first NOW");
         List<byte[]> frames = run.out.frames();
         Check.equal("1", FrameDecoder.decode(frames.get(0), 1).get("version"), "HELLO names version 1");
@@ -245,8 +254,7 @@ public final class ServeTest {
 
     /** A callback of the platform reaches the host; a command reaches the session and is answered. */
     private static void wakeAndCommands() throws Exception {
-        Running run = new Running(new String[] {"serve", "1"}, false);
-        run.platform.current = Fakes.snapshot(2, 5000, "One");
+        Running run = new Running(new String[] {"serve", "1"}, false, Fakes.snapshot(2, 5000, "One"));
         waitFor(() -> run.out.frames().size() >= 2, "the first NOW");
         run.platform.current = Fakes.snapshot(2, 5000, "Two");
         run.wake.poke();
@@ -282,8 +290,7 @@ public final class ServeTest {
             new byte[] {'K', 'M', (byte) Protocol.COMMAND},
         };
         for (int i = 0; i < bad.length; i++) {
-            Running run = new Running(new String[] {"serve", "1"}, false);
-            run.platform.current = Fakes.snapshot(2, 5000, "One");
+            Running run = new Running(new String[] {"serve", "1"}, false, Fakes.snapshot(2, 5000, "One"));
             waitFor(() -> run.out.frames().size() >= 2, "the first NOW");
             run.in.write(bad[i]);
             if (i == bad.length - 1) {
@@ -366,8 +373,7 @@ public final class ServeTest {
 
     /** A host that floods the tool is held by the bounded queue and the command rate. */
     private static void floods() throws Exception {
-        Running run = new Running(new String[] {"serve", "1"}, false);
-        run.platform.current = Fakes.snapshot(2, 5000, "One");
+        Running run = new Running(new String[] {"serve", "1"}, false, Fakes.snapshot(2, 5000, "One"));
         waitFor(() -> run.out.frames().size() >= 2, "the first NOW");
         int count = 300;
         for (int i = 0; i < count; i++) {
@@ -388,8 +394,7 @@ public final class ServeTest {
 
     /** While the loop is busy in a call to a session, the tool takes only a few commands from the host's stream and leaves the rest unread. */
     private static void backpressure() throws Exception {
-        Running run = new Running(new String[] {"serve", "1"}, false);
-        run.platform.current = Fakes.snapshot(2, 5000, "One");
+        Running run = new Running(new String[] {"serve", "1"}, false, Fakes.snapshot(2, 5000, "One"));
         waitFor(() -> run.out.frames().size() >= 2, "the first NOW");
         java.util.concurrent.CountDownLatch gate = new java.util.concurrent.CountDownLatch(1);
         run.platform.dispatchGate = gate;
