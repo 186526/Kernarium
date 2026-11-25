@@ -359,6 +359,9 @@ struct MediaBridgeClientTests {
         var tasks: [Task<Void, Error>] = []
         for index in 1...8 { tasks.append(Task { done.set(index, try await rig.client.send(.play, to: package)) }) }
         #expect(waitFor { rig.timers.pending == 8 })
+        // The first write is under way, and held, before time moves: a command whose write has
+        // not begun when its time is up is dropped and the pipe is not touched.
+        #expect(waitFor { pipe.written.count == 1 })
         // The ninth, with eight waiting, is refused at once.
         #expect(try await rig.client.send(.play, to: package) == .failed)
         rig.timers.advance(by: 6)
