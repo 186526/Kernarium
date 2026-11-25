@@ -435,6 +435,40 @@ struct NowPlayingCenterTests {
         #expect(rig.info.state == .stopped)
     }
 
+    // MARK: A lookup belongs to its run, and the cache is small
+
+    @Test func aLookupThatLandsAfterTheRunEndedFillsNothingOfTheNext() async {
+        let rig = Rig()
+        rig.apps.labels[Rig.package] = "Old Label"
+        let gate = DispatchSemaphore(value: 0)
+        rig.apps.gate = gate
+        _ = rig.center.appLabel(for: Rig.package)
+        // The run ends while the lookup is out; the next run asks afresh and
+        // gets what the cache says now.
+        rig.center.clear()
+        rig.apps.labels[Rig.package] = "New Label"
+        rig.apps.gate = nil
+        _ = rig.center.appLabel(for: Rig.package)
+        #expect(await until { rig.center.appLabel(for: Rig.package) == "New Label" })
+        gate.signal()
+        try? await Task.sleep(for: .milliseconds(150))
+        #expect(rig.center.appLabel(for: Rig.package) == "New Label")
+    }
+
+    @Test func theCacheKeepsAFewPackagesAndTheRunsEndEmptiesIt() async {
+        let rig = Rig()
+        let count = NowPlayingCenter.cacheLimit * 3
+        for index in 0..<count {
+            _ = rig.center.appLabel(for: "com.example.guest\(index)")
+        }
+        #expect(await until { rig.apps.log.count == count })
+        try? await Task.sleep(for: .milliseconds(100))
+        #expect(rig.center.cachedPackageCount <= NowPlayingCenter.cacheLimit)
+        #expect(rig.center.cachedPackageCount > 0)
+        rig.center.clear()
+        #expect(rig.center.cachedPackageCount == 0)
+    }
+
     @Test func clearCancelsAChangeThatWaits() {
         let rig = Rig()
         rig.center.show(Rig.plan(Rig.session(title: "One")), now: 100, run: 1)

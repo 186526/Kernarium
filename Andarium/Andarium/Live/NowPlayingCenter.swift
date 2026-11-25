@@ -78,6 +78,13 @@ final class NowPlayingCenter {
     /// the card shows what is here and is shown again when a lookup lands.
     private var resolved: [String: (info: MediaAppInfo, image: UIImage?, at: Double)] = [:]
     private var resolving: Set<String> = []
+    /// Tells the lookups of one run from the next's: a run's end advances it,
+    /// and an answer that lands after is for nobody.
+    private var epoch = 0
+    /// The packages the cache remembers, at most: the guest names them, so the
+    /// oldest goes first, and a run's end empties it.
+    static let cacheLimit = 16
+    var cachedPackageCount: Int { resolved.count }
     /// A package the cache knew nothing of is looked up again after this long
     /// (the catalog may have been listed meanwhile).
     static let retryAfter = 30.0
@@ -119,17 +126,24 @@ final class NowPlayingCenter {
         if let known = resolved[package], !known.info.isEmpty || clock() - known.at < Self.retryAfter { return }
         guard resolving.insert(package).inserted else { return }
         let resolve = apps.resolver()
+        let epoch = epoch
         Task.detached(priority: .utility) { [weak self] in
             let info = resolve(package)
-            await MainActor.run { self?.landed(package, info) }
+            await MainActor.run { self?.landed(package, info, epoch: epoch) }
         }
     }
 
-    private func landed(_ package: String, _ info: MediaAppInfo) {
+    private func landed(_ package: String, _ info: MediaAppInfo, epoch: Int) {
+        // The run that asked has ended: what it found is not for the next.
+        guard epoch == self.epoch else { return }
         resolving.remove(package)
         let image = info.iconData.flatMap { UIImage(data: $0) }
         let changed = resolved[package]?.info != info
         resolved[package] = (info, image, clock())
+        if resolved.count > Self.cacheLimit,
+           let oldest = resolved.filter({ $0.key != package }).min(by: { $0.value.at < $1.value.at })?.key {
+            resolved.removeValue(forKey: oldest)
+        }
         guard changed else { return }
         // The card that shows this app has its label and picture now: it is
         // given to iOS again, whatever else did not change.
@@ -186,6 +200,11 @@ final class NowPlayingCenter {
         deferred = nil
         lastWrite = nil
         shown = nil
+        // What the run looked up is for the run: its lookups that are still out
+        // land on nothing, and the next run asks afresh.
+        epoch += 1
+        resolved = [:]
+        resolving = []
         surface.showsCard(nil)
         surface.enable([])
         sink.info = nil
