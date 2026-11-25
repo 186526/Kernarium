@@ -1771,6 +1771,92 @@ struct BluetoothHciLinkTests {
         #expect(byOwner.closes.isEmpty)
     }
 
+    @Test func nothingTheLayerSaysFromInsideResetOutlivesTheCloseAndHoldsTheController() {
+        weak var weakController: HciController?
+        do {
+            let link = ScriptedHciLink()
+            let controller = HciController(address: BluetoothRig.localAddress, link: link, clock: { 1 })
+            weakController = controller
+            link.events = controller
+            controller.assertsOnReentry = false
+            controller.streamOpened()
+            controller.receive(BluetoothWire.hello)
+            controller.receive(BluetoothWire.encode(guest: .control(.open, body: [])))
+            link.reenter = { [weak controller] call in
+                if case .reset = call { controller?.linkRSSI(handle: 1, rssi: -1) }
+            }
+            controller.streamClosed()
+            #expect(controller.counters.layerReentries == 1)
+            #expect(controller.deferredCalls.isEmpty)
+        }
+        #expect(weakController == nil)
+    }
+
+    @Test func aSeamFaultInsideTheOpensResetStandsAndTheOwnerIsToldOnceAfterTheOpen() {
+        let rig = BluetoothRig(open: false)
+        rig.controller.assertsOnReentry = false
+        rig.link.reenter = { [unowned rig] call in
+            guard case .reset = call else { return }
+            for _ in 0...BluetoothLimits.deferredLayerCalls { rig.controller.linkRSSI(handle: 1, rssi: -1) }
+        }
+        var seenByOwner: [(violation: BluetoothViolation?, open: Bool)] = []
+        rig.controller.onClose = { [unowned rig] reason in
+            seenByOwner.append((rig.controller.violation, rig.controller.streamOpen))
+            rig.closes.append(reason)
+        }
+        rig.controller.streamOpened()
+        #expect(rig.controller.violation == .seamFault)
+        #expect(rig.closes == [.seamFault])
+        // The owner is told when the open is complete, and closing the stream then is an ordinary close.
+        #expect(seenByOwner.count == 1 && seenByOwner[0].violation == .seamFault && seenByOwner[0].open)
+        #expect(rig.controller.outputByteCount == 0)
+        #expect(rig.controller.counters.violationCloses[.seamFault] == 1)
+        rig.link.reenter = nil
+        rig.controller.streamClosed()
+        #expect(rig.controller.counters.otherCloses == 0 && rig.closes == [.seamFault])
+        // The next stream, opened with a layer that behaves, starts clean.
+        rig.controller.streamOpened()
+        #expect(rig.controller.violation == nil)
+        #expect(rig.controller.outputByteCount == BluetoothLimits.helloBytes)
+    }
+
+    @Test func aSeamFaultInsideTheLayersAclCallQueuesNoCreditForTheLinkTheResetRemoved() {
+        let rig = rig()
+        rig.controller.assertsOnReentry = false
+        let handle = rig.connect(BluetoothRig.peer(1))!
+        rig.link.reenter = { [unowned rig] call in
+            guard case .acl = call else { return }
+            for _ in 0...BluetoothLimits.deferredLayerCalls { rig.controller.linkRSSI(handle: handle, rssi: -1) }
+        }
+        rig.send(.acl(handleAndFlags: handle, data: [1]))
+        #expect(rig.closes == [.seamFault])
+        #expect(rig.controller.state.links.isEmpty)
+        #expect(rig.controller.state.returnQueue.isEmpty)
+        #expect(rig.controller.state.creditDeadline == nil)
+        #expect(rig.controller.state.creditsInUse == 0)
+        #expect(rig.controller.nextDeadline == nil)
+    }
+
+    @Test func aSeamFaultWhileTheWinnerCancelsTheOthersOpensNoLinkAndCountsNone() {
+        let rig = rig()
+        rig.controller.assertsOnReentry = false
+        let a = BluetoothRig.peer(1), b = BluetoothRig.peer(2)
+        for peer in [a, b] {
+            rig.command(0x2011, BluetoothRig.acceptEntry(peer))
+            rig.link.knownPeers.insert(peer)
+        }
+        rig.command(0x200d, BluetoothRig.createConnection(peer: BluetoothRig.peer(99), policy: 1))
+        rig.link.reenter = { [unowned rig] call in
+            guard case .cancelConnect = call else { return }
+            for _ in 0...BluetoothLimits.deferredLayerCalls { rig.controller.linkRSSI(handle: 1, rssi: -1) }
+        }
+        #expect(rig.connected(a) == nil)
+        #expect(rig.closes == [.seamFault])
+        #expect(rig.controller.state.links.isEmpty)
+        #expect(rig.controller.counters.linksOpened == 0)
+        #expect(rig.controller.state.pending == nil)
+    }
+
     @Test func theOwnerIsToldOnlyOnceTheControllerIsConsistentAgain() {
         let rig = rig()
         var seen: (violation: BluetoothViolation?, output: Int, deadline: UInt64?)?

@@ -270,6 +270,8 @@ extension HciController {
         guard state.links.count < BluetoothLimits.links, let handle = allocateHandle() else { return nil }
         // The first to connect wins; every other radio connect is cancelled.
         cancelAttempts(except: attempt)
+        // A close that a cancel caused (a seam fault) reset it all: there is no link to make.
+        guard violation == nil else { return nil }
         state.pending = nil
         endWanted()
         state.links[handle] = HciLinkState(address: address)
@@ -309,6 +311,7 @@ extension HciController {
     func finishPending(status code: UInt8, peer: HciAddress) {
         guard state.pending != nil else { return }
         cancelAttempts()
+        guard violation == nil else { return }
         state.pending = nil
         endWanted()
         emit(HciEvents.leConnectionComplete(status: code, handle: 0, peer: peer, interval: 0, latency: 0, timeout: 0))
@@ -383,7 +386,10 @@ extension HciController {
         }
         state.creditsInUse += 1
         state.links[handle]?.inUse += 1
-        switch layer({ $0.sendACL(handle: handle, boundary: boundary, data: data) }) ?? .consumed {
+        let disposition = layer({ $0.sendACL(handle: handle, boundary: boundary, data: data) }) ?? .consumed
+        // A close that the call caused (a seam fault) reset the links and credits: nothing is queued for them.
+        guard violation == nil, state.links[handle] != nil else { return }
+        switch disposition {
         case .consumed: queueCredit(handle)
         case .held: state.links[handle]?.held += 1
         }

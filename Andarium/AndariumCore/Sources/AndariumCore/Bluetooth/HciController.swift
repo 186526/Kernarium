@@ -211,23 +211,31 @@ public final class HciController: HciLinkEvents {
 
     /// A stream to the guest was opened: the hello goes first. The controller
     /// starts as it does after a power-on, and is ready when the guest says open.
+    /// The open is an entry point: a close that the layer's reset causes (a seam
+    /// fault) stands, and the owner hears of it when the open is complete.
     public func streamOpened() {
-        resetController()
-        reader.reset()
-        output.removeAll()
-        outputHead = 0
+        enterCall()
+        defer { leaveCall() }
+        discardDeferred()
         violation = nil
         closePending = false
-        owesRoom = false
-        sightings.removeAll()
-        recentlyEnded.removeAll()
-        packetDrops.removeAll()
         streamOpenedAt = clock()
         streamEndedAt = nil
         streamHelloRead = false
         ready = false
         streamOpen = true
         counters.streamOpens += 1
+        resetController()
+        // What the layer said from inside its reset is about the state the reset dropped.
+        discardDeferred()
+        reader.reset()
+        output.removeAll()
+        outputHead = 0
+        owesRoom = false
+        sightings.removeAll()
+        recentlyEnded.removeAll()
+        packetDrops.removeAll()
+        guard violation == nil else { return }
         output.append(contentsOf: BluetoothWire.hello)
         helloDeadline = clock() &+ BluetoothLimits.helloTimeout
     }
@@ -235,12 +243,16 @@ public final class HciController: HciLinkEvents {
     /// The stream ended, whoever ended it: the links, scan and connects go.
     public func streamClosed() {
         guard streamOpen else { return }
+        enterCall()
+        defer { leaveCall() }
         if violation == nil { counters.otherCloses += 1 }
         let upFor = (streamEndedAt ?? clock()) &- streamOpenedAt
         streamsNotLasting = streamHelloRead && upFor >= BluetoothLimits.streamStable ? 0 : streamsNotLasting + 1
         streamOpen = false
         ready = false
         resetController()
+        // Nothing the layer said from inside its reset outlives the stream, or holds the controller.
+        discardDeferred()
         sightings.removeAll()
         recentlyEnded.removeAll()
         packetDrops.removeAll()
@@ -353,7 +365,7 @@ public final class HciController: HciLinkEvents {
 
     /// Ends the stream's use. Every close of the controller's making is here.
     func violate(_ reason: BluetoothViolation) {
-        guard violation == nil else { return }
+        guard streamOpen, violation == nil else { return }
         violation = reason
         closePending = true
         if streamEndedAt == nil { streamEndedAt = clock() }
@@ -361,6 +373,8 @@ public final class HciController: HciLinkEvents {
         log("bluetooth: stream closed, \(reason.rawValue)")
         ready = false
         resetController()
+        // The close is final: nothing the layer said from inside the reset survives it.
+        discardDeferred()
         output.removeAll()
         outputHead = 0
         owesRoom = false
