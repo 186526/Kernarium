@@ -282,8 +282,15 @@ struct BluetoothBridgeSeamTests {
     @Test func aResponseIsNeverDroppedWhileTheGuestIsNotReading() {
         let (rig, link, peripheral) = loadedHeart()
         rig.readOutput = false
-        for number in 0..<600 { rig.radio.notify(peripheral.key, service: 0, characteristic: 0, value: [UInt8](repeating: UInt8(number & 0xff), count: 500)) }
+        // The notifications are pumped to the controller as they come: a link keeps at most 32 KiB of them for itself,
+        // so only what the controller took in the meantime can fill its 128 KiB.
+        for number in 0..<600 {
+            rig.radio.notify(peripheral.key, service: 0, characteristic: 0, value: [UInt8](repeating: UInt8(number & 0xff), count: 500))
+            if number % 50 == 49 { rig.settle() }
+        }
         rig.settle()
+        // The output is full and the controller has refused: a response now is one that has to wait.
+        #expect(rig.controller.counters.aclRefused > 0)
         // A request while the output is full: its response waits behind what is queued, and comes.
         rig.send(.acl(handleAndFlags: link.handle | 0x2000, data: L2capChannel.frame(channel: 4, payload: [0x0a, 0x03, 0x00])))
         rig.send(.acl(handleAndFlags: link.handle | 0x2000, data: L2capChannel.frame(channel: 6, payload: [0x01, 3, 0, 9, 16, 3, 3])))
@@ -293,6 +300,19 @@ struct BluetoothBridgeSeamTests {
         #expect(rig.take(link.handle).contains([0x0b] + Array("Fast".utf8)))
         #expect(rig.take(link.handle, channel: L2capChannel.smp) == [[0x05, 0x05]])
         #expect(rig.closes.isEmpty)
+    }
+
+    @Test func theScriptedPeripheralKeepsABoundedHistoryOfTheWritesItReceived() {
+        let (rig, link, peripheral) = box()
+        discover(rig, link)
+        for number in 0..<3000 {
+            rig.send(.acl(handleAndFlags: link.handle | 0x2000, data: L2capChannel.frame(channel: 4, payload: [0x52] + rig.le(Box.noResponse) + [UInt8(number & 0xff)])))
+            if number % 8 == 7 { rig.advance(milliseconds: 20) }
+        }
+        rig.advance(milliseconds: 100)
+        #expect(peripheral.received.count <= 2 * ScriptedPeripheral.historyLimit)
+        // What stays is the latest, in order.
+        #expect(peripheral.received.last?.value == [UInt8(2999 & 0xff)])
     }
 
     @Test func theBridgeOffersWhatWasRefusedOnlyFromOutsideTheControllersCalls() {

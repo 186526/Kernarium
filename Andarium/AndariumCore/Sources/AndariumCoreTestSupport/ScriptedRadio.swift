@@ -86,6 +86,8 @@ public final class ScriptedPeripheral {
     public var writeBurst = Int.max
     public var maximumWriteWithoutResponse = 512
     public var maximumWriteWithResponse = 512
+    /// The latest writes `received` is sure to keep: it keeps at most twice as many.
+    public static let historyLimit = 1024
     /// Writes the peripheral received, in order (characteristic position, value, with response).
     public private(set) var received: [(service: Int, characteristic: Int, value: [UInt8], withResponse: Bool)] = []
 
@@ -101,6 +103,10 @@ public final class ScriptedPeripheral {
 
     func record(_ location: ScriptedRadio.Location, _ value: [UInt8], withResponse: Bool) {
         received.append((location.service, location.characteristic, value, withResponse))
+        // A test that sends a great many writes does not make the history grow without bound.
+        if received.count > 2 * ScriptedPeripheral.historyLimit {
+            received.removeFirst(received.count - ScriptedPeripheral.historyLimit)
+        }
     }
 
     var advertisement: Advertisement {
