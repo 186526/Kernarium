@@ -166,6 +166,17 @@ struct MediaBridgeModelTests {
         #expect(shown(model)?.package == "org.example.b" && shown(model)?.artworkID == 1)
     }
 
+    @Test func aNowDroppedForItsSerialConsumesItsClaimOnThePicture() {
+        var model = MediaBridgeModel()
+        _ = model.receive(playing(serial: 2, package: "org.example.b", artwork: 0), at: 0)
+        // A picture and the NOW of an older serial that follows it (it is dropped, and the picture
+        // was sent for it): a later NOW cannot claim that picture by naming the same wire id.
+        _ = model.receive(picture(7), at: 1)
+        #expect(model.receive(playing(serial: 1, package: "org.example.a", artwork: 7), at: 1) == .none)
+        _ = model.receive(playing(serial: 3, package: "org.example.b", artwork: 7), at: 2)
+        #expect(shown(model)?.artworkID == nil, "B took the picture that was sent for A")
+    }
+
     @Test func aRefusedPictureTakesTheHeldOneAway() {
         var model = MediaBridgeModel()
         _ = model.receive(picture(9), at: 0)

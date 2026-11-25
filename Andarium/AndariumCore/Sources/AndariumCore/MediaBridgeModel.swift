@@ -86,7 +86,13 @@ public struct MediaBridgeModel: Sendable {
     public mutating func receive(_ event: MediaBridgeEvent, at now: Double) -> Action {
         switch event {
         case .now(let frame):
-            if let newest = newestSerial, Self.isOlder(frame.serial, than: newest) { return .none }
+            if let newest = newestSerial, Self.isOlder(frame.serial, than: newest) {
+                // Dropped, but it is the NOW the picture before it was sent for:
+                // it consumes that claim, so that no later NOW takes the picture
+                // by naming the same wire id.
+                if picture?.package == nil { picture = nil }
+                return .none
+            }
             newestSerial = frame.serial
             bindPicture(to: frame)
             if now - lastAppliedAt >= MediaBridgeProtocol.nowApplyInterval {
