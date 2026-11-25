@@ -58,13 +58,13 @@ public enum MediaBridgeProtocol {
 
     // MARK: Rates of the golden header
 
-    /// The host applies at most four NOW a second, the newest winning.
+    /// The host applies at most four NOW a second, the newest winning. This is
+    /// the rate the host acts at, not a gap it requires between arrivals:
+    /// frames written 250 ms apart can arrive closer together, and one that
+    /// arrives early waits for its turn and is replaced by a newer one.
     public static let nowApplyInterval = 0.25
-    /// The host takes at most one ARTWORK a second. The spacing it holds the
-    /// tool to is a tenth short of that, because the frames reach it with
-    /// jitter that the tool's clock does not have.
-    public static let artworkInterval = 0.9
-    /// The host takes at most this many ARTWORK payload bytes in any minute.
+    /// What the tool is held to take of pictures in any minute (the golden
+    /// header's figure), which the host's own bounds below allow for.
     public static let artworkBytesPerMinute = 4 * 1024 * 1024
     /// The host shows the application's icon this long after it refused a
     /// picture, and takes none meanwhile.
@@ -72,13 +72,29 @@ public enum MediaBridgeProtocol {
 
     // MARK: The host's own bounds on what a stream may cost
 
+    /// Pictures the host takes in any 60 s: the tool's at most one a second,
+    /// and half as many again for the frames that arrive in a bunch. There is
+    /// no minimum gap between two pictures, only this count and the bytes.
+    public static let hostArtworkPicturesPerMinute = 90
+    /// Picture payload bytes the host takes in any 60 s: the tool's 4 MiB and
+    /// 2 MiB more, which is what a bunch of the largest pictures can add. Over
+    /// either figure a picture is refused unread and the icon stands.
+    public static let hostArtworkBytesPerMinute = 6 * 1024 * 1024
+
+    /// NOW frames: the tool writes at most 4 a second. The bucket allows a
+    /// burst of 32 (eight seconds of the tool's own rate, which a stalled
+    /// transport delivers at once) and 8 a second on average, twice the tool's;
+    /// over this the stream ends.
+    static let nowBucket = FloodBucket(capacity: 32, perSecond: 8)
     /// Frames of any kind: the tool writes at most 4 NOW, 1 ARTWORK and 8
     /// RESULT in a second. Over this the stream ends.
     static let frameBucket = FloodBucket(capacity: 64, perSecond: 32)
     /// Payload and header bytes of any kind, skipped and refused ones too: the
-    /// tool's own rates come to about 85 KiB a second. A burst of four
-    /// pictures fits.
-    static let byteBucket = FloodBucket(capacity: 4 * 1024 * 1024, perSecond: 256 * 1024)
+    /// tool's own rates come to about 85 KiB a second. A burst of five
+    /// pictures of the largest size fits, and a sustained 256 KiB a second
+    /// (15 MiB a minute, over three times what the tool may write) ends the
+    /// stream.
+    static let byteBucket = FloodBucket(capacity: 8 * 1024 * 1024, perSecond: 256 * 1024)
     /// Frames of a type this version does not know: the tool writes none.
     static let unknownBucket = FloodBucket(capacity: 16, perSecond: 16.0 / 60.0)
 }
@@ -137,7 +153,7 @@ public enum MediaBridgeViolation: Error, Equatable, Sendable {
     }
 
     public enum Flood: Equatable, Sendable {
-        case frames, bytes, unknownFrames
+        case frames, bytes, unknownFrames, nowFrames
     }
 }
 
@@ -425,6 +441,7 @@ public struct MediaBridgeDecoder: Sendable {
     private var helloSeen = false
     private let requestedVersion: Int
     private var frames = MediaBridgeProtocol.frameBucket
+    private var nows = MediaBridgeProtocol.nowBucket
     private var bytes = MediaBridgeProtocol.byteBucket
     private var unknown = MediaBridgeProtocol.unknownBucket
     private var artwork = ArtworkRates()
@@ -549,6 +566,9 @@ public struct MediaBridgeDecoder: Sendable {
         // What the stream may cost: frames and bytes of every kind, charged for
         // the whole frame as it is announced.
         guard frames.take(1, at: now) else { throw MediaBridgeViolation.flood(.frames) }
+        if type == MediaBridgeProtocol.FrameType.now {
+            guard nows.take(1, at: now) else { throw MediaBridgeViolation.flood(.nowFrames) }
+        }
         guard bytes.take(Double(MediaBridgeProtocol.headerSize + length), at: now) else {
             throw MediaBridgeViolation.flood(.bytes)
         }
@@ -699,10 +719,10 @@ public struct MediaBridgeDecoder: Sendable {
     }
 }
 
-/// The host's rates on pictures: one at most every `artworkInterval`, at most
-/// `artworkBytesPerMinute` in any minute, and none for the 60 s after a refusal.
+/// The host's rates on pictures: at most `hostArtworkPicturesPerMinute` and
+/// `hostArtworkBytesPerMinute` in any 60 s, counted as they arrive, with no
+/// minimum gap between two; and none for the 60 s after a refusal.
 struct ArtworkRates: Sendable {
-    private var lastAt: Double?
     private var window: [(at: Double, bytes: Int)] = []
     private var refusedUntil = -Double.infinity
 
@@ -711,12 +731,11 @@ struct ArtworkRates: Sendable {
         if now < refusedUntil { return false }
         window.removeAll { now - $0.at >= 60 }
         let held = window.reduce(0) { $0 + $1.bytes }
-        let tooSoon = lastAt.map { now - $0 < MediaBridgeProtocol.artworkInterval } ?? false
-        if tooSoon || held + bytes > MediaBridgeProtocol.artworkBytesPerMinute {
+        if window.count + 1 > MediaBridgeProtocol.hostArtworkPicturesPerMinute
+            || held + bytes > MediaBridgeProtocol.hostArtworkBytesPerMinute {
             refusedUntil = now + MediaBridgeProtocol.artworkRefusalWindow
             return false
         }
-        lastAt = now
         window.append((now, bytes))
         return true
     }

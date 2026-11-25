@@ -36,8 +36,9 @@ struct MediaBridgeChannelTests {
         }
     }
 
-    private func now(artwork: UInt32 = 0, title: String = "Tone") -> Data {
+    private func now(artwork: UInt32 = 0, title: String = "Tone", serial: UInt32 = 0) -> Data {
         var wire = MediaBridgeNowWire()
+        wire.serial = serial
         wire.package = Array(package.utf8)
         wire.title = Array(title.utf8)
         wire.artworkID = artwork
@@ -123,12 +124,46 @@ struct MediaBridgeChannelTests {
             }
         }
         let shown = try #require(session)
-        #expect(shown.artworkID == 0xDEAD_BEEF && shown.title == "Tone" && shown.source == .bridge)
-        let first = try #require(rig.channel.albumArt(id: 0xDEAD_BEEF))
+        // The key is the host's token of the picture's frame, not the tool's id.
+        #expect(shown.artworkID == 1 && shown.title == "Tone" && shown.source == .bridge)
+        let first = try #require(rig.channel.albumArt(id: 1))
         #expect(first.cgImage?.width == 3)
-        // Built once; any other id has none.
-        #expect(rig.channel.albumArt(id: 0xDEAD_BEEF) === first)
-        #expect(rig.channel.albumArt(id: 5) == nil && rig.channel.albumArt(id: 0) == nil)
+        // Built once; any other key, and the tool's own id, has none.
+        #expect(rig.channel.albumArt(id: 1) === first)
+        #expect(rig.channel.albumArt(id: 0xDEAD_BEEF) == nil && rig.channel.albumArt(id: 5) == nil && rig.channel.albumArt(id: 0) == nil)
+    }
+
+    @Test func anotherPictureOfTheSameIdIsAnotherImage() async throws {
+        let rig = Rig()
+        #expect(try await rig.channel.read().outcome == .unreadable)
+        rig.pipe.feed(MediaBridgeGuestFrames.hello())
+        rig.pipe.feed(try MediaBridgeGolden.vector("artwork-3x2").bytes)
+        rig.pipe.feed(now(artwork: 0xDEAD_BEEF))
+        var first: UIImage?
+        for _ in 0..<2000 where first == nil {
+            if case .session(let found?) = try await rig.channel.read().outcome, let id = found.artworkID {
+                first = rig.channel.albumArt(id: id)
+            } else {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+        }
+        let one = try #require(first)
+        // The second NOW is applied at its turn.
+        rig.timers.advance(by: 1)
+        // The tool gives another picture (1 x 1) the same id: the image of the first is not shown for it.
+        rig.pipe.feed(MediaBridgeGuestFrames.artwork(id: 0xDEAD_BEEF, width: 1, height: 1))
+        rig.pipe.feed(now(artwork: 0xDEAD_BEEF, serial: 1))
+        var second: UIImage?
+        for _ in 0..<2000 where second == nil {
+            if case .session(let found?) = try await rig.channel.read().outcome, let id = found.artworkID, id != 1 {
+                second = rig.channel.albumArt(id: id)
+            } else {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+        }
+        let two = try #require(second)
+        #expect(two !== one && two.cgImage?.width == 1 && one.cgImage?.width == 3)
+        #expect(rig.channel.albumArt(id: 1) == nil, "the first picture's frame is gone")
     }
 
     @Test func theChannelTellsItsObserverWhenTheToolWritesAndGoesWhenItIsReset() async throws {

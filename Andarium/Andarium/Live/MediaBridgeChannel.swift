@@ -17,7 +17,7 @@ import UIKit
 /// picture is built from the RGBA bytes as they are, with their exact size
 /// (`AlbumArtImage`): the host runs no image decoder on bytes the guest wrote.
 final class MediaBridgeChannel: MediaSource, AlbumArtLookup, @unchecked Sendable {
-    private let client: MediaBridgeClient
+    let client: MediaBridgeClient
     private let lock = NSLock()
     private var cached: (id: UInt32, image: UIImage)?
 
@@ -47,7 +47,10 @@ final class MediaBridgeChannel: MediaSource, AlbumArtLookup, @unchecked Sendable
         client.reset()
     }
 
-    /// The picture the shown session names, as an image, built once.
+    /// The picture the shown session names, as an image, built once. `id` is
+    /// the host's token of the picture's frame (`MediaSession.artworkID`): a
+    /// new one for every picture taken, so an image is never kept for another
+    /// picture that the tool gave the same id.
     func albumArt(id: UInt32) -> UIImage? {
         if let image = lock.withLock({ cached.flatMap { $0.id == id ? $0.image : nil } }) { return image }
         guard let art = client.artwork(id: id), let image = AlbumArtImage.make(from: art) else { return nil }

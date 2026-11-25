@@ -155,8 +155,9 @@ struct MediaBridgeAdbTests {
             try await Task.sleep(for: .milliseconds(5))
         }
         let shown = try #require(session)
-        #expect(shown.package == "org.example.player" && shown.artworkID == 4 && shown.source == .bridge)
-        #expect(client.artwork(id: 4)?.rgba.count == 16)
+        #expect(shown.package == "org.example.player" && shown.artworkID == 1 && shown.source == .bridge)
+        // The key is the host's token of the picture's frame, not the tool's id (4).
+        #expect(client.artwork(id: 1)?.rgba.count == 16 && client.artwork(id: 4) == nil)
         #expect(try await client.send(.next, to: shown.package) == .sent)
         #expect(received.frames == [try #require(MediaBridgeEncoder.frame(for: MediaBridgeCommand(id: 1, op: 4, package: shown.package)))])
         #expect(connector.attemptCount == 1)

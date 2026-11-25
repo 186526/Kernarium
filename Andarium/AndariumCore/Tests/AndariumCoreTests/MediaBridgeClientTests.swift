@@ -104,12 +104,13 @@ struct MediaBridgeClientTests {
         #expect(session.source == .bridge && session.canSeek)
         #expect(session.package == package && session.title == "Song" && session.artist == "Artist")
         #expect(session.durationMs == 180_000 && session.positionMs == 5000 && session.updatedMs == 0)
-        #expect(session.artworkID == 7)
+        // The session carries the host's token of the picture's frame (the first is 1), not the tool's id 7.
+        #expect(session.artworkID == 1)
         #expect(session.actions.contains(.seekTo) && session.actions.contains(.skipToNext))
-        let picture = try #require(rig.client.artwork(id: 7))
-        #expect(picture.width == 2 && picture.height == 2 && picture.rgba.count == 16)
-        // Any other id names no picture.
-        #expect(rig.client.artwork(id: 8) == nil && rig.client.artwork(id: 0) == nil)
+        let picture = try #require(rig.client.artwork(id: 1))
+        #expect(picture.id == 7 && picture.width == 2 && picture.height == 2 && picture.rgba.count == 16)
+        // Any other key, and the tool's own id, names no picture.
+        #expect(rig.client.artwork(id: 7) == nil && rig.client.artwork(id: 0) == nil)
         #expect(rig.client.isLive)
     }
 
@@ -328,13 +329,67 @@ struct MediaBridgeClientTests {
     }
 
     @Test func aToolThatEndsOnItsOwnIsNotAViolation() async throws {
-        let rig = Rig()
+        let rig = Rig(pipes: 2)
         try await rig.goLive()
         rig.pipe.endOutput()
         #expect(waitFor { !rig.client.isLive && rig.client.streamsStarted == 1 && rig.timers.pending > 0 })
         #expect(rig.client.lastViolationSeen == nil)
-        // What it said goes, and the host does not know: what it knew stays.
-        #expect(try await rig.outcome() == .unreadable)
+        // It ran for less than a healthy run: what it said goes and there is no media.
+        #expect(try await rig.outcome() == .session(nil))
+        // One that ran for ten seconds and ended (a guest suspend) leaves the host not knowing.
+        rig.timers.advance(by: 1.5)
+        try await rig.goLive(in: rig.pipes[1])
+        rig.timers.advance(by: 11)
+        rig.pipes[1].endOutput()
+        #expect(waitFor { !rig.client.isLive && rig.client.streamsStarted == 2 })
+        #expect(waitFor { rig.client.streamsStarted == 2 })
+        var outcome = try await rig.outcome()
+        for _ in 0..<2000 where outcome != .unreadable {
+            try await Task.sleep(for: .milliseconds(2))
+            outcome = try await rig.outcome()
+        }
+        #expect(outcome == .unreadable)
+    }
+
+    @Test func aToolThatRunsTenSecondsAndDiesForeverCostsAtMostSixStartsAMinute() async throws {
+        // The cheapest tool that the policy counts healthy: it says HELLO, runs 10.5 s and exits, again
+        // and again, for ten minutes of the stream's clock.
+        let rig = Rig(pipes: 70)
+        var cycles = 0
+        while rig.timers.now() < 600, cycles < 69 {
+            _ = try await rig.client.read()
+            #expect(waitFor { rig.client.streamsStarted == cycles + 1 })
+            rig.pipes[cycles].feed(MediaBridgeGuestFrames.hello())
+            #expect(waitFor { rig.client.isLive })
+            rig.timers.advance(by: 10.5)
+            rig.pipes[cycles].endOutput()
+            #expect(waitFor { !rig.client.isLive && rig.client.streamsStarted == cycles + 1 })
+            // The end is handled before the next ask: the ask is the observer's, after its wait.
+            #expect(waitFor { rig.timers.pending <= 1 })
+            cycles += 1
+        }
+        #expect(rig.client.streamsStarted == cycles && cycles <= 60, "\(cycles) starts in \(rig.timers.now()) s")
+        #expect(Double(cycles) / (rig.timers.now() / 60) <= 6.01)
+    }
+
+    @Test func aToolThatExitsAtOnceForeverCostsEightStartsInAllAndIsNoMedia() async throws {
+        let rig = Rig(pipes: 20)
+        for pipe in rig.pipes { pipe.endOutput() }
+        // An hour of asking once a second of the stream's clock.
+        for _ in 0..<3600 {
+            _ = try await rig.client.read()
+            rig.timers.advance(by: 1)
+        }
+        #expect(waitFor { rig.client.streamsStarted == 8 })
+        var outcome = try await rig.outcome()
+        for _ in 0..<2000 where outcome != .session(nil) {
+            try await Task.sleep(for: .milliseconds(2))
+            outcome = try await rig.outcome()
+        }
+        #expect(outcome == .session(nil))
+        #expect(rig.link.attempts == 8)
+        // The restarts are the doubling waits: all eight fall in the first two minutes.
+        #expect(rig.client.streamsStarted <= 8 && rig.timers.now() >= 3600)
     }
 
     @Test func anEndlessStreamOfSkippedFramesClosesTheStream() async throws {
@@ -444,7 +499,7 @@ struct MediaBridgeClientTests {
         rig.client.reset()
         #expect(try await waiting.value == .failed)
         #expect(waitFor { rig.pipe.isClosed })
-        #expect(rig.client.artwork(id: 3) == nil)
+        #expect(rig.client.artwork(id: 1) == nil)
         #expect(!rig.client.isLive)
         // A stream that ended after the reset cannot touch the new run's state.
         let startedBefore = rig.client.streamsStarted

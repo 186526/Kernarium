@@ -10,9 +10,16 @@ import Foundation
 ///   that arrive faster: a frame carries the whole state, so a dropped one
 ///   leaves nothing wrong. A NOW older than the newest the host saw (the
 ///   serial counts from 0 and wraps at 2^32) is dropped.
-/// - It holds the last picture it took until the stream ends. A NOW whose
-///   artwork id is that picture's names it; any other id names no picture, and
-///   the application's icon stands.
+/// - It holds the last picture it took, bound to the session of the NOW that
+///   names it: an ARTWORK comes right before the NOW that names it, so the
+///   next NOW to arrive either names the picture (the picture is then that
+///   session's package's) or does not (the picture is dropped). A picture is
+///   never shown for another package than the one it came with, and it goes
+///   when the session changes or ends. The tool's picture id is a 32-bit value
+///   derived from content, so two pictures can share one: the id only matches
+///   a NOW to the ARTWORK before it, and everything the host hands on is keyed
+///   on the host's own token of the frame it received (`MediaSession.artworkID`
+///   is that token, a new one for every picture taken, never the tool's id).
 /// - A picture the host refused takes the held one away: the icon stands for
 ///   the 60 s that the decoder takes no picture.
 public struct MediaBridgeModel: Sendable {
@@ -36,7 +43,17 @@ public struct MediaBridgeModel: Sendable {
     private var pending: MediaBridgeNow?
     private var lastAppliedAt = -Double.infinity
     private var newestSerial: UInt32?
-    private var picture: MediaBridgeArtwork?
+    /// The picture of the last ARTWORK taken, with the host's token for that
+    /// frame and the package of the session whose NOW named it (nil until the
+    /// next NOW has).
+    private struct Held: Sendable {
+        var token: UInt32
+        var art: MediaBridgeArtwork
+        var package: String?
+    }
+
+    private var picture: Held?
+    private var lastToken: UInt32 = 0
     /// The package of the session that is shown, for the commands that name it.
     public private(set) var shownPackage: String?
 
@@ -58,10 +75,11 @@ public struct MediaBridgeModel: Sendable {
         }
     }
 
-    /// The picture the shown session names, or nil.
+    /// The picture the shown session names, or nil. `id` is the token the
+    /// session carries (`MediaSession.artworkID`), not the tool's picture id.
     public func artwork(id: UInt32) -> MediaBridgeArtwork? {
-        guard id != 0, picture?.id == id else { return nil }
-        return picture
+        guard id != 0, let picture, picture.token == id else { return nil }
+        return picture.art
     }
 
     /// Takes what a frame said at `now`.
@@ -70,6 +88,7 @@ public struct MediaBridgeModel: Sendable {
         case .now(let frame):
             if let newest = newestSerial, Self.isOlder(frame.serial, than: newest) { return .none }
             newestSerial = frame.serial
+            bindPicture(to: frame)
             if now - lastAppliedAt >= MediaBridgeProtocol.nowApplyInterval {
                 apply(frame, at: now)
                 return .changed
@@ -77,7 +96,9 @@ public struct MediaBridgeModel: Sendable {
             pending = frame
             return .hold(until: lastAppliedAt + MediaBridgeProtocol.nowApplyInterval)
         case .artwork(let art):
-            picture = art
+            lastToken &+= 1
+            if lastToken == 0 { lastToken = 1 }
+            picture = Held(token: lastToken, art: art, package: nil)
             return .none
         case .artworkRefused:
             picture = nil
@@ -96,15 +117,39 @@ public struct MediaBridgeModel: Sendable {
         return .changed
     }
 
+    /// The NOW that comes after a picture settles whose it is: it names the
+    /// picture and the picture is of its session's package, or the picture
+    /// was not for anything the host shows and goes. This runs when the frame
+    /// arrives, not when it is applied, so a NOW that waits for its turn
+    /// cannot take a picture that was sent for the one after it.
+    private mutating func bindPicture(to frame: MediaBridgeNow) {
+        guard let held = picture, held.package == nil else { return }
+        if let playing = frame.session, playing.artworkID != 0, playing.artworkID == held.art.id {
+            picture?.package = playing.package
+        } else {
+            picture = nil
+        }
+    }
+
     private mutating func apply(_ frame: MediaBridgeNow, at now: Double) {
         pending = nil
         lastAppliedAt = now
         guard let playing = frame.session else {
             known = .session(nil)
             shownPackage = nil
+            picture = nil
             return
         }
-        let named = artwork(id: playing.artworkID) != nil ? playing.artworkID : nil
+        // The session changed package: its picture goes with it, whatever id
+        // the next one names.
+        if let held = picture, let package = held.package, package != playing.package { picture = nil }
+        let named: UInt32?
+        if let held = picture, playing.artworkID != 0, held.art.id == playing.artworkID,
+           held.package == playing.package {
+            named = held.token
+        } else {
+            named = nil
+        }
         shownPackage = playing.package
         known = .session(MediaSession(
             package: playing.package, state: playing.state, positionMs: playing.positionMs,

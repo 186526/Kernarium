@@ -170,7 +170,9 @@ public final class MediaBridgeClient: MediaSource, @unchecked Sendable {
         lock.withLock { changeHandler = changed }
     }
 
-    /// The picture the shown session names, as the tool sent it.
+    /// The picture the shown session names, as the tool sent it. `id` is the
+    /// session's `artworkID`, the host's token of the frame it received (the
+    /// tool's own id can repeat for another picture and is never a key).
     public func artwork(id: UInt32) -> MediaBridgeArtwork? {
         lock.withLock { model.artwork(id: id) }
     }
@@ -420,7 +422,11 @@ public final class MediaBridgeClient: MediaSource, @unchecked Sendable {
             cancelHold = nil
             waiting = Array(commands.values)
             commands = [:]
-            noMedia = noMedia || violated || policy.givenUp
+            // A stream that failed (it broke the protocol, said nothing, or ran
+            // for less than a healthy run) leaves no media shown: a tool that
+            // exits at once, however often it is started, is no media. A
+            // healthy run that ended (a guest suspend) leaves what was known.
+            noMedia = violated || policy.failures > 0
             if wanted, !policy.givenUp { wake = policy.wait(at: now) }
             return true
         }

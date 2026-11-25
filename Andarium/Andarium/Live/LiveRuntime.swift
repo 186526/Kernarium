@@ -70,7 +70,9 @@ final class LiveRuntime: RuntimeDriver {
     /// the client of the image's reader tool (`MediaBridgeChannel`), which needs
     /// the key this boot carries to reach adb. A guest without it has no media
     /// passed through. A test makes its own source.
-    var makeMediaSource: (AdbGuestOperations) -> (any MediaSource)? = {
+    var makeMediaSource = LiveRuntime.productionMediaSource
+    /// What a release makes (a test puts it back after it replaced the source).
+    static let productionMediaSource: (AdbGuestOperations) -> (any MediaSource)? = {
         $0.identity == nil ? nil : MediaBridgeChannel(operations: $0)
     }
     /// Counts the time the guest runs, for the limits of adb operations and

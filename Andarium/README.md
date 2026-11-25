@@ -660,12 +660,16 @@ address space holds, so this is a fallback.
   (`MediaBridgeDecoder`) enforces every bound of the golden frames again
   (frame and payload lengths before any allocation, exact layouts, strict
   UTF-8, ranges, picture sizes with overflow-checked arithmetic, the hello
-  first and once) and the host's own limits (frames, bytes and unknown frames
-  per second, at most four state frames a second read, one picture a second
-  and 4 MiB a minute, a stalled frame); a violation closes the stream, the
-  session is shown as no media, and the tool is started again with a growing
-  wait up to a count. The picture is built from the guest's RGBA bytes at their
-  exact size, with no image decoder (`AlbumArtImage`). `DumpMediaSource` (a
+  first and once) and the host's own limits, which count frames and bytes in
+  windows and never require a gap between two arrivals (frames, bytes and
+  state frames per second with a burst allowance, unknown frames, pictures and
+  their bytes per minute, a stalled frame); the host applies at most four
+  state frames a second. A violation closes the stream, a stream that failed
+  is shown as no media, and the tool is started again with a growing wait up
+  to a count. A picture belongs to the session whose state frame names it and
+  is keyed on the host's token of the frame it received, never on the tool's
+  id. It is built from the guest's RGBA bytes at their exact size, with no
+  image decoder (`AlbumArtImage`). `DumpMediaSource` (a
   `dumpsys media_session` reader that reaches only the media button session) is
   for tests. The opt-in `MediaBackgroundGuestTests` run a real guest through the
   edges ([`docs/testing.md`](../docs/testing.md)).

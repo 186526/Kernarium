@@ -198,12 +198,26 @@ struct MediaBackgroundGuestTests {
     func theMediaReaderToolOfTheImageGivesTheSessionItsPictureAndSeeking() async throws {
         guard Self.bridgeEnabled else { return }
         var runtime: LiveRuntime?
+        var offered = false
+        // The channel the runtime made for the run, with the application's own client.
+        final class Made: @unchecked Sendable { var channel: MediaBridgeChannel? }
+        let made = Made()
+        defer { Self.restore(runtime, offered: offered) }
         try await withAndroidGuest(cleanupCommand: Self.cleanup, prepare: { model in
+            // An unsigned proof image carries the tool but not the manifest's
+            // statement of it, so the test says the passthrough is offered, as
+            // the other cases do; a release's manifest says it itself.
+            offered = model.mediaPassthroughOffered
+            model.mediaPassthroughOffered = true
             model.guest?.background = .media
             runtime = try #require(model.driver as? LiveRuntime)
+            runtime?.makeMediaSource = { operations in
+                let source = LiveRuntime.productionMediaSource(operations)
+                made.channel = source as? MediaBridgeChannel
+                return source
+            }
         }) { model, operations in
             let runtime = try #require(runtime)
-            try #require(model.mediaPassthroughOffered, "the image has no media reader tool, or this client does not speak its version")
             #expect(runtime.media.active && runtime.media.channel != nil)
             try await Self.playTone(operations)
             try await Self.requireSound(runtime)
@@ -241,6 +255,14 @@ struct MediaBackgroundGuestTests {
             // Pause from iOS reaches the session and the tool says it paused.
             runtime.pause.remoteCommand(.pause)
             #expect(await Self.eventually(.seconds(60)) { runtime.pause.mediaState.session?.isPlaying != true })
+
+            // A real stream is never closed by the host's limits: every state
+            // frame of a minute of play, the seek and the pause reached the
+            // decoder, and no frame of the tool broke a bound.
+            try await Task.sleep(for: .seconds(30))
+            let client = try #require(made.channel).client
+            print("MEDIA_BRIDGE: streams started \(client.streamsStarted), violation \(String(describing: client.lastViolationSeen))")
+            #expect(client.lastViolationSeen == nil, "the host closed the stream of the tool: \(String(describing: client.lastViolationSeen))")
         }
     }
 
@@ -340,7 +362,7 @@ struct MediaBackgroundGuestTests {
     /// Puts the model back as a release has it, for the next test.
     private static func restore(_ runtime: LiveRuntime?, offered: Bool) {
         runtime?.model?.mediaPassthroughOffered = offered
-        runtime?.makeMediaSource = { _ in nil }
+        runtime?.makeMediaSource = LiveRuntime.productionMediaSource
     }
 
     /// The host's output has the guest's sound running: what the edge decides

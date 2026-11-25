@@ -461,8 +461,6 @@ struct MediaBridgeProtocolTests {
     @Test func aPictureOverTheRatesIsRefusedUnreadAndTheIconStandsForAMinute() throws {
         var decoder = MediaBridgeDecoder()
         _ = try decoder.feed(Self.hello, at: 0)
-        let picture = MediaBridgeGuestFrames.artwork(id: 1, width: 64, height: 64)
-        let again = MediaBridgeGuestFrames.artwork(id: 2, width: 64, height: 64)
         func kinds(_ events: [MediaBridgeEvent]) -> [String] {
             events.map { event in
                 switch event {
@@ -472,48 +470,77 @@ struct MediaBridgeProtocolTests {
                 }
             }
         }
-        #expect(kinds(try decoder.feed(picture, at: 100)) == ["picture 1"])
-        // Under 0.9 s later: refused, and its pixels are counted off, not held.
+        // The host takes 90 pictures in a minute, with no gap required between two: they come at 20 a second.
+        var taken = 0
+        for index in 0..<90 {
+            let frame = MediaBridgeGuestFrames.artwork(id: UInt32(index + 1), width: 4, height: 4)
+            taken += kinds(try decoder.feed(frame, at: 100 + Double(index) * 0.05)).filter { $0.hasPrefix("picture") }.count
+        }
+        #expect(taken == 90)
+        // The 91st is refused, and its pixels are counted off, not held.
+        let again = MediaBridgeGuestFrames.artwork(id: 200, width: 64, height: 64)
         var refusedHeld = 0
         var refusals = 0
         for offset in stride(from: 0, to: again.count, by: 512) {
-            let events = try decoder.feed(again[offset..<min(offset + 512, again.count)], at: 100.5)
+            let events = try decoder.feed(again[offset..<min(offset + 512, again.count)], at: 105)
             refusals += events.filter { $0 == .artworkRefused }.count
             refusedHeld = max(refusedHeld, decoder.bufferedBytes)
         }
         #expect(refusals == 1)
         #expect(refusedHeld <= 8)
-        // Nothing is taken for 60 s from the refusal, even at a good spacing.
+        // Nothing is taken for 60 s from the refusal, however far apart pictures come.
         #expect(kinds(try decoder.feed(MediaBridgeGuestFrames.artwork(id: 3, width: 4, height: 4), at: 130)) == ["refused"])
-        #expect(kinds(try decoder.feed(MediaBridgeGuestFrames.artwork(id: 3, width: 4, height: 4), at: 161)) == ["picture 3"])
+        #expect(kinds(try decoder.feed(MediaBridgeGuestFrames.artwork(id: 3, width: 4, height: 4), at: 166)) == ["picture 3"])
+    }
+
+    @Test func picturesThatArriveInABunchAreTakenWithinTheCountAndTheBytes() throws {
+        // The tool writes a picture a second at most; frames reach the host in bunches (the tool's
+        // windows are booked late, and adb and the transport buffer): five in 820 ms, then one a second.
+        var decoder = MediaBridgeDecoder()
+        _ = try decoder.feed(Self.hello, at: 0)
+        var taken = 0
+        var refused = 0
+        func feed(_ id: UInt32, at now: Double) throws {
+            for event in try decoder.feed(MediaBridgeGuestFrames.artwork(id: id, width: 128, height: 128), at: now) {
+                if case .artwork = event { taken += 1 }
+                if case .artworkRefused = event { refused += 1 }
+            }
+        }
+        for (index, at) in [0.0, 0.07, 0.14, 0.16, 0.82].enumerated() { try feed(UInt32(index + 1), at: 1000 + at) }
+        for second in 1...55 { try feed(UInt32(second + 5), at: 1000.82 + Double(second)) }
+        #expect(taken == 60 && refused == 0, "taken \(taken), refused \(refused)")
     }
 
     @Test func theRefusalIsReportedWhereItHappens() throws {
         var decoder = MediaBridgeDecoder()
         _ = try decoder.feed(Self.hello, at: 0)
-        _ = try decoder.feed(MediaBridgeGuestFrames.artwork(id: 1, width: 8, height: 8), at: 10)
-        let events = try decoder.feed(MediaBridgeGuestFrames.artwork(id: 2, width: 8, height: 8), at: 10.1)
+        // The tool's 4 MiB and 2 MiB more: five pictures of the largest size come to 5 MiB + 40, the sixth
+        // passes 6 MiB. They arrive within a tenth of a second of each other: no gap is required.
+        for index in 0..<5 {
+            let events = try decoder.feed(
+                MediaBridgeGuestFrames.artwork(id: UInt32(index + 1), width: 512, height: 512), at: 10 + Double(index) * 0.02)
+            #expect(events.count == 1 && events.first != .artworkRefused)
+        }
+        let events = try decoder.feed(MediaBridgeGuestFrames.artwork(id: 6, width: 512, height: 512), at: 10.1)
         #expect(events == [.artworkRefused])
         #expect(!decoder.isMidFrame)
     }
 
-    @Test func aMinutesPicturesAreHeldToFourMiB() throws {
+    @Test func aMinutesPicturesAreHeldToTheHostsBytes() throws {
         var decoder = MediaBridgeDecoder()
         _ = try decoder.feed(Self.hello, at: 0)
-        // Three pictures of the largest size come to 3 MiB + 24; a fourth would
-        // pass 4 MiB, and is refused.
         var taken = 0
         var refused = 0
-        for index in 0..<4 {
+        // Spread over the minute, pictures of the largest size pass the budget at the sixth.
+        for index in 0..<6 {
             let frame = MediaBridgeGuestFrames.artwork(id: UInt32(index + 1), width: 512, height: 512)
             for event in try decoder.feed(frame, at: 1000 + Double(index) * 5) {
                 if case .artwork = event { taken += 1 }
                 if case .artworkRefused = event { refused += 1 }
             }
         }
-        #expect(taken == 3)
-        #expect(refused == 1)
-        // The byte bucket of the whole stream is where the fifth would end it.
+        #expect(taken == 5 && refused == 1)
+        // 128 x 128 x 4 is 64 KiB: 60 pictures in 60 s are 3.75 MiB, which fits.
         var small = MediaBridgeDecoder()
         _ = try small.feed(Self.hello, at: 0)
         var total = 0
@@ -523,9 +550,17 @@ struct MediaBridgeProtocolTests {
                 if case .artwork = event { total += 1 }
             }
         }
-        // 128 x 128 x 4 is 64 KiB: 60 pictures in 60 s are 3.75 MiB, which fits
-        // the budget; the first was taken after the (empty) icon window.
         #expect(total == 60)
+        // The window slides: a minute after the first of the largest, their bytes no longer count.
+        var slid = MediaBridgeDecoder()
+        _ = try slid.feed(Self.hello, at: 0)
+        for index in 0..<5 {
+            _ = try slid.feed(MediaBridgeGuestFrames.artwork(id: UInt32(index + 1), width: 512, height: 512), at: 3000 + Double(index))
+        }
+        let later = try slid.feed(MediaBridgeGuestFrames.artwork(id: 9, width: 512, height: 512), at: 3004.5)
+        #expect(later == [.artworkRefused])
+        let after = try slid.feed(MediaBridgeGuestFrames.artwork(id: 10, width: 512, height: 512), at: 3066)
+        #expect(after.count == 1 && after.first != .artworkRefused)
     }
 
     @Test func aStreamThatWritesMoreThanTheHostTakesIsEnded() throws {
@@ -562,7 +597,49 @@ struct MediaBridgeProtocolTests {
             sent += 1
         }
         #expect(bytesThrown == .flood(.bytes))
-        #expect(sent == 4, "the fourth picture of a burst passes 4 MiB: \(sent)")
+        #expect(sent == 8, "the eighth picture of a burst passes 8 MiB: \(sent)")
+    }
+
+    @Test func aStreamOfNowFramesFasterThanTheHostAllowsIsEnded() throws {
+        // A burst of 32 passes (eight seconds of the tool's own rate arriving at once), the next ends it.
+        var decoder = MediaBridgeDecoder()
+        _ = try decoder.feed(Self.hello, at: 0)
+        var count = 0
+        var thrown: MediaBridgeViolation?
+        while thrown == nil, count < 1000 {
+            do { _ = try decoder.feed(now { $0.serial = UInt32(count) }, at: 50) } catch let error as MediaBridgeViolation { thrown = error }
+            count += 1
+        }
+        #expect(thrown == .flood(.nowFrames))
+        #expect(count == 33, "ended after \(count) frames")
+        // Sustained 10 a second ends it too, well inside a minute; 8 a second does not.
+        var fast = MediaBridgeDecoder()
+        _ = try fast.feed(Self.hello, at: 0)
+        var endedAt: Int?
+        for index in 0..<600 where endedAt == nil {
+            do { _ = try fast.feed(now { $0.serial = UInt32(index) }, at: 100 + Double(index) / 10) } catch { endedAt = index }
+        }
+        #expect(endedAt != nil && endedAt! < 400, "ended at \(String(describing: endedAt))")
+        var allowed = MediaBridgeDecoder()
+        _ = try allowed.feed(Self.hello, at: 0)
+        for index in 0..<600 { _ = try allowed.feed(now { $0.serial = UInt32(index) }, at: 100 + Double(index) / 8) }
+        // The tool's own rates, with the bunching a real stream showed (five in 820 ms), never end it.
+        var real = MediaBridgeDecoder()
+        _ = try real.feed(Self.hello, at: 0)
+        var serial: UInt32 = 0
+        for second in 0..<300 {
+            let base = 1000 + Double(second)
+            for slot in [0.0, 0.07, 0.14, 0.16, 0.82] where second % 4 == 0 {
+                _ = try real.feed(now { $0.serial = serial }, at: base + slot)
+                serial += 1
+            }
+            if second % 4 != 0 {
+                for slot in 0..<4 {
+                    _ = try real.feed(now { $0.serial = serial }, at: base + Double(slot) * 0.25)
+                    serial += 1
+                }
+            }
+        }
     }
 
     @Test func anEndlessStreamOfSkippedFramesEndsTheStream() throws {

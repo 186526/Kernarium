@@ -78,27 +78,99 @@ struct MediaBridgeModelTests {
         #expect(!MediaBridgeModel.isOlder(0, than: 0x8000_0000) && MediaBridgeModel.isOlder(0, than: 0x7FFF_FFFF))
     }
 
-    @Test func aNowNamesThePictureTheHostHoldsAndNoOther() {
+    private func shown(_ model: MediaBridgeModel) -> MediaSession? {
+        if case .session(let session) = model.reading.outcome { return session }
+        return nil
+    }
+
+    @Test func aNowNamesThePictureBeforeItAndTheSessionCarriesTheHostsToken() {
         var model = MediaBridgeModel()
         _ = model.receive(picture(9), at: 0)
         _ = model.receive(playing(serial: 0, artwork: 9), at: 0)
-        guard case .session(let named?) = model.reading.outcome else { Issue.record("no session"); return }
-        #expect(named.artworkID == 9 && model.artwork(id: 9)?.rgba == Data([1, 2, 3, 4]))
+        // The key is the host's token of the frame (the first is 1), not the tool's id.
+        let token = shown(model)?.artworkID
+        #expect(token == 1)
+        #expect(model.artwork(id: 1)?.rgba == Data([1, 2, 3, 4]) && model.artwork(id: 9) == nil)
+        // A NOW that names another picture shows none; the same package keeps the one it holds.
         _ = model.receive(playing(serial: 1, artwork: 10), at: 1)
-        guard case .session(let other?) = model.reading.outcome else { Issue.record("no session"); return }
-        #expect(other.artworkID == nil && model.artwork(id: 10) == nil)
-        // Id 0 names none, even if a picture of id 0 were held.
-        #expect(model.artwork(id: 0) == nil)
-        // The newer picture replaces the older: one is held.
-        _ = model.receive(picture(11), at: 2)
-        #expect(model.artwork(id: 9) == nil && model.artwork(id: 11) != nil)
+        #expect(shown(model)?.artworkID == nil && model.artwork(id: 0) == nil)
+        _ = model.receive(playing(serial: 2, artwork: 9), at: 2)
+        #expect(shown(model)?.artworkID == 1)
+        // The newer picture replaces the older: one is held, and it has a new token.
+        _ = model.receive(picture(11), at: 3)
+        _ = model.receive(playing(serial: 3, artwork: 11), at: 3)
+        #expect(shown(model)?.artworkID == 2)
+        #expect(model.artwork(id: 1) == nil && model.artwork(id: 2) != nil)
+    }
+
+    @Test func aPictureOfTheSameIdIsAnotherPictureWithAnotherToken() {
+        var model = MediaBridgeModel()
+        _ = model.receive(picture(7), at: 0)
+        _ = model.receive(playing(serial: 0, artwork: 7), at: 0)
+        let first = shown(model)?.artworkID
+        // The tool derives ids from content, and another picture can share one.
+        _ = model.receive(.artwork(MediaBridgeArtwork(id: 7, width: 1, height: 1, rgba: Data([9, 9, 9, 9]))), at: 2)
+        _ = model.receive(playing(serial: 1, artwork: 7), at: 2)
+        let second = shown(model)?.artworkID
+        #expect(first != nil && second != nil && first != second)
+        #expect(model.artwork(id: first ?? 0) == nil)
+        #expect(model.artwork(id: second ?? 0)?.rgba == Data([9, 9, 9, 9]))
+    }
+
+    @Test func aPictureIsNeverShownForAnotherPackageThanTheOneItCameWith() {
+        var model = MediaBridgeModel()
+        _ = model.receive(picture(7), at: 0)
+        _ = model.receive(playing(serial: 0, package: "org.example.a", artwork: 7), at: 0)
+        #expect(shown(model)?.artworkID == 1)
+        // Another package names the same id and the tool did not send a picture: none is shown.
+        _ = model.receive(playing(serial: 1, package: "org.example.b", artwork: 7), at: 1)
+        #expect(shown(model)?.package == "org.example.b" && shown(model)?.artworkID == nil)
+        #expect(model.artwork(id: 1) == nil, "the picture went with the session that had it")
+        // Back to the first package: its picture is gone too, and its id names nothing.
+        _ = model.receive(playing(serial: 2, package: "org.example.a", artwork: 7), at: 2)
+        #expect(shown(model)?.artworkID == nil)
+        // A picture sent for the new session is shown for it, and for no other.
+        _ = model.receive(picture(7), at: 3)
+        _ = model.receive(playing(serial: 3, package: "org.example.b", artwork: 7), at: 3)
+        #expect(shown(model)?.artworkID == 2)
+        _ = model.receive(playing(serial: 4, package: "org.example.a", artwork: 7), at: 4)
+        #expect(shown(model)?.artworkID == nil && model.artwork(id: 2) == nil)
+    }
+
+    @Test func aPictureGoesWhenTheSessionEndsOrChangesPackage() {
+        var model = MediaBridgeModel()
+        _ = model.receive(picture(7), at: 0)
+        _ = model.receive(playing(serial: 0, artwork: 7), at: 0)
+        _ = model.receive(.now(MediaBridgeNow(serial: 1, session: nil)), at: 1)
+        #expect(model.artwork(id: 1) == nil)
+        _ = model.receive(playing(serial: 2, artwork: 7), at: 2)
+        #expect(shown(model)?.artworkID == nil)
+        // The first NOW after a picture that does not name it ends the picture.
+        _ = model.receive(picture(8), at: 3)
+        _ = model.receive(playing(serial: 3, artwork: 0), at: 3)
+        _ = model.receive(playing(serial: 4, artwork: 8), at: 4)
+        #expect(shown(model)?.artworkID == nil)
+    }
+
+    @Test func aNowThatWaitsForItsTurnCannotTakeThePictureSentForTheNext() {
+        var model = MediaBridgeModel()
+        _ = model.receive(playing(serial: 0, package: "org.example.a", artwork: 0), at: 10)
+        // The next NOW of the old session names an id and waits; the picture of that id then comes
+        // (it is for the NOW after it) and the held NOW is applied before that one arrives.
+        _ = model.receive(playing(serial: 1, package: "org.example.a", artwork: 5), at: 10.1)
+        _ = model.receive(picture(5), at: 10.12)
+        #expect(model.release(at: 10.25) == .changed)
+        #expect(shown(model)?.package == "org.example.a" && shown(model)?.artworkID == nil)
+        _ = model.receive(playing(serial: 2, package: "org.example.b", artwork: 5), at: 10.3)
+        #expect(model.release(at: 10.5) == .changed)
+        #expect(shown(model)?.package == "org.example.b" && shown(model)?.artworkID == 1)
     }
 
     @Test func aRefusedPictureTakesTheHeldOneAway() {
         var model = MediaBridgeModel()
         _ = model.receive(picture(9), at: 0)
         _ = model.receive(.artworkRefused, at: 0.5)
-        #expect(model.artwork(id: 9) == nil)
+        #expect(model.artwork(id: 1) == nil)
         _ = model.receive(playing(serial: 0, artwork: 9), at: 1)
         guard case .session(let session?) = model.reading.outcome else { Issue.record("no session"); return }
         #expect(session.artworkID == nil)
