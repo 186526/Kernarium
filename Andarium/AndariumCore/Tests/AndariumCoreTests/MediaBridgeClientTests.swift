@@ -135,6 +135,34 @@ private final class Rig: @unchecked Sendable {
     }
 }
 
+/// An attempt whose winding-down takes a while: the guest's time goes on by `teardown` after the
+/// stream's body has ended (closing a shell waits for a peer that may not be reading).
+private final class SlowTeardownAttempt: MediaBridgeAttempt, @unchecked Sendable {
+    private let pipe: ScriptedMediaPipe
+    private let timers: ManualMediaTimers
+    private let teardown: Double
+
+    init(pipe: ScriptedMediaPipe, timers: ManualMediaTimers, teardown: Double) {
+        self.pipe = pipe
+        self.timers = timers
+        self.teardown = teardown
+    }
+
+    func run(version: Int, helloWithin: Double, _ body: (any MediaBridgePipe) throws -> Void) throws {
+        defer { timers.advance(by: teardown) }
+        try body(pipe)
+    }
+
+    func cancel() {}
+}
+
+private struct SlowTeardownLink: MediaBridgeLink {
+    let pipe: ScriptedMediaPipe
+    let timers: ManualMediaTimers
+    let teardown: Double
+    func makeAttempt() -> any MediaBridgeAttempt { SlowTeardownAttempt(pipe: pipe, timers: timers, teardown: teardown) }
+}
+
 @Suite(.timeLimit(.minutes(2)))
 struct MediaBridgeClientTests {
     // MARK: The stream's life
@@ -1008,6 +1036,23 @@ struct MediaBridgeClientTests {
         // It shows no media, and the tool waits out the violation's backoff.
         #expect(try await rig.outcome() == .session(nil))
         #expect(rig.link.attempts == 1)
+    }
+
+    @Test func aStreamIsAsOldAsItWasWhenItEndedAndNotWhenItsTeardownWasDone() async throws {
+        // It said HELLO, ran 9.5 s of the guest's time and ended; closing it took 1.5 s more. It did
+        // not run the 10 s of a healthy stream.
+        let timers = ManualMediaTimers()
+        let pipe = ScriptedMediaPipe()
+        let client = MediaBridgeClient(link: SlowTeardownLink(pipe: pipe, timers: timers, teardown: 1.5), timers: timers)
+        _ = try await client.read()
+        pipe.feed(MediaBridgeGuestFrames.hello())
+        #expect(waitFor { client.isLive })
+        timers.advance(by: 9.5)
+        pipe.endOutput()
+        #expect(waitFor { !client.isLive && timers.now() >= 11 })
+        // A stream that did not run healthily is no media, and waits before it is started again.
+        #expect(try await client.read().outcome == .session(nil), "a stream that ended at 9.5 s was counted as 11 s old")
+        client.reset()
     }
 
     @Test func aTransportThatEndsBetweenFramesAfterAHealthyRunIsStillAHealthyEnd() async throws {

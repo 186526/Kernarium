@@ -522,6 +522,10 @@ public final class MediaBridgeClient: MediaSource, @unchecked Sendable {
         // The guest's time at which the last bytes were taken: a frame's idle
         // limit runs from there, not from whenever the next read begins.
         var lastArrival = began
+        // The guest's time at which the loop ended, which is when the stream did:
+        // winding the attempt down after it (closing a shell waits for a peer that
+        // may not be reading) is not part of how long the stream ran.
+        var endedAt: Double?
         do {
             try attempt.run(version: MediaBridgeProtocol.version, helloWithin: limits.helloWithin) { pipe in
                 let adopted = lock.withLock { () -> Bool in
@@ -533,6 +537,7 @@ public final class MediaBridgeClient: MediaSource, @unchecked Sendable {
                     pipe.close()
                     return
                 }
+                defer { endedAt = timers.now() }
                 while true {
                     let before = timers.now()
                     let deadline = readDeadline(decoder, began: began, lastArrival: lastArrival)
@@ -576,7 +581,7 @@ public final class MediaBridgeClient: MediaSource, @unchecked Sendable {
         } catch {
             end = .failed
         }
-        finish(generation: mine, end: end)
+        finish(generation: mine, end: end, endedAt: endedAt)
     }
 
     /// The time (on the guest's clock) by which the next bytes are owed, or nil
@@ -663,22 +668,23 @@ public final class MediaBridgeClient: MediaSource, @unchecked Sendable {
 
     /// The stream ended: what it said goes, the commands that waited for it
     /// fail, and the restart policy decides when the next one may start.
-    private func finish(generation mine: Int, end: End) {
+    private func finish(generation mine: Int, end: End, endedAt: Double?) {
         let now = timers.now()
+        let ended = endedAt ?? now
         var waiting: [Pending] = []
         let current = lock.withLock { () -> Bool in
             guard generation == mine else { return false }
             running = false
             attempt = nil
             pipe = nil
-            let ran = helloAt.map { now - $0 }
+            let ran = helloAt.map { ended - $0 }
             helloAt = nil
             var violated = false
             if case .violation(let why) = end {
                 violated = true
                 lastViolation = why
             }
-            policy.ended(at: now, ran: ran, violated: violated)
+            policy.ended(at: ended, ran: ran, violated: violated)
             model = MediaBridgeModel(tokensAfter: model.lastToken)
             cancelHold?()
             cancelHold = nil
