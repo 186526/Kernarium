@@ -222,6 +222,9 @@ public struct EdgesLink: Equatable, Sendable {
             case .lost, .pending:
                 return .unexpected
             case .refused(let reason):
+                // A genuine range refusal carries the digest of the shape it refused; one that does not is not that
+                // answer, and so is not taken for the scene changing under the exchange (`Failure.isSceneChange`).
+                if reason == .range, answer.digest != digest { return .mismatch }
                 return .refused(reason)
             case .error(let failure):
                 return .error(failure)

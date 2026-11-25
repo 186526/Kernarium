@@ -44,13 +44,15 @@ private enum NeedShape: Int, CaseIterable {
 }
 
 private enum HelperAnswer: CaseIterable {
-    case success, range, busy, fail, verifyFailed, quarantined
+    case success, range, rangeNoDigest, busy, fail, verifyFailed, quarantined
 
     /// What the helper's answer property and the shell make of it.
     func reply(to ticket: EdgesLink.Ticket) -> EdgesLink.Reply {
         switch self {
         case .success: LinkRig.answer(ticket)
         case .range: LinkRig.answer(ticket, .refused(.range))
+        case .rangeNoDigest:
+            .shell(status: 0, stdout: Data((LinkRig.line(ticket, .refused(.range), digest: EdgesAnswer.Digest.none) + "\n").utf8))
         case .busy: LinkRig.answer(ticket, .refused(.busy))
         case .fail: LinkRig.timeout(ticket, pending: true)
         case .verifyFailed: LinkRig.answer(ticket, .error(.verify))
@@ -63,6 +65,7 @@ private enum HelperAnswer: CaseIterable {
         switch self {
         case .success: nil
         case .range: .refused(.range)
+        case .rangeNoDigest: .mismatch
         case .busy: .refused(.busy)
         case .fail: .timedOut(pendingSeen: true)
         case .verifyFailed: .error(.verify)

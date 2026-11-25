@@ -363,6 +363,22 @@ struct EdgesLinkTests {
         #expect(done.next != nil, "and the follow-up goes out")
     }
 
+    @Test func aRangeRefusalWithoutTheShapesDigestIsAFailureLikeAnyOtherAndAnnounced() throws {
+        // A genuine range refusal carries the digest of the shape it refused. One that does not is not that answer,
+        // so it is not the scene changing under the exchange: it is announced even when a trigger overtook it.
+        for digest in [EdgesAnswer.Digest.none, .off, .value("deadbeef")] {
+            let rig = LinkRig()
+            let first = try #require(rig.up())
+            _ = rig.trigger(LinkRig.housing)
+            let reply = EdgesLink.Reply.shell(
+                status: 0, stdout: Data((LinkRig.line(first, .refused(.range), digest: digest) + "\n").utf8))
+            let done = rig.finish(first, reply, need: LinkRig.housing)
+            #expect(done.failure == .mismatch, "\(digest)")
+            #expect(rig.link.outcome == .failed, "\(digest): announced although overtaken")
+            #expect(done.next != nil, "\(digest): and the follow-up goes out")
+        }
+    }
+
     // MARK: Covered
 
     @Test func coveredNeedsWhatIsHeldToCoverTheNeed() throws {
