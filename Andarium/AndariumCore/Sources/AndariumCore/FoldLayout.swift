@@ -5,8 +5,9 @@ import Foundation
 // Where Andarium puts its pieces on a display that folds (the iPhone Duo).
 // Every decision here is a pure function of what the system reports: the
 // window, its safe area, the hinge and the regions the system reserves; the
-// session's plan also takes the person's "Whole screen" and whether the
-// session defers the bottom edge's system gesture (`SessionPlan`). The application only reads those and draws the answers; a
+// session's plan also takes the option in force of the person's "Screen area"
+// and whether the session defers the bottom edge's system gesture
+// (`SessionPlan`). The application only reads those and draws the answers; a
 // display that does not fold reports no hinge, has no pose here, and keeps the
 // layouts it always had.
 
@@ -163,16 +164,17 @@ public enum FoldPose: Equatable, Sendable {
 /// The session on a display that folds: where the guest, the side keys and the
 /// statistics go, each as a rectangle in window coordinates.
 ///
-/// With "Whole screen" on and the bottom edge deferred, the guest takes the
-/// whole of each display (`FoldReading.sessionGuestArea`), the strip the home
-/// indicator keeps included; with it off, or where the bottom edge is not
-/// deferred, it stays in the session's safe area. Andarium's own pieces stay in
-/// the safe area either way.
+/// With option 2 or 3 in force and the bottom edge deferred, the guest takes
+/// the whole of each display (`FoldReading.sessionGuestArea`), the strip the
+/// home indicator keeps included; with option 1, or where the bottom edge is
+/// not deferred, it stays in the session's safe area. Andarium's own pieces stay
+/// in the safe area either way.
 ///
 /// - Cover: the guest is today's phone, 382 points wide, the strip beside it
-///   kept for the camera. The strip holds the side keys, always open in one
-///   column, and the statistics above them. Notices hang from the safe area's
-///   top.
+///   kept for the camera; under option 3, until Android has been told the
+///   camera (the whole cover then, the camera's column under the strip's
+///   keys). The strip holds the side keys, always open in one column, and the
+///   statistics above them. Notices hang from the safe area's top.
 /// - Inner, upright, bent or flat: the guest is one display across both
 ///   halves, so the hinge never resizes Android. The keys stay on the edge of
 ///   the session's safe area, closed until tapped. Bent, the statistics and the
@@ -181,7 +183,7 @@ public enum FoldPose: Equatable, Sendable {
 /// - Inner, turned, flat: the guest is the whole display, with the keys on the
 ///   edge of the safe area and the statistics and notices at its top.
 /// - Inner, turned, bent (standing like a laptop): the guest takes the upper
-///   half, which does not reach the bottom edge, so the switch changes nothing
+///   half, which does not reach the bottom edge, so the option changes nothing
 ///   here; the lower half, on the table, is a deck with the keys in one row
 ///   and the statistics and notices above them, clear of the home indicator.
 public struct SessionPlan: Equatable, Sendable {
@@ -217,21 +219,31 @@ public struct SessionPlan: Equatable, Sendable {
     public static let sheetClearance: CGFloat = 12
 
     /// Nil where the display does not fold: the session is then laid out as
-    /// it always was. `wholeScreen` is whether the guest takes the whole
-    /// display, the home indicator's strip included, on the cover and on the
-    /// inner display: Home's "Whole screen", given only where the session
-    /// defers the bottom edge's system gesture. Without it the guest stays
-    /// above the strip, in the session's safe area, as it does on an iPhone.
-    public init?(_ reading: FoldReading, wholeScreen: Bool = WholeScreenPreference.defaultIsOn) {
+    /// it always was. `area` is the option in force of Home's "Screen area",
+    /// given only where the session defers the bottom edge's system gesture
+    /// (the caller passes option 1 where it does not): options 2 and 3 take
+    /// the whole display, the home indicator's strip included, on the cover and
+    /// on the inner display; option 1 stays above the strip, in the session's
+    /// safe area, as it does on an iPhone.
+    ///
+    /// `housingCovered` is whether Android has been told the cover's camera
+    /// (`EdgesAreaRule`), and counts only under option 3: the
+    /// guest then takes the camera's column beside the safe area too, the
+    /// whole cover. Until then, under option 2 always, and on an image that
+    /// does not tell Android anything, the column stays clear. The inner
+    /// display has no housing, so it never waits.
+    public init?(
+        _ reading: FoldReading, area: ScreenArea = ScreenAreaPreference.defaultArea, housingCovered: Bool = false
+    ) {
         let pose = reading.pose
         guard pose.folds else { return nil }
         let safe = reading.sessionSafeArea
-        let whole = wholeScreen ? reading.sessionGuestArea : safe
+        let whole = area == .safeArea ? safe : reading.sessionGuestArea
         switch pose {
         case .plain:
             return nil
         case .cover:
-            guest = whole
+            guest = area == .whole && housingCovered ? reading.window : whole
             controls = safe
             hud = safe
             keys = .edge
@@ -298,7 +310,7 @@ public struct SessionPlan: Equatable, Sendable {
     /// Whether going from one plan to the other changes the guest's size, and
     /// so asks Android to draw again: between the cover and the inner display,
     /// between standing and the other turned poses, and where the guest takes
-    /// or leaves the home indicator's strip (the switch, or a session that
+    /// or leaves the home indicator's strip (the option, or a session that
     /// stops deferring the bottom edge); in no other change, a bend of the
     /// hinge held upright included. A plan that is nil is a display that does
     /// not fold.

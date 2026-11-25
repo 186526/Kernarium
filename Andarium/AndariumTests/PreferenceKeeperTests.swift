@@ -257,29 +257,27 @@ struct PreferenceKeeperTests {
         }
     }
 
-    @Test func theWholeScreenChoiceIsWrittenWhenMadeAndASecondSessionReadsIt() async throws {
+    @Test func theScreenAreaChoiceIsWrittenWhenMadeAndASecondSessionReadsIt() async throws {
         try await withDefaults { defaults in
             let model = model()
-            #expect(model.wholeScreen == WholeScreenPreference.defaultIsOn)
-            #expect(model.wholeScreenToKeep == WholeScreenPreference.defaultIsOn)
+            #expect(model.screenArea == ScreenAreaPreference.defaultArea)
+            #expect(model.screenAreaToKeep == ScreenAreaPreference.defaultArea)
             let keeper = PreferenceKeeper(model: model, defaults: defaults)
             keeper.start()
 
-            let other = !WholeScreenPreference.defaultIsOn
-            model.wholeScreen = other
-            try await written(by: keeper)
-            #expect(WholeScreenPreference(defaults: defaults).isOn == other)
-            // A new session starts as the person left it.
-            let next = WholeScreenPreference(defaults: defaults).launch(automated: false)
-            #expect(next.isOn == other && next.keepsChanges)
-            model.wholeScreen = !other
-            try await written(by: keeper)
-            #expect(WholeScreenPreference(defaults: defaults).isOn == !other)
+            for area in [ScreenArea.safeArea, .whole, .bottom, .safeArea] where area != ScreenAreaPreference.defaultArea {
+                model.screenArea = area
+                try await written(by: keeper)
+                #expect(ScreenAreaPreference(defaults: defaults).area == area)
+                // A new session starts as the person left it.
+                let next = ScreenAreaPreference(defaults: defaults).launch(automated: false)
+                #expect(next.area == area && next.keepsChanges)
+            }
         }
     }
 
     /// An install that never chose keeps no value of its own, so it follows the default as it is.
-    @Test func anUnrelatedChangeWritesNoValueOfTheWholeScreen() async throws {
+    @Test func anUnrelatedChangeWritesNoValueOfTheScreenArea() async throws {
         try await withDefaults { defaults in
             let model = model()
             let keeper = PreferenceKeeper(model: model, defaults: defaults)
@@ -287,28 +285,28 @@ struct PreferenceKeeperTests {
 
             model.session.showStats = true
             try await written(by: keeper)
-            #expect(defaults.object(forKey: WholeScreenPreference.key) == nil)
+            #expect(defaults.object(forKey: ScreenAreaPreference.key) == nil)
         }
     }
 
-    @Test func aLaunchThatDecidedTheWholeScreenLeavesTheStoredChoice() async {
+    @Test func aLaunchThatDecidedTheScreenAreaLeavesTheStoredChoice() async {
         await withDefaults { defaults in
-            let stored = !WholeScreenPreference.defaultIsOn
-            WholeScreenPreference(defaults: defaults).keep(stored)
+            let stored = ScreenArea.safeArea
+            ScreenAreaPreference(defaults: defaults).keep(stored)
             let model = model()
-            model.wholeScreen = WholeScreenPreference.defaultIsOn
-            model.wholeScreenDecidedByLaunch = true
-            #expect(model.wholeScreenToKeep == nil)
+            model.screenArea = ScreenAreaPreference.defaultArea
+            model.screenAreaDecidedByLaunch = true
+            #expect(model.screenAreaToKeep == nil)
             let keeper = PreferenceKeeper(model: model, defaults: defaults)
             keeper.start()
 
-            model.wholeScreen = stored
-            model.wholeScreen = WholeScreenPreference.defaultIsOn
+            model.screenArea = stored
+            model.screenArea = ScreenAreaPreference.defaultArea
             model.session.showStats = true
             await keeper.pending?.value
             keeper.keep()
             #expect(
-                WholeScreenPreference(defaults: defaults).isOn == stored,
+                ScreenAreaPreference(defaults: defaults).area == stored,
                 "a harness launch replaced the person's choice")
         }
     }

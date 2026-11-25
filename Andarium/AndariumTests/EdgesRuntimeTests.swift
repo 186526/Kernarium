@@ -1,0 +1,784 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import AndariumCore
+import AndariumCoreTestSupport
+import Foundation
+import Testing
+@testable import Andarium
+
+/// What Andarium tells Android of the screen (`EdgesRuntime`) and what the layout then does with the
+/// answer (`AppModel.guestArea`), against a stand-in for the guest's shell that answers as the helper in the
+/// image does. The rules of the exchange are `EdgesLink`'s and the search's; these are the wiring: when an
+/// exchange is sent, what the model shows at each point, and the moments that end or restart one.
+@MainActor
+@Suite(.serialized)
+struct EdgesRuntimeTests {
+    /// A gate that a test opens, which stays open.
+    final class Gate {
+        private var isOpen = false
+        private var waiters: [CheckedContinuation<Void, Never>] = []
+        func wait() async {
+            guard !isOpen else { return }
+            await withCheckedContinuation { waiters.append($0) }
+        }
+        func open() {
+            isOpen = true
+            let resumed = waiters
+            waiters = []
+            for waiter in resumed { waiter.resume() }
+        }
+    }
+
+    /// The guest's shell: every request it was sent is kept, and what it answers is the test's to say.
+    @MainActor
+    final class FakeShell {
+        enum Behaviour {
+            /// Answers as the helper does.
+            case helper
+            /// Answers that the shape was never written.
+            case notWritten
+            /// The adb shell cannot be reached.
+            case unreachable
+            /// Answers as the helper does, once the gate is open.
+            case parked(Gate)
+        }
+        var behaviour = Behaviour.helper
+        private(set) var commands: [String] = []
+        private(set) var requests: [EdgesRequest] = []
+        /// The requests that were answered, whether or not anything still waits for the answer.
+        private(set) var answered = 0
+
+        func shell(_ command: String, _ limit: Duration) async throws -> ShellResult {
+            commands.append(command)
+            guard let range = command.range(of: "\(EdgesProtocol.requestKey) '"),
+                  let end = command[range.upperBound...].firstIndex(of: "'"),
+                  case .request(let request) = EdgesRequest.parse(String(command[range.upperBound..<end]))
+            else { throw CancellationError() }
+            requests.append(request)
+            switch behaviour {
+            case .unreachable:
+                throw CancellationError()
+            case .notWritten:
+                answered += 1
+                return ShellResult(stdout: Data("nostart idle\n".utf8), exitCode: 3)
+            case .parked(let gate):
+                await gate.wait()
+            case .helper:
+                break
+            }
+            answered += 1
+            let digest: EdgesAnswer.Digest = request.payload == .off ? .off : .value(request.payload.digest)
+            let line = EdgesAnswer(
+                subject: .request(request.id), generation: request.generation, digest: digest,
+                state: request.payload == .off ? .off : .applied).line
+            return ShellResult(stdout: Data((line + "\n").utf8), exitCode: 0)
+        }
+    }
+
+    // MARK: Fixtures
+
+    private func model(
+        displayEdges: Int = 1, screen: ScreenReading?, area: ScreenArea = .whole, factor: Double = 2, native: Double = 1
+    ) -> AppModel {
+        let host = HostDevice(
+            name: "iPhone", processorCount: 6, memory: MemoryPolicy(maximumsMiB: [4096]), freeStorageBytes: 40_000_000_000)
+        let model = AppModel(
+            guest: Guest.fresh(on: host), host: host,
+            system: SystemInfo(
+                version: "17", release: "r30", kernel: "Linux 6.18", architecture: "arm64, 4 KiB pages",
+                displayEdges: displayEdges, appVersion: "1"),
+            capabilities: .device, createRequirementBytes: 1)
+        model.screenNativeScale = native
+        model.launchScale = .factor(factor)
+        model.screenArea = area
+        model.screen = screen
+        model.fold = screen?.fold
+        model.phase = .running(.normal)
+        return model
+    }
+
+    private func runtime(for model: AppModel, guest: FakeShell, settle: Duration = .milliseconds(1)) -> EdgesRuntime {
+        let runtime = EdgesRuntime(model: model) { command, limit in try await guest.shell(command, limit) }
+        runtime.settleDelay = settle
+        runtime.log = { _ in }
+        return runtime
+    }
+
+    /// Waits for `condition`, which the runtime's tasks bring about on the main actor.
+    private func until(_ condition: @MainActor () -> Bool, for limit: Duration = .seconds(10)) async -> Bool {
+        let deadline = ContinuousClock.now + limit
+        while ContinuousClock.now < deadline {
+            if condition() { return true }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        return condition()
+    }
+
+    /// Lets everything the runtime has pending run: nothing is sent or answered for a moment.
+    private func settled(_ model: AppModel, _ guest: FakeShell) async {
+        var seen = -1
+        for _ in 0..<100 {
+            try? await Task.sleep(for: .milliseconds(60))
+            let now = guest.commands.count * 1000 + guest.answered
+            if now == seen && model.edgesLink.sending == nil { return }
+            seen = now
+        }
+    }
+
+    /// The iPad's window with corners of another size: another shape for the scene to need.
+    private func pad(corners: CGFloat) -> ScreenReading {
+        var reading = ScreenFixtures.pad()
+        reading.corners = .uniform(corners)
+        return reading
+    }
+
+    // MARK: Boot, answer, area
+
+    @Test func theAnswerOfTheFirstExchangeGrowsTheGuestAndNothingIsSentAgain() async throws {
+        let guest = FakeShell()
+        let model = model(screen: ScreenFixtures.island())
+        let runtime = runtime(for: model, guest: guest)
+        let need = try #require(model.edgesNeed)
+        runtime.begin()
+        #expect(model.guestArea == nil, "the guest starts in the safe area")
+        #expect(guest.commands.isEmpty, "nothing is asked before Android is up")
+        runtime.androidIsUp()
+        #expect(await until { model.guestArea != nil })
+        let request = try #require(guest.requests.first)
+        #expect(request.mode == .apply && request.payload == need.payload)
+        #expect(model.guestArea == CGRect(x: 0, y: 0, width: 402, height: 874))
+        #expect(model.edgesLink.outcome == .told && !model.edgesNoticeShowing)
+        await settled(model, guest)
+        #expect(guest.requests.count == 1, "the guest's growth asks for nothing more")
+    }
+
+    @Test func extendToBottomTakesTheBottomOnlyOnceTheFirstExchangeHasEnded() async throws {
+        let guest = FakeShell()
+        let gate = Gate()
+        guest.behaviour = .parked(gate)
+        let model = model(screen: ScreenFixtures.island(), area: .bottom)
+        let runtime = runtime(for: model, guest: guest)
+        runtime.begin()
+        runtime.androidIsUp()
+        #expect(await until { guest.requests.count == 1 })
+        #expect(model.guestArea == nil, "the safe area until Android has answered")
+        gate.open()
+        #expect(await until { model.guestArea != nil })
+        #expect(model.guestAreaKind == .bottom)
+    }
+
+    @Test func theSafeAreaOptionStatesNoShapeAndKeepsTheSafeArea() async throws {
+        let guest = FakeShell()
+        let model = model(screen: ScreenFixtures.island(), area: .safeArea)
+        let runtime = runtime(for: model, guest: guest)
+        runtime.begin()
+        runtime.androidIsUp()
+        #expect(await until { model.edgesLink.outcome == .told })
+        #expect(guest.requests.count == 1 && guest.requests.first?.payload == .off, "an earlier run's shape is taken off")
+        #expect(model.guestArea == nil && !model.edgesNoticeShowing)
+    }
+
+    // MARK: One follow-up, restarts and returns
+
+    @Test func aChangeOfTheSceneDuringAnExchangeGivesExactlyOneFollowUp() async throws {
+        let guest = FakeShell()
+        let gate = Gate()
+        guest.behaviour = .parked(gate)
+        let model = model(screen: pad(corners: 32), area: .whole)
+        let runtime = runtime(for: model, guest: guest)
+        runtime.begin()
+        runtime.androidIsUp()
+        #expect(await until { guest.requests.count == 1 })
+        // The corners grow twice while the answer is awaited: the shape that was sent is not what is needed.
+        model.screen = pad(corners: 40)
+        model.screen = pad(corners: 48)
+        #expect(await until { model.edgesLink.again })
+        #expect(guest.requests.count == 1, "one exchange runs at a time")
+        gate.open()
+        #expect(await until { guest.requests.count == 2 })
+        await settled(model, guest)
+        #expect(guest.requests.count == 2)
+        #expect(guest.requests[1].payload != guest.requests[0].payload && guest.requests[1].payload == model.edgesNeed?.payload)
+        #expect(guest.requests[1].generation != guest.requests[0].generation && guest.requests[1].id != guest.requests[0].id)
+        #expect(model.edgesLink.outcome == .told && model.guestArea != nil)
+    }
+
+    @Test func aBurstOfChangesOfTheSceneGivesOneExchange() async throws {
+        let guest = FakeShell()
+        let model = model(screen: pad(corners: 32), area: .whole)
+        let runtime = runtime(for: model, guest: guest, settle: .milliseconds(100))
+        runtime.begin()
+        runtime.androidIsUp()
+        #expect(await until { model.edgesLink.outcome == .told })
+        for corners: CGFloat in [40, 48, 56, 64] { model.screen = pad(corners: corners) }
+        #expect(await until { guest.requests.count == 2 })
+        await settled(model, guest)
+        #expect(guest.requests.count == 2)
+        #expect(guest.requests[1].payload == model.edgesNeed?.payload)
+    }
+
+    @Test func aRestartDuringAnExchangeIgnoresItsLateAnswer() async throws {
+        let guest = FakeShell()
+        let gate = Gate()
+        guest.behaviour = .parked(gate)
+        let model = model(screen: ScreenFixtures.island())
+        let runtime = runtime(for: model, guest: guest)
+        runtime.begin()
+        runtime.androidIsUp()
+        #expect(await until { guest.requests.count == 1 })
+        // Android restarts inside the process: the exchange of the old boot answers after the new one began.
+        runtime.begin()
+        gate.open()
+        #expect(await until { guest.answered == 1 })
+        await settled(model, guest)
+        #expect(model.edgesLink.outcome == .none && model.guestArea == nil, "the old boot's answer says nothing of the new")
+        #expect(guest.requests.count == 1)
+        runtime.androidIsUp()
+        #expect(await until { model.guestArea != nil })
+        #expect(guest.requests.count == 2 && guest.requests[1].id != guest.requests[0].id)
+    }
+
+    @Test func aReturnToTheAppStatesTheShapeAgainAndTheGuestKeepsTheWholeScreen() async throws {
+        let guest = FakeShell()
+        let model = model(screen: ScreenFixtures.island())
+        let runtime = runtime(for: model, guest: guest)
+        runtime.begin()
+        runtime.androidIsUp()
+        #expect(await until { model.edgesLink.outcome == .told })
+        let whole = try #require(model.guestArea)
+        let gate = Gate()
+        guest.behaviour = .parked(gate)
+        runtime.foreground()
+        #expect(await until { guest.requests.count == 2 })
+        #expect(model.guestArea == whole, "the guest stays while the shape is stated again")
+        gate.open()
+        await settled(model, guest)
+        #expect(model.guestArea == whole && model.edgesLink.outcome == .told && !model.edgesNoticeShowing)
+        #expect(guest.requests.count == 2 && guest.requests[1].id != guest.requests[0].id)
+    }
+
+    // MARK: Without an answer, without a helper, after the run
+
+    @Test func aFailureKeepsTheSafeAreaAndShowsTheNoticeOncePerRun() async throws {
+        let guest = FakeShell()
+        guest.behaviour = .notWritten
+        let model = model(screen: ScreenFixtures.island())
+        let runtime = runtime(for: model, guest: guest)
+        runtime.begin()
+        runtime.androidIsUp()
+        #expect(await until { model.edgesNoticeShowing })
+        #expect(model.edgesNoticeKind == .keptToSafeArea && model.guestArea == nil)
+        model.dismissEdgesNotice()
+        #expect(!model.edgesNoticeShowing)
+        // A later failure in the same run says nothing more.
+        runtime.foreground()
+        #expect(await until { guest.requests.count == 2 })
+        await settled(model, guest)
+        #expect(model.edgesLink.outcome == .failed && !model.edgesNoticeShowing)
+        // The next run begins with the notice free and nothing told.
+        model.edgesRunBegan()
+        #expect(model.edgesLink == EdgesLink() && !model.edgesNoticeDismissed)
+    }
+
+    @Test func anAdbShellThatCannotBeReachedShowsTheNoticeAndTheNextReturnTriesAgain() async throws {
+        let guest = FakeShell()
+        guest.behaviour = .unreachable
+        let model = model(screen: ScreenFixtures.island())
+        let runtime = runtime(for: model, guest: guest)
+        runtime.begin()
+        runtime.androidIsUp()
+        #expect(await until { model.edgesNoticeShowing })
+        #expect(model.guestArea == nil)
+        guest.behaviour = .helper
+        runtime.foreground()
+        #expect(await until { model.guestArea != nil })
+        #expect(!model.edgesNoticeShowing && model.edgesLink.outcome == .told)
+    }
+
+    @Test func aReleaseWithoutTheHelperMakesNoCallAtAll() async throws {
+        let guest = FakeShell()
+        let model = model(displayEdges: 0, screen: ScreenFixtures.island())
+        let runtime = runtime(for: model, guest: guest)
+        runtime.begin()
+        runtime.androidIsUp()
+        runtime.foreground()
+        model.screen = ScreenFixtures.pad()
+        await settled(model, guest)
+        runtime.foreground()
+        await settled(model, guest)
+        #expect(guest.commands.isEmpty)
+        #expect(model.edgesNeed == nil && !model.edgesNoticeShowing)
+    }
+
+    @Test func nothingIsSentAfterTheRunEnds() async throws {
+        let guest = FakeShell()
+        let model = model(screen: pad(corners: 32), area: .whole)
+        let runtime = runtime(for: model, guest: guest)
+        runtime.begin()
+        runtime.androidIsUp()
+        #expect(await until { model.edgesLink.outcome == .told })
+        runtime.end()
+        #expect(model.edgesLink.outcome == .none && model.edgesLink.sending == nil)
+        model.screen = pad(corners: 48)
+        runtime.foreground()
+        runtime.androidIsUp()
+        await settled(model, guest)
+        #expect(guest.requests.count == 1 && model.guestArea == nil)
+    }
+
+    @Test func nothingReachesTheShellWhenTheRunEndsInTheTurnAndroidIsUp() async throws {
+        let guest = FakeShell()
+        let model = model(screen: ScreenFixtures.island())
+        let runtime = runtime(for: model, guest: guest)
+        runtime.begin()
+        runtime.androidIsUp()
+        runtime.end()
+        await settled(model, guest)
+        #expect(guest.commands.isEmpty, "the exchange was cancelled before it started")
+        #expect(model.edgesLink.outcome == .none && model.guestArea == nil)
+    }
+
+    @Test func aBootThatBeginsInTheTurnOfAnotherSendsOnlyItsOwnExchange() async throws {
+        let guest = FakeShell()
+        let model = model(screen: ScreenFixtures.island())
+        let runtime = runtime(for: model, guest: guest)
+        runtime.begin()
+        runtime.androidIsUp()
+        runtime.begin()
+        runtime.androidIsUp()
+        #expect(await until { model.edgesLink.outcome == .told })
+        await settled(model, guest)
+        #expect(guest.commands.count == 1, "the first boot's exchange never reached the shell")
+        #expect(model.guestArea != nil)
+    }
+
+    // MARK: What the link was told
+
+    @Test func aShapeSeenBeforeAndroidWasUpIsStatedWhenItSettlesAgain() async throws {
+        let guest = FakeShell()
+        let island = ScreenFixtures.island()
+        let model = model(screen: island)
+        let runtime = runtime(for: model, guest: guest, settle: .milliseconds(40))
+        // The shape is read at the start, and Android finishes booting while the readings disagree: the link is
+        // told nothing, so the settle back to the same shape is the first time it is told.
+        runtime.begin()
+        var unsettled = island
+        unsettled.cornersWindow = nil
+        model.screen = unsettled
+        #expect(model.edgesNeed == nil)
+        runtime.androidIsUp()
+        try await Task.sleep(for: .milliseconds(6))
+        model.screen = island
+        #expect(await until { guest.requests.count == 1 })
+        #expect(await until { model.guestArea != nil })
+        #expect(model.edgesLink.outcome == .told && guest.requests.first?.payload == model.edgesNeed?.payload)
+    }
+
+    @Test func aShapeStatedForAnotherDisplayOwesTheFollowUpOfTheDisplayTheSceneIsBackOn() async throws {
+        let guest = FakeShell()
+        let model = model(screen: ScreenFixtures.cover(), area: .whole)
+        let runtime = runtime(for: model, guest: guest, settle: .milliseconds(80))
+        runtime.begin()
+        runtime.androidIsUp()
+        #expect(await until { model.edgesLink.outcome == .told })
+        let coverNeed = try #require(model.edgesNeed).payload
+        // The phone opens and the application is returned to: the inner display's shape is stated, and the
+        // phone folds again before the answer comes.
+        let gate = Gate()
+        guest.behaviour = .parked(gate)
+        model.fold = ScreenFixtures.inner().fold
+        model.screen = ScreenFixtures.inner()
+        runtime.foreground()
+        #expect(await until { guest.requests.count == 2 })
+        model.fold = ScreenFixtures.cover().fold
+        model.screen = ScreenFixtures.cover()
+        // The cover's shape settles while the inner display's exchange runs: it is owed.
+        #expect(await until { model.edgesLink.again })
+        gate.open()
+        #expect(await until { guest.requests.count == 3 })
+        await settled(model, guest)
+        #expect(guest.requests[2].payload == coverNeed && model.edgesLink.covered(coverNeed))
+        #expect(model.edgesLink.outcome == .told)
+    }
+
+    @Test func aReturnWhileTheReadingsDisagreeOwesItsRecheckEvenWhenTheSettleIsTheShapeThatWasTold() async throws {
+        let guest = FakeShell()
+        let island = ScreenFixtures.island()
+        let model = model(screen: island)
+        let runtime = runtime(for: model, guest: guest, settle: .milliseconds(40))
+        runtime.begin()
+        runtime.androidIsUp()
+        #expect(await until { model.edgesLink.outcome == .told })
+        // The application is returned to while the readings disagree: nothing can be stated, and the settle that
+        // follows, on the very shape that was told, is the return's recheck.
+        var unsettled = island
+        unsettled.cornersWindow = nil
+        model.screen = unsettled
+        #expect(model.edgesNeed == nil)
+        runtime.foreground()
+        try await Task.sleep(for: .milliseconds(6))
+        model.screen = island
+        #expect(await until { guest.requests.count == 2 })
+        await settled(model, guest)
+        #expect(guest.requests.count == 2 && model.edgesLink.outcome == .told)
+        #expect(guest.requests.dropFirst().first?.payload == model.edgesNeed?.payload)
+        runtime.end()
+    }
+
+    @Test func aReturnQueuedBehindAnExchangeOwesItsRecheckWhenTheReplyFindsNoNeed() async throws {
+        let guest = FakeShell()
+        let island = ScreenFixtures.island()
+        let model = model(screen: island)
+        let runtime = runtime(for: model, guest: guest, settle: .milliseconds(40))
+        runtime.begin()
+        runtime.androidIsUp()
+        #expect(await until { model.edgesLink.outcome == .told })
+        let gate = Gate()
+        guest.behaviour = .parked(gate)
+        runtime.foreground()
+        #expect(await until { guest.requests.count == 2 })
+        // A second return is queued behind the first one's recheck, whose reply comes while the readings disagree:
+        // nothing can be stated at the hand-off, and the settle back to the shape that was told is the recheck.
+        runtime.foreground()
+        #expect(model.edgesLink.again)
+        var unsettled = island
+        unsettled.cornersWindow = nil
+        model.screen = unsettled
+        gate.open()
+        #expect(await until { model.edgesLink.sending == nil })
+        await settled(model, guest)
+        #expect(guest.requests.count == 2, "nothing could be stated at the hand-off")
+        model.screen = island
+        #expect(await until { guest.requests.count == 3 }, "the second return is rechecked")
+        runtime.end()
+    }
+
+    /// The island's screen with a strip of another height under its safe area: a bigger shape or a smaller one.
+    private func island(strip: CGFloat) -> ScreenReading {
+        let size = CGSize(width: 402, height: 874)
+        return ScreenReading(
+            device: .phone, window: CGRect(origin: .zero, size: size),
+            safeArea: CGRect(x: 0, y: 62, width: 402, height: size.height - 62 - strip),
+            corners: .uniform(62), cornersWindow: size, model: "iPhone19,2", nativeScale: 3)
+    }
+
+    @Test func aShapeQueuedBehindAnExchangeIsNotToldUntilItIsSent() async throws {
+        // The shape settles while the re-check of the one before runs, whose reply comes while the readings
+        // disagree: nothing is sent for it, so it is stated when it settles again. The same for a bigger shape and
+        // for a smaller one that the first covers.
+        for (first, second) in [(CGFloat(34), CGFloat(24)), (24, 34)] {
+            let guest = FakeShell()
+            let model = model(screen: island(strip: first))
+            let runtime = runtime(for: model, guest: guest, settle: .milliseconds(40))
+            runtime.begin()
+            runtime.androidIsUp()
+            #expect(await until { model.edgesLink.outcome == .told })
+            let gate = Gate()
+            guest.behaviour = .parked(gate)
+            runtime.foreground()
+            #expect(await until { guest.requests.count == 2 })
+            model.screen = island(strip: second)
+            let need = try #require(model.edgesNeed).payload
+            #expect(need != guest.requests.first?.payload, "\(first) then \(second)")
+            #expect(await until { model.edgesLink.again })
+            var unsettled = island(strip: second)
+            unsettled.cornersWindow = nil
+            model.screen = unsettled
+            gate.open()
+            #expect(await until { model.edgesLink.sending == nil })
+            await settled(model, guest)
+            #expect(guest.requests.count == 2, "no need at the hand-off: nothing is sent")
+            model.screen = island(strip: second)
+            #expect(await until { guest.requests.count == 3 }, "\(first) then \(second)")
+            #expect(guest.requests.dropFirst(2).first?.payload == need)
+            await settled(model, guest)
+            #expect(model.edgesLink.outcome == .told && model.edgesLink.covered(need))
+            runtime.end()
+        }
+    }
+
+    /// The island's screen with its readings disagreeing: no shape is needed.
+    private func unsettledIsland(strip: CGFloat) -> ScreenReading {
+        var reading = island(strip: strip)
+        reading.cornersWindow = nil
+        return reading
+    }
+
+    @Test func aSettleQueuedBehindARecheckOwesTheShapeSentBeforeWhenTheSceneSettlesBackOnIt() async throws {
+        // The 24 pt strip's shape is told and a return rechecks it. The scene settles on the 34 pt strip's, which the
+        // first does not cover (what was held is forgotten): it is queued. The recheck's reply comes while the
+        // readings disagree, so nothing is sent for the queued one. The scene settling back on the first shape is
+        // the check owed since the queued settle, not a shape that was served.
+        let guest = FakeShell()
+        let model = model(screen: island(strip: 24))
+        let runtime = runtime(for: model, guest: guest, settle: .milliseconds(40))
+        runtime.begin()
+        runtime.androidIsUp()
+        #expect(await until { model.edgesLink.outcome == .told })
+        let first = try #require(model.edgesNeed).payload
+        let gate = Gate()
+        guest.behaviour = .parked(gate)
+        runtime.foreground()
+        #expect(await until { guest.requests.count == 2 })
+        model.screen = island(strip: 34)
+        #expect(await until { model.edgesLink.again })
+        #expect(model.edgesLink.held == nil, "the first shape does not cover the second")
+        model.screen = unsettledIsland(strip: 34)
+        gate.open()
+        #expect(await until { model.edgesLink.sending == nil })
+        await settled(model, guest)
+        #expect(guest.requests.count == 2, "no need at the hand-off: nothing is sent")
+        model.screen = island(strip: 24)
+        #expect(await until { guest.requests.count == 3 })
+        await settled(model, guest)
+        #expect(guest.requests.dropFirst(2).first?.payload == first)
+        #expect(model.edgesLink.outcome == .told && model.edgesLink.covered(first))
+        #expect(model.guestAreaKind == .whole)
+        runtime.end()
+    }
+
+    @Test func aSmallerSettleQueuedBehindARecheckOwesACheckWhenTheSceneSettlesBackOnTheShapeSentBefore() async throws {
+        // The covered order: the 34 pt strip's shape is told and rechecked, the scene settles on the 24 pt strip's,
+        // which it covers (what was held is kept) and which is queued; the reply finds no need; the scene settles
+        // back. Whole screen stands on what the recheck sampled, so the check after the queued settle is owed.
+        let guest = FakeShell()
+        let model = model(screen: island(strip: 34))
+        let runtime = runtime(for: model, guest: guest, settle: .milliseconds(40))
+        runtime.begin()
+        runtime.androidIsUp()
+        #expect(await until { model.edgesLink.outcome == .told })
+        let first = try #require(model.edgesNeed).payload
+        let gate = Gate()
+        guest.behaviour = .parked(gate)
+        runtime.foreground()
+        #expect(await until { guest.requests.count == 2 })
+        model.screen = island(strip: 24)
+        #expect(await until { model.edgesLink.again })
+        #expect(model.edgesLink.held == first, "the first shape covers the second")
+        model.screen = unsettledIsland(strip: 24)
+        gate.open()
+        #expect(await until { model.edgesLink.sending == nil })
+        await settled(model, guest)
+        #expect(guest.requests.count == 2, "no need at the hand-off: nothing is sent")
+        model.screen = island(strip: 34)
+        #expect(await until { guest.requests.count == 3 }, "an exchange after the queued settle")
+        await settled(model, guest)
+        #expect(guest.requests.dropFirst(2).first?.payload == first)
+        #expect(model.edgesLink.outcome == .told && model.edgesLink.covered(first))
+        #expect(model.guestAreaKind == .whole)
+        runtime.end()
+    }
+
+    @Test func aSettleOnTheShapeThatCoversWhatRunsOwesTheShapeThatRanWhenTheSceneSettlesBackOnIt() async throws {
+        // No return: the 34 pt strip's shape is told, the scene settles on the 24 pt strip's and it is sent; while
+        // it runs the scene settles on the 34 pt strip's again, which what runs does not cover (what was held is
+        // forgotten). The reply comes while the readings disagree, and the scene settles back on the 24 pt strip's.
+        let guest = FakeShell()
+        let model = model(screen: island(strip: 34))
+        let runtime = runtime(for: model, guest: guest, settle: .milliseconds(40))
+        runtime.begin()
+        runtime.androidIsUp()
+        #expect(await until { model.edgesLink.outcome == .told })
+        let gate = Gate()
+        guest.behaviour = .parked(gate)
+        model.screen = island(strip: 24)
+        #expect(await until { guest.requests.count == 2 })
+        let second = try #require(model.edgesNeed).payload
+        model.screen = island(strip: 34)
+        #expect(await until { model.edgesLink.again })
+        #expect(model.edgesLink.held == nil, "what runs does not cover the need")
+        model.screen = unsettledIsland(strip: 34)
+        gate.open()
+        #expect(await until { model.edgesLink.sending == nil })
+        await settled(model, guest)
+        #expect(guest.requests.count == 2, "no need at the hand-off: nothing is sent")
+        model.screen = island(strip: 24)
+        #expect(await until { guest.requests.count == 3 })
+        await settled(model, guest)
+        #expect(guest.requests.dropFirst(2).first?.payload == second)
+        #expect(model.edgesLink.outcome == .told && model.edgesLink.covered(second))
+        #expect(model.guestAreaKind == .whole)
+        runtime.end()
+    }
+
+    @Test func aSettleWithNoNeedQueuedBehindTheBootExchangeOwesTheShapeWhenTheSceneSettlesBackOnIt() async throws {
+        // The boot's exchange runs while the readings disagree for a whole settle: the settle finds no need and
+        // queues behind the exchange, whose success is then overtaken and raises nothing. The scene settling back on
+        // the shape that was sent is the check owed since that settle, not a shape that was served.
+        let guest = FakeShell()
+        let model = model(screen: island(strip: 24))
+        let runtime = runtime(for: model, guest: guest, settle: .milliseconds(40))
+        let gate = Gate()
+        guest.behaviour = .parked(gate)
+        runtime.begin()
+        runtime.androidIsUp()
+        #expect(await until { guest.requests.count == 1 })
+        let need = try #require(model.edgesNeed).payload
+        model.screen = unsettledIsland(strip: 24)
+        #expect(await until { model.edgesLink.again }, "the settle with no need queued behind the exchange")
+        gate.open()
+        #expect(await until { model.edgesLink.sending == nil })
+        await settled(model, guest)
+        #expect(guest.requests.count == 1, "no need at the hand-off: nothing is sent")
+        #expect(model.edgesLink.outcome == .none && model.guestAreaKind == .safe, "an overtaken answer raises nothing")
+        model.screen = island(strip: 24)
+        #expect(await until { guest.requests.count == 2 })
+        await settled(model, guest)
+        #expect(guest.requests.dropFirst().first?.payload == need)
+        #expect(model.edgesLink.outcome == .told && model.edgesLink.covered(need))
+        #expect(model.guestAreaKind == .whole)
+        runtime.end()
+    }
+
+    @Test func aNoticeIsClearedWhenAReturnIsAnsweredAfterASettleWithNoNeedQueuedBehindIt() async throws {
+        // After an announced failure a return sends the shape again, and a settle with no need queues behind it, so
+        // that its success is overtaken and leaves the outcome failed. The settle back on the shape sent is the check
+        // owed, and its answer takes the notice away.
+        let guest = FakeShell()
+        guest.behaviour = .notWritten
+        let model = model(screen: island(strip: 24))
+        let runtime = runtime(for: model, guest: guest, settle: .milliseconds(40))
+        runtime.begin()
+        runtime.androidIsUp()
+        #expect(await until { model.edgesNoticeShowing })
+        let need = try #require(model.edgesNeed).payload
+        let gate = Gate()
+        guest.behaviour = .parked(gate)
+        runtime.foreground()
+        #expect(await until { guest.requests.count == 2 })
+        model.screen = unsettledIsland(strip: 24)
+        #expect(await until { model.edgesLink.again }, "the settle with no need queued behind the return's exchange")
+        gate.open()
+        #expect(await until { model.edgesLink.sending == nil })
+        await settled(model, guest)
+        #expect(guest.requests.count == 2, "no need at the hand-off: nothing is sent")
+        #expect(model.edgesLink.outcome == .failed && model.edgesNoticeShowing, "an overtaken answer clears nothing")
+        model.screen = island(strip: 24)
+        #expect(await until { guest.requests.count == 3 })
+        await settled(model, guest)
+        #expect(guest.requests.dropFirst(2).first?.payload == need)
+        #expect(model.edgesLink.outcome == .told && !model.edgesNoticeShowing)
+        #expect(model.guestAreaKind == .whole)
+        runtime.end()
+    }
+
+    // MARK: The scene while it changes
+
+    /// The waits of the settle, which a test ends one at a time.
+    @MainActor final class Timers {
+        var pending: [CheckedContinuation<Void, Never>] = []
+        func end() { while !pending.isEmpty { pending.removeFirst().resume() } }
+    }
+
+    @Test func aChangeAndItsUndoInsideTheSettleRestartTheQuietInterval() async throws {
+        let guest = FakeShell()
+        let model = model(screen: pad(corners: 32), area: .whole)
+        let runtime = runtime(for: model, guest: guest)
+        let timers = Timers()
+        runtime.sleep = { _ in await withCheckedContinuation { timers.pending.append($0) } }
+        runtime.begin()
+        runtime.androidIsUp()
+        #expect(await until { model.edgesLink.outcome == .told })
+        // B, then C and B again before the wait that B started ends: the readings agree with those that began it,
+        // and are not quiet.
+        model.screen = pad(corners: 40)
+        #expect(await until { timers.pending.count == 1 })
+        model.screen = pad(corners: 48)
+        model.screen = pad(corners: 40)
+        timers.pending.removeFirst().resume()
+        #expect(await until { timers.pending.count == 1 }, "another quiet interval is waited")
+        #expect(guest.requests.count == 1, "nothing is sent before it ends")
+        timers.pending.removeFirst().resume()
+        #expect(await until { guest.requests.count == 2 })
+        #expect(guest.requests[1].payload == model.edgesNeed?.payload)
+        runtime.end()
+        timers.end()
+    }
+
+    @Test func aChangeOfTheBottomDeferralAfterTheFirstShapeIsStatedLikeAnyChangeOfTheScene() async throws {
+        // The runtime watches the scene before it has a screen: what it needs is read again from every input.
+        let guest = FakeShell()
+        let model = model(screen: nil)
+        model.sessionDefersBottomEdge = false
+        let runtime = runtime(for: model, guest: guest)
+        runtime.begin()
+        runtime.androidIsUp()
+        model.screen = ScreenFixtures.island()
+        #expect(await until { model.edgesLink.outcome == .told })
+        let first = try #require(model.edgesNeed).payload
+        model.sessionDefersBottomEdge = true
+        let second = try #require(model.edgesNeed).payload
+        #expect(first != second)
+        #expect(await until { guest.requests.count == 2 }, "the shape of the new deferral is stated")
+        #expect(guest.requests.dropFirst().first?.payload == second)
+        runtime.end()
+    }
+
+    @Test func aChangeOfTheBottomDeferralInsideTheSettleOfTheFirstShapeRestartsTheQuietInterval() async throws {
+        let guest = FakeShell()
+        let model = model(screen: nil)
+        model.sessionDefersBottomEdge = false
+        let runtime = runtime(for: model, guest: guest)
+        let timers = Timers()
+        runtime.sleep = { _ in await withCheckedContinuation { timers.pending.append($0) } }
+        runtime.begin()
+        runtime.androidIsUp()
+        model.screen = ScreenFixtures.island()
+        #expect(await until { timers.pending.count == 1 })
+        model.sessionDefersBottomEdge = true
+        timers.pending.removeFirst().resume()
+        #expect(await until({ timers.pending.count == 1 }, for: .seconds(2)), "another quiet interval is waited")
+        #expect(guest.requests.isEmpty, "nothing is sent at the first expiry")
+        timers.pending.removeFirst().resume()
+        #expect(await until { guest.requests.count == 1 })
+        #expect(guest.requests.first?.payload == model.edgesNeed?.payload)
+        runtime.end()
+        timers.end()
+    }
+
+    @Test func aTriggerWhileTheReadingsDisagreeStatesNothingAndTheSettleStatesTheNeed() async throws {
+        let guest = FakeShell()
+        var reading = ScreenFixtures.island()
+        reading.cornersWindow = CGSize(width: 874, height: 402)
+        let model = model(screen: reading)
+        let runtime = runtime(for: model, guest: guest)
+        #expect(model.edgesNeed == nil)
+        runtime.begin()
+        runtime.androidIsUp()
+        runtime.foreground()
+        await settled(model, guest)
+        #expect(guest.requests.isEmpty && model.guestArea == nil, "Android is up and no shape is needed yet")
+        model.screen = ScreenFixtures.island()
+        #expect(await until { model.guestArea != nil })
+        #expect(guest.requests.count == 1 && guest.requests[0].payload == model.edgesNeed?.payload)
+    }
+
+    @Test func theCoverSequenceFollowsTheFoldAndTheGuestKeepsWhatItWasToldMeanwhile() async throws {
+        let guest = FakeShell()
+        let model = model(screen: ScreenFixtures.cover(), area: .whole)
+        let runtime = runtime(for: model, guest: guest)
+        let coverFold = try #require(ScreenFixtures.cover().fold)
+        let safe = try #require(model.sessionPlan).guest
+        runtime.begin()
+        runtime.androidIsUp()
+        // The cover: the camera's column is told, then the guest takes the whole cover.
+        #expect(await until { model.edgesLink.outcome == .told })
+        let whole = try #require(SessionPlan(coverFold, area: .whole, housingCovered: true)).guest
+        #expect(model.sessionPlan?.guest == whole && whole != safe)
+        // The phone opens: the inner display has no housing, and its area is Extend to bottom's, which the guest
+        // takes at once, as Android has been told before; the shape the display needs is stated all the same.
+        let gate = Gate()
+        guest.behaviour = .parked(gate)
+        let innerFold = try #require(ScreenFixtures.inner().fold)
+        let inner = try #require(SessionPlan(innerFold, area: .bottom, housingCovered: false)).guest
+        let innerSafe = try #require(SessionPlan(innerFold, area: .safeArea, housingCovered: false)).guest
+        model.fold = innerFold
+        model.screen = ScreenFixtures.inner()
+        #expect(await until { guest.requests.count == 2 })
+        #expect(model.sessionPlan?.guest == inner && inner != innerSafe, "the inner display's area while its shape is stated")
+        gate.open()
+        await settled(model, guest)
+        #expect(guest.requests.count == 2 && model.edgesLink.outcome == .told)
+        #expect(model.sessionPlan?.guest == inner && !model.edgesNoticeShowing)
+    }
+}

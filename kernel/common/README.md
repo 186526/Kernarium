@@ -181,8 +181,13 @@ it. The bridge fields used below are defined by the comments in
   host-visible blobs use it, and Android's Venus Vulkan HAL needs it.
 - Guest RAM is committed on demand: every chunk of the anonymous root starts
   released, the allocator commits a chunk when it first hands out a page of it,
-  and free-page reporting releases whole reported chunks. Physical iOS wires
-  only committed chunks. `page_cache_trim` reclaims inactive page cache above a
+  and free-page reporting releases whole reported chunks. No page of a chunk
+  reaches its caller before the host's commit of the chunk returns, a commit
+  stops at the end of RAM, and a release the host refuses leaves its range to
+  be committed again before use (`guest-ram-commit-order`). An allocation that
+  must not wait can still wait for the host to commit the chunk of the page it
+  took, since the commit holds a lock. Physical iOS wires only committed
+  chunks. `page_cache_trim` reclaims inactive page cache above a
   floor (`page_cache_trim.floor_mb`, by default 1/32 of RAM) and only when the
   host asks: the console's `trim on` and `trim off` start and stop periodic
   passes, which back off while what they reclaimed is read back, and `trim once`

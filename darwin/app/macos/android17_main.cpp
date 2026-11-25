@@ -439,9 +439,21 @@ std::vector<std::string> boot_command_line(
 
 /* What the identity file did, without the values: they are the installation's
  * own and this host message carries neither. */
-void announce_identity(uml::android::IdentityOutcome outcome)
+void announce_identity(const uml::android::ResolvedIdentity &resolved)
 {
-	switch (outcome) {
+	/* The Bluetooth values are the application's controller's: the launcher
+	 * has none and says only what became of them. */
+	if (resolved.outcome == uml::android::IdentityOutcome::kept &&
+	    resolved.bluetoothOutcome == uml::android::BluetoothOutcome::created)
+		std::fputs("Android: made the installation's Bluetooth values\n",
+			   stderr);
+	else if (resolved.outcome != uml::android::IdentityOutcome::unsaved &&
+		 resolved.bluetoothOutcome ==
+			 uml::android::BluetoothOutcome::unsaved)
+		std::fputs("Android: the Bluetooth values cannot be kept; this "
+			   "start uses values it will not keep\n",
+			   stderr);
+	switch (resolved.outcome) {
 	case uml::android::IdentityOutcome::created:
 		std::fputs("Android: made the installation's identity\n", stderr);
 		break;
@@ -529,11 +541,13 @@ int main(int argc, char *argv[], char *envp[])
 					release / uml::android::releaseLayout),
 				data_disk, options.data_gib,
 				{.file = options.identity_file,
-				 .stated = {options.serial, std::nullopt}});
+				 .stated = {options.serial, std::nullopt},
+				 .images = {release / uml::android::releaseSystemDisk,
+					    release / uml::android::releaseRootBootImage}});
 			const auto &prepared_disk = installation.disk;
 			const auto &resolved = installation.identity;
 			announce_data_disk(prepared_disk, options.data_gib);
-			announce_identity(resolved.outcome);
+			announce_identity(resolved);
 			if (resolved.identity.ethernetMac)
 				options.forwarded.emplace_back(
 					std::string{net_mac_option} +

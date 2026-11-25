@@ -159,6 +159,14 @@ phase may fail. A phase with too few judged holds, and a host so busy that an
 echo without a hold is already slow, fail the run. The library is test support
 and nothing in the product loads it.
 
+`guest-ram-commit-order` checks the order of the guest's commits of RAM to the
+host: its runner inserts a library into the launcher that delays each commit
+and, from Darwin's page state, finds a page written before the commit that
+covers it returned, while every vCPU allocates memory the guest has released.
+The same run requires that no commit names memory past the end of a guest RAM
+that is not a whole number of chunks. The library is test support and nothing
+in the product loads it.
+
 ## Integration prerequisites and workflows
 
 Integration needs four local inputs: the accepted kernel bundle below
@@ -352,7 +360,18 @@ fake guests and players, the haptics wire against the golden frames in
 `tests/unit/andarium/fixtures`, which the guest's vibrator, thermal and gamepad
 relay test against too; the game controllers' wire against that directory's
 gamepad frames, each family's reports read back through a test-only HID
-descriptor parser, and the stream and session on a fake relay; the session
+descriptor parser, and the stream and session on a fake relay; the Bluetooth
+controller (`Bluetooth*Tests`): its stream's wire against that directory's
+Bluetooth frames, the answer of every HCI command it handles (and that the
+Supported Commands bitmap lists exactly those), its event masks, accept list,
+connections, credits and advertising reports on a scripted layer below it, the
+layer's contract (a layer that calls back from inside its own calls, stale
+attempts, back-pressure), each bound of `BluetoothLimits` exceeded and each
+violation's close, its memory ceiling with every bound full, and seeded runs
+of random frames, of a stack-like guest against a radio that keeps the
+contract and one that calls back from inside its calls, and of hostile bytes
+against a layer that breaks the contract, none of which may trap or break an
+invariant; the session
 record's stall, network, storage and camera slots (a camera's mounting and
 connection lines and its failed stills) against the golden slots there, which
 `runtime-stall-record` and `runtime-session-record` check the runtime's writers
@@ -405,7 +424,19 @@ a stream that ends, stalls or fails a write, the stack's death), system image st
 screenshot script, the String Catalogs' check and their sync with the
 compiler's extraction ([the gate after a build](../Andarium/README.md#languages)),
 and `kernarium-host-features` (unit) the table of host features the boot
-request carries to an Android guest (the high-refresh bit included), and
+request carries to an Android guest (the high-refresh and Bluetooth bits
+included, and that no argument carries an identity value), and
+`android-installation-identity` and `kernarium-identity` (unit) the installation
+identity: the formats of its serial number, eth0 address and Bluetooth address
+and salt, the identity file as every earlier build reads it (never changed for
+the Bluetooth values, also through a start of the build before it and a write
+cut short in a child process), the Bluetooth file beside it that is named after
+its identity file, bound to its serial number and made again when it is absent,
+damaged or another installation's, that a file at that name which is not a small
+regular file is never replaced and that a start whose identity or Bluetooth file
+is a selected disk or image is refused, and that the guest is given nothing but
+the serial number and eth0's address, on a synthetic source and under the
+installation's lock, and
 `kernarium-aot-release` (unit) the boot request's word that keeps the
 ahead-of-time component out of a launch and the release argument a start then
 gives the emulator. The 120 Hz
@@ -618,7 +649,9 @@ harness launch, which hides it. No test attaches, scans for or pairs a real
 controller: the game controller tests use software controllers and the
 system's virtual controller (which needs the host's window) against a fake
 relay, and the package's test-only `andarium-gamepad-probe` plays a script to a
-TCP port, where the macOS launcher's `--vsock-forward` reaches a guest's relay.
+TCP port, where the macOS launcher's `--vsock-forward` reaches a guest's relay;
+its `andarium-bluetooth-probe` runs the Bluetooth controller, with no radio
+behind it, against the port that reaches the guest's Bluetooth stream.
 The script and the guest end of the wire are the package's
 `AndariumCoreTestSupport` target, which only the package's tests, the probe
 and `AndariumTests` link, and the test bundle carries in its own Frameworks
@@ -748,25 +781,75 @@ The folding iPhone's layout ([devices](../Andarium/README.md#devices)) is
 `andarium-core`'s `FoldLayoutTests`, one test per pose of the iPhone Duo,
 the cover in both turns included. `FoldSessionHostingTests` puts the real scene
 root in a window of each pose's size through the reader's stub, so it runs on
-every Simulator: the guest's frame with Home's "Whole screen" on and off, on
+every Simulator: the guest's frame under each choice of Home's "Screen area", on
 the cover and the inner display, nothing of
 Andarium's on the fold, the keys (dragged as low as they go), the statistics
 and a notice inside the safe area whatever the guest takes, the guest above the
 strip in Recovery and in a window, the guest kept and resized once where its
-shape changes and once when the switch's value changes during a run, Home's
-Resolution following the switch turned through its row, and the rotation
+shape changes and once when the choice changes during a run, Home's
+Resolution following the choice picked in its sheet, and the rotation
 rule. `TheRealDisplay` reads the iPhone Duo Simulator's own display in the pose
 a harness put it in (`TEST_RUNNER_ANDARIUM_FOLD_POSE`; a harness outside the
 repository poses the Simulator, which no Xcode control does) and checks nothing
 without it. The preview UI tests of the side keys read the same variable: the
 cover and the standing deck (`turned-book`) hold the keys in an always open rail,
 every other pose and device on an edge, and a Duo run without it skips what
-depends on the layout. `WholeScreenSwitchTests` check that Home's row is there only
-where the display folds, after Resolution and with a machine to start, and that
-VoiceOver reaches it as its one switch; `WholeScreenUITests`
-(`AndariumPreviewUITests`) read the same in the preview's accessibility tree:
-the iPhone Duo Simulator runs the tests of the row and any other device runs
-the one that finds none.
+depends on the layout. `ScreenAreaSheetTests` check that Home's row is there on every device that
+has something to gain (not on a Mac, a Vision Pro or a home-button phone),
+with and without the helper, after Resolution and with a machine to start, that
+VoiceOver reads it as Resolution's row with its Change, and that its sheet
+lists three choices on a display with a housing (the whole screen dimmed
+without the helper) and two on one without, saves only a changed tick, and
+leaves a value the display only projects as it was; `ScreenAreaUITests`
+(`AndariumPreviewUITests`) read the same in the preview's accessibility tree
+(`-displayEdges 1` gives the mock system the helper, `-screenArea` the choice
+of a harness's launch).
+
+The screen area with the cutouts told to Android
+([The screen area](../Andarium/README.md#the-screen-area)) is tested in four
+places. `andarium-core` has the rules: `EdgesProtocolTests` read the golden
+vectors (`tests/unit/andarium/fixtures/edges-golden.txt`, which the image's own
+JVM test reads too) and require every request, body, digest and answer to parse
+and encode to the same bytes, and every shape the host can make to pass the
+helper's rules at every resolution; `GuestEdgesTests` the shapes and layouts of
+each device class from the Simulator's readings, the housing table, the
+estimate's stated error and the settled-reading rule; `EdgesLinkTests` each
+event of the exchange's state in each state, the classification of a reply, what
+Android is taken to hold, who may answer and the counter's wrap;
+`EdgesAreaRuleTests` the area and the notice for every combination;
+`EdgesLinkSearchTests` a search of every order of the events (a fold or a
+turn, a scene need that changes between a shape and one it covers, a trigger, an
+answer that is late, repeated, of another id or boot, lost or refused without
+the shape's digest, a restart, the person dismissing the notice) through the real
+`EdgesLink` and `EdgesAreaRule`, which checks that the guest takes more than the
+safe area only while Android holds what covers the need (after an outside loss
+of what it holds, the Whole screen that stood at the next trigger may stand
+until the check after it is answered, and is not raised again meanwhile), that
+the notice follows the outcome, and that every order converges. Its reduced
+size runs with the suite; the full size is opt-in
+(`ANDARIUM_EDGES_SEARCH=full`, a minute optimised:
+`swift test -c release -Xswiftc -enable-testing`); `FoldLayoutTests`
+the cover's guest once its camera is told. `EdgesRuntimeTests` (hosted) run
+`EdgesRuntime` over a guest shell that answers as the helper does: the first
+exchange and what the layout does at each point, the one follow-up, a restart
+during an exchange and a boot begun in the turn of another, a return to the
+foreground (also while the readings disagree, or queued behind an exchange), a
+burst of changes and a change undone inside the settle (also a change of the
+gesture deferral before the first screen's settle ends), what the link was sent
+against what was merely seen or queued, a failure and its notice, a release
+with no helper and the end of a run (no shell call after it), a trigger while the
+readings disagree, and the folding phone's cover and inner display.
+`HousingTableDriftTests` (hosted,
+`TEST_RUNNER_ANDARIUM_HOUSING_DRIFT=1`) read the Mac's CoreSimulator device
+types and the running Simulator's own `_exclusionArea`: the notch rows are
+regenerated, every island model of the device types needs a row, and the
+running Simulator's island row is checked, so each island model's Simulator
+checks its own row. The opt-in `EdgesGuestTests`
+(`TEST_RUNNER_ANDARIUM_EDGES_TESTS=1`,
+`TEST_RUNNER_ANDARIUM_GUEST_INSTANCE=edges`) need a release whose manifest names
+the helper, which the accepted release does not yet: they check the guest's
+rectangle from its start through the first answer, told and untold, and the
+cutout the framework reports against the request.
 
 The opt-in suites each need a `TEST_RUNNER_ANDARIUM_*` switch that the suite's
 header names: rotation, motion compatibility, power-off and over-vsock,
@@ -1423,7 +1506,10 @@ instances and check the setup wizard's flow and end state, the product's adb
 defaults, that the command Andarium's bug report sends for the guest's
 `/proc` counters (`GuestProcFiles`, its one source) reads each file or says why
 not, and that each instance's guest reports its own serial number and eth0
-address, kept across a reboot and a new launch
+address, kept across a reboot and a new launch, from an identity file of the
+three members of schema 1 beside a Bluetooth file whose address and salt the
+guest's command line never carries, and that an installation without the
+Bluetooth file gets one and keeps its identity file
 (`android-installation-identity-image` registers when
 `UML_ANDROID_INSTALLATION_IDENTITY_IMAGE_RELEASE` names a release built with the
 overlay and also checks wlan0's derived address, the Wi-Fi lease, that eth0 and
