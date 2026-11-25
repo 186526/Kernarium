@@ -1987,6 +1987,7 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                           safe_mode_variant: str | None = None,
                           oldswitch_variant: str | None = None,
                           appshell_variant: str | None = None,
+                          mediacmd_variant: str | None = None,
                           icons_variant: str | None = None,
                           wallpaper_variant: str | None = None,
                           cas_hal_variant: str | None = None,
@@ -2787,6 +2788,36 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                     archive.writestr("SYSTEM_EXT/framework/kernarium_apps.jar", b"not a jar")
                 elif appshell_variant != "missing-jar":
                     archive.writestr("SYSTEM_EXT/framework/kernarium_apps.jar", apps_jar.getvalue())
+                # The media reader of the Lock Screen's Now Playing: the tracked wrapper script, and a jar whose
+                # code holds the command's class.
+                media_wrapper = (verifier.parents[1] / "overlay/media_bridge/kernarium_media").read_text()
+                for variant, (old_text, new_text) in {
+                    "wrapper-no-classpath": ("export CLASSPATH=$base/framework/kernarium_media.jar\n", ""),
+                    "wrapper-wrong-jar": ("framework/kernarium_media.jar", "framework/other.jar"),
+                    "wrapper-wrong-class": ("com.kernarium.media.Main", "com.kernarium.media.Other"),
+                    "wrapper-no-exec": ("exec app_process", "app_process"),
+                    "wrapper-system-base": ("base=/system_ext", "base=/system"),
+                }.items():
+                    if mediacmd_variant == variant:
+                        if old_text not in media_wrapper:
+                            fail(f"the media reader's wrapper lacks '{old_text}' for the {variant} variant")
+                        media_wrapper = media_wrapper.replace(old_text, new_text)
+                if mediacmd_variant != "missing-wrapper":
+                    archive.writestr("SYSTEM_EXT/bin/kernarium_media", media_wrapper)
+                media_jar = io.BytesIO()
+                with zipfile.ZipFile(media_jar, "w") as jar:
+                    jar.writestr("META-INF/MANIFEST.MF", "Manifest-Version: 1.0\n")
+                    if mediacmd_variant != "jar-stripped":
+                        jar.writestr(
+                            "classes.dex",
+                            b"dex\n035\0"
+                            + (b"Lcom/kernarium/media/Other;" if mediacmd_variant == "jar-without-class"
+                               else b"Lcom/kernarium/media/Main;"),
+                        )
+                if mediacmd_variant == "jar-not-zip":
+                    archive.writestr("SYSTEM_EXT/framework/kernarium_media.jar", b"not a jar")
+                elif mediacmd_variant != "missing-jar":
+                    archive.writestr("SYSTEM_EXT/framework/kernarium_media.jar", media_jar.getvalue())
                 # The device configuration of the host's keyboard and mouse: the tracked files.
                 for name, destination in input_device_files.items():
                     archive.writestr(destination, (verifier.parents[1] / "overlay/input" / name).read_text())
@@ -7216,6 +7247,26 @@ def verify_target_files_fixtures(verifier: Path) -> None:
              "holds code without the class com.kernarium.apps.Main"),
             ("apps-command-jar-stripped", {"appshell_variant": "jar-stripped"},
              "kernarium_apps.jar has no classes.dex and no preoptimized odex and vdex"),
+            ("media-command-missing-wrapper", {"mediacmd_variant": "missing-wrapper"},
+             "required entries are missing: .*SYSTEM_EXT/bin/kernarium_media"),
+            ("media-command-missing-jar", {"mediacmd_variant": "missing-jar"},
+             "required entries are missing: .*SYSTEM_EXT/framework/kernarium_media.jar"),
+            ("media-command-wrapper-no-classpath", {"mediacmd_variant": "wrapper-no-classpath"},
+             "kernarium_media does not contain 'CLASSPATH=.base/framework/kernarium_media.jar'"),
+            ("media-command-wrapper-wrong-jar", {"mediacmd_variant": "wrapper-wrong-jar"},
+             "kernarium_media does not contain 'CLASSPATH=.base/framework/kernarium_media.jar'"),
+            ("media-command-wrapper-wrong-class", {"mediacmd_variant": "wrapper-wrong-class"},
+             "kernarium_media does not contain 'exec app_process .base/bin com.kernarium.media.Main'"),
+            ("media-command-wrapper-no-exec", {"mediacmd_variant": "wrapper-no-exec"},
+             "kernarium_media does not contain 'exec app_process"),
+            ("media-command-wrapper-system-base", {"mediacmd_variant": "wrapper-system-base"},
+             "kernarium_media does not contain 'base=/system_ext'"),
+            ("media-command-jar-not-zip", {"mediacmd_variant": "jar-not-zip"},
+             "kernarium_media.jar is not a readable jar"),
+            ("media-command-jar-without-class", {"mediacmd_variant": "jar-without-class"},
+             "holds code without the class com.kernarium.media.Main"),
+            ("media-command-jar-stripped", {"mediacmd_variant": "jar-stripped"},
+             "kernarium_media.jar has no classes.dex and no preoptimized odex and vdex"),
             ("edges-helper-missing", {"entries": {EDGES_APK_ENTRY: None}},
              "required entries are missing: .*SYSTEM_EXT/priv-app/KernariumEdges/KernariumEdges.apk"),
             ("edges-allowlist-missing", {"entries": {EDGES_ALLOWLIST_ENTRY: None}},
