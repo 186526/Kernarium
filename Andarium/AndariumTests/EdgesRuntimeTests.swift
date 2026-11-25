@@ -601,6 +601,67 @@ struct EdgesRuntimeTests {
         runtime.end()
     }
 
+    @Test func aSettleWithNoNeedQueuedBehindTheBootExchangeOwesTheShapeWhenTheSceneSettlesBackOnIt() async throws {
+        // The boot's exchange runs while the readings disagree for a whole settle: the settle finds no need and
+        // queues behind the exchange, whose success is then overtaken and raises nothing. The scene settling back on
+        // the shape that was sent is the check owed since that settle, not a shape that was served.
+        let guest = FakeShell()
+        let model = model(screen: island(strip: 24))
+        let runtime = runtime(for: model, guest: guest, settle: .milliseconds(40))
+        let gate = Gate()
+        guest.behaviour = .parked(gate)
+        runtime.begin()
+        runtime.androidIsUp()
+        #expect(await until { guest.requests.count == 1 })
+        let need = try #require(model.edgesNeed).payload
+        model.screen = unsettledIsland(strip: 24)
+        #expect(await until { model.edgesLink.again }, "the settle with no need queued behind the exchange")
+        gate.open()
+        #expect(await until { model.edgesLink.sending == nil })
+        await settled(model, guest)
+        #expect(guest.requests.count == 1, "no need at the hand-off: nothing is sent")
+        #expect(model.edgesLink.outcome == .none && model.guestAreaKind == .safe, "an overtaken answer raises nothing")
+        model.screen = island(strip: 24)
+        #expect(await until { guest.requests.count == 2 })
+        await settled(model, guest)
+        #expect(guest.requests.dropFirst().first?.payload == need)
+        #expect(model.edgesLink.outcome == .told && model.edgesLink.covered(need))
+        #expect(model.guestAreaKind == .whole)
+        runtime.end()
+    }
+
+    @Test func aNoticeIsClearedWhenAReturnIsAnsweredAfterASettleWithNoNeedQueuedBehindIt() async throws {
+        // After an announced failure a return sends the shape again, and a settle with no need queues behind it, so
+        // that its success is overtaken and leaves the outcome failed. The settle back on the shape sent is the check
+        // owed, and its answer takes the notice away.
+        let guest = FakeShell()
+        guest.behaviour = .notWritten
+        let model = model(screen: island(strip: 24))
+        let runtime = runtime(for: model, guest: guest, settle: .milliseconds(40))
+        runtime.begin()
+        runtime.androidIsUp()
+        #expect(await until { model.edgesNoticeShowing })
+        let need = try #require(model.edgesNeed).payload
+        let gate = Gate()
+        guest.behaviour = .parked(gate)
+        runtime.foreground()
+        #expect(await until { guest.requests.count == 2 })
+        model.screen = unsettledIsland(strip: 24)
+        #expect(await until { model.edgesLink.again }, "the settle with no need queued behind the return's exchange")
+        gate.open()
+        #expect(await until { model.edgesLink.sending == nil })
+        await settled(model, guest)
+        #expect(guest.requests.count == 2, "no need at the hand-off: nothing is sent")
+        #expect(model.edgesLink.outcome == .failed && model.edgesNoticeShowing, "an overtaken answer clears nothing")
+        model.screen = island(strip: 24)
+        #expect(await until { guest.requests.count == 3 })
+        await settled(model, guest)
+        #expect(guest.requests.dropFirst(2).first?.payload == need)
+        #expect(model.edgesLink.outcome == .told && !model.edgesNoticeShowing)
+        #expect(model.guestAreaKind == .whole)
+        runtime.end()
+    }
+
     // MARK: The scene while it changes
 
     /// The waits of the settle, which a test ends one at a time.

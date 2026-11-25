@@ -77,10 +77,11 @@ final class EdgesRuntime {
         trigger(model.edgesNeed?.payload)
     }
 
-    /// Hands a trigger to the link. One that sent nothing (no need while the readings disagree, or an exchange
-    /// already running) leaves nothing counted as told: a return still owes its recheck, and a shape queued behind
-    /// an exchange can make the link forget what it held and come to nothing when the reply finds no need. The
-    /// settle that follows then states its shape, even when it is the shape sent before.
+    /// Hands a trigger to the link; every trigger goes through here. One that sent nothing (no need while the
+    /// readings disagree, or an exchange already running) leaves nothing counted as told: a return still owes its
+    /// recheck, and a trigger queued behind an exchange makes its answer overtaken, which raises nothing, and can
+    /// make the link forget what it held. The settle that follows then states its shape, even when it is the
+    /// shape sent before.
     private func trigger(_ need: EdgesPayload?) {
         let ticket = link.trigger(need, makeID: makeID)
         if ticket == nil { lastTold = nil }
@@ -149,7 +150,7 @@ final class EdgesRuntime {
         }
         let window = model.screen?.window.size
         guard let payload = need?.payload else {
-            run(link.trigger(nil, makeID: makeID))
+            trigger(nil)
             return
         }
         if let lastTold, lastTold.need == payload, lastTold.window == window { return }
