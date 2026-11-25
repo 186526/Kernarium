@@ -74,10 +74,15 @@ final class EdgesRuntime {
     /// The application is in the foreground again: state it once more.
     func foreground() {
         guard running, let model, model.displayEdges >= 1 else { return }
-        let ticket = link.trigger(model.edgesNeed?.payload, makeID: makeID)
-        // A return that sent nothing (no need while the readings disagree, or a check already running) still owes
-        // its recheck: nothing counts as told until a request goes out, so the settle that follows states the shape
-        // even when it is the shape told before.
+        trigger(model.edgesNeed?.payload)
+    }
+
+    /// Hands a trigger to the link. One that sent nothing (no need while the readings disagree, or an exchange
+    /// already running) leaves nothing counted as told: a return still owes its recheck, and a shape queued behind
+    /// an exchange can make the link forget what it held and come to nothing when the reply finds no need. The
+    /// settle that follows then states its shape, even when it is the shape sent before.
+    private func trigger(_ need: EdgesPayload?) {
+        let ticket = link.trigger(need, makeID: makeID)
         if ticket == nil { lastTold = nil }
         run(ticket)
     }
@@ -148,7 +153,7 @@ final class EdgesRuntime {
             return
         }
         if let lastTold, lastTold.need == payload, lastTold.window == window { return }
-        run(link.trigger(payload, makeID: makeID))
+        trigger(payload)
     }
 
     // MARK: The exchange

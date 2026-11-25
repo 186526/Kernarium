@@ -497,6 +497,110 @@ struct EdgesRuntimeTests {
         }
     }
 
+    /// The island's screen with its readings disagreeing: no shape is needed.
+    private func unsettledIsland(strip: CGFloat) -> ScreenReading {
+        var reading = island(strip: strip)
+        reading.cornersWindow = nil
+        return reading
+    }
+
+    @Test func aSettleQueuedBehindARecheckOwesTheShapeSentBeforeWhenTheSceneSettlesBackOnIt() async throws {
+        // The 24 pt strip's shape is told and a return rechecks it. The scene settles on the 34 pt strip's, which the
+        // first does not cover (what was held is forgotten): it is queued. The recheck's reply comes while the
+        // readings disagree, so nothing is sent for the queued one. The scene settling back on the first shape is
+        // the check owed since the queued settle, not a shape that was served.
+        let guest = FakeShell()
+        let model = model(screen: island(strip: 24))
+        let runtime = runtime(for: model, guest: guest, settle: .milliseconds(40))
+        runtime.begin()
+        runtime.androidIsUp()
+        #expect(await until { model.edgesLink.outcome == .told })
+        let first = try #require(model.edgesNeed).payload
+        let gate = Gate()
+        guest.behaviour = .parked(gate)
+        runtime.foreground()
+        #expect(await until { guest.requests.count == 2 })
+        model.screen = island(strip: 34)
+        #expect(await until { model.edgesLink.again })
+        #expect(model.edgesLink.held == nil, "the first shape does not cover the second")
+        model.screen = unsettledIsland(strip: 34)
+        gate.open()
+        #expect(await until { model.edgesLink.sending == nil })
+        await settled(model, guest)
+        #expect(guest.requests.count == 2, "no need at the hand-off: nothing is sent")
+        model.screen = island(strip: 24)
+        #expect(await until { guest.requests.count == 3 })
+        await settled(model, guest)
+        #expect(guest.requests.dropFirst(2).first?.payload == first)
+        #expect(model.edgesLink.outcome == .told && model.edgesLink.covered(first))
+        #expect(model.guestAreaKind == .whole)
+        runtime.end()
+    }
+
+    @Test func aSmallerSettleQueuedBehindARecheckOwesACheckWhenTheSceneSettlesBackOnTheShapeSentBefore() async throws {
+        // The covered order: the 34 pt strip's shape is told and rechecked, the scene settles on the 24 pt strip's,
+        // which it covers (what was held is kept) and which is queued; the reply finds no need; the scene settles
+        // back. Whole screen stands on what the recheck sampled, so the check after the queued settle is owed.
+        let guest = FakeShell()
+        let model = model(screen: island(strip: 34))
+        let runtime = runtime(for: model, guest: guest, settle: .milliseconds(40))
+        runtime.begin()
+        runtime.androidIsUp()
+        #expect(await until { model.edgesLink.outcome == .told })
+        let first = try #require(model.edgesNeed).payload
+        let gate = Gate()
+        guest.behaviour = .parked(gate)
+        runtime.foreground()
+        #expect(await until { guest.requests.count == 2 })
+        model.screen = island(strip: 24)
+        #expect(await until { model.edgesLink.again })
+        #expect(model.edgesLink.held == first, "the first shape covers the second")
+        model.screen = unsettledIsland(strip: 24)
+        gate.open()
+        #expect(await until { model.edgesLink.sending == nil })
+        await settled(model, guest)
+        #expect(guest.requests.count == 2, "no need at the hand-off: nothing is sent")
+        model.screen = island(strip: 34)
+        #expect(await until { guest.requests.count == 3 }, "an exchange after the queued settle")
+        await settled(model, guest)
+        #expect(guest.requests.dropFirst(2).first?.payload == first)
+        #expect(model.edgesLink.outcome == .told && model.edgesLink.covered(first))
+        #expect(model.guestAreaKind == .whole)
+        runtime.end()
+    }
+
+    @Test func aSettleOnTheShapeThatCoversWhatRunsOwesTheShapeThatRanWhenTheSceneSettlesBackOnIt() async throws {
+        // No return: the 34 pt strip's shape is told, the scene settles on the 24 pt strip's and it is sent; while
+        // it runs the scene settles on the 34 pt strip's again, which what runs does not cover (what was held is
+        // forgotten). The reply comes while the readings disagree, and the scene settles back on the 24 pt strip's.
+        let guest = FakeShell()
+        let model = model(screen: island(strip: 34))
+        let runtime = runtime(for: model, guest: guest, settle: .milliseconds(40))
+        runtime.begin()
+        runtime.androidIsUp()
+        #expect(await until { model.edgesLink.outcome == .told })
+        let gate = Gate()
+        guest.behaviour = .parked(gate)
+        model.screen = island(strip: 24)
+        #expect(await until { guest.requests.count == 2 })
+        let second = try #require(model.edgesNeed).payload
+        model.screen = island(strip: 34)
+        #expect(await until { model.edgesLink.again })
+        #expect(model.edgesLink.held == nil, "what runs does not cover the need")
+        model.screen = unsettledIsland(strip: 34)
+        gate.open()
+        #expect(await until { model.edgesLink.sending == nil })
+        await settled(model, guest)
+        #expect(guest.requests.count == 2, "no need at the hand-off: nothing is sent")
+        model.screen = island(strip: 24)
+        #expect(await until { guest.requests.count == 3 })
+        await settled(model, guest)
+        #expect(guest.requests.dropFirst(2).first?.payload == second)
+        #expect(model.edgesLink.outcome == .told && model.edgesLink.covered(second))
+        #expect(model.guestAreaKind == .whole)
+        runtime.end()
+    }
+
     // MARK: The scene while it changes
 
     /// The waits of the settle, which a test ends one at a time.
