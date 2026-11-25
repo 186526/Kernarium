@@ -1366,11 +1366,12 @@ sets `ro.kernarium.media_bridge=1`, which the release manifest records as
   platform's own limit and the tool does not lower it: the runtime appends its own heap
   options after those that a wrapper passes, so a cap in the wrapper is not in force (a
   start with `-Xmx64m` still reserved the platform's 512 MiB, under its growth limit of
-  192 MiB), and the wrapper passes none. A flood of slices or bitmaps can therefore grow
-  the heap to that limit; an out-of-memory on one of the tool's binder threads is caught
-  and logged by the framework and does not end the tool, and the guest's low-memory
-  killer is the backstop. The process costs about 133 MB Rss, 44 MB Pss and 35 MB
-  private dirty while it runs.
+  192 MiB), and the wrapper passes none. A flood of slices can therefore grow the heap
+  to that limit, and an out-of-memory on one of the tool's binder threads is caught and
+  logged by the framework and does not end the tool. The pixels of a bitmap live in
+  native or shared memory that the Java heap limit does not bound, so that limit covers
+  the queue slices and not the pictures; the guest's low-memory killer covers both. The
+  process costs about 133 MB Rss, 44 MB Pss and 35 MB private dirty while it runs.
 - **Limits.** The rates are counted when a call begins, so a call to a session that
   returns late can let one more complete in a window than the limit says. A command
   that passed its check just before the tool recorded a refusal may still reach its

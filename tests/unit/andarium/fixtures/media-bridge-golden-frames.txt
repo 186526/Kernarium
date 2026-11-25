@@ -61,7 +61,8 @@
 #   frame layout                           the payload is exactly its fields: nothing missing, nothing after
 #   stream                                 HELLO first, once, naming the version that the host asked for
 # Rates. These are the tool's own limits, kept where they limit: at the write of a frame and at the call to a session,
-# by the tool's clock, counted from the end of the operation that they limit. The tool reads the platform and writes a
+# by the tool's clock. A NOW and an ARTWORK are counted from the end of their write; a read of the platform and a
+# command are counted when they begin. The tool reads the platform and writes a
 # NOW at most every 250 ms (four a second), and only when the host would learn something: a change of a field, or a
 # position more than 2 s from where the last NOW said it would be. It writes an ARTWORK at most once in 1000 ms and at
 # most 4194304 payload bytes in any 60 s, and only before the first NOW that names its id; the NOW of a picture that has
