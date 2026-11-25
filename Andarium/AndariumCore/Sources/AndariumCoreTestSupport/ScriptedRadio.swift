@@ -203,6 +203,9 @@ public final class ScriptedRadio: BluetoothRadio {
         var descriptor: Int?
     }
 
+    /// The latest operations kept for a peer of each kind: at most twice as many are held.
+    public static let historyLimit = 1024
+
     public weak var events: (any BluetoothRadioEvents)?
     public private(set) var calls: [Call] = []
     /// The calls that carry an operation, in order.
@@ -242,6 +245,12 @@ public final class ScriptedRadio: BluetoothRadio {
 
     public init(clock: @escaping () -> UInt64) {
         self.clock = clock
+    }
+
+    /// A test that asks for a great many operations does not make a history grow without bound, whatever it clears.
+    private static func trim(_ history: inout [RadioOperation]?) {
+        guard let count = history?.count, count > 2 * historyLimit else { return }
+        history?.removeFirst(count - historyLimit)
     }
 
     public func clearCalls() {
@@ -375,6 +384,7 @@ public final class ScriptedRadio: BluetoothRadio {
     public func connectOperations(_ key: PeerKey) -> [RadioOperation] { connectOperations[key] ?? [] }
     public func lastConnectOperation(_ key: PeerKey) -> RadioOperation? { connectOperations[key]?.last }
     public func lastDiscoveryOperation(_ key: PeerKey) -> RadioOperation? { discoveryOperations[key]?.last }
+    public func discoveryOperationCount(_ key: PeerKey) -> Int { discoveryOperations[key]?.count ?? 0 }
 
     /// Says a connect result, a disconnect or a discovery result under an operation of the test's choosing: the latest
     /// asked for the peer when none is named, any number at all (one that ended, or was never given) when it is.
@@ -409,6 +419,7 @@ public final class ScriptedRadio: BluetoothRadio {
         calls.append(.connect(peer))
         issued.append(Issued(kind: .connect, peer: peer, operation: operation))
         connectOperations[peer, default: []].append(operation)
+        ScriptedRadio.trim(&connectOperations[peer])
         openConnects[peer, default: []].insert(operation)
         guard !silent.contains(peer) else { return }
         schedule(tag: operation) { [self] in
@@ -458,6 +469,7 @@ public final class ScriptedRadio: BluetoothRadio {
         calls.append(.discover(peer))
         issued.append(Issued(kind: .discover, peer: peer, operation: operation))
         discoveryOperations[peer, default: []].append(operation)
+        ScriptedRadio.trim(&discoveryOperations[peer])
         guard let peripheral = peripherals[peer], peripheral.connected else {
             return schedule { [self] in events?.radioDiscovered(peer, operation, .failure(.peripheralDisconnected)) }
         }

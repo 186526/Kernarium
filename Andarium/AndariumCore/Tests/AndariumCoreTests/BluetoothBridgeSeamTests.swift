@@ -315,6 +315,21 @@ struct BluetoothBridgeSeamTests {
         #expect(peripheral.received.last?.value == [UInt8(2999 & 0xff)])
     }
 
+    @Test func theScriptedRadioKeepsBoundedOperationHistoriesWhateverTheTestClears() {
+        let rig = BridgeRig()
+        let box = rig.add(ScriptedPeripheral.box(key: BridgeRig.key(40)))
+        for number in 0..<(4 * ScriptedRadio.historyLimit) {
+            rig.radio.clearCalls()
+            rig.radio.connect(box.key, RadioOperation(raw: UInt64(2 * number + 1)))
+            rig.radio.discover(box.key, RadioOperation(raw: UInt64(2 * number + 2)))
+        }
+        #expect(rig.radio.connectOperations(box.key).count <= 2 * ScriptedRadio.historyLimit)
+        // What stays is the latest, in order.
+        #expect(rig.radio.lastConnectOperation(box.key)?.raw == UInt64(2 * (4 * ScriptedRadio.historyLimit - 1) + 1))
+        #expect(rig.radio.lastDiscoveryOperation(box.key)?.raw == UInt64(2 * (4 * ScriptedRadio.historyLimit - 1) + 2))
+        #expect(rig.radio.discoveryOperationCount(box.key) <= 2 * ScriptedRadio.historyLimit)
+    }
+
     @Test func theBridgeOffersWhatWasRefusedOnlyFromOutsideTheControllersCalls() {
         let (rig, link, peripheral) = loadedHeart()
         rig.readOutput = false
