@@ -283,13 +283,13 @@ public final class ServeTest {
         Check.equal(Serve.EXIT_OK, run.await(), "the end");
     }
 
-    /** While the loop is busy in the platform, the tool takes only a few commands from the host's stream and leaves the rest unread. */
+    /** While the loop is busy in a call to a session, the tool takes only a few commands from the host's stream and leaves the rest unread. */
     private static void backpressure() throws Exception {
         Running run = new Running(new String[] {"serve", "1"}, false);
         run.platform.current = Fakes.snapshot(2, 5000, "One");
         waitFor(() -> run.out.frames().size() >= 2, "the first NOW");
         java.util.concurrent.CountDownLatch gate = new java.util.concurrent.CountDownLatch(1);
-        run.platform.gate = gate;
+        run.platform.dispatchGate = gate;
         int count = 200;
         for (int i = 0; i < count; i++) {
             run.in.write(command(i, Protocol.OP_NEXT, 0, Fakes.PACKAGE));
@@ -299,7 +299,7 @@ public final class ServeTest {
         // The loop holds the batch it took (at most QUEUE_BOUND) and the reader fills the queue again behind it.
         Check.isTrue(unread >= count - (2 * 16 + 3), "the tool left the stream alone while it held 32 commands: " + unread + " of " + count + " unread");
         gate.countDown();
-        run.platform.gate = null;
+        run.platform.dispatchGate = null;
         waitFor(() -> {
             int results = 0;
             for (byte[] frame : run.out.frames()) {

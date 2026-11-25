@@ -15,6 +15,21 @@ final class Fakes {
     /** PLAY, PAUSE, SKIP_TO_PREVIOUS, SKIP_TO_NEXT, FAST_FORWARD, REWIND, STOP, SEEK_TO, PLAY_PAUSE. */
     static final long ALL_ACTIONS = 1 | 2 | 4 | 8 | 16 | 32 | 64 | 256 | 512;
 
+    /** A clock the test sets, and the platform and the sink read: time passes only where the test says. */
+    static final class Clock implements Runner.Clock {
+        volatile long now;
+
+        @Override
+        public long millis() {
+            return now;
+        }
+
+        /** Moves to {@code time} if that is later: time never goes back. */
+        void reach(long time) {
+            now = Math.max(now, time);
+        }
+    }
+
     /** What the platform says now; the test changes the fields between steps. */
     static final class Platform implements Bridge.Platform {
         volatile Snapshot current;
@@ -22,6 +37,14 @@ final class Fakes {
         /** While set, read() waits for it to be released: the tool's loop is busy in the platform. */
         volatile java.util.concurrent.CountDownLatch gate;
         volatile int reads;
+        /** When set, the platform's own time: each read takes the next cost of {@link #readCosts}, a dispatch is noted. */
+        Clock clock;
+        /** How long each read takes, in order, then no time at all. */
+        final java.util.ArrayDeque<Long> readCosts = new java.util.ArrayDeque<>();
+        /** The time of each dispatch. */
+        final List<Long> dispatchTimes = new ArrayList<>();
+        /** While set, dispatch() waits for it to be released: a call to a session that does not return. */
+        volatile java.util.concurrent.CountDownLatch dispatchGate;
         int artworkLoads;
         final Map<Object, PixelSource> pictures = new HashMap<>();
         Throwable artworkProblem;
@@ -40,6 +63,9 @@ final class Fakes {
                 }
             }
             reads++;
+            if (clock != null && !readCosts.isEmpty()) {
+                clock.now += readCosts.removeFirst();
+            }
             if (failReads) {
                 throw new IllegalStateException("the media service is gone");
             }
@@ -60,10 +86,21 @@ final class Fakes {
 
         @Override
         public int dispatch(Snapshot session, int op, long argumentMs) {
+            java.util.concurrent.CountDownLatch wait = dispatchGate;
+            if (wait != null) {
+                try {
+                    wait.await();
+                } catch (InterruptedException problem) {
+                    Thread.currentThread().interrupt();
+                }
+            }
             if (dispatchThrows) {
                 throw new IllegalStateException("the session is gone");
             }
             dispatched.add(op + ":" + argumentMs + ":" + session.packageName);
+            if (clock != null) {
+                dispatchTimes.add(clock.now);
+            }
             return dispatchStatus;
         }
     }
@@ -71,6 +108,9 @@ final class Fakes {
     /** The frames written, in order. */
     static final class Sink implements Bridge.Sink {
         final List<byte[]> frames = new ArrayList<>();
+        /** When set, the time at which each frame was written. */
+        Clock clock;
+        final List<Long> times = new ArrayList<>();
         boolean fail;
 
         @Override
@@ -79,6 +119,9 @@ final class Fakes {
                 throw new IOException("broken pipe");
             }
             frames.add(frame);
+            if (clock != null) {
+                times.add(clock.now);
+            }
         }
 
         int type(int index) {
@@ -99,6 +142,7 @@ final class Fakes {
 
         void clear() {
             frames.clear();
+            times.clear();
         }
     }
 

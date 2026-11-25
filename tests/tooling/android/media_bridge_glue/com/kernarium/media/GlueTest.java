@@ -305,7 +305,7 @@ public final class GlueTest {
         MediaController failing = session(ONE, 3, 0, "Failing");
         failing.stateProblem = unreadable;
         Fakes.Sink sink = new Fakes.Sink();
-        Bridge bridge = new Bridge(enduring, sink, 1);
+        Bridge bridge = new Bridge(enduring, sink, 1, () -> 0);
         for (int step = 0; step < 4 * Bridge.MAX_READ_FAILURES; step++) {
             bridge.poke();
             bridge.step(step * 1000L);

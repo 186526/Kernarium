@@ -15,11 +15,18 @@ public final class BridgeTest {
     private static final int RESULT = Protocol.RESULT;
 
     private static Bridge bridge(Fakes.Platform platform, Fakes.Sink sink) {
-        return new Bridge(platform, sink, 1);
+        return new Bridge(platform, sink, 1, () -> 0);
     }
 
     private static Command command(long id, int op, long argument, String packageName) {
         return new Command(id, op, argument, packageName);
+    }
+
+    /** The platform changed and called back: the bridge reads it again, and what that writes is dropped. */
+    private static void refresh(Bridge bridge, Fakes.Sink sink, long at) throws Exception {
+        bridge.poke();
+        bridge.step(at);
+        sink.clear();
     }
 
     public static void main(String[] args) throws Exception {
@@ -32,6 +39,9 @@ public final class BridgeTest {
         artworkFailures();
         commands();
         commandRate();
+        nowTimesAtTheSink();
+        pictureTimesAtTheSink();
+        dispatchTimesAtTheSession();
         failures();
         Check.pass("BridgeTest");
     }
@@ -411,12 +421,14 @@ public final class BridgeTest {
         platform.current = Fakes.snapshot(2, 0, "Song");
         platform.dispatched.clear();
         now += 1000;
+        refresh(bridge, sink, now);
         bridge.command(command(500, Protocol.OP_TOGGLE, 0, Fakes.PACKAGE), now);
         Check.equal("[1:0:" + Fakes.PACKAGE + "]", platform.dispatched.toString(), "a paused session is played");
         for (int state : new int[] {3, 4, 5, 6, 8, 9, 10, 11}) {
             platform.current = Fakes.snapshot(state, 0, "Song");
             platform.dispatched.clear();
             now += 1000;
+            refresh(bridge, sink, now);
             bridge.command(command(501, Protocol.OP_TOGGLE, 0, Fakes.PACKAGE), now);
             Check.equal("[2:0:" + Fakes.PACKAGE + "]", platform.dispatched.toString(), "a session in state " + state + " is paused");
         }
@@ -432,8 +444,8 @@ public final class BridgeTest {
                     1L << 20, -1L}) {
                 platform.current = Fakes.withActions(Fakes.snapshot(2, 0, "Song"), actions);
                 platform.dispatched.clear();
-                sink.clear();
                 now += 1000;
+                refresh(bridge, sink, now);
                 bridge.command(command(600, op, 1000, Fakes.PACKAGE), now);
                 boolean offered = (actions & mask) != 0;
                 Check.equal(offered ? "0" : "2", sink.decoded(0).get("status"),
@@ -443,15 +455,15 @@ public final class BridgeTest {
         }
         // The toggle needs the action of the op it turns into.
         platform.current = Fakes.withActions(Fakes.snapshot(3, 0, "Song"), 4);
-        sink.clear();
         now += 1000;
+        refresh(bridge, sink, now);
         bridge.command(command(650, Protocol.OP_TOGGLE, 0, Fakes.PACKAGE), now);
         Check.equal("2", sink.decoded(0).get("status"), "a playing session that offers only PLAY cannot be toggled");
         // The platform fails.
         platform.current = Fakes.snapshot(3, 0, "Song");
         platform.dispatchThrows = true;
-        sink.clear();
         now += 1000;
+        refresh(bridge, sink, now);
         bridge.command(command(700, Protocol.OP_PLAY, 0, Fakes.PACKAGE), now);
         Check.equal("3", sink.decoded(0).get("status"), "a session that fails the call is a failure");
         platform.dispatchThrows = false;
@@ -468,14 +480,14 @@ public final class BridgeTest {
         platform.dispatchStatus = Protocol.STATUS_SENT;
         platform.failReads = true;
         now += 1000;
-        sink.clear();
+        refresh(bridge, sink, now);
         bridge.command(command(703, Protocol.OP_PLAY, 0, Fakes.PACKAGE), now);
-        Check.equal("3", sink.decoded(0).get("status"), "a platform that cannot be read is a failure");
+        Check.equal("3", sink.decoded(0).get("status"), "a platform that could not be read is a failure");
         platform.failReads = false;
         // No session at all.
         platform.current = null;
         now += 1000;
-        sink.clear();
+        refresh(bridge, sink, now);
         bridge.command(command(704, Protocol.OP_PLAY, 0, Fakes.PACKAGE), now);
         Check.equal("1", sink.decoded(0).get("status"), "no session: no such session");
         // A command makes the bridge look again at once (the state will have changed).
@@ -523,16 +535,128 @@ public final class BridgeTest {
         sink.clear();
         bridge.command(command(102, Protocol.OP_NEXT, 0, Fakes.PACKAGE), 6000);
         Check.equal("3", sink.decoded(0).get("status"), "and only one");
-        // A flood of commands reaches the platform at most 8 times in a second, whatever they say.
+        // A flood of commands never reads the platform: the reads are the bridge's own, at most one in 250 ms.
         platform.reads = 0;
         for (int i = 0; i < 100; i++) {
             bridge.command(command(i, 200, 0, Fakes.PACKAGE), 20_000);
         }
-        Check.isTrue(platform.reads == 0, "an unknown op never reads the platform");
         for (int i = 0; i < 100; i++) {
             bridge.command(command(i, Protocol.OP_PLAY, 0, Fakes.PACKAGE), 30_000);
         }
-        Check.isTrue(platform.reads <= 8, "a flood reads the platform at most 8 times in a second: " + platform.reads);
+        Check.equal(0, platform.reads, "a flood of commands reads the platform not at all");
+    }
+
+    // Every limit holds at the operation it limits, by the clock at that operation: a read, a conversion or a call
+    // that takes time does not let the next frame or call come early.
+
+    /** A first read of 180 ms, then every read at once: the NOW goes out at 180, and the next one 250 ms later. */
+    private static void nowTimesAtTheSink() throws Exception {
+        Fakes.Clock clock = new Fakes.Clock();
+        Fakes.Platform platform = new Fakes.Platform();
+        platform.clock = clock;
+        platform.readCosts.add(180L);
+        Fakes.Sink sink = new Fakes.Sink();
+        sink.clock = clock;
+        Bridge bridge = new Bridge(platform, sink, 1, clock);
+        platform.current = Fakes.snapshot(2, 0, "T0");
+        bridge.step(clock.now);
+        for (long t = 0; t <= 3000; t += 10) {
+            clock.reach(t);
+            if (t % 50 == 0) {
+                platform.current = Fakes.snapshot(2, 0, "T" + t);
+                bridge.poke();
+            }
+            bridge.step(clock.now);
+        }
+        java.util.List<Long> nows = new java.util.ArrayList<>();
+        for (int i = 0; i < sink.frames.size(); i++) {
+            if (sink.type(i) == NOW) {
+                nows.add(sink.times.get(i));
+            }
+        }
+        Check.isTrue(nows.size() >= 10, "a NOW about four times a second: " + nows);
+        Check.equal(180L, nows.get(0), "the first NOW goes out when the read is over");
+        for (int i = 1; i < nows.size(); i++) {
+            Check.isTrue(nows.get(i) - nows.get(i - 1) >= 250, "two NOW are 250 ms apart at the sink: " + nows);
+        }
+    }
+
+    /** The same for the pictures: a second apart, and 4 MiB in a minute, at the sink, with a slow first read. */
+    private static void pictureTimesAtTheSink() throws Exception {
+        Fakes.Clock pictureClock = new Fakes.Clock();
+        Fakes.Platform pictures = new Fakes.Platform();
+        pictures.clock = pictureClock;
+        pictures.readCosts.add(180L);
+        Object[] keys = new Object[6];
+        for (int i = 0; i < keys.length; i++) {
+            keys[i] = new Object();
+            pictures.pictures.put(keys[i], Fakes.solid(512, 512, 0xFF000000 | (i + 1) * 0x0F0F0F));
+        }
+        Fakes.Sink pictureSink = new Fakes.Sink();
+        pictureSink.clock = pictureClock;
+        Bridge pictureBridge = new Bridge(pictures, pictureSink, 1, pictureClock);
+        pictures.current = Fakes.withKey(Fakes.snapshot(3, 0, "Song 0"), keys[0]);
+        pictureBridge.step(0);
+        for (long t = 10; t <= 130_000; t += 10) {
+            pictureClock.reach(t);
+            if (t % 1000 == 0) {
+                pictures.current = Fakes.withKey(Fakes.snapshot(3, t, "Song " + t), keys[(int) ((t / 1000) % keys.length)]);
+                pictureBridge.poke();
+            }
+            pictureBridge.step(pictureClock.now);
+        }
+        java.util.List<Long> artworkTimes = new java.util.ArrayList<>();
+        for (int i = 0; i < pictureSink.frames.size(); i++) {
+            if (pictureSink.type(i) == ARTWORK) {
+                artworkTimes.add(pictureSink.times.get(i));
+            }
+        }
+        Check.isTrue(artworkTimes.size() >= 6, "pictures went out all the same: " + artworkTimes);
+        Check.equal(180L, artworkTimes.get(0), "the first picture goes out when the read is over");
+        for (int i = 0; i < artworkTimes.size(); i++) {
+            long inWindow = 0;
+            for (int j = 0; j <= i; j++) {
+                if (artworkTimes.get(j) > artworkTimes.get(i) - 60_000) {
+                    inWindow += Protocol.MAX_ARTWORK_PAYLOAD;
+                }
+                if (j > 0 && j <= i) {
+                    Check.isTrue(artworkTimes.get(j) - artworkTimes.get(j - 1) >= 1000,
+                            "a picture at most once a second at the sink: " + artworkTimes);
+                }
+            }
+            Check.isTrue(inWindow <= Protocol.ARTWORK_BYTES_PER_MINUTE,
+                    "at most 4 MiB of pictures in 60 s at the sink, at " + artworkTimes.get(i) + ": " + artworkTimes);
+        }
+
+    }
+
+    /** Nine commands in a second: the first is slow to be carried out, the rest follow it at once. */
+    private static void dispatchTimesAtTheSession() throws Exception {
+        Fakes.Clock commandClock = new Fakes.Clock();
+        Fakes.Platform sessions = new Fakes.Platform();
+        sessions.clock = commandClock;
+        Fakes.Sink commandSink = new Fakes.Sink();
+        Bridge commandBridge = new Bridge(sessions, commandSink, 1, commandClock);
+        sessions.current = Fakes.snapshot(3, 0, "Song");
+        commandBridge.step(0);
+        sessions.readCosts.add(1000L);
+        commandBridge.command(command(1, Protocol.OP_NEXT, 0, Fakes.PACKAGE), 0);
+        commandClock.reach(1000);
+        for (int i = 2; i <= 8; i++) {
+            commandBridge.command(command(i, Protocol.OP_NEXT, 0, Fakes.PACKAGE), 1000);
+        }
+        commandClock.reach(1001);
+        commandBridge.command(command(9, Protocol.OP_NEXT, 0, Fakes.PACKAGE), 1001);
+        for (int i = 0; i < sessions.dispatchTimes.size(); i++) {
+            int inSecond = 0;
+            for (int j = 0; j <= i; j++) {
+                if (sessions.dispatchTimes.get(j) > sessions.dispatchTimes.get(i) - 1000) {
+                    inSecond++;
+                }
+            }
+            Check.isTrue(inSecond <= Protocol.COMMANDS_PER_SECOND,
+                    "at most 8 calls to a session in a second: " + sessions.dispatchTimes);
+        }
     }
 
     /** A platform that fails is retried, and the tool ends only when it keeps failing. */

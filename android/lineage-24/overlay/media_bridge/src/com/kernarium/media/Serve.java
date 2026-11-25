@@ -52,7 +52,7 @@ final class Serve {
         Bridge bridge = new Bridge(platform, frame -> {
             out.write(frame);
             out.flush();
-        }, Protocol.VERSION);
+        }, Protocol.VERSION, clock);
         Runner runner = new Runner(bridge, clock);
         wake.attach(runner::poke);
         Thread reader = new Thread(() -> readCommands(in, runner, err), NAME + "-stdin");

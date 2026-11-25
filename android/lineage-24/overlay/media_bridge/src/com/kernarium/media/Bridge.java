@@ -6,8 +6,8 @@ import java.util.ArrayDeque;
 
 /**
  * What the tool does with the platform's media sessions and the host's commands, as a machine
- * with no thread, no clock of its own and no platform class: the caller says what happened and
- * what time it is. {@link Runner} drives it on Android; the JVM tests drive it with a script.
+ * with no thread and no platform class: the caller says what happened and what time it is.
+ * {@link Runner} drives it on Android; the JVM tests drive it with a script.
  *
  * <p>The host is told the whole state of one session in every NOW, never a difference. The tool
  * reads the platform at most every {@link Protocol#MIN_INTERVAL_MS}, sends a NOW only when
@@ -15,6 +15,12 @@ import java.util.ArrayDeque;
  * picture more often than {@link Protocol#ARTWORK_INTERVAL_MS} or in more than
  * {@link Protocol#ARTWORK_BYTES_PER_MINUTE} bytes a minute. So whatever an application does with its
  * session, the stream carries a bounded number of bounded frames.
+ *
+ * <p>Every one of those limits is kept at the operation it limits, by the clock's own reading
+ * taken there: a read of the platform, a conversion of a picture or a call to a session can take
+ * a long time, and the time that the caller gave when it called says nothing of when the frame
+ * is written or the session is asked. A limit counts from the end of the operation it limits, so
+ * that an operation that blocks cannot let the next one come early.
  *
  * <p>Order on the stream: HELLO first, then the first NOW at once; an ARTWORK always comes right
  * before the NOW that names it, and the host keeps the last ARTWORK it took until the stream ends,
@@ -73,10 +79,16 @@ final class Bridge {
     private final Platform platform;
     private final Sink sink;
     private final int version;
+    private final Runner.Clock clock;
 
     private boolean started;
     private boolean dirty;
+    private long sampled;
     private long lastReadAt = -1;
+    private long lastNowAt = -1;
+    /** What the last read said, for the commands: they never read the platform themselves. */
+    private Snapshot lastRead;
+    private boolean lastReadKnown;
     private long retryAt = NEVER;
     private long artworkRetryAt = NEVER;
     private int failures;
@@ -96,10 +108,17 @@ final class Bridge {
 
     private final ArrayDeque<Long> commandTimes = new ArrayDeque<>();
 
-    Bridge(Platform platform, Sink sink, int version) {
+    Bridge(Platform platform, Sink sink, int version, Runner.Clock clock) {
         this.platform = platform;
         this.sink = sink;
         this.version = version;
+        this.clock = clock;
+    }
+
+    /** The time now: the clock's reading, never before {@code floor} or any earlier reading. */
+    private long sample(long floor) {
+        sampled = Math.max(sampled, Math.max(floor, clock.millis()));
+        return sampled;
     }
 
     /** Something changed in the platform's sessions (any callback); the next step reads again. */
@@ -114,24 +133,30 @@ final class Bridge {
      * @return the time at which to call again, or {@link #NEVER} to wait for a poke or a command
      */
     long step(long now) throws IOException, FatalException {
+        long at = sample(now);
         if (!started) {
             started = true;
             sink.write(Frames.hello(version));
             dirty = true;
         }
-        boolean wanted = dirty || now >= retryAt || now >= artworkRetryAt;
+        boolean wanted = dirty || at >= retryAt || at >= artworkRetryAt;
         if (wanted) {
-            long due = lastReadAt < 0 ? now : lastReadAt + Protocol.MIN_INTERVAL_MS;
-            if (now < due) {
+            // A read is at least MIN_INTERVAL_MS after the one before and after the last NOW was written, so
+            // that the NOW it leads to is too: the NOW is written after the read starts.
+            long due = lastReadAt < 0 ? at : lastReadAt + Protocol.MIN_INTERVAL_MS;
+            if (lastNowAt >= 0) {
+                due = Math.max(due, lastNowAt + Protocol.MIN_INTERVAL_MS);
+            }
+            if (at < due) {
                 return due;
             }
-            readAndSend(now);
+            readAndSend(at);
         }
         return Math.min(retryAt, artworkRetryAt);
     }
 
-    private void readAndSend(long now) throws IOException, FatalException {
-        lastReadAt = now;
+    private void readAndSend(long start) throws IOException, FatalException {
+        lastReadAt = start;
         dirty = false;
         retryAt = NEVER;
         artworkRetryAt = NEVER;
@@ -140,29 +165,36 @@ final class Bridge {
             snapshot = platform.read();
             failures = 0;
         } catch (Exception problem) {
+            lastRead = null;
+            lastReadKnown = false;
             if (++failures >= MAX_READ_FAILURES) {
                 throw new FatalException("the media sessions cannot be read", problem);
             }
-            retryAt = now + READ_RETRY_MS;
+            retryAt = sample(start) + READ_RETRY_MS;
             return;
         }
+        lastRead = snapshot;
+        lastReadKnown = true;
         if (snapshot == null) {
             if (!sentAny || sentPresent) {
                 sink.write(Frames.nowAbsent(nextSerial()));
                 sentAny = true;
                 sentPresent = false;
                 sentSnapshot = null;
-                sentAt = now;
+                sentAt = sample(start);
+                lastNowAt = sentAt;
                 sentArtworkId = 0;
             }
             return;
         }
         Artwork artwork = snapshot.artworkKey == null ? null : artworkFor(snapshot.artworkKey);
+        // The picture's conversion took the time it took: what may be written is judged by the time now.
+        long at = sample(start);
         long artworkId = artwork == null ? 0 : artwork.id;
         boolean sendArtwork = false;
         if (artworkId != 0 && artworkId != lastArtworkId) {
-            long allowedAt = artworkAllowedAt(now, artwork.payloadBytes());
-            if (allowedAt <= now) {
+            long allowedAt = artworkAllowedAt(at, artwork.payloadBytes());
+            if (allowedAt <= at) {
                 sendArtwork = true;
             } else {
                 // Over the budget: the host shows the application's icon until the picture may go.
@@ -170,20 +202,21 @@ final class Bridge {
                 artworkRetryAt = allowedAt;
             }
         }
-        if (sentAny && sentPresent && !differs(snapshot, artworkId, now)) {
+        if (sentAny && sentPresent && !differs(snapshot, artworkId, at)) {
             return;
         }
         if (sendArtwork) {
             sink.write(Frames.artwork(artwork.id, artwork.width, artwork.height, artwork.rgba));
             lastArtworkId = artwork.id;
-            lastArtworkAt = now;
-            artworkWindow.addLast(new long[] {now, artwork.payloadBytes()});
+            lastArtworkAt = sample(at);
+            artworkWindow.addLast(new long[] {lastArtworkAt, artwork.payloadBytes()});
         }
         sink.write(Frames.now(nextSerial(), snapshot, artworkId));
         sentAny = true;
         sentPresent = true;
         sentSnapshot = snapshot;
-        sentAt = now;
+        sentAt = sample(at);
+        lastNowAt = sentAt;
         sentArtworkId = artworkId;
     }
 
@@ -250,20 +283,22 @@ final class Bridge {
     /**
      * Carries out one command of the host and answers it with a RESULT. At most
      * {@link Protocol#COMMANDS_PER_SECOND} are carried out in any second; the others fail at once.
+     * A command never reads the platform: it goes to the session of the last read, which the
+     * calls of the platform keep at most {@link Protocol#MIN_INTERVAL_MS} old.
      */
     void command(Command command, long now) throws IOException {
-        sink.write(Frames.result(command.id, execute(command, now)));
+        sink.write(Frames.result(command.id, execute(command, sample(now))));
         dirty = true;
     }
 
-    private int execute(Command command, long now) {
-        while (!commandTimes.isEmpty() && commandTimes.peekFirst() + 1000 <= now) {
+    private int execute(Command command, long at) {
+        while (!commandTimes.isEmpty() && commandTimes.peekFirst() + 1000 <= at) {
             commandTimes.removeFirst();
         }
         if (commandTimes.size() >= Protocol.COMMANDS_PER_SECOND) {
             return Protocol.STATUS_FAILED;
         }
-        commandTimes.addLast(now);
+        commandTimes.addLast(at);
         if (command.op < Protocol.OP_PLAY || command.op > Protocol.OP_STOP) {
             return Protocol.STATUS_NOT_SUPPORTED;
         }
@@ -273,12 +308,10 @@ final class Bridge {
         if (!Protocol.isPackageName(command.packageName)) {
             return Protocol.STATUS_NO_SUCH_SESSION;
         }
-        Snapshot session;
-        try {
-            session = platform.read();
-        } catch (Exception problem) {
+        if (!lastReadKnown) {
             return Protocol.STATUS_FAILED;
         }
+        Snapshot session = lastRead;
         if (session == null || !session.packageName.equals(command.packageName)) {
             return Protocol.STATUS_NO_SUCH_SESSION;
         }
