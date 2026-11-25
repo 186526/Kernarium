@@ -194,12 +194,16 @@ final class BluetoothRig {
     @discardableResult
     func connected(_ peer: HciAddress) -> UInt16? {
         guard let attempt = link.lastAttempt(for: peer) else { return nil }
+        defer { link.ended(attempt) }
         return controller.linkConnected(attempt)
     }
 
     /// The radio failed the latest attempt for `peer`.
     func connectFailed(_ peer: HciAddress) {
-        if let attempt = link.lastAttempt(for: peer) { controller.linkConnectFailed(attempt) }
+        if let attempt = link.lastAttempt(for: peer) {
+            controller.linkConnectFailed(attempt)
+            link.ended(attempt)
+        }
     }
 
     /// A link, made through LE Create Connection to a known peer.

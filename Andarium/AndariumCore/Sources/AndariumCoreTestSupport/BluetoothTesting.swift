@@ -103,6 +103,13 @@ public final class ScriptedHciLink: HciLinkLayer {
     /// last `attemptHistory` (a run that asks without end keeps a bounded list).
     public private(set) var attempts: [(address: HciAddress, attempt: HciConnectAttempt)] = []
     public static let attemptHistory = 256
+    /// The attempts of known peers that were neither cancelled nor ended, in order. They are kept apart
+    /// from the history, which attempts of unknown peers fill, so a live attempt is never lost to it
+    /// (and its cancel names its own address). The controller keeps at most `pendingConnects` attempts
+    /// active, so the newest `liveHistory` hold all of them as long as the run reports the ends it
+    /// causes (`ended`); a run that does not still has bounded memory.
+    public private(set) var liveAttempts: [(address: HciAddress, attempt: HciConnectAttempt)] = []
+    public static let liveHistory = 8 * BluetoothLimits.pendingConnects
 
     public init() {}
 
@@ -110,7 +117,12 @@ public final class ScriptedHciLink: HciLinkLayer {
 
     /// The latest attempt for an address.
     public func lastAttempt(for address: HciAddress) -> HciConnectAttempt? {
-        attempts.last { $0.address == address }?.attempt
+        attempts.last { $0.address == address }?.attempt ?? liveAttempts.last { $0.address == address }?.attempt
+    }
+
+    /// The radio ended `attempt` (it connected or failed): it is not live any more.
+    public func ended(_ attempt: HciConnectAttempt) {
+        liveAttempts.removeAll { $0.attempt == attempt }
     }
 
     private func record(_ call: Call) {
@@ -125,12 +137,21 @@ public final class ScriptedHciLink: HciLinkLayer {
         let known = knownPeers.contains(address)
         attempts.append((address, attempt))
         if attempts.count > ScriptedHciLink.attemptHistory { attempts.removeFirst(attempts.count - ScriptedHciLink.attemptHistory) }
+        if known {
+            liveAttempts.append((address, attempt))
+            if liveAttempts.count > ScriptedHciLink.liveHistory {
+                liveAttempts.removeFirst(liveAttempts.count - ScriptedHciLink.liveHistory)
+            }
+        }
         record(.connect(address, known: known))
         return known
     }
 
     public func cancelConnect(_ attempt: HciConnectAttempt) {
-        record(.cancelConnect(attempts.first { $0.attempt == attempt }?.address ?? HciAddress(type: 0, bytes: [])))
+        let address = liveAttempts.first { $0.attempt == attempt }?.address
+            ?? attempts.first { $0.attempt == attempt }?.address ?? HciAddress(type: 0, bytes: [])
+        ended(attempt)
+        record(.cancelConnect(address))
     }
 
     public func disconnect(handle: UInt16) { record(.disconnect(handle)) }
@@ -143,5 +164,8 @@ public final class ScriptedHciLink: HciLinkLayer {
 
     public func readRSSI(handle: UInt16) { record(.readRSSI(handle)) }
     public func outputRoom() { record(.outputRoom) }
-    public func reset() { record(.reset) }
+    public func reset() {
+        liveAttempts.removeAll()
+        record(.reset)
+    }
 }
