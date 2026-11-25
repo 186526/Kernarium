@@ -189,6 +189,19 @@ public enum AndroidMediaOp: Equatable, Sendable {
     }
 }
 
+/// The card a remote command was given for: the session it showed and the
+/// guest run it belonged to when iOS handed the command over. A command that
+/// waited in a queue meanwhile is for that card, and no other.
+public struct RemoteCardBinding: Equatable, Sendable {
+    public var package: String
+    public var run: Int
+
+    public init(package: String, run: Int) {
+        self.package = package
+        self.run = run
+    }
+}
+
 /// What Now Playing shows for Android's media, and which remote commands are
 /// on, decided from the cached state and nothing else.
 public struct NowPlayingPlan: Equatable, Sendable {

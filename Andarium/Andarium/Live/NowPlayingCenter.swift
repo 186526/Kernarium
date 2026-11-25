@@ -19,8 +19,13 @@ protocol RemoteCommandSurface: AnyObject {
     /// Turns exactly these commands on and every other one off, so that iOS
     /// draws no control that does nothing.
     func enable(_ commands: RemoteCommands)
-    /// Where a command goes. It is called once, before the first card.
-    func deliver(to handler: @escaping @MainActor (RemoteCommand) -> Void)
+    /// Where a command goes, with the card that was shown when iOS handed the
+    /// command over (`showsCard`). It is called once, before the first card.
+    func deliver(to handler: @escaping @MainActor (RemoteCommand, RemoteCardBinding?) -> Void)
+    /// The card the commands are for now, or nil for none: read when a command
+    /// arrives, on whatever thread the system delivers it, so that a command
+    /// that waits in a queue is still for the card it was given for.
+    func showsCard(_ card: RemoteCardBinding?)
 }
 
 /// What the Now Playing card shows of an Android app: the label that stands for
@@ -51,10 +56,11 @@ final class NowPlayingCenter {
     private var shown: NowPlayingPlan?
     private var icon: (package: String, image: UIImage?)?
 
-    /// `handler` receives the command iOS gave, on the main actor.
+    /// `handler` receives the command iOS gave and the card it was given for,
+    /// on the main actor.
     init(
         sink: any NowPlayingInfoSink, surface: any RemoteCommandSurface, apps: any MediaAppLookup,
-        handler: @escaping @MainActor (RemoteCommand) -> Void
+        handler: @escaping @MainActor (RemoteCommand, RemoteCardBinding?) -> Void
     ) {
         self.sink = sink
         self.surface = surface
@@ -70,7 +76,10 @@ final class NowPlayingCenter {
     }
 
     /// Shows `plan`, or no card for nil, when it differs from what is shown.
-    func show(_ plan: NowPlayingPlan?, now: Double) {
+    /// `run` is the guest run the plan is of: the commands iOS hands over while
+    /// the card stands are for this session of this run.
+    func show(_ plan: NowPlayingPlan?, now: Double, run: Int) {
+        defer { surface.showsCard(shown.map { RemoteCardBinding(package: $0.package, run: run) }) }
         guard publication.shouldPublish(plan, now: now) else { return }
         shown = plan
         guard let plan else {
@@ -88,6 +97,7 @@ final class NowPlayingCenter {
     func clear() {
         publication.reset()
         shown = nil
+        surface.showsCard(nil)
         surface.enable([])
         sink.info = nil
         sink.state = .stopped
@@ -160,9 +170,27 @@ final class SystemNowPlayingInfo: NowPlayingInfoSink {
 /// the command to the main actor.
 @MainActor
 final class SystemRemoteCommands: RemoteCommandSurface {
-    private var handler: (@MainActor (RemoteCommand) -> Void)?
+    /// The card the commands are for. The system delivers a command on a queue
+    /// of its own and the main queue takes it later: the card is read when the
+    /// system delivers, so that what changes meanwhile does not change whom the
+    /// command was for.
+    private final class CardBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var card: RemoteCardBinding?
+        var value: RemoteCardBinding? {
+            get { lock.withLock { card } }
+            set { lock.withLock { card = newValue } }
+        }
+    }
+
+    private var handler: (@MainActor (RemoteCommand, RemoteCardBinding?) -> Void)?
+    private let box = CardBox()
 
     init() {}
+
+    func showsCard(_ card: RemoteCardBinding?) {
+        box.value = card
+    }
 
     func enable(_ commands: RemoteCommands) {
         let center = MPRemoteCommandCenter.shared()
@@ -177,7 +205,7 @@ final class SystemRemoteCommands: RemoteCommandSurface {
         center.stopCommand.isEnabled = commands.contains(.stop)
     }
 
-    func deliver(to handler: @escaping @MainActor (RemoteCommand) -> Void) {
+    func deliver(to handler: @escaping @MainActor (RemoteCommand, RemoteCardBinding?) -> Void) {
         guard self.handler == nil else {
             self.handler = handler
             return
@@ -199,19 +227,25 @@ final class SystemRemoteCommands: RemoteCommandSurface {
         add(center.skipBackwardCommand) { event in
             .skipBackward(seconds: (event as? MPSkipIntervalCommandEvent)?.interval ?? NowPlayingPlan.skipInterval)
         }
+        let box = box
         center.changePlaybackPositionCommand.addTarget { [weak self] event in
             guard let position = (event as? MPChangePlaybackPositionCommandEvent)?.positionTime else {
                 return .commandFailed
             }
-            DispatchQueue.main.async { MainActor.assumeIsolated { self?.handler?(.changePlaybackPosition(seconds: position)) } }
+            let card = box.value
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { self?.handler?(.changePlaybackPosition(seconds: position), card) }
+            }
             return .success
         }
     }
 
     private func add(_ command: MPRemoteCommand, _ make: @escaping @Sendable (MPRemoteCommandEvent) -> RemoteCommand) {
+        let box = box
         command.addTarget { [weak self] event in
             let remote = make(event)
-            DispatchQueue.main.async { MainActor.assumeIsolated { self?.handler?(remote) } }
+            let card = box.value
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.handler?(remote, card) } }
             return .success
         }
     }

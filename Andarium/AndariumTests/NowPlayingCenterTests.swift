@@ -20,9 +20,18 @@ private final class FakeInfo: NowPlayingInfoSink {
 @MainActor
 private final class FakeSurface: RemoteCommandSurface {
     private(set) var enabled: RemoteCommands = []
-    var handler: (@MainActor (RemoteCommand) -> Void)?
+    private(set) var card: RemoteCardBinding?
+    var handler: (@MainActor (RemoteCommand, RemoteCardBinding?) -> Void)?
     func enable(_ commands: RemoteCommands) { enabled = commands }
-    func deliver(to handler: @escaping @MainActor (RemoteCommand) -> Void) { self.handler = handler }
+    func deliver(to handler: @escaping @MainActor (RemoteCommand, RemoteCardBinding?) -> Void) { self.handler = handler }
+    func showsCard(_ card: RemoteCardBinding?) { self.card = card }
+
+    /// What the system does: the card is read when the command is delivered,
+    /// and the main queue takes the command later (the returned step).
+    func deliverNow(_ command: RemoteCommand) -> @MainActor () -> Void {
+        let card = card
+        return { [handler] in handler?(command, card) }
+    }
 }
 
 @MainActor
@@ -48,12 +57,17 @@ private struct Rig {
     @MainActor
     final class Received {
         var commands: [RemoteCommand] = []
+        var cards: [RemoteCardBinding?] = []
     }
 
     init() {
         let received = received
         center = NowPlayingCenter(
-            sink: info, surface: surface, apps: apps, handler: { received.commands.append($0) })
+            sink: info, surface: surface, apps: apps,
+            handler: { command, card in
+                received.commands.append(command)
+                received.cards.append(card)
+            })
     }
 
     static let package = "com.example.music"
@@ -84,7 +98,7 @@ struct NowPlayingCenterTests {
         let rig = Rig()
         // Before any card, no control is drawn.
         #expect(rig.surface.enabled == [])
-        rig.center.show(Rig.plan(Rig.session()), now: 100)
+        rig.center.show(Rig.plan(Rig.session()), now: 100, run: 1)
         let info = try #require(rig.info.info)
         #expect(info[MPMediaItemPropertyTitle] as? String == "Tone")
         #expect(info[MPMediaItemPropertyArtist] as? String == "Probe")
@@ -106,15 +120,15 @@ struct NowPlayingCenterTests {
         state.apply(.outputStopped, at: 105)
         let plan = try #require(NowPlayingPlan.make(state: state, mode: .media, now: 106))
         #expect(plan.playback == .paused)
-        rig.center.show(plan, now: 106)
+        rig.center.show(plan, now: 106, run: 1)
         #expect(rig.info.state == .paused)
         #expect(rig.info.info?[MPNowPlayingInfoPropertyPlaybackRate] as? Double == 0)
     }
 
     @Test func noPlanTakesTheCardAndEveryCommandAway() {
         let rig = Rig()
-        rig.center.show(Rig.plan(Rig.session()), now: 100)
-        rig.center.show(nil, now: 101)
+        rig.center.show(Rig.plan(Rig.session()), now: 100, run: 1)
+        rig.center.show(nil, now: 101, run: 1)
         #expect(rig.info.info == nil)
         #expect(rig.info.state == .stopped)
         #expect(rig.surface.enabled == [])
@@ -124,35 +138,35 @@ struct NowPlayingCenterTests {
     @Test func clearTakesAnythingAwayAndTheNextPlanIsShownAgain() {
         let rig = Rig()
         let plan = Rig.plan(Rig.session())
-        rig.center.show(plan, now: 100)
+        rig.center.show(plan, now: 100, run: 1)
         rig.center.clear()
         #expect(rig.info.info == nil)
         #expect(rig.surface.enabled == [])
-        rig.center.show(plan, now: 100)
+        rig.center.show(plan, now: 100, run: 1)
         #expect(rig.info.info != nil)
         #expect(rig.center.current == plan)
     }
 
     @Test func theCardIsWrittenOnlyWhenSomethingOtherThanTimeChanged() {
         let rig = Rig()
-        rig.center.show(Rig.plan(Rig.session(), now: 100), now: 100)
+        rig.center.show(Rig.plan(Rig.session(), now: 100), now: 100, run: 1)
         let first = rig.info.writes
         // Ten seconds later at the extrapolated position: iOS runs the clock.
-        rig.center.show(Rig.plan(Rig.session(positionMs: 11_000), now: 110), now: 110)
+        rig.center.show(Rig.plan(Rig.session(positionMs: 11_000), now: 110), now: 110, run: 1)
         #expect(rig.info.writes == first)
         // A seek is a change.
-        rig.center.show(Rig.plan(Rig.session(positionMs: 61_000), now: 120), now: 120)
+        rig.center.show(Rig.plan(Rig.session(positionMs: 61_000), now: 120), now: 120, run: 1)
         #expect(rig.info.writes == first + 1)
         // So is a new title.
-        rig.center.show(Rig.plan(Rig.session(title: "Next", positionMs: 71_000), now: 130), now: 130)
+        rig.center.show(Rig.plan(Rig.session(title: "Next", positionMs: 71_000), now: 130), now: 130, run: 1)
         #expect(rig.info.writes == first + 2)
     }
 
     @Test func aCommandFromIOSReachesTheHandler() {
         let rig = Rig()
-        rig.center.show(Rig.plan(Rig.session()), now: 100)
-        rig.surface.handler?(.nextTrack)
-        rig.surface.handler?(.skipForward(seconds: 15))
+        rig.center.show(Rig.plan(Rig.session()), now: 100, run: 1)
+        rig.surface.handler?(.nextTrack, nil)
+        rig.surface.handler?(.skipForward(seconds: 15), nil)
         #expect(rig.received.commands == [.nextTrack, .skipForward(seconds: 15)])
     }
 
@@ -163,23 +177,59 @@ struct NowPlayingCenterTests {
         #expect(label == "Example Music")
         #expect(rig.center.appLabel(for: nil) == nil)
         #expect(rig.center.appLabel(for: "com.example.unknown") == nil)
-        rig.center.show(Rig.plan(Rig.session(title: ""), label: label), now: 100)
+        rig.center.show(Rig.plan(Rig.session(title: ""), label: label), now: 100, run: 1)
         #expect(rig.info.info?[MPMediaItemPropertyTitle] as? String == "Example Music")
     }
 
     @Test func theArtworkIsTheIconOfTheAndroidAppLookedUpOncePerPackage() throws {
         let rig = Rig()
         rig.apps.icons[Rig.package] = UIImage(systemName: "music.note")
-        rig.center.show(Rig.plan(Rig.session(title: "One")), now: 100)
+        rig.center.show(Rig.plan(Rig.session(title: "One")), now: 100, run: 1)
         #expect(rig.info.info?[MPMediaItemPropertyArtwork] is MPMediaItemArtwork)
-        rig.center.show(Rig.plan(Rig.session(title: "Two")), now: 101)
+        rig.center.show(Rig.plan(Rig.session(title: "Two")), now: 101, run: 1)
         #expect(rig.info.info?[MPMediaItemPropertyArtwork] is MPMediaItemArtwork)
         #expect(rig.apps.iconLookups == 1)
     }
 
     @Test func anAppWithoutAnIconGivesNoArtworkAndiOSDrawsItsOwn() {
         let rig = Rig()
-        rig.center.show(Rig.plan(Rig.session()), now: 100)
+        rig.center.show(Rig.plan(Rig.session()), now: 100, run: 1)
         #expect(rig.info.info?[MPMediaItemPropertyArtwork] == nil)
+    }
+
+    // MARK: A command is for the card it was given for
+
+    @Test func aCommandCarriesTheCardThatStoodWhenTheSystemDeliveredIt() {
+        let rig = Rig()
+        rig.center.show(Rig.plan(Rig.session()), now: 100, run: 3)
+        let taken = rig.surface.deliverNow(.pause)
+        // Another session becomes the card before the main queue takes it.
+        var other = Rig.session(title: "Other")
+        other.package = "com.example.other"
+        rig.center.show(Rig.plan(other, now: 101), now: 101, run: 3)
+        taken()
+        #expect(rig.received.commands == [.pause])
+        #expect(rig.received.cards == [RemoteCardBinding(package: Rig.package, run: 3)])
+        #expect(rig.surface.card == RemoteCardBinding(package: "com.example.other", run: 3))
+    }
+
+    @Test func noCardIsNoBindingAndClearTakesTheBindingAway() {
+        let rig = Rig()
+        #expect(rig.surface.card == nil)
+        rig.center.show(Rig.plan(Rig.session()), now: 100, run: 1)
+        #expect(rig.surface.card == RemoteCardBinding(package: Rig.package, run: 1))
+        rig.center.show(nil, now: 101, run: 1)
+        #expect(rig.surface.card == nil)
+        rig.center.show(Rig.plan(Rig.session()), now: 102, run: 1)
+        rig.center.clear()
+        #expect(rig.surface.card == nil)
+    }
+
+    @Test func theBindingFollowsTheGuestRunWhenTheCardIsTheSame() {
+        let rig = Rig()
+        let plan = Rig.plan(Rig.session())
+        rig.center.show(plan, now: 100, run: 3)
+        rig.center.show(plan, now: 100, run: 4)
+        #expect(rig.surface.card == RemoteCardBinding(package: Rig.package, run: 4))
     }
 }

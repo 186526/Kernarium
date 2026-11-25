@@ -327,9 +327,14 @@ public final class PauseController {
     /// It reaches the session the card names, and only if the session offers
     /// it. A command to a guest that paused in the background resumes the guest
     /// first; a pause or a stop to one that is paused is already done.
-    public func remoteCommand(_ command: RemoteCommand) {
+    ///
+    /// `card` is the card iOS gave the command for. A command whose card is no
+    /// longer the selected session of this run (another session became current
+    /// while the command waited its turn) reaches nobody; one with no card is
+    /// for whatever is selected.
+    public func remoteCommand(_ command: RemoteCommand, for card: RemoteCardBinding? = nil) {
         guard media != nil else { return }
-        feed(.remote(command))
+        feed(.remote(command, card: card))
     }
 
     // MARK: Carrying out

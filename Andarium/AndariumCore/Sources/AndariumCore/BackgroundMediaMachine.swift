@@ -370,7 +370,7 @@ struct BackgroundMediaMachine {
         /// of an earlier run is not current.
         case mediaSession(MediaSession?, uptimeMs: Int64?, guestRun: Int)
         case audio(AudioEvent)
-        case remote(RemoteCommand)
+        case remote(RemoteCommand, card: RemoteCardBinding? = nil)
         case timer(TimerKind, token: Int)
         case beginSpacePause, spacePauseRunning, resumeFromSpacePause
         /// The pauser's retry wakes the guest before it suspends it once more.
@@ -620,7 +620,7 @@ struct BackgroundMediaMachine {
         case .resumeCompleted(let generation): resumeCompleted(generation)
         case .mediaSession(let session, let uptimeMs, let guestRun): mediaSessionDidChange(session, uptimeMs, guestRun)
         case .audio(let event): audioEvent(event)
-        case .remote(let command): remoteCommand(command)
+        case .remote(let command, let card): remoteCommand(command, card: card)
         case .timer(let kind, let token): timerFired(kind, token)
         case .beginSpacePause: beginSpacePause()
         case .spacePauseRunning: spacePauseRunning()
@@ -1372,8 +1372,11 @@ struct BackgroundMediaMachine {
     /// command that waits for the resume is queued, and a Pause or Stop of the
     /// person cancels every recovery that was waiting; one that does not fit
     /// replaces the oldest.
-    private mutating func remoteCommand(_ command: RemoteCommand) {
+    private mutating func remoteCommand(_ command: RemoteCommand, card: RemoteCardBinding?) {
         guard guestRunning else { return }
+        // A command is for the card it was given for: one that waited while
+        // another session became current, or the run changed, is dropped.
+        if let card, card.package != media.session?.package || card.run != runGeneration { return }
         let ends = command == .pause || command == .stop
             || (command == .togglePlayPause && NowPlayingPlan.op(for: .togglePlayPause, state: media, now: now) == .pause)
         // A toggle of what plays asks for a pause, offered or not; only a

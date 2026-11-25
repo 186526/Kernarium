@@ -63,7 +63,7 @@ extension LiveRuntime {
         let center = media.nowPlaying ?? NowPlayingCenter(
             sink: SystemNowPlayingInfo(), surface: SystemRemoteCommands(),
             apps: StoredMediaApps(store: { [weak model] in model?.androidApps.store }),
-            handler: { [weak self] command in self?.pause.remoteCommand(command) })
+            handler: { [weak self] command, card in self?.pause.remoteCommand(command, for: card) })
         media.nowPlaying = center
         let channel = MediaChannel(source: source, pause: pause, timers: LivePauseTimers())
         media.channel = channel
@@ -126,7 +126,7 @@ extension LiveRuntime {
         let state = pause.mediaState
         let plan = NowPlayingPlan.make(
             state: state, mode: effectiveBackgroundMode, now: now, appLabel: center.appLabel(for: state.session?.package))
-        center.show(plan, now: now)
+        center.show(plan, now: now, run: pause.guestRun)
         media.cardTimer?.cancel()
         media.cardTimer = nil
         if plan?.playback == .paused {

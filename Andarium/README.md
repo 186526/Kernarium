@@ -639,7 +639,9 @@ address space holds, so this is a fallback.
   throttled, the page cache trimmed), its storage is
   written back every minute and at a memory warning, and iOS shows the Now
   Playing card and the remote commands (`NowPlayingCenter`) that reach Android's
-  session through the media channel (`MediaChannel`). The guest pauses once the
+  session through the media channel (`MediaChannel`); a command is for the card
+  that stood when iOS handed it over (`RemoteCardBinding`) and reaches nobody if
+  another session or run became current while it waited. The guest pauses once the
   media has ended, or once the guest has not told its session for 40 s (a read
   that stalls, fails or cannot be read renews nothing). A Pause the host asked
   for (a route lost, a call) is held to a deadline of its own: a guest whose

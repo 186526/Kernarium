@@ -2494,3 +2494,72 @@ struct PauseMediaAskedPauseTests {
         #expect(rig.controller.phase == .media)
     }
 }
+
+// MARK: A command is for the card it was given for
+
+/// iOS hands a command over on a queue of its own; by the time the application
+/// takes it, another session may have become the selected one.
+@MainActor
+struct PauseMediaRemoteCardTests {
+    private let a = "com.example.a"
+    private let b = "com.example.b"
+
+    private func rigPlaying(_ package: String) throws -> Rig {
+        let rig = try Rig()
+        rig.controller.mediaSessionDidChange(musicSession(package: package))
+        rig.controller.audioEvent(.outputStarted)
+        rig.clearCalls()
+        return rig
+    }
+
+    @Test func aCommandForCardAThatArrivesAfterBBecameCurrentReachesNobody() throws {
+        let rig = try rigPlaying(a)
+        let card = RemoteCardBinding(package: a, run: rig.controller.guestRun)
+        rig.controller.mediaSessionDidChange(musicSession(package: b))
+        rig.clearCalls()
+        rig.controller.remoteCommand(.pause, for: card)
+        #expect(rig.media.dispatchedTo.isEmpty)
+        #expect(rig.calls.isEmpty)
+    }
+
+    @Test func aCommandForTheCardThatIsCurrentReachesItsSession() throws {
+        let rig = try rigPlaying(a)
+        let card = RemoteCardBinding(package: a, run: rig.controller.guestRun)
+        rig.controller.remoteCommand(.pause, for: card)
+        #expect(rig.media.dispatchedTo == [a])
+    }
+
+    @Test func aCommandForAnEarlierRunReachesNobody() throws {
+        let rig = try rigPlaying(a)
+        let card = RemoteCardBinding(package: a, run: rig.controller.guestRun)
+        rig.controller.guestDidRestart()
+        // The restarted guest's session is the same app, read again.
+        rig.controller.mediaSessionDidChange(musicSession(package: a))
+        rig.controller.audioEvent(.outputStarted)
+        rig.clearCalls()
+        rig.controller.remoteCommand(.pause, for: card)
+        #expect(rig.media.dispatchedTo.isEmpty)
+    }
+
+    @Test func aCommandWithNoCardIsForWhateverIsSelected() throws {
+        let rig = try rigPlaying(a)
+        rig.controller.mediaSessionDidChange(musicSession(package: b))
+        rig.controller.remoteCommand(.pause)
+        #expect(rig.media.dispatchedTo == [b])
+    }
+
+    @Test func aCommandForCardAThatWokeAPausedGuestIsNotReboundToB() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.controller.mediaSessionDidChange(musicSession(state: 2))
+        rig.timers.advance(by: 11)
+        #expect(rig.controller.phase == .paused)
+        let card = RemoteCardBinding(package: "com.example.music", run: rig.controller.guestRun)
+        // Another session becomes the selected one before the command is taken.
+        rig.controller.mediaSessionDidChange(musicSession(package: "com.example.other", state: 2))
+        rig.clearCalls()
+        rig.controller.remoteCommand(.play, for: card)
+        #expect(rig.calls.isEmpty)
+        #expect(rig.controller.phase == .paused)
+    }
+}
