@@ -118,7 +118,7 @@ final class AccessibilityUITests: XCTestCase {
         ("create", ""), ("resize", ""), ("system-edit", ""), ("info", ""), ("info-acknowledgements", ""),
         ("info-license", ""), ("boot", ""), ("boot-first", ""), ("boot-recovery", ""),
         ("session", "side-keys|side-keys-power"), ("session-open", "side-keys-power"), ("session-stats", ""),
-        ("session-graphics-notice", ""), ("session-location-off", "location-notice"),
+        ("session-graphics-notice", ""), ("session-edges-notice", ""), ("session-location-off", "location-notice"),
         ("session-location-not-allowed", "location-notice"), ("session-location-services-off", "location-notice"),
         ("session-location-on", "location-notice-on"), ("settings", "Settings"), ("settings-side-keys", "Settings"),
         ("settings-accessibility", "settings-talkback"), ("settings-adb", "Settings"),

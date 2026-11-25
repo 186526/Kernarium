@@ -27,10 +27,14 @@ struct AppEntry {
 
     static func fromArguments() -> AppEntry {
         let info = ProcessInfo.processInfo
-        let overrides = LaunchOverrides(
+        var overrides = LaunchOverrides(
             environment: info.environment,
             processorCount: GuestProcessorLimit.vCPUs(physicalProcessorCount: info.activeProcessorCount)
         )
+        // The Screen area this run starts with, as the preview's `-screenArea` states it; the stored choice stays.
+        if overrides.screenArea == nil {
+            overrides.screenArea = UserDefaults.standard.string(forKey: "screenArea").flatMap { ScreenArea(rawValue: $0) }
+        }
         return AppEntry(
             overrides: overrides,
             announcesWhatsNew: Self.isPersonsLaunch(overrides: overrides, environment: info.environment)
@@ -74,7 +78,8 @@ struct AppEntry {
         // A UI test of the hardware keyboard and mouse opens the session with
         // no guest behind it.
         if InputProbeLaunch.requested(in: environment) {
-            return Self.makeInputProbeModel(host: host, version: version, environment: environment)
+            return Self.makeInputProbeModel(
+                host: host, version: version, environment: environment, screenArea: launch.screenArea)
         }
 
         var problem: String?
@@ -157,12 +162,13 @@ struct AppEntry {
         // unless the launch is a harness's, which decides for its run alone
         // (`StatsPreference.launch`).
         let stats = StatsPreference().launch(for: launch)
-        // Whether the guest takes the whole screen of a folding iPhone is the
-        // person's last choice, unless the launch is a harness's and
-        // decides for its run alone (`WholeScreenPreference.launch`).
-        let whole = WholeScreenPreference().launch(automated: !launch.isEmpty)
-        model.wholeScreen = whole.isOn
-        model.wholeScreenDecidedByLaunch = !whole.keepsChanges
+        // How much of the screen the guest takes is the person's last choice
+        // (and carries over what the earlier switch stored), unless the launch
+        // is a harness's and decides for its run alone
+        // (`ScreenAreaPreference.launch`).
+        let area = ScreenAreaPreference().launch(automated: !Self.isPersonsLaunch(overrides: launch, environment: environment))
+        model.screenArea = launch.screenArea ?? area.area
+        model.screenAreaDecidedByLaunch = !area.keepsChanges
         model.session.showStats = stats.showOnScreen
         model.statsDecidedByLaunch = !stats.keepsChanges
         // "Use the pointer as touch" is the person's last choice, unless the
@@ -283,7 +289,7 @@ struct AppEntry {
     /// application's own guest or settings.
     @MainActor
     private static func makeInputProbeModel(
-        host: HostDevice, version: String, environment: [String: String]
+        host: HostDevice, version: String, environment: [String: String], screenArea: ScreenArea?
     ) -> AppModel {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("InputProbe", isDirectory: true)
         let locations = GuestLocations(directory: directory)
@@ -303,6 +309,9 @@ struct AppEntry {
             createRequirementBytes: 0
         )
         // The launch decides the setting for its own run.
+        let area = ScreenAreaPreference().launch(automated: true)
+        model.screenArea = screenArea ?? area.area
+        model.screenAreaDecidedByLaunch = !area.keepsChanges
         model.pointerAsTouch = PointerPreference().launch(automated: true).isOn
         model.pointerAsTouchDecidedByLaunch = true
         let heat = HeatLimitPreference().launch(automated: true, stated: HeatLimitLaunch.stated(in: environment))
