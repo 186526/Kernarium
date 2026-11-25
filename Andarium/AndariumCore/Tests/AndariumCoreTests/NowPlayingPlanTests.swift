@@ -294,4 +294,34 @@ struct NowPlayingPlanTests {
         #expect(AndroidMediaOp.stop.dispatchKeyword == "stop")
         #expect(AndroidMediaOp.seek(positionMs: 1).dispatchKeyword == nil)
     }
+
+    // MARK: When the card looks again
+
+    @Test func aCardThatSaysPlayingForAStoppedStreamLooksAgainWhenTheSoundWindowEnds() throws {
+        var state = mediaState(musicSession(), at: 100)
+        state.apply(.outputStopped, at: 101)
+        let card = try #require(NowPlayingPlan.make(state: state, mode: .media, now: 102))
+        #expect(card.playback == .playing)
+        let delay = try #require(NowPlayingPlan.look(after: card, state: state, now: 102))
+        #expect(abs(delay - 2.05) < 1e-9)
+        // At that time the same state says paused: the look changes the card.
+        let later = try #require(NowPlayingPlan.make(state: state, mode: .media, now: 102 + delay))
+        #expect(later.playback == .paused)
+    }
+
+    @Test func aRunningStreamsCardWaitsOnNoTime() throws {
+        let state = mediaState(musicSession(), at: 100)
+        let card = try #require(NowPlayingPlan.make(state: state, mode: .media, now: 101))
+        #expect(NowPlayingPlan.look(after: card, state: state, now: 101) == nil)
+    }
+
+    @Test func aPausedCardLooksAgainEveryMinuteAndNoCardNever() throws {
+        var state = mediaState(musicSession(), at: 100)
+        state.update(session: musicSession(state: 2), at: 101)
+        state.apply(.outputStopped, at: 101)
+        let card = try #require(NowPlayingPlan.make(state: state, mode: .media, now: 200))
+        #expect(card.playback == .paused)
+        #expect(NowPlayingPlan.look(after: card, state: state, now: 200) == 60)
+        #expect(NowPlayingPlan.look(after: nil, state: state, now: 200) == nil)
+    }
 }

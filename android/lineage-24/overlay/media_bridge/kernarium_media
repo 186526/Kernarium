@@ -16,7 +16,8 @@
 # limitations under the License.
 #
 # Starts kernarium_media on the device, the way the platform's own Java shell
-# tools start (frameworks/base/cmds/content is one).
+# tools start (frameworks/base/cmds/content is one). It passes no heap option: the
+# runtime appends its own after the ones given here, so a cap in this file is not in force.
 base=/system_ext
 export CLASSPATH=$base/framework/kernarium_media.jar
 exec app_process $base/bin com.kernarium.media.Main "$@"

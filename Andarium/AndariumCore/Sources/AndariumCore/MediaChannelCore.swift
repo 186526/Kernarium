@@ -40,6 +40,11 @@ public enum MediaSendResult: Equatable, Sendable {
 /// media bridge tool's client is the reader of an image that carries the tool;
 /// `DumpMediaSource` is the fallback that reads `dumpsys`, which no image
 /// offers passthrough with (`MediaPassthrough`) and tests use.
+///
+/// The channel cancels the task of a call whose run ended before the call
+/// returned, and a source checks `Task.checkCancellation()` where it is entered
+/// (a call that waits for the source's own queue is entered after the run
+/// ended): a cancelled call touches no guest.
 public protocol MediaSource: Sendable {
     func read() async throws -> MediaReading
     /// Sends `op` to the session of `package`, which is the one the host last
@@ -85,6 +90,9 @@ public final class DumpMediaSource: MediaSource, @unchecked Sendable {
     }
 
     public func read() async throws -> MediaReading {
+        // The channel cancels the work of a run that ended: a source that is
+        // entered after that touches no guest.
+        try Task.checkCancellation()
         let output = try await shell.run(Self.readCommand, limit: readLimit)
         let dump = MediaSessionDump.parse(output.text)
         let chosen = dump.chosen
@@ -94,6 +102,7 @@ public final class DumpMediaSource: MediaSource, @unchecked Sendable {
     }
 
     public func send(_ op: AndroidMediaOp, to package: String) async throws -> MediaSendResult {
+        try Task.checkCancellation()
         guard let command = Self.dispatchCommand(for: op) else { return .notSupported }
         guard lock.withLock({ reachable }) == package else { return .noSuchSession }
         let output = try await shell.run(command, limit: readLimit)
@@ -105,14 +114,20 @@ public final class DumpMediaSource: MediaSource, @unchecked Sendable {
 /// the channel's driver follows: a read when the output's stream starts or
 /// stops, one `interval` after the last while the stream runs, and one a
 /// moment after each command it sends. A guest whose sound is silent is never
-/// read, so it is never woken for this. At most one read is in flight; a
-/// trigger that arrives meanwhile makes one more read when it returns.
+/// read, so it is never woken for this. At most one read is in flight, and no
+/// two start within `minimumGap`: a trigger that arrives meanwhile makes one
+/// more read, with the state of that moment, once the read has returned and
+/// the gap has passed. The caller gives the time of each call on one clock.
 public struct MediaReadScheduler: Equatable, Sendable {
     /// How often a running stream's media is read, front and behind.
     public static let interval = 10.0
     /// How long after a command Android's session is read: its state settles
     /// (a skip buffers for a while) before it is worth reading.
     public static let commandSettle = 1.0
+    /// The least time between the starts of two reads: a guest that starts and
+    /// stops its stream at will gets no more reads than this allows, and each
+    /// read is a shell command in the guest.
+    public static let minimumGap = 1.0
 
     public enum Action: Equatable, Sendable {
         case none
@@ -127,20 +142,21 @@ public struct MediaReadScheduler: Equatable, Sendable {
     public private(set) var streamRunning = false
     public private(set) var reading = false
     private var again = false
+    private var lastRead: Double?
 
     public init() {}
 
     /// The output reported something. Only a stream's start, stop and release
     /// say the media may have changed.
-    public mutating func audio(_ event: AudioEvent) -> Action {
+    public mutating func audio(_ event: AudioEvent, now: Double) -> Action {
         switch event {
         case .outputStarted:
             streamRunning = true
-            return trigger()
+            return trigger(now: now)
         case .outputStopped, .outputReleased:
             guard streamRunning else { return .none }
             streamRunning = false
-            return trigger()
+            return trigger(now: now)
         default:
             return .none
         }
@@ -152,24 +168,23 @@ public struct MediaReadScheduler: Equatable, Sendable {
     }
 
     /// The timer fired.
-    public mutating func timerFired() -> Action {
-        trigger()
+    public mutating func timerFired(now: Double) -> Action {
+        trigger(now: now)
     }
 
     /// The source has something new to read without being asked (the bridge's
     /// stream wrote a frame). The read costs the guest nothing, so it is made
     /// whether or not the sound plays.
-    public mutating func sourceChanged() -> Action {
-        trigger()
+    public mutating func sourceChanged(now: Double) -> Action {
+        trigger(now: now)
     }
 
     /// A read the scheduler asked for returned, or was skipped.
-    public mutating func readFinished() -> Action {
+    public mutating func readFinished(now: Double) -> Action {
         reading = false
         if again {
             again = false
-            reading = true
-            return .read
+            return trigger(now: now)
         }
         return streamRunning ? .arm(after: Self.interval) : .none
     }
@@ -180,12 +195,20 @@ public struct MediaReadScheduler: Equatable, Sendable {
         return .cancelTimer
     }
 
-    private mutating func trigger() -> Action {
+    private mutating func trigger(now: Double) -> Action {
         guard !reading else {
             again = true
             return .none
         }
+        if let lastRead, now - lastRead < Self.minimumGap {
+            // Too soon after the last read: the one that is asked waits for
+            // the gap, and reads what is true then.
+            again = true
+            return .arm(after: Self.minimumGap - max(now - lastRead, 0))
+        }
         reading = true
+        lastRead = now
+        again = false
         return .read
     }
 }

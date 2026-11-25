@@ -33,6 +33,20 @@ public final class ChoiceTest {
         Check.equal(null, SessionChoice.choose(List.of(candidate("not a package", true, true, 1), candidate("1bad", false, true, 2))),
                 "a session whose package is no package name is never chosen");
 
+        // Two changes at one time: the one that the tool was told of later, and where neither was, the one listed first.
+        Check.equal("h.second", SessionChoice.choose(List.of(
+                new SessionChoice.Candidate("h.first", "h.first", false, true, 7, 1),
+                new SessionChoice.Candidate("h.second", "h.second", false, true, 7, 2))).packageName,
+                "at one time, the change that was told of later is the later");
+        Check.equal("i.first", SessionChoice.choose(List.of(
+                new SessionChoice.Candidate("i.first", "i.first", false, true, 7, 0),
+                new SessionChoice.Candidate("i.second", "i.second", false, true, 7, 0))).packageName,
+                "and with neither told of, the one listed first");
+        Check.equal("j.old", SessionChoice.choose(List.of(
+                new SessionChoice.Candidate("j.old", "j.old", false, true, 8, 0),
+                new SessionChoice.Candidate("j.new", "j.new", false, true, 7, 99))).packageName,
+                "the time decides before the order");
+
         // A Snapshot is bounded whatever the platform says.
         Snapshot s = new Snapshot("org.example.a", 99, Long.MAX_VALUE, Float.NaN, -1L, -5, 70000, 7, "t", null, null, 0, null, null);
         Check.equal(0, s.state, "a state outside 0 to 11 is 0");

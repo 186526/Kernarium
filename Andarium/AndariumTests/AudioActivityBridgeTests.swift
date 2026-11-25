@@ -63,6 +63,17 @@ struct AudioActivityBridgeTests {
         #expect(rig.told == [.outputStarted, .silence, .sound])
     }
 
+    @Test func aDrainedStreamThatStaysStartedIsToldSilent() {
+        let rig = Rig()
+        rig.state = (Self.started, Self.sound)
+        rig.bridge.sync()
+        // The runtime counts the idle time of a started stream as silence: the
+        // stream does not change, and the silence is told.
+        rig.state = (Self.started, Self.silent)
+        rig.bridge.sync()
+        #expect(rig.told == [.outputStarted, .silence])
+    }
+
     @Test func aStateThatCannotBeReadTellsNothing() {
         let rig = Rig()
         rig.state = nil

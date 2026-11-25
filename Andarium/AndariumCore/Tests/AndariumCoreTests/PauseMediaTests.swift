@@ -134,14 +134,31 @@ private final class ManualTimers: PauseTimers {
 
     var pending: Int { entries.filter { !$0.handle.cancelled }.count }
 
+    /// What the media reader does each `readInterval` that passes: it tells the
+    /// policy the session once more, as its scheduler does while the guest's
+    /// stream runs. A test of a reader that stalls sets it to nil.
+    var reader: (@MainActor () -> Void)?
+    static let readInterval = 10.0
+    private var nextRead = 1_000.0 + ManualTimers.readInterval
+
     func advance(by seconds: Double) {
         let target = now + seconds
-        while let next = entries.filter({ !$0.handle.cancelled && $0.due <= target }).min(by: { $0.due < $1.due }) {
+        while true {
+            let timer = entries.filter { !$0.handle.cancelled && $0.due <= target }.min(by: { $0.due < $1.due })
+            let read = reader != nil && nextRead <= target ? nextRead : nil
+            if let read, timer == nil || read < timer!.due {
+                now = max(now, read)
+                nextRead = read + Self.readInterval
+                reader?()
+                continue
+            }
+            guard let next = timer else { break }
             now = max(now, next.due)
             entries.removeAll { $0.handle === next.handle }
             next.handle.fired = true
             next.action()
         }
+        if reader == nil { nextRead = max(nextRead, target + Self.readInterval) }
         now = target
     }
 }
@@ -185,6 +202,12 @@ private struct Rig {
                 effects: media, timers: timers, mode: { settings.mode }, run: { settings.run },
                 now: { timers.now }))
         controller.guestDidStart()
+        let controller = controller
+        timers.reader = {
+            guard controller.guestCanBeAsked, controller.mediaState.output.stream == .running,
+                  let session = controller.mediaState.session else { return }
+            controller.mediaSessionDidChange(session)
+        }
     }
 
     var calls: [String] { log.calls }
@@ -2309,5 +2332,339 @@ struct PauseMediaMicrophoneTests {
         rig.clearCalls()
         rig.controller.didEnterBackground()
         #expect(rig.calls.first == "mic(closed)")
+    }
+}
+
+// MARK: A reading expires
+
+/// A reading of the session stands for a bounded time on the host's clock: a
+/// refresh that stalls, fails or cannot be read leaves no "playing" that keeps
+/// the guest running.
+@MainActor
+struct PauseMediaStaleReadingTests {
+    @Test func aGuestWhoseReadingsStopIsPausedAfterTheirLifetimeAndTheGrace() throws {
+        let rig = try Rig()
+        rig.timers.reader = nil
+        rig.leaveWhilePlaying()
+        rig.clearCalls()
+        // No read comes back (one stalls, or each fails): the last "playing"
+        // stands for its lifetime and no longer.
+        rig.timers.advance(by: 30)
+        #expect(rig.controller.phase == .media)
+        #expect(rig.calls.isEmpty)
+        rig.timers.advance(by: 11)
+        #expect(rig.calls == ["task:media-grace"])
+        rig.timers.advance(by: 10.2)
+        #expect(rig.controller.phase == .paused)
+        #expect(rig.calls.contains("quiesce(media ended,wait)"))
+    }
+
+    @Test func aReadingThatKeepsComingKeepsTheGuestForAsLongAsItPlays() throws {
+        let rig = try Rig()
+        rig.timers.reader = nil
+        rig.leaveWhilePlaying()
+        rig.clearCalls()
+        for _ in 0..<60 {
+            rig.timers.advance(by: 10)
+            rig.controller.mediaSessionDidChange(musicSession())
+        }
+        #expect(rig.controller.phase == .media)
+        #expect(rig.calls.isEmpty)
+    }
+
+    @Test func aReadingThatComesInsideTheGraceEndsIt() throws {
+        let rig = try Rig()
+        rig.timers.reader = nil
+        rig.leaveWhilePlaying()
+        rig.timers.advance(by: 45)
+        rig.clearCalls()
+        rig.controller.mediaSessionDidChange(musicSession())
+        #expect(rig.calls == ["task-end:media-grace"])
+        rig.timers.advance(by: 30)
+        #expect(rig.controller.phase == .media)
+    }
+
+    @Test func anEdgeWithAnOldReadingPausesTheGuest() throws {
+        let rig = try Rig()
+        rig.timers.reader = nil
+        rig.play()
+        // The reader is silent while the person stays in Andarium.
+        rig.timers.advance(by: 90)
+        rig.clearCalls()
+        rig.controller.didEnterBackground()
+        #expect(rig.controller.phase == .paused)
+        #expect(rig.calls.contains("quiesce(background,wait)"))
+    }
+
+    @Test func aPausedCardIsNotAffectedByTheAgeOfTheReading() throws {
+        let rig = try Rig()
+        rig.timers.reader = nil
+        rig.leaveWhilePlaying()
+        rig.controller.mediaSessionDidChange(musicSession(state: 2))
+        rig.timers.advance(by: 11)
+        #expect(rig.controller.phase == .paused)
+        rig.timers.advance(by: 300)
+        let state = rig.controller.mediaState
+        #expect(state.cardIsKept(at: rig.timers.now))
+    }
+}
+
+// MARK: A Pause the host asked stands on the host's own deadline
+
+/// A route loss or a call ends the playback whatever Android does with the
+/// command: a Pause that went out is not a Pause that was obeyed, and the guest
+/// is paused when the session still plays after the host's own deadline.
+@MainActor
+struct PauseMediaAskedPauseTests {
+    @Test func aRouteLossPauseThatAndroidIgnoresPausesTheGuestAtTheDeadline() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.clearCalls()
+        rig.controller.audioEvent(.routeLost)
+        #expect(rig.calls == ["dispatch(pause)"])
+        // Android says "playing" at every read and its sound goes on.
+        rig.timers.advance(by: 7.5)
+        #expect(rig.controller.phase == .media)
+        rig.timers.advance(by: 1)
+        #expect(rig.controller.phase == .paused)
+        #expect(rig.calls.contains("quiesce(pause not obeyed,wait)"))
+    }
+
+    @Test func aRouteLossPauseThatAndroidObeysLeavesTheGraceToEndTheGuest() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.controller.audioEvent(.routeLost)
+        rig.clearCalls()
+        rig.timers.advance(by: 1)
+        rig.controller.mediaSessionDidChange(musicSession(state: 2))
+        rig.controller.audioEvent(.outputStopped)
+        rig.timers.advance(by: 30)
+        #expect(rig.controller.phase == .paused)
+        #expect(rig.calls.contains("quiesce(media ended,wait)"))
+        #expect(!rig.calls.contains("quiesce(pause not obeyed,wait)"))
+    }
+
+    @Test func aRouteLossInFrontThatAndroidIgnoredIsNotKeptAtTheEdge() throws {
+        let rig = try Rig()
+        rig.play()
+        rig.controller.audioEvent(.routeLost)
+        rig.timers.advance(by: 2)
+        rig.clearCalls()
+        rig.controller.didEnterBackground()
+        #expect(rig.controller.phase == .paused)
+        #expect(rig.calls.contains("quiesce(background,wait)"))
+    }
+
+    @Test func aCallThatBeginsJustBeforeTheEdgeIsNotKept() throws {
+        let rig = try Rig()
+        rig.play()
+        rig.controller.audioEvent(.interruptionBegan)
+        rig.clearCalls()
+        rig.controller.didEnterBackground()
+        #expect(rig.controller.phase == .paused)
+        #expect(rig.calls.contains("quiesce(background,wait)"))
+    }
+
+    @Test func mediaThatPlaysAgainAfterAPausedRouteLossIsKeptAtTheEdge() throws {
+        let rig = try Rig()
+        rig.play()
+        rig.controller.audioEvent(.routeLost)
+        rig.controller.mediaSessionDidChange(musicSession(state: 2))
+        rig.controller.audioEvent(.outputStopped)
+        rig.timers.advance(by: 5)
+        // The person plays it again.
+        rig.controller.mediaSessionDidChange(musicSession())
+        rig.controller.audioEvent(.outputStarted)
+        rig.clearCalls()
+        rig.controller.didEnterBackground()
+        #expect(rig.controller.phase == .media)
+    }
+
+    @Test func aPlayFromTheLockScreenEndsTheAskedPause() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.controller.audioEvent(.routeLost)
+        rig.controller.mediaSessionDidChange(musicSession(state: 2))
+        rig.controller.audioEvent(.outputStopped)
+        rig.timers.advance(by: 4)
+        rig.controller.remoteCommand(.play)
+        rig.controller.mediaSessionDidChange(musicSession())
+        rig.controller.audioEvent(.outputStarted)
+        rig.timers.advance(by: 30)
+        #expect(rig.controller.phase == .media)
+    }
+}
+
+// MARK: A command is for the card it was given for
+
+/// iOS hands a command over on a queue of its own; by the time the application
+/// takes it, another session may have become the selected one.
+@MainActor
+struct PauseMediaRemoteCardTests {
+    private let a = "com.example.a"
+    private let b = "com.example.b"
+
+    private func rigPlaying(_ package: String) throws -> Rig {
+        let rig = try Rig()
+        rig.controller.mediaSessionDidChange(musicSession(package: package))
+        rig.controller.audioEvent(.outputStarted)
+        rig.clearCalls()
+        return rig
+    }
+
+    @Test func aCommandForCardAThatArrivesAfterBBecameCurrentReachesNobody() throws {
+        let rig = try rigPlaying(a)
+        let card = RemoteCardBinding(package: a, run: rig.controller.guestRun)
+        rig.controller.mediaSessionDidChange(musicSession(package: b))
+        rig.clearCalls()
+        rig.controller.remoteCommand(.pause, for: card)
+        #expect(rig.media.dispatchedTo.isEmpty)
+        #expect(rig.calls.isEmpty)
+    }
+
+    @Test func aCommandForTheCardThatIsCurrentReachesItsSession() throws {
+        let rig = try rigPlaying(a)
+        let card = RemoteCardBinding(package: a, run: rig.controller.guestRun)
+        rig.controller.remoteCommand(.pause, for: card)
+        #expect(rig.media.dispatchedTo == [a])
+    }
+
+    @Test func aCommandForAnEarlierRunReachesNobody() throws {
+        let rig = try rigPlaying(a)
+        let card = RemoteCardBinding(package: a, run: rig.controller.guestRun)
+        rig.controller.guestDidRestart()
+        // The restarted guest's session is the same app, read again.
+        rig.controller.mediaSessionDidChange(musicSession(package: a))
+        rig.controller.audioEvent(.outputStarted)
+        rig.clearCalls()
+        rig.controller.remoteCommand(.pause, for: card)
+        #expect(rig.media.dispatchedTo.isEmpty)
+    }
+
+    @Test func aCommandWithNoCardIsForWhateverIsSelected() throws {
+        let rig = try rigPlaying(a)
+        rig.controller.mediaSessionDidChange(musicSession(package: b))
+        rig.controller.remoteCommand(.pause)
+        #expect(rig.media.dispatchedTo == [b])
+    }
+
+    @Test func aCommandForCardAThatWokeAPausedGuestIsNotReboundToB() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.controller.mediaSessionDidChange(musicSession(state: 2))
+        rig.timers.advance(by: 11)
+        #expect(rig.controller.phase == .paused)
+        let card = RemoteCardBinding(package: "com.example.music", run: rig.controller.guestRun)
+        // Another session becomes the selected one before the command is taken.
+        rig.controller.mediaSessionDidChange(musicSession(package: "com.example.other", state: 2))
+        rig.clearCalls()
+        rig.controller.remoteCommand(.play, for: card)
+        #expect(rig.calls.isEmpty)
+        #expect(rig.controller.phase == .paused)
+    }
+}
+
+// MARK: The host's Pause, to its end
+
+/// A Pause the host asked for (a route lost, a call) is held to its deadline
+/// and carried to the next edge, whatever the stream does meanwhile; a Play
+/// that iOS authorised or the person asked for answers it.
+@MainActor
+struct PauseMediaFinalDeadlineTests {
+    @Test func aStreamThatStopsAndStartsAgainDoesNotEscapeTheDeadline() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.controller.audioEvent(.routeLost)
+        rig.clearCalls()
+        // The output is released at 7 s, so the guest is in its grace when the
+        // 8 s deadline comes, and the sound restarts at 9 s: Android said
+        // "playing" at every read.
+        rig.timers.advance(by: 7)
+        rig.controller.audioEvent(.outputStopped)
+        rig.timers.advance(by: 1.5)
+        #expect(rig.controller.phase == .paused, "the grace let a session that still plays go on")
+        #expect(rig.calls.contains("quiesce(pause not obeyed,wait)"))
+        rig.timers.advance(by: 1)
+        rig.controller.audioEvent(.outputStarted)
+        rig.timers.advance(by: 120)
+        #expect(rig.controller.phase == .paused)
+    }
+
+    @Test func aCallThatBeginsInFrontOverASessionWithNoPauseIsNotKeptAtTheEdge() throws {
+        let rig = try Rig()
+        rig.play(musicSession(actions: [.play]))
+        rig.controller.audioEvent(.interruptionBegan)
+        #expect(!rig.calls.contains("dispatch(pause)"))
+        rig.clearCalls()
+        rig.controller.didEnterBackground()
+        #expect(rig.controller.phase == .paused)
+        #expect(rig.calls.contains("quiesce(background,wait)"))
+    }
+
+    @Test func aShortCallThatPausedAndResumedAtOnceDoesNotPauseTheNextEdge() throws {
+        let rig = try Rig()
+        rig.play()
+        // The call begins and ends between two readings of the session.
+        rig.controller.audioEvent(.interruptionBegan)
+        #expect(rig.calls.contains("dispatch(pause)"))
+        rig.controller.audioEvent(.interruptionEnded(shouldResume: true))
+        #expect(rig.calls.contains("dispatch(play)"))
+        rig.timers.advance(by: 2)
+        rig.clearCalls()
+        rig.controller.didEnterBackground()
+        #expect(rig.controller.phase == .media)
+    }
+}
+
+// MARK: A stream that is started and handed nothing
+
+/// A player says "playing" while its PCM stream drained: the stream stays
+/// STARTED and no period reaches the output. The runtime counts that time
+/// toward the 60 s silence tally and publishes SILENT, which ends what
+/// qualifies for the keep whatever the session says.
+@MainActor
+struct PauseMediaDrainedStreamTests {
+    @Test func aSessionThatSaysPlayingWhileTheStreamIsSilentIsPausedAfterTheGrace() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        #expect(rig.controller.phase == .media)
+        // The stream is started and given nothing; Android says "playing" at
+        // every read and the output is not yet reported silent.
+        rig.timers.advance(by: 55)
+        #expect(rig.controller.phase == .media)
+        rig.clearCalls()
+        // The runtime publishes SILENT, with the stream still STARTED.
+        rig.controller.audioEvent(.silence)
+        rig.timers.advance(by: 9)
+        #expect(rig.controller.phase == .media, "the grace ended early")
+        rig.timers.advance(by: 2)
+        #expect(rig.controller.phase == .paused)
+        #expect(rig.calls.contains("quiesce(media ended,wait)"))
+        // The readings go on saying "playing": nothing qualifies again until
+        // sound is reported.
+        rig.timers.advance(by: 60)
+        #expect(rig.controller.phase == .paused)
+    }
+
+    @Test func aSilentOutputIsNotKeptAtTheEdgeWhateverTheSessionSays() throws {
+        let rig = try Rig()
+        rig.play()
+        rig.controller.audioEvent(.silence)
+        rig.timers.advance(by: 20)
+        rig.clearCalls()
+        rig.controller.didEnterBackground()
+        #expect(rig.controller.phase == .paused)
+        #expect(rig.calls.contains("quiesce(background,wait)"))
+    }
+
+    @Test func soundThatComesAfterTheSilenceInsideTheGraceKeepsTheGuest() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.timers.advance(by: 55)
+        rig.controller.audioEvent(.silence)
+        rig.timers.advance(by: 5)
+        rig.controller.audioEvent(.sound)
+        rig.timers.advance(by: 30)
+        #expect(rig.controller.phase == .media)
     }
 }

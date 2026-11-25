@@ -26,12 +26,58 @@ final class LiveMedia {
     /// it was given, so one center serves every run.
     var nowPlaying: NowPlayingCenter?
     /// Writes a guest kept behind its screen back every minute.
-    var syncTask: Task<Void, Never>?
+    let minute = MediaMinuteSync()
     /// Looks at a paused card again, which expires by itself.
     var cardTimer: (any PauseTimerHandle)?
     var active = false
     /// How often a guest kept behind its screen is written back.
-    static let syncInterval: Duration = .seconds(60)
+    nonisolated static let syncInterval: Duration = .seconds(60)
+}
+
+/// The minute's write-back of a guest kept behind its screen, for the run that
+/// began it: a run that ended or restarted takes its minute with it, and the
+/// next `update` of the run that stands begins another.
+@MainActor
+final class MediaMinuteSync {
+    private var task: Task<Void, Never>?
+    private var run: Int?
+    private let interval: Duration
+
+    init(interval: Duration = LiveMedia.syncInterval) {
+        self.interval = interval
+    }
+
+    /// Begins the minute of `run` while the guest is `kept` and none of this
+    /// run's is under way; ends the one that is not wanted or is of an earlier
+    /// run. `owns` says whether a run still stands, and `tick` writes back.
+    func update(
+        kept: Bool, run: Int, owns: @escaping @Sendable (Int) -> Bool, tick: @escaping @MainActor () -> Void
+    ) {
+        guard kept else {
+            stop()
+            return
+        }
+        if task != nil, self.run == run { return }
+        task?.cancel()
+        self.run = run
+        let interval = interval
+        task = Task { @MainActor in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: interval)
+                // A run that ended takes its minute with it.
+                guard !Task.isCancelled, owns(run) else { return }
+                tick()
+            }
+        }
+    }
+
+    func stop() {
+        task?.cancel()
+        task = nil
+        run = nil
+    }
+
+    var isRunning: Bool { task != nil }
 }
 
 extension LiveRuntime {
@@ -60,10 +106,12 @@ extension LiveRuntime {
               let source = makeMediaSource(operations)
         else { return }
         media.active = true
+        pauseEffects.owner.advance()
         let center = media.nowPlaying ?? NowPlayingCenter(
             sink: SystemNowPlayingInfo(), surface: SystemRemoteCommands(),
-            apps: StoredMediaApps(store: { [weak model] in model?.androidApps.store }),
-            handler: { [weak self] command in self?.pause.remoteCommand(command) })
+            apps: StoredMediaApps(store: { [weak model] in model?.androidApps.store }), timers: LivePauseTimers(),
+            handler: { [weak self] command, card in self?.pause.remoteCommand(command, for: card) })
+        center.refresh = { [weak self] in self?.updateNowPlaying() }
         media.nowPlaying = center
         // The pictures of the source, where it has any, for the card.
         center.albumArt = source as? any AlbumArtLookup
@@ -86,6 +134,8 @@ extension LiveRuntime {
     func endMedia() {
         guard media.active else { return }
         media.active = false
+        // Work still waiting on the runtime's queue was asked for this run.
+        pauseEffects.owner.advance()
         media.audio?.uninstall()
         media.audio = nil
         media.session?.stop()
@@ -95,8 +145,7 @@ extension LiveRuntime {
         media.effects?.dispatch = { _, _ in }
         media.nowPlaying?.clear()
         media.nowPlaying?.albumArt = nil
-        media.syncTask?.cancel()
-        media.syncTask = nil
+        media.minute.stop()
         media.cardTimer?.cancel()
         media.cardTimer = nil
     }
@@ -105,6 +154,7 @@ extension LiveRuntime {
     /// host knew of the old one's media holds.
     func guestRestartedMedia() {
         guard media.active else { return }
+        pauseEffects.owner.advance()
         pause.guestDidRestart()
         media.channel?.reset()
         media.audio?.reset()
@@ -129,11 +179,13 @@ extension LiveRuntime {
         let state = pause.mediaState
         let plan = NowPlayingPlan.make(
             state: state, mode: effectiveBackgroundMode, now: now, appLabel: center.appLabel(for: state.session?.package))
-        center.show(plan, now: now)
+        center.show(plan, now: now, run: pause.guestRun)
         media.cardTimer?.cancel()
         media.cardTimer = nil
-        if plan?.playback == .paused {
-            media.cardTimer = LivePauseTimers().schedule(after: 60) { [weak self] in
+        // The card looks again when it may change with no input: a stream that
+        // stopped says playing for its sound window, and a paused card ages out.
+        if let delay = NowPlayingPlan.look(after: plan, state: state, now: now) {
+            media.cardTimer = LivePauseTimers().schedule(after: delay) { [weak self] in
                 self?.media.cardTimer = nil
                 self?.updateNowPlaying()
             }
@@ -144,19 +196,13 @@ extension LiveRuntime {
     /// written back every minute: iOS may end the application without a word,
     /// and a write-back at the edge alone would be all that is on disk.
     private func updateMediaSync() {
-        guard pause.phase == .media else {
-            media.syncTask?.cancel()
-            media.syncTask = nil
-            return
-        }
-        guard media.syncTask == nil else { return }
-        media.syncTask = Task { @MainActor [weak self] in
-            while !Task.isCancelled {
-                try? await Task.sleep(for: LiveMedia.syncInterval)
-                guard !Task.isCancelled, let self, pause.phase == .media else { continue }
+        let owner = pauseEffects.owner
+        media.minute.update(
+            kept: pause.phase == .media, run: owner.current, owns: { owner.owns($0) },
+            tick: { [weak self] in
+                guard let self, pause.phase == .media else { return }
                 pauseEffects.syncGuest(reason: "media")
-            }
-        }
+            })
     }
 
     /// iOS is short of memory: a guest kept behind its screen has what it

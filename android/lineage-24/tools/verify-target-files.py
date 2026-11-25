@@ -258,6 +258,7 @@ REQUIRED_ENTRIES = {
     "IMAGES/userdata.img",
     "IMAGES/vendor.img",
     "META/init_boot_filesystem_config.txt",
+    "META/system_ext_filesystem_config.txt",
     "META/kernel_configs.txt",
     "META/kernel_version.txt",
     "META/misc_info.txt",
@@ -1014,6 +1015,10 @@ APPS_WRAPPER_REQUIRED = (
 # for the verifier to check; the property that names its protocol version is the publisher's to read.
 MEDIA_COMMAND = "kernarium_media"
 MEDIA_WRAPPER = "SYSTEM_EXT/bin/kernarium_media"
+# The mode of an installed file is the one that the partition's filesystem config gives it, not the one of the file
+# in the target-files tree (the build stages a command as 644 and installs it as 755).
+SYSTEM_EXT_FILESYSTEM_CONFIG = "META/system_ext_filesystem_config.txt"
+MEDIA_FILESYSTEM_PATH = "system_ext/bin/kernarium_media"
 MEDIA_JAR = "SYSTEM_EXT/framework/kernarium_media.jar"
 MEDIA_CLASS = "com.kernarium.media.Main"
 MEDIA_WRAPPER_REQUIRED = (
@@ -1668,6 +1673,7 @@ def check_boot_policy(
         read_small(archive, infos[MEDIA_WRAPPER]),
         read_small(archive, infos[MEDIA_JAR]),
         set(infos),
+        read_small(archive, infos[SYSTEM_EXT_FILESYSTEM_CONFIG], PLATFORM_POLICY_LIMIT).decode("utf-8", errors="strict"),
     )
     check_icons_app(
         archive,
@@ -4999,8 +5005,34 @@ def check_apps_command(wrapper: bytes, jar: bytes, packaged: set[str]) -> None:
     check_shell_java_tool(wrapper, jar, packaged, APPS_COMMAND, APPS_JAR, APPS_CLASS, APPS_WRAPPER_REQUIRED)
 
 
-def check_media_command(wrapper: bytes, jar: bytes, packaged: set[str]) -> None:
+def filesystem_config_modes(config: str, path: str) -> list[int]:
+    """The modes that a target-files filesystem config gives {path} (as installed, with no leading slash): one for each of
+    its lines `path uid gid mode [capabilities=...]` that names it."""
+    modes = []
+    for line in config.splitlines():
+        fields = line.split()
+        if len(fields) >= 4 and fields[0] == path:
+            try:
+                modes.append(int(fields[3], 8))
+            except ValueError:
+                fail(f"{SYSTEM_EXT_FILESYSTEM_CONFIG} gives {path} the mode {fields[3]}, which is not octal")
+    return modes
+
+
+def check_media_command(wrapper: bytes, jar: bytes, packaged: set[str], config: str) -> None:
+    """The media reader's wrapper and jar (see check_shell_java_tool), and the wrapper's mode in the image: the adb
+    shell user is neither the owner nor in the group of a file in system_ext, so it can start the command only if
+    everyone may read and run it, and the image takes that mode from the partition's filesystem config ({config},
+    its text), where the build gives an installed command 755 whatever the staged file's mode is."""
     check_shell_java_tool(wrapper, jar, packaged, MEDIA_COMMAND, MEDIA_JAR, MEDIA_CLASS, MEDIA_WRAPPER_REQUIRED)
+    modes = filesystem_config_modes(config, MEDIA_FILESYSTEM_PATH)
+    if not modes:
+        fail(f"{SYSTEM_EXT_FILESYSTEM_CONFIG} has no line for {MEDIA_FILESYSTEM_PATH}: the adb shell user could not run it")
+    for mode in modes:
+        permissions = stat.S_IMODE(mode)
+        if permissions & 0o005 != 0o005:
+            fail(f"/system_ext/bin/{MEDIA_COMMAND} is mode {permissions:o} in {SYSTEM_EXT_FILESYSTEM_CONFIG}: "
+                 "the adb shell user could not run it")
 
 
 def check_shell_java_tool(

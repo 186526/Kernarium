@@ -9,9 +9,13 @@ import UIKit
 /// The bound on the GPU hold at the background edge: a timer of its own, off
 /// the main thread, that takes the hold by itself when the edge's own path has
 /// not (the edge waits for Android's screen to go off, and the main thread may
-/// be busy meanwhile). Whichever comes first takes the hold; the one that
-/// comes second finds it taken, and the runtime answers a hold that finds the
-/// gate held with what the first found.
+/// be busy meanwhile, and the ordinary hold waits for a camera's video to end).
+/// Whichever comes first takes the hold; the one that comes second finds it
+/// taken, and the runtime answers a hold that finds the gate held with what the
+/// first found. The bound stays armed until the ordinary hold has returned, so
+/// the deadline holds through the camera's wait, and it takes the hold under
+/// the lock that `withdraw` takes: a release that follows a withdrawal is the
+/// last word, however late the timer ran.
 nonisolated final class GuestGPUHoldBound: @unchecked Sendable {
     private let lock = NSLock()
     private var generation = 0
@@ -29,16 +33,51 @@ nonisolated final class GuestGPUHoldBound: @unchecked Sendable {
             return generation
         }
         DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + max(seconds, 0)) { [self] in
-            guard lock.withLock({ generation == mine }) else { return }
-            hold()
+            // The check and the hold are one step: a withdrawal waits for a
+            // hold that is under way, and one that came first takes nothing.
+            lock.withLock {
+                guard generation == mine else { return }
+                hold()
+            }
         }
     }
 
     /// The hold was taken or released by the edge's own path: the bound has
-    /// nothing left to do.
+    /// nothing left to do. A hold of the bound that is under way finishes
+    /// first.
     func withdraw() {
         lock.withLock { generation += 1 }
     }
+}
+
+/// Which guest run the host's queued runtime work belongs to. The runtime's
+/// calls wait their turn on one serial queue, and a run can end, and another
+/// begin, while work for the first still waits: work that carries the run it
+/// was asked for starts only if that run still stands, so that a write-back or
+/// a trim meant for one guest never reaches the guest that replaced it.
+nonisolated final class GuestRunOwner: @unchecked Sendable {
+    private let lock = NSLock()
+    private var run = 0
+
+    /// The run that stands now.
+    var current: Int { lock.withLock { run } }
+
+    /// A run began, ended or restarted: work asked for before it is not for
+    /// what stands after it.
+    func advance() { lock.withLock { run += 1 } }
+
+    /// Whether work asked for `run` may start.
+    func owns(_ run: Int) -> Bool { lock.withLock { self.run == run } }
+}
+
+/// The numbering of the page-cache trim requests: only the latest is carried
+/// on by a retry.
+nonisolated final class TrimRequests: @unchecked Sendable {
+    private let lock = NSLock()
+    private var latest = 0
+
+    func next() -> Int { lock.withLock { latest += 1; return latest } }
+    func isCurrent(_ request: Int) -> Bool { lock.withLock { latest == request } }
 }
 
 /// Timers on the system's clock, and the background task that keeps the
@@ -74,6 +113,16 @@ final class LiveMediaEffects: MediaBackgroundEffects {
 
     private let queue: DispatchQueue
     private let bound: GuestGPUHoldBound
+    private let owner: GuestRunOwner
+    /// The runtime's page-cache trimming, which may wait for the guest's
+    /// console.
+    private let trimming: @Sendable (Bool) -> Int32
+    /// How long after a refusal the trim is asked again, and how often.
+    private let retryDelay: DispatchTimeInterval
+    private let attempts: Int
+    /// Tells a request from the one that replaced it, so that a retry of the
+    /// first does not undo the second.
+    private let requests = TrimRequests()
     /// Closes the microphone (true) or gives it back as the person's switch
     /// says (false).
     private let microphone: @MainActor (Bool) -> Void
@@ -81,9 +130,18 @@ final class LiveMediaEffects: MediaBackgroundEffects {
     /// controller this serves.
     var dispatch: @MainActor (AndroidMediaOp, String) -> Void = { _, _ in }
 
-    init(queue: DispatchQueue, bound: GuestGPUHoldBound, microphone: @escaping @MainActor (Bool) -> Void) {
+    init(
+        queue: DispatchQueue, bound: GuestGPUHoldBound, owner: GuestRunOwner = GuestRunOwner(),
+        trimming: @escaping @Sendable (Bool) -> Int32 = { kernarium_runtime_loader_set_page_cache_trimming($0 ? 1 : 0) },
+        retryDelay: DispatchTimeInterval = .seconds(1), attempts: Int = 5,
+        microphone: @escaping @MainActor (Bool) -> Void
+    ) {
         self.queue = queue
         self.bound = bound
+        self.owner = owner
+        self.trimming = trimming
+        self.retryDelay = retryDelay
+        self.attempts = attempts
         self.microphone = microphone
     }
 
@@ -111,10 +169,36 @@ final class LiveMediaEffects: MediaBackgroundEffects {
 
     func setPageCacheTrimming(_ enabled: Bool) {
         // It may wait for the guest's console: behind any write-back or
-        // quiesce already asked for, and off the main actor.
-        queue.async {
-            let result = kernarium_runtime_loader_set_page_cache_trimming(enabled ? 1 : 0)
+        // quiesce already asked for, and off the main actor. It is for the
+        // run that asked, and does nothing for one that replaced it, except
+        // that the final "off" of a run that ended still reaches the runtime.
+        // A refusal is asked again (the guest refuses while it is busy, and a
+        // guest left awake in front would go on trimming): until the guest
+        // applies it, the attempts are used up, the run ends or another
+        // request replaces this one.
+        attemptTrimming(enabled, run: owner.current, request: requests.next(), attempt: 1)
+    }
+
+    private func attemptTrimming(_ enabled: Bool, run: Int, request: Int, attempt: Int) {
+        let owner = owner
+        let trimming = trimming
+        let requests = requests
+        let queue = queue
+        let delay = retryDelay
+        let attempts = attempts
+        queue.async { [weak self] in
+            // Trimming on is for the run that asked. Trimming off is the
+            // state of a guest in front, and the runtime remembers the last
+            // request: the final one of a run that ended must reach it once,
+            // or a later restart in front would apply the stale "on". A newer
+            // request of any run replaces it.
+            guard owner.owns(run) || (!enabled && attempt == 1), requests.isCurrent(request) else { return }
+            let result = trimming(enabled)
             print("Andarium: guest page-cache trimming \(enabled ? "on" : "off") (\(result))")
+            guard result != 0, attempt < attempts else { return }
+            queue.asyncAfter(deadline: .now() + delay) {
+                self?.attemptTrimming(enabled, run: run, request: request, attempt: attempt + 1)
+            }
         }
     }
 

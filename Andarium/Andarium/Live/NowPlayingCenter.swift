@@ -19,17 +19,31 @@ protocol RemoteCommandSurface: AnyObject {
     /// Turns exactly these commands on and every other one off, so that iOS
     /// draws no control that does nothing.
     func enable(_ commands: RemoteCommands)
-    /// Where a command goes. It is called once, before the first card.
-    func deliver(to handler: @escaping @MainActor (RemoteCommand) -> Void)
+    /// Where a command goes, with the card that was shown when iOS handed the
+    /// command over (`showsCard`). It is called once, before the first card.
+    func deliver(to handler: @escaping @MainActor (RemoteCommand, RemoteCardBinding?) -> Void)
+    /// The card the commands are for now, or nil for none: read when a command
+    /// arrives, on whatever thread the system delivers it, so that a command
+    /// that waits in a queue is still for the card it was given for.
+    func showsCard(_ card: RemoteCardBinding?)
 }
 
-/// What the Now Playing card shows of an Android app: the label that stands for
-/// an empty title and the icon that stands for missing album art, both from the
-/// host's own cache of Android's apps.
+/// What the host's own cache knows of an Android app: the label that stands for
+/// an empty title and the icon (PNG data) that stands for missing album art.
+struct MediaAppInfo: Sendable, Equatable {
+    var label: String?
+    var iconData: Data?
+
+    var isEmpty: Bool { label == nil && iconData == nil }
+}
+
+/// Where the card finds what it shows of an Android app. The cache is a file
+/// store behind a lock that a refresh of the catalog holds across every icon
+/// lookup, so a lookup never runs on the main actor: `resolver` is made on it
+/// and its function runs anywhere.
 @MainActor
 protocol MediaAppLookup: AnyObject {
-    func label(forPackage package: String) -> String?
-    func icon(forPackage package: String) -> UIImage?
+    func resolver() -> @Sendable (String) -> MediaAppInfo
 }
 
 /// The album art the media bridge's client holds, by the id a NOW named. The
@@ -54,34 +68,129 @@ final class NowPlayingCenter {
     private let sink: any NowPlayingInfoSink
     private let surface: any RemoteCommandSurface
     private let apps: any MediaAppLookup
+    /// The least time between two writes to iOS's Now Playing display: a guest
+    /// that changes its media at will gets no more writes than this allows, and
+    /// the last state it left is the one that is shown.
+    static let minimumInterval = 1.0
+
     private var publication = NowPlayingPublication()
     private var shown: NowPlayingPlan?
-    private var icon: (package: String, image: UIImage?)?
     /// The album art of the run's media bridge, which exists only on an image
     /// that carries the tool. The card falls back to the app's icon without it.
     var albumArt: (any AlbumArtLookup)?
+    /// The guest run the card on the display is of. A card that waits to be
+    /// taken away or replaced stays the old run's: a command given for it must
+    /// not be for whatever the new run shows.
+    private var shownRun = 0
+    private let timers: any PauseTimers
+    private let clock: @MainActor () -> Double
+    /// What the cache said of each package, and the packages being looked up:
+    /// the card shows what is here and is shown again when a lookup lands.
+    private var resolved: [String: (info: MediaAppInfo, image: UIImage?, at: Double)] = [:]
+    private var resolving: Set<String> = []
+    /// Tells the lookups of one run from the next's: a run's end advances it,
+    /// and an answer that lands after is for nobody.
+    private var epoch = 0
+    /// The packages the cache remembers, at most: the guest names them, so the
+    /// oldest goes first, and a run's end empties it.
+    static let cacheLimit = 16
+    var cachedPackageCount: Int { resolved.count }
+    /// A package the cache knew nothing of is looked up again after this long
+    /// (the catalog may have been listed meanwhile).
+    static let retryAfter = 30.0
+    private var lastWrite: Double?
+    private var deferred: (any PauseTimerHandle)?
+    /// Asks the owner to decide the plan again: called when a change that waited
+    /// for the interval is due, and the owner's `show` publishes what is true
+    /// then.
+    var refresh: (@MainActor () -> Void)?
 
-    /// `handler` receives the command iOS gave, on the main actor.
+    /// `handler` receives the command iOS gave and the card it was given for,
+    /// on the main actor.
     init(
         sink: any NowPlayingInfoSink, surface: any RemoteCommandSurface, apps: any MediaAppLookup,
-        handler: @escaping @MainActor (RemoteCommand) -> Void
+        timers: any PauseTimers, clock: @escaping @MainActor () -> Double = { MonotonicClock.continuousSeconds() },
+        handler: @escaping @MainActor (RemoteCommand, RemoteCardBinding?) -> Void
     ) {
         self.sink = sink
         self.surface = surface
         self.apps = apps
+        self.timers = timers
+        self.clock = clock
         surface.enable([])
         surface.deliver(to: handler)
     }
 
     /// The label of the Android app that owns the media, for a title that is
-    /// empty.
+    /// empty: what the cache said when it was last looked up, and nil until
+    /// the lookup, which runs off the main actor, lands.
     func appLabel(for package: String?) -> String? {
-        package.flatMap { apps.label(forPackage: $0) }
+        guard let package else { return nil }
+        lookUp(package)
+        return resolved[package]?.info.label
+    }
+
+    /// Starts the lookup of `package` unless it was found, is being looked up,
+    /// or nothing was found lately.
+    private func lookUp(_ package: String) {
+        if let known = resolved[package], !known.info.isEmpty || clock() - known.at < Self.retryAfter { return }
+        guard resolving.insert(package).inserted else { return }
+        let resolve = apps.resolver()
+        let epoch = epoch
+        Task.detached(priority: .utility) { [weak self] in
+            let info = resolve(package)
+            await MainActor.run { self?.landed(package, info, epoch: epoch) }
+        }
+    }
+
+    private func landed(_ package: String, _ info: MediaAppInfo, epoch: Int) {
+        // The run that asked has ended: what it found is not for the next.
+        guard epoch == self.epoch else { return }
+        resolving.remove(package)
+        let image = info.iconData.flatMap { UIImage(data: $0) }
+        let changed = resolved[package]?.info != info
+        resolved[package] = (info, image, clock())
+        if resolved.count > Self.cacheLimit,
+           let oldest = resolved.filter({ $0.key != package }).min(by: { $0.value.at < $1.value.at })?.key {
+            resolved.removeValue(forKey: oldest)
+        }
+        guard changed else { return }
+        // The card that shows this app has its label and picture now: it is
+        // given to iOS again, whatever else did not change.
+        publication.reset()
+        refresh?()
     }
 
     /// Shows `plan`, or no card for nil, when it differs from what is shown.
-    func show(_ plan: NowPlayingPlan?, now: Double) {
-        guard publication.shouldPublish(plan, now: now) else { return }
+    /// `run` is the guest run the plan is of: the commands iOS hands over while
+    /// the card stands are for this session of this run.
+    func show(_ plan: NowPlayingPlan?, now: Double, run: Int) {
+        defer {
+            // The card on the display is the current state's card when the plan
+            // is of the same app: it follows the run. A plan that is not (none,
+            // or another app's, still waiting for the interval) leaves the card
+            // of the run it was shown for.
+            if let plan, let shown, plan.package == shown.package { shownRun = run }
+            surface.showsCard(shown.map { RemoteCardBinding(package: $0.package, run: shownRun) })
+        }
+        // A change that comes inside the interval waits for its end and is
+        // decided again then: every state in between is skipped, and the last
+        // one is shown.
+        let takesCardAway = plan == nil && shown != nil
+        if let lastWrite, now - lastWrite < Self.minimumInterval, takesCardAway || publication.wouldPublish(plan, now: now) {
+            deferred?.cancel()
+            deferred = timers.schedule(after: Self.minimumInterval - max(now - lastWrite, 0) + 0.01) { [weak self] in
+                self?.deferred = nil
+                self?.refresh?()
+            }
+            return
+        }
+        // A lookup that landed makes the publication forget what it wrote, and
+        // a card that is still on the display is taken away all the same.
+        guard publication.shouldPublish(plan, now: now) || takesCardAway else { return }
+        deferred?.cancel()
+        deferred = nil
+        lastWrite = now
         shown = plan
         guard let plan else {
             surface.enable([])
@@ -97,7 +206,16 @@ final class NowPlayingCenter {
     /// Takes the card away, and asks no more commands of iOS.
     func clear() {
         publication.reset()
+        deferred?.cancel()
+        deferred = nil
+        lastWrite = nil
         shown = nil
+        // What the run looked up is for the run: its lookups that are still out
+        // land on nothing, and the next run asks afresh.
+        epoch += 1
+        resolved = [:]
+        resolving = []
+        surface.showsCard(nil)
         surface.enable([])
         sink.info = nil
         sink.state = .stopped
@@ -143,10 +261,8 @@ final class NowPlayingCenter {
     }
 
     private func appIcon(_ package: String) -> UIImage? {
-        if let icon, icon.package == package { return icon.image }
-        let image = apps.icon(forPackage: package)
-        icon = (package, image)
-        return image
+        lookUp(package)
+        return resolved[package]?.image
     }
 }
 
@@ -170,9 +286,27 @@ final class SystemNowPlayingInfo: NowPlayingInfoSink {
 /// the command to the main actor.
 @MainActor
 final class SystemRemoteCommands: RemoteCommandSurface {
-    private var handler: (@MainActor (RemoteCommand) -> Void)?
+    /// The card the commands are for. The system delivers a command on a queue
+    /// of its own and the main queue takes it later: the card is read when the
+    /// system delivers, so that what changes meanwhile does not change whom the
+    /// command was for.
+    private final class CardBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var card: RemoteCardBinding?
+        var value: RemoteCardBinding? {
+            get { lock.withLock { card } }
+            set { lock.withLock { card = newValue } }
+        }
+    }
+
+    private var handler: (@MainActor (RemoteCommand, RemoteCardBinding?) -> Void)?
+    private let box = CardBox()
 
     init() {}
+
+    func showsCard(_ card: RemoteCardBinding?) {
+        box.value = card
+    }
 
     func enable(_ commands: RemoteCommands) {
         let center = MPRemoteCommandCenter.shared()
@@ -187,7 +321,7 @@ final class SystemRemoteCommands: RemoteCommandSurface {
         center.stopCommand.isEnabled = commands.contains(.stop)
     }
 
-    func deliver(to handler: @escaping @MainActor (RemoteCommand) -> Void) {
+    func deliver(to handler: @escaping @MainActor (RemoteCommand, RemoteCardBinding?) -> Void) {
         guard self.handler == nil else {
             self.handler = handler
             return
@@ -209,19 +343,25 @@ final class SystemRemoteCommands: RemoteCommandSurface {
         add(center.skipBackwardCommand) { event in
             .skipBackward(seconds: (event as? MPSkipIntervalCommandEvent)?.interval ?? NowPlayingPlan.skipInterval)
         }
+        let box = box
         center.changePlaybackPositionCommand.addTarget { [weak self] event in
             guard let position = (event as? MPChangePlaybackPositionCommandEvent)?.positionTime else {
                 return .commandFailed
             }
-            DispatchQueue.main.async { MainActor.assumeIsolated { self?.handler?(.changePlaybackPosition(seconds: position)) } }
+            let card = box.value
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { self?.handler?(.changePlaybackPosition(seconds: position), card) }
+            }
             return .success
         }
     }
 
     private func add(_ command: MPRemoteCommand, _ make: @escaping @Sendable (MPRemoteCommandEvent) -> RemoteCommand) {
+        let box = box
         command.addTarget { [weak self] event in
             let remote = make(event)
-            DispatchQueue.main.async { MainActor.assumeIsolated { self?.handler?(remote) } }
+            let card = box.value
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.handler?(remote, card) } }
             return .success
         }
     }
@@ -236,14 +376,13 @@ final class StoredMediaApps: MediaAppLookup {
         self.store = store
     }
 
-    func label(forPackage package: String) -> String? {
-        store()?.catalog()?.app(forPackage: package)?.label
-    }
-
-    func icon(forPackage package: String) -> UIImage? {
-        guard let store = store(), let app = store.catalog()?.app(forPackage: package),
-              let data = store.icon(of: app)
-        else { return nil }
-        return UIImage(data: data)
+    func resolver() -> @Sendable (String) -> MediaAppInfo {
+        // The store is read on the main actor and used anywhere: it is the
+        // lock-protected object that the lookup waits on.
+        let store = store()
+        return { package in
+            guard let store, let app = store.catalog()?.app(forPackage: package) else { return MediaAppInfo() }
+            return MediaAppInfo(label: app.label, iconData: store.icon(of: app))
+        }
     }
 }

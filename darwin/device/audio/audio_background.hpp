@@ -51,9 +51,11 @@ enum class ActivityEvent : std::uint8_t {
     // The guest released it (PCM_RELEASE), or the device was reset: nothing
     // is queued and the output owes the guest nothing.
     released = 2,
-    // The guest gave a running stream digital silence for `silenceFrames`, as
-    // many streams as that took: the count is the output's, so a stream that
-    // is stopped, released and opened again does not restart it. Said once.
+    // The guest gave a running stream digital silence, or no period at all,
+    // for `silenceFrames` (frames given, and the host's time in which a
+    // running stream was given nothing), as many streams as that took: the
+    // count is the output's, so a stream that is stopped, released and opened
+    // again does not restart it. Said once.
     silent = 3,
     // After `silent`, the first audible period the guest gives a running
     // stream, on any stream, also a new one that was never itself reported.

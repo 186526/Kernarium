@@ -49,19 +49,20 @@ final class Serve {
             err.println(NAME + ": " + problem);
             return EXIT_FAILURE;
         }
-        Bridge bridge = new Bridge(platform, frame -> {
+        Halt halt = new Halt();
+        Bridge bridge = new Bridge(platform, halt.guard(frame -> {
             out.write(frame);
             out.flush();
-        }, Protocol.VERSION);
-        Runner runner = new Runner(bridge, clock);
-        wake.attach(runner);
-        Thread reader = new Thread(() -> readCommands(in, runner, err), NAME + "-stdin");
+        }), Protocol.VERSION, clock);
+        Runner runner = new Runner(bridge, clock, halt);
+        wake.attach(runner::poke);
+        Thread reader = new Thread(() -> readCommands(in, runner, halt, err), NAME + "-stdin");
         reader.setDaemon(true);
         reader.start();
         return runner.run();
     }
 
-    private static void readCommands(InputStream in, Runner runner, PrintStream err) {
+    private static void readCommands(InputStream in, Runner runner, Halt halt, PrintStream err) {
         try {
             while (true) {
                 FrameReader.Frame frame = FrameReader.read(in);
@@ -75,6 +76,7 @@ final class Serve {
                 // Any other type is skipped: a later version of the host may send more.
             }
         } catch (ProtocolException problem) {
+            halt.refuse();
             err.println(NAME + ": " + problem.getMessage());
             runner.end(EXIT_REFUSED);
         } catch (IOException problem) {

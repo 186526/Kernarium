@@ -22,8 +22,9 @@ can state and the image build cannot:
   on real streams;
 - the same logic again with one rule removed at a time, where the named test must fail;
 - the glue (AndroidPlatform, Main) compiled against stand-ins shaped after the platform's declarations
-  (media_bridge_platform_stubs.py), which proves its names and types and nothing of its behaviour: that is the guest
-  test's.
+  (media_bridge_stubs), which proves its names and types; and AndroidPlatform run (media_bridge_glue/GlueTest) against
+  those stand-ins, which the test scripts: which sessions exist, what each read returns or throws, and the callbacks
+  the platform would make. The stand-ins hold no behaviour of the platform's: that is the guest test's.
 
 Skipped (status 77) where the host has no JDK.
 """
@@ -40,23 +41,24 @@ import tempfile
 
 HERE = pathlib.Path(__file__).resolve().parent
 REPOSITORY = HERE.parents[2]
-sys.path.insert(0, str(HERE))
-import media_bridge_platform_stubs  # noqa: E402
 
 ANDROID = REPOSITORY / "android" / "lineage-24"
 OVERLAY = ANDROID / "overlay"
 MODULE = OVERLAY / "media_bridge"
 SOURCES = MODULE / "src" / "com" / "kernarium" / "media"
 TESTS = HERE / "media_bridge" / "com" / "kernarium" / "media"
+GLUE_TESTS = HERE / "media_bridge_glue" / "com" / "kernarium" / "media"
+STUBS = HERE / "media_bridge_stubs"
 GOLDEN = REPOSITORY / "tests" / "unit" / "andarium" / "fixtures" / "media-bridge-golden-frames.txt"
 SEPOLICY = OVERLAY / "sepolicy"
 MAKEFILE = OVERLAY / "lineage_andarium.mk"
 GLUE = {"AndroidPlatform.java", "Main.java"}
 PLATFORM_FREE = {"Protocol.java", "Utf8.java", "Snapshot.java", "Position.java", "Command.java", "ProtocolException.java",
                  "Frames.java", "FrameReader.java", "PixelSource.java", "Artwork.java", "SessionChoice.java",
-                 "Bridge.java", "Wake.java", "Runner.java", "Serve.java"}
+                 "Bridge.java", "Halt.java", "Wake.java", "Runner.java", "Serve.java"}
 # The test classes that run, each printing PASS.
 MAINS = ("TextTest", "ChoiceTest", "ArtworkTest", "FrameCodecTest", "BridgeTest", "ServeTest")
+GLUE_MAIN = "GlueTest"
 SKIP = 77
 
 # What no source of the tool may name, and why. The tool's only way out is the binder calls of the media session
@@ -149,6 +151,83 @@ def wiring_problems() -> list[str]:
     for path in sorted(SEPOLICY.rglob("*")):
         if path.is_file() and re.search(r"kernarium_media|media_bridge|media_session", read(path)):
             problems.append(f"{path.relative_to(OVERLAY)} names the tool or the media session service: the tool has no policy")
+    return problems
+
+
+def load_tool(name: str):
+    """A script of android/lineage-24/tools as a module (its name has a hyphen)."""
+    import importlib.util  # noqa: PLC0415
+
+    path = ANDROID / "tools" / f"{name}.py"
+    sys.path.insert(0, str(path.parent))
+    try:
+        specification = importlib.util.spec_from_file_location(name.replace("-", "_") + "_media_bridge", path)
+        module = importlib.util.module_from_spec(specification)
+        specification.loader.exec_module(module)
+    finally:
+        sys.path.remove(str(path.parent))
+    return module
+
+
+def release_claim_problems() -> list[str]:
+    """What a release claims of the tool is what the tool is: the version that the product sets as a property is the
+    version that Protocol.java speaks and that the golden frames name, the publisher accepts and records it, the manifest
+    schema allows it, and the verifier refuses a wrapper that the adb shell user could not run."""
+    import io  # noqa: PLC0415
+    import zipfile  # noqa: PLC0415
+
+    problems = []
+    version = protocol_constants().get("VERSION")
+    match = re.search(r"^PRODUCT_SYSTEM_EXT_PROPERTIES \+= ro\.kernarium\.media_bridge=(\d+)$", read(MAKEFILE), re.MULTILINE)
+    if match is None:
+        return ["lineage_andarium.mk sets no ro.kernarium.media_bridge"]
+    claimed = int(match.group(1))
+    if claimed != version:
+        problems.append(f"the product claims protocol version {claimed} and Protocol.java speaks {version}")
+    header = re.search(r"protocol version (\d+)", read(GOLDEN))
+    if header is None or int(header.group(1)) != version:
+        problems.append(f"the golden frames are of protocol version {header and header.group(1)}, not {version}")
+    publisher = load_tool("publish-release")
+    common = load_tool("release_common")
+    if claimed not in common.MEDIA_BRIDGE_VERSIONS:
+        problems.append(f"the manifest schema does not accept the claimed version {claimed}")
+
+    def target(members: dict[str, str]) -> "zipfile.ZipFile":
+        stream = io.BytesIO()
+        with zipfile.ZipFile(stream, "w") as archive:
+            for name, text in members.items():
+                archive.writestr(name, text)
+        return zipfile.ZipFile(io.BytesIO(stream.getvalue()))
+
+    recorded = publisher.media_bridge_version(target({
+        "SYSTEM_EXT/etc/build.prop": f"ro.kernarium.media_bridge={claimed}\n", "SYSTEM_EXT/bin/kernarium_media": "x"}))
+    if recorded != version:
+        problems.append(f"the publisher records {recorded} for the property {claimed}, and the tool speaks {version}")
+    verifier = load_tool("verify-target-files")
+    jar = io.BytesIO()
+    with zipfile.ZipFile(jar, "w") as archive:
+        archive.writestr("classes.dex", b"dex\n035\0Lcom/kernarium/media/Main;")
+    wrapper = read(MODULE / "kernarium_media").encode()
+    # The mode that the image gives the command is the partition's filesystem config's, whatever the staged file's mode is:
+    # the shell user is neither the owner nor in the group, so everyone must be able to read and run it.
+    other = "system_ext/bin/other 0 2000 600 capabilities=0x0\n"
+    for line, accepted in (("755", True), ("0755", True), ("775", True), ("555", True), ("644", False), ("750", False),
+                           ("700", False), ("751", False), ("640", False), (None, False)):
+        config = other + ("" if line is None else f"system_ext/bin/kernarium_media 0 2000 {line} capabilities=0x0\n")
+        try:
+            verifier.check_media_command(wrapper, jar.getvalue(), set(), config)
+            runs = True
+        except BaseException as stop:  # noqa: BLE001  (the verifier's failure ends the run, whatever its type)
+            runs = False if "could not run it" in str(stop) else None
+        if runs is None or runs != accepted:
+            problems.append(f"the verifier {'refuses' if accepted else 'accepts'} the config line {line} for the command")
+    # Two lines that name the command are two modes: the worse one decides.
+    twice = other + "system_ext/bin/kernarium_media 0 2000 755 capabilities=0x0\nsystem_ext/bin/kernarium_media 0 2000 640 capabilities=0x0\n"
+    try:
+        verifier.check_media_command(wrapper, jar.getvalue(), set(), twice)
+        problems.append("the verifier accepts a config that gives the command a mode of 640 as well as 755")
+    except BaseException:  # noqa: BLE001
+        pass
     return problems
 
 
@@ -258,6 +337,16 @@ def compile_logic(javac: str, sources: pathlib.Path, classes: pathlib.Path) -> s
                 *(str(path) for path in sorted(TESTS.glob("*.java")))])
 
 
+def compile_glue(javac: str, sources: pathlib.Path, classes: pathlib.Path) -> subprocess.CompletedProcess[str]:
+    """The glue, the logic, their stand-ins and every test."""
+    classes.mkdir(parents=True, exist_ok=True)
+    return run([javac, "-Xlint:all", "-Werror", "-encoding", "UTF-8", "-d", str(classes),
+                *(str(path) for path in sorted(STUBS.rglob("*.java"))),
+                *(str(sources / name) for name in sorted(PLATFORM_FREE | GLUE)),
+                *(str(path) for path in sorted(TESTS.glob("*.java"))),
+                *(str(path) for path in sorted(GLUE_TESTS.glob("*.java")))])
+
+
 def run_main(java: str, classes: pathlib.Path, main_class: str) -> subprocess.CompletedProcess[str]:
     return run([java, f"-Dmedia.golden={GOLDEN}", "-cp", str(classes), f"com.kernarium.media.{main_class}"], timeout=300)
 
@@ -289,24 +378,72 @@ MUTANTS = [
     ("Artwork.java", "return id == 0 ? 1 : id;", "return id;", "ArtworkTest"),
     ("Snapshot.java", "this.state = state >= 0 && state <= Protocol.MAX_STATE ? state : 0;", "this.state = state;", "ChoiceTest"),
     ("SessionChoice.java", "if (!Protocol.isPackageName(candidate.packageName)) {", "if (false) {", "ChoiceTest"),
+    ("SessionChoice.java", "(changedAtMs == other.changedAtMs && order > other.order)", "false", "ChoiceTest"),
     ("Bridge.java", "!session.packageName.equals(command.packageName)", "false", "BridgeTest"),
     ("Bridge.java", "if ((session.actions & requiredActions(op)) == 0) {", "if (false) {", "BridgeTest"),
     ("Bridge.java", "return ACTION_PLAY | ACTION_PLAY_PAUSE;", "return ACTION_PLAY;", "BridgeTest"),
-    ("Bridge.java", "op = session.isPlaying() ? Protocol.OP_PAUSE : Protocol.OP_PLAY;", "op = Protocol.OP_PLAY;", "BridgeTest"),
+    ("Bridge.java", "op = playing ? Protocol.OP_PAUSE : Protocol.OP_PLAY;", "op = Protocol.OP_PLAY;", "BridgeTest"),
     ("Bridge.java", "command.argumentMs < 0 ||", "", "BridgeTest"),
-    ("Bridge.java", "if (artworkId != 0 && artworkId != lastArtworkId) {", "if (false) {", "BridgeTest"),
+    ("Bridge.java", "} else if (artwork != null) {", "} else if (false) {", "BridgeTest"),
     ("Bridge.java", "if (sendArtwork) {\n            sink.write(Frames.artwork", "if (sendArtwork && false) {\n            sink.write(Frames.artwork", "BridgeTest"),
     ("Bridge.java", "if (++failures >= MAX_READ_FAILURES) {", "if (false) {", "BridgeTest"),
+    ("Bridge.java", "due = Math.max(due, lastNowAt + Protocol.MIN_INTERVAL_MS);", "due = Math.max(due, 0);", "BridgeTest"),
+    ("Bridge.java", "lastArtworkAt = sample(at);", "lastArtworkAt = start;", "BridgeTest"),
+    ("Bridge.java", "if (!lastReadKnown) {", "if (false) {", "BridgeTest"),
+    ("Bridge.java", "Snapshot published = snapshot.movedOn(start, publishAt);", "Snapshot published = snapshot;", "BridgeTest"),
+    ("Bridge.java", "Snapshot published = snapshot.movedOn(start, publishAt);", "Snapshot published = snapshot.movedOn(at, publishAt);", "BridgeTest"),
+    ("Bridge.java", "long expected = sentSnapshot.movedOn(sentAt, at).positionMs;", "long expected = sentSnapshot.positionMs\n                + (long) ((at - sentAt) * (double) sentSnapshot.speed);",
+     "BridgeTest"),
+    ("Snapshot.java", "if (positionMs < 0 || !advances() || laterMs <= sinceMs) {", "if (!advances() || laterMs <= sinceMs) {", "BridgeTest"),
+    ("Bridge.java", "playing = causedOp == Protocol.OP_PLAY;", "playing = !playing;", "BridgeTest"),
+    ("Bridge.java", "&& at - causedAt < CAUSED_MS) {", ") {", "BridgeTest"),
+    ("Bridge.java", "&& causedFromState == session.state", "", "BridgeTest"),
+    ("Bridge.java", "causedPackage.equals(session.packageName) &&", "", "BridgeTest"),
+    ("Bridge.java", "&& source.sameAs(cachedSource)) {", "&& true) {", "BridgeTest"),
+    ("Bridge.java", "if (source == null || !Artwork.accepts(source.width(), source.height())) {", "if (source == null) {", "BridgeTest"),
+    ("Bridge.java", "if (cachedSource != null && cachedSource.width() == source.width() && cachedSource.height() == source.height()\n                    && source.sameAs",
+     "if (cachedSource != null\n                    && source.sameAs", "BridgeTest"),
+    ("Bridge.java", "if (key.equals(cachedKey)) {\n            return cachedArtwork;", "if (false) {\n            return cachedArtwork;", "BridgeTest"),
+    ("Bridge.java", "Arrays.equals(artwork.digest, heldDigest)", "artwork.id == lastArtworkId", "BridgeTest"),
+    ("Bridge.java", "artworkId = artwork.idAvoiding(lastArtworkId);", "artworkId = artwork.id;", "BridgeTest"),
+    ("Artwork.java", "if (candidate != held) {", "if (false) {", "ArtworkTest"),
     ("Runner.java", "static final int QUEUE_BOUND = 16;", "static final int QUEUE_BOUND = 1_000_000;", "ServeTest"),
     ("Serve.java", "if (Integer.parseInt(args[1]) != Protocol.VERSION) {", "if (false) {", "ServeTest"),
-    ("Serve.java", "runner.end(EXIT_REFUSED);", "runner.end(EXIT_OK);", "ServeTest"),
+    ("Serve.java", "halt.refuse();\n            err.println", "err.println", "ServeTest"),
+    ("Runner.java", "if (endStatus > 0) {\n                        return endStatus;", "if (endStatus >= 0) {\n                        return endStatus;", "ServeTest"),
+    ("Halt.java", "if (refused) {\n            throw new Halted();", "if (false) {\n            throw new Halted();", "ServeTest"),
+    ("Runner.java", "halt.check();\n                    bridge.command(command, clock.millis());",
+     "bridge.command(command, clock.millis());", "ServeTest"),
+]
+
+
+# The same for the glue, which GlueTest runs against its stand-ins.
+GLUE_MUTANTS = [
+    ("AndroidPlatform.java", "if (changed || !entry.announced) {", "if (changed) {", "GlueTest"),
+    ("AndroidPlatform.java", "entry.announced = first;", "entry.announced = false;", "GlueTest"),
+    ("AndroidPlatform.java", "entry.announced = first;", "entry.announced = true;", "GlueTest"),
+    ("AndroidPlatform.java", "entry.unknownPosition = state != null && state.getPosition() < 0;", "entry.unknownPosition = false;", "GlueTest"),
+    ("AndroidPlatform.java", "if (state == null && entry.hadState) {", "if (false) {", "GlueTest"),
+    ("AndroidPlatform.java", "} catch (RuntimeException problem) {\n                candidates.remove(chosen);",
+     "} catch (IllegalArgumentException problem) {\n                candidates.remove(chosen);", "GlueTest"),
+    ("AndroidPlatform.java", "return other instanceof BitmapSource && bitmap.sameAs(((BitmapSource) other).bitmap);",
+     "return other instanceof BitmapSource;", "GlueTest"),
+    ("AndroidPlatform.java", "if (bitmap.getConfig() == Bitmap.Config.HARDWARE) {\n            return null;",
+     "if (false) {\n            return null;", "GlueTest"),
+    ("AndroidPlatform.java", "boolean changed = entry.observe(state == null ? 0 : state.getState(), at);",
+     "boolean changed = false;\n                    entry.state = state == null ? 0 : state.getState();", "GlueTest"),
+    ("AndroidPlatform.java", "} catch (RuntimeException problem) {\n            return absent;",
+     "} catch (IllegalArgumentException problem) {\n            return absent;", "GlueTest"),
+    ("AndroidPlatform.java", "} catch (RuntimeException problem) {\n                continue;",
+     "} catch (IllegalArgumentException problem) {\n                continue;", "GlueTest"),
 ]
 
 
 def mutant_problems(javac: str, java: str, base: pathlib.Path) -> list[str]:
     """Every row above fails the test that holds it, and compiles."""
     problems = []
-    for number, (name, old, new, main_class) in enumerate(MUTANTS):
+    rows = [(compile_logic, row) for row in MUTANTS] + [(compile_glue, row) for row in GLUE_MUTANTS]
+    for number, (compile_rows, (name, old, new, main_class)) in enumerate(rows):
         source = SOURCES / name
         text = read(source)
         if text.count(old) != 1:
@@ -315,7 +452,7 @@ def mutant_problems(javac: str, java: str, base: pathlib.Path) -> list[str]:
         copy = base / f"mutant{number}"
         shutil.copytree(SOURCES, copy)
         (copy / name).write_text(text.replace(old, new), encoding="utf-8")
-        compiled = compile_logic(javac, copy, base / f"mutant{number}-classes")
+        compiled = compile_rows(javac, copy, base / f"mutant{number}-classes")
         if compiled.returncode != 0:
             problems.append(f"mutant {number} ({name}: {old!r}) does not compile:\n{compiled.stdout}")
             continue
@@ -329,7 +466,7 @@ def mutant_problems(javac: str, java: str, base: pathlib.Path) -> list[str]:
 
 def main() -> int:
     for label, problems in (("module", module_problems()), ("wiring", wiring_problems()), ("sources", source_problems()),
-                            ("bounds", golden_bound_problems())):
+                            ("bounds", golden_bound_problems()), ("release claim", release_claim_problems())):
         if problems:
             print(f"FAIL: the media bridge's {label}: " + "; ".join(problems), file=sys.stderr)
             return 1
@@ -350,19 +487,22 @@ def main() -> int:
             if ran.returncode != 0 or not ran.stdout.rstrip().endswith("PASS"):
                 print(f"FAIL: {main_class}", file=sys.stderr)
                 return 1
+        # The glue runs against stand-ins that the test scripts: the platform's declarations, not its behaviour.
         glue_classes = base / "glue"
-        glue_classes.mkdir()
-        stubs = media_bridge_platform_stubs.write_stubs(base / "stubs")
-        compiled = run([javac, "-Xlint:all", "-Werror", "-encoding", "UTF-8", "-d", str(glue_classes),
-                        *(str(path) for path in stubs), *(str(SOURCES / name) for name in sorted(PLATFORM_FREE | GLUE))])
+        compiled = compile_glue(javac, SOURCES, glue_classes)
         if compiled.returncode != 0:
             print(f"FAIL: javac of the glue against the platform's stand-ins:\n{compiled.stdout}", file=sys.stderr)
+            return 1
+        ran = run_main(java, glue_classes, GLUE_MAIN)
+        print(ran.stdout, end="")
+        if ran.returncode != 0 or not ran.stdout.rstrip().endswith("PASS"):
+            print(f"FAIL: {GLUE_MAIN}", file=sys.stderr)
             return 1
         problems = mutant_problems(javac, java, base)
         if problems:
             print("FAIL: a rule is held by no test: " + "; ".join(problems), file=sys.stderr)
             return 1
-        print(f"mutants: {len(MUTANTS)} rules removed one at a time, each caught")
+        print(f"mutants: {len(MUTANTS) + len(GLUE_MUTANTS)} rules removed one at a time, each caught")
     print("PASS")
     return 0
 

@@ -61,6 +61,16 @@ public final class ArtworkTest {
     }
 
     public static void main(String[] args) throws Exception {
+        // The id that a picture goes by is its own, or another when the host holds that one; never 0.
+        for (int count = 0; count < 300; count++) {
+            int colour = 0xFF000000 | count * 0x010203;
+            Artwork picture = Artwork.from(new Grid(1, 1, (x, y) -> colour));
+            Check.equal(32, picture.digest.length, "the whole digest is kept");
+            Check.equal(picture.id, picture.idAvoiding(0), "an id the host does not hold is the picture's own");
+            long other = picture.idAvoiding(picture.id);
+            Check.isTrue(other != picture.id && other != 0 && other <= 0xFFFFFFFFL, "else another, never 0: " + other);
+            Check.equal(picture.id, picture.idAvoiding(other), "and the own id again when the other is the one held");
+        }
         // One pixel, as it is: straight RGBA from ARGB.
         Artwork one = Artwork.from(new Grid(1, 1, (x, y) -> 0x80FF8040));
         Check.equal(1, one.width, "width");

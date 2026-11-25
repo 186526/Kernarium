@@ -7,16 +7,16 @@ package com.kernarium.media;
  * burst of callbacks is one read.
  */
 final class Wake {
-    private volatile Runner runner;
+    private volatile Runnable target;
 
-    void attach(Runner target) {
-        runner = target;
+    void attach(Runnable poke) {
+        target = poke;
     }
 
     void poke() {
-        Runner target = runner;
-        if (target != null) {
-            target.poke();
+        Runnable poke = target;
+        if (poke != null) {
+            poke.run();
         }
     }
 }

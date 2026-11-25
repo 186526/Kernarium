@@ -54,6 +54,37 @@ final class Snapshot {
         this.handle = handle;
     }
 
+    private Snapshot(Snapshot from, long positionMs) {
+        this.packageName = from.packageName;
+        this.state = from.state;
+        this.positionMs = positionMs;
+        this.speed = from.speed;
+        this.actions = from.actions;
+        this.usage = from.usage;
+        this.contentType = from.contentType;
+        this.playbackType = from.playbackType;
+        this.title = from.title;
+        this.artist = from.artist;
+        this.album = from.album;
+        this.durationMs = from.durationMs;
+        this.artworkKey = from.artworkKey;
+        this.handle = from.handle;
+    }
+
+    /**
+     * The same snapshot with another position: where the playback is at a later time, from the moment the snapshot
+     * was read to {@code laterMs}. A position that is unknown stays unknown; one that advances moves at the speed of
+     * the session, and never past the end of the track or before its start.
+     */
+    Snapshot movedOn(long sinceMs, long laterMs) {
+        if (positionMs < 0 || !advances() || laterMs <= sinceMs) {
+            return this;
+        }
+        long limit = durationMs > 0 ? durationMs : Protocol.MAX_MS;
+        long moved = positionMs + (long) ((laterMs - sinceMs) * (double) speed);
+        return new Snapshot(this, Math.max(0, Math.min(moved, limit)));
+    }
+
     private static float clampSpeed(float speed) {
         if (Float.isNaN(speed)) {
             return 0f;

@@ -100,6 +100,10 @@ FRAME_SECONDS = 15
 EXIT_SECONDS = 20
 RESULT_SECONDS = 10
 IDLE_SECONDS = 4
+# How long the tool idles before it is measured, and what an idle tool may cost in private dirty memory: three times what a start
+# measured (35 MiB), a trip-wire for a start that costs far more and not a limit that the tool states.
+MEMORY_SETTLE_SECONDS = 5
+IDLE_PRIVATE_DIRTY_KB = 105 * 1024
 #: The state of the player after a command, as the NOW shows it.
 EFFECT_SECONDS = 15
 #: The tracks and what the player may take to index and play them.
@@ -423,6 +427,74 @@ def no_leftover(guest) -> None:
         time.sleep(1)
 
 
+def tool_memory(rollup: str, regions: str) -> tuple[dict[str, int], int | None]:
+    """What `smaps_rollup` says the process costs (Rss, Pss and Private_Dirty, in kB), and the size in MiB of the address
+    space that the runtime reserved for the Java heap, from the header lines of `smaps` that name its region space; None
+    when there is none."""
+    costs = {name: int(value) for name, value in re.findall(r"^(Rss|Pss|Private_Dirty):\s+(\d+) kB", rollup, re.MULTILINE)}
+    reserved = 0
+    for start, end in re.findall(r"^([0-9a-f]+)-([0-9a-f]+) .*dalvik-main space", regions, re.MULTILINE):
+        reserved += int(end, 16) - int(start, 16)
+    return costs, (reserved >> 20) or None
+
+
+def heap_cap_mib(wrapper: str) -> int | None:
+    """The Java heap cap (-Xmx) that a wrapper script passes to the runtime, in MiB; None when it passes none."""
+    found = re.search(r"\s-Xmx(\d+)([kKmMgG]?)\b", wrapper)
+    if found is None:
+        return None
+    size, unit = int(found.group(1)), found.group(2).lower()
+    return max(1, size >> 10) if unit == "k" else size << 10 if unit == "g" else size
+
+
+def judge_tool_memory(costs: dict[str, int], reserved: int | None, growth: int | None, cap: int | None) -> tuple[str, str]:
+    """The row for the tool's idle process: its cost for the record; and, when the wrapper claims a heap cap, FAIL unless the
+    ceiling that the runtime really gives the tool (the Java heap it reserved, or the platform's growth limit when that is
+    lower) is no higher. The runtime appends its own heap options after the ones that a wrapper passes, so a flag in the
+    wrapper holds only if this says so. An idle process that costs far more than a start measured fails too."""
+    names = (("Rss", "Rss"), ("Pss", "Pss"), ("Private_Dirty", "private dirty"))
+    text = ", ".join(f"{costs.get(name, '?')} kB {label}" for name, label in names)
+    ceiling = min([size for size in (reserved, growth) if size is not None], default=None)
+    heap = (f"the Java heap reserves {reserved if reserved is not None else '?'} MiB under a platform growth limit of "
+            f"{growth if growth is not None else '?'} MiB")
+    if "Private_Dirty" not in costs:
+        return "NOTE", f"{text}; the process could not be measured"
+    if cap is not None:
+        if ceiling is None:
+            return "FAIL", f"{text}; the wrapper caps the Java heap at {cap} MiB and no heap region was found to hold it to"
+        if ceiling > cap:
+            return "FAIL", f"{text}; {heap}, above the wrapper's cap of {cap} MiB: the flag is not in force"
+    if costs["Private_Dirty"] > IDLE_PRIVATE_DIRTY_KB:
+        return "FAIL", f"{text}; an idle tool costs more than {IDLE_PRIVATE_DIRTY_KB >> 10} MiB of private dirty memory"
+    if cap is not None:
+        return "PASS", f"{text}; {heap}, under the wrapper's cap of {cap} MiB"
+    return "PASS", f"{text}; {heap}; the wrapper sets no cap of its own"
+
+
+def check_tool_memory(guest, report: "Report") -> None:
+    """The tool's process while it idles: its cost, and the ceiling of its Java heap against the cap that its wrapper claims, if
+    it claims one (see judge_tool_memory)."""
+    tool, _ = first_absent(guest)
+    try:
+        time.sleep(MEMORY_SETTLE_SECONDS)
+        found = tool_processes(guest)
+        if not found:
+            report.add("the tool's memory", "NOTE", "no process of the tool was found to measure")
+        else:
+            pid = found[0].split()[0]
+            rollup = guest.run(f"cat /proc/{pid}/smaps_rollup").out
+            regions = guest.run(f"grep -E '^[0-9a-f]+-[0-9a-f]+ .*dalvik-main space' /proc/{pid}/smaps").out
+            costs, reserved = tool_memory(rollup, regions)
+            limit = re.fullmatch(r"(\d+)m", guest.run("getprop dalvik.vm.heapgrowthlimit").out.strip())
+            status, detail = judge_tool_memory(costs, reserved, int(limit.group(1)) if limit else None,
+                                               heap_cap_mib(guest.run(f"cat {WRAPPER_PATH}").out))
+            report.add("the tool's memory", status, detail)
+        tool.finish()
+    finally:
+        tool.stop()
+    no_leftover(guest)
+
+
 def check_idle_stream(guest) -> str:
     present = media_packages(guest)
     if present:
@@ -676,14 +748,15 @@ def launch(guest, package: str) -> None:
 
 def start_playback(guest, package: str, tone: tones.Tone) -> str:
     """Opens the player and taps the track, by what is on screen: a bounded search through the navigation labels a music app
-    commonly has. Ends when the platform lists a session of the package."""
+    commonly has. Ends when the platform shows a session of the package that plays: a player has a session, idle, from the
+    moment it starts."""
     launch(guest, package)
     tried: set[str] = set()
     nodes: list[UiNode] = []
     for step in range(CRAWL_STEPS):
         time.sleep(3)
-        if package in media_packages(guest):
-            return f"{package} has a session after {step} step(s)"
+        if is_playing(guest, package):
+            return f"{package} plays after {step} step(s)"
         nodes = ui_nodes(guest)
         track = labelled(nodes, tone.title)
         if track is not None and tone.title not in tried:
@@ -691,7 +764,7 @@ def start_playback(guest, package: str, tone: tones.Tone) -> str:
             guest.shell(f"input tap {track.center[0]} {track.center[1]}")
             deadline = time.monotonic() + PLAY_SECONDS
             while time.monotonic() < deadline:
-                if package in media_packages(guest):
+                if is_playing(guest, package):
                     return f"{package} plays {tone.title!r} after {step + 1} step(s)"
                 time.sleep(2)
             continue
@@ -706,6 +779,11 @@ def start_playback(guest, package: str, tone: tones.Tone) -> str:
             height = max(node.bounds[3] for node in nodes)
             guest.shell(f"input swipe {width // 2} {height * 3 // 4} {width // 2} {height // 4} 300")
     raise Failure(f"no way to play {tone.title!r} in {package} was found; the screen shows: {visible_labels(nodes)}")
+
+
+def is_playing(guest, package: str) -> bool:
+    """Whether the platform lists a session of `package` and a session plays."""
+    return package in media_packages(guest) and wire.STATE_PLAYING in dump_states(guest)
 
 
 def dump_states(guest) -> list[int]:
@@ -773,8 +851,12 @@ class Player:
 
     def first_now(self) -> str:
         self.tool, hello = open_stream(self.guest)
-        now = self.wait_now(lambda now: now.present and now.state == wire.STATE_PLAYING, "a NOW of a playing session",
-                            since=0, seconds=PLAY_SECONDS)
+        try:
+            now = self.wait_now(lambda now: now.present and now.state == wire.STATE_PLAYING, "a NOW of a playing session",
+                                since=0, seconds=PLAY_SECONDS)
+        except Failure as failure:
+            raise Failure(f"{failure}; the platform's own dump shows the states {self.guest_state()} and the sessions "
+                          f"{media_packages(self.guest)}; the stream's last NOW is {self.tool.current}") from failure
         problems = judge_player_now(now, self.tone, self.package)
         if problems:
             raise Failure("the NOW of the playing session differs: " + "; ".join(problems))
@@ -967,6 +1049,7 @@ def run(options: argparse.Namespace, adb: str, private: pathlib.Path, report: Re
         before = denial_lines(guest)
         report.run("the command line", lambda: check_usage(guest))
         report.run("an idle stream: HELLO, no session, quiet, status 0", lambda: check_idle_stream(guest))
+        check_tool_memory(guest, report)
         report.run("the host's bytes that the tool must refuse", lambda: check_hostile_host(guest, golden))
         report.run("frames that are skipped, and a command in pieces", lambda: check_skips_and_splits(guest, golden))
         report.run("commands with no session; the rate", lambda: check_commands_without_session(guest))

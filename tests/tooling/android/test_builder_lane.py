@@ -1323,14 +1323,17 @@ def adjust_archive(path: Path, entries: dict[str, bytes | None]) -> None:
     """Rewrite a fixture archive: drop the entries mapped to None and add or
     replace the others."""
     with zipfile.ZipFile(path) as source:
-        kept = [
-            (info.filename, source.read(info))
-            for info in source.infolist()
-            if info.filename not in entries
-        ]
+        kept = []
+        for info in source.infolist():
+            if info.filename not in entries:
+                # The entry keeps the mode it was written with: a target-files zip carries one.
+                copy = zipfile.ZipInfo(info.filename, info.date_time)
+                copy.external_attr = info.external_attr
+                copy.compress_type = info.compress_type
+                kept.append((copy, source.read(info)))
     with zipfile.ZipFile(path, "w") as archive:
-        for name, payload in kept:
-            archive.writestr(name, payload)
+        for info, payload in kept:
+            archive.writestr(info, payload)
         for name, payload in entries.items():
             if payload is not None:
                 archive.writestr(name, payload)
@@ -2803,7 +2806,24 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                             fail(f"the media reader's wrapper lacks '{old_text}' for the {variant} variant")
                         media_wrapper = media_wrapper.replace(old_text, new_text)
                 if mediacmd_variant != "missing-wrapper":
-                    archive.writestr("SYSTEM_EXT/bin/kernarium_media", media_wrapper)
+                    # The file as the build stages it: mode 644 in the tree, whatever the image will install (the
+                    # partition's filesystem config below says that).
+                    media_info = zipfile.ZipInfo("SYSTEM_EXT/bin/kernarium_media")
+                    media_info.external_attr = 0o100644 << 16
+                    archive.writestr(media_info, media_wrapper)
+                # The partition's filesystem config, in the shape the build writes: the installed command is root's, in the
+                # shell's group, mode 755, like the other commands of system_ext; the jar is 644. A "config-MODE" variant
+                # gives the command that mode, and "config-no-line" none.
+                media_config_mode = "755"
+                if mediacmd_variant is not None and mediacmd_variant.startswith("config-"):
+                    media_config_mode = mediacmd_variant[len("config-"):]
+                archive.writestr(
+                    "META/system_ext_filesystem_config.txt",
+                    "system_ext/bin/kernarium_sms_wake.sh 0 2000 755 capabilities=0x0\n"
+                    + ("" if media_config_mode == "no-line"
+                       else f"system_ext/bin/kernarium_media 0 2000 {media_config_mode} capabilities=0x0\n")
+                    + "system_ext/framework/kernarium_media.jar 0 0 644 capabilities=0x0\n",
+                )
                 media_jar = io.BytesIO()
                 with zipfile.ZipFile(media_jar, "w") as jar:
                     jar.writestr("META-INF/MANIFEST.MF", "Manifest-Version: 1.0\n")
@@ -7261,6 +7281,16 @@ def verify_target_files_fixtures(verifier: Path) -> None:
              "kernarium_media does not contain 'exec app_process"),
             ("media-command-wrapper-system-base", {"mediacmd_variant": "wrapper-system-base"},
              "kernarium_media does not contain 'base=/system_ext'"),
+            ("media-command-config-mode-644", {"mediacmd_variant": "config-644"},
+             "/system_ext/bin/kernarium_media is mode 644 in META/system_ext_filesystem_config.txt: "
+             "the adb shell user could not run it"),
+            ("media-command-config-mode-750", {"mediacmd_variant": "config-750"},
+             "/system_ext/bin/kernarium_media is mode 750 in META/system_ext_filesystem_config.txt: "
+             "the adb shell user could not run it"),
+            ("media-command-config-no-line", {"mediacmd_variant": "config-no-line"},
+             "META/system_ext_filesystem_config.txt has no line for system_ext/bin/kernarium_media"),
+            ("media-command-config-missing", {"entries": {"META/system_ext_filesystem_config.txt": None}},
+             "required entries are missing: .*META/system_ext_filesystem_config.txt"),
             ("media-command-jar-not-zip", {"mediacmd_variant": "jar-not-zip"},
              "kernarium_media.jar is not a readable jar"),
             ("media-command-jar-without-class", {"mediacmd_variant": "jar-without-class"},

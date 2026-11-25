@@ -132,15 +132,60 @@ private final class GatedSource: MediaSource, @unchecked Sendable {
     }
 }
 
+/// A source whose own queue is busy: each call waits for the test before it is
+/// entered, and one entered after its task was cancelled does nothing, as a
+/// source must (`MediaSource`).
+private final class BusySource: MediaSource, @unchecked Sendable {
+    private let lock = NSLock()
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+    private var entered = 0
+    private var sentCommands: [String] = []
+
+    /// The calls that got past the cancellation check.
+    var entries: Int { lock.withLock { entered } }
+    var sent: [String] { lock.withLock { sentCommands } }
+    var waitingCalls: Int { lock.withLock { waiting.count } }
+
+    func releaseAll() {
+        let all = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
+            defer { waiting = [] }
+            return waiting
+        }
+        for continuation in all { continuation.resume() }
+    }
+
+    private func entry() async {
+        await withCheckedContinuation { continuation in lock.withLock { waiting.append(continuation) } }
+    }
+
+    func read() async throws -> MediaReading {
+        await entry()
+        try Task.checkCancellation()
+        lock.withLock { entered += 1 }
+        return Rig.reading("Busy")
+    }
+
+    func send(_ op: AndroidMediaOp, to package: String) async throws -> MediaSendResult {
+        await entry()
+        try Task.checkCancellation()
+        lock.withLock {
+            entered += 1
+            sentCommands.append(package)
+        }
+        return .sent
+    }
+}
+
 @MainActor
 private struct Rig {
     let source = GatedSource()
+    let busy = BusySource()
     let timers = ManualTimers()
     let effects = Effects()
     let controller: PauseController
     let channel: MediaChannel
 
-    init() throws {
+    init(busy useBusy: Bool = false) throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("andarium-media-channel-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -151,11 +196,12 @@ private struct Rig {
             media: MediaBackground(
                 effects: effects, timers: timers, mode: { .media }, run: { MediaRunConditions() },
                 now: { timers.now }))
-        channel = MediaChannel(source: source, pause: controller, timers: timers)
+        let source: any MediaSource = useBusy ? busy : self.source
+        channel = MediaChannel(source: source, pause: controller, timers: timers, now: { timers.now })
         controller.guestDidStart()
     }
 
-    static func reading(_ title: String = "Tone") -> MediaReading {
+    nonisolated static func reading(_ title: String = "Tone") -> MediaReading {
         MediaReading(
             outcome: .session(
                 MediaSession(
@@ -209,9 +255,11 @@ struct MediaChannelTests {
         rig.timers.advance(by: 1.5)
         #expect(await rig.until { rig.source.reads == 2 })
         #expect(await rig.until { rig.timers.pending == 1 })
-        // The output stops: one last read says what the media became, and
-        // then neither a read nor a timer is left.
+        // The output stops: one last read says what the media became, once
+        // the second between two reads is up, and then neither a read nor a
+        // timer is left.
         rig.channel.audio(.outputStopped)
+        rig.timers.advance(by: 1)
         #expect(await rig.until { rig.source.reads == 3 })
         #expect(await rig.until { rig.timers.pending == 0 })
         rig.timers.advance(by: 60)
@@ -275,6 +323,9 @@ struct MediaChannelTests {
         await rig.settle()
         #expect(rig.source.reads == 1)
         rig.source.answerAlways(Rig.reading("Latest"))
+        // The one more read waits for the least gap between two reads.
+        await rig.settle()
+        rig.timers.advance(by: MediaReadScheduler.minimumGap + 0.5)
         #expect(await rig.until { rig.source.reads == 2 })
         #expect(await rig.until { rig.controller.mediaState.session?.title == "Latest" })
     }
@@ -328,5 +379,136 @@ struct MediaChannelTests {
         #expect(rig.source.reads == 0)
         rig.timers.advance(by: 1.5)
         #expect(await rig.until { rig.source.reads == 1 })
+    }
+
+    // MARK: A reading expires
+
+    @Test func aReadThatNeverAnswersEndsTheKeepOfTheGuest() async throws {
+        let rig = try Rig()
+        rig.controller.audioEvent(.outputStarted)
+        rig.channel.audio(.outputStarted)
+        #expect(await rig.until { rig.source.pendingReads == 1 })
+        rig.source.answerOne(Rig.reading())
+        #expect(await rig.until { rig.controller.mediaState.session != nil })
+        rig.controller.didEnterBackground()
+        #expect(rig.controller.phase == .media)
+        // The next read is asked ten seconds later and never answers.
+        rig.timers.advance(by: 10.5)
+        #expect(await rig.until { rig.source.pendingReads == 1 })
+        rig.timers.advance(by: 60)
+        await rig.settle()
+        #expect(rig.controller.phase == .paused)
+    }
+
+    @Test func theLateAnswerOfAReadTheChannelGaveUpOnReachesNoPolicy() async throws {
+        let rig = try Rig()
+        rig.controller.audioEvent(.outputStarted)
+        rig.channel.audio(.outputStarted)
+        #expect(await rig.until { rig.source.pendingReads == 1 })
+        // A read has fifteen seconds; the source is still busy with it when
+        // the next look comes.
+        rig.timers.advance(by: 16)
+        await rig.settle()
+        rig.timers.advance(by: 11)
+        await rig.settle()
+        #expect(rig.source.reads == 1)
+        // What it says at last is of a time long past: it renews nothing.
+        rig.source.answerOne(Rig.reading("Late"))
+        await rig.settle()
+        #expect(rig.controller.mediaState.session == nil)
+        // And the reads go on from there.
+        rig.source.answerAlways(Rig.reading("Next"))
+        rig.timers.advance(by: 11)
+        #expect(await rig.until { rig.controller.mediaState.session?.title == "Next" })
+    }
+
+    // MARK: The clock at receipt
+
+    @Test func anAnswerThatCameAfterTheTimeoutIsDroppedBeforeTheTimeoutCallbackRan() async throws {
+        let rig = try Rig()
+        rig.controller.audioEvent(.outputStarted)
+        rig.channel.audio(.outputStarted)
+        #expect(await rig.until { rig.source.pendingReads == 1 })
+        // The main actor was busy for 16 s: the clock passed the read's time,
+        // and the callback of its timer has not run.
+        rig.timers.now += 16
+        rig.source.answerOne(Rig.reading("Late"))
+        await rig.settle()
+        #expect(rig.controller.mediaState.session == nil)
+    }
+
+    @Test func anAnswerWithinTheTimeoutIsKept() async throws {
+        let rig = try Rig()
+        rig.controller.audioEvent(.outputStarted)
+        rig.channel.audio(.outputStarted)
+        #expect(await rig.until { rig.source.pendingReads == 1 })
+        rig.timers.now += 14
+        rig.source.answerOne(Rig.reading("Slow"))
+        #expect(await rig.until { rig.controller.mediaState.session?.title == "Slow" })
+    }
+
+    // MARK: Work queued for a run that ended
+
+    @Test func aSendThatWaitsInTheQueueWhenTheRunEndsReachesNoSource() async throws {
+        let rig = try Rig()
+        rig.channel.send(.pause, to: "com.example.music")
+        rig.channel.reset()
+        await rig.settle()
+        #expect(rig.source.sent.isEmpty)
+        // The new run's own sends still go out.
+        rig.channel.send(.play, to: "com.example.music")
+        #expect(await rig.until { rig.source.sent.count == 1 })
+    }
+
+    @Test func aReadThatWaitsInTheQueueWhenTheRunEndsReachesNoSource() async throws {
+        let rig = try Rig()
+        rig.source.answerAlways(Rig.reading())
+        rig.channel.audio(.outputStarted)
+        rig.channel.reset()
+        await rig.settle()
+        #expect(rig.source.reads == 0)
+        #expect(rig.controller.mediaState.session == nil)
+    }
+
+    @Test func aSendThatReachesABusySourceAfterTheRunEndedIsCancelled() async throws {
+        let rig = try Rig(busy: true)
+        rig.channel.send(.pause, to: "com.example.music")
+        #expect(await rig.until { rig.busy.waitingCalls == 1 })
+        // The run ends while the call waits for the source's queue.
+        rig.channel.reset()
+        rig.busy.releaseAll()
+        await rig.settle()
+        #expect(rig.busy.sent.isEmpty)
+        #expect(rig.busy.entries == 0)
+    }
+
+    @Test func aSendOfTheRunThatStandsReachesABusySource() async throws {
+        let rig = try Rig(busy: true)
+        rig.channel.send(.pause, to: "com.example.music")
+        #expect(await rig.until { rig.busy.waitingCalls == 1 })
+        rig.busy.releaseAll()
+        #expect(await rig.until { rig.busy.sent == ["com.example.music"] })
+    }
+
+    // MARK: A flapping stream
+
+    @Test func aStreamThatFlapsIsReadAtMostOncePerSecond() async throws {
+        let rig = try Rig()
+        rig.source.answerAlways(Rig.reading())
+        rig.controller.audioEvent(.outputStarted)
+        for _ in 0..<20 {
+            rig.channel.audio(.outputStarted)
+            await rig.settle()
+            rig.channel.audio(.outputStopped)
+            await rig.settle()
+            rig.timers.advance(by: 0.05)
+        }
+        // Twenty starts and stops in one second: the first read at once, the
+        // last word once the second is up.
+        #expect(rig.source.reads <= 2)
+        rig.timers.advance(by: 1.5)
+        await rig.settle()
+        #expect(rig.source.reads <= 3)
+        #expect(rig.source.reads >= 2)
     }
 }
