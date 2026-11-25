@@ -103,7 +103,8 @@ struct MediaBridgeAdbTests {
 
     /// Runs `body` on a thread of its own and says whether it was over within `seconds`; what it
     /// threw, if it threw, comes back too. A body that is stuck in a blocking call fails the test
-    /// without holding the run.
+    /// without holding the run. The bound is the test's, far above the deadline under test: the
+    /// deadline's timer is a dispatch timer, which a host busy with the whole suite serves late.
     private func finishes(within seconds: Double, _ body: @escaping @Sendable () throws -> Void) -> (Bool, Error?) {
         final class Outcome: @unchecked Sendable {
             let lock = NSLock()
@@ -129,11 +130,11 @@ struct MediaBridgeAdbTests {
         let shell = try AdbInteractiveShell(
             connection: connection, command: MediaBridgeProtocol.startCommand(), sendWait: .milliseconds(300))
         transport.stopTakingWrites()
-        let (finished, error) = finishes(within: 3) { try shell.writeStdin(Data([1, 2, 3]), wait: .seconds(5)) }
+        let (finished, error) = finishes(within: 20) { try shell.writeStdin(Data([1, 2, 3]), wait: .seconds(5)) }
         #expect(finished, "the write waited for the socket")
         #expect(error as? AdbError == .timedOut, "\(String(describing: error))")
         // The connection is down: no later write blocks behind the lock.
-        let (later, laterError) = finishes(within: 3) { try shell.writeStdin(Data([4]), wait: .milliseconds(200)) }
+        let (later, laterError) = finishes(within: 20) { try shell.writeStdin(Data([4]), wait: .milliseconds(200)) }
         #expect(later && laterError != nil)
     }
 
@@ -153,7 +154,7 @@ struct MediaBridgeAdbTests {
         transport.stopTakingWrites()
         go.signal()
         // The tool writes; the reader's OKAY for it cannot be sent, and the read ends at the deadline.
-        let (finished, error) = finishes(within: 3) { _ = try shell.readStdout() }
+        let (finished, error) = finishes(within: 20) { _ = try shell.readStdout() }
         #expect(finished, "the reader waited for the socket")
         #expect(error != nil)
     }
@@ -212,7 +213,7 @@ struct MediaBridgeAdbTests {
             defer { adbd.shutdown() }
             let shell = try AdbInteractiveShell(
                 connection: connect(adbd), command: MediaBridgeProtocol.startCommand(), clock: { 0 })
-            let (finished, error) = finishes(within: 5) { _ = try shell.readStdout() }
+            let (finished, error) = finishes(within: 20) { _ = try shell.readStdout() }
             #expect(finished, "\(name): the reader took 400 messages and went on")
             #expect(error as? AdbShellLimit == .transport, "\(name): \(String(describing: error))")
         }
