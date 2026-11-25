@@ -118,72 +118,11 @@ struct BluetoothBridgeLinkTests {
         ] {
             let rig = BridgeRig()
             let link = rig.link(ScriptedPeripheral.box(key: BridgeRig.key(6)))
-            rig.bridge.radioDisconnected(link.key, error)
+            rig.radio.deliverDisconnected(link.key, error)
             rig.settle()
             #expect(BridgeRig.disconnections(rig.takeEvents()).map(\.1) == [reason])
             #expect(rig.bridge.linkCount == 0)
         }
-    }
-
-    @Test func aCancelledConnectIsInertWhenTheRadioStillConnectsAndTheNextConnectWaitsForTheRadiosEnd() {
-        let rig = BridgeRig()
-        let box = rig.add(ScriptedPeripheral.box(key: BridgeRig.key(7)))
-        rig.radio.silent.insert(box.key)
-        rig.command(0x200d, BluetoothRig.createConnection(peer: BridgeRig.address(of: box.key)))
-        #expect(rig.radio.calls.contains(.connect(box.key)))
-        let cancel = rig.command(0x200e)
-        #expect(cancel.contains { $0.isComplete && $0.opcode == 0x200e })
-        #expect(cancel.contains { $0.subevent == 0x01 && $0.parameters[1] == 0x02 })
-        #expect(rig.radio.calls.contains(.cancelConnect(box.key)))
-        rig.radio.clearCalls()
-        // A new connect right after: it is held, not made, while the radio has not ended the old one.
-        rig.command(0x200d, BluetoothRig.createConnection(peer: BridgeRig.address(of: box.key)))
-        #expect(!rig.radio.calls.contains(.connect(box.key)))
-        // The old connect's late success: ended, not reported.
-        rig.radio.answerConnect(box.key, success: true)
-        rig.settle()
-        #expect(rig.takeEvents().compactMap(BridgeRig.connectionHandle).isEmpty)
-        #expect(rig.radio.calls.contains(.disconnect(box.key)))
-        #expect(rig.bridge.linkCount == 0)
-        // The radio ended the old connect (its answer to our disconnect): the held connect goes out.
-        #expect(rig.radio.calls.filter { $0 == .connect(box.key) }.count == 1)
-        rig.radio.answerConnect(box.key, success: true)
-        rig.settle()
-        #expect(rig.takeEvents().compactMap(BridgeRig.connectionHandle).count == 1)
-        #expect(rig.bridge.linkCount == 1)
-    }
-
-    @Test func aHeldConnectGoesOutAfterTwoSecondsWhenTheRadioNeverAnswers() {
-        let rig = BridgeRig()
-        let box = rig.add(ScriptedPeripheral.box(key: BridgeRig.key(8)))
-        rig.radio.silent.insert(box.key)
-        rig.command(0x200d, BluetoothRig.createConnection(peer: BridgeRig.address(of: box.key)))
-        rig.command(0x200e)
-        rig.radio.clearCalls()
-        rig.command(0x200d, BluetoothRig.createConnection(peer: BridgeRig.address(of: box.key)))
-        #expect(rig.radio.calls.isEmpty)
-        #expect(rig.bridge.nextDeadline != nil)
-        rig.advance(milliseconds: 1999)
-        #expect(rig.radio.calls.isEmpty)
-        rig.advance(milliseconds: 2)
-        #expect(rig.radio.calls.contains(.connect(box.key)))
-    }
-
-    @Test func aLateFailureAfterACancelIsNotTheNewAttemptsFailure() {
-        let rig = BridgeRig()
-        let box = rig.add(ScriptedPeripheral.box(key: BridgeRig.key(9)))
-        rig.radio.silent.insert(box.key)
-        rig.command(0x200d, BluetoothRig.createConnection(peer: BridgeRig.address(of: box.key)))
-        rig.command(0x200e)
-        rig.command(0x200d, BluetoothRig.createConnection(peer: BridgeRig.address(of: box.key)))
-        // The failure of the old connect lifts the barrier and issues the held one; it fails nothing.
-        rig.bridge.radioConnectFailed(box.key, .connectionFailed)
-        rig.settle()
-        #expect(rig.radio.calls.filter { $0 == .connect(box.key) }.count == 2)
-        #expect(rig.takeEvents().isEmpty)
-        rig.radio.answerConnect(box.key, success: true)
-        rig.settle()
-        #expect(rig.takeEvents().compactMap(BridgeRig.connectionHandle).count == 1)
     }
 
     @Test func aRadioConnectFailureIsRetriedAndTheThirdEndsTheProcedure() {
@@ -204,7 +143,7 @@ struct BluetoothBridgeLinkTests {
         rig.radio.silent.insert(box.key)
         rig.send(.command(opcode: 0x200d, parameters: BluetoothRig.createConnection(peer: BridgeRig.address(of: box.key))))
         // The radio connects; before the posted work tells the controller, the guest cancels.
-        rig.bridge.radioConnected(box.key)
+        rig.radio.deliverConnected(box.key)
         rig.send(.command(opcode: 0x200e, parameters: []))
         rig.settle()
         #expect(rig.takeEvents().compactMap(BridgeRig.connectionHandle).isEmpty)
@@ -316,7 +255,6 @@ struct BluetoothBridgeLinkTests {
         #expect(rig.bridge.nextDeadline == nil)
         let link = rig.link(ScriptedPeripheral.box(key: BridgeRig.key(45)))
         rig.command(0x0406, rig.le(link.handle) + [0x13])
-        // The barrier after a disconnect of our own lasts until the radio answers.
         rig.settle()
         #expect(rig.bridge.nextDeadline == nil)
         rig.scan(true)

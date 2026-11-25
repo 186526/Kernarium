@@ -105,7 +105,8 @@ struct BluetoothBridgeFuzzTests {
                 case 2: rig.bridge.radioWrote(key, id, Bool.random(using: &generator) ? nil : .other)
                 case 3: rig.bridge.radioNotifyState(key, id, nil)
                 case 4: rig.bridge.radioReadyToWriteWithoutResponse(key)
-                default: rig.bridge.radioDiscovered(key, .failure(.other))
+                default:
+                    rig.bridge.radioDiscovered(key, RadioOperation(raw: UInt64.random(in: 0...60, using: &generator)), .failure(.other))
                 }
             case 10:
                 rig.readOutput = Bool.random(using: &generator)

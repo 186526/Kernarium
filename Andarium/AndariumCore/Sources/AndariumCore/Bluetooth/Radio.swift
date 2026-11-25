@@ -114,6 +114,18 @@ public struct PeerKey: Hashable, Sendable {
     }
 }
 
+/// The number of one connect or one discovery the bridge asked of the radio.
+/// The bridge gives each its own (a connect and a discovery draw from one
+/// counter), the number rises through the run, is never used twice and is kept
+/// across Reset, OPEN and CLOSED. The radio hands it back with every answer to
+/// that operation, and the bridge ignores an answer whose number is not the live
+/// one of its kind for the peer (counted as `radioStale`).
+public struct RadioOperation: Hashable, Sendable {
+    public let raw: UInt64
+
+    public init(raw: UInt64) { self.raw = raw }
+}
+
 /// How a radio names a characteristic or a descriptor of one peer, for the
 /// tree it last discovered: opaque to the bridge. A rediscovery gives new ones.
 public struct AttributeID: Hashable, Sendable {
@@ -122,7 +134,9 @@ public struct AttributeID: Hashable, Sendable {
     public init(raw: UInt32) { self.raw = raw }
 }
 
-/// The radio's state, as Core Bluetooth reports its manager.
+/// The radio's state, as Core Bluetooth reports its manager. `unknown` is only
+/// the state before the radio's first report (the bridge asks nothing of the
+/// radio until it says `on`); Core Bluetooth's `resetting` is `off`.
 public enum RadioPower: Equatable, Sendable {
     case unknown, on, off, unauthorized, unsupported
 }
@@ -262,20 +276,50 @@ public struct AttributeTree: Equatable, Sendable {
 /// (never from inside the call). The radio keeps one operation of a kind for a
 /// peer at a time as far as the bridge asks it to: the bridge serves one guest
 /// request at a time for each link.
+///
+/// A connect and a discovery each carry a `RadioOperation`, and what the radio
+/// says of them carries it back. The radio's obligations, which the bridge
+/// relies on (Core Bluetooth cannot tell two connects to one peripheral apart,
+/// so the radio does):
+/// - O1. Each answer names the operation it answers. A connect operation gets at
+///   most one connect result and at most one disconnect, a discovery operation at
+///   most one `radioDiscovered`. The radio names no operation it was not given,
+///   and none again after its end.
+/// - O2. At most one connect and at most one discovery chain is outstanding for a
+///   peripheral at Core Bluetooth. A connect asked while a cancelled one has not
+///   been seen to end is held until that one ends (`didFailToConnect` or
+///   `didDisconnect` for the peripheral, or 2 seconds); a discovery asked while a
+///   chain runs is held until the chain ends, and a chain is abandoned after 20
+///   seconds and reported failed under its own operation. A disconnect ends the
+///   chain in flight and reports it failed under its own operation.
+/// - O3. A callback that cannot say which operation it answers goes to the
+///   operation that is current for the peripheral and the kind: a `didConnect`
+///   while a connect is held completes the held one (one connection serves
+///   whoever wants the peripheral); a `didFailToConnect` or `didDisconnect`
+///   during the hold ends the cancelled one, under its own number, and the held
+///   one is then issued. A callback with no current operation is reported under
+///   the most recently ended operation of its kind, which the bridge ignores; so
+///   is a `didDisconnect` while the peripheral's state is connected.
+/// - O4. The radio makes no connection the bridge did not ask for (no automatic
+///   reconnection): it would have no operation.
+/// - O5. The attribution of O2 and O3 is a pure type of this module, tested
+///   without Core Bluetooth.
 public protocol BluetoothRadio: AnyObject {
     /// Scans for every advertisement, or stops. `allowDuplicates` is false for
     /// a scan that only learns the keys of peers a connect wants.
     func setScanning(_ on: Bool, allowDuplicates: Bool)
-    /// Connects to a peer. The radio does not time a connect out.
-    func connect(_ peer: PeerKey)
-    /// Ends a connect that has not completed. Its answer, if one still comes
-    /// (a late success or a late failure), is for the connect that was cancelled.
-    func cancelConnect(_ peer: PeerKey)
-    /// Ends a link; its end is told as `radioDisconnected`.
-    func disconnect(_ peer: PeerKey)
+    /// Connects to a peer under a new operation. The radio does not time a connect out.
+    func connect(_ peer: PeerKey, _ operation: RadioOperation)
+    /// Ends the connect `operation` if it has not completed. The radio ends the
+    /// operation with its own `radioConnectFailed`; one that still comes under a
+    /// number the bridge no longer holds is ignored.
+    func cancelConnect(_ peer: PeerKey, _ operation: RadioOperation)
+    /// Ends the link `operation` made (or a connect that completed after the bridge
+    /// no longer wanted it); its end is told as `radioDisconnected` under that operation.
+    func disconnect(_ peer: PeerKey, _ operation: RadioOperation)
     /// Discovers the services of a connected peer, with their included
-    /// services, characteristics and descriptors.
-    func discover(_ peer: PeerKey)
+    /// services, characteristics and descriptors, under a new operation.
+    func discover(_ peer: PeerKey, _ operation: RadioOperation)
     /// Reads the value of a characteristic or a descriptor. The answer is
     /// `radioValue`, as is every notification.
     func read(_ peer: PeerKey, _ attribute: AttributeID)
@@ -292,15 +336,20 @@ public protocol BluetoothRadio: AnyObject {
 /// What the radio tells the bridge. Every call is on the controller's queue.
 /// `radioValue` merges the result of a read and a notification, as Core
 /// Bluetooth does: a value for an attribute the bridge is reading answers the
-/// read; any other value is a notification.
+/// read; any other value is a notification. The events about a connect or a
+/// discovery name its operation; the others need none: an `AttributeID` belongs
+/// to one discovery of one link and is never used twice in a run, a service
+/// change costs at most one bounded rediscovery, a ready event is a level the
+/// bridge checks against the live link, and the latest signal strength wins.
 public protocol BluetoothRadioEvents: AnyObject {
     func radioPower(_ power: RadioPower)
     func radioAdvertisement(_ advertisement: Advertisement)
-    func radioConnected(_ peer: PeerKey)
-    func radioConnectFailed(_ peer: PeerKey, _ error: RadioError)
-    /// A link ended; nil when the bridge ended it.
-    func radioDisconnected(_ peer: PeerKey, _ error: RadioError?)
-    func radioDiscovered(_ peer: PeerKey, _ result: Result<AttributeTree, RadioError>)
+    func radioConnected(_ peer: PeerKey, _ operation: RadioOperation)
+    func radioConnectFailed(_ peer: PeerKey, _ operation: RadioOperation, _ error: RadioError)
+    /// A link ended, under the operation of the connect that made it; the error
+    /// is nil when the bridge ended it.
+    func radioDisconnected(_ peer: PeerKey, _ operation: RadioOperation, _ error: RadioError?)
+    func radioDiscovered(_ peer: PeerKey, _ operation: RadioOperation, _ result: Result<AttributeTree, RadioError>)
     func radioServicesChanged(_ peer: PeerKey)
     func radioValue(_ peer: PeerKey, _ attribute: AttributeID, _ result: Result<[UInt8], RadioError>)
     func radioWrote(_ peer: PeerKey, _ attribute: AttributeID, _ error: RadioError?)

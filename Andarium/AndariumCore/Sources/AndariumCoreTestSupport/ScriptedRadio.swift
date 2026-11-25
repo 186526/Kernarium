@@ -176,6 +176,20 @@ public final class ScriptedRadio: BluetoothRadio {
         case readRSSI(PeerKey)
     }
 
+    /// A call that carries a radio operation, with the operation (the calls keep their shorter form).
+    public struct Issued: Equatable {
+        public enum Kind: Equatable { case connect, cancelConnect, disconnect, discover }
+        public var kind: Kind
+        public var peer: PeerKey
+        public var operation: RadioOperation
+
+        public init(kind: Kind, peer: PeerKey, operation: RadioOperation) {
+            self.kind = kind
+            self.peer = peer
+            self.operation = operation
+        }
+    }
+
     struct Location: Equatable {
         var service: Int
         var characteristic: Int
@@ -185,6 +199,8 @@ public final class ScriptedRadio: BluetoothRadio {
 
     public weak var events: (any BluetoothRadioEvents)?
     public private(set) var calls: [Call] = []
+    /// The calls that carry an operation, in order.
+    public private(set) var issued: [Issued] = []
     public var peripherals: [PeerKey: ScriptedPeripheral] = [:]
     /// What each kind of answer waits, in nanoseconds.
     public var latency: UInt64 = 0
@@ -201,7 +217,13 @@ public final class ScriptedRadio: BluetoothRadio {
     public private(set) var allowingDuplicates = false
 
     private let clock: () -> UInt64
-    private var queue: [(due: UInt64, order: Int, action: () -> Void)] = []
+    private var queue: [(due: UInt64, order: Int, tag: RadioOperation?, action: () -> Void)] = []
+    /// Per peer: the connect operations asked, those that have not ended (answered with a failure, ended by a
+    /// disconnect or cancelled), the one whose connection stands, and the discoveries asked.
+    private var connectOperations: [PeerKey: [RadioOperation]] = [:]
+    private var openConnects: [PeerKey: Set<RadioOperation>] = [:]
+    private var liveConnect: [PeerKey: RadioOperation] = [:]
+    private var discoveryOperations: [PeerKey: [RadioOperation]] = [:]
     private var order = 0
     private var nextAdvertisement: [PeerKey: UInt64] = [:]
     private var locations: [PeerKey: [AttributeID: Location]] = [:]
@@ -212,16 +234,19 @@ public final class ScriptedRadio: BluetoothRadio {
         self.clock = clock
     }
 
-    public func clearCalls() { calls.removeAll() }
+    public func clearCalls() {
+        calls.removeAll()
+        issued.removeAll()
+    }
 
     public func add(_ peripheral: ScriptedPeripheral) { peripherals[peripheral.key] = peripheral }
 
     // MARK: Time
 
-    private func schedule(after delay: UInt64? = nil, _ action: @escaping () -> Void) {
+    private func schedule(after delay: UInt64? = nil, tag: RadioOperation? = nil, _ action: @escaping () -> Void) {
         if deliverInline { return action() }
         order += 1
-        queue.append((clock() &+ (delay ?? latency), order, action))
+        queue.append((clock() &+ (delay ?? latency), order, tag, action))
     }
 
     /// Says what is due at `now` (the clock the radio was made with): answers, the peripherals'
@@ -309,24 +334,56 @@ public final class ScriptedRadio: BluetoothRadio {
         events?.radioServicesChanged(key)
     }
 
-    /// The peripheral goes away: a link to it ends with `error`.
+    /// The peripheral goes away: a link to it ends with `error`, under the operation of the connect that made it.
     public func lose(_ key: PeerKey, error: RadioError = .connectionTimeout) {
         guard let peripheral = peripherals[key] else { return }
         peripheral.present = false
         guard peripheral.connected else { return }
         peripheral.connected = false
         notifying[key] = nil
-        events?.radioDisconnected(key, error)
+        let operation = liveConnect.removeValue(forKey: key) ?? lastConnectOperation(key) ?? RadioOperation(raw: 0)
+        openConnects[key]?.remove(operation)
+        events?.radioDisconnected(key, operation, error)
     }
 
-    /// The radio answers a connect it had left unanswered.
-    public func answerConnect(_ key: PeerKey, success: Bool, error: RadioError = .connectionFailed) {
+    /// The radio answers a connect it had left unanswered (the latest connect asked, unless `operation` says another).
+    public func answerConnect(_ key: PeerKey, success: Bool, error: RadioError = .connectionFailed, operation: RadioOperation? = nil) {
+        let operation = operation ?? lastConnectOperation(key) ?? RadioOperation(raw: 0)
         if success {
             peripherals[key]?.connected = true
-            events?.radioConnected(key)
+            liveConnect[key] = operation
+            events?.radioConnected(key, operation)
         } else {
-            events?.radioConnectFailed(key, error)
+            openConnects[key]?.remove(operation)
+            events?.radioConnectFailed(key, operation, error)
         }
+    }
+
+    // MARK: Any event under any operation
+
+    /// The operations asked of the radio for a peer, in order, and the latest of each kind.
+    public func connectOperations(_ key: PeerKey) -> [RadioOperation] { connectOperations[key] ?? [] }
+    public func lastConnectOperation(_ key: PeerKey) -> RadioOperation? { connectOperations[key]?.last }
+    public func lastDiscoveryOperation(_ key: PeerKey) -> RadioOperation? { discoveryOperations[key]?.last }
+
+    /// Says a connect result, a disconnect or a discovery result under an operation of the test's choosing: the latest
+    /// asked for the peer when none is named, any number at all (one that ended, or was never given) when it is.
+    public func deliverConnected(_ key: PeerKey, operation: RadioOperation? = nil) {
+        events?.radioConnected(key, operation ?? lastConnectOperation(key) ?? RadioOperation(raw: 0))
+    }
+
+    public func deliverConnectFailed(_ key: PeerKey, _ error: RadioError = .connectionFailed, operation: RadioOperation? = nil) {
+        events?.radioConnectFailed(key, operation ?? lastConnectOperation(key) ?? RadioOperation(raw: 0), error)
+    }
+
+    public func deliverDisconnected(_ key: PeerKey, _ error: RadioError? = nil, operation: RadioOperation? = nil) {
+        events?.radioDisconnected(key, operation ?? lastConnectOperation(key) ?? RadioOperation(raw: 0), error)
+    }
+
+    public func deliverDiscovered(
+        _ key: PeerKey, _ result: Result<AttributeTree, RadioError>, operation: RadioOperation? = nil
+    ) {
+        events?.radioDiscovered(key, operation ?? lastDiscoveryOperation(key) ?? RadioOperation(raw: 0), result)
     }
 
     // MARK: BluetoothRadio
@@ -338,40 +395,61 @@ public final class ScriptedRadio: BluetoothRadio {
         if !on { nextAdvertisement.removeAll() }
     }
 
-    public func connect(_ peer: PeerKey) {
+    public func connect(_ peer: PeerKey, _ operation: RadioOperation) {
         calls.append(.connect(peer))
+        issued.append(Issued(kind: .connect, peer: peer, operation: operation))
+        connectOperations[peer, default: []].append(operation)
+        openConnects[peer, default: []].insert(operation)
         guard !silent.contains(peer) else { return }
-        schedule { [self] in
+        schedule(tag: operation) { [self] in
+            guard openConnects[peer]?.contains(operation) == true else { return }
             if let error = failing[peer] {
-                events?.radioConnectFailed(peer, error)
+                openConnects[peer]?.remove(operation)
+                events?.radioConnectFailed(peer, operation, error)
             } else if let peripheral = peripherals[peer], peripheral.present, peripheral.connectable {
                 peripheral.connected = true
-                events?.radioConnected(peer)
+                liveConnect[peer] = operation
+                events?.radioConnected(peer, operation)
             } else {
-                events?.radioConnectFailed(peer, .connectionFailed)
+                openConnects[peer]?.remove(operation)
+                events?.radioConnectFailed(peer, operation, .connectionFailed)
             }
         }
     }
 
-    public func cancelConnect(_ peer: PeerKey) {
+    /// A connect that has not completed ends with a failure under its own operation (Core Bluetooth cancels with
+    /// an error), and what it still had to say is not said; one that completed is not cancelled by this.
+    public func cancelConnect(_ peer: PeerKey, _ operation: RadioOperation) {
         calls.append(.cancelConnect(peer))
-        // What was scheduled for the peer is the answer to the old connect: it still comes, as a failure
-        // (Core Bluetooth cancels with an error), unless the test says otherwise through `silent`.
+        issued.append(Issued(kind: .cancelConnect, peer: peer, operation: operation))
+        guard liveConnect[peer] != operation, openConnects[peer]?.contains(operation) == true else { return }
+        queue.removeAll { $0.tag == operation }
+        openConnects[peer]?.remove(operation)
         guard !silent.contains(peer) else { return }
-        schedule { [self] in events?.radioConnectFailed(peer, .connectionFailed) }
+        schedule { [self] in events?.radioConnectFailed(peer, operation, .connectionFailed) }
     }
 
-    public func disconnect(_ peer: PeerKey) {
+    /// Ends the connection `operation` made, if it stands, and tells the end under that operation unless the operation
+    /// had ended already (a radio names no operation after its end).
+    public func disconnect(_ peer: PeerKey, _ operation: RadioOperation) {
         calls.append(.disconnect(peer))
-        peripherals[peer]?.connected = false
-        notifying[peer] = nil
-        schedule { [self] in events?.radioDisconnected(peer, nil) }
+        issued.append(Issued(kind: .disconnect, peer: peer, operation: operation))
+        if liveConnect[peer] == operation {
+            peripherals[peer]?.connected = false
+            notifying[peer] = nil
+            liveConnect[peer] = nil
+        }
+        guard openConnects[peer]?.contains(operation) == true else { return }
+        openConnects[peer]?.remove(operation)
+        schedule { [self] in events?.radioDisconnected(peer, operation, nil) }
     }
 
-    public func discover(_ peer: PeerKey) {
+    public func discover(_ peer: PeerKey, _ operation: RadioOperation) {
         calls.append(.discover(peer))
+        issued.append(Issued(kind: .discover, peer: peer, operation: operation))
+        discoveryOperations[peer, default: []].append(operation)
         guard let peripheral = peripherals[peer], peripheral.connected else {
-            return schedule { [self] in events?.radioDiscovered(peer, .failure(.peripheralDisconnected)) }
+            return schedule { [self] in events?.radioDiscovered(peer, operation, .failure(.peripheralDisconnected)) }
         }
         var map: [AttributeID: Location] = [:]
         var services: [AttributeTree.Service] = []
@@ -396,7 +474,7 @@ public final class ScriptedRadio: BluetoothRadio {
         }
         locations[peer] = map
         let tree = AttributeTree(peerName: peripheral.name, services: services)
-        schedule { [self] in events?.radioDiscovered(peer, .success(tree)) }
+        schedule { [self] in events?.radioDiscovered(peer, operation, .success(tree)) }
     }
 
     public func read(_ peer: PeerKey, _ attribute: AttributeID) {

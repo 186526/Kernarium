@@ -192,10 +192,6 @@ public enum BluetoothLimits {
     /// The peers whose keys the bridge keeps (the least recently heard goes
     /// first, never a linked or wanted one).
     public static let peerKeys = 256
-    /// After a radio connect was cancelled, or a link ended, the radio is
-    /// not asked to connect to the same peer until it said that the old one is
-    /// over, or this long has passed.
-    public static let radioConnectBarrier: UInt64 = 2 * nanosecondsPerSecond
     /// Entries the bridge reads of a list the radio gives (the services of a
     /// tree, the UUIDs of an advertisement, the service data of one).
     public static let advertisementListEntries = 64

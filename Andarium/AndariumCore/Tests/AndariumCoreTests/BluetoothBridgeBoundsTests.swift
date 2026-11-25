@@ -48,7 +48,6 @@ struct BluetoothBridgeBoundsTests {
         #expect(BluetoothLimits.discoveryFailuresBeforeDisconnect == 2)
         #expect(BluetoothLimits.attTransaction == 30 * second)
         #expect(BluetoothLimits.peerKeys == 256)
-        #expect(BluetoothLimits.radioConnectBarrier == 2 * second)
         #expect(BluetoothLimits.advertisementListEntries == 64)
         #expect(BluetoothLimits.advertisingData == 31)
     }
@@ -56,7 +55,7 @@ struct BluetoothBridgeBoundsTests {
     // The bounds, with the test that exceeds each (the rest are in the tests beside them):
     // table (BluetoothAttTableTests), reassembly, drops and pairing (BluetoothL2capTests, BluetoothBridgeLinkTests),
     // MTU, read cache, prepare queue, indications (BluetoothAttServerTests), request queue, transactions, discovery,
-    // notifications and the barrier (BluetoothBridgeSeamTests), peers (BluetoothPeerAddressTests), advertising
+    // notifications (BluetoothBridgeSeamTests), peers (BluetoothPeerAddressTests), advertising
     // (BluetoothAdvertisingTests); here the control answers, the values, the write queue and the memory.
 
     @Test func aLinkHoldsAtMostEightSignalingAnswersWhileTheOutputIsFullAndDropsTheRest() {

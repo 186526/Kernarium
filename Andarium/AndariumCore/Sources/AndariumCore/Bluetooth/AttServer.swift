@@ -33,7 +33,9 @@ public struct BluetoothBridgeCounters: Equatable, Sendable {
     public var discoveryFailures = 0
     public var linksEndedByViolation = 0
     public var linksEndedByRadio = 0
-    public var staleRadioEvents = 0
+    /// What the radio said that is not about anything live: an operation that is not the live one of its
+    /// kind for the peer or was never issued, and an attribute of no link or of an old discovery.
+    public var radioStale = 0
 
     public init() {}
 }
@@ -80,7 +82,8 @@ protocol AttServerHost: AnyObject {
     func attRead(_ id: AttributeID)
     func attWrite(_ id: AttributeID, _ value: [UInt8], withResponse: Bool)
     func attSetNotify(_ id: AttributeID, _ on: Bool)
-    func attDiscover()
+    /// Asks the radio to discover the peer; the operation it was asked under.
+    func attDiscover() -> RadioOperation
     var attCanWriteWithoutResponse: Bool { get }
     func attMaximumWriteLength(withResponse: Bool) -> Int
     /// Queues an ATT PDU toward the guest.
@@ -152,6 +155,8 @@ final class AttServer {
     private(set) var table: AttTable?
     /// When the radio's discovery, if one is open, is given up.
     private var discoveryDeadline: UInt64?
+    /// The operation of the open discovery: an answer under any other is stale.
+    private var discoveryOperation: RadioOperation?
     private var discoveryFailures = 0
     /// A discovery was asked for by a service change, not by the guest's first request.
     private var rediscovering = false
@@ -193,6 +198,7 @@ final class AttServer {
         let now = clock()
         if let deadline = discoveryDeadline, now >= deadline {
             discoveryDeadline = nil
+            discoveryOperation = nil
             rediscovering = false
             discoverAgain = false
             discoveryFailed(.other)
@@ -681,7 +687,7 @@ final class AttServer {
     private func startDiscovery(rediscovery: Bool) {
         discoveryDeadline = clock() &+ BluetoothLimits.discoveryTimeout
         rediscovering = rediscovery
-        host.attDiscover()
+        discoveryOperation = host.attDiscover()
     }
 
     /// The peer's services changed: the table is built again, and requests wait for it.
@@ -695,11 +701,17 @@ final class AttServer {
         }
     }
 
-    func discovered(_ result: Result<AttributeTree, RadioError>) {
-        guard discoveryDeadline != nil else { return }
+    func discovered(_ operation: RadioOperation, _ result: Result<AttributeTree, RadioError>) {
+        // An answer under another operation is for a discovery that was given up or replaced: it builds nothing,
+        // and the live one waits until it completes or its own deadline passes.
+        guard discoveryDeadline != nil, operation == discoveryOperation else {
+            stats.value.radioStale += 1
+            return
+        }
         switch result {
         case .failure(let error):
             discoveryDeadline = nil
+            discoveryOperation = nil
             rediscovering = false
             discoverAgain = false
             if error.endsLink { return host.attLinkEnds(error) }
@@ -708,9 +720,11 @@ final class AttServer {
             if discoverAgain {
                 // What changed again while this ran: it is read again, within the same deadline.
                 discoverAgain = false
-                return host.attDiscover()
+                discoveryOperation = host.attDiscover()
+                return
             }
             discoveryDeadline = nil
+            discoveryOperation = nil
             discoveryFailures = 0
             let changed = rediscovering
             rediscovering = false

@@ -84,10 +84,7 @@ struct BluetoothBridgeSeamTests {
         #expect(rig.bridge.linkCount == 0)
         #expect(BridgeRig.disconnections(rig.takeEvents()).map(\.1) == [0x08])
         #expect(rig.take(link.handle).isEmpty)
-        // The radio has not said that it ended the link: the only timer left is the wait of at most two
-        // seconds before the peer may be connected again. Then nothing waits.
-        #expect(rig.bridge.nextDeadline != nil)
-        rig.advance(milliseconds: 2100)
+        // The link is gone, and with it every timer: nothing waits for the radio's answer to the disconnect.
         #expect(rig.bridge.nextDeadline == nil)
     }
 
@@ -145,7 +142,7 @@ struct BluetoothBridgeSeamTests {
         rig.bridge.radioValue(BridgeRig.key(77), AttributeID(raw: 1), .success([1]))
         rig.settle()
         #expect(rig.take(link.handle).isEmpty)
-        #expect(rig.bridge.counters.staleRadioEvents == 1)
+        #expect(rig.bridge.counters.radioStale == 1)
     }
 
     // MARK: Discovery
@@ -171,7 +168,7 @@ struct BluetoothBridgeSeamTests {
         let (rig, link, _) = box()
         rig.radio.latency = hour
         rig.sendPDU(link.handle, channel: 4, [0x04, 1, 0, 1, 0])
-        rig.bridge.radioDiscovered(link.key, .failure(.other))
+        rig.radio.deliverDiscovered(link.key, .failure(.other))
         rig.settle()
         #expect(rig.take(link.handle) == [error(0x04, 0, 0x0e)])
         rig.radio.latency = 0
@@ -183,7 +180,7 @@ struct BluetoothBridgeSeamTests {
         let (rig, link, _) = box()
         rig.radio.latency = hour
         rig.sendPDU(link.handle, channel: 4, [0x04, 1, 0, 1, 0])
-        rig.bridge.radioDiscovered(link.key, .failure(.connectionTimeout))
+        rig.radio.deliverDiscovered(link.key, .failure(.connectionTimeout))
         rig.settle()
         #expect(rig.bridge.linkCount == 0)
         #expect(BridgeRig.disconnections(rig.takeEvents()).map(\.1) == [0x08])
@@ -327,7 +324,7 @@ struct BluetoothBridgeSeamTests {
         #expect(rig.takeEvents().compactMap(BridgeRig.connectionHandle).isEmpty)
         #expect(rig.bridge.linkCount == 0)
         #expect(rig.radio.calls.contains(.disconnect(peripheral.key)))
-        #expect(rig.bridge.counters.staleRadioEvents == 1)
+        #expect(rig.bridge.counters.radioStale == 1)
     }
 
     @Test func aPeerThatLeftBeforeTheControllerWasToldFailsTheAttemptAndIsTriedAgain() {
@@ -336,8 +333,8 @@ struct BluetoothBridgeSeamTests {
         rig.radio.silent.insert(peripheral.key)
         rig.send(.command(opcode: 0x200d, parameters: BluetoothRig.createConnection(peer: BridgeRig.address(of: peripheral.key))))
         // The radio connects and loses the peer before the posted work runs.
-        rig.bridge.radioConnected(peripheral.key)
-        rig.bridge.radioDisconnected(peripheral.key, .connectionTimeout)
+        rig.radio.deliverConnected(peripheral.key)
+        rig.radio.deliverDisconnected(peripheral.key, .connectionTimeout)
         rig.settle()
         #expect(rig.bridge.linkCount == 0)
         #expect(rig.takeEvents().compactMap(BridgeRig.connectionHandle).isEmpty)
