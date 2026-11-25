@@ -166,6 +166,51 @@ struct MediaBridgeChannelTests {
         #expect(rig.channel.albumArt(id: 1) == nil, "the first picture's frame is gone")
     }
 
+    @Test func theImageOfAnEarlierStreamIsNeverShownForALaterOne() async throws {
+        let pipes = [ScriptedMediaPipe(), ScriptedMediaPipe()]
+        let timers = ManualMediaTimers()
+        let link = ScriptedMediaLink { index in .stream(pipes[min(index - 1, 1)]) }
+        let channel = MediaBridgeChannel(client: MediaBridgeClient(link: link, timers: timers))
+        _ = try await channel.read()
+        pipes[0].feed(MediaBridgeGuestFrames.hello())
+        pipes[0].feed(try MediaBridgeGolden.vector("artwork-3x2").bytes)
+        pipes[0].feed(now(artwork: 0xDEAD_BEEF))
+        var first: UIImage?
+        for _ in 0..<2000 where first == nil {
+            if case .session(let found?) = try await channel.read().outcome, let id = found.artworkID {
+                first = channel.albumArt(id: id)
+            } else {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+        }
+        let one = try #require(first)
+        #expect(one.cgImage?.width == 3)
+        // The tool ends after a healthy run and starts again; its first picture is another package's.
+        timers.advance(by: 11)
+        pipes[0].endOutput()
+        #expect(waitFor { !channel.client.isLive })
+        #expect(channel.albumArt(id: 1) == nil, "the image of the stream that ended is still served")
+        _ = try await channel.read()
+        #expect(waitFor { channel.client.streamsStarted == 2 })
+        pipes[1].feed(MediaBridgeGuestFrames.hello())
+        pipes[1].feed(MediaBridgeGuestFrames.artwork(id: 9, width: 1, height: 1))
+        var wire = MediaBridgeNowWire()
+        wire.package = Array("org.example.other".utf8)
+        wire.artworkID = 9
+        pipes[1].feed(wire.frame())
+        var second: UIImage?
+        for _ in 0..<2000 where second == nil {
+            if case .session(let found?) = try await channel.read().outcome, found.package == "org.example.other",
+               let id = found.artworkID {
+                second = channel.albumArt(id: id)
+            } else {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+        }
+        let two = try #require(second)
+        #expect(two !== one && two.cgImage?.width == 1, "package B's card got another picture")
+    }
+
     @Test func theChannelTellsItsObserverWhenTheToolWritesAndGoesWhenItIsReset() async throws {
         let rig = Rig()
         final class Count: @unchecked Sendable {

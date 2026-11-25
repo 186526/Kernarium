@@ -241,7 +241,7 @@ public final class MediaBridgeClient: MediaSource, @unchecked Sendable {
             running = false
             noMedia = false
             helloAt = nil
-            model = MediaBridgeModel()
+            model = MediaBridgeModel(tokensAfter: model.lastToken)
             policy.reset()
             let taken = Taken(
                 attempt: attempt, pipe: pipe, waiting: Array(commands.values),
@@ -417,7 +417,7 @@ public final class MediaBridgeClient: MediaSource, @unchecked Sendable {
                 lastViolation = why
             }
             policy.ended(at: now, ran: ran, violated: violated)
-            model = MediaBridgeModel()
+            model = MediaBridgeModel(tokensAfter: model.lastToken)
             cancelHold?()
             cancelHold = nil
             waiting = Array(commands.values)

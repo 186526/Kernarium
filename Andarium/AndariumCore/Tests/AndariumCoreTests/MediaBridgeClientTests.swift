@@ -27,7 +27,8 @@ private func waitFor(_ what: String = "", _ condition: () -> Bool) -> Bool {
 private let package = "org.example.player"
 
 private func playing(
-    serial: UInt32, title: String = "Song", state: Int = 3, artwork: UInt32 = 0, speed: Float = 1
+    serial: UInt32, title: String = "Song", state: Int = 3, artwork: UInt32 = 0, speed: Float = 1,
+    package: String = package
 ) -> MediaBridgeNow {
     MediaBridgeNow(
         serial: serial,
@@ -124,6 +125,27 @@ struct MediaBridgeClientTests {
         rig.pipe.feed(MediaBridgeGuestFrames.now(playing(serial: 0, artwork: 6)))
         #expect(waitFor { rig.changes.count > before })
         #expect(try await rig.session()?.artworkID == nil)
+    }
+
+    @Test func theTokensOfALaterStreamNeverRepeatThoseOfAnEarlierOne() async throws {
+        let rig = Rig(pipes: 2)
+        try await rig.goLive(artwork: 7)
+        #expect(try await rig.session()?.artworkID == 1)
+        // The stream ends (a healthy end: the guest suspended) and the next one starts.
+        rig.timers.advance(by: 11)
+        rig.pipes[0].endOutput()
+        #expect(waitFor { !rig.client.isLive })
+        _ = try await rig.client.read()
+        #expect(waitFor { rig.client.streamsStarted == 2 })
+        rig.pipes[1].feed(MediaBridgeGuestFrames.hello())
+        rig.pipes[1].feed(MediaBridgeGuestFrames.artwork(id: 9, width: 3, height: 3))
+        let before = rig.changes.count
+        rig.pipes[1].feed(MediaBridgeGuestFrames.now(playing(serial: 0, artwork: 9, package: "org.example.other")))
+        #expect(waitFor { rig.changes.count > before })
+        let session = try #require(try await rig.session())
+        // A token the channel's image cache may hold from the first stream is not this picture's.
+        #expect(session.artworkID == 2)
+        #expect(rig.client.artwork(id: 1) == nil && rig.client.artwork(id: 2)?.width == 3)
     }
 
     @Test func noSessionIsSaidAsNoSession() async throws {

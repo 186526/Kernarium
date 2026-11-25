@@ -53,11 +53,16 @@ public struct MediaBridgeModel: Sendable {
     }
 
     private var picture: Held?
-    private var lastToken: UInt32 = 0
+    /// The token of the last picture taken.
+    public private(set) var lastToken: UInt32 = 0
     /// The package of the session that is shown, for the commands that name it.
     public private(set) var shownPackage: String?
 
-    public init() {}
+    /// `tokensAfter` is the last token of an earlier stream of the same run:
+    /// a token is never given twice while an image or a card may hold one.
+    public init(tokensAfter last: UInt32 = 0) {
+        lastToken = last
+    }
 
     /// Whether the tool has said anything of the session yet.
     public var hasReading: Bool {
@@ -78,7 +83,11 @@ public struct MediaBridgeModel: Sendable {
     /// The picture the shown session names, or nil. `id` is the token the
     /// session carries (`MediaSession.artworkID`), not the tool's picture id.
     public func artwork(id: UInt32) -> MediaBridgeArtwork? {
-        guard id != 0, let picture, picture.token == id else { return nil }
+        // Only a picture a NOW has claimed for the package that is shown: one
+        // still waiting for its NOW, or bound to another package, is nobody's.
+        guard id != 0, let picture, picture.token == id, let package = picture.package,
+              package == shownPackage
+        else { return nil }
         return picture.art
     }
 

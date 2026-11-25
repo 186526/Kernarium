@@ -206,6 +206,32 @@ struct MediaBridgeModelTests {
         #expect(model.artwork(id: 2)?.id == 9)
     }
 
+    @Test func aPictureAnswersOnlyOnceItIsBoundToTheShownSession() {
+        var model = MediaBridgeModel()
+        _ = model.receive(picture(7), at: 0)
+        // Taken, not yet claimed by a NOW: no key names it.
+        #expect(model.artwork(id: 1) == nil)
+        _ = model.receive(playing(serial: 0, package: "org.example.a", artwork: 7), at: 0)
+        #expect(model.artwork(id: 1) != nil)
+        // Bound to a NOW that waits for its turn, the session shown is still the old one.
+        _ = model.receive(picture(8), at: 0.1)
+        _ = model.receive(playing(serial: 1, package: "org.example.b", artwork: 8), at: 0.15)
+        #expect(model.artwork(id: 2) == nil, "not the shown session's picture yet")
+        #expect(model.release(at: 0.3) == .changed)
+        #expect(model.artwork(id: 2) != nil)
+    }
+
+    @Test func tokensContinueFromTheLastOfAnEarlierStream() {
+        var first = MediaBridgeModel()
+        _ = first.receive(picture(7), at: 0)
+        _ = first.receive(picture(8), at: 1)
+        #expect(first.lastToken == 2)
+        var second = MediaBridgeModel(tokensAfter: first.lastToken)
+        _ = second.receive(picture(7), at: 0)
+        _ = second.receive(playing(serial: 0, artwork: 7), at: 0)
+        #expect(shown(second)?.artworkID == 3, "the first picture of the next stream reuses a token")
+    }
+
     @Test func aRefusedPictureTakesTheHeldOneAway() {
         var model = MediaBridgeModel()
         _ = model.receive(picture(9), at: 0)

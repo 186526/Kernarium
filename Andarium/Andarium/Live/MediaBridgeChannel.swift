@@ -49,11 +49,18 @@ final class MediaBridgeChannel: MediaSource, AlbumArtLookup, @unchecked Sendable
 
     /// The picture the shown session names, as an image, built once. `id` is
     /// the host's token of the picture's frame (`MediaSession.artworkID`): a
-    /// new one for every picture taken, so an image is never kept for another
-    /// picture that the tool gave the same id.
+    /// new one for every picture taken in the run, so an image is never kept
+    /// for another picture that the tool gave the same id, in this stream or
+    /// in the next. The client answers only for a picture bound to the session
+    /// it shows; when it does not answer (the stream ended, the picture was
+    /// refused or replaced), the image held is dropped too.
     func albumArt(id: UInt32) -> UIImage? {
+        guard let art = client.artwork(id: id) else {
+            lock.withLock { cached = nil }
+            return nil
+        }
         if let image = lock.withLock({ cached.flatMap { $0.id == id ? $0.image : nil } }) { return image }
-        guard let art = client.artwork(id: id), let image = AlbumArtImage.make(from: art) else { return nil }
+        guard let image = AlbumArtImage.make(from: art) else { return nil }
         lock.withLock { cached = (id, image) }
         return image
     }
