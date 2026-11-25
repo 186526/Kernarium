@@ -721,6 +721,29 @@ uml_add_guest_integration_test(
     TIMEOUT 900
     CPUS 2)
 
+# Test support only: a library the runner inserts into the launcher
+# (DYLD_INSERT_LIBRARIES), which delays every commit of guest RAM to the host
+# and counts the pages written before their commit returned.
+add_library(uml_guest_ram_probe SHARED kernel/guest_ram_probe.cpp)
+set_target_properties(uml_guest_ram_probe PROPERTIES
+    PREFIX ""
+    LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+target_compile_options(uml_guest_ram_probe PRIVATE -Wall -Wextra -Werror)
+target_compile_features(uml_guest_ram_probe PRIVATE cxx_std_20)
+add_dependencies(integration-test-binaries uml_guest_ram_probe)
+
+# No page of a released chunk reaches its caller before the host's commit of
+# the chunk returns, with every vCPU allocating while each commit takes a
+# millisecond, and the kernel never commits past the end of RAM, which here is
+# not a whole number of chunks.
+uml_add_guest_integration_test(
+    NAME guest-ram-commit-order
+    SCRIPT kernel/run_guest_ram_commit_order.py
+    ARGS --probe-library $<TARGET_FILE:uml_guest_ram_probe>
+    LABELS guest;kernel;memory;smp
+    TIMEOUT 600
+    CPUS 4)
+
 # A management-console command that sends what the kernel prints to its client,
 # "sysrq s" as the host asks for it before a suspend, ends with its final reply
 # again and again while three other vCPUs keep printing, that reply names the
