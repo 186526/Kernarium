@@ -24,7 +24,10 @@ public enum MediaBridgePipeError: Error, Equatable, Sendable {
 /// One start of the tool: it connects, starts the tool, hands the stream to
 /// `body` on the calling thread, and closes everything when `body` ends.
 public protocol MediaBridgeAttempt: AnyObject, Sendable {
-    func run(version: Int, _ body: (any MediaBridgePipe) throws -> Void) throws
+    /// `helloWithin` is how long, in seconds of the guest's running time from
+    /// the call, the tool has to be started and to say HELLO: connecting and
+    /// opening the shell are part of it.
+    func run(version: Int, helloWithin: Double, _ body: (any MediaBridgePipe) throws -> Void) throws
     /// Ends the attempt from any thread, in whatever phase it is.
     func cancel()
 }
@@ -326,9 +329,11 @@ public final class MediaBridgeClient: MediaSource, @unchecked Sendable {
     private func pump(_ attempt: any MediaBridgeAttempt, generation mine: Int) {
         var end = End.closed
         var decoder = MediaBridgeDecoder(requestedVersion: MediaBridgeProtocol.version)
-        var opened = timers.now()
+        // HELLO is owed within its time of this moment, which is before the
+        // connection is made.
+        let began = timers.now()
         do {
-            try attempt.run(version: MediaBridgeProtocol.version) { pipe in
+            try attempt.run(version: MediaBridgeProtocol.version, helloWithin: limits.helloWithin) { pipe in
                 let adopted = lock.withLock { () -> Bool in
                     guard generation == mine else { return false }
                     self.pipe = pipe
@@ -338,9 +343,14 @@ public final class MediaBridgeClient: MediaSource, @unchecked Sendable {
                     pipe.close()
                     return
                 }
-                opened = timers.now()
                 while true {
-                    let limit = try readLimit(decoder, opened: opened, now: timers.now())
+                    let before = timers.now()
+                    let deadline = readDeadline(decoder, began: began, now: before)
+                    var limit: Duration?
+                    if let deadline {
+                        guard deadline > before else { throw MediaBridgeViolation.stalled }
+                        limit = .milliseconds(Int64(((deadline - before) * 1000).rounded(.up)))
+                    }
                     let chunk: Data?
                     do {
                         chunk = try pipe.read(limit: limit)
@@ -354,7 +364,11 @@ public final class MediaBridgeClient: MediaSource, @unchecked Sendable {
                         if decoder.isMidFrame { throw MediaBridgeViolation.stalled }
                         return
                     }
-                    let events = try decoder.feed(chunk, at: timers.now())
+                    // Bytes that come after the deadline are late, whatever they
+                    // complete: the watchdog looks only every so often.
+                    let arrived = timers.now()
+                    if let deadline, arrived > deadline { throw MediaBridgeViolation.stalled }
+                    let events = try decoder.feed(chunk, at: arrived)
                     guard handle(events, generation: mine) else { return }
                 }
             }
@@ -366,19 +380,18 @@ public final class MediaBridgeClient: MediaSource, @unchecked Sendable {
         finish(generation: mine, end: end)
     }
 
-    /// How long the next read may wait for bytes, or nil for as long as it
-    /// takes: HELLO is owed within `helloWithin`, and a frame that has begun
-    /// within `frameIdle` of each byte and `frameTotal` of its first.
-    private func readLimit(_ decoder: MediaBridgeDecoder, opened: Double, now: Double) throws -> Duration? {
-        var seconds: Double?
-        if !decoder.sawHello { seconds = limits.helloWithin - (now - opened) }
-        if decoder.isMidFrame, let began = decoder.frameStartedAt {
-            let left = min(limits.frameIdle, limits.frameTotal - (now - began))
-            seconds = min(seconds ?? left, left)
+    /// The time (on the guest's clock) by which the next bytes are owed, or nil
+    /// when the tool may be silent for as long as it likes: HELLO is owed
+    /// within `helloWithin` of the start, and a frame that has begun within
+    /// `frameIdle` of each byte and `frameTotal` of its first.
+    private func readDeadline(_ decoder: MediaBridgeDecoder, began: Double, now: Double) -> Double? {
+        var deadline: Double?
+        if !decoder.sawHello { deadline = began + limits.helloWithin }
+        if decoder.isMidFrame, let started = decoder.frameStartedAt {
+            let frame = min(now + limits.frameIdle, started + limits.frameTotal)
+            deadline = min(deadline ?? frame, frame)
         }
-        guard let seconds else { return nil }
-        guard seconds > 0 else { throw MediaBridgeViolation.stalled }
-        return .milliseconds(Int64((seconds * 1000).rounded(.up)))
+        return deadline
     }
 
     /// Takes the frames of a chunk; false when the stream is no longer the

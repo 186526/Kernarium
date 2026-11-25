@@ -232,6 +232,19 @@ struct MediaBridgeAdbTests {
         #expect(try await client.read().outcome == .session(nil))
     }
 
+    @Test func aShellThatIsNeverOpenedIsAViolationWithinTheTimeOfHello() async throws {
+        let adbd = FakeAdbd(services: [Self.service: { _ in }], silentOpen: true)
+        let clock = GuestRunClock()
+        var limits = MediaBridgeLimits()
+        limits.helloWithin = 0.6
+        let client = MediaBridgeClient(
+            link: AdbMediaBridgeLink(connector: ScriptedConnector(transport: { adbd.client }), signer: nil, clock: clock),
+            timers: SystemMediaBridgeTimers(clock: clock), limits: limits)
+        defer { adbd.shutdown(); client.reset() }
+        _ = try await client.read()
+        #expect(waitUntil { client.lastViolationSeen == .stalled }, "\(String(describing: client.lastViolationSeen))")
+    }
+
     @Test func aGuestThatCannotBeReachedIsAFailureNotAHang() async throws {
         let clock = GuestRunClock()
         let connector = ScriptedConnector(failures: Array(repeating: .guestGone, count: 3), transport: { CountingTransport() })

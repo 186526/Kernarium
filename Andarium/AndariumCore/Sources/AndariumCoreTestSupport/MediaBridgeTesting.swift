@@ -401,7 +401,7 @@ private final class ScriptedAttempt: MediaBridgeAttempt, @unchecked Sendable {
         self.plan = plan
     }
 
-    func run(version: Int, _ body: (any MediaBridgePipe) throws -> Void) throws {
+    func run(version: Int, helloWithin: Double, _ body: (any MediaBridgePipe) throws -> Void) throws {
         link.started(version: version)
         switch plan {
         case .fail(let error):

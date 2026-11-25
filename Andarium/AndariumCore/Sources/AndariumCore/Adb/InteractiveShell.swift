@@ -229,16 +229,32 @@ final class AdbMediaBridgeAttempt: MediaBridgeAttempt, @unchecked Sendable {
         self.session = session
     }
 
-    func run(version: Int, _ body: (any MediaBridgePipe) throws -> Void) throws {
+    func run(version: Int, helloWithin: Double, _ body: (any MediaBridgePipe) throws -> Void) throws {
         // A violation the body found is the stream's verdict. The session turns
         // every error of a connection its watchdog ended into a plain timeout
         // (a stall the client found is one), so the verdict is kept here and
         // thrown again, whatever the session made of it.
         let verdict = Verdict()
+        let began = session.clock.seconds
         do {
             try session.run { connection in
-                let shell = try AdbInteractiveShell(
-                    connection: connection, command: MediaBridgeProtocol.startCommand(version: version))
+                // Opening the shell is part of the time HELLO is owed in: the
+                // watchdog ends a request that adbd never answers.
+                let left = helloWithin - (session.clock.seconds - began)
+                guard left > 0 else {
+                    verdict.set(.stalled)
+                    throw MediaBridgeViolation.stalled
+                }
+                session.watchdog.arm(idle: nil, overall: .milliseconds(Int64((left * 1000).rounded(.up))))
+                let shell: AdbInteractiveShell
+                do {
+                    shell = try AdbInteractiveShell(
+                        connection: connection, command: MediaBridgeProtocol.startCommand(version: version))
+                } catch {
+                    if session.watchdog.currentCause == .timedOut { verdict.set(.stalled) }
+                    throw error
+                }
+                session.watchdog.disarm()
                 defer { shell.close() }
                 do {
                     try body(AdbShellPipe(shell: shell, watchdog: session.watchdog))

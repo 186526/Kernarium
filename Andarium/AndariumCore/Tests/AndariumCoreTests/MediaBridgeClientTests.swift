@@ -446,6 +446,29 @@ struct MediaBridgeClientTests {
         #expect(waitFor { rig.client.lastViolationSeen == .stalled })
     }
 
+    @Test func aHelloThatArrivesAfterItsTimeIsRefused() async throws {
+        let rig = Rig()
+        _ = try await rig.client.read()
+        #expect(waitFor { rig.pipe.readCount >= 1 })
+        // The read began with 20 s to wait; the time went by and the bytes come now.
+        rig.timers.advance(by: 25)
+        rig.pipe.feed(MediaBridgeGuestFrames.hello())
+        #expect(waitFor { rig.client.lastViolationSeen == .stalled }, "\(String(describing: rig.client.lastViolationSeen))")
+        #expect(!rig.client.isLive)
+    }
+
+    @Test func theFinalFragmentOfAFrameThatArrivesAfterItsTimeIsRefused() async throws {
+        let rig = Rig()
+        try await rig.goLive()
+        let frame = MediaBridgeGuestFrames.now(playing(serial: 1, title: "Late"))
+        rig.pipe.feed(frame.prefix(frame.count - 4))
+        #expect(waitFor { rig.pipe.readCount >= 4 })
+        rig.timers.advance(by: 6)
+        rig.pipe.feed(frame.suffix(4))
+        #expect(waitFor { rig.client.lastViolationSeen == .stalled }, "\(String(describing: rig.client.lastViolationSeen))")
+        #expect(try await rig.outcome() == .session(nil))
+    }
+
     @Test func aToolThatEndsOnItsOwnIsNotAViolation() async throws {
         let rig = Rig(pipes: 2)
         try await rig.goLive()
