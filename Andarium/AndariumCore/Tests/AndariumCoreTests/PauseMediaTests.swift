@@ -217,8 +217,8 @@ struct PauseMediaEdgeTests {
         // the storage is written back inside the edge's budget; then the
         // guest is throttled, its cache trimmed and its microphone closed.
         #expect(rig.calls == [
-            "audio(media)", "arm-hold(1.5)", "power-key", "wait-display-off", "hold", "flush-wait",
-            "trim(true)", "throttle(true)", "mic(closed)",
+            "mic(closed)", "audio(media)", "arm-hold(1.5)", "power-key", "wait-display-off", "hold", "flush-wait",
+            "trim(true)", "throttle(true)",
         ])
         #expect(rig.controller.phase == .media)
         #expect(rig.markerArmed)
@@ -245,7 +245,7 @@ struct PauseMediaEdgeTests {
         rig.media.display = false
         rig.leaveWhilePlaying()
         #expect(rig.calls == [
-            "audio(media)", "arm-hold(1.5)", "hold", "flush-wait", "trim(true)", "throttle(true)", "mic(closed)",
+            "mic(closed)", "audio(media)", "arm-hold(1.5)", "hold", "flush-wait", "trim(true)", "throttle(true)",
         ])
         rig.clearCalls()
         rig.controller.willEnterForeground()
@@ -319,7 +319,7 @@ struct PauseMediaEdgeTests {
         return rig.calls
     }
 
-    private let plainPause = ["hold", "audio(paused)", "quiesce(background,wait)"]
+    private let plainPause = ["mic(closed)", "hold", "audio(paused)", "quiesce(background,wait)"]
 
     @Test func thePauseModePausesWhateverPlays() throws {
         let rig = try Rig(mode: .pause)
@@ -353,7 +353,8 @@ struct PauseMediaEdgeTests {
     /// silence, has been seen playing: it pauses as media does that stopped,
     /// with its card.
     private let cardPause = [
-        "arm-hold(1.5)", "power-key", "wait-display-off", "hold", "audio(paused)", "quiesce(background,wait)",
+        "mic(closed)", "arm-hold(1.5)", "power-key", "wait-display-off", "hold", "audio(paused)",
+        "quiesce(background,wait)",
     ]
 
     @Test func aSessionThatSaysPlayingAndWasNeverHeardPausesPlain() throws {
@@ -423,7 +424,7 @@ struct PauseMediaEdgeTests {
         #expect(rig.controller.beginSpacePause())
         rig.clearCalls()
         rig.controller.didEnterBackground()
-        #expect(rig.calls == ["hold", "audio(paused)"])
+        #expect(rig.calls == ["mic(closed)", "hold", "audio(paused)"])
         #expect(rig.controller.phase == .paused)
     }
 
@@ -438,7 +439,8 @@ struct PauseMediaEdgeTests {
         rig.clearCalls()
         rig.controller.didEnterBackground()
         #expect(rig.calls == [
-            "arm-hold(1.5)", "power-key", "wait-display-off", "hold", "audio(paused)", "quiesce(background,wait)",
+            "mic(closed)", "arm-hold(1.5)", "power-key", "wait-display-off", "hold", "audio(paused)",
+        "quiesce(background,wait)",
         ])
         #expect(rig.controller.phase == .paused)
         #expect(rig.markerArmed)
@@ -1736,8 +1738,8 @@ struct PauseMediaLifecycleTests {
         rig.controller.didEnterBackground()
         // The screen was turned on again at the return, so it goes off again.
         #expect(rig.calls == [
-            "audio(media)", "arm-hold(1.5)", "power-key", "wait-display-off", "hold", "flush-wait",
-            "trim(true)", "throttle(true)", "mic(closed)",
+            "mic(closed)", "audio(media)", "arm-hold(1.5)", "power-key", "wait-display-off", "hold", "flush-wait",
+            "trim(true)", "throttle(true)",
         ])
     }
 
@@ -2181,7 +2183,7 @@ struct PauseMediaSequenceTests {
         rig.controller.didEnterBackground()
         rig.clearCalls()
         rig.controller.guestDidStart()
-        #expect(rig.calls == ["hold", "audio(paused)", "quiesce(background,wait)"])
+        #expect(rig.calls == ["mic(closed)", "hold", "audio(paused)", "quiesce(background,wait)"])
         #expect(rig.controller.phase == .paused)
         #expect(rig.markerArmed)
         #expect(rig.clock.isPaused)
@@ -2231,5 +2233,81 @@ struct PauseMediaShownTests {
         if case .stopped = rig.controller.mediaState.output.stream {} else {
             Issue.record("the input made from the hook was not carried out")
         }
+    }
+}
+
+// MARK: The first review's findings
+
+/// R1: a guest that records when the person leaves must not keep the
+/// microphone open behind the screen on any path of the edge.
+@MainActor
+struct PauseMediaMicrophoneTests {
+    private func leave(mode: BackgroundMode = .media, _ prepare: (Rig) -> Void = { $0.play() }) throws -> Rig {
+        let rig = try Rig(mode: mode)
+        prepare(rig)
+        rig.clearCalls()
+        rig.controller.didEnterBackground()
+        return rig
+    }
+
+    @Test func thePauseModeClosesTheMicrophoneBeforeAnythingElse() throws {
+        let rig = try leave(mode: .pause)
+        #expect(rig.calls.first == "mic(closed)")
+        #expect(rig.calls == ["mic(closed)", "hold", "audio(paused)", "quiesce(background,wait)"])
+    }
+
+    @Test func aGameWithNoSessionClosesItFirst() throws {
+        let rig = try leave { $0.controller.audioEvent(.outputStarted) }
+        #expect(rig.calls.first == "mic(closed)")
+    }
+
+    @Test func theRetainedCardPauseClosesItBeforeTheScreenWait() throws {
+        let rig = try leave {
+            $0.play()
+            $0.controller.audioEvent(.outputStopped)
+            $0.timers.now += 4
+        }
+        #expect(rig.calls == [
+            "mic(closed)", "arm-hold(1.5)", "power-key", "wait-display-off", "hold", "audio(paused)",
+            "quiesce(background,wait)",
+        ])
+    }
+
+    @Test func theKeepPathClosesItBeforeTheScreenAndTheHold() throws {
+        let rig = try leave()
+        #expect(rig.calls == [
+            "mic(closed)", "audio(media)", "arm-hold(1.5)", "power-key", "wait-display-off", "hold", "flush-wait",
+            "trim(true)", "throttle(true)",
+        ])
+    }
+
+    @Test func aGuestThatStartsBehindTheScreenHasItClosed() throws {
+        let rig = try Rig(mode: .pause)
+        rig.controller.guestDidEnd()
+        rig.controller.didEnterBackground()
+        rig.clearCalls()
+        rig.controller.guestDidStart()
+        #expect(rig.calls.contains("mic(closed)"))
+        #expect(rig.calls.firstIndex(of: "mic(closed)")! < rig.calls.firstIndex(of: "quiesce(background,wait)")!)
+    }
+
+    @Test func everyReturnOpensItAgain() throws {
+        let rig = try leave(mode: .pause)
+        rig.clearCalls()
+        rig.controller.willEnterForeground()
+        // The guest is resumed first, and the microphone is the person's again
+        // once it is back.
+        #expect(!rig.calls.contains("mic(open)"))
+        rig.effects.pendingResume?()
+        #expect(rig.calls.contains("mic(open)"))
+    }
+
+    @Test func aMicrophoneClosedForAPausedGuestStaysClosedOnlyWhileItIsAway() throws {
+        let rig = try leave(mode: .pause)
+        rig.controller.willEnterForeground()
+        rig.effects.pendingResume?()
+        rig.clearCalls()
+        rig.controller.didEnterBackground()
+        #expect(rig.calls.first == "mic(closed)")
     }
 }
