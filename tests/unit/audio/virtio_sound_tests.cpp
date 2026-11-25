@@ -2409,7 +2409,7 @@ void theUnexpiredTimeOfAPeriodIsNotCountedAgainAfterAStopOrAHold()
         prepareStream(fixture, selected);
         command(fixture, protocol::Request::pcmStart);
         play(fixture, selected.periodBytes, 0);
-        runFor(fixture, 100ms);
+        runFor(fixture, 500ms);
         if (hold) {
             require(background->beginHold());
             runFor(fixture, 0ns);
@@ -2423,13 +2423,73 @@ void theUnexpiredTimeOfAPeriodIsNotCountedAgainAfterAStopOrAHold()
         } else {
             command(fixture, protocol::Request::pcmStart);
         }
-        // 59 seconds of the minute are left after the 900 milliseconds of the
-        // period that remain.
-        runFor(fixture, 59s + 500ms);
+        // The 500 milliseconds of the period that remain, and then the 59
+        // seconds of the minute that are left.
+        runFor(fixture, 59s + 400ms);
         require(silenceEvents(heard).empty());
-        runFor(fixture, 500ms);
+        runFor(fixture, 200ms);
         require(silenceEvents(heard) == std::vector {ActivityEvent::silent});
     }
+}
+
+/* What a stopped stream's periods still cover is for its start only: a
+ * release or a device reset ends the stream they covered. */
+void theCoverOfAStoppedStreamEndsWithTheStream()
+{
+    const auto selected = secondPeriodParameters();
+    for (const bool reset : {false, true}) {
+        const auto background = std::make_shared<uml::audio::AudioBackground>();
+        Heard heard(*background);
+        Fixture fixture(background);
+        prepareStream(fixture, selected);
+        command(fixture, protocol::Request::pcmStart);
+        play(fixture, selected.periodBytes, 0);
+        runFor(fixture, 500ms);
+        command(fixture, protocol::Request::pcmStop);
+        if (reset)
+            fixture.device->reset();
+        else
+            command(fixture, protocol::Request::pcmRelease);
+        prepareStream(fixture, selected);
+        command(fixture, protocol::Request::pcmStart);
+        // The second of silence the period gave is kept by a release and
+        // gone with a reset; the half second it still covered is neither's.
+        const auto left = reset ? 60s : 59s;
+        runFor(fixture, left - 100ms);
+        require(silenceEvents(heard).empty());
+        runFor(fixture, 200ms);
+        require(silenceEvents(heard) == std::vector {ActivityEvent::silent});
+    }
+}
+
+/* A hold that came and went before the device was called again, right after
+ * a start, costs the time since the start and not the time before the stop
+ * the stream was started from. */
+void aHoldRightAfterAStartCostsOnlyTheTimeSinceTheStart()
+{
+    const auto selected = secondPeriodParameters();
+    const auto background = std::make_shared<uml::audio::AudioBackground>();
+    Heard heard(*background);
+    Fixture fixture(background);
+    prepareStream(fixture, selected);
+    command(fixture, protocol::Request::pcmStart);
+    play(fixture, selected.periodBytes, 0);
+    runFor(fixture, 100ms);
+    command(fixture, protocol::Request::pcmStop);
+    fixture.clock->time += 10s;
+    command(fixture, protocol::Request::pcmStart);
+    const auto start = fixture.clock->time;
+    require(background->beginHold());
+    background->endHold();
+    fixture.clock->time += 1s;
+    refusedRequest(fixture);
+    // The 900 milliseconds the period still covers, the second of the hold
+    // they wait through, and the 59 seconds of the minute.
+    runFor(fixture, 59s);
+    require(silenceEvents(heard).empty());
+    runFor(fixture, 1s);
+    require(silenceEvents(heard) == std::vector {ActivityEvent::silent});
+    require(fixture.clock->time == start + 61s);
 }
 
 /* Time shorter than a frame is carried, not dropped: a guest that stops and
@@ -2478,6 +2538,21 @@ void idleTimeShorterThanAFrameIsNeverLost()
         fixture.clock->time += 100us;
         play(fixture, chosen.periodBytes, 0);
         require(silenceEvents(heard) == std::vector {ActivityEvent::silent});
+    }
+    {
+        // A device reset ends the carry with the count: a new stream's
+        // minute is sixty seconds from its start, to the nanosecond.
+        const auto background = std::make_shared<uml::audio::AudioBackground>();
+        Fixture fixture(background);
+        prepareStream(fixture, parameters());
+        command(fixture, protocol::Request::pcmStart);
+        fixture.clock->time += 100us;
+        command(fixture, protocol::Request::pcmStop);
+        fixture.device->reset();
+        prepareStream(fixture, parameters());
+        command(fixture, protocol::Request::pcmStart);
+        require(fixture.clock->armed &&
+                *fixture.clock->armed == fixture.clock->time + 60s);
     }
 }
 
@@ -2548,10 +2623,15 @@ void theMinuteEndsAtItsOwnDeadlineWhenNothingCallsTheDevice()
             runFor(fixture, 1s);
         }
         require(silenceEvents(heard).empty());
-        // The sixtieth second ends the minute, between two periods.
-        runFor(fixture, 1s - 1ms);
+        // The sixtieth second ends the minute, between two periods, and the
+        // first wake on the deadline the device asked for finds it ended.
+        require(fixture.clock->armed.has_value());
+        const auto deadline = *fixture.clock->armed;
+        require(deadline > fixture.clock->time + 900ms &&
+                deadline < fixture.clock->time + 1100ms);
+        runFor(fixture, deadline - fixture.clock->time - 1us);
         require(silenceEvents(heard).empty());
-        runFor(fixture, 2ms);
+        runFor(fixture, 1us);
         require(silenceEvents(heard) == std::vector {ActivityEvent::silent});
     }
     {
@@ -3111,6 +3191,8 @@ int main()
     RUN(aRunningStreamThatIsGivenNothingReachesSilentAtTheMinute);
     RUN(aHoldCountsTheTimeBeforeItAndNotTheHeldTime);
     RUN(theUnexpiredTimeOfAPeriodIsNotCountedAgainAfterAStopOrAHold);
+    RUN(theCoverOfAStoppedStreamEndsWithTheStream);
+    RUN(aHoldRightAfterAStartCostsOnlyTheTimeSinceTheStart);
     RUN(idleTimeShorterThanAFrameIsNeverLost);
     RUN(aHoldAsksNoDeadlineForTheMinute);
     RUN(theMinuteEndsAtItsOwnDeadlineWhenNothingCallsTheDevice);
