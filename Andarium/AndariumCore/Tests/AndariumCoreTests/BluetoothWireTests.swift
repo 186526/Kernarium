@@ -254,6 +254,32 @@ struct BluetoothWireTests {
         #expect(rig.controller.violation == nil)
     }
 
+    @Test func aHelloReadAfterTheDeadlineIsLateEvenBeforeTheTimerHasRun() {
+        // The owner reads a readable stream before it services the timer.
+        let late = BluetoothRig(open: false)
+        late.controller.streamOpened()
+        late.now += BluetoothLimits.helloTimeout
+        late.hello()
+        #expect(late.controller.violation == .helloTimeout)
+        #expect(late.controller.counters.violationCloses[.helloTimeout] == 1)
+        #expect(late.controller.nextDeadline == nil)
+
+        let inTime = BluetoothRig(open: false)
+        inTime.controller.streamOpened()
+        inTime.now += BluetoothLimits.helloTimeout - 1
+        inTime.hello()
+        #expect(inTime.controller.violation == nil)
+        #expect(inTime.controller.nextDeadline == nil)
+
+        // A hello that is only completed after the deadline is late as well.
+        let split = BluetoothRig(open: false)
+        split.controller.streamOpened()
+        split.controller.receive(Array(BluetoothWire.hello.prefix(4)))
+        split.now += BluetoothLimits.helloTimeout
+        split.controller.receive(Array(BluetoothWire.hello.suffix(4)))
+        #expect(split.controller.violation == .helloTimeout)
+    }
+
     @Test func theHostsHelloIsTheFirstThingTheGuestReads() {
         let rig = BluetoothRig(open: false)
         rig.controller.streamOpened()

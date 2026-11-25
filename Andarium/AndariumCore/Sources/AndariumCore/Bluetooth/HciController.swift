@@ -118,9 +118,12 @@ public final class HciController: HciLinkEvents {
         counters.totalViolationCloses < BluetoothLimits.violationClosesPerRun
     }
 
-    /// Bytes the guest sent. Bytes after a violation are ignored.
+    /// Bytes the guest sent. Bytes after a violation are ignored. A hello that
+    /// is not complete by its deadline is late, whether or not the timer has
+    /// run: the owner may read a stream before it services the timer.
     public func receive(_ bytes: some Collection<UInt8>) {
         guard streamOpen, violation == nil else { return }
+        if let deadline = helloDeadline, !reader.helloReceived, clock() >= deadline { return violate(.helloTimeout) }
         let result = reader.feed(bytes)
         if result.helloRead { helloDeadline = nil }
         for frame in result.frames {
