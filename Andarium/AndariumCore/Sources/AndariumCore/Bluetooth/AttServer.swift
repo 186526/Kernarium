@@ -541,11 +541,8 @@ final class AttServer {
             cccd[handle] = mode
             respond([0x13])
         case .cccd(let characteristic):
-            // Only the bits of what the characteristic does: the properties are in its declaration, just before its value.
-            let properties = table?.entry(characteristic - 1)?.value?.first ?? 0
-            guard mode <= 3, mode & 1 == 0 || properties & 0x10 != 0, mode & 2 == 0 || properties & 0x20 != 0,
-                let id = table?.entry(characteristic)?.radio
-            else { return fail(0x12, handle, 0x13) }
+            // Any of the three modes enables and the guest's own is kept; what is delivered is what the characteristic does.
+            guard mode <= 3, let id = table?.entry(characteristic)?.radio else { return fail(0x12, handle, 0x13) }
             let wanted = mode != 0
             if wanted == (notifying[id] != nil) {
                 cccd[handle] = mode
@@ -693,8 +690,13 @@ final class AttServer {
         }
         let limit = min(BluetoothLimits.attributeValue, mtu - 3)
         if value.count > limit { stats.value.valuesCut += 1 }
-        let pdu = [mode & 1 != 0 ? 0x1b : 0x1d] + le(valueHandle) + value.prefix(limit)
-        if mode & 1 != 0 {
+        // What the characteristic does: a notification, an indication, or by the guest's mode when it does both. The
+        // properties are in its declaration, just before its value.
+        let properties = table.entry(valueHandle - 1)?.value?.first ?? 0
+        let notifies = properties & 0x10 != 0, indicates = properties & 0x20 != 0
+        let asNotification = notifies != indicates ? notifies : mode & 1 != 0
+        let pdu = [asNotification ? 0x1b : 0x1d] + le(valueHandle) + value.prefix(limit)
+        if asNotification {
             host.attSend(pdu, kind: .notification)
         } else {
             indicate(pdu)

@@ -415,18 +415,28 @@ struct BluetoothAttServerTests {
         #expect(rig.radio.calls.isEmpty)
     }
 
-    @Test func aConfigurationTakesOnlyTheBitsOfWhatTheCharacteristicDoes() {
-        let (rig, link, _) = box()
-        // The box's value at 0x12 indicates and does not notify.
-        #expect(rig.request(link.handle, [0x12] + rig.le(Box.indicateCCCD) + [0x01, 0x00]) == error(0x12, Box.indicateCCCD, 0x13))
-        #expect(rig.request(link.handle, [0x12] + rig.le(Box.indicateCCCD) + [0x03, 0x00]) == error(0x12, Box.indicateCCCD, 0x13))
-        #expect(rig.request(link.handle, [0x0a] + rig.le(Box.indicateCCCD)) == [0x0b, 0, 0])
-        #expect(rig.request(link.handle, [0x12] + rig.le(Box.indicateCCCD) + [0x02, 0x00]) == [0x13])
-        // The heart rate value notifies and does not indicate.
+    @Test func aConfigurationKeepsTheGuestsModeAndDeliveryUsesWhatTheCharacteristicDoes() {
+        let (rig, link, peripheral) = box()
+        // The box's value at 0x12 indicates and does not notify. Any of the three modes enables, and the guest's is kept.
+        #expect(rig.request(link.handle, [0x12] + rig.le(Box.indicateCCCD) + [0x01, 0x00]) == [0x13])
+        #expect(rig.request(link.handle, [0x0a] + rig.le(Box.indicateCCCD)) == [0x0b, 1, 0])
+        #expect(rig.request(link.handle, [0x12] + rig.le(Box.indicateCCCD) + [0x03, 0x00]) == [0x13])
+        #expect(rig.request(link.handle, [0x0a] + rig.le(Box.indicateCCCD)) == [0x0b, 3, 0])
+        // The value comes as an indication, which is what the characteristic does.
+        rig.radio.notify(peripheral.key, service: 0, characteristic: 3, value: [1])
+        rig.settle()
+        #expect(rig.take(link.handle) == [[0x1d] + rig.le(Box.indicate) + [1]])
+        #expect(rig.request(link.handle, [0x12] + rig.le(Box.indicateCCCD) + [0x00, 0x00]) == [0x13])
+        // The heart rate value notifies and does not indicate: the indicate bit is taken, and the value is a notification.
         let rigHeart = BridgeRig()
         let heart = rigHeart.link(ScriptedPeripheral.heartRate(key: BridgeRig.key(3)))
-        #expect(rigHeart.request(heart.handle, [0x12, 0x0d, 0x00, 0x02, 0x00]) == error(0x12, 0x0d, 0x13))
-        #expect(rigHeart.request(heart.handle, [0x12, 0x0d, 0x00, 0x01, 0x00]) == [0x13])
+        #expect(rigHeart.request(heart.handle, [0x12, 0x0d, 0x00, 0x02, 0x00]) == [0x13])
+        #expect(rigHeart.request(heart.handle, [0x0a, 0x0d, 0x00]) == [0x0b, 2, 0])
+        rigHeart.radio.notify(BridgeRig.key(3), service: 0, characteristic: 0, value: [0x42])
+        rigHeart.settle()
+        #expect(rigHeart.take(heart.handle) == [[0x1b, 0x0c, 0x00, 0x42]])
+        // A mode with a bit that no configuration has is still refused.
+        #expect(rigHeart.request(heart.handle, [0x12, 0x0d, 0x00, 0x04, 0x00]) == error(0x12, 0x0d, 0x13))
     }
 
     @Test func aConfirmationWithMoreThanTheOpcodeIsMalformedAndConfirmsNothing() {
