@@ -479,6 +479,12 @@ struct BluetoothSeamFuzzTests {
             let read = hostReader.feed(bytes)
             if let failure = read.failure { readFailures.append(failure) }
             for frame in read.frames {
+                // The controller's READY is the frame that says it served an open: what the guest had before is gone.
+                if case .control(.ready, _) = frame {
+                    live.removeAll()
+                    procedureOpen = false
+                    continue
+                }
                 guard case .event(let code, let parameters) = frame else { continue }
                 if code == HciEventCode.commandStatus, parameters.count >= 4, parameters[0] == 0,
                     UInt16(parameters[2]) | UInt16(parameters[3]) << 8 == 0x200d
@@ -580,11 +586,18 @@ struct BluetoothSeamFuzzTests {
                     _ = controller.linkConnected(attempt)
                 }
             case 85..<88:
-                // Both end every link and procedure without an event.
-                live.removeAll()
-                procedureOpen = false
+                // Both end every link and procedure without an event, if the controller serves them as a
+                // frame: bytes that sit in a partial frame are not one, so the observer waits to see it.
+                // An open is seen as the READY frame (in `take`); a close has no frame, so what is
+                // unread is read first and the close is seen as the controller no longer being ready.
                 let kind: BluetoothWire.ControlKind = Bool.random(using: &generator) ? .open : .closed
+                if kind == .closed { watch() }
+                let wasReady = controller.ready
                 controller.receive(BluetoothWire.encode(guest: .control(kind, body: [])))
+                if kind == .closed, wasReady, !controller.ready, controller.violation == nil {
+                    live.removeAll()
+                    procedureOpen = false
+                }
                 if kind == .open { setMasks() }
             default:
                 now += UInt64.random(in: 0...2_000_000_000, using: &generator)
