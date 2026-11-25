@@ -62,7 +62,8 @@ struct BluetoothBridgeOperationTests {
         rig.radio.deliverConnected(box.key, operation: first)
         rig.settle()
         #expect(connectionHandles(rig.takeEvents()).isEmpty)
-        #expect(rig.radio.issued.contains(Issued(kind: .disconnect, peer: box.key, operation: first)))
+        // The radio has ended what it made under that operation: the bridge asks nothing and counts it.
+        #expect(!rig.radio.issued.contains { $0.kind == .disconnect })
         #expect(rig.bridge.counters.radioStale == 1)
         #expect(rig.bridge.linkCount == 0)
         rig.radio.deliverConnected(box.key, operation: second)
@@ -148,8 +149,8 @@ struct BluetoothBridgeOperationTests {
         #expect(rig.bridge.counters.radioStale == 4)
         #expect(rig.bridge.linkCount == 1)
         #expect(rig.takeEvents().isEmpty)
-        // A connect result under an operation nobody issued ends the radio link it made, under that operation.
-        #expect(rig.radio.issued.contains(Issued(kind: .disconnect, peer: link.key, operation: unknown)))
+        // A connect result under an operation nobody issued is counted and draws no call of the bridge.
+        #expect(!rig.radio.issued.contains { $0.kind == .disconnect && $0.operation == unknown })
         // The link's table was not replaced by the unknown discovery.
         #expect(rig.request(link.handle, [0x0a, 0x03, 0x00]) == [0x0b] + Array("Box".utf8))
     }

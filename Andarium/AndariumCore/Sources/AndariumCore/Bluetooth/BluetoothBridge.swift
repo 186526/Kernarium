@@ -463,10 +463,9 @@ public final class BluetoothBridge: HciLinkLayer, BluetoothRadioEvents {
             guard let id = attemptByPeer[peer], var attempt = attempts[id], attempt.state == .connecting,
                 attempt.operation == operation
             else {
-                // A connect that was cancelled or is over, or one never asked for: counted and ignored, and the
-                // radio link it made (if it is not the live link's own) is ended and not reported.
+                // A connect that was cancelled or is over, or one never asked for: counted and ignored. The radio has
+                // ended what it made already (by the bridge's own cancel, or by its own attribution): nothing is asked.
                 stats.value.radioStale += 1
-                if linksByPeer[peer]?.connectOperation != operation { radio.disconnect(peer, operation) }
                 return
             }
             attempt.state = .connected

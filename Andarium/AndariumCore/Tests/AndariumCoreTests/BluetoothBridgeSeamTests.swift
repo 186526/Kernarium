@@ -349,7 +349,7 @@ struct BluetoothBridgeSeamTests {
 
     // MARK: Stale results and a radio that breaks the contract
 
-    @Test func aConnectThatSucceedsAfterAResetIsEndedAndNotReported() {
+    @Test func aConnectThatSucceedsAfterAResetIsNotReportedAndDrawsNoCall() {
         let rig = BridgeRig()
         let peripheral = rig.add(ScriptedPeripheral.box(key: BridgeRig.key(6)))
         rig.radio.silent.insert(peripheral.key)
@@ -359,7 +359,9 @@ struct BluetoothBridgeSeamTests {
         rig.settle()
         #expect(rig.takeEvents().compactMap(BridgeRig.connectionHandle).isEmpty)
         #expect(rig.bridge.linkCount == 0)
-        #expect(rig.radio.calls.contains(.disconnect(peripheral.key)))
+        // The Reset cancelled the connect; the late success is counted, and the radio is asked nothing more.
+        #expect(rig.radio.calls.contains(.cancelConnect(peripheral.key)))
+        #expect(!rig.radio.calls.contains(.disconnect(peripheral.key)))
         #expect(rig.bridge.counters.radioStale == 1)
     }
 
