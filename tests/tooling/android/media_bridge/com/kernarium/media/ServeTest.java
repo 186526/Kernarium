@@ -70,18 +70,39 @@ public final class ServeTest {
     private static final class HostOutput extends OutputStream {
         private final ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         volatile boolean broken;
+        /** The writes that wait, by their number (the first write is 1): the host does not take that frame yet. */
+        volatile java.util.Map<Integer, java.util.concurrent.CountDownLatch> holds = java.util.Map.of();
+        private int writes;
+        /** The number of the write that waits now, or 0. */
+        volatile int heldAt;
 
         @Override
-        public synchronized void write(int b) throws IOException {
+        public void write(int b) throws IOException {
             write(new byte[] {(byte) b}, 0, 1);
         }
 
         @Override
-        public synchronized void write(byte[] data, int offset, int length) throws IOException {
-            if (broken) {
-                throw new IOException("broken pipe");
+        public void write(byte[] data, int offset, int length) throws IOException {
+            int number;
+            synchronized (this) {
+                number = ++writes;
             }
-            bytes.write(data, offset, length);
+            java.util.concurrent.CountDownLatch wait = holds.get(number);
+            if (wait != null) {
+                heldAt = number;
+                try {
+                    wait.await();
+                } catch (InterruptedException problem) {
+                    throw new IOException(problem);
+                }
+                heldAt = 0;
+            }
+            synchronized (this) {
+                if (broken) {
+                    throw new IOException("broken pipe");
+                }
+                bytes.write(data, offset, length);
+            }
         }
 
         synchronized List<byte[]> frames() {
@@ -113,6 +134,17 @@ public final class ServeTest {
         final Thread thread;
 
         Running(String[] args, boolean platformFails) {
+            this(args, platformFails, java.util.Map.of());
+        }
+
+        /** With {@code hold}, the first write waits for it: the tool is busy writing HELLO. */
+        Running(String[] args, boolean platformFails, java.util.concurrent.CountDownLatch hold) {
+            this(args, platformFails, java.util.Map.of(1, hold));
+        }
+
+        /** With {@code holds}, the writes that they number wait for their latch. */
+        Running(String[] args, boolean platformFails, java.util.Map<Integer, java.util.concurrent.CountDownLatch> holds) {
+            out.holds = holds;
             thread = new Thread(() -> status = Serve.run(args, in, out, err, w -> {
                 wake = w;
                 if (platformFails) {
@@ -158,6 +190,8 @@ public final class ServeTest {
         lifetime();
         wakeAndCommands();
         refusals();
+        refusalWhileWriting();
+        refusalDuringCommands();
         floods();
         backpressure();
         Check.pass("ServeTest");
@@ -259,6 +293,40 @@ public final class ServeTest {
             Check.isTrue(!run.errText().isEmpty() && run.errText().indexOf('\n') == run.errText().length() - 1,
                     "and say why in one line: " + run.errText());
         }
+    }
+
+    /** Bytes that break the protocol, found while the tool writes: the frame begun is whole, and nothing begins after it. */
+    private static void refusalWhileWriting() throws Exception {
+        java.util.concurrent.CountDownLatch hold = new java.util.concurrent.CountDownLatch(1);
+        Running run = new Running(new String[] {"serve", "1"}, false, hold);
+        run.platform.current = Fakes.snapshot(2, 5000, "One");
+        waitFor(() -> run.out.heldAt == 1, "HELLO in flight");
+        run.in.write(new byte[] {'K', 'X', 1, 0, 0, 0, 0, 0});
+        waitFor(() -> !run.errText().isEmpty(), "the refusal");
+        hold.countDown();
+        Check.equal(Serve.EXIT_REFUSED, run.await(), "the refusal ends the stream with status 2");
+        Check.equal(1, run.out.frames().size(), "and of the frames only the HELLO that was begun was written");
+    }
+
+    /** The same while the tool carries out a batch of commands: the answer begun is whole, and no other command is carried out. */
+    private static void refusalDuringCommands() throws Exception {
+        java.util.concurrent.CountDownLatch inNow = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch inResult = new java.util.concurrent.CountDownLatch(1);
+        Running run = new Running(new String[] {"serve", "1"}, false, java.util.Map.of(2, inNow, 3, inResult));
+        run.platform.current = Fakes.snapshot(2, 5000, "One");
+        waitFor(() -> run.out.heldAt == 2, "the first NOW in flight");
+        for (int i = 0; i < 3; i++) {
+            run.in.write(command(i, Protocol.OP_NEXT, 0, Fakes.PACKAGE));
+        }
+        Thread.sleep(300);
+        inNow.countDown();
+        waitFor(() -> run.out.heldAt == 3, "the first answer in flight");
+        run.in.write(new byte[] {'K', 'X', 1, 0, 0, 0, 0, 0});
+        waitFor(() -> !run.errText().isEmpty(), "the refusal");
+        inResult.countDown();
+        Check.equal(Serve.EXIT_REFUSED, run.await(), "the refusal ends the stream with status 2");
+        Check.equal(1, run.platform.dispatched.size(), "of the three commands only the one begun reached the session");
+        Check.equal(3, run.out.frames().size(), "and of the frames after the NOW only its answer was written");
     }
 
     /** A host that floods the tool is held by the bounded queue and the command rate. */

@@ -45,6 +45,8 @@ final class Fakes {
         final List<Long> dispatchTimes = new ArrayList<>();
         /** While set, dispatch() waits for it to be released: a call to a session that does not return. */
         volatile java.util.concurrent.CountDownLatch dispatchGate;
+        /** How many calls to a session have begun (one that waits at the gate has begun). */
+        volatile int dispatching;
         int artworkLoads;
         final Map<Object, PixelSource> pictures = new HashMap<>();
         Throwable artworkProblem;
@@ -86,6 +88,7 @@ final class Fakes {
 
         @Override
         public int dispatch(Snapshot session, int op, long argumentMs) {
+            dispatching++;
             java.util.concurrent.CountDownLatch wait = dispatchGate;
             if (wait != null) {
                 try {

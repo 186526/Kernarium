@@ -55,7 +55,7 @@ MAKEFILE = OVERLAY / "lineage_andarium.mk"
 GLUE = {"AndroidPlatform.java", "Main.java"}
 PLATFORM_FREE = {"Protocol.java", "Utf8.java", "Snapshot.java", "Position.java", "Command.java", "ProtocolException.java",
                  "Frames.java", "FrameReader.java", "PixelSource.java", "Artwork.java", "SessionChoice.java",
-                 "Bridge.java", "Wake.java", "Runner.java", "Serve.java"}
+                 "Bridge.java", "Halt.java", "Wake.java", "Runner.java", "Serve.java"}
 # The test classes that run, each printing PASS.
 MAINS = ("TextTest", "ChoiceTest", "ArtworkTest", "FrameCodecTest", "BridgeTest", "ServeTest")
 GLUE_MAIN = "GlueTest"
@@ -315,6 +315,9 @@ MUTANTS = [
     ("Runner.java", "static final int QUEUE_BOUND = 16;", "static final int QUEUE_BOUND = 1_000_000;", "ServeTest"),
     ("Serve.java", "if (Integer.parseInt(args[1]) != Protocol.VERSION) {", "if (false) {", "ServeTest"),
     ("Serve.java", "runner.end(EXIT_REFUSED);", "runner.end(EXIT_OK);", "ServeTest"),
+    ("Halt.java", "if (refused) {\n            throw new Halted();", "if (false) {\n            throw new Halted();", "ServeTest"),
+    ("Runner.java", "halt.check();\n                    bridge.command(command, clock.millis());",
+     "bridge.command(command, clock.millis());", "ServeTest"),
 ]
 
 

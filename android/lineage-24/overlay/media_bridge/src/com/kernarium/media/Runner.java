@@ -23,14 +23,16 @@ final class Runner {
 
     private final Bridge bridge;
     private final Clock clock;
+    private final Halt halt;
     private final Object lock = new Object();
     private boolean poked;
     private final ArrayDeque<Command> queue = new ArrayDeque<>();
     private int endStatus = -1;
 
-    Runner(Bridge bridge, Clock clock) {
+    Runner(Bridge bridge, Clock clock, Halt halt) {
         this.bridge = bridge;
         this.clock = clock;
+        this.halt = halt;
     }
 
     /** Called from any thread when the platform's sessions may have changed. */
@@ -66,10 +68,13 @@ final class Runner {
 
     /**
      * Runs until the host's stream ends or the platform fails; returns the exit status: the one
-     * given to {@link #end}, or 1 for a failure of the platform or of the output.
+     * given to {@link #end}, or 1 for a failure of the platform or of the output. When the stream
+     * is refused nothing more is written and no further command is carried out: every operation
+     * looks at the {@link Halt} as it begins.
      */
     int run() {
         try {
+            halt.check();
             long wake = bridge.step(clock.millis());
             while (true) {
                 List<Command> batch;
@@ -90,19 +95,24 @@ final class Runner {
                     queue.clear();
                     lock.notifyAll();
                 }
+                halt.check();
                 if (wasPoked) {
                     bridge.poke();
                 }
                 for (Command command : batch) {
+                    halt.check();
                     bridge.command(command, clock.millis());
                 }
+                halt.check();
                 wake = bridge.step(clock.millis());
             }
+        } catch (Halt.Halted problem) {
+            return Serve.EXIT_REFUSED;
         } catch (IOException | Bridge.FatalException problem) {
-            return 1;
+            return Serve.EXIT_FAILURE;
         } catch (InterruptedException problem) {
             Thread.currentThread().interrupt();
-            return 1;
+            return Serve.EXIT_FAILURE;
         }
     }
 }
