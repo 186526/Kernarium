@@ -52,15 +52,24 @@ final class LiveRuntime: RuntimeDriver {
     /// Android's power key held this long raises its power menu.
     nonisolated private static let powerMenuHold = 0.8
 
-    private weak var model: AppModel?
+    weak var model: AppModel?
     private let storage: TwoDiskStorage
     /// Android reached `sys.boot_completed` in the boot under way, which a
     /// clean end records. Recovery never does.
-    private var reachedBootCompleted = false
-    private let pause: PauseController
+    var reachedBootCompleted = false
+    let pause: PauseController
     /// The effects of the pause, on the one serial queue of the runtime calls
     /// that wait: a stop is delivered on it too.
-    private let pauseEffects: LivePauseEffects
+    let pauseEffects: LivePauseEffects
+    /// What the policy reads of the run and of the person's choice, which it
+    /// is made before this exists.
+    private let mediaSettings: LiveMediaSettings
+    /// Android's media as iOS shows it (`LiveRuntime+Media`).
+    let media = LiveMedia()
+    /// Where Android's media is read from, for an image that passes it through.
+    /// The client of the image's reader tool is made here; none exists yet,
+    /// and a test makes its own source.
+    var makeMediaSource: (AdbGuestOperations) -> (any MediaSource)? = { _ in nil }
     /// Counts the time the guest runs, for the limits of adb operations and
     /// the boot screen's notice that a start is slow: it stops while the
     /// application holds the guest paused, and while it is away before the
@@ -179,7 +188,7 @@ final class LiveRuntime: RuntimeDriver {
                 title: String(localized: "Display rotation unavailable"),
                 message: String(localized: "The virtual machine’s screen could not follow this window. Close and reopen Andarium to try again."))
         })
-    private var normalRun = false
+    var normalRun = false
     /// The device body's turn last given to the camera in this run
     /// (`updateCameraRotation`).
     private var cameraRotationSent: UInt32?
@@ -195,7 +204,7 @@ final class LiveRuntime: RuntimeDriver {
     private var spaceWatchGeneration = 0
     /// The person asked to shut a guest paused for space down: Android is
     /// not asked anything else, and the space is not watched, as it goes.
-    private var shuttingDown = false
+    var shuttingDown = false
     /// The screen over the session says the space is short, whether Android
     /// is paused or still runs behind it: the space is not watched, and the
     /// guest is asked nothing, until the person answers it.
@@ -233,7 +242,7 @@ final class LiveRuntime: RuntimeDriver {
     var prepareFilesOverride: (@MainActor (Guest) async throws -> Void)?
     #endif
     /// The person stopped this start (`stopGuest`); the run's end says so.
-    private var userStopped = false
+    var userStopped = false
     private var launching = false { didSet { publishSnapshotActivity() } }
     private var preparing = false { didSet { publishSnapshotActivity() } }
     /// The snapshot operation under way (`SnapshotDriver`). It clears the
@@ -281,9 +290,22 @@ final class LiveRuntime: RuntimeDriver {
         self.sessionRecord = sessionRecord
         self.cameraDirectory = cameraDirectory
         self.freeSpace = freeSpace
-        let effects = LivePauseEffects()
+        let bound = GuestGPUHoldBound()
+        let effects = LivePauseEffects(bound: bound)
         pauseEffects = effects
-        pause = PauseController(effects: effects, marker: marker, runClock: clock)
+        let settings = LiveMediaSettings()
+        mediaSettings = settings
+        let mediaEffects = LiveMediaEffects(
+            queue: effects.queue, bound: bound,
+            microphone: { [weak model] closed in model?.microphone?.setClosedInBackground(closed) })
+        pause = PauseController(
+            effects: effects, marker: marker, runClock: clock,
+            media: MediaBackground(
+                effects: mediaEffects, timers: LivePauseTimers(), mode: { settings.mode() }, run: { settings.run() }))
+        settings.mode = { [weak self] in self?.effectiveBackgroundMode ?? .pause }
+        settings.run = { [weak self] in self?.mediaRunConditions ?? MediaRunConditions(booted: false) }
+        pause.onMediaChanged = { [weak self] in self?.mediaChanged() }
+        media.effects = mediaEffects
         // A listener that was lost while the guest slept is opened again once
         // the guest is awake, which is later than the application's
         // activation.
@@ -658,6 +680,7 @@ final class LiveRuntime: RuntimeDriver {
 
         let stop = RunStop()
         runStop = stop
+        beginMedia()
         pause.guestDidStart()
         runActive = true
         shuttingDown = false
@@ -913,7 +936,7 @@ final class LiveRuntime: RuntimeDriver {
     // MARK: Android operations
 
     /// What adb does for the screens, with the key this boot carries.
-    private var operations: AdbGuestOperations {
+    var operations: AdbGuestOperations {
         AdbGuestOperations(
             identity: adbIdentity, clock: clock, device: model?.host.name ?? "device", hostFree: freeSpace,
             run: runMark)
@@ -1168,6 +1191,7 @@ final class LiveRuntime: RuntimeDriver {
 
     func guestRestarted(_ event: GuestRestartEvent) {
         print("Andarium: \(event)")
+        if case .booted = event { guestRestartedMedia() }
         guard case let .began(restartCount) = event, let model else { return }
         model.guestRestartsCounted(restartCount)
         // The boot that follows is another one: it ends an update only by
@@ -1222,6 +1246,7 @@ final class LiveRuntime: RuntimeDriver {
         kernarium_runtime_loader_set_console_output_handler(nil)
         console = nil
         pause.guestDidEnd()
+        endMedia()
         runStop = nil
         view = nil
         geometry = nil
@@ -1683,10 +1708,11 @@ final class LiveRuntime: RuntimeDriver {
     /// the start check stands for the space, and a guest the application
     /// paused for the background or for space needs no watching.
     private var wantsSpaceWatch: Bool {
-        runActive && normalRun && reachedBootCompleted && !holdsGuestStill && pause.phase == .foreground
+        runActive && normalRun && reachedBootCompleted && !holdsGuestStill
+            && (pause.phase == .foreground || pause.phase == .media)
     }
 
-    private func updateSpaceWatch() {
+    func updateSpaceWatch() {
         guard wantsSpaceWatch else {
             spaceWatchTask?.cancel()
             spaceWatchTask = nil
@@ -1829,6 +1855,8 @@ final class LiveRuntime: RuntimeDriver {
                 $0.pause.willResignActive()
             }),
             (UIApplication.didEnterBackgroundNotification, {
+                // The output's state as it is now, which the edge decides by.
+                $0.media.audio?.sync()
                 $0.pause.didEnterBackground()
                 $0.holdStartClock()
                 $0.updateSpaceWatch()
@@ -1839,6 +1867,9 @@ final class LiveRuntime: RuntimeDriver {
                 $0.updateSpaceWatch()
             }),
             (UIApplication.willTerminateNotification, { $0.pause.willTerminate() }),
+            // A guest kept running behind its screen is what iOS ends first
+            // when memory runs short: what it wrote is on disk before.
+            (UIApplication.didReceiveMemoryWarningNotification, { $0.memoryWarning() }),
             (UIApplication.didBecomeActiveNotification, { $0.didBecomeActive() }),
             // The wall clock was set: what the location session judged by it
             // is in doubt (`LocationSession.clockChanged`).
@@ -1896,20 +1927,36 @@ final class LiveRuntime: RuntimeDriver {
 /// quiesce still in flight.
 @MainActor
 final class LivePauseEffects: PauseEffects {
-    private let queue = DispatchQueue(label: "com.imxieyi.andarium.guest-sync", qos: .userInitiated)
+    let queue = DispatchQueue(label: "com.imxieyi.andarium.guest-sync", qos: .userInitiated)
+    /// The bound on the hold the edge arms (`MediaBackgroundEffects`): the
+    /// hold or the release that comes first withdraws it.
+    private let bound: GuestGPUHoldBound
+
+    init(bound: GuestGPUHoldBound = GuestGPUHoldBound()) {
+        self.bound = bound
+    }
 
     func holdGuestGPU() {
+        bound.withdraw()
         let result = kernarium_runtime_loader_set_gpu_hold(1)
         print("Andarium: guest GPU requests held on background (\(result))")
     }
 
     func releaseGuestGPU() {
+        bound.withdraw()
         let result = kernarium_runtime_loader_set_gpu_hold(0)
         print("Andarium: guest GPU requests released (\(result))")
     }
 
     func flushGuest(until deadline: DispatchTime?) {
         settle(reason: "inactive", quiesce: false, until: deadline)
+    }
+
+    /// Writes the guest's storage back and leaves it running, for a reason of
+    /// its own: a guest kept running behind its screen is written back every
+    /// minute and at a memory warning, since iOS may end it without a word.
+    func syncGuest(reason: String) {
+        settle(reason: reason, quiesce: false, until: nil)
     }
 
     func quiesceGuest(reason: String, until deadline: DispatchTime?) {

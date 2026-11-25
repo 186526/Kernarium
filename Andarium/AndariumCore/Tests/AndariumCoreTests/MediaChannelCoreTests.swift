@@ -149,3 +149,26 @@ struct MediaChannelCoreTests {
         #expect(schedule == MediaReadScheduler())
     }
 }
+
+@Suite struct AndroidAppCatalogPackageTests {
+    private func app(_ package: String, _ activity: String, _ label: String) -> AndroidApp {
+        AndroidApp(
+            component: AndroidComponent(packageName: package, activityClass: activity)!, label: label, builtIn: false,
+            iconTag: "tag")
+    }
+
+    @Test func aPackageFindsItsFirstLauncher() {
+        let catalog = AndroidAppCatalog(
+            listedAt: Date(timeIntervalSince1970: 0), digest: nil,
+            apps: [
+                app("com.example.player", "com.example.player.Main", "Player"),
+                app("com.example.player", "com.example.player.Other", "Player Two"),
+                app("com.example.other", "com.example.other.Main", "Other"),
+            ])
+        #expect(catalog.app(forPackage: "com.example.player")?.label == "Player")
+        #expect(catalog.app(forPackage: "com.example.other")?.label == "Other")
+        #expect(catalog.app(forPackage: "com.example.missing") == nil)
+        // A package is whole: a prefix of one is another package.
+        #expect(catalog.app(forPackage: "com.example") == nil)
+    }
+}
