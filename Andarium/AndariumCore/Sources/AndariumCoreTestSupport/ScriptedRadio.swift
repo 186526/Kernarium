@@ -1,0 +1,471 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import AndariumCore
+import Foundation
+
+// A radio with no hardware: virtual peripherals behind the bridge's radio
+// seam, for the package's tests and the test-only `andarium-bluetooth-probe`,
+// never for the application. Everything it says is delivered by `run`, never
+// from inside a call of the bridge (the contract of the seam), at a time the
+// test's own clock gives, so a run is repeatable.
+
+/// A virtual peripheral: what it advertises, its attributes and how it behaves.
+public final class ScriptedPeripheral {
+    public struct Descriptor {
+        public var uuid: BluetoothUUID
+        public var value: [UInt8]
+
+        public init(uuid: BluetoothUUID, value: [UInt8] = []) {
+            self.uuid = uuid
+            self.value = value
+        }
+    }
+
+    public struct Characteristic {
+        public var uuid: BluetoothUUID
+        public var properties: UInt8
+        public var value: [UInt8]
+        public var descriptors: [Descriptor]
+        /// The ATT error a read or a write gets (an encrypted characteristic: 0x05).
+        public var accessError: UInt8?
+
+        public init(
+            uuid: BluetoothUUID, properties: UInt8, value: [UInt8] = [], descriptors: [Descriptor] = [], accessError: UInt8? = nil
+        ) {
+            self.uuid = uuid
+            self.properties = properties
+            self.value = value
+            self.descriptors = descriptors
+            self.accessError = accessError
+        }
+    }
+
+    public struct Service {
+        public var uuid: BluetoothUUID
+        public var primary: Bool
+        public var includes: [Int]
+        public var characteristics: [Characteristic]
+
+        public init(uuid: BluetoothUUID, primary: Bool = true, includes: [Int] = [], characteristics: [Characteristic] = []) {
+            self.uuid = uuid
+            self.primary = primary
+            self.includes = includes
+            self.characteristics = characteristics
+        }
+    }
+
+    /// A value the peripheral notifies every `interval` nanoseconds while the guest has subscribed.
+    public struct Stream {
+        public var service: Int
+        public var characteristic: Int
+        public var interval: UInt64
+        public var next: UInt64 = 0
+        public var counter: UInt8 = 0
+
+        public init(service: Int, characteristic: Int, interval: UInt64) {
+            self.service = service
+            self.characteristic = characteristic
+            self.interval = interval
+        }
+    }
+
+    public let key: PeerKey
+    public var name: String?
+    public var rssi: Int8 = -50
+    public var connectable = true
+    public var localName: String?
+    public var manufacturerData: [UInt8]?
+    public var serviceData: [Advertisement.ServiceData] = []
+    public var serviceUUIDs: [BluetoothUUID] = []
+    public var txPower: Int8?
+    /// Whether the peripheral is in range: it advertises and can be connected.
+    public var present = true
+    public var services: [Service]
+    public var streams: [Stream] = []
+    /// How many writes without response the radio takes before it asks the sender to wait.
+    public var writeBurst = Int.max
+    public var maximumWriteWithoutResponse = 512
+    public var maximumWriteWithResponse = 512
+    /// Writes the peripheral received, in order (characteristic position, value, with response).
+    public private(set) var received: [(service: Int, characteristic: Int, value: [UInt8], withResponse: Bool)] = []
+
+    var connected = false
+    var generation: UInt32 = 0
+    var window = 0
+
+    public init(key: PeerKey, name: String? = nil, services: [Service] = []) {
+        self.key = key
+        self.name = name
+        self.services = services
+    }
+
+    func record(_ location: ScriptedRadio.Location, _ value: [UInt8], withResponse: Bool) {
+        received.append((location.service, location.characteristic, value, withResponse))
+    }
+
+    var advertisement: Advertisement {
+        Advertisement(
+            peer: key, rssi: rssi, connectable: connectable, localName: localName, manufacturerData: manufacturerData,
+            serviceData: serviceData, serviceUUIDs: serviceUUIDs, txPower: txPower)
+    }
+
+    // MARK: The peripherals of the guest tests
+
+    /// A peripheral that notifies a heart rate measurement every 100 ms.
+    public static func heartRate(key: PeerKey, name: String = "Heart") -> ScriptedPeripheral {
+        let measurement = Characteristic(
+            uuid: BluetoothUUID(short: 0x2a37), properties: 0x10, value: [0x00, 60],
+            descriptors: [Descriptor(uuid: BluetoothUUID(short: 0x2902))])
+        let peripheral = ScriptedPeripheral(
+            key: key, name: name, services: [Service(uuid: BluetoothUUID(short: 0x180d), characteristics: [measurement])])
+        peripheral.localName = name
+        peripheral.serviceUUIDs = [BluetoothUUID(short: 0x180d)]
+        peripheral.streams = [Stream(service: 0, characteristic: 0, interval: 100 * BluetoothLimits.nanosecondsPerMillisecond)]
+        return peripheral
+    }
+
+    /// A peripheral with a long readable value, a writable value, a value that takes writes without
+    /// response a burst at a time, an indicating value, a described value and an encrypted value.
+    public static func box(key: PeerKey, name: String = "Box") -> ScriptedPeripheral {
+        let service = BluetoothUUID(bytes16: [0x6b, 0x6f, 0x78, 0x00, 0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0x80, 0x5f, 0x9b, 0x34, 0xfb])
+        func custom(_ number: UInt8) -> BluetoothUUID {
+            BluetoothUUID(bytes16: [0x6b, 0x6f, 0x78, number, 0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0x80, 0x5f, 0x9b, 0x34, 0xfb])
+        }
+        let characteristics = [
+            Characteristic(uuid: custom(1), properties: 0x02, value: (0..<300).map { UInt8($0 & 0xff) }),
+            Characteristic(uuid: custom(2), properties: 0x0a, value: [1, 2, 3]),
+            Characteristic(uuid: custom(3), properties: 0x04),
+            Characteristic(
+                uuid: custom(4), properties: 0x22, value: [9],
+                descriptors: [Descriptor(uuid: BluetoothUUID(short: 0x2902))]),
+            Characteristic(
+                uuid: custom(5), properties: 0x02, value: [7],
+                descriptors: [Descriptor(uuid: BluetoothUUID(short: 0x2901), value: Array("Label".utf8))]),
+            Characteristic(uuid: custom(6), properties: 0x0a, value: [5], accessError: 0x05),
+        ]
+        let peripheral = ScriptedPeripheral(key: key, name: name, services: [Service(uuid: service, characteristics: characteristics)])
+        peripheral.localName = name
+        peripheral.serviceUUIDs = [service]
+        peripheral.writeBurst = 8
+        return peripheral
+    }
+
+    /// A peripheral that cannot be connected, with service data and manufacturer data.
+    public static func beacon(key: PeerKey, name: String = "Beacon") -> ScriptedPeripheral {
+        let peripheral = ScriptedPeripheral(key: key, name: name)
+        peripheral.connectable = false
+        peripheral.localName = name
+        peripheral.serviceData = [Advertisement.ServiceData(uuid: BluetoothUUID(short: 0xfeaa), data: [0x10, 0x00, 0x01])]
+        peripheral.manufacturerData = [0xff, 0xff, 0x01, 0x02, 0x03]
+        peripheral.txPower = -12
+        return peripheral
+    }
+}
+
+/// The radio of a room of `ScriptedPeripheral`s.
+public final class ScriptedRadio: BluetoothRadio {
+    public enum Call: Equatable {
+        case scanning(Bool, allowDuplicates: Bool)
+        case connect(PeerKey)
+        case cancelConnect(PeerKey)
+        case disconnect(PeerKey)
+        case discover(PeerKey)
+        case read(PeerKey, AttributeID)
+        case write(PeerKey, AttributeID, [UInt8], withResponse: Bool)
+        case setNotify(PeerKey, AttributeID, Bool)
+        case readRSSI(PeerKey)
+    }
+
+    struct Location: Equatable {
+        var service: Int
+        var characteristic: Int
+        /// The descriptor's position, or nil for the characteristic itself.
+        var descriptor: Int?
+    }
+
+    public weak var events: (any BluetoothRadioEvents)?
+    public private(set) var calls: [Call] = []
+    public var peripherals: [PeerKey: ScriptedPeripheral] = [:]
+    /// What each kind of answer waits, in nanoseconds.
+    public var latency: UInt64 = 0
+    /// Peers the radio never answers a connect of.
+    public var silent: Set<PeerKey> = []
+    /// Peers whose connect fails, with the error.
+    public var failing: [PeerKey: RadioError] = [:]
+    /// Whether answers are delivered from inside the call that asked for them (a radio that breaks the
+    /// seam's contract the way a real one might, by accident), instead of from `run`.
+    public var deliverInline = false
+    /// The advertisement interval of a present peripheral while the radio scans.
+    public var advertisingInterval: UInt64 = 100 * BluetoothLimits.nanosecondsPerMillisecond
+    public private(set) var scanning = false
+    public private(set) var allowingDuplicates = false
+
+    private let clock: () -> UInt64
+    private var queue: [(due: UInt64, order: Int, action: () -> Void)] = []
+    private var order = 0
+    private var nextAdvertisement: [PeerKey: UInt64] = [:]
+    private var locations: [PeerKey: [AttributeID: Location]] = [:]
+    private var nextID: UInt32 = 1
+    private var notifying: [PeerKey: Set<AttributeID>] = [:]
+
+    public init(clock: @escaping () -> UInt64) {
+        self.clock = clock
+    }
+
+    public func clearCalls() { calls.removeAll() }
+
+    public func add(_ peripheral: ScriptedPeripheral) { peripherals[peripheral.key] = peripheral }
+
+    // MARK: Time
+
+    private func schedule(after delay: UInt64? = nil, _ action: @escaping () -> Void) {
+        if deliverInline { return action() }
+        order += 1
+        queue.append((clock() &+ (delay ?? latency), order, action))
+    }
+
+    /// Says what is due at `now` (the clock the radio was made with): answers, the peripherals'
+    /// advertisements while the radio scans and their notifications. Nothing is said from inside a call.
+    public func run() {
+        let now = clock()
+        advertise(now: now)
+        stream(now: now)
+        while let index = queue.indices.filter({ queue[$0].due <= now }).min(by: { (queue[$0].due, queue[$0].order) < (queue[$1].due, queue[$1].order) }) {
+            let item = queue.remove(at: index)
+            item.action()
+        }
+    }
+
+    public var nextDeadline: UInt64? {
+        var due = queue.map(\.due)
+        if scanning { due += peripherals.values.filter(\.present).map { nextAdvertisement[$0.key] ?? clock() } }
+        for peripheral in peripherals.values where peripheral.connected {
+            for stream in peripheral.streams where isNotifying(peripheral.key, stream) { due.append(stream.next) }
+        }
+        return due.min()
+    }
+
+    private func advertise(now: UInt64) {
+        guard scanning else { return }
+        for peripheral in peripherals.values.sorted(by: { $0.key.bytes.lexicographicallyPrecedes($1.key.bytes) }) where peripheral.present {
+            if let due = nextAdvertisement[peripheral.key], due > now { continue }
+            nextAdvertisement[peripheral.key] = now &+ advertisingInterval
+            events?.radioAdvertisement(peripheral.advertisement)
+        }
+    }
+
+    /// Delivers one advertisement of a peripheral now, whether or not the radio scans (a test's own pace).
+    public func advertise(_ key: PeerKey) {
+        guard let peripheral = peripherals[key] else { return }
+        events?.radioAdvertisement(peripheral.advertisement)
+    }
+
+    private func isNotifying(_ key: PeerKey, _ stream: ScriptedPeripheral.Stream) -> Bool {
+        guard let id = locations[key]?.first(where: { $0.value == Location(service: stream.service, characteristic: stream.characteristic) })?.key
+        else { return false }
+        return notifying[key]?.contains(id) ?? false
+    }
+
+    private func stream(now: UInt64) {
+        for peripheral in peripherals.values.sorted(by: { $0.key.bytes.lexicographicallyPrecedes($1.key.bytes) }) where peripheral.connected {
+            for index in peripheral.streams.indices {
+                var stream = peripheral.streams[index]
+                guard isNotifying(peripheral.key, stream), let id = identifier(peripheral.key, stream) else { continue }
+                if stream.next == 0 { stream.next = now }
+                while stream.next <= now {
+                    stream.counter &+= 1
+                    stream.next &+= stream.interval
+                    var value = peripheral.services[stream.service].characteristics[stream.characteristic].value
+                    if !value.isEmpty { value[value.count - 1] = stream.counter }
+                    peripheral.services[stream.service].characteristics[stream.characteristic].value = value
+                    events?.radioValue(peripheral.key, id, .success(value))
+                }
+                peripheral.streams[index] = stream
+            }
+        }
+    }
+
+    private func identifier(_ key: PeerKey, _ stream: ScriptedPeripheral.Stream) -> AttributeID? {
+        locations[key]?.first { $0.value == Location(service: stream.service, characteristic: stream.characteristic) }?.key
+    }
+
+    // MARK: What a test does to the room
+
+    /// The peripheral sends a value, as a notification or an indication.
+    public func notify(_ key: PeerKey, service: Int, characteristic: Int, value: [UInt8]) {
+        guard let id = locations[key]?.first(where: { $0.value == Location(service: service, characteristic: characteristic) })?.key
+        else { return }
+        peripherals[key]?.services[service].characteristics[characteristic].value = value
+        events?.radioValue(key, id, .success(value))
+    }
+
+    /// The services of a connected peripheral changed: it is told to the bridge.
+    public func changeDatabase(_ key: PeerKey, _ change: (inout [ScriptedPeripheral.Service]) -> Void) {
+        guard let peripheral = peripherals[key] else { return }
+        change(&peripheral.services)
+        peripheral.generation += 1
+        locations[key] = nil
+        notifying[key] = nil
+        events?.radioServicesChanged(key)
+    }
+
+    /// The peripheral goes away: a link to it ends with `error`.
+    public func lose(_ key: PeerKey, error: RadioError = .connectionTimeout) {
+        guard let peripheral = peripherals[key] else { return }
+        peripheral.present = false
+        guard peripheral.connected else { return }
+        peripheral.connected = false
+        notifying[key] = nil
+        events?.radioDisconnected(key, error)
+    }
+
+    /// The radio answers a connect it had left unanswered.
+    public func answerConnect(_ key: PeerKey, success: Bool, error: RadioError = .connectionFailed) {
+        if success {
+            peripherals[key]?.connected = true
+            events?.radioConnected(key)
+        } else {
+            events?.radioConnectFailed(key, error)
+        }
+    }
+
+    // MARK: BluetoothRadio
+
+    public func setScanning(_ on: Bool, allowDuplicates: Bool) {
+        calls.append(.scanning(on, allowDuplicates: allowDuplicates))
+        scanning = on
+        allowingDuplicates = allowDuplicates
+        if !on { nextAdvertisement.removeAll() }
+    }
+
+    public func connect(_ peer: PeerKey) {
+        calls.append(.connect(peer))
+        guard !silent.contains(peer) else { return }
+        schedule { [self] in
+            if let error = failing[peer] {
+                events?.radioConnectFailed(peer, error)
+            } else if let peripheral = peripherals[peer], peripheral.present, peripheral.connectable {
+                peripheral.connected = true
+                events?.radioConnected(peer)
+            } else {
+                events?.radioConnectFailed(peer, .connectionFailed)
+            }
+        }
+    }
+
+    public func cancelConnect(_ peer: PeerKey) {
+        calls.append(.cancelConnect(peer))
+        // What was scheduled for the peer is the answer to the old connect: it still comes, as a failure
+        // (Core Bluetooth cancels with an error), unless the test says otherwise through `silent`.
+        guard !silent.contains(peer) else { return }
+        schedule { [self] in events?.radioConnectFailed(peer, .connectionFailed) }
+    }
+
+    public func disconnect(_ peer: PeerKey) {
+        calls.append(.disconnect(peer))
+        peripherals[peer]?.connected = false
+        notifying[peer] = nil
+        schedule { [self] in events?.radioDisconnected(peer, nil) }
+    }
+
+    public func discover(_ peer: PeerKey) {
+        calls.append(.discover(peer))
+        guard let peripheral = peripherals[peer], peripheral.connected else {
+            return schedule { [self] in events?.radioDiscovered(peer, .failure(.peripheralDisconnected)) }
+        }
+        var map: [AttributeID: Location] = [:]
+        var services: [AttributeTree.Service] = []
+        for (serviceIndex, service) in peripheral.services.enumerated() {
+            var characteristics: [AttributeTree.Characteristic] = []
+            for (characteristicIndex, characteristic) in service.characteristics.enumerated() {
+                let id = AttributeID(raw: nextID)
+                nextID += 1
+                map[id] = Location(service: serviceIndex, characteristic: characteristicIndex)
+                var descriptors: [AttributeTree.Descriptor] = []
+                for (descriptorIndex, descriptor) in characteristic.descriptors.enumerated() {
+                    let descriptorID = AttributeID(raw: nextID)
+                    nextID += 1
+                    map[descriptorID] = Location(service: serviceIndex, characteristic: characteristicIndex, descriptor: descriptorIndex)
+                    descriptors.append(AttributeTree.Descriptor(id: descriptorID, uuid: descriptor.uuid))
+                }
+                characteristics.append(
+                    AttributeTree.Characteristic(id: id, uuid: characteristic.uuid, properties: characteristic.properties, descriptors: descriptors))
+            }
+            services.append(
+                AttributeTree.Service(uuid: service.uuid, primary: service.primary, includes: service.includes, characteristics: characteristics))
+        }
+        locations[peer] = map
+        let tree = AttributeTree(peerName: peripheral.name, services: services)
+        schedule { [self] in events?.radioDiscovered(peer, .success(tree)) }
+    }
+
+    public func read(_ peer: PeerKey, _ attribute: AttributeID) {
+        calls.append(.read(peer, attribute))
+        guard let peripheral = peripherals[peer], let location = locations[peer]?[attribute] else {
+            return schedule { [self] in events?.radioValue(peer, attribute, .failure(.other)) }
+        }
+        let characteristic = peripheral.services[location.service].characteristics[location.characteristic]
+        let result: Result<[UInt8], RadioError>
+        if let error = characteristic.accessError {
+            result = .failure(.att(error))
+        } else if let descriptor = location.descriptor {
+            result = .success(characteristic.descriptors[descriptor].value)
+        } else {
+            result = .success(characteristic.value)
+        }
+        schedule { [self] in events?.radioValue(peer, attribute, result) }
+    }
+
+    public func write(_ peer: PeerKey, _ attribute: AttributeID, _ value: [UInt8], withResponse: Bool) {
+        calls.append(.write(peer, attribute, value, withResponse: withResponse))
+        guard let peripheral = peripherals[peer], let location = locations[peer]?[attribute] else {
+            if withResponse { schedule { [self] in events?.radioWrote(peer, attribute, .other) } }
+            return
+        }
+        let characteristic = peripheral.services[location.service].characteristics[location.characteristic]
+        if !withResponse {
+            peripheral.window += 1
+            peripheral.record(location, value, withResponse: false)
+            peripheral.services[location.service].characteristics[location.characteristic].value = value
+            if peripheral.window >= peripheral.writeBurst {
+                schedule(after: 20 * BluetoothLimits.nanosecondsPerMillisecond) { [self] in
+                    peripheral.window = 0
+                    events?.radioReadyToWriteWithoutResponse(peer)
+                }
+            }
+            return
+        }
+        let error: RadioError? = characteristic.accessError.map { .att($0) }
+        if error == nil {
+            peripheral.record(location, value, withResponse: true)
+            if let descriptor = location.descriptor {
+                peripheral.services[location.service].characteristics[location.characteristic].descriptors[descriptor].value = value
+            } else {
+                peripheral.services[location.service].characteristics[location.characteristic].value = value
+            }
+        }
+        schedule { [self] in events?.radioWrote(peer, attribute, error) }
+    }
+
+    public func setNotify(_ peer: PeerKey, _ characteristic: AttributeID, _ on: Bool) {
+        calls.append(.setNotify(peer, characteristic, on))
+        if on { notifying[peer, default: []].insert(characteristic) } else { notifying[peer]?.remove(characteristic) }
+        schedule { [self] in events?.radioNotifyState(peer, characteristic, nil) }
+    }
+
+    public func readRSSI(_ peer: PeerKey) {
+        calls.append(.readRSSI(peer))
+        let rssi = peripherals[peer]?.rssi ?? -127
+        schedule { [self] in events?.radioRSSI(peer, rssi) }
+    }
+
+    public func canSendWriteWithoutResponse(_ peer: PeerKey) -> Bool {
+        guard let peripheral = peripherals[peer] else { return false }
+        return peripheral.window < peripheral.writeBurst
+    }
+
+    public func maximumWriteLength(_ peer: PeerKey, withResponse: Bool) -> Int {
+        guard let peripheral = peripherals[peer] else { return 0 }
+        return withResponse ? peripheral.maximumWriteWithResponse : peripheral.maximumWriteWithoutResponse
+    }
+}

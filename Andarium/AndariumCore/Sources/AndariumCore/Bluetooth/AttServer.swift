@@ -1,0 +1,790 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import Foundation
+
+/// What the bridge counted in a run, as numbers only: never an address, a
+/// name, a key, a UUID or a value (the bug report prints these).
+public struct BluetoothBridgeCounters: Equatable, Sendable {
+    public var advertisementsHeard = 0
+    /// AD structures the advertising data and the scan response had no room for.
+    public var advertisingFieldsDropped = 0
+    public var peerCollisions = 0
+    public var peerEvictions = 0
+    public var l2capDrops = 0
+    public var signalingAnswered = 0
+    public var pairingRefused = 0
+    public var pairingRefusalsSuppressed = 0
+    public var attRequests = 0
+    public var attErrors = 0
+    /// Requests dropped because the link had one in service and four queued.
+    public var attRequestsDropped = 0
+    public var attMalformed = 0
+    public var controlResponsesDropped = 0
+    public var tableEntriesOmitted = 0
+    public var valuesCut = 0
+    public var notificationsSent = 0
+    public var notificationsDropped = 0
+    public var indicationsSent = 0
+    public var indicationsDropped = 0
+    /// Values of a peer for a characteristic the guest did not subscribe to.
+    public var valuesUnsubscribed = 0
+    public var writesWithoutResponseDropped = 0
+    public var preparedWritesRefused = 0
+    public var discoveryFailures = 0
+    public var linksEndedByViolation = 0
+    public var linksEndedByRadio = 0
+    public var staleRadioEvents = 0
+
+    public init() {}
+}
+
+/// The counters, shared by the bridge and its links.
+final class BridgeCounterBox {
+    var value = BluetoothBridgeCounters()
+}
+
+/// The times of recent events, to tell a limit reached in a window: `note`
+/// says whether `limit` events have happened within `window` of this one.
+struct DropWindow {
+    let limit: Int
+    let window: UInt64
+    private var times: [UInt64] = []
+
+    init(limit: Int, window: UInt64) {
+        self.limit = limit
+        self.window = window
+    }
+
+    mutating func note(_ now: UInt64) -> Bool {
+        times.append(now)
+        if times.count > limit { times.removeFirst(times.count - limit) }
+        return times.count == limit && now >= times[0] && now - times[0] < window
+    }
+}
+
+/// What a PDU toward the guest is, for the link's queue: how it is bounded and
+/// what accepting it means.
+enum AttOutKind: Equatable {
+    /// The response to the request in service: it ends that request when taken.
+    case response
+    /// A signaling or pairing answer, or a confirmation of the guest's indication.
+    case control
+    case notification
+    /// An indication: its confirmation is waited for once it is taken.
+    case indication
+}
+
+/// What an ATT server needs of the link it serves: the radio, the guest's
+/// queue and the link's life.
+protocol AttServerHost: AnyObject {
+    func attRead(_ id: AttributeID)
+    func attWrite(_ id: AttributeID, _ value: [UInt8], withResponse: Bool)
+    func attSetNotify(_ id: AttributeID, _ on: Bool)
+    func attDiscover()
+    var attCanWriteWithoutResponse: Bool { get }
+    func attMaximumWriteLength(withResponse: Bool) -> Int
+    /// Queues an ATT PDU toward the guest.
+    func attSend(_ pdu: [UInt8], kind: AttOutKind)
+    /// The credit of a write command that waited is free.
+    func attReleaseCredit()
+    /// The guest broke a bound or did not answer in time: the link ends (HCI reason 0x08).
+    func attDisconnect()
+    /// The radio's link failed: the link ends with that error's reason.
+    func attLinkEnds(_ error: RadioError)
+}
+
+/// The ATT server of one link: the guest is the client, and the server is the
+/// bridge, which answers from its table and asks the radio for a value only
+/// when the guest reads or writes one.
+///
+/// The guest's requests are served one at a time (the response must be taken
+/// by the controller before the next request starts); four more wait, and the
+/// ones beyond are dropped (`attQueueDropsBeforeDisconnect` in a window end the
+/// link). Commands (write without response, a signed write, a notification of
+/// the guest's own server) are served at once. Nothing the guest or the radio
+/// sends is trusted: a PDU of the wrong length is answered "invalid PDU", a
+/// value of the peer is cut to `attributeValue` and to the MTU, and a radio
+/// that does not answer within `attTransaction` ends the link.
+final class AttServer {
+    private enum ReadPurpose: Equatable {
+        case read
+        case blob(offset: Int)
+        case byType
+    }
+
+    private enum Step {
+        case waitingForTable
+        case reading(id: AttributeID, handle: UInt16, purpose: ReadPurpose)
+        case writing(id: AttributeID, handle: UInt16)
+        case subscribing(characteristic: AttributeID, cccd: UInt16, mode: UInt16)
+        case executing(writes: [(handle: UInt16, id: AttributeID, value: [UInt8])], index: Int)
+        /// The response is queued toward the guest.
+        case responding
+    }
+
+    private struct Current {
+        var request: [UInt8]
+        var step: Step
+        var deadline: UInt64?
+    }
+
+    private struct Prepared {
+        var handle: UInt16
+        var offset: Int
+        var value: [UInt8]
+    }
+
+    private struct Indication {
+        var pdu: [UInt8]
+        /// When its confirmation is due, once the controller took it.
+        var deadline: UInt64?
+    }
+
+    /// A Read By Type response gives the length of each item in one byte: the handle and the value must fit it.
+    static let largestListedValue = 253
+
+    private unowned let host: AttServerHost
+    private let stats: BridgeCounterBox
+    private let clock: () -> UInt64
+
+    private(set) var mtu = BluetoothLimits.attMinimumMTU
+    private var mtuExchanged = false
+    private(set) var table: AttTable?
+    /// When the radio's discovery, if one is open, is given up.
+    private var discoveryDeadline: UInt64?
+    private var discoveryFailures = 0
+    /// A discovery was asked for by a service change, not by the guest's first request.
+    private var rediscovering = false
+    private var discoverAgain = false
+    private var cccd: [UInt16: UInt16] = [:]
+    private var notifying: Set<AttributeID> = []
+    private var current: Current?
+    private var queue: [[UInt8]] = []
+    private var queueDrops = DropWindow(
+        limit: BluetoothLimits.attQueueDropsBeforeDisconnect, window: BluetoothLimits.attQueueDropWindow)
+    private var cache = ReadCache()
+    private var prepared: [Prepared] = []
+    private var preparedBytes = 0
+    private var writes: [(id: AttributeID, value: [UInt8])] = []
+    private var writeBytes = 0
+    private var outstandingIndication: Indication?
+    private var queuedIndications: [[UInt8]] = []
+
+    init(host: AttServerHost, stats: BridgeCounterBox, clock: @escaping () -> UInt64) {
+        self.host = host
+        self.stats = stats
+        self.clock = clock
+    }
+
+    // MARK: Accounting and time
+
+    /// What the server holds, by its own count.
+    var memoryUse: Int {
+        (table?.memoryUse ?? 0) + cache.bytes + preparedBytes + prepared.count * 48 + writeBytes + writes.count * 48
+            + queue.reduce(0) { $0 + $1.count + 24 } + queuedIndications.reduce(0) { $0 + $1.count + 24 } + cccd.count * 48
+            + notifying.count * 32 + (current?.request.count ?? 0) + 512
+    }
+
+    var nextDeadline: UInt64? {
+        [discoveryDeadline, current?.deadline, outstandingIndication?.deadline].compactMap { $0 }.min()
+    }
+
+    func tick() {
+        let now = clock()
+        if let deadline = discoveryDeadline, now >= deadline {
+            discoveryDeadline = nil
+            rediscovering = false
+            discoverAgain = false
+            discoveryFailed(.other)
+        }
+        if let deadline = current?.deadline, now >= deadline {
+            // The radio never answered: ATT's transaction timeout, which ends the bearer.
+            return host.attDisconnect()
+        }
+        if let deadline = outstandingIndication?.deadline, now >= deadline { host.attDisconnect() }
+    }
+
+    // MARK: Guest PDUs
+
+    /// What the controller is told of the credit of the guest's packet.
+    enum Receipt { case consumed, held }
+
+    /// One ATT PDU of the guest.
+    func receive(_ pdu: [UInt8]) -> Receipt {
+        guard let opcode = pdu.first else { return .consumed }
+        switch opcode {
+        case 0x52:
+            return writeCommand(pdu)
+        case 0x1e:
+            confirmation()
+        case 0x1d:
+            // The guest's own server indicates to the peer: absorbed, and confirmed.
+            if pdu.count >= 3 { host.attSend([0x1e], kind: .control) }
+        case 0xd2, 0x1b:
+            break  // a signed write, a notification of the guest's own server: absorbed
+        default:
+            // A request has no command, signature or response flag and an even opcode; every other opcode is ignored.
+            guard opcode & 0xc1 == 0 else { break }
+            request(pdu)
+        }
+        return .consumed
+    }
+
+    private func request(_ pdu: [UInt8]) {
+        stats.value.attRequests += 1
+        guard current != nil else { return begin(pdu) }
+        guard queue.count < BluetoothLimits.queuedAttRequests else {
+            stats.value.attRequestsDropped += 1
+            if queueDrops.note(clock()) { host.attDisconnect() }
+            return
+        }
+        queue.append(pdu)
+    }
+
+    /// The response was taken by the controller: the next request starts.
+    func responseTaken() {
+        guard let step = current?.step, case .responding = step else { return }
+        current = nil
+        while current == nil, !queue.isEmpty { begin(queue.removeFirst()) }
+    }
+
+    // MARK: Requests
+
+    private func begin(_ pdu: [UInt8]) {
+        let opcode = pdu[0]
+        current = Current(request: pdu, step: .responding, deadline: nil)
+        guard pdu.count <= mtu || opcode == 0x02 else { return fail(opcode, 0, 0x04) }
+        if opcode != 0x02, table == nil || discoveryDeadline != nil { return waitForTable() }
+        dispatch(pdu)
+    }
+
+    private func dispatch(_ pdu: [UInt8]) {
+        switch pdu[0] {
+        case 0x02: exchangeMTU(pdu)
+        case 0x04: findInformation(pdu)
+        case 0x06: findByTypeValue(pdu)
+        case 0x08: readByType(pdu)
+        case 0x0a, 0x0c: read(pdu)
+        case 0x10: readByGroupType(pdu)
+        case 0x12: writeRequest(pdu)
+        case 0x16: prepareWrite(pdu)
+        case 0x18: executeWrite(pdu)
+        default: fail(pdu[0], 0, 0x06)  // read multiple, and every request there is no name for
+        }
+    }
+
+    private func u16(_ pdu: [UInt8], _ offset: Int) -> UInt16 { UInt16(pdu[offset]) | UInt16(pdu[offset + 1]) << 8 }
+
+    private func le(_ value: UInt16) -> [UInt8] { [UInt8(value & 0xff), UInt8(value >> 8)] }
+
+    private func respond(_ pdu: [UInt8]) {
+        current?.step = .responding
+        current?.deadline = nil
+        host.attSend(pdu, kind: .response)
+    }
+
+    private func fail(_ opcode: UInt8, _ handle: UInt16, _ code: UInt8) {
+        stats.value.attErrors += 1
+        respond([0x01, opcode] + le(handle) + [code])
+    }
+
+    /// An error of the radio, as the guest's request gets it: an ATT error as
+    /// itself, a failed link ends the link (no response), anything else 0x0e.
+    private func fail(_ opcode: UInt8, _ handle: UInt16, radio error: RadioError) {
+        if error.endsLink { return host.attLinkEnds(error) }
+        if case .att(let code) = error, code != 0 { return fail(opcode, handle, code) }
+        fail(opcode, handle, 0x0e)
+    }
+
+    /// The range of a request's start and end handles, or the error it is answered with.
+    private func range(_ pdu: [UInt8], _ opcode: UInt8) -> (start: UInt16, end: UInt16)? {
+        let start = u16(pdu, 1), end = u16(pdu, 3)
+        guard start != 0, start <= end else {
+            fail(opcode, start, 0x01)
+            return nil
+        }
+        return (start, end)
+    }
+
+    private func exchangeMTU(_ pdu: [UInt8]) {
+        guard pdu.count == 3 else { return fail(0x02, 0, 0x04) }
+        // A second exchange is not allowed on a link.
+        guard !mtuExchanged else { return fail(0x02, 0, 0x06) }
+        mtuExchanged = true
+        let radio = host.attMaximumWriteLength(withResponse: false) + 3
+        let server = min(max(radio, BluetoothLimits.attMinimumMTU), BluetoothLimits.attMaximumMTU)
+        let client = max(Int(u16(pdu, 1)), BluetoothLimits.attMinimumMTU)
+        mtu = min(server, client)
+        respond([0x03] + le(UInt16(server)))
+    }
+
+    private func findInformation(_ pdu: [UInt8]) {
+        guard pdu.count == 5 else { return fail(0x04, 0, 0x04) }
+        guard let (start, end) = range(pdu, 0x04), let table else { return }
+        guard start <= table.lastHandle else { return fail(0x04, start, 0x0a) }
+        let entries = table.entries[(Int(start) - 1)..<Int(min(end, table.lastHandle))]
+        let short = entries[entries.startIndex].type.short != nil
+        var out: [UInt8] = [0x05, short ? 1 : 2]
+        for (offset, entry) in entries.enumerated() {
+            guard (entry.type.short != nil) == short else { break }
+            let item = le(start + UInt16(offset)) + entry.type.attBytes
+            guard out.count + item.count <= mtu else { break }
+            out += item
+        }
+        respond(out)
+    }
+
+    private func findByTypeValue(_ pdu: [UInt8]) {
+        guard pdu.count >= 7 else { return fail(0x06, 0, 0x04) }
+        guard let (start, end) = range(pdu, 0x06), let table else { return }
+        let type = u16(pdu, 5), value = Array(pdu[7...])
+        guard type == 0x2800 || type == 0x2801 else { return fail(0x06, start, 0x0a) }
+        var out: [UInt8] = [0x07]
+        for handle in start...min(end, max(table.lastHandle, start)) where handle <= table.lastHandle {
+            guard let entry = table.entry(handle), case .service(let primary) = entry.kind, primary == (type == 0x2800),
+                entry.value == value
+            else { continue }
+            guard out.count + 4 <= mtu else { break }
+            out += le(handle) + le(entry.endGroup)
+        }
+        out.count > 1 ? respond(out) : fail(0x06, start, 0x0a)
+    }
+
+    /// The value of an attribute the table or the guest holds, or nil when
+    /// the radio has it.
+    private func localValue(_ handle: UInt16, _ entry: AttEntry) -> [UInt8]? {
+        switch entry.special {
+        case .cccd, .serviceChangedCCCD: return le(cccd[handle] ?? 0)
+        case nil: return entry.value
+        }
+    }
+
+    private func readByType(_ pdu: [UInt8]) {
+        guard pdu.count == 7 || pdu.count == 21 else { return fail(0x08, 0, 0x04) }
+        guard let (start, end) = range(pdu, 0x08), let table else { return }
+        guard let type = BluetoothUUID(att: pdu[5...]) else { return fail(0x08, 0, 0x04) }
+        var matches: [(handle: UInt16, entry: AttEntry)] = []
+        if start <= table.lastHandle {
+            for handle in start...min(end, table.lastHandle) {
+                guard let entry = table.entry(handle), entry.type == type else { continue }
+                matches.append((handle, entry))
+                if matches.count == 64 { break }
+            }
+        }
+        guard let first = matches.first else { return fail(0x08, start, 0x0a) }
+        guard first.entry.readable else { return fail(0x08, first.handle, 0x02) }
+        guard let firstValue = localValue(first.handle, first.entry) else {
+            guard let id = first.entry.radio else { return fail(0x08, first.handle, 0x02) }
+            return startRead(id: id, handle: first.handle, purpose: .byType)
+        }
+        // The values the table holds, as many as have one length and fit.
+        let length = min(firstValue.count, mtu - 4, AttServer.largestListedValue)
+        var out: [UInt8] = [0x09, UInt8(2 + length)]
+        for (index, match) in matches.enumerated() {
+            guard let value = localValue(match.handle, match.entry), match.entry.readable else { break }
+            if index > 0 { guard value.count == length else { break } }
+            let item = le(match.handle) + value.prefix(length)
+            guard out.count + item.count <= mtu else { break }
+            out += item
+        }
+        respond(out)
+    }
+
+    private func readByGroupType(_ pdu: [UInt8]) {
+        guard pdu.count == 7 || pdu.count == 21 else { return fail(0x10, 0, 0x04) }
+        guard let (start, end) = range(pdu, 0x10), let table else { return }
+        guard let type = BluetoothUUID(att: pdu[5...]) else { return fail(0x10, 0, 0x04) }
+        guard type == AttTable.primaryService || type == AttTable.secondaryService else { return fail(0x10, start, 0x10) }
+        var itemLength = 0
+        var out: [UInt8] = [0x11, 0]
+        if start <= table.lastHandle {
+            for handle in start...min(end, table.lastHandle) {
+                guard let entry = table.entry(handle), case .service(let primary) = entry.kind,
+                    primary == (type == AttTable.primaryService), let value = entry.value
+                else { continue }
+                if itemLength == 0 { itemLength = 4 + value.count }
+                guard 4 + value.count == itemLength, out.count + itemLength <= mtu else { break }
+                out += le(handle) + le(entry.endGroup) + value
+            }
+        }
+        guard itemLength > 0 else { return fail(0x10, start, 0x0a) }
+        out[1] = UInt8(itemLength)
+        respond(out)
+    }
+
+    private func read(_ pdu: [UInt8]) {
+        let opcode = pdu[0]
+        let blob = opcode == 0x0c
+        guard pdu.count == (blob ? 5 : 3) else { return fail(opcode, 0, 0x04) }
+        let handle = u16(pdu, 1)
+        guard let table, let entry = table.entry(handle) else { return fail(opcode, handle, 0x01) }
+        guard entry.readable else { return fail(opcode, handle, 0x02) }
+        let offset = blob ? Int(u16(pdu, 3)) : 0
+        if let value = localValue(handle, entry) { return respondValue(value, to: opcode, handle: handle, offset: offset) }
+        guard let id = entry.radio else { return fail(opcode, handle, 0x02) }
+        // A blob read past the start slices what the last read of the handle returned.
+        if blob, offset > 0, let value = cache.value(handle) {
+            return respondValue(value, to: opcode, handle: handle, offset: offset)
+        }
+        startRead(id: id, handle: handle, purpose: blob ? .blob(offset: offset) : .read)
+    }
+
+    private func respondValue(_ value: [UInt8], to opcode: UInt8, handle: UInt16, offset: Int) {
+        guard offset <= value.count else { return fail(opcode, handle, 0x07) }
+        respond([opcode + 1] + value[offset...].prefix(mtu - 1))
+    }
+
+    private func startRead(id: AttributeID, handle: UInt16, purpose: ReadPurpose) {
+        current?.step = .reading(id: id, handle: handle, purpose: purpose)
+        current?.deadline = clock() &+ BluetoothLimits.attTransaction
+        host.attRead(id)
+    }
+
+    // MARK: Writes
+
+    private func writeRequest(_ pdu: [UInt8]) {
+        guard pdu.count >= 3 else { return fail(0x12, 0, 0x04) }
+        let handle = u16(pdu, 1)
+        let value = Array(pdu[3...])
+        guard let table, let entry = table.entry(handle) else { return fail(0x12, handle, 0x01) }
+        guard entry.writable else { return fail(0x12, handle, 0x03) }
+        if case .some(let special) = entry.special { return writeCCCD(special, handle: handle, value: value) }
+        guard let id = entry.radio else { return fail(0x12, handle, 0x03) }
+        guard value.count <= BluetoothLimits.attributeValue, fits(value, withResponse: true) else { return fail(0x12, handle, 0x0d) }
+        current?.step = .writing(id: id, handle: handle)
+        current?.deadline = clock() &+ BluetoothLimits.attTransaction
+        cache.remove(handle)
+        host.attWrite(id, value, withResponse: true)
+    }
+
+    /// Whether the radio takes a value of this length (it says 0 or less when it does not know).
+    private func fits(_ value: [UInt8], withResponse: Bool) -> Bool {
+        let limit = host.attMaximumWriteLength(withResponse: withResponse)
+        return limit <= 0 || value.count <= limit
+    }
+
+    private func writeCCCD(_ special: AttEntry.Special, handle: UInt16, value: [UInt8]) {
+        guard value.count == 2 else { return fail(0x12, handle, 0x0d) }
+        let mode = UInt16(value[0]) | UInt16(value[1]) << 8
+        switch special {
+        case .serviceChangedCCCD:
+            // Service Changed only indicates.
+            guard mode == 0 || mode == 2 else { return fail(0x12, handle, 0x13) }
+            cccd[handle] = mode
+            respond([0x13])
+        case .cccd(let characteristic):
+            guard mode <= 3, let id = table?.entry(characteristic)?.radio else { return fail(0x12, handle, 0x13) }
+            let wanted = mode != 0
+            if wanted == notifying.contains(id) {
+                cccd[handle] = mode
+                return respond([0x13])
+            }
+            current?.step = .subscribing(characteristic: id, cccd: handle, mode: mode)
+            current?.deadline = clock() &+ BluetoothLimits.attTransaction
+            host.attSetNotify(id, wanted)
+        }
+    }
+
+    private func prepareWrite(_ pdu: [UInt8]) {
+        guard pdu.count >= 5 else { return fail(0x16, 0, 0x04) }
+        let handle = u16(pdu, 1), offset = Int(u16(pdu, 3)), value = Array(pdu[5...])
+        guard let table, let entry = table.entry(handle) else { return fail(0x16, handle, 0x01) }
+        guard entry.writable, entry.special == nil, entry.radio != nil else { return fail(0x16, handle, 0x03) }
+        guard offset <= BluetoothLimits.attributeValue else { return fail(0x16, handle, 0x07) }
+        guard offset + value.count <= BluetoothLimits.attributeValue else { return fail(0x16, handle, 0x0d) }
+        guard prepared.count < BluetoothLimits.prepareQueueEntries, preparedBytes + value.count <= BluetoothLimits.prepareQueueBytes
+        else {
+            stats.value.preparedWritesRefused += 1
+            return fail(0x16, handle, 0x09)
+        }
+        prepared.append(Prepared(handle: handle, offset: offset, value: value))
+        preparedBytes += value.count
+        respond([0x17] + pdu[1...])
+    }
+
+    private func executeWrite(_ pdu: [UInt8]) {
+        guard pdu.count == 2, pdu[1] <= 1 else { return fail(0x18, 0, 0x04) }
+        let queued = prepared
+        prepared.removeAll()
+        preparedBytes = 0
+        guard pdu[1] == 1, !queued.isEmpty, let table else { return respond([0x19]) }
+        // Each attribute's fragments, in the order the attributes first appeared, must continue from offset 0.
+        var order: [UInt16] = []
+        var assembled: [UInt16: [UInt8]] = [:]
+        for fragment in queued {
+            if assembled[fragment.handle] == nil { order.append(fragment.handle) }
+            let soFar = assembled[fragment.handle] ?? []
+            guard fragment.offset == soFar.count else { return fail(0x18, fragment.handle, 0x07) }
+            assembled[fragment.handle] = soFar + fragment.value
+        }
+        var list: [(handle: UInt16, id: AttributeID, value: [UInt8])] = []
+        for handle in order {
+            guard let id = table.entry(handle)?.radio, let value = assembled[handle] else { return fail(0x18, handle, 0x01) }
+            guard fits(value, withResponse: true) else { return fail(0x18, handle, 0x0d) }
+            list.append((handle, id, value))
+        }
+        startExecuting(list, index: 0)
+    }
+
+    private func startExecuting(_ writes: [(handle: UInt16, id: AttributeID, value: [UInt8])], index: Int) {
+        current?.step = .executing(writes: writes, index: index)
+        current?.deadline = clock() &+ BluetoothLimits.attTransaction
+        cache.remove(writes[index].handle)
+        host.attWrite(writes[index].id, writes[index].value, withResponse: true)
+    }
+
+    /// A write command: to the radio at once when it can take one, else kept
+    /// and the guest's credit held (the guest stops sending at its credits).
+    private func writeCommand(_ pdu: [UInt8]) -> Receipt {
+        guard pdu.count >= 3, let table, let entry = table.entry(u16(pdu, 1)), entry.writableWithoutResponse, entry.special == nil,
+            let id = entry.radio
+        else {
+            stats.value.writesWithoutResponseDropped += 1
+            return .consumed
+        }
+        let value = Array(pdu[3...])
+        guard value.count <= BluetoothLimits.attributeValue, fits(value, withResponse: false) else {
+            stats.value.writesWithoutResponseDropped += 1
+            return .consumed
+        }
+        if writes.isEmpty, host.attCanWriteWithoutResponse {
+            host.attWrite(id, value, withResponse: false)
+            return .consumed
+        }
+        guard writes.count < BluetoothLimits.writeWithoutResponseEntries,
+            writeBytes + value.count <= BluetoothLimits.writeWithoutResponseBytes
+        else {
+            stats.value.writesWithoutResponseDropped += 1
+            return .consumed
+        }
+        writes.append((id, value))
+        writeBytes += value.count
+        return .held
+    }
+
+    /// The radio can take a write without response again.
+    func radioReady() {
+        while let first = writes.first, host.attCanWriteWithoutResponse {
+            writes.removeFirst()
+            writeBytes -= first.value.count
+            host.attWrite(first.id, first.value, withResponse: false)
+            host.attReleaseCredit()
+        }
+    }
+
+    // MARK: What the radio says
+
+    /// A value of the peer: the answer of the read in service, else a notification.
+    func radioValue(_ id: AttributeID, _ result: Result<[UInt8], RadioError>) {
+        if let step = current?.step, case .reading(let reading, let handle, let purpose) = step, reading == id {
+            let opcode = current?.request.first ?? 0
+            switch result {
+            case .failure(let error):
+                fail(opcode, handle, radio: error)
+            case .success(var value):
+                if value.count > BluetoothLimits.attributeValue {
+                    stats.value.valuesCut += 1
+                    value = Array(value.prefix(BluetoothLimits.attributeValue))
+                }
+                cache.put(handle, value)
+                switch purpose {
+                case .read: respondValue(value, to: 0x0a, handle: handle, offset: 0)
+                case .blob(let offset): respondValue(value, to: 0x0c, handle: handle, offset: offset)
+                case .byType:
+                    let length = min(value.count, mtu - 4, AttServer.largestListedValue)
+                    respond([0x09, UInt8(2 + length)] + le(handle) + value.prefix(length))
+                }
+            }
+            return
+        }
+        guard case .success(let value) = result, let table, let valueHandle = table.valueHandle(of: id) else { return }
+        let mode = table.cccdHandle(ofValue: valueHandle).flatMap { cccd[$0] } ?? 0
+        guard mode & 0x03 != 0 else {
+            stats.value.valuesUnsubscribed += 1
+            return
+        }
+        let limit = min(BluetoothLimits.attributeValue, mtu - 3)
+        if value.count > limit { stats.value.valuesCut += 1 }
+        let pdu = [mode & 1 != 0 ? 0x1b : 0x1d] + le(valueHandle) + value.prefix(limit)
+        if mode & 1 != 0 {
+            host.attSend(pdu, kind: .notification)
+        } else {
+            indicate(pdu)
+        }
+    }
+
+    func radioWrote(_ id: AttributeID, _ error: RadioError?) {
+        guard let step = current?.step else { return }
+        switch step {
+        case .writing(let writing, let handle) where writing == id:
+            if let error { fail(0x12, handle, radio: error) } else { respond([0x13]) }
+        case .executing(let writes, let index) where writes[index].id == id:
+            if let error { return fail(0x18, writes[index].handle, radio: error) }
+            if index + 1 < writes.count { startExecuting(writes, index: index + 1) } else { respond([0x19]) }
+        default:
+            break
+        }
+    }
+
+    func radioNotifyState(_ id: AttributeID, _ error: RadioError?) {
+        guard let step = current?.step, case .subscribing(let characteristic, let handle, let mode) = step, characteristic == id else {
+            return
+        }
+        if let error { return fail(0x12, handle, radio: error) }
+        cccd[handle] = mode
+        if mode != 0 { notifying.insert(id) } else { notifying.remove(id) }
+        respond([0x13])
+    }
+
+    // MARK: Indications
+
+    private func indicate(_ pdu: [UInt8]) {
+        guard outstandingIndication == nil else {
+            guard queuedIndications.count < BluetoothLimits.queuedIndications else {
+                stats.value.indicationsDropped += 1
+                return
+            }
+            queuedIndications.append(pdu)
+            return
+        }
+        outstandingIndication = Indication(pdu: pdu, deadline: nil)
+        host.attSend(pdu, kind: .indication)
+    }
+
+    /// The controller took the indication: its confirmation is due in 30 seconds.
+    func indicationTaken() {
+        guard outstandingIndication?.deadline == nil else { return }
+        outstandingIndication?.deadline = clock() &+ BluetoothLimits.indicationConfirmation
+        stats.value.indicationsSent += 1
+    }
+
+    private func confirmation() {
+        // Only an indication the controller has taken can be confirmed.
+        guard outstandingIndication?.deadline != nil else { return }
+        outstandingIndication = nil
+        if !queuedIndications.isEmpty {
+            let next = queuedIndications.removeFirst()
+            outstandingIndication = Indication(pdu: next, deadline: nil)
+            host.attSend(next, kind: .indication)
+        }
+    }
+
+    // MARK: Discovery
+
+    private func waitForTable() {
+        current?.step = .waitingForTable
+        current?.deadline = nil
+        if discoveryDeadline == nil { startDiscovery(rediscovery: false) }
+    }
+
+    private func startDiscovery(rediscovery: Bool) {
+        discoveryDeadline = clock() &+ BluetoothLimits.discoveryTimeout
+        rediscovering = rediscovery
+        host.attDiscover()
+    }
+
+    /// The peer's services changed: the table is built again, and requests wait for it.
+    func servicesChanged() {
+        guard table != nil else { return }  // nothing was built, nothing to change
+        if discoveryDeadline == nil {
+            startDiscovery(rediscovery: true)
+        } else {
+            discoverAgain = true
+            rediscovering = true
+        }
+    }
+
+    func discovered(_ result: Result<AttributeTree, RadioError>) {
+        guard discoveryDeadline != nil else { return }
+        switch result {
+        case .failure(let error):
+            discoveryDeadline = nil
+            rediscovering = false
+            discoverAgain = false
+            if error.endsLink { return host.attLinkEnds(error) }
+            discoveryFailed(error)
+        case .success(let tree):
+            if discoverAgain {
+                // What changed again while this ran: it is read again, within the same deadline.
+                discoverAgain = false
+                return host.attDiscover()
+            }
+            discoveryDeadline = nil
+            discoveryFailures = 0
+            let changed = rediscovering
+            rediscovering = false
+            rebuild(tree, announce: changed)
+            if let step = current?.step, case .waitingForTable = step, let request = current?.request {
+                current?.step = .responding
+                dispatch(request)
+            }
+        }
+    }
+
+    private func discoveryFailed(_ error: RadioError) {
+        stats.value.discoveryFailures += 1
+        discoveryFailures += 1
+        // Nothing built from a discovery that failed is trusted: the next request tries again.
+        table = nil
+        guard discoveryFailures < BluetoothLimits.discoveryFailuresBeforeDisconnect else { return host.attDisconnect() }
+        if let step = current?.step, case .waitingForTable = step, let request = current?.request {
+            fail(request[0], 0, 0x0e)
+        }
+    }
+
+    private func rebuild(_ tree: AttributeTree, announce: Bool) {
+        let built = AttTable(tree: tree)
+        stats.value.tableEntriesOmitted += built.omitted
+        table = built
+        // What the guest enabled stays on the handles it still names; the radio's own state is new.
+        notifying.removeAll()
+        cache.removeAll()
+        prepared.removeAll()
+        preparedBytes = 0
+        let peerCCCDs = built.peerCCCDs
+        cccd = cccd.filter { handle, _ in handle == AttTable.serviceChangedCCCDHandle || peerCCCDs.contains { $0.handle == handle } }
+        for (handle, characteristic) in peerCCCDs where (cccd[handle] ?? 0) != 0 {
+            notifying.insert(characteristic)
+            host.attSetNotify(characteristic, true)
+        }
+        if announce, (cccd[AttTable.serviceChangedCCCDHandle] ?? 0) & 2 != 0 {
+            let value: [UInt8] = le(AttTable.firstPeerHandle) + [0xff, 0xff]
+            indicate([0x1d] + le(AttTable.serviceChangedValueHandle) + value)
+        }
+    }
+}
+
+/// The values of a link's last reads, kept for blob reads: at most
+/// `readCacheBytes`, the least recently read forgotten first.
+struct ReadCache {
+    private var values: [UInt16: (value: [UInt8], sequence: UInt64)] = [:]
+    private var sequence: UInt64 = 0
+    private(set) var bytes = 0
+
+    mutating func put(_ handle: UInt16, _ value: [UInt8]) {
+        remove(handle)
+        guard value.count <= BluetoothLimits.readCacheBytes else { return }
+        sequence &+= 1
+        values[handle] = (value, sequence)
+        bytes += value.count
+        while bytes > BluetoothLimits.readCacheBytes, let oldest = values.min(by: { $0.value.sequence < $1.value.sequence }) {
+            remove(oldest.key)
+        }
+    }
+
+    mutating func value(_ handle: UInt16) -> [UInt8]? {
+        guard let entry = values[handle] else { return nil }
+        sequence &+= 1
+        values[handle] = (entry.value, sequence)
+        return entry.value
+    }
+
+    mutating func remove(_ handle: UInt16) {
+        if let removed = values.removeValue(forKey: handle) { bytes -= removed.value.count }
+    }
+
+    mutating func removeAll() {
+        values.removeAll()
+        bytes = 0
+    }
+}
