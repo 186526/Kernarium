@@ -292,8 +292,11 @@ void VirtioSoundDevice::countIdle(std::chrono::nanoseconds span) noexcept
 
 std::optional<ClockTime> VirtioSoundDevice::silenceDeadline() const noexcept
 {
+    // While the host holds the guest nothing counts, and the end of the hold
+    // wakes the device.
     if (!background_ || state_ != StreamState::running ||
-        silenceActivity_ == ActivityEvent::silent) {
+        silenceActivity_ == ActivityEvent::silent ||
+        background_->hold().on) {
         return std::nullopt;
     }
     const auto remaining =

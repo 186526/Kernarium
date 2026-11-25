@@ -2481,6 +2481,32 @@ void idleTimeShorterThanAFrameIsNeverLost()
     }
 }
 
+/* The minute's deadline is not asked for while the host holds the guest:
+ * nothing counts then, so a deadline a frame ahead would only wake the sound
+ * thread again and again. Ending the hold wakes the device. */
+void aHoldAsksNoDeadlineForTheMinute()
+{
+    const auto background = std::make_shared<uml::audio::AudioBackground>();
+    Heard heard(*background);
+    Fixture fixture(background);
+    prepareStream(fixture, parameters());
+    command(fixture, protocol::Request::pcmStart);
+    // One frame, and less, short of the minute.
+    runFor(fixture, 60s - 20us);
+    require(background->beginHold());
+    runFor(fixture, 0ns);
+    require(silenceEvents(heard).empty());
+    require(!fixture.clock->armed);
+    const auto drains = fixture.clock->drainCount;
+    runFor(fixture, 1s);
+    require(fixture.clock->drainCount == drains);
+    require(!fixture.clock->armed);
+    require(silenceEvents(heard).empty());
+    background->endHold();
+    runFor(fixture, 1ms);
+    require(silenceEvents(heard) == std::vector {ActivityEvent::silent});
+}
+
 /* A stream that was started and is handed no period reaches SILENT a minute
  * after the start, on the host's clock, in every mode of the output; the one
  * deadline the device asks of the clock is that minute's end. */
@@ -2977,6 +3003,7 @@ int main()
     RUN(aHoldCountsTheTimeBeforeItAndNotTheHeldTime);
     RUN(theUnexpiredTimeOfAPeriodIsNotCountedAgainAfterAStopOrAHold);
     RUN(idleTimeShorterThanAFrameIsNeverLost);
+    RUN(aHoldAsksNoDeadlineForTheMinute);
     RUN(anAudiblePeriodAfterTheDrainedSilencePublishesSoundOnce);
     RUN(stopAndStartCyclesCannotPostponeTheDrain);
     RUN(aPreparedStreamCannotPostponeTheDrain);
