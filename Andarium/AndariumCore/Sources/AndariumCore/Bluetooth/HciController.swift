@@ -425,6 +425,7 @@ public final class HciController: HciLinkEvents {
             for candidate in pending.candidates {
                 if case .waiting(let until) = candidate.state { deadlines.append(until) }
             }
+            if let recheck = pending.recheck { deadlines.append(recheck) }
         }
         return deadlines.min()
     }
@@ -527,6 +528,9 @@ struct HciPendingConnection {
         var attempt: HciConnectAttempt?
         /// Failures of the radio's connects to it in this procedure.
         var failures: Int
+        /// When it began to wait for a slot (a retry: when its wait was due), which
+        /// orders the retries that wait: the earliest due is asked first.
+        var dueSince: UInt64 = 0
     }
 
     var policy: UInt8
@@ -534,6 +538,9 @@ struct HciPendingConnection {
     var latency: UInt16
     var timeout: UInt16
     var candidates: [Candidate]
+    /// A retry that is due and finds no slot always leaves a wake: when the
+    /// procedure looks at it again (every `connectRetryDelays[0]`, until it has a slot).
+    var recheck: UInt64?
 }
 
 /// The addresses already reported in one scan (an advertisement and its scan

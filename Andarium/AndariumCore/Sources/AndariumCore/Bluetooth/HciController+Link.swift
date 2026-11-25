@@ -133,10 +133,14 @@ extension HciController {
         }
     }
 
-    private func setCandidate(_ address: HciAddress, _ newState: HciPendingConnection.State, attempt: HciConnectAttempt? = nil) {
+    /// `due` is when a candidate that is queued for a slot began to wait for it (now, unless its wait was due earlier).
+    private func setCandidate(
+        _ address: HciAddress, _ newState: HciPendingConnection.State, attempt: HciConnectAttempt? = nil, due: UInt64? = nil
+    ) {
         guard let index = state.pending?.candidates.firstIndex(where: { $0.address == address }) else { return }
         state.pending?.candidates[index].state = newState
         state.pending?.candidates[index].attempt = newState == .active ? attempt : nil
+        if newState == .untried { state.pending?.candidates[index].dueSince = due ?? clock() }
     }
 
     /// The next attempt number, or nil when the run has used them all.
@@ -163,10 +167,12 @@ extension HciController {
     }
 
     /// Whether `left` is asked before `right`: a candidate that failed before
-    /// (its retry is due) first, then the most recently heard, then the ones
-    /// never heard in the order of the accept list.
+    /// (its retry is due) first, the one whose wait ended earlier among those,
+    /// then the most recently heard, then the ones never heard in the order of
+    /// the accept list.
     private func isAskedBefore(_ left: HciPendingConnection.Candidate, _ right: HciPendingConnection.Candidate) -> Bool {
         if (left.failures > 0) != (right.failures > 0) { return left.failures > 0 }
+        if left.failures > 0, left.dueSince != right.dueSince { return left.dueSince < right.dueSince }
         let heardLeft = sightings.rank(left.address) ?? 0, heardRight = sightings.rank(right.address) ?? 0
         if heardLeft != heardRight { return heardLeft > heardRight }
         let listed = { (candidate: HciPendingConnection.Candidate) in
@@ -185,6 +191,12 @@ extension HciController {
     /// radio connect of the last candidate in line that never failed, which waits
     /// for the next free slot (its attempt is cancelled, not failed). So a retry
     /// is made when it is due, with at most `pendingConnects` radio connects.
+    ///
+    /// A retry that is due and finds every slot held by a candidate that failed
+    /// before waits for the first slot that frees (a retry is never taken from
+    /// another), keeps its failures and its place among the retries that wait
+    /// (the earliest due first), and leaves a wake (`recheck`) until it has one.
+    /// Its failures still count: its third ends the procedure with 0x3E naming it.
     func fillSlots() {
         refreshCandidates()
         while violation == nil, let pending = state.pending, state.links.count < BluetoothLimits.links,
@@ -202,6 +214,13 @@ extension HciController {
             ask(next.address)
             // It left the queue (it is active, unknown or held off), or the procedure ended: never asked twice.
             if state.pending?.candidates.first(where: { $0.address == next.address })?.state == .untried { break }
+        }
+        guard violation == nil, state.pending != nil else { return }
+        let waiting = state.pending?.candidates.contains { $0.state == .untried && $0.failures > 0 } ?? false
+        if !waiting {
+            state.pending?.recheck = nil
+        } else if state.pending?.recheck == nil {
+            state.pending?.recheck = clock() &+ BluetoothLimits.connectRetryDelays[0]
         }
     }
 
@@ -223,8 +242,10 @@ extension HciController {
     func startDuePending(now: UInt64) {
         guard let pending = state.pending else { return }
         for candidate in pending.candidates {
-            if case .waiting(let until) = candidate.state, now >= until { setCandidate(candidate.address, .untried) }
+            if case .waiting(let until) = candidate.state, now >= until { setCandidate(candidate.address, .untried, due: until) }
         }
+        // The wake of a retry that waits for a slot has come: it is looked at again, and leaves the next.
+        if let recheck = pending.recheck, now >= recheck { state.pending?.recheck = nil }
         fillSlots()
     }
 

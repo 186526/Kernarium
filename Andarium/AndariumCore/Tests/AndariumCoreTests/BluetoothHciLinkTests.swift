@@ -493,6 +493,82 @@ struct BluetoothHciLinkTests {
         #expect(asked(rig) == [peers[8]])
     }
 
+    /// Nine candidates: peers 1-8 fail at time zero and are asked again at one second; the ninth is asked in
+    /// the slot of the first to fail and fails at a quarter second. At 1.25 s its retry is due, and all eight
+    /// attempts are retries that already failed once: nothing can be taken from them.
+    private func ninthRetryDueWithEveryAttemptARetry(_ rig: BluetoothRig, ninthKnownAtFirst: Bool) -> [HciAddress] {
+        let peers = (1...9).map { BluetoothRig.peer($0) }
+        for peer in peers {
+            rig.command(0x2011, BluetoothRig.acceptEntry(peer))
+            if ninthKnownAtFirst || peer != peers[8] { rig.link.knownPeers.insert(peer) }
+        }
+        rig.command(0x200d, BluetoothRig.createConnection(peer: BluetoothRig.peer(99), policy: 1))
+        for peer in peers.prefix(8) { rig.connectFailed(peer) }
+        rig.advance(milliseconds: 250)
+        if ninthKnownAtFirst {
+            rig.connectFailed(peers[8])
+        } else {
+            // The layer learns the ninth, and reports its connect from inside the call that asked for it.
+            rig.link.knownPeers.insert(peers[8])
+            rig.controller.assertsOnReentry = false
+            rig.link.reenter = { [unowned rig] call in
+                guard case .connect(peers[8], true) = call, let attempt = rig.link.lastAttempt(for: peers[8]) else { return }
+                _ = rig.controller.linkConnected(attempt)
+            }
+            rig.controller.linkAdvertisement(HciAdvertisingReport(address: peers[8], connectable: true, data: []))
+            rig.link.reenter = nil
+        }
+        rig.advance(milliseconds: 750)
+        return peers
+    }
+
+    @Test(arguments: [true, false])
+    func aRetryThatIsDueAndFindsNoSlotKeepsItsPlaceAndItsCountAndLeavesAWake(ninthKnownAtFirst: Bool) {
+        let rig = rig()
+        let peers = ninthRetryDueWithEveryAttemptARetry(rig, ninthKnownAtFirst: ninthKnownAtFirst)
+        let ninth = peers[8]
+        func candidate(_ peer: HciAddress) -> HciPendingConnection.Candidate? {
+            rig.controller.state.pending?.candidates.first { $0.address == peer }
+        }
+        // At one second the eight retries took their slots; the ninth's wait ends at 1.25 s.
+        #expect(rig.controller.state.pending?.candidates.filter { $0.state == .active }.count == 8)
+        rig.link.clearCalls()
+        rig.advance(milliseconds: 250)
+        // It is queued behind them: nothing is cancelled, nothing is asked, its count is kept, and a wake is left.
+        #expect(rig.layerCalls.isEmpty)
+        #expect(candidate(ninth)?.state == .untried && candidate(ninth)?.failures == 1)
+        let wake = rig.controller.nextDeadline
+        #expect(wake != nil && wake! > rig.now && wake! - rig.now <= 1000 * BluetoothLimits.nanosecondsPerMillisecond)
+        // The wake finds it still blocked and leaves another; the retries that wait ahead of it are not disturbed.
+        rig.advance(milliseconds: 1000)
+        #expect(rig.layerCalls.isEmpty)
+        #expect(candidate(ninth)?.state == .untried && candidate(ninth)?.failures == 1 && rig.controller.nextDeadline != nil)
+        // The first slot that frees is its: the third peer's attempt fails.
+        rig.connectFailed(peers[2])
+        #expect(asked(rig) == [ninth])
+        #expect(candidate(ninth)?.state == .active && candidate(ninth)?.failures == 1)
+        #expect(candidate(peers[2])?.failures == 2)
+        // It fails twice more with the count kept (the second wait is two seconds): the third failure is the end.
+        rig.link.clearCalls()
+        rig.connectFailed(ninth)
+        #expect(candidate(ninth)?.failures == 2)
+        #expect(candidate(ninth)?.state == .waiting(rig.now + 2000 * BluetoothLimits.nanosecondsPerMillisecond))
+        rig.advance(milliseconds: 2000)
+        // The slot it left and the third peer's second wait end together: one of the two is asked, the other
+        // (with its two failures) waits for the next slot, and a slot that frees goes to it.
+        #expect([candidate(peers[2])?.state, candidate(ninth)?.state].filter { $0 == .active }.count == 1)
+        #expect(candidate(ninth)?.failures == 2)
+        if candidate(ninth)?.state == .untried {
+            rig.connectFailed(peers[0])
+            #expect(candidate(ninth)?.state == .active)
+        }
+        rig.connectFailed(ninth)
+        let events = rig.events()
+        #expect(events.count == 1 && events[0].subevent == 0x01 && events[0].parameters[1] == 0x3e)
+        #expect(Array(events[0].parameters[6..<12]) == ninth.bytes)
+        #expect(rig.controller.state.pending == nil && rig.controller.nextDeadline == nil)
+    }
+
     @Test func aRetryIsANewAttemptAndTheFirstAttemptsLateResultIsInert() {
         let rig = rig()
         let peer = BluetoothRig.peer(1)
