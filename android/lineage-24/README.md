@@ -1625,9 +1625,9 @@ topic in route `p0007` owns this policy.
 A guest instance is the writable half of a guest: a directory holding the data
 disk, `data.img` (the creation and growth rules are in
 [`darwin/device/block`](../../darwin/device/block/README.md)), `identity.json`,
-the installation's own serial number and eth0 address, and the Bluetooth
-identity the host's controller reads (made by the host and kept
-with the disk,
+the installation's own serial number and eth0 address, and
+`identity.json.bluetooth`, the Bluetooth identity the host's controller reads
+(both made by the host and kept with the disk,
 [`darwin/device/block`](../../darwin/device/block/README.md#installation-identity)),
 and `instance.json`, which records the release the disk was last started with. The
 system disk is not part of an instance. Every launcher that keeps instances,
@@ -1704,15 +1704,16 @@ Kernarium represents one Android guest as a `.kern` directory containing:
 - `guest/system.img`, the release's read-only system disk, and
   `guest/partition-layout.json`, which describes it; and
 - `guest/data.img`, the guest's writable data disk, which the runtime creates at
-  the first launch and only grows afterwards, and `guest/identity.json`, the
-  installation's identity, which the runtime makes beside it.
+  the first launch and only grows afterwards, and `guest/identity.json` and
+  `guest/identity.json.bluetooth`, the installation's identity, which the
+  runtime makes beside it.
 
 The kernel is supplied by the runtime framework and is not bundle payload. The
 manifest is provenance rather than a runtime compatibility token. Android
 appends the host-owned display density, hardware timeout multiplier, ADB
 authorization policy, ADB host key, ADB TCP policy, and tagged-pointer option at
 launch, and launches write
-persistent guest changes only to `guest/data.img` and `guest/identity.json`. How Kernarium keeps,
+persistent guest changes only to `guest/data.img` and the identity files beside it. How Kernarium keeps,
 relaunches, and copies a bundle is in
 [`../../Kernarium/README.md`](../../Kernarium/README.md#guest-storage).
 

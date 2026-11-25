@@ -14,13 +14,13 @@ public struct GuestIdentifiers: Equatable, Sendable {
     /// base64 without a comment.
     public var adbKey: String?
     /// The hardware addresses the installation has, as their six bytes: eth0's
-    /// and the Bluetooth controller's.
+    /// and the Bluetooth controller's (the guest has only the first).
     public var hardwareAddresses: [[UInt8]]
     /// The names of the time zone the guest was given: the one it booted with,
     /// and the one the host is in now.
     public var timeZones: [String]
     /// The salt the Bluetooth controller derives its peers' addresses from, as
-    /// the identity file spells it. It is the host's alone: the guest never has
+    /// the Bluetooth file spells it. It is the host's alone: the guest never has
     /// it, so no text of the guest's should; it is here only to be taken out of
     /// a text wherever it stands.
     public var bluetoothSalt: String?
@@ -38,34 +38,45 @@ public struct GuestIdentifiers: Equatable, Sendable {
         self.bluetoothSalt = bluetoothSalt
     }
 
-    /// The most of the identity file that is read; the runtime's own limit
+    /// The most of either identity file that is read; the runtime's own limit
     /// (`darwin/device/block/README.md`).
     static let identityFileLimit = 4096
 
-    /// The installation's serial number, eth0 address and Bluetooth address and
-    /// salt, from the file the runtime keeps beside the data disk
-    /// (`InstanceFiles.identity`), with the key and the zones the application
-    /// stated at the start. A file that is absent, too long, not an object or
-    /// without a value adds nothing; one of an earlier version has no Bluetooth
-    /// values until the runtime's next start gives it some.
+    /// The installation's serial number and eth0 address, from the file the
+    /// runtime keeps beside the data disk (`InstanceFiles.identity`), and its
+    /// Bluetooth address and salt, from the file beside that one
+    /// (`InstanceFiles.bluetoothFile`), with the key and the zones the
+    /// application stated at the start. A file that is absent, too long, not an
+    /// object or without a value adds nothing, and either file is read without
+    /// the other. A value is taken out of a text whatever installation the
+    /// Bluetooth file says it was made for.
     public static func reading(identityFile: URL, adbKey: String?, timeZones: [String]) -> GuestIdentifiers {
         var identifiers = GuestIdentifiers(adbKey: adbKey, timeZones: timeZones)
-        guard let data = BoundedFile.read(identityFile, limit: identityFileLimit), data.count <= identityFileLimit,
-            let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-        else { return identifiers }
-        if let serial = object["serialno"] as? String, (4...32).contains(serial.utf8.count) {
+        let identity = members(of: identityFile)
+        if let serial = identity?["serialno"] as? String, (4...32).contains(serial.utf8.count) {
             identifiers.serial = serial
         }
-        identifiers.hardwareAddresses = ["ethernet_mac", "bluetooth_address"].compactMap {
-            (object[$0] as? String).flatMap(hardwareAddress(_:))
+        let bluetooth = members(
+            of: identityFile.deletingLastPathComponent().appendingPathComponent(InstanceFiles.bluetoothFile))
+        identifiers.hardwareAddresses = [identity?["ethernet_mac"], bluetooth?["bluetooth_address"]].compactMap {
+            ($0 as? String).flatMap(hardwareAddress(_:))
         }
-        if let salt = object["bluetooth_salt"] as? String, isBluetoothSalt(salt) {
+        if let salt = bluetooth?["bluetooth_salt"] as? String, isBluetoothSalt(salt) {
             identifiers.bluetoothSalt = salt
         }
         return identifiers
     }
 
-    /// Whether `text` is a salt as the identity file spells it: 64 hexadecimal
+    /// The object a file the runtime keeps holds, or nil for a file that is
+    /// absent, too long or not an object.
+    private static func members(of file: URL) -> [String: Any]? {
+        guard let data = BoundedFile.read(file, limit: identityFileLimit), data.count <= identityFileLimit else {
+            return nil
+        }
+        return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+    }
+
+    /// Whether `text` is a salt as the Bluetooth file spells it: 64 hexadecimal
     /// digits of either case, which are not all zero.
     static func isBluetoothSalt(_ text: String) -> Bool {
         func isDigit(_ byte: UInt8) -> Bool {

@@ -363,54 +363,77 @@ struct SendFeedbackStartLogTests {
         #expect(known.contains("[ 1.0] init: using <masked> at <time zone>"))
     }
 
-    @Test func theIdentityFileGivesTheSerialTheHardwareAddressesAndTheBluetoothSalt() throws {
+    @Test func theIdentityFilesGiveTheSerialTheHardwareAddressesAndTheBluetoothSalt() throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("andarium-identity-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let file = directory.appendingPathComponent(InstanceFiles.identityFile)
-        func write(schema: Int, bluetooth: String) throws {
+        let files = InstanceFiles(directory: directory)
+        let file = files.identity
+        let sibling = files.bluetooth
+        #expect(sibling.lastPathComponent.hasPrefix(InstanceFiles.identityFile))
+        func writeIdentity() throws {
             try Data(
-                ("{\n\(bluetooth)  \"ethernet_mac\": \"\(mac)\",\n  \"schema\": \(schema),\n"
-                    + "  \"serialno\": \"\(serial)\"\n}\n").utf8
+                ("{\n  \"ethernet_mac\": \"\(mac)\",\n  \"schema\": 1,\n  \"serialno\": \"\(serial)\"\n}\n").utf8
             ).write(to: file)
         }
-        func bluetoothMembers(address: String, salt: String) -> String {
-            "  \"bluetooth_address\": \"\(address)\",\n  \"bluetooth_salt\": \"\(salt)\",\n"
+        func writeBluetooth(address: String, salt: String, serial owner: String? = nil) throws {
+            try Data(
+                ("{\n  \"bluetooth_address\": \"\(address)\",\n  \"bluetooth_salt\": \"\(salt)\",\n  \"schema\": 1,\n"
+                    + "  \"serialno\": \"\(owner ?? serial)\"\n}\n").utf8
+            ).write(to: sibling)
         }
-        try write(schema: 2, bluetooth: bluetoothMembers(address: bluetoothAddress, salt: bluetoothSalt))
-        let read = GuestIdentifiers.reading(identityFile: file, adbKey: key, timeZones: [zone])
-        #expect(read == identifiers)
+        func read() -> GuestIdentifiers { GuestIdentifiers.reading(identityFile: file, adbKey: nil, timeZones: []) }
+        try writeIdentity()
+        try writeBluetooth(address: bluetoothAddress, salt: bluetoothSalt)
+        #expect(GuestIdentifiers.reading(identityFile: file, adbKey: key, timeZones: [zone]) == identifiers)
         // The salt in either case is the same value to the person who reads a text, and is taken out in both.
-        try write(schema: 2, bluetooth: bluetoothMembers(address: bluetoothAddress, salt: bluetoothSalt.uppercased()))
-        #expect(GuestIdentifiers.reading(identityFile: file, adbKey: nil, timeZones: []).bluetoothSalt
-            == bluetoothSalt.uppercased())
-        // A file of an earlier version has the serial number and eth0's address only, until the runtime's next
-        // start gives it the Bluetooth values.
-        try write(schema: 1, bluetooth: "")
-        let earlier = GuestIdentifiers.reading(identityFile: file, adbKey: nil, timeZones: [])
+        try writeBluetooth(address: bluetoothAddress, salt: bluetoothSalt.uppercased())
+        #expect(read().bluetoothSalt == bluetoothSalt.uppercased())
+        // An installation that has the identity file alone (every installation of an earlier version, until the
+        // runtime's next start) has the serial number and eth0's address only.
+        try FileManager.default.removeItem(at: sibling)
+        let earlier = read()
         #expect(earlier.serial == serial && earlier.hardwareAddresses == [GuestIdentifiers.hardwareAddress(mac)!])
         #expect(earlier.bluetoothSalt == nil)
-        // A Bluetooth value that is not one adds nothing, and the others stay.
+        // The Bluetooth file is read without the identity file, and for whichever serial number it says.
+        try writeBluetooth(address: bluetoothAddress, salt: bluetoothSalt, serial: "fedcba9876543210")
+        #expect(read() == GuestIdentifiers(
+            serial: serial, hardwareAddresses: [GuestIdentifiers.hardwareAddress(mac)!, GuestIdentifiers.hardwareAddress(bluetoothAddress)!],
+            bluetoothSalt: bluetoothSalt))
+        try FileManager.default.removeItem(at: file)
+        #expect(read() == GuestIdentifiers(
+            hardwareAddresses: [GuestIdentifiers.hardwareAddress(bluetoothAddress)!], bluetoothSalt: bluetoothSalt))
+        try writeIdentity()
+        // A Bluetooth value that is not one adds nothing, and the other one, and the identity file's, stay.
         for (address, salt) in [
             ("0a:51:62:73:84", bluetoothSalt), (bluetoothAddress, String(bluetoothSalt.dropFirst())),
             (bluetoothAddress, bluetoothSalt + "0"), (bluetoothAddress, String(repeating: "g", count: 64)),
             (bluetoothAddress, String(repeating: "0", count: 64)),
         ] {
-            try write(schema: 2, bluetooth: bluetoothMembers(address: address, salt: salt))
-            let partial = GuestIdentifiers.reading(identityFile: file, adbKey: nil, timeZones: [])
+            try writeBluetooth(address: address, salt: salt)
+            let partial = read()
             #expect(partial.serial == serial)
-            #expect(partial.bluetoothSalt == nil || salt == bluetoothSalt)
-            #expect(partial.hardwareAddresses.count == (address == bluetoothAddress ? 2 : 1), "\(address) \(salt)")
+            let addressIsValid = address == bluetoothAddress
+            let expectedSalt: String? = salt == bluetoothSalt ? bluetoothSalt : nil
+            #expect(partial.bluetoothSalt == expectedSalt, "\(address) \(salt)")
+            #expect(partial.hardwareAddresses.count == (addressIsValid ? 2 : 1), "\(address) \(salt)")
         }
-        try write(schema: 2, bluetooth: bluetoothMembers(address: bluetoothAddress, salt: bluetoothSalt))
+        try writeBluetooth(address: bluetoothAddress, salt: bluetoothSalt)
         // A file that is absent, too long or not an object adds nothing.
-        #expect(GuestIdentifiers.reading(identityFile: directory.appendingPathComponent("none"), adbKey: nil, timeZones: [])
+        let empty = directory.appendingPathComponent("empty", isDirectory: true)
+        try FileManager.default.createDirectory(at: empty, withIntermediateDirectories: true)
+        #expect(GuestIdentifiers.reading(identityFile: empty.appendingPathComponent(InstanceFiles.identityFile), adbKey: nil, timeZones: [])
             == .none)
+        try Data(String(repeating: " ", count: 5000).utf8).write(to: sibling)
+        #expect(read().bluetoothSalt == nil && read().hardwareAddresses.count == 1)
+        try Data("[1, 2]".utf8).write(to: sibling)
+        #expect(read().bluetoothSalt == nil && read().hardwareAddresses.count == 1)
+        try FileManager.default.removeItem(at: sibling)
         try Data(String(repeating: " ", count: 5000).utf8).write(to: file)
-        #expect(GuestIdentifiers.reading(identityFile: file, adbKey: nil, timeZones: []) == .none)
+        #expect(read() == .none)
         try Data("[1, 2]".utf8).write(to: file)
-        #expect(GuestIdentifiers.reading(identityFile: file, adbKey: nil, timeZones: []) == .none)
+        #expect(read() == .none)
         #expect(GuestIdentifiers.hardwareAddress("02:1a:2b:3c:4d") == nil
             && GuestIdentifiers.hardwareAddress("02:1a:2b:3c:4d:5g") == nil
             && GuestIdentifiers.hardwareAddress("02:1A:2B:3C:4D:5E") == [2, 0x1A, 0x2B, 0x3C, 0x4D, 0x5E])

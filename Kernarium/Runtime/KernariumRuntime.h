@@ -186,10 +186,10 @@ enum {
  * or a measurement wants. An Android guest otherwise has an identity of its
  * own: the runtime keeps a random serial number and a random eth0 address in
  * identity.json beside the data disk, made at the first start of a data disk
- * (and of an installation that has none), and gives them to the guest; the same
- * file keeps the Bluetooth address and salt that the application's controller
- * reads (runtime API 48), which no request states and no guest argument
- * carries. A request that states either value gets that one value, and the
+ * (and of an installation that has none), and gives them to the guest; the
+ * file beside it, identity.json.bluetooth, keeps the Bluetooth address and salt
+ * that the application's controller reads (runtime API 48), which no request
+ * states and no guest argument carries. A request that states either value gets that one value, and the
  * file is neither read nor written. The other stays what the release and the
  * user network have without an identity: a request that states only the address
  * gets the release's own fallback serial number, and one that states only the

@@ -38,8 +38,10 @@ if(UML_ANDROID_ADB_DEBUGGING_RELEASE AND TARGET uml-darwin-android17)
 endif()
 
 # Every installation's serial number and eth0 address (identity.json beside the
-# data disk): the guest reports the file's values, a reboot and a new launch
-# keep them, and a second instance gets its own. It boots Android three times
+# data disk, with the Bluetooth values in identity.json.bluetooth): the guest
+# reports the file's values, a reboot and a new launch keep them, an
+# installation of an earlier build gets its Bluetooth file and keeps its
+# identity file, and a second instance gets its own. It boots Android four times
 # with the macOS launcher, so it is opt-in: name the release under test.
 set(UML_ANDROID_INSTALLATION_IDENTITY_RELEASE "" CACHE PATH
     "Installed Android release directory that the android-installation-identity test boots")

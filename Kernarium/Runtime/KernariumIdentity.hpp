@@ -87,4 +87,14 @@ struct Request {
     };
 }
 
+/* What the guest is given of what the installation resolved: its serial number
+ * and the address of eth0, and nothing else. The Bluetooth values are the
+ * application's controller's: no argument, no guest request and no message of
+ * the runtime carries them. */
+[[nodiscard]] inline uml::android::InstallationIdentity guestIdentity(
+    const uml::android::ResolvedIdentity& resolved)
+{
+    return {resolved.identity.serial, resolved.identity.ethernetMac};
+}
+
 } // namespace kernarium::identity
