@@ -132,7 +132,7 @@ struct MediaBridgeAdbTests {
         }])
         defer { adbd.shutdown() }
         let shell = try AdbInteractiveShell(connection: connect(adbd), command: MediaBridgeProtocol.startCommand())
-        #expect(throws: AdbError.self) { _ = try shell.readStdout() }
+        #expect(throws: AdbShellLimit.standardError) { _ = try shell.readStdout() }
     }
 
     @Test func aPacketOfAnyOtherKindIsIgnored() throws {
@@ -190,6 +190,46 @@ struct MediaBridgeAdbTests {
         // The reset ends the stream on the guest's side too.
         client.reset()
         #expect(waitUntil { adbd.servicesOpened.count == 1 && !client.isLive })
+    }
+
+    /// The client over a scripted adbd whose service is `script`, with short frame limits.
+    private func client(_ script: @escaping @Sendable (FakeStream) throws -> Void) -> (MediaBridgeClient, FakeAdbd) {
+        let adbd = FakeAdbd(services: [Self.service: script])
+        let clock = GuestRunClock()
+        var limits = MediaBridgeLimits()
+        limits.frameIdle = 0.3
+        limits.frameTotal = 0.5
+        let client = MediaBridgeClient(
+            link: AdbMediaBridgeLink(connector: ScriptedConnector(transport: { adbd.client }), signer: nil, clock: clock),
+            timers: SystemMediaBridgeTimers(clock: clock), limits: limits)
+        return (client, adbd)
+    }
+
+    @Test func aStallInsideAFrameOverAdbIsAViolationNotAPlainTimeout() async throws {
+        let (client, adbd) = client { stream in
+            let frame = MediaBridgeGuestFrames.now(MediaBridgeNow(serial: 0, session: nil))
+            try stream.send(ShellPacket(
+                id: ShellPacket.stdout, data: MediaBridgeGuestFrames.hello() + frame.prefix(5)).encoded())
+            _ = try stream.receive()
+        }
+        defer { adbd.shutdown(); client.reset() }
+        _ = try await client.read()
+        #expect(waitUntil { client.lastViolationSeen == .stalled }, "\(String(describing: client.lastViolationSeen))")
+        #expect(try await client.read().outcome == .session(nil))
+    }
+
+    @Test func tooMuchStandardErrorOverAdbIsAViolation() async throws {
+        let (client, adbd) = client { stream in
+            try stream.send(ShellPacket(id: ShellPacket.stdout, data: MediaBridgeGuestFrames.hello()).encoded())
+            for _ in 0..<80 {
+                try stream.send(ShellPacket(id: ShellPacket.stderr, data: Data(repeating: 0x41, count: 1024)).encoded())
+            }
+            _ = try stream.receive()
+        }
+        defer { adbd.shutdown(); client.reset() }
+        _ = try await client.read()
+        #expect(waitUntil { client.lastViolationSeen == .flood(.standardError) }, "\(String(describing: client.lastViolationSeen))")
+        #expect(try await client.read().outcome == .session(nil))
     }
 
     @Test func aGuestThatCannotBeReachedIsAFailureNotAHang() async throws {

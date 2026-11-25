@@ -348,7 +348,12 @@ public final class MediaBridgeClient: MediaSource, @unchecked Sendable {
                         // The tool did not finish what it began, or did not begin.
                         throw MediaBridgeViolation.stalled
                     }
-                    guard let chunk else { return }
+                    guard let chunk else {
+                        // The tool ended its output inside a frame: that is a frame
+                        // that did not complete, not a tool that finished.
+                        if decoder.isMidFrame { throw MediaBridgeViolation.stalled }
+                        return
+                    }
                     let events = try decoder.feed(chunk, at: timers.now())
                     guard handle(events, generation: mine) else { return }
                 }

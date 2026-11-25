@@ -469,6 +469,34 @@ struct MediaBridgeClientTests {
         #expect(outcome == .unreadable)
     }
 
+    @Test func anEndOfStreamInsideAFrameIsAViolationEvenAfterAHealthyRun() async throws {
+        let rig = Rig(pipes: 2)
+        try await rig.goLive()
+        rig.timers.advance(by: 11)
+        let frame = MediaBridgeGuestFrames.now(playing(serial: 1))
+        rig.pipe.feed(frame.prefix(frame.count / 2))
+        rig.pipe.endOutput()
+        #expect(waitFor { rig.client.lastViolationSeen == .stalled })
+        // What it said goes, and the violation wait of ten seconds holds, which a healthy end does not.
+        #expect(try await rig.outcome() == .session(nil))
+        rig.timers.advance(by: 9)
+        _ = try await rig.client.read()
+        #expect(rig.client.streamsStarted == 1)
+        rig.timers.advance(by: 1.5)
+        _ = try await rig.client.read()
+        #expect(waitFor { rig.client.streamsStarted == 2 })
+    }
+
+    @Test func anEndlessStreamOfSkippedFramesClosesTheStream() async throws {
+        let rig = Rig()
+        _ = try await rig.client.read()
+        rig.pipe.feed(MediaBridgeGuestFrames.hello())
+        let frame = MediaBridgeGuestFrames.frame(type: 0x70, payload: Data([1]))
+        for _ in 0..<40 { rig.pipe.feed(frame) }
+        #expect(waitFor { rig.client.lastViolationSeen == .flood(.unknownFrames) })
+        #expect(waitFor { rig.pipe.isClosed })
+    }
+
     @Test func aToolThatRunsTenSecondsAndDiesForeverCostsAtMostSixStartsAMinute() async throws {
         // The cheapest tool that the policy counts healthy: it says HELLO, runs 10.5 s and exits, again
         // and again, for ten minutes of the stream's clock.
@@ -515,6 +543,41 @@ struct MediaBridgeClientTests {
         }
         #expect(outcome == .session(nil))
         #expect(rig.client.streamsStarted == 8 && rig.link.attempts == 8)
+    }
+
+    // MARK: Restarts
+
+    @Test func aToolThatDiesAtOnceIsStartedWithABackoffAndGivenUpOn() async throws {
+        // Every start ends at once, with no HELLO.
+        let rig = Rig(pipes: 12)
+        for pipe in rig.pipes { pipe.endOutput() }
+        let waits = [1.0, 2, 4, 8, 16, 32, 60]
+        var started = 0
+        for index in 0..<8 {
+            _ = try await rig.client.read()
+            started += 1
+            #expect(waitFor { rig.client.streamsStarted == started && rig.link.attempts == started })
+            // The end is seen, and the next start is not allowed yet.
+            #expect(waitFor { rig.timers.pending == 1 || index == 7 })
+            if index < 7 {
+                rig.timers.advance(by: waits[index] - 0.5)
+                _ = try await rig.client.read()
+                #expect(rig.client.streamsStarted == started, "start \(started + 1) came early")
+                rig.timers.advance(by: 0.6)
+            }
+        }
+        // Eight failures in a row: no more, however long it waits and however often it is asked.
+        for _ in 0..<5 {
+            rig.timers.advance(by: 3600)
+            _ = try await rig.client.read()
+        }
+        #expect(rig.client.streamsStarted == 8)
+        var outcome = try await rig.outcome()
+        for _ in 0..<2000 where outcome != .session(nil) {
+            try await Task.sleep(for: .milliseconds(2))
+            outcome = try await rig.outcome()
+        }
+        #expect(outcome == .session(nil), "after the eighth failure the host reports no media")
     }
 
     @Test func aRestartIsToldToTheObserverWhenTheWaitIsOver() async throws {

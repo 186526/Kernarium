@@ -128,7 +128,8 @@ public enum MediaBridgeViolation: Error, Equatable, Sendable {
     /// The stream wrote more than the host takes (`MediaBridgeProtocol.frameBucket`
     /// and the others).
     case flood(Flood)
-    /// A frame did not complete in its time, or HELLO did not come.
+    /// A frame did not complete in its time, or the stream ended inside one,
+    /// or HELLO did not come.
     case stalled
 
     public enum Field: Equatable, Sendable {
@@ -154,6 +155,11 @@ public enum MediaBridgeViolation: Error, Equatable, Sendable {
 
     public enum Flood: Equatable, Sendable {
         case frames, bytes, unknownFrames, nowFrames
+        /// More standard error than the host takes (`AdbInteractiveShell.stderrLimit`).
+        case standardError
+        /// More messages that carry no media than the host takes: empty and
+        /// unknown packets, acknowledgements nobody awaits, other streams'.
+        case transport
     }
 }
 

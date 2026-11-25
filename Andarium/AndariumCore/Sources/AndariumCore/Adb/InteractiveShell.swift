@@ -2,6 +2,14 @@
 
 import Foundation
 
+/// What the peer of an interactive shell did that the host does not take.
+public enum AdbShellLimit: Error, Equatable, Sendable {
+    /// More standard error than `AdbInteractiveShell.stderrLimit`.
+    case standardError
+    /// More messages that carry no media than the budget allows.
+    case transport
+}
+
 /// A shell command on adb's shell protocol v2 that is read and written while
 /// it runs: its standard output comes out of `readStdout`, and bytes for its
 /// standard input go in through `writeStdin` from any thread. `AdbStream`
@@ -65,7 +73,7 @@ public final class AdbInteractiveShell: @unchecked Sendable {
                     case ShellPacket.stderr:
                         stderrSeen += packet.data.count
                         if stderrSeen > Self.stderrLimit {
-                            throw AdbError.protocolViolation("more standard error than \(Self.stderrLimit) bytes")
+                            throw AdbShellLimit.standardError
                         }
                     case ShellPacket.exit:
                         let status = packet.data.first.map(Int.init)
@@ -173,6 +181,13 @@ public final class AdbShellPipe: MediaBridgePipe, @unchecked Sendable {
         defer { watchdog?.disarm() }
         do {
             return try shell.readStdout()
+        } catch let limit as AdbShellLimit {
+            // What the peer did that the host does not take is a violation of
+            // the stream, whatever the session makes of the connection.
+            switch limit {
+            case .standardError: throw MediaBridgeViolation.flood(.standardError)
+            case .transport: throw MediaBridgeViolation.flood(.transport)
+            }
         } catch {
             // The watchdog ended the connection at the limit.
             if limit != nil, watchdog?.currentCause == .timedOut { throw MediaBridgePipeError.timedOut }
@@ -215,12 +230,34 @@ final class AdbMediaBridgeAttempt: MediaBridgeAttempt, @unchecked Sendable {
     }
 
     func run(version: Int, _ body: (any MediaBridgePipe) throws -> Void) throws {
-        try session.run { connection in
-            let shell = try AdbInteractiveShell(
-                connection: connection, command: MediaBridgeProtocol.startCommand(version: version))
-            defer { shell.close() }
-            try body(AdbShellPipe(shell: shell, watchdog: session.watchdog))
+        // A violation the body found is the stream's verdict. The session turns
+        // every error of a connection its watchdog ended into a plain timeout
+        // (a stall the client found is one), so the verdict is kept here and
+        // thrown again, whatever the session made of it.
+        let verdict = Verdict()
+        do {
+            try session.run { connection in
+                let shell = try AdbInteractiveShell(
+                    connection: connection, command: MediaBridgeProtocol.startCommand(version: version))
+                defer { shell.close() }
+                do {
+                    try body(AdbShellPipe(shell: shell, watchdog: session.watchdog))
+                } catch let violation as MediaBridgeViolation {
+                    verdict.set(violation)
+                    throw violation
+                }
+            }
+        } catch {
+            if let violation = verdict.violation { throw violation }
+            throw error
         }
+    }
+
+    private final class Verdict: @unchecked Sendable {
+        private let lock = NSLock()
+        private var found: MediaBridgeViolation?
+        var violation: MediaBridgeViolation? { lock.withLock { found } }
+        func set(_ violation: MediaBridgeViolation) { lock.withLock { found = found ?? violation } }
     }
 
     func cancel() {
