@@ -281,6 +281,119 @@ struct BluetoothBridgeDatabaseChangeTests {
         #expect(cccd(rig, link, 0x0d) == [0x0b, 0, 0])
     }
 
+    // MARK: Prepared writes and a failed rediscovery
+
+    @Test func anExecuteWriteAfterARebuildRetiredThePreparedWritesIsAnErrorAndWritesNothing() {
+        let rig = BridgeRig()
+        let box = ScriptedPeripheral.box(key: BridgeRig.key(16))
+        let link = rig.link(box)
+        _ = rig.request(link.handle, [0x04, 0x01, 0x00, 0x01, 0x00])
+        let prepare: [UInt8] = [0x16] + rig.le(Box.writable) + [0x00, 0x00, 0xaa, 0xbb]
+        #expect(rig.request(link.handle, prepare) == [0x17] + Array(prepare[1...]))
+        let before = box.received.count
+        rig.radio.changeDatabase(box.key) { _ in }
+        rig.settle()
+        // The guest's fragments went with the old table: what it asks to be written is not what is held.
+        #expect(rig.request(link.handle, [0x18, 0x01]) == [0x01, 0x18] + rig.le(Box.writable) + [0x0e])
+        #expect(box.received.count == before)
+        // It is told once: the next prepared write and execute work.
+        #expect(rig.request(link.handle, prepare) == [0x17] + Array(prepare[1...]))
+        #expect(rig.request(link.handle, [0x18, 0x01]) == [0x19])
+        #expect(box.received.count == before + 1)
+    }
+
+    @Test func anExecuteWriteThatCancelsAfterARebuildRetiredThePreparedWritesIsAnswered() {
+        let rig = BridgeRig()
+        let box = ScriptedPeripheral.box(key: BridgeRig.key(17))
+        let link = rig.link(box)
+        _ = rig.request(link.handle, [0x04, 0x01, 0x00, 0x01, 0x00])
+        #expect(rig.request(link.handle, [0x16] + rig.le(Box.writable) + [0x00, 0x00, 0xaa])?.first == 0x17)
+        rig.radio.changeDatabase(box.key) { _ in }
+        rig.settle()
+        #expect(rig.request(link.handle, [0x18, 0x00]) == [0x19])
+        // Cancelling told the guest nothing was lost: a later execute has nothing to complain of.
+        #expect(rig.request(link.handle, [0x18, 0x01]) == [0x19])
+    }
+
+    // A rediscovery that fails is read again at once while the guest holds a subscription or is owed the announcement.
+    @Test func aFailedRediscoveryIsReadAgainAtOnceWhileTheGuestIsOwedTheAnnouncement() {
+        let rig = BridgeRig()
+        let peripheral = ScriptedPeripheral(
+            key: BridgeRig.key(18), name: "Listen",
+            services: [.init(uuid: BluetoothUUID(short: 0x1111), characteristics: characteristics(1, base: 0x3001))])
+        let link = rig.link(peripheral)
+        _ = rig.request(link.handle, [0x04, 0x01, 0x00, 0x01, 0x00])
+        #expect(rig.request(link.handle, [0x12] + rig.le(AttTable.serviceChangedCCCDHandle) + [0x02, 0x00]) == [0x13])
+        _ = rig.take(link.handle)
+        rig.radio.clearCalls()
+        rig.radio.latency = 3600 * second
+        rig.radio.changeDatabase(peripheral.key) { _ in }
+        let first = rig.radio.lastDiscoveryOperation(link.key)!
+        rig.radio.latency = 0
+        rig.radio.deliverDiscovered(link.key, .failure(.other), operation: first)
+        rig.settle()
+        // No request of the guest asked for it: the table was read again, and the guest was told what changed.
+        #expect(discoveries(rig, link.key) == 2)
+        #expect(rig.take(link.handle).contains(serviceChanged))
+        #expect(rig.bridge.linkCount == 1)
+    }
+
+    @Test func aFailedRediscoveryIsReadAgainAtOnceWhileTheGuestHoldsASubscription() {
+        let rig = BridgeRig()
+        let peripheral = ScriptedPeripheral(
+            key: BridgeRig.key(19), name: "Listen",
+            services: [.init(uuid: BluetoothUUID(short: 0x1111), characteristics: characteristics(1, base: 0x3001))])
+        let link = rig.link(peripheral)
+        _ = rig.request(link.handle, [0x04, 0x01, 0x00, 0x01, 0x00])
+        subscribe(rig, link, cccd: 0x0d)
+        rig.radio.clearCalls()
+        rig.radio.latency = 3600 * second
+        rig.radio.changeDatabase(peripheral.key) { _ in }
+        let first = rig.radio.lastDiscoveryOperation(link.key)!
+        rig.radio.latency = 0
+        rig.radio.deliverDiscovered(link.key, .failure(.other), operation: first)
+        rig.settle()
+        #expect(discoveries(rig, link.key) == 2)
+        _ = rig.take(link.handle)
+        // The subscription came back with the table.
+        rig.radio.notify(peripheral.key, service: 0, characteristic: 0, value: [0x77])
+        rig.settle()
+        #expect(rig.take(link.handle) == [[0x1b, 0x0c, 0x00, 0x77]])
+    }
+
+    @Test func theRetriesOfAFailedRediscoveryAreBoundedAndThenTheLinkEnds() {
+        let rig = BridgeRig()
+        let peripheral = ScriptedPeripheral(
+            key: BridgeRig.key(20), name: "Silent",
+            services: [.init(uuid: BluetoothUUID(short: 0x1111), characteristics: characteristics(1, base: 0x3001))])
+        let link = rig.link(peripheral)
+        _ = rig.request(link.handle, [0x04, 0x01, 0x00, 0x01, 0x00])
+        subscribe(rig, link, cccd: 0x0d)
+        rig.radio.clearCalls()
+        rig.radio.latency = 3600 * second
+        rig.radio.changeDatabase(peripheral.key) { _ in }
+        for _ in 0..<BluetoothLimits.discoveryFailuresBeforeDisconnect {
+            rig.radio.deliverDiscovered(link.key, .failure(.other), operation: rig.radio.lastDiscoveryOperation(link.key)!)
+            rig.settle()
+        }
+        #expect(discoveries(rig, link.key) == BluetoothLimits.discoveryFailuresBeforeDisconnect)
+        #expect(rig.bridge.linkCount == 0)
+        #expect(BridgeRig.disconnections(rig.takeEvents()).map(\.1) == [0x08])
+    }
+
+    @Test func aFailedFirstDiscoveryOfALinkTheGuestOnlyListensOnWaitsForARequest() {
+        let rig = BridgeRig()
+        let peripheral = ScriptedPeripheral.box(key: BridgeRig.key(21))
+        let link = rig.link(peripheral)
+        rig.radio.latency = 3600 * second
+        rig.sendPDU(link.handle, channel: L2capChannel.att, [0x04, 1, 0, 1, 0])
+        rig.radio.deliverDiscovered(link.key, .failure(.other), operation: rig.radio.lastDiscoveryOperation(link.key)!)
+        rig.settle()
+        // Nothing is subscribed and nothing is owed: it is the guest's next request that tries again.
+        #expect(discoveries(rig, link.key) == 1)
+        #expect(rig.bridge.linkCount == 1)
+    }
+
     // MARK: Work against the old table
 
     @Test func aChangeDuringTheFirstDiscoveryStartsItAgain() {
@@ -378,25 +491,5 @@ struct BluetoothBridgeDatabaseChangeTests {
         #expect(received.contains(serviceChanged))
         // The value that made room is the oldest that waited, and it is counted.
         #expect(rig.bridge.counters.indicationsDropped == 2)
-    }
-
-    @Test func theServiceChangedIndicationSurvivesAFailedRediscoveryAndItsRetry() {
-        let rig = BridgeRig()
-        let peripheral = ScriptedPeripheral.box(key: BridgeRig.key(12))
-        let link = rig.link(peripheral)
-        _ = rig.request(link.handle, [0x04, 0x01, 0x00, 0x01, 0x00])
-        #expect(rig.request(link.handle, [0x12, 0x09, 0x00, 0x02, 0x00]) == [0x13])
-        rig.radio.latency = 3600 * second
-        rig.radio.changeDatabase(peripheral.key) { $0[0].characteristics.removeLast() }
-        let first = rig.radio.lastDiscoveryOperation(link.key)!
-        rig.radio.deliverDiscovered(link.key, .failure(.other), operation: first)
-        rig.settle()
-        #expect(rig.bridge.counters.discoveryFailures == 1)
-        #expect(rig.bridge.linkCount == 1)
-        // The guest's next request tries again, succeeds, and the guest is told what changed.
-        rig.radio.latency = 0
-        let answers = rig.att(link.handle, [0x0a, 0x03, 0x00])
-        #expect(answers.contains([0x0b] + Array("Box".utf8)))
-        #expect(answers.contains(serviceChanged))
     }
 }

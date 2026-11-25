@@ -198,6 +198,8 @@ final class AttServer {
     private var cache = ReadCache()
     private var prepared: [Prepared] = []
     private var preparedBytes = 0
+    /// The handle of the first prepared write that a rebuild retired, until the guest's next Execute Write is answered.
+    private var preparedLost: UInt16?
     /// Writes without response that wait for the radio, with the time each began to wait.
     private var writes: [(id: AttributeID, value: [UInt8], since: UInt64)] = []
     private var writeBytes = 0
@@ -576,6 +578,10 @@ final class AttServer {
         let queued = prepared
         prepared.removeAll()
         preparedBytes = 0
+        // What the guest prepared against a table that was replaced is gone: executing it is an error, told once.
+        let lost = preparedLost
+        preparedLost = nil
+        if pdu[1] == 1, let lost { return fail(0x18, lost, 0x0e) }
         guard pdu[1] == 1, !queued.isEmpty, let table else { return respond([0x19]) }
         // Each attribute's fragments, in the order the attributes first appeared, must continue from offset 0.
         var order: [UInt16] = []
@@ -859,6 +865,9 @@ final class AttServer {
         if let step = current?.step, case .waitingForTable = step, let request = current?.request {
             fail(request[0], 0, 0x0e)
         }
+        // A guest that holds a subscription, or is owed the Service Changed, may send nothing that would ask again: the
+        // table is read again at once (the failures are bounded, and the last ends the link).
+        if announcePending || !carried.isEmpty { startDiscovery() }
     }
 
     /// What the guest enabled on each characteristic of the table, kept by characteristic for the next table.
@@ -894,6 +903,7 @@ final class AttServer {
         writes.removeAll()
         writeBytes = 0
         cache.removeAll()
+        if preparedLost == nil { preparedLost = prepared.first?.handle }
         prepared.removeAll()
         preparedBytes = 0
         // What the bridge had still to restore is for a table that is gone; what it had to end it still has to. What
