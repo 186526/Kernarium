@@ -664,7 +664,10 @@ address space holds, so this is a fallback.
   (`MediaAppLookup.resolver`): the card never waits on the catalog's lock and is
   shown again when the lookup lands. The microphone is closed first at every edge, whatever
   happens to the guest, and opened again on the return: a recording guest would
-  keep iOS's audio session, and the process, alive behind the screen. Nothing
+  keep iOS's audio session, and the process, alive behind the screen. A guest
+  whose start is ready behind the screen (the person left while the files were
+  prepared) is registered paused and boots at the return, not before
+  (`LaunchHold`). Nothing
   else keeps the process running: the `audio`
   background mode of `Config/Info.plist` is the only one, and a guest whose
   sound has no media session behind it (a game) is paused at the edge. The

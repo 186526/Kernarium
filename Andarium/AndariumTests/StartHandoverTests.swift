@@ -110,6 +110,66 @@ struct StartHandoverTests {
         hold.release()
     }
 
+    /// A thread-safe mark of whether the runtime's run began.
+    private final class RunMark: @unchecked Sendable {
+        private let lock = NSLock()
+        private var began = false
+        func mark() { lock.withLock { began = true } }
+        var hasBegun: Bool { lock.withLock { began } }
+    }
+
+    /// The person leaves while the files are prepared, and the preparation
+    /// ends behind the screen: the policy has paused the guest the launch
+    /// registers, so the first kernel does not run until the return.
+    @Test func aStartThatReachesTheRuntimeBehindTheScreenBootsAtTheReturn() async throws {
+        let rig = try rig()
+        defer { try? FileManager.default.removeItem(at: rig.directory) }
+        let hold = Hold()
+        hold.failing = false
+        rig.runtime.prepareFilesOverride = { _ in try await hold.prepare() }
+        let run = RunMark()
+        rig.runtime.guestRunOverride = {
+            run.mark()
+            return 0
+        }
+        rig.model.start(.normal)
+        layOut(rig.runtime)
+        try #require(await until { hold.entered == 1 })
+        rig.runtime.pause.didEnterBackground()
+        hold.release()
+        // The launch has the whole time it needs: the guest stays unstarted.
+        try? await Task.sleep(for: .milliseconds(800))
+        #expect(!run.hasBegun, "the first kernel ran behind the screen")
+        #expect(rig.runtime.pause.phase == .paused)
+        rig.runtime.pause.willEnterForeground()
+        #expect(await until { run.hasBegun }, "the return never let the boot go")
+    }
+
+    /// The same start, stopped by the person while it waits behind the screen:
+    /// the run ends without the runtime's run.
+    @Test func aStartThatWaitsBehindTheScreenEndsAtItsStop() async throws {
+        let rig = try rig()
+        defer { try? FileManager.default.removeItem(at: rig.directory) }
+        let hold = Hold()
+        hold.failing = false
+        rig.runtime.prepareFilesOverride = { _ in try await hold.prepare() }
+        let run = RunMark()
+        rig.runtime.guestRunOverride = {
+            run.mark()
+            return 0
+        }
+        rig.model.start(.normal)
+        layOut(rig.runtime)
+        try #require(await until { hold.entered == 1 })
+        rig.runtime.pause.didEnterBackground()
+        hold.release()
+        try? await Task.sleep(for: .milliseconds(800))
+        rig.runtime.stopGuest()
+        // The run is over without the runtime having run.
+        #expect(await until { rig.model.phase == .home })
+        #expect(!run.hasBegun)
+    }
+
     @Test func aStartAfterAFailedOneBegins() async throws {
         let rig = try rig()
         defer { try? FileManager.default.removeItem(at: rig.directory) }

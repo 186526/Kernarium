@@ -240,6 +240,9 @@ final class LiveRuntime: RuntimeDriver {
     /// A test's stand-in for the preparation of the files, where it holds a
     /// start.
     var prepareFilesOverride: (@MainActor (Guest) async throws -> Void)?
+    /// A test's stand-in for the runtime's run, which ends with the result
+    /// it returns.
+    var guestRunOverride: (@Sendable () -> Int32)?
     #endif
     /// The person stopped this start (`stopGuest`); the run's end says so.
     var userStopped = false
@@ -481,6 +484,8 @@ final class LiveRuntime: RuntimeDriver {
     /// ends (`RunStop`).
     func stopGuest() {
         userStopped = true
+        // A boot that waits for the return is let go: it ends at its stop.
+        pauseEffects.launchHold?.open()
         if runActive, let stop = runStop {
             // The run returns, and `finished` reports it as the person's.
             if stop.request() { pauseEffects.deliverStop(stop) }
@@ -682,6 +687,11 @@ final class LiveRuntime: RuntimeDriver {
         runStop = stop
         beginMedia()
         pause.guestDidStart()
+        // A guest whose application is behind the screen when it starts has
+        // been paused by the policy already: it boots when the application
+        // returns, not before (`LaunchHold`).
+        let hold = LaunchHold(held: pause.phase == .paused)
+        pauseEffects.launchHold = hold
         runActive = true
         shuttingDown = false
         bootStartedAt = Date()
@@ -757,7 +767,11 @@ final class LiveRuntime: RuntimeDriver {
         // service reaches the main queue while it starts, so it must not be
         // the main thread. It owns a thread outright rather than a place on
         // the cooperative pool it would block for hours.
+        #if DEBUG
+        let runOverride = guestRunOverride
+        #endif
         let worker = Thread {
+            hold.wait()
             // A stop asked for since the launch began keeps the run out of the
             // runtime: the runtime drops a stop from before its run begins.
             guard stop.enter() else {
@@ -765,6 +779,14 @@ final class LiveRuntime: RuntimeDriver {
                 Task { @MainActor in self.finished(result: 0) }
                 return
             }
+            #if DEBUG
+            if let runOverride {
+                let result = runOverride()
+                stop.end()
+                Task { @MainActor in self.finished(result: result) }
+                return
+            }
+            #endif
             let result = Self.runGuest(
                 view: view, dataDiskPath: dataDiskPath, releasePath: releasePath, dataGiB: dataGiB, bootMode: bootMode,
                 width: width, height: height, dotsPerInch: dotsPerInch, memoryMiB: memoryMiB,
@@ -1935,6 +1957,9 @@ final class LivePauseEffects: PauseEffects {
     private let gpuHold: @Sendable (Int32) -> Int32
     /// Which guest run work that waits on the queue is for.
     let owner: GuestRunOwner
+    /// The boot of the run that is starting, when it waits for the application
+    /// to return to the foreground.
+    var launchHold: LaunchHold?
     /// The runtime's write-back (false) or quiesce (true) of the guest.
     private let settleCall: @Sendable (Bool) -> GuestSettle
 
@@ -1985,6 +2010,8 @@ final class LivePauseEffects: PauseEffects {
     }
 
     func resumeGuest(finished: @escaping @MainActor () -> Void) {
+        // The return resumes a guest that was never started: its boot goes now.
+        launchHold?.open()
         queue.async {
             kernarium_runtime_loader_resume()
             Task { @MainActor in finished() }
