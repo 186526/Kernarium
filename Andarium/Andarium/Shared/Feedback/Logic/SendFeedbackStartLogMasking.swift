@@ -15,13 +15,18 @@ nonisolated extension SendFeedbackStartLog {
     // MARK: By value
 
     /// `text` without `identifiers`: the adb key (at least eight characters)
-    /// and the serial number where they stand as a whole word, a time zone's
-    /// name (one with a `/`: `UTC` is too short a word to take out of a text),
-    /// and the hardware addresses in their three spellings, in either case.
+    /// and the serial number where they stand as a whole word, the Bluetooth
+    /// salt wherever it stands in either case (it is 64 digits, so no word
+    /// contains it by chance), a time zone's name (one with a `/`: `UTC` is too
+    /// short a word to take out of a text), and the hardware addresses in their
+    /// three spellings, in either case.
     static func maskedKnownValues(_ text: String, _ identifiers: GuestIdentifiers) -> String {
         var result = text
         if let key = identifiers.adbKey, key.utf8.count >= 8 {
             result = result.replacingOccurrences(of: key, with: "<masked>")
+        }
+        if let salt = identifiers.bluetoothSalt, salt.utf8.count >= 32 {
+            result = result.replacingOccurrences(of: salt, with: "<masked>", options: .caseInsensitive)
         }
         if let serial = identifiers.serial, serial.utf8.count >= 4 {
             result = result.replacingOccurrences(
