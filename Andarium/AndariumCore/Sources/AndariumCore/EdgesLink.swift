@@ -19,8 +19,8 @@ import Foundation
 /// - **An answer counts** only with the id of the request in flight in this boot (`finished(_:_:)`). A reply of
 ///   another boot, an earlier request or another id changes nothing.
 /// - **What Android holds** (`held`) is what its last answer confirmed, and is forgotten by a failure, by a
-///   trigger whose need it does not cover, by an answer that arrives after a trigger overtook it for another
-///   shape, and by a start. An answer overtaken by a trigger never raises what the guest takes.
+///   trigger whose need it does not cover, and by a start. A success that a trigger overtook moves it to the
+///   shape confirmed while something is held, and never raises what the guest takes.
 public struct EdgesLink: Equatable, Sendable {
     /// What the boot's exchanges have come to.
     public enum Outcome: Equatable, Sendable {
@@ -169,10 +169,12 @@ public struct EdgesLink: Equatable, Sendable {
         again = false
         let failure = Self.failure(of: reply, for: flight.request)
         if overtaken {
-            // An overtaken result never raises. A success keeps what is held only if it confirmed the shape
-            // already held; a failure forgets it, and is announced unless a scene change can have caused it.
+            // An overtaken result never raises. A success moves what is held to the shape it confirmed while
+            // something is held, so that a grant the new shape still covers stands (Android holds the shape just
+            // applied, and what covers the need is what counts), and creates none; a failure forgets it, and is
+            // announced unless a scene change can have caused it.
             if failure == nil {
-                if held != sent { held = nil }
+                if held != nil { held = sent }
             } else {
                 held = nil
                 if failure?.isSceneChange != true { outcome = .failed }

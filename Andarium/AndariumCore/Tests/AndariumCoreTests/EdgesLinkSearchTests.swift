@@ -15,10 +15,12 @@ import Testing
 // The ordinary suite runs a reduced search (no outside loss, one quarantine variant). The full size takes minutes,
 // and is opt-in: `ANDARIUM_EDGES_SEARCH=full swift test -c release -Xswiftc -enable-testing --filter EdgesLinkSearch`.
 
-/// The needs, as shapes that cover only themselves. `O` is nothing told, and needed of nothing.
+/// The needs, as shapes that cover only themselves, but for `Cs`, which `C` covers. `O` is nothing told, and needed of
+/// nothing.
 private enum NeedShape: Int, CaseIterable {
-    /// A housing display's whole screen, its bottom extension, a housing-less display's area, a window's corners.
-    case C, Cb, I, W, O
+    /// A housing display's whole screen, its bottom extension, a housing-less display's area, a window's corners, and
+    /// a housing display's whole screen with a smaller top piece (the strip of the scene getting shorter).
+    case C, Cb, I, W, O, Cs
 
     var payload: EdgesPayload {
         func body(top: EdgesBody.Top? = nil, band: EdgesBody.Band? = nil, rt: Int, rb: Int) -> EdgesPayload {
@@ -26,6 +28,7 @@ private enum NeedShape: Int, CaseIterable {
         }
         switch self {
         case .C: return body(top: .init(x: 0, y: 28, width: 189, height: 73), rt: 1, rb: 0)
+        case .Cs: return body(top: .init(x: 10, y: 30, width: 100, height: 40), rt: 1, rb: 0)
         case .Cb: return body(band: .init(width: 322, height: 68), rt: 0, rb: 1)
         case .I: return body(rt: 2, rb: 0)
         case .W: return body(rt: 0, rb: 3)
@@ -75,7 +78,7 @@ private enum HelperAnswer: CaseIterable {
 }
 
 private enum LinkEvent: Hashable {
-    case newRun(keepQuarantine: Bool), restart(keepQuarantine: Bool), up, fold, window, unsettle, settle, foreground
+    case newRun(keepQuarantine: Bool), restart(keepQuarantine: Bool), up, fold, window, unsettle, settle, foreground, resize
     case answer(Int), deliver, redeliver, wrongId, staleDeliver, lose, dismiss
 }
 
@@ -84,6 +87,8 @@ private struct LinkWorld {
     var helperPresent = true
     var stored = ScreenArea.bottom
     var housing = true, windowed = false, settled = true
+    /// The scene needs the smaller whole-screen shape (`Cs`) where it needs the whole-screen one.
+    var smaller = false
     var dismissed = false
     /// What the helper may actually hold.
     var helper = Set(NeedShape.allCases)
@@ -116,7 +121,7 @@ private struct LinkWorld {
         switch option {
         case .safeArea: .O
         case .bottom: housing ? .Cb : (windowed ? .W : .I)
-        case .whole: .C
+        case .whole: smaller ? .Cs : .C
         }
     }
     var need: NeedShape? { settled ? settledNeed : nil }
@@ -145,8 +150,8 @@ private struct LinkWorld {
         put(link.again ? 1 : 0, 1)
         put(helperPresent ? 1 : 0, 1)
         put(stored == .safeArea ? 0 : (stored == .bottom ? 1 : 2), 2)
-        put((housing ? 1 : 0) | (windowed ? 2 : 0) | (settled ? 4 : 0) | (dismissed ? 8 : 0), 4)
-        put(helper.reduce(0) { $0 | 1 << $1.rawValue }, 5)
+        put((housing ? 1 : 0) | (windowed ? 2 : 0) | (settled ? 4 : 0) | (dismissed ? 8 : 0) | (smaller ? 16 : 0), 5)
+        put(helper.reduce(0) { $0 | 1 << $1.rawValue }, 6)
         put(quarantined.map { $0.rawValue + 1 } ?? 0, 3)
         put(answer.map { HelperAnswer.allCases.firstIndex(of: $0)! + 1 } ?? 0, 3)
         put(stale == nil ? 0 : 1, 1)
@@ -214,7 +219,7 @@ private struct LinkSearch {
     var events: [LinkEvent] {
         var events: [LinkEvent] = [.newRun(keepQuarantine: false), .restart(keepQuarantine: false)]
         if full { events += [.newRun(keepQuarantine: true), .restart(keepQuarantine: true)] }
-        events += [.up, .fold, .window, .unsettle, .settle, .foreground]
+        events += [.up, .fold, .window, .unsettle, .settle, .foreground, .resize]
         events += (0..<HelperAnswer.allCases.count).map { .answer($0) }
         events += [.deliver, .redeliver, .wrongId, .staleDeliver, .dismiss]
         if full { events.append(.lose) }
@@ -267,6 +272,11 @@ private struct LinkSearch {
             w.trigger()
         case .foreground:
             w.trigger()
+        case .resize:
+            // The scene's need changes between two shapes one of which covers the other, with the readings agreeing.
+            guard w.settled, w.option == .whole else { return nil }
+            w.smaller.toggle()
+            w.trigger()
         case .answer(let index):
             let a = HelperAnswer.allCases[index]
             guard let sending = w.link.sending, w.answer == nil, let shape = NeedShape.of(sending.request.payload) else { return nil }
@@ -303,6 +313,10 @@ private struct LinkSearch {
                 check(w.area <= before, "I11 overtaken success raised the area", "\(before)->\(w.area)")
             }
             if overtaken && w.area == .whole { check(before == .whole, "I11 overtaken result raised Whole screen", "\(a)") }
+            // I9: an overtaken success does not drop a Whole screen that the shape it confirmed still covers.
+            if overtaken && a == .success && before == .whole, let d = w.areaNeed, NeedShape.covers(NeedShape.of(sending.request.payload), d) {
+                check(w.area == .whole, "I9 overtaken success dropped a covered Whole screen", "")
+            }
             if overtaken && a == .range {
                 check(w.notice == noticeBefore && w.outcome == outcomeBefore, "I11 overtaken range refusal changed the notice", "")
             }
@@ -388,9 +402,11 @@ private struct LinkSearch {
         if !w.helperPresent { check(w.notice == nil && w.link.sending == nil, "I8 notice or exchange without the helper", "") }
         // I9 a re-check never shrinks a standing Whole screen while it runs.
         if e == .foreground, w0.area == .whole { check(a == .whole, "I9 re-check shrank the whole screen", "") }
-        // I12 while an exchange is in flight the held shape is nil or the shape sent.
+        // I12 while an exchange is in flight the held shape is nil or covers the shape sent.
         if let sending = w.link.sending, let held = w.link.held {
-            check(held == sending.request.payload, "I12 held differs from the shape in flight", "")
+            check(
+                NeedShape.covers(NeedShape.of(held), NeedShape.of(sending.request.payload)!),
+                "I12 held does not cover the shape in flight", "")
         }
     }
 
@@ -460,10 +476,11 @@ private struct LinkSearch {
 }
 
 struct EdgesLinkSearchTests {
-    @Test func theFiveShapesCoverOnlyThemselvesAndNothingNeedsOff() {
+    @Test func theSixShapesCoverOnlyThemselvesAndTheOneCStillCoversAndNothingNeedsOff() {
         for have in NeedShape.allCases {
             for need in NeedShape.allCases {
-                #expect(NeedShape.covers(have, need) == (have == need || need == .O), "\(have) covers \(need)")
+                let expected = have == need || need == .O || (have == .C && need == .Cs)
+                #expect(NeedShape.covers(have, need) == expected, "\(have) covers \(need)")
             }
             #expect(NeedShape.covers(nil, .O) && !NeedShape.covers(nil, .C))
         }

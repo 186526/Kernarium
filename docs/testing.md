@@ -769,8 +769,9 @@ event of the exchange's state in each state, the classification of a reply, what
 Android is taken to hold, who may answer and the counter's wrap;
 `EdgesAreaRuleTests` the area and the notice for every combination;
 `EdgesLinkSearchTests` a search of every order of the events (a fold or a
-turn, a trigger, an answer that is late, repeated, of another id or boot or
-lost, a restart, the person dismissing the notice) through the real
+turn, a scene need that changes between a shape and one it covers, a trigger, an
+answer that is late, repeated, of another id or boot, lost or refused without
+the shape's digest, a restart, the person dismissing the notice) through the real
 `EdgesLink` and `EdgesAreaRule`, which checks that the guest takes more than the
 safe area only while Android holds what covers the need, that the notice follows
 the outcome, and that every order converges. Its reduced size runs with the

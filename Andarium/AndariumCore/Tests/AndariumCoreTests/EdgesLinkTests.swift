@@ -332,6 +332,26 @@ struct EdgesLinkTests {
         #expect(other.link.outcome == .told && other.link.held == nil)
     }
 
+    @Test func anOvertakenSuccessKeepsAGrantByCoverageNotByEquality() throws {
+        // What is held tells more than the need now (the housing's body covers the corners'), a return re-checks
+        // while the apply for the smaller shape runs, and that apply succeeds: Android now holds the smaller shape,
+        // which still covers the need, so Whole screen stands through the follow-up.
+        let rig = LinkRig()
+        let first = try #require(rig.up(LinkRig.housing))
+        rig.finish(first, LinkRig.answer(first), need: LinkRig.housing)
+        let smaller = try #require(rig.trigger(LinkRig.corners))
+        #expect(rig.link.held == LinkRig.housing && rig.link.covered(LinkRig.corners), "F2 keeps what covers the need")
+        _ = rig.trigger(LinkRig.corners)
+        let done = rig.finish(smaller, LinkRig.answer(smaller), need: LinkRig.corners)
+        let follow = try #require(done.next)
+        #expect(rig.link.held == LinkRig.corners, "Android holds what the answer confirmed")
+        #expect(rig.link.covered(LinkRig.corners), "the grant stands while the follow-up runs")
+        rig.finish(follow, LinkRig.answer(follow), need: LinkRig.corners)
+        #expect(rig.link.outcome == .told && rig.link.covered(LinkRig.corners))
+        // What the answer confirmed is what counts: the housing's top piece is no longer held.
+        #expect(!rig.link.covered(LinkRig.housing))
+    }
+
     @Test func anOvertakenFailureForgetsWhatIsHeldAndIsAnnouncedUnlessItIsARangeRefusal() throws {
         let failures: [(String, (EdgesLink.Ticket) -> EdgesLink.Reply, Bool)] = [
             ("range", { LinkRig.answer($0, .refused(.range)) }, false),

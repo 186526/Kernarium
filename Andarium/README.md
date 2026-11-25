@@ -217,8 +217,10 @@ reads and runs them:
   runs, and what it brings back is ignored. The scene is read again once it has
   stopped changing for 300 ms, and while its readings disagree nothing is
   needed. What Android holds is what its last answer confirmed; a failure, a
-  need it does not cover, an answer that a later trigger overtook for another
-  shape, and a start forget it. A release without the helper is asked nothing.
+  need it does not cover and a start forget it, and an answer that a later
+  trigger overtook moves it to the shape confirmed while something is held, so
+  that a grant the new shape still covers stands. A release without the helper
+  is asked nothing.
 - **What the guest takes** (`EdgesAreaRule`) follows from the option, the
   helper, whether Extend to bottom's area is the safe area, and what the boot's
   exchanges have come to. Safe area takes the safe area. Extend to bottom takes
