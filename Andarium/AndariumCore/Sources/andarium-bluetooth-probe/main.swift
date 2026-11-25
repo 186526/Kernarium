@@ -141,7 +141,10 @@ for peripheral in scriptedPeers {
 controller.streamOpened()
 
 var hostFrames = BluetoothHostFrameReader()
+/// What the guest sends, read a second time only to say what it is (the controller reads the same bytes).
+var guestFrames = BluetoothGuestFrameReader()
 var commands = 0
+var seenOpcodes: Set<UInt16> = []
 var commandBuffer: [UInt8] = []
 var commandsOpen = options.commands
 /// The peripherals whose services the `change` command has changed.
@@ -208,11 +211,29 @@ var changed: Set<PeerKey> = []
     return true
 }
 
-/// One line of a command from the test: `change <name>` changes the services of a peripheral (it takes
-/// a characteristic, then loses it again), `lose <name>` takes it out of range and ends its link,
-/// `appear <name>` brings it back.
+/// What the run has counted so far, as the lines the end of the run prints (after the word `status`).
+@MainActor func printStatus() {
+    let counters = controller.counters
+    let bridged = bridge.counters
+    say("status commands \(counters.commandsAnswered) violations \(counters.totalViolationCloses) "
+        + "unknown-opcodes \(counters.unknownCommands) advertisements \(bridged.advertisementsHeard) "
+        + "att-requests \(bridged.attRequests) notifications \(bridged.notificationsSent) "
+        + "indications \(bridged.indicationsSent) pairing-refused \(bridged.pairingRefused) "
+        + "links \(counters.linksOpened) stream-opens \(counters.streamOpens)")
+    for opcode in counters.unknownOpcodes { say("status unknown-opcode 0x\(String(format: "%04x", opcode))") }
+    say("status opcodes " + seenOpcodes.sorted().map { String(format: "0x%04x", $0) }.joined(separator: " "))
+    say("status end")
+}
+
+/// One line of a command from the test: `status` prints the counters, `change <name>` changes the
+/// services of a peripheral (it takes a characteristic, then loses it again), `lose <name>` takes it out
+/// of range and ends its link, `appear <name>` brings it back.
 @MainActor func run(command line: String) {
     let words = line.split(separator: " ").map(String.init)
+    if words == ["status"] {
+        printStatus()
+        return
+    }
     guard words.count == 2, let peripheral = scriptedPeers.first(where: { $0.name == words[1] }) else {
         say("command \(line) unknown")
         return
@@ -271,6 +292,13 @@ while alive, controller.violation == nil, now() < deadline {
             if count <= 0 {
                 say("guest closed the stream")
                 break
+            }
+            for frame in guestFrames.feed(buffer[0..<count]).frames {
+                switch frame {
+                case .control(let kind, _): say("guest control \(kind)")
+                case .command(let opcode, _): seenOpcodes.insert(opcode)
+                case .acl: break
+                }
             }
             controller.receive(buffer[0..<count])
         }
