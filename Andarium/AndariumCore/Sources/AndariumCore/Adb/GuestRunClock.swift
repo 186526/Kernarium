@@ -12,6 +12,8 @@ public final class GuestRunClock: @unchecked Sendable {
     private var accumulated = Duration.zero
     /// The source's reading when the clock last resumed; nil while paused.
     private var resumedAt: Duration?
+    private var resumeObservers: [Int: @Sendable () -> Void] = [:]
+    private var nextObserver = 0
 
     /// `source` is a monotonic reading; the default is the system's continuous
     /// clock, which also counts the time the device sleeps.
@@ -55,9 +57,26 @@ public final class GuestRunClock: @unchecked Sendable {
 
     /// Counts again from now. Resuming a running clock changes nothing.
     public func resume() {
-        lock.withLock {
-            guard resumedAt == nil else { return }
+        let observers = lock.withLock { () -> [@Sendable () -> Void] in
+            guard resumedAt == nil else { return [] }
             resumedAt = source()
+            return Array(resumeObservers.values)
+        }
+        for observer in observers { observer() }
+    }
+
+    /// Calls `handler` each time the clock counts again after a pause, on the
+    /// thread that resumed it (so it must be quick). The result removes it. A
+    /// timer on this clock needs no wake-ups while the clock is paused: it
+    /// waits for this.
+    public func observeResume(_ handler: @escaping @Sendable () -> Void) -> @Sendable () -> Void {
+        let id = lock.withLock { () -> Int in
+            nextObserver += 1
+            resumeObservers[nextObserver] = handler
+            return nextObserver
+        }
+        return { [weak self] in
+            _ = self?.lock.withLock { self?.resumeObservers.removeValue(forKey: id) }
         }
     }
 }
