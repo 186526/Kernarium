@@ -122,7 +122,7 @@ test's header holds the mechanics.
 | `guest-gbm-dmabuf` | `UML_GBM_DMABUF_PROBE_BINARY` | the virtio-gpu dma-buf contract |
 | `guest-drm-vblank` | `UML_DRM_FLIP_PROBE_BINARY` | Virtio-GPU's vblank pacing and the grid it keeps across idle gaps |
 | `guest-aarch32-kernel` | built from `tests/integration/aarch32/` | the kernel's AArch32 task support (needs `python3`, `as`, `ld` in the rootfs) |
-| `apple-audio-playback`, `-interruption`, `-interruption-ios26`, `guest-virtio-sound-delay-host` | `UML_TEST_APPLE_AUDIO=ON` | the real macOS audio output, the iOS interruption behavior (which needs an iOS Simulator runtime, an iOS 27 one for the first row and an iOS 26 one for `-ios26`, which checks the earlier-API fallbacks; each runs in a simulator device it creates and deletes) and a guest's stream delay on the real output |
+| `apple-audio-playback`, `-interruption`, `-interruption-ios26`, `guest-virtio-sound-delay-host` | `UML_TEST_APPLE_AUDIO=ON` | the real macOS audio output, the iOS interruption behavior, the background modes and the activity events (which needs an iOS Simulator runtime, an iOS 27 one for the first row and an iOS 26 one for `-ios26`, which checks the earlier-API fallbacks; each runs in a simulator device it creates and deletes) and a guest's stream delay on the real output |
 
 The probe sources are built for the guest architecture; each header says how.
 The real microphone is checked by hand because granting access is the user's
@@ -475,7 +475,24 @@ runtime's own answer to memory pressure and the reports of it are checked by
 `runtime-memory-pressure-response`, `runtime-memory-pressure-exit` (a report
 after `exit()` destroyed ordinary statics), `kernarium-memory-pressure` and
 `kernarium-loader-memory-pressure` with its `-exit` case, with no memory pressure
-raised on the machine.
+raised on the machine. The audio activity events, the activity query and the
+background mode the runtime API carries are checked in the loader by
+`kernarium-loader-audio-activity` (delivery on the main queue in order, the bound
+on what waits for it, a handler replaced from inside its call or by a storm of
+replacements, the query, the mode's forwarding), `kernarium-loader-publish` (the
+forwarder registered once, before the runtime is callable, and a handler set
+while a runtime is being selected), `kernarium-loader-api-table` (a table
+without the query is refused), by the participant cases of `emulator-lifecycle`
+(`theParticipant*` and `theHoldEndsWithTheEmulatorThatBeganIt`: when the hold
+begins and ends against the guest's threads, the RAM, the wake, a hand-back and
+the emulator that began it) and, where
+the sound device produces them, by
+`virtio-sound-protocol` (the events, the silence count and the query read while
+the device runs), `audio-background-hold` (the output's rules and the hub's
+hold, over fakes) and `audio-background-hold-device` (the host's hold against
+the real device). The output's own handling of the modes, the claim and the
+hold on iOS is in `apple-audio-interruption`, whose binary runs only the cases
+named on its command line.
 
 The application builds with Xcode (`AndariumPreview` is the Simulator build with
 mock data, `Andarium` the device application,
