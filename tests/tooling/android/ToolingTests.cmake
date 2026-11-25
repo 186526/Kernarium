@@ -377,6 +377,18 @@ uml_add_tooling_test(
 set_tests_properties(android17-media-bridge PROPERTIES
     SKIP_RETURN_CODE 77)
 
+# The media bridge guest runner without a guest: its decoder and encoders against every
+# vector of the golden file, the order, serial, picture and rate judgement of a
+# stream, the music files it writes read back by an independent reader, and its steps
+# against a stand-in tool that speaks the protocol over real pipes, with one rule
+# removed at a time.
+uml_add_tooling_test(
+    NAME android17-media-bridge-runner
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_media_bridge_runner.py
+    LABELS android
+    TIMEOUT 300)
+
 # The old-application runner without a guest: the probe application's two
 # packages (manifest, DEX file, libraries built for armv7 when the host has the
 # tools), the verdicts, the permission review and the commands it sends.

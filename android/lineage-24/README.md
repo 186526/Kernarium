@@ -1303,6 +1303,58 @@ that read, so no call draws a denial and the shell domain gains no permission.
   are between the tool and the application of one image, which ship together. `tests/integration/android/run_android_app_shortcuts.py`
   qualifies it ([testing](../../docs/testing.md#android)).
 
+### Media sessions
+
+Andarium passes the media that Android plays to iOS (Now Playing information, the
+artwork, the scrubber and the remote commands), so the host reads the guest's
+active media session and sends commands to it. The image carries one tool for
+both, `kernarium_media` (`overlay/media_bridge`, a Java tool that `app_process`
+starts, installed on system_ext like `kernarium_oldapp`). An image that carries it
+sets `ro.kernarium.media_bridge=1`, which the release manifest records as
+`media_bridge` (absent on an older image, whose host does not offer the feature).
+
+- **Reach.** The host starts `kernarium_media serve 1` as the adb shell user over
+  its adb connection and the tool lives exactly as long as that stream: frames go
+  out on standard output, the host's commands come in on standard input, and the
+  end of the stream ends the tool. It has no service, file, socket, property or
+  SELinux rule of its own, and it holds no wake lock.
+- **Permissions.** Only the shell user's own: the platform lets that uid list and
+  control the sessions of every application (`MEDIA_CONTENT_CONTROL`). The tool
+  reads sessions and sends a session its transport controls (play, pause, next,
+  previous, seek, fast forward, rewind, stop); it writes nothing and starts nothing.
+- **Session.** The one the host is told about is the media key session, else the
+  playing session whose state changed most recently, else none. A NOW frame carries
+  the whole state of that session (package, state, position, speed, actions, audio
+  usage and content type, local or remote playback, title, artist, album, duration
+  and the picture's id) and is written only when the host would learn something. The
+  position is the session's own, carried forward to the time of the frame, and the
+  tool reads a playing session again every 10 s whether or not anything called back.
+- **Picture.** The session's bitmap is read when it has pixels (a hardware bitmap
+  has none), scaled down with a box filter to at most 512 by 512, and written as
+  straight RGBA with an id of the picture's own; a session without a usable picture,
+  or one that must wait for the rate limit, names none and the host shows the
+  application's icon.
+- **Commands.** A command names the package that the host was shown; the tool
+  carries it out only for the session it now reports and only for an operation that
+  the session's actions offer, and answers each with one RESULT (sent, no such
+  session, not supported, failed).
+- **Hostile applications.** Every byte of a session is an application's. What one
+  can make the tool write is therefore bounded in the tool, and again in the host:
+  text of at most 1024 bytes of valid UTF-8 per field, a package name of the
+  package grammar, numbers inside their stated ranges, one picture of at most 512
+  by 512, and the rates (four NOW a second, one picture a second and 4 MiB a minute,
+  eight commands a second). An application cannot make the tool read a file or a URL
+  (it reads only the bitmaps that the session service hands over), start anything,
+  write anywhere but its standard streams, or emit a frame that is not one of the
+  four kinds. A picture that is huge or fails to decode is no picture.
+- **Kept by a later release.** The command's name and arguments, the frames, their
+  bounds and the exit statuses (0 the host ended the stream, 1 the platform failed,
+  2 a version the tool does not speak or bytes the protocol refuses, 64 usage). They
+  are the header of `tests/unit/andarium/fixtures/media-bridge-golden-frames.txt`,
+  which the tool's JVM test and the host's tests read; the tool's logic runs on a plain
+  JVM against it. `tests/integration/android/run_android_media_bridge.py` qualifies the
+  image ([testing](../../docs/testing.md#android)).
+
 ### Branding and diagnostics
 
 The Setup Wizard names the system Andarium through its runtime resource
