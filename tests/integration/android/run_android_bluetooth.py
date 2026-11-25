@@ -88,6 +88,9 @@ PROBE_SECONDS = 30
 ADAPTER_ON_SECONDS = 60
 EVENT_SECONDS = 30
 SCAN_SECONDS = 12
+#: Android refuses an app a sixth scan start within 30 s (SCAN_FAILED_SCANNING_TOO_FREQUENTLY).
+SCAN_STARTS = 5
+SCAN_WINDOW_SECONDS = 30
 NOTIFY_SECONDS = 40
 DISCOVERY_SECONDS = 20
 RECONNECT_SECONDS = 90
@@ -948,6 +951,7 @@ class Session:
         self.peer_runs = 0
         self.adapter_on_seconds: float | None = None
         self.fatals_at_start: list[str] = []
+        self.scan_starts: list[float] = []
 
     # -- what the rows use
     @property
@@ -996,12 +1000,21 @@ class Session:
         self.g.broadcast("reset")
         self.g.broadcast(cmd, **extras)
 
+    def start_scan(self, mode: str = "low-latency") -> None:
+        """The app's scan, after the wait that Android's own limit on scan starts asks for."""
+        now = time.monotonic()
+        self.scan_starts = [moment for moment in self.scan_starts if now - moment < SCAN_WINDOW_SECONDS + 1]
+        if len(self.scan_starts) >= SCAN_STARTS:
+            time.sleep(self.scan_starts[0] + SCAN_WINDOW_SECONDS + 1 - now)
+        self.scan_starts.append(time.monotonic())
+        self.g.broadcast("scan", mode=mode)
+
     def see(self, name: str) -> None:
         """A scan until the peripheral is heard, as an app has one before it connects: the addresses are static random,
         and the stack takes an address it has not heard for a public one."""
         address = self.address(name)
         self.g.broadcast("reset")
-        self.g.broadcast("scan", mode="low-latency")
+        self.start_scan()
         try:
             self.g.wait_state(f"the scan hearing {name}", SCAN_SECONDS * 2,
                               lambda state: None if any(peer["address"] == address for peer in state["peers"]) else "not heard yet")
@@ -1111,7 +1124,7 @@ def scan_once(session: Session) -> dict[str, dict]:
     """One scan until every peripheral is seen: the app's result for each address."""
     guest = session.g
     guest.broadcast("reset")
-    guest.broadcast("scan", mode="low-latency")
+    session.start_scan()
     wanted = {session.address(item.name) for item in PERIPHERALS}
 
     def seen(state: dict) -> str | None:
@@ -1644,6 +1657,7 @@ def boot_for_rows(session: Session, bluetooth: bool, name: str = "guest") -> Non
     installed and the time to STATE_ON is taken from boot completed."""
     options = session.options
     session.fatals_at_start = []
+    session.scan_starts = []
 
     def forward(port: int) -> None:
         if bluetooth:
@@ -1684,7 +1698,7 @@ def memory_mode(session: Session) -> int:
                 print(f"memory {kind} boot {number} idle: {format_measure(idle)}", flush=True)
                 scan: Measure | None = None
                 if bluetooth:
-                    session.g.broadcast("scan", mode="low-latency")
+                    session.start_scan()
                     time.sleep(MEMORY_SCAN_SECONDS)
                     scan = measure(session)
                     session.g.broadcast("stopscan")

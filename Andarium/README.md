@@ -969,8 +969,12 @@ address space holds, so this is a fallback.
   Configuration the guest's subscriptions go through). It reaches the radio
   only through `BluetoothRadio`, hears it only through `BluetoothRadioEvents`
   (the radio's own calls into it are deferred, and a radio that answers late,
-  twice or never is tolerated), and asks for no wake while no link, scan or
-  procedure is open. The radio itself is the application's; the package's
+  twice or never is tolerated), says once that the guest needs the radio (at
+  its first scan or connect, so that the radio can create its central manager
+  only then), numbers each connect and discovery so that the radio's answers
+  name the one they answer (the radio's obligations are in `Radio.swift`), and
+  asks for no wake while no link, scan or procedure is open. The radio itself
+  is the application's; the package's
   `ScriptedRadio` (in `AndariumCoreTestSupport`) is a room of virtual
   peripherals for tests. The application does not start any of it. The
   package's test-only `andarium-bluetooth-probe` runs the controller and the
