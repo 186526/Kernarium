@@ -2191,3 +2191,45 @@ struct PauseMediaSequenceTests {
         #expect(rig.calls == ["audio(front)", "release", "resume"])
     }
 }
+
+// MARK: Showing what the host knows
+
+@MainActor
+struct PauseMediaShownTests {
+    @Test func theMediaChangeHookRunsAfterAnInputThatChangedTheMediaOrThePhase() throws {
+        let rig = try Rig()
+        var changes = 0
+        rig.controller.onMediaChanged = { changes += 1 }
+        rig.play()
+        // One for the session and one for the stream.
+        #expect(changes == 2)
+        rig.controller.didEnterBackground()
+        #expect(changes == 3)
+        // Nothing changed: the same frame again.
+        let before = changes
+        rig.controller.mediaSessionDidChange(musicSession())
+        #expect(changes == before)
+        rig.controller.willEnterForeground()
+        #expect(changes == before + 1)
+    }
+
+    @Test func theHookSeesTheStateAfterTheEffectsAndMayFeedTheControllerAgain() throws {
+        let rig = try Rig()
+        var seen: [PauseController.Phase] = []
+        var fed = false
+        rig.controller.onMediaChanged = {
+            seen.append(rig.controller.phase)
+            // An input made from the hook is carried out, not lost behind the
+            // loop it came from.
+            if seen.count == 2, !fed {
+                fed = true
+                rig.controller.audioEvent(.outputStopped)
+            }
+        }
+        rig.play()
+        #expect(seen.count >= 2)
+        if case .stopped = rig.controller.mediaState.output.stream {} else {
+            Issue.record("the input made from the hook was not carried out")
+        }
+    }
+}

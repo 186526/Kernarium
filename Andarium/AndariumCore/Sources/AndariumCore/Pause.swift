@@ -128,6 +128,10 @@ public final class PauseController {
     /// What the host knows of Android's media, updated by `mediaSessionDidChange`
     /// and `audioEvent`.
     public var mediaState: MediaState { machine.media }
+    /// Runs on the main actor after an input changed what the host knows of
+    /// the media or the phase, once its effects were carried out: whoever
+    /// shows the media (the Now Playing card) takes the new state from here.
+    public var onMediaChanged: (@MainActor () -> Void)?
     /// What the rule says now, over the state the host has read.
     public var mediaVerdict: MediaVerdict {
         guard let media else { return .refuse(.noSession) }
@@ -342,11 +346,13 @@ public final class PauseController {
         queued.append((input, media?.now() ?? 0))
         guard !draining else { return }
         draining = true
-        defer { draining = false }
+        let before = (machine.media, machine.phase)
         while !queued.isEmpty {
             let next = queued.removeFirst()
             step(next.input, at: next.now)
         }
+        draining = false
+        if machine.media != before.0 || machine.phase != before.1 { onMediaChanged?() }
     }
 
     private func environment(for input: BackgroundMediaMachine.Input) -> BackgroundMediaMachine.Environment {
