@@ -167,7 +167,9 @@ final class EdgesRuntime {
         noteTold(ticket.request.payload)
         let command = EdgesShell.command(for: ticket.request)
         exchange = Task { @MainActor [weak self] in
-            guard let self else { return }
+            // A start or the end of the run that came before this task began cancelled it: nothing reaches the
+            // shell for a boot that is over.
+            guard let self, !Task.isCancelled else { return }
             let reply: EdgesLink.Reply
             do {
                 let result = try await shell(command, EdgesShell.shellLimit)

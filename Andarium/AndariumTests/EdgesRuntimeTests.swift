@@ -326,6 +326,32 @@ struct EdgesRuntimeTests {
         #expect(guest.requests.count == 1 && model.guestArea == nil)
     }
 
+    @Test func nothingReachesTheShellWhenTheRunEndsInTheTurnAndroidIsUp() async throws {
+        let guest = FakeShell()
+        let model = model(screen: ScreenFixtures.island())
+        let runtime = runtime(for: model, guest: guest)
+        runtime.begin()
+        runtime.androidIsUp()
+        runtime.end()
+        await settled(model, guest)
+        #expect(guest.commands.isEmpty, "the exchange was cancelled before it started")
+        #expect(model.edgesLink.outcome == .none && model.guestArea == nil)
+    }
+
+    @Test func aBootThatBeginsInTheTurnOfAnotherSendsOnlyItsOwnExchange() async throws {
+        let guest = FakeShell()
+        let model = model(screen: ScreenFixtures.island())
+        let runtime = runtime(for: model, guest: guest)
+        runtime.begin()
+        runtime.androidIsUp()
+        runtime.begin()
+        runtime.androidIsUp()
+        #expect(await until { model.edgesLink.outcome == .told })
+        await settled(model, guest)
+        #expect(guest.commands.count == 1, "the first boot's exchange never reached the shell")
+        #expect(model.guestArea != nil)
+    }
+
     // MARK: What the link was told
 
     @Test func aShapeSeenBeforeAndroidWasUpIsStatedWhenItSettlesAgain() async throws {
