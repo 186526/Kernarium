@@ -153,7 +153,16 @@ returns promptly.
   device reset ends the stream the way the guest would: `stopped` if it ran,
   then `released` if it had been prepared.
 - `silent` is said once when the guest has given a running stream 60 s of
-  digital silence, in frames. The count is the output's, not a stream's: it
+  digital silence, in frames, or nothing at all for 60 s of the host's clock
+  while it ran (a period covers its own length of the stream's time, up to the
+  buffer; time stopped, released, prepared or held by the host counts for
+  nothing). A stop of the whole process that no hold covers (system sleep, a
+  suspension the guest did not confirm, a debugger) counts as idle time, since
+  the clock keeps running, so `silent` and `sound` can be published together at
+  the first wake. A hold begins or ends for the count at the moment the device
+  first sees it, so the wake's latency (tens of milliseconds at most) counts as
+  running time and spends a period's cover, and `silent` can come that much
+  early around a hold. The count is the output's, not a stream's: it
   accumulates across streams, so a stream that is stopped, released and opened
   again does not restart it. A period counts when it reaches a running stream,
   at its acceptance, whatever the output does with it afterwards; the periods
