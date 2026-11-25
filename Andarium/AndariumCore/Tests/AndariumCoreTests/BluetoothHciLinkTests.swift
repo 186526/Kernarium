@@ -1129,26 +1129,87 @@ struct BluetoothHciLinkTests {
         #expect(rig.controller.violation == nil)
     }
 
-    @Test func aLayerThatOffersEachPduFromInsideOutputRoomEndsInASeamFault() {
+    @Test func anOfferThatIsRefusedAndKeptNothingOfDoesNotCountTowardTheSixtyFourDeferredCalls() {
         let rig = rig()
         rig.controller.assertsOnReentry = false
         let handle = rig.connect(BluetoothRig.peer(1))!
-        // The bridge offers from inside the very call that tells it there is room, and each offer is refused.
+        var answers: [Bool] = []
+        // One layer call: 63 updates are kept for the drain, and two offers are refused and kept nothing of.
+        rig.link.reenter = { [unowned rig] call in
+            guard case .acl = call else { return }
+            for _ in 0..<(BluetoothLimits.deferredLayerCalls - 1) { rig.controller.linkRSSI(handle: handle, rssi: -7) }
+            for _ in 0..<2 { answers.append(rig.controller.linkACL(handle: handle, pdu: [1, 2, 3])) }
+        }
+        rig.link.clearCalls()
+        rig.send(.acl(handleAndFlags: handle, data: [1]))
+        #expect(answers == [false, false])
+        #expect(rig.controller.violation == nil && rig.closes.isEmpty)
+        #expect(rig.controller.counters.layerReentries == BluetoothLimits.deferredLayerCalls + 1)
+        #expect(rig.controller.state.links[handle]?.rssi == -7)
+        // The two offers are one notification, at the end of the drain.
+        let notifications = rig.link.calls.filter { $0 == .outputRoom }.count
+        #expect(notifications == 1)
+        // The 65th call that is kept is the fault, with offers or without.
+        rig.link.reenter = { [unowned rig] call in
+            guard case .acl = call else { return }
+            _ = rig.controller.linkACL(handle: handle, pdu: [1])
+            for _ in 0...BluetoothLimits.deferredLayerCalls { rig.controller.linkRSSI(handle: handle, rssi: -8) }
+        }
+        rig.send(.acl(handleAndFlags: handle, data: [1]))
+        #expect(rig.controller.violation == .seamFault && rig.closes == [.seamFault])
+    }
+
+    @Test func aLayerThatOffersFromInsideOutputRoomIsToldOncePerEntryPointAndOnlyByTheNextOne() {
+        let rig = rig()
+        rig.controller.assertsOnReentry = false
+        let handle = rig.connect(BluetoothRig.peer(1))!
+        // The bridge answers each notification, and each answer, with an offer from inside the call.
         var offers = 0
         rig.link.reenter = { [unowned rig] call in
             switch call {
-            case .acl, .outputRoom:
-                guard offers < 5000 else { return }
+            case .readRSSI, .outputRoom:
                 offers += 1
                 _ = rig.controller.linkACL(handle: handle, pdu: [2])
             default: break
             }
         }
-        rig.send(.acl(handleAndFlags: handle, data: [1]))
-        #expect(rig.controller.violation == .seamFault)
-        #expect(rig.closes == [.seamFault])
-        // The 65th offer, counted with the call that began it, is the fault.
-        #expect(offers == BluetoothLimits.deferredLayerCalls + 1)
+        func rooms() -> Int { rig.link.calls.filter { $0 == .outputRoom }.count }
+        rig.link.clearCalls()
+        // The first entry point is told once, though the offer from inside its notification wants another.
+        rig.send(.command(opcode: 0x1405, parameters: HciEvents.le16(handle)))
+        #expect(rooms() == 1 && rig.controller.violation == nil)
+        // That offer is owed to the next entry point, which tells the layer once, and so on: one at a time.
+        for count in 2...6 {
+            rig.advance(milliseconds: 1)
+            #expect(rooms() == count)
+        }
+        #expect(offers == 7 && rig.controller.violation == nil && rig.closes.isEmpty)
+        // Nothing of the controller's own asks for them: it has no wake for the notification.
+        #expect(rig.controller.nextDeadline == nil)
+    }
+
+    @Test func anOfferFromInsideTheNotificationOfTheGuestsReadingWaitsForTheNextEntryPoint() {
+        let rig = rig()
+        rig.controller.assertsOnReentry = false
+        let handle = rig.connect(BluetoothRig.peer(1))!
+        // The output is above 128 KiB, so an offer is refused by size and the layer is owed the notification.
+        while rig.controller.linkACL(handle: handle, pdu: [UInt8](repeating: 7, count: 500)) {}
+        var offers = 0
+        rig.link.reenter = { [unowned rig] call in
+            if case .outputRoom = call {
+                offers += 1
+                _ = rig.controller.linkACL(handle: handle, pdu: [3])
+            }
+        }
+        func rooms() -> Int { rig.link.calls.filter { $0 == .outputRoom }.count }
+        rig.link.clearCalls()
+        // The guest reads down to 64 KiB: its entry point tells the layer once, and the offer made from inside
+        // that notification is the next entry point's.
+        rig.controller.consumeOutput(rig.controller.outputByteCount - BluetoothLimits.outboundRoom)
+        #expect(rooms() == 1 && offers == 1)
+        rig.controller.consumeOutput(1)
+        #expect(rooms() == 2 && offers == 2)
+        #expect(rig.controller.violation == nil)
     }
 
     // MARK: Advertising reports

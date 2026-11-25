@@ -97,9 +97,14 @@ public final class HciController: HciLinkEvents {
     var deferredCalls: [() -> Void] = []
     var deferredCount = 0
     var drainingDeferred = false
-    /// A PDU was offered from inside a layer call and refused: the layer is told
-    /// it may offer again when the drain ends.
-    var roomAfterDrain = false
+    /// A PDU was offered from inside a layer call and refused, which keeps nothing
+    /// of it: the layer is told once that it may offer again, when the drain of
+    /// an entry point ends (`roomOwed`); an offer made from inside that very
+    /// notification is told at the next entry point's (`roomOwedLater`).
+    var roomOwed = false
+    var roomOwedLater = false
+    /// Whether a notification of room is a layer call on the stack.
+    var notifyingRoom = false
     /// The layer's data was refused: it is told when the output has room again.
     var owesRoom = false
     /// Whether a call of the layer from inside its own call asserts in a Debug
@@ -151,24 +156,45 @@ public final class HciController: HciLinkEvents {
     }
 
     /// Runs the kept calls in order, those they keep in turn included, until
-    /// none is left or the stream is closed, and then tells the layer that it may
-    /// offer again if it offered a PDU from inside one of its calls (which was
-    /// refused).
-    func drainDeferred() {
+    /// none is left or the stream is closed. At the end of an entry point
+    /// (`deliverRoom`) the layer is told once that it may offer again, if it
+    /// offered a PDU from inside one of its calls (which was refused); an offer
+    /// it makes from inside that notification is owed to the next entry point,
+    /// which nothing but the guest's bytes, the owner's reading and timer or the
+    /// layer's own calls begin, so a layer that always offers is told once for
+    /// each of them and never in a loop.
+    func drainDeferred(deliverRoom: Bool = true) {
         guard !drainingDeferred, layerDepth == 0 else { return }
         drainingDeferred = true
         defer { drainingDeferred = false }
-        while violation == nil, !deferredCalls.isEmpty || roomAfterDrain {
-            while violation == nil, !deferredCalls.isEmpty {
+        var told = false
+        while violation == nil {
+            if !deferredCalls.isEmpty {
                 let next = deferredCalls.removeFirst()
                 next()
-            }
-            if violation == nil, roomAfterDrain {
-                roomAfterDrain = false
-                layer { $0.outputRoom() }
+            } else if deliverRoom, roomOwed, !told {
+                told = true
+                notifyRoom()
+            } else {
+                break
             }
         }
-        discardDeferred()
+        guard violation == nil else { return discardDeferred() }
+        deferredCalls.removeAll()
+        deferredCount = 0
+        if deliverRoom, roomOwedLater {
+            roomOwedLater = false
+            roomOwed = true
+        }
+    }
+
+    /// Tells the layer that it may offer what it kept. The notification is owed
+    /// no more once it is made.
+    func notifyRoom() {
+        roomOwed = false
+        notifyingRoom = true
+        defer { notifyingRoom = false }
+        layer { $0.outputRoom() }
     }
 
     /// Drops what is kept: nothing queued outlives the stream that raised it,
@@ -176,7 +202,8 @@ public final class HciController: HciLinkEvents {
     func discardDeferred() {
         deferredCalls.removeAll()
         deferredCount = 0
-        roomAfterDrain = false
+        roomOwed = false
+        roomOwedLater = false
     }
 
     /// True when a call from the layer arrived inside a layer call: it is
@@ -297,7 +324,7 @@ public final class HciController: HciLinkEvents {
             for frame in result.frames {
                 dispatch(frame)
                 // What the layer answered inside the frame's calls is served before the next frame is.
-                drainDeferred()
+                drainDeferred(deliverRoom: false)
                 if violation != nil { return }
             }
             if let failure = result.failure { return violate(failure.violation) }
@@ -326,7 +353,7 @@ public final class HciController: HciLinkEvents {
         }
         if owesRoom, outputByteCount <= BluetoothLimits.outboundRoom {
             owesRoom = false
-            layer { $0.outputRoom() }
+            notifyRoom()
         }
     }
 

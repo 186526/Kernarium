@@ -469,9 +469,11 @@ extension HciController {
     @discardableResult
     public func linkACL(handle: UInt16, pdu: [UInt8]) -> Bool {
         // From inside a layer call a PDU is not taken, whatever the output holds, and nothing of it is
-        // kept: the layer keeps it, and is told when the drain ends that it may offer it again.
+        // kept (so it is not one of the calls that wait for the drain): the layer keeps it, and is told
+        // once, when the entry point's drain ends, that it may offer it again.
         if layerDepth > 0 {
-            if countReentry() { roomAfterDrain = true }
+            noteReentry()
+            if notifyingRoom { roomOwedLater = true } else { roomOwed = true }
             return false
         }
         enterCall()
