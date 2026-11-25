@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-// A test-only tool that runs the real Bluetooth controller against a TCP port,
-// where the macOS launcher's `--vsock-forward` reaches the guest HAL's stream
-// (vsock 5561). The radio behind it is empty: no peer is ever heard. It prints
-// one line for each thing the guest does and, at the end, the counters a test
-// judges (violations, unknown opcodes). It is never linked into the
-// application.
+// A test-only tool that runs the real Bluetooth controller and bridge against
+// a TCP port, where the macOS launcher's `--vsock-forward` reaches the guest
+// HAL's stream (vsock 5561). The radio under the bridge is a `ScriptedRadio`:
+// empty unless `--peers` names a file of scripted peripherals, and a test can
+// change that room while it runs through `--commands` (lines on standard
+// input). It prints one line for each thing the guest does to the radio and,
+// at the end, the counters a test judges (violations, unknown opcodes). It is
+// never linked into the application.
 
 import AndariumCore
 import AndariumCoreTestSupport
@@ -16,6 +18,8 @@ private struct Options {
     var host = "127.0.0.1"
     var port: UInt16?
     var seconds = 60
+    var peers: String?
+    var commands = false
 
     init?(_ arguments: [String]) {
         var iterator = arguments.makeIterator()
@@ -24,6 +28,8 @@ private struct Options {
             case "--host": guard let value = iterator.next() else { return nil }; host = value
             case "--port": guard let value = iterator.next(), let port = UInt16(value) else { return nil }; self.port = port
             case "--seconds": guard let value = iterator.next(), let seconds = Int(value), seconds > 0 else { return nil }; self.seconds = seconds
+            case "--peers": guard let value = iterator.next() else { return nil }; peers = value
+            case "--commands": commands = true
             default: return nil
             }
         }
@@ -64,9 +70,39 @@ private func connectStream(host: String, port: UInt16) -> Int32? {
 }
 
 guard let options = Options(Array(CommandLine.arguments.dropFirst())), let port = options.port else {
-    FileHandle.standardError.write(Data("usage: andarium-bluetooth-probe --port <port> [--host <ipv4>] [--seconds <n>]\n".utf8))
+    FileHandle.standardError.write(Data("usage: andarium-bluetooth-probe --port <port> [--host <ipv4>] [--seconds <n>] [--peers <file>] [--commands]\n".utf8))
     exit(2)
 }
+
+private func fail(_ message: String) -> Never {
+    FileHandle.standardError.write(Data("andarium-bluetooth-probe: \(message)\n".utf8))
+    exit(2)
+}
+
+/// The peripherals a peers file describes: `{"peers": [{"kind": "heart-rate" | "box" | "beacon", "name": "..."}]}`.
+/// The key of a peripheral is made from its name, so a run names each one once.
+private func loadPeers(_ path: String) -> [ScriptedPeripheral] {
+    guard let data = FileManager.default.contents(atPath: path),
+        let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+        let entries = root["peers"] as? [[String: Any]]
+    else { fail("cannot read the peers file") }
+    var peripherals: [ScriptedPeripheral] = []
+    for entry in entries {
+        guard let kind = entry["kind"] as? String else { fail("a peer has no kind") }
+        let name = entry["name"] as? String
+        let key = PeerKey(bytes: Array(("probe-" + (name ?? kind)).utf8.prefix(16)))
+        switch kind {
+        case "heart-rate": peripherals.append(.heartRate(key: key, name: name ?? "Heart"))
+        case "box": peripherals.append(.box(key: key, name: name ?? "Box"))
+        case "beacon": peripherals.append(.beacon(key: key, name: name ?? "Beacon"))
+        default: fail("unknown peer kind \(kind)")
+        }
+        if peripherals.dropLast().contains(where: { $0.key == key }) { fail("a peer name is used twice") }
+    }
+    return peripherals
+}
+
+let scriptedPeers = options.peers.map(loadPeers) ?? []
 
 // The deadline of the whole run, and of waiting for the guest's HAL.
 let deadline = now() + UInt64(options.seconds) * BluetoothLimits.nanosecondsPerSecond
@@ -81,15 +117,56 @@ guard let stream = descriptor else {
 }
 say("connected")
 
-let link = ScriptedHciLink()
+private func text(_ address: HciAddress) -> String {
+    address.bytes.reversed().map { String(format: "%02X", $0) }.joined(separator: ":")
+}
+
+private func hex(_ bytes: [UInt8]) -> String {
+    bytes.prefix(16).map { String(format: "%02x", $0) }.joined() + (bytes.count > 16 ? "..." : "")
+}
+
+let radio = ScriptedRadio(clock: now)
+let salt = HciController.systemRandom(32)
+// What the bridge hands to its owner's queue (here one thread): run in the loop below, never inside a call.
+var posted: [() -> Void] = []
+let bridge = BluetoothBridge(radio: radio, salt: salt, clock: now, post: { posted.append($0) })
 let address = HciAddress.randomLocal(using: HciController.systemRandom)
-let controller = HciController(address: address, link: link, clock: now, log: { say("log \($0)") })
-link.events = controller
+let controller = HciController(address: address, link: bridge, clock: now, log: { say("log \($0)") })
+bridge.events = controller
+radio.events = bridge
+for peripheral in scriptedPeers {
+    radio.add(peripheral)
+    say("peer \(peripheral.name ?? "") address \(text(PeerAddress.derive(salt: salt, key: peripheral.key)))")
+}
 controller.streamOpened()
 
 var hostFrames = BluetoothHostFrameReader()
-var lastScanning: Bool?
 var commands = 0
+var commandBuffer: [UInt8] = []
+var commandsOpen = options.commands
+/// The peripherals whose services the `change` command has changed.
+var changed: Set<PeerKey> = []
+
+@MainActor private func peerName(_ key: PeerKey) -> String { radio.peripherals[key]?.name ?? "?" }
+
+/// Says what the bridge asked of the radio since the last call.
+@MainActor func report() {
+    for call in radio.calls {
+        switch call {
+        case .scanning(let on, let duplicates): say("radio scan \(on ? "on" : "off")\(duplicates ? " duplicates" : "")")
+        case .connect(let key): say("radio connect \(peerName(key))")
+        case .cancelConnect(let key): say("radio cancel-connect \(peerName(key))")
+        case .disconnect(let key): say("radio disconnect \(peerName(key))")
+        case .discover(let key): say("radio discover \(peerName(key))")
+        case .read(let key, _): say("radio read \(peerName(key))")
+        case .write(let key, _, let value, let withResponse):
+            say("radio write \(peerName(key)) \(withResponse ? "response" : "command") \(value.count) \(hex(value))")
+        case .setNotify(let key, _, let on): say("radio notify \(peerName(key)) \(on ? "on" : "off")")
+        case .readRSSI(let key): say("radio rssi \(peerName(key))")
+        }
+    }
+    radio.clearCalls()
+}
 
 /// Writes what the controller has for the guest; false when the stream failed.
 @MainActor func flush() -> Bool {
@@ -109,40 +186,110 @@ var commands = 0
     return true
 }
 
-var alive = flush()
+/// Runs what the radio has due, what the bridge posted and what the controller has for the guest, until
+/// nothing moves (bounded). False when the stream failed.
+@MainActor func settle() -> Bool {
+    for _ in 0..<256 {
+        var moved = false
+        radio.run()
+        while !posted.isEmpty {
+            moved = true
+            posted.removeFirst()()
+        }
+        controller.tick()
+        bridge.tick()
+        report()
+        if controller.outputByteCount > 0 {
+            moved = true
+            guard flush() else { return false }
+        }
+        if !moved { break }
+    }
+    return true
+}
+
+/// One line of a command from the test: `change <name>` changes the services of a peripheral (it takes
+/// a characteristic, then loses it again), `lose <name>` takes it out of range and ends its link,
+/// `appear <name>` brings it back.
+@MainActor func run(command line: String) {
+    let words = line.split(separator: " ").map(String.init)
+    guard words.count == 2, let peripheral = scriptedPeers.first(where: { $0.name == words[1] }) else {
+        say("command \(line) unknown")
+        return
+    }
+    switch words[0] {
+    case "change":
+        radio.changeDatabase(peripheral.key) {
+            guard !$0.isEmpty else { return }
+            if changed.remove(peripheral.key) != nil {
+                if !$0[0].characteristics.isEmpty { $0[0].characteristics.removeLast() }
+            } else {
+                changed.insert(peripheral.key)
+                $0[0].characteristics.append(.init(uuid: BluetoothUUID(short: 0x2a99), properties: 0x02, value: [1]))
+            }
+        }
+    case "lose": radio.lose(peripheral.key)
+    case "appear": peripheral.present = true
+    default:
+        say("command \(line) unknown")
+        return
+    }
+    say("command \(line) done")
+}
+
+@MainActor func readCommands() {
+    var chunk = [UInt8](repeating: 0, count: 256)
+    let count = read(0, &chunk, chunk.count)
+    guard count > 0 else {
+        commandsOpen = false
+        return
+    }
+    commandBuffer += chunk[0..<count]
+    // A line without its end is a command that never ends: past a bound it is dropped.
+    while let newline = commandBuffer.firstIndex(of: 10) {
+        run(command: String(decoding: commandBuffer[0..<newline], as: UTF8.self))
+        commandBuffer.removeSubrange(0...newline)
+    }
+    if commandBuffer.count > 1024 { commandBuffer.removeAll() }
+}
+
+var alive = settle()
 var buffer = [UInt8](repeating: 0, count: BluetoothLimits.streamReadBuffer)
 while alive, controller.violation == nil, now() < deadline {
     // One reading of the clock decides both whether to wait and for how long: the deadline may pass
     // between two readings, and the difference of the second from it would then be negative.
     let sampled = now()
-    let wake = min(controller.nextDeadline ?? deadline, deadline)
+    let wake = posted.isEmpty
+        ? min(controller.nextDeadline ?? deadline, bridge.nextDeadline ?? deadline, radio.nextDeadline ?? deadline, deadline) : sampled
     let wait = wake > sampled ? Int32(min((wake - sampled) / BluetoothLimits.nanosecondsPerMillisecond + 1, 1000)) : 0
-    var poller = pollfd(fd: stream, events: Int16(POLLIN), revents: 0)
-    let ready = poll(&poller, 1, wait)
+    var pollers = [pollfd(fd: stream, events: Int16(POLLIN), revents: 0)]
+    if commandsOpen { pollers.append(pollfd(fd: 0, events: Int16(POLLIN), revents: 0)) }
+    let ready = poll(&pollers, nfds_t(pollers.count), wait)
     if ready > 0 {
-        let count = read(stream, &buffer, buffer.count)
-        if count <= 0 {
-            say("guest closed the stream")
-            break
+        if pollers[0].revents != 0 {
+            let count = read(stream, &buffer, buffer.count)
+            if count <= 0 {
+                say("guest closed the stream")
+                break
+            }
+            controller.receive(buffer[0..<count])
         }
-        controller.receive(buffer[0..<count])
+        if pollers.count > 1, pollers[1].revents != 0 { readCommands() }
     }
-    controller.tick()
-    for call in link.calls {
-        if case .scanning(let on) = call, lastScanning != on {
-            lastScanning = on
-            say("scan \(on ? "on" : "off")")
-        }
-    }
-    link.clearCalls()
-    alive = flush()
+    alive = settle()
     commands = controller.counters.commandsAnswered
 }
 controller.streamClosed()
 close(stream)
 let counters = controller.counters
+let bridged = bridge.counters
 say("commands \(commands)")
 say("violations \(counters.totalViolationCloses)")
 say("unknown-opcodes \(counters.unknownCommands)")
 for opcode in counters.unknownOpcodes { say("unknown-opcode 0x\(String(format: "%04x", opcode))") }
+say("advertisements \(bridged.advertisementsHeard)")
+say("att-requests \(bridged.attRequests)")
+say("notifications \(bridged.notificationsSent)")
+say("indications \(bridged.indicationsSent)")
+say("pairing-refused \(bridged.pairingRefused)")
 say("done")
