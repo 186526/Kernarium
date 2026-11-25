@@ -1786,11 +1786,33 @@ def verify_target_files_fixtures(verifier: Path) -> None:
             + "".join(f"    setprop {name} {value}\n"
                       for name, value in tool.BLUETOOTH_STACK_PROPERTIES.items())
         )
+        bluetooth_hal_name = "android.hardware.bluetooth-service.andarium"
+        bluetooth_hal_path = f"VENDOR/bin/hw/{bluetooth_hal_name}"
+        # A filesystem configuration as long as an image's (a short one says nothing of a file it lacks).
+        filesystem_filler = "".join(f"vendor/filler{index} 0 0 644\n" for index in range(150))
         bluetooth_rc_path = "VENDOR/etc/init/android.hardware.bluetooth-service.andarium.rc"
         bluetooth_fragment_path = "VENDOR/etc/vintf/manifest/android.hardware.bluetooth-service.andarium.xml"
         bluetooth_stack_rc_path = "SYSTEM_EXT/etc/init/kernarium_bluetooth.rc"
         bluetooth_feature_path = "VENDOR/etc/permissions/kernarium_bluetooth/android.hardware.bluetooth.xml"
         bluetooth_le_feature_path = "VENDOR/etc/permissions/kernarium_bluetooth/android.hardware.bluetooth_le.xml"
+        bluetooth_settings_path = "VENDOR/etc/permissions/kernarium_bluetooth/kernarium_bluetooth_settings.xml"
+        bluetooth_settings_classes = (
+            "com.android.settings.Settings$ConnectedDeviceDashboardActivity",
+            "com.android.settings.Settings$AdvancedConnectedDeviceActivity",
+            "com.android.settings.Settings$BluetoothDashboardActivity",
+            "com.android.settings.Settings$BluetoothDeviceDetailActivity",
+            "com.android.settings.Settings$PreviouslyConnectedDeviceActivity",
+            "com.android.settings.bluetooth.BluetoothSettings",
+            "com.android.settings.Settings$BluetoothSettingsActivity",
+        )
+
+        def bluetooth_settings_xml(classes=bluetooth_settings_classes, package="com.android.settings",
+                                   enabled="true"):
+            components = "".join(f'<component class="{name}" enabled="{enabled}"/>' for name in classes)
+            return (f'<permissions><component-override package="{package}">{components}'
+                    "</component-override></permissions>").encode()
+
+        good_bluetooth_settings = bluetooth_settings_xml()
         # The gamepad relay: a daemon that init starts with its class, in a domain of its own.
         good_gamepad_rc = (
             "service kernarium_gamepad /vendor/bin/kernarium_gamepad\n"
@@ -3931,6 +3953,7 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                                  '<permissions><feature name="android.hardware.bluetooth"/></permissions>')
                 archive.writestr(bluetooth_le_feature_path,
                                  '<permissions><feature name="android.hardware.bluetooth_le"/></permissions>')
+                archive.writestr(bluetooth_settings_path, good_bluetooth_settings)
                 archive.writestr(display_config_path, good_display_config)
                 archive.writestr(gamepad_binary_path, synthetic_aarch64_elf())
                 archive.writestr(gamepad_rc_path, good_gamepad_rc)
@@ -4112,6 +4135,7 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                             "ro.vendor.hwc.drm.present_fence_not_reliable=true\n",
                         "no-incremental": "",
                         "incremental-off": "ro.incremental.enable=0\n",
+                        "bluetooth-boot": "ro.incremental.enable=1\nro.boot.kernarium.bluetooth=1\n",
                     }.get(vendor_property_variant, "ro.incremental.enable=1\n")
                     # The primary audio HAL's ALSA ring: four periods of one HAL buffer each.
                     + {
@@ -4392,6 +4416,9 @@ def verify_target_files_fixtures(verifier: Path) -> None:
             bluetooth_rc_path: (overlay_root / "bluetooth/android.hardware.bluetooth-service.andarium.rc").read_bytes(),
             bluetooth_fragment_path: (overlay_root / "bluetooth/android.hardware.bluetooth-service.andarium.xml").read_bytes(),
             bluetooth_stack_rc_path: (overlay_root / "tools/kernarium_bluetooth.rc").read_bytes(),
+            bluetooth_settings_path: (overlay_root / "bluetooth/kernarium_bluetooth_settings.xml").read_bytes(),
+            "META/vendor_filesystem_config.txt":
+                (filesystem_filler + f"vendor/bin/hw/{bluetooth_hal_name} 0 2000 755 capabilities=0x0\n").encode(),
         })
         run_tool(verifier, "--target-files", real_bluetooth, *kernel_options, check=True)
         # A recent aapt2 writes a resource that holds one value as a compact entry.
@@ -6708,6 +6735,40 @@ def verify_target_files_fixtures(verifier: Path) -> None:
              "required entries are missing"),
             ("missing-bluetooth-le-feature", {"entries": {bluetooth_le_feature_path: None}},
              "required entries are missing"),
+            ("missing-bluetooth-settings", {"entries": {bluetooth_settings_path: None}},
+             "required entries are missing"),
+            # The Settings pages that need Bluetooth are enabled for a host that offers it by exactly one
+            # override of the Settings package that lists exactly those pages.
+            ("bluetooth-settings-without-the-shortcut-alias", {"entries": {
+                bluetooth_settings_path: bluetooth_settings_xml(bluetooth_settings_classes[:-1])}},
+             "enables exactly"),
+            ("bluetooth-settings-with-the-pairing-page", {"entries": {
+                bluetooth_settings_path: bluetooth_settings_xml(
+                    bluetooth_settings_classes + ("com.android.settings.Settings$BlueToothPairingActivity",))}},
+             "enables exactly"),
+            ("bluetooth-settings-that-disables-a-page", {"entries": {
+                bluetooth_settings_path: bluetooth_settings_xml(enabled="false")}},
+             "enables exactly"),
+            ("bluetooth-settings-for-another-package", {"entries": {
+                bluetooth_settings_path: bluetooth_settings_xml(package="com.example.settings")}},
+             "enables exactly"),
+            ("bluetooth-settings-twice", {"entries": {
+                bluetooth_settings_path: good_bluetooth_settings.replace(
+                    b"</permissions>",
+                    b'<component-override package="com.android.settings"/></permissions>')}},
+             "enables exactly"),
+            ("bluetooth-settings-that-does-not-parse", {"entries": {
+                bluetooth_settings_path: good_bluetooth_settings[:-20]}},
+             "cannot parse"),
+            ("bluetooth-settings-override-in-a-permission-file", {"entries": {
+                "VENDOR/etc/permissions/other_settings.xml": bluetooth_settings_xml()}},
+             "overrides components of com.android.settings"),
+            ("bluetooth-settings-override-in-a-sysconfig-file", {"entries": {
+                "SYSTEM_EXT/etc/sysconfig/other_settings.xml": bluetooth_settings_xml(enabled="false")}},
+             "overrides components of com.android.settings"),
+            ("bluetooth-settings-override-in-a-broken-sysconfig-file", {"entries": {
+                "PRODUCT/etc/sysconfig/other_settings.xml": bluetooth_settings_xml()[:-12]}},
+             "overrides components of com.android.settings"),
             # The inherited product's unavailable-feature file would cancel the features of the directory.
             ("bluetooth-excluded-hardware-file", {"entries": {
                 "VENDOR/etc/permissions/bluetooth_excluded_hardware.xml": b'<permissions><unavailable-feature name="android.hardware.bluetooth"/></permissions>'}},
@@ -6733,7 +6794,7 @@ def verify_target_files_fixtures(verifier: Path) -> None:
              "declared or taken away in the sysconfig file"),
             ("bluetooth-directory-with-another-file", {"entries": {
                 "VENDOR/etc/permissions/kernarium_bluetooth/other.xml": b"<permissions/>"}},
-             "holds the two Bluetooth features alone"),
+             "and the Settings component override alone"),
             ("bluetooth-feature-file-without-its-feature", {"entries": {
                 bluetooth_feature_path: b"<permissions/>"}},
              "is not one <feature"),
@@ -6864,6 +6925,72 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                 "SYSTEM/etc/init/early-bluetooth.rc":
                     b"on early-init\n    setprop ro.boot.kernarium.bluetooth 1\n"}},
              "early-bluetooth.rc sets ro.boot.kernarium.bluetooth"),
+            ("bluetooth-property-in-a-property-file", {"vendor_property_variant": "bluetooth-boot"},
+             "VENDOR/build.prop sets ro.boot.kernarium.bluetooth=1: the launch alone states whether the host offers Bluetooth"),
+            # The HAL binary: a program, runnable by its mode in the image's own filesystem configuration.
+            ("bluetooth-hal-empty", {"entries": {bluetooth_hal_path: b""}}, "is empty or not an ELF file"),
+            ("bluetooth-hal-not-an-elf", {"entries": {bluetooth_hal_path: b"#!/bin/sh\n" + bytes(200)}},
+             "is empty or not an ELF file"),
+            ("bluetooth-hal-wrong-machine", {"entries": {
+                bluetooth_hal_path: synthetic_aarch64_elf(edit=("<H", 18, 62))}},
+             "target ELF is not AArch64"),
+            ("bluetooth-hal-mode-0644", {"entries": {
+                "META/vendor_filesystem_config.txt":
+                    (filesystem_filler + f"vendor/bin/hw/{bluetooth_hal_name} 0 2000 644 capabilities=0x0\n").encode()}},
+             "has mode 0644 in the filesystem configuration, not 0755"),
+            ("bluetooth-hal-without-a-record", {"entries": {
+                "META/vendor_filesystem_config.txt": filesystem_filler.encode()}},
+             "has no record of VENDOR/bin/hw/android.hardware.bluetooth-service.andarium"),
+            # No other init file starts, enables or defines the service, or sets the stack's profiles.
+            ("bluetooth-started-by-another-rc", {"entries": {
+                "VENDOR/etc/init/other.rc": b"on boot\n    start vendor.bluetooth-andarium\n"}},
+             "only the Bluetooth HAL's own boot action starts it"),
+            ("bluetooth-enabled-by-another-rc", {"entries": {
+                "VENDOR/etc/init/other.rc": b"on property:sys.boot_completed=1\n    enable vendor.bluetooth-andarium\n"}},
+             "only the Bluetooth HAL's own boot action starts it"),
+            ("bluetooth-started-by-a-ctl-property", {"entries": {
+                "VENDOR/etc/init/other.rc": b"on boot\n    setprop ctl.start vendor.bluetooth-andarium\n"}},
+             "the stack's profiles are set by SYSTEM_EXT/etc/init/kernarium_bluetooth.rc alone"),
+            ("bluetooth-service-redefined-by-another-rc", {"entries": {
+                "VENDOR/etc/init/other.rc": b"service vendor.bluetooth-andarium /vendor/bin/sh\n    user root\n"}},
+             "defines the Bluetooth HAL's service again"),
+            ("bluetooth-binary-run-by-a-second-service", {"entries": {
+                "VENDOR/etc/init/other.rc":
+                    b"service other_bluetooth /vendor/bin/hw/android.hardware.bluetooth-service.andarium\n    user root\n"}},
+             "defines the Bluetooth HAL's service again"),
+            ("bluetooth-profile-set-by-another-rc", {"entries": {
+                "VENDOR/etc/init/other.rc": b"on boot\n    setprop bluetooth.profile.a2dp.source.enabled true\n"}},
+             "the stack's profiles are set by SYSTEM_EXT/etc/init/kernarium_bluetooth.rc alone"),
+            ("bluetooth-vendor-capabilities-set-by-another-rc", {"entries": {
+                "SYSTEM/etc/init/other.rc": b"on boot\n    setprop bluetooth.core.le.vendor_capabilities.enabled true\n"}},
+             "the stack's profiles are set by SYSTEM_EXT/etc/init/kernarium_bluetooth.rc alone"),
+            # The service block has the five options and no others.
+            ("bluetooth-service-with-a-seclabel", {"entries": {
+                bluetooth_rc_path: good_bluetooth_rc.replace("    disabled\n", "    disabled\n    seclabel u:r:su:s0\n").encode()}},
+             "must have exactly the options"),
+            ("bluetooth-service-with-capabilities", {"entries": {
+                bluetooth_rc_path: good_bluetooth_rc.replace("    disabled\n", "    disabled\n    capabilities NET_ADMIN\n").encode()}},
+             "must have exactly the options"),
+            ("bluetooth-service-with-a-second-class", {"entries": {
+                bluetooth_rc_path: good_bluetooth_rc.replace("    disabled\n", "    disabled\n    class main\n").encode()}},
+             "must have exactly the options"),
+            ("bluetooth-service-with-a-repeated-option", {"entries": {
+                bluetooth_rc_path: good_bluetooth_rc.replace("    disabled\n", "    disabled\n    user bluetooth\n").encode()}},
+             "must have exactly the options"),
+            # SystemConfig applies a feature as it reads it and only logs a later error.
+            ("bluetooth-feature-in-a-truncated-sysconfig-file", {"entries": {
+                "VENDOR/etc/sysconfig/bluetooth.xml":
+                    b'<config><feature name="android.hardware.bluetooth_le"/><feature name="'}},
+             "does not parse"),
+            # An APEX's permission files are read for features too.
+            ("bluetooth-feature-in-an-apex", {"entries": {
+                "SYSTEM/apex/com.android.bt.apex": synthetic_apex(
+                    content=b'<permissions><feature name="android.hardware.bluetooth"/></permissions>')}},
+             "declares a Bluetooth feature"),
+            ("bluetooth-unavailable-feature-in-an-apex", {"entries": {
+                "SYSTEM/apex/com.android.bt.apex": synthetic_apex(
+                    content=b"<permissions>\n<unavailable-feature name='android.hardware.bluetooth_le'/>")}},
+             "declares a Bluetooth feature"),
             ("services-jar-without-the-bluetooth-property", {"services_jar_variant": "no-bluetooth-marker"},
              "lacks the SystemConfig topic that reads the Bluetooth features for a host that offers Bluetooth"),
             ("services-jar-without-the-bluetooth-directory", {"services_jar_variant": "no-bluetooth-directory-marker"},
@@ -10654,6 +10781,7 @@ def verify_package_assertions(android_root: Path) -> None:
         "android.hardware.thermal-service.andarium",
         "android.hardware.bluetooth-service.andarium",
         "kernarium_bluetooth.rc",
+        "kernarium_bluetooth_settings.xml",
         "kernarium_gamepad",
         "com.android.hardware.cas",
         "libclearkeycasplugin",

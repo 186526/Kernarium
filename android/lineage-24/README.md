@@ -481,11 +481,12 @@ host against a booted release; its probe app is
 
 A guest has Bluetooth only when the host application shares a Bluetooth LE
 controller: the launch passes `androidboot.kernarium.bluetooth=1`
-(`ro.boot.kernarium.bluetooth` in the guest). Without it the same image starts
-no Bluetooth: no feature is declared, the system server starts no Bluetooth
-service, no HAL runs and Settings shows no Bluetooth page. With it the guest has
-Bluetooth LE as a central, and nothing else; the controller refuses pairing and
-carries no classic Bluetooth, audio, SCO or ISO data.
+(`ro.boot.kernarium.bluetooth` in the guest; every reader tests for the literal
+`1`). Without it the same image starts no Bluetooth: no feature is declared, the
+system server starts no Bluetooth service, no HAL runs and Settings shows no
+Bluetooth page. With it the guest has Bluetooth LE as a central, and nothing
+else; the controller refuses pairing and carries no classic Bluetooth, audio,
+SCO or ISO data.
 
 The stack is the stock `com.android.bt` APEX over `overlay/bluetooth/`, the
 vendor AIDL HAL `android.hardware.bluetooth.IBluetoothHci/default`. The vendor
@@ -494,11 +495,15 @@ declared cannot register; init starts it only with the property. The HAL
 listens on vsock port 5561, accepts only host CID 2 and holds one stream: the
 host application is the controller, and the HAL carries the stack's HCI
 commands and ACL data to it and its events and ACL data back, in order, with no
-queue. A write that has not gone whole in a second, a bad hello, a frame outside
-the wire and no hello within five seconds end the stream, and the HAL exits
-when the stream ends while a stack is open, which init restarts. Thirty seconds
-without the host's READY after the stack's `initialize` is a hardware
-initialization error.
+queue. A write that has not gone whole in a second, a bad or late hello and a
+frame outside the wire end the stream, and the HAL exits when the stream ends
+while a stack is open, which init restarts. It exits too, unregistered, when its
+link cannot be made or its link thread cannot go on. A second host connection
+is turned away while the first is live. Sixteen seconds without the host's
+READY, counted from the stack's `initialize`, are a hardware initialization
+error and end the stream as well, so that a late READY is never taken for the
+answer to the next OPEN; the stack's own wait is 24 seconds from six vCPUs and
+40 below, and the host's stream is back within nine seconds of a loss.
 `overlay/bluetooth/bluetooth_wire.hpp` and
 `Andarium/AndariumCore/Sources/AndariumCore/Bluetooth/BluetoothWire.swift` own
 the wire format, which the golden frames in `tests/unit/andarium/fixtures` pin,
@@ -509,12 +514,14 @@ the vendor's `permissions/kernarium_bluetooth/` directory, which the
 `SystemConfig` topic of route `p0007` reads only with the property; no other
 file declares either, and the inherited `bluetooth_excluded_hardware.xml` is
 not installed. The platform init script `kernarium_bluetooth.rc` sets the
-stack's profile properties on the same property: only GATT is enabled. Route
-`p0009` enables the Connected devices and Bluetooth pages, as stock does by the
-feature, exactly when the device has Bluetooth LE (the tile rule when Settings
-starts, and a receiver at boot completed, because a component's state outlives a
-boot); the pairing, device picker, hearing, audio sharing and media output
-pages, the Bluetooth developer page and the "Pair new device" rows stay
+stack's profile properties on the same property, in `early-init`: only GATT is
+enabled. Route `p0009` disables the Connected devices and Bluetooth pages and
+their two shortcut aliases in Settings' manifest, and the component override
+`kernarium_bluetooth_settings.xml` of the same directory enables them while the
+packages are scanned, for a boot with the property alone. Nothing writes their
+component state, so none outlives a boot and the first query of each boot sees
+that boot's pages; the pairing, device picker, hearing, audio sharing and media
+output pages, the Bluetooth developer page and the "Pair new device" rows stay
 unavailable. A release names `bluetooth` in its `android.boot_options` only
 when its image carries the HAL, and `verify-target-files.py` checks all of the
 above.

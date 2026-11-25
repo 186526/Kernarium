@@ -29,3 +29,15 @@ cc_binary {
     ],
     cflags: ["-Wall", "-Wextra", "-Werror"],
 }
+
+// The Settings pages of a host that offers Bluetooth (kernarium_bluetooth_settings.xml): a
+// component override that SystemConfig reads from the Bluetooth permission directory, which a
+// boot without the host's controller does not read. The file keeps its .xml name, which the
+// system configuration reads.
+prebuilt_etc {
+    name: "kernarium_bluetooth_settings.xml",
+    src: "kernarium_bluetooth_settings.xml",
+    filename_from_src: true,
+    sub_dir: "permissions/kernarium_bluetooth",
+    vendor: true,
+}
