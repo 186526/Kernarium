@@ -26,7 +26,10 @@ public final class HciController: HciLinkEvents {
     /// The company it reports: the specification's "not assigned" value.
     public static let company: UInt16 = 0xffff
 
-    static let lmpFeatures: UInt64 = 1 << 38
+    /// LMP features page 0: LE Supported (Controller), bit 38, and Secure Simple
+    /// Pairing (Controller Support), bit 51. The stack asserts the second at
+    /// every start, whatever the controller does with pairing.
+    static let lmpFeatures: UInt64 = 1 << 38 | 1 << 51
     static let leFeatures: UInt64 = 0x01
     static let leStates: UInt64 = 0x0000_03ff_ffff_ffff
     static let bredrBufferLength: UInt16 = 1021

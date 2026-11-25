@@ -33,7 +33,7 @@ struct BluetoothHciCommandTests {
         #expect(commands[0].returned.count == 65)
         #expect(rig.command(0x2003) == [complete(0x2003, [0, 1, 0, 0, 0, 0, 0, 0, 0])])
         #expect(rig.command(0x201c) == [complete(0x201c, [0, 0xff, 0xff, 0xff, 0xff, 0xff, 0x03, 0, 0])])
-        #expect(rig.command(0x1004, [0]) == [complete(0x1004, [0, 0, 2, 0, 0, 0, 0, 0x40, 0, 0, 0])])
+        #expect(rig.command(0x1004, [0]) == [complete(0x1004, [0, 0, 2, 0, 0, 0, 0, 0x40, 0, 0x08, 0])])
         #expect(rig.command(0x1004, [1]) == [complete(0x1004, [0, 1, 2, 2, 0, 0, 0, 0, 0, 0, 0])])
         #expect(rig.command(0x1004, [2]) == [complete(0x1004, [0, 2, 2, 0, 0, 0, 0, 0, 0, 0, 0])])
         #expect(rig.command(0x1004, [3]) == [complete(0x1004, [0x12, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])])
@@ -63,9 +63,24 @@ struct BluetoothHciCommandTests {
         #expect(rig.answer(0x0c6d, [2, 0])?.status == 0x12)
     }
 
-    @Test func theLEFeaturesNameEncryptionOnlyAndTheLMPFeaturesLEOnly() {
+    @Test func page0OfTheFeaturesIsExactlyLESupportedAndSecureSimplePairing() {
+        // The stack asserts Secure Simple Pairing (page 0 bit 51) every time it starts, and BR/EDR Not Supported
+        // (bit 5 of byte 4) stays clear.
+        let rig = BluetoothRig()
+        let page0 = rig.command(0x1004, [0])[0].returned
+        let features = (0..<8).reduce(UInt64(0)) { $0 | UInt64(page0[3 + $1]) << UInt64(8 * $1) }
+        #expect(features == (1 << 38) | (1 << 51))
+        #expect(features & (1 << 37) == 0)
+        let legacy = rig.command(0x1003)[0].returned
+        #expect(Array(legacy.dropFirst()) == Array(page0[3...]))
+        // Nothing else of B1 moved: pages 1 and 2, the LE features.
+        #expect(rig.command(0x1004, [2])[0].returned == [0, 2, 2, 0, 0, 0, 0, 0, 0, 0, 0])
+        #expect(rig.command(0x2003)[0].returned == [0, 1, 0, 0, 0, 0, 0, 0, 0])
+    }
+
+    @Test func theLEFeaturesNameEncryptionOnlyAndTheLMPFeaturesLEAndSecureSimplePairingOnly() {
         #expect(HciController.leFeatures == 1)
-        #expect(HciController.lmpFeatures == 1 << 38)
+        #expect(HciController.lmpFeatures == 1 << 38 | 1 << 51)
         #expect(HciController.leStates == 0x0000_03ff_ffff_ffff)
         #expect(HciController.version == 0x09)
         #expect(HciController.company == 0xffff)
@@ -163,8 +178,8 @@ struct BluetoothHciCommandTests {
             (0x0c7a, [0], complete(0x0c7a, [0])),
             (0x1001, [], complete(0x1001, [0, 9, 0, 0, 9, 0xff, 0xff, 0, 0])),
             (0x1002, [], complete(0x1002, [0] + HciCommandTable.supportedBitmap)),
-            (0x1003, [], complete(0x1003, [0, 0, 0, 0, 0, 0x40, 0, 0, 0])),
-            (0x1004, [0], complete(0x1004, [0, 0, 2, 0, 0, 0, 0, 0x40, 0, 0, 0])),
+            (0x1003, [], complete(0x1003, [0, 0, 0, 0, 0, 0x40, 0, 0x08, 0])),
+            (0x1004, [0], complete(0x1004, [0, 0, 2, 0, 0, 0, 0, 0x40, 0, 0x08, 0])),
             (0x1005, [], complete(0x1005, [0, 0xfd, 3, 0, 4, 0, 0, 0])),
             (0x1009, [], complete(0x1009, [0] + BluetoothRig.localAddress.bytes)),
             (0x1405, [1, 0], complete(0x1405, [0x02, 1, 0, 0])),
