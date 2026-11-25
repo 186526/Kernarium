@@ -2615,3 +2615,56 @@ struct PauseMediaFinalDeadlineTests {
         #expect(rig.controller.phase == .media)
     }
 }
+
+// MARK: A stream that is started and handed nothing
+
+/// A player says "playing" while its PCM stream drained: the stream stays
+/// STARTED and no period reaches the output. The runtime counts that time
+/// toward the 60 s silence tally and publishes SILENT, which ends what
+/// qualifies for the keep whatever the session says.
+@MainActor
+struct PauseMediaDrainedStreamTests {
+    @Test func aSessionThatSaysPlayingWhileTheStreamIsSilentIsPausedAfterTheGrace() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        #expect(rig.controller.phase == .media)
+        // The stream is started and given nothing; Android says "playing" at
+        // every read and the output is not yet reported silent.
+        rig.timers.advance(by: 55)
+        #expect(rig.controller.phase == .media)
+        rig.clearCalls()
+        // The runtime publishes SILENT, with the stream still STARTED.
+        rig.controller.audioEvent(.silence)
+        rig.timers.advance(by: 9)
+        #expect(rig.controller.phase == .media, "the grace ended early")
+        rig.timers.advance(by: 2)
+        #expect(rig.controller.phase == .paused)
+        #expect(rig.calls.contains("quiesce(media ended,wait)"))
+        // The readings go on saying "playing": nothing qualifies again until
+        // sound is reported.
+        rig.timers.advance(by: 60)
+        #expect(rig.controller.phase == .paused)
+    }
+
+    @Test func aSilentOutputIsNotKeptAtTheEdgeWhateverTheSessionSays() throws {
+        let rig = try Rig()
+        rig.play()
+        rig.controller.audioEvent(.silence)
+        rig.timers.advance(by: 20)
+        rig.clearCalls()
+        rig.controller.didEnterBackground()
+        #expect(rig.controller.phase == .paused)
+        #expect(rig.calls.contains("quiesce(background,wait)"))
+    }
+
+    @Test func soundThatComesAfterTheSilenceInsideTheGraceKeepsTheGuest() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.timers.advance(by: 55)
+        rig.controller.audioEvent(.silence)
+        rig.timers.advance(by: 5)
+        rig.controller.audioEvent(.sound)
+        rig.timers.advance(by: 30)
+        #expect(rig.controller.phase == .media)
+    }
+}

@@ -686,7 +686,12 @@ address space holds, so this is a fallback.
   sound has no media session behind it (a game) is paused at the edge. The
   output's state comes from the runtime's audio-activity query, and iOS's
   interruptions and route loss from the application's own observers
-  (`AudioActivityBridge`, `AudioSessionObserver`). What the guest says of its
+  (`AudioActivityBridge`, `AudioSessionObserver`). A session that says
+  "playing" while its stream is started and handed nothing stops qualifying when
+  the runtime publishes SILENT, about 60 s after the last audible period. Two
+  limits stand: periods a sink discards while the output is unavailable still
+  count as sound, and the tally is guest-wide, so another app's sound can stand
+  in for a silent player. What the guest says of its
   media (title, artist, album, artwork, durations) reaches iOS only through the
   sanitiser and the bounds of `AndariumCore` (`MediaText`, `MediaSession`).
   The passthrough is offered only where the image carries the media reader tool
