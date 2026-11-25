@@ -77,16 +77,13 @@ extension HciController {
     }
 
     /// An address was heard: its time is kept (for the order of a procedure's
-    /// candidates, whether or not it is on the accept list), and a pending
-    /// connect to it that could not reach it yet is asked again.
+    /// candidates, whether or not it is on the accept list), and a candidate
+    /// the layer did not know is asked again, now that it may.
     private func noteSighting(_ address: HciAddress) {
         sightings.note(address)
-        if let candidate = state.pending?.candidates.first(where: { $0.address == address }) {
-            switch candidate.state {
-            case .untried, .unknown: attempt(address)
-            default: break
-            }
-        }
+        guard state.pending?.candidates.first(where: { $0.address == address })?.state == .unknown else { return }
+        setCandidate(address, .untried)
+        fillSlots()
     }
 
     // MARK: Connecting
@@ -108,27 +105,15 @@ extension HciController {
         // A status that did not fit closed the stream and reset the layer: nothing is started after it.
         guard violation == nil else { return }
         // At the limit the procedure stays open all the same: the radio is not asked, no completion is
-        // made, and the attempts begin when a link ends (`resumeCandidates`). A completion of the
+        // made, and the attempts begin when a link ends (`fillSlots`). A completion of the
         // controller's own would make the stack arm the connect again at once, without end.
-        var addresses = [peer]
-        if policy == 1 {
-            // The most recently heard first, then the ones never heard in the order of the list; each is
-            // connected to at most once.
-            let linked = Set(state.links.values.map(\.address))
-            addresses = state.acceptList.filter { !linked.contains($0) }
-                .enumerated().sorted {
-                    let left = sightings.rank($0.element) ?? 0, right = sightings.rank($1.element) ?? 0
-                    return left != right ? left > right : $0.offset < $1.offset
-                }.map(\.element)
-        }
-        state.pending = HciPendingConnection(
-            policy: policy, interval: maximum, latency: latency, timeout: timeout,
-            candidates: addresses.map { .init(address: $0, state: .untried, attempt: nil, failures: 0) })
+        state.pending = HciPendingConnection(policy: policy, interval: maximum, latency: latency, timeout: timeout, candidates: [])
+        if policy == 0 { state.pending?.candidates = [.init(address: peer, state: .untried, attempt: nil, failures: 0)] }
         // The layer learns what the procedure wants: the accept list, or the one peer.
         state.wanted = policy == 1 ? state.acceptList : [peer]
         let wanted = state.wanted
         layer { $0.setWanted(wanted) }
-        for address in addresses { attempt(address) }
+        fillSlots()
     }
 
     /// The procedure no longer wants anything: the layer is told.
@@ -165,39 +150,68 @@ extension HciController {
         state.pending?.candidates.filter { $0.state == .active }.count ?? 0
     }
 
-    /// Asks the layer below to connect a peer of the pending procedure: at once,
-    /// unless `pendingConnects` are already asked for or the guest just
-    /// disconnected the peer. The peer the layer does not know waits to be heard.
-    func attempt(_ address: HciAddress) {
-        guard let candidate = state.pending?.candidates.first(where: { $0.address == address }) else { return }
-        if candidate.state == .active { return }
-        guard activeCandidates < BluetoothLimits.pendingConnects, state.links.count < BluetoothLimits.links else {
-            return setCandidate(address, .untried)
+    /// A policy-1 procedure's candidates are the accept list's entries that
+    /// are not linked, as of now: an entry whose link has ended since the
+    /// procedure began joins them.
+    private func refreshCandidates() {
+        guard let pending = state.pending, pending.policy == 1 else { return }
+        let linked = Set(state.links.values.map(\.address))
+        let known = Set(pending.candidates.map(\.address))
+        for entry in state.acceptList where !known.contains(entry) && !linked.contains(entry) {
+            state.pending?.candidates.append(.init(address: entry, state: .untried, attempt: nil, failures: 0))
         }
+    }
+
+    /// Whether `left` is asked before `right`: a candidate that failed before
+    /// (its retry is due) first, then the most recently heard, then the ones
+    /// never heard in the order of the accept list.
+    private func isAskedBefore(_ left: HciPendingConnection.Candidate, _ right: HciPendingConnection.Candidate) -> Bool {
+        if (left.failures > 0) != (right.failures > 0) { return left.failures > 0 }
+        let heardLeft = sightings.rank(left.address) ?? 0, heardRight = sightings.rank(right.address) ?? 0
+        if heardLeft != heardRight { return heardLeft > heardRight }
+        let listed = { (candidate: HciPendingConnection.Candidate) in
+            self.state.acceptList.firstIndex(of: candidate.address) ?? Int.max
+        }
+        return listed(left) < listed(right)
+    }
+
+    /// Asks the layer below for the candidates that wait for a slot, while there
+    /// is one: fewer than `links` links and than `pendingConnects` radio connects.
+    /// The candidates are chosen as of now, in the order of now (what was heard
+    /// since the procedure began, and the entries whose links ended, count).
+    func fillSlots() {
+        refreshCandidates()
+        while violation == nil, let pending = state.pending, state.links.count < BluetoothLimits.links,
+            activeCandidates < BluetoothLimits.pendingConnects,
+            let next = pending.candidates.filter({ $0.state == .untried }).min(by: isAskedBefore)
+        {
+            ask(next.address)
+            // It left the queue (it is active, unknown or held off), or the procedure ended: never asked twice.
+            if state.pending?.candidates.first(where: { $0.address == next.address })?.state == .untried { break }
+        }
+    }
+
+    /// Asks the layer below to connect a candidate that has a slot: at once,
+    /// unless the guest just disconnected the peer. A peer the layer does not
+    /// know is not asked about again until it is heard.
+    private func ask(_ address: HciAddress) {
         if let until = heldOffUntil(address) { return setCandidate(address, .waiting(until)) }
         guard let token = newAttempt() else { return violate(.seamFault) }
         setCandidate(address, .active, attempt: token)
         let known = layer { $0.connect(address, attempt: token) } ?? false
-        if !known {
-            // The layer holds no attempt for a peer it does not know: it is attempted when heard.
+        // The layer holds no attempt for a peer it does not know: it is asked when heard.
+        if !known, state.pending?.candidates.first(where: { $0.address == address })?.state == .active {
             setCandidate(address, .unknown)
-            // The slot is free for a peer that was not asked yet.
-            if let next = state.pending?.candidates.first(where: { $0.state == .untried }) { attempt(next.address) }
         }
     }
 
-    /// A link ended: the candidates that waited for a free link or a free slot
-    /// are asked now, in order.
-    func resumeCandidates() {
-        guard state.links.count < BluetoothLimits.links else { return }
-        for candidate in state.pending?.candidates ?? [] where candidate.state == .untried { attempt(candidate.address) }
-    }
-
+    /// The candidates whose wait is over are queued for a slot.
     func startDuePending(now: UInt64) {
         guard let pending = state.pending else { return }
         for candidate in pending.candidates {
-            if case .waiting(let until) = candidate.state, now >= until { attempt(candidate.address) }
+            if case .waiting(let until) = candidate.state, now >= until { setCandidate(candidate.address, .untried) }
         }
+        fillSlots()
     }
 
     /// When a peer may be connected again, if it is held off now. A peer with
@@ -271,7 +285,8 @@ extension HciController {
             return finishPending(status: 0x3e, peer: address)
         }
         setCandidate(address, .waiting(clock() &+ BluetoothLimits.connectRetryDelays[failures - 1]))
-        if let next = state.pending?.candidates.first(where: { $0.state == .untried }) { self.attempt(next.address) }
+        // Its slot passes to the next candidate in line.
+        fillSlots()
     }
 
     /// Ends the pending procedure with a status, and cancels its radio connects.
@@ -320,7 +335,7 @@ extension HciController {
         guard ready, violation == nil, removeLink(handle) != nil else { return }
         counters.linksEndedByRadio += 1
         emit(HciEvents.disconnectionComplete(handle: handle, reason: reason))
-        if violation == nil { resumeCandidates() }
+        if violation == nil { fillSlots() }
     }
 
     public func linkRSSI(handle: UInt16, rssi: Int8) {

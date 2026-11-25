@@ -235,6 +235,89 @@ struct BluetoothHciLinkTests {
         #expect(rig.connected(peer) == 1)
     }
 
+    /// The peers the layer was asked to connect, in order.
+    private func asked(_ rig: BluetoothRig) -> [HciAddress] {
+        rig.layerCalls.compactMap { call -> HciAddress? in
+            if case .connect(let address, _) = call { return address }
+            return nil
+        }
+    }
+
+    @Test func twoPeersTheLayerDoesNotKnowAreEachAskedOnceBeforeAnySighting() {
+        let rig = rig()
+        let a = BluetoothRig.peer(1), b = BluetoothRig.peer(2)
+        for peer in [a, b] { rig.command(0x2011, BluetoothRig.acceptEntry(peer)) }
+        rig.link.clearCalls()
+        rig.command(0x200d, BluetoothRig.createConnection(peer: BluetoothRig.peer(99), policy: 1))
+        #expect(rig.link.calls == [.setWanted([a, b]), .connect(a, known: false), .connect(b, known: false)])
+        // Time passing asks nothing; a sighting asks that peer, once.
+        rig.advance(milliseconds: 5000)
+        #expect(asked(rig) == [a, b])
+        rig.link.knownPeers.insert(b)
+        rig.controller.linkAdvertisement(HciAdvertisingReport(address: b, connectable: true, data: []))
+        #expect(asked(rig) == [a, b, b])
+        #expect(rig.link.lastAttempt(for: b) != nil)
+    }
+
+    @Test func aPeerHeardAfterCreateIsAskedFirstWhenALinkFreesASlot() {
+        let rig = rig()
+        for number in 1...4 { #expect(rig.connect(BluetoothRig.peer(number)) == UInt16(number)) }
+        let waiting = (5...13).map { BluetoothRig.peer($0) }
+        for peer in waiting {
+            rig.command(0x2011, BluetoothRig.acceptEntry(peer))
+            rig.link.knownPeers.insert(peer)
+        }
+        rig.command(0x200d, BluetoothRig.createConnection(peer: BluetoothRig.peer(99), policy: 1))
+        // At four links nothing is asked; the ninth is heard (and so is the sixth, earlier) while the procedure waits.
+        for peer in [waiting[1], waiting[8]] {
+            rig.controller.linkAdvertisement(HciAdvertisingReport(address: peer, connectable: true, data: []))
+        }
+        rig.link.clearCalls()
+        rig.controller.linkDisconnected(handle: 1, reason: 0x08)
+        // The eight asked are the most recently heard first, then the ones never heard in list order.
+        let expected = [waiting[8], waiting[1]] + [waiting[0]] + waiting[2...6]
+        #expect(asked(rig) == expected)
+        #expect(!asked(rig).contains(waiting[7]))
+    }
+
+    @Test func aPeerThatWasLinkedWhenTheProcedureBeganIsAskedWhenItsLinkEnds() {
+        for guestEnds in [false, true] {
+            let rig = rig()
+            let peer = BluetoothRig.peer(1)
+            let handle = rig.connect(peer)!
+            rig.command(0x2011, BluetoothRig.acceptEntry(peer))
+            rig.link.clearCalls()
+            rig.command(0x200d, BluetoothRig.createConnection(peer: BluetoothRig.peer(99), policy: 1))
+            #expect(rig.link.calls == [.setWanted([peer])])
+            if guestEnds {
+                rig.command(0x0406, HciEvents.le16(handle) + [0x13])
+                // The guest just disconnected it: a second's wait first.
+                #expect(asked(rig).isEmpty)
+                rig.advance(milliseconds: 999)
+                #expect(asked(rig).isEmpty)
+                rig.advance(milliseconds: 1)
+            } else {
+                rig.controller.linkDisconnected(handle: handle, reason: 0x08)
+            }
+            #expect(asked(rig) == [peer], "guest \(guestEnds)")
+            #expect(rig.connected(peer) == 2, "guest \(guestEnds)")
+        }
+        // A peer the layer lost when the link ended is asked when it is next heard.
+        let rig = rig()
+        let peer = BluetoothRig.peer(1)
+        let handle = rig.connect(peer)!
+        rig.command(0x2011, BluetoothRig.acceptEntry(peer))
+        rig.command(0x200d, BluetoothRig.createConnection(peer: BluetoothRig.peer(99), policy: 1))
+        rig.link.knownPeers.remove(peer)
+        rig.link.clearCalls()
+        rig.controller.linkDisconnected(handle: handle, reason: 0x08)
+        #expect(rig.layerCalls == [.connect(peer, known: false)])
+        rig.link.knownPeers.insert(peer)
+        rig.controller.linkAdvertisement(HciAdvertisingReport(address: peer, connectable: true, data: []))
+        #expect(asked(rig) == [peer, peer])
+        #expect(rig.connected(peer) == 2)
+    }
+
     // MARK: The accept list
 
     @Test func aConnectThroughTheAcceptListAsksTheMostRecentlyHeardFirst() {
