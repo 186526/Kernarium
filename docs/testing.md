@@ -780,8 +780,10 @@ optimised: `swift test -c release -Xswiftc -enable-testing`); `FoldLayoutTests`
 the cover's guest once its camera is told. `EdgesRuntimeTests` (hosted) run
 `EdgesRuntime` over a guest shell that answers as the helper does: the first
 exchange and what the layout does at each point, the one follow-up, a restart
-during an exchange, a return to the foreground, a burst of changes, a failure and
-its notice, a release with no helper and the end of a run, a trigger while the
+during an exchange and a boot begun in the turn of another, a return to the
+foreground, a burst of changes and a change undone inside the settle, what the
+link was told against what was merely seen, a failure and its notice, a release
+with no helper and the end of a run (no shell call after it), a trigger while the
 readings disagree, and the folding phone's cover and inner display.
 `HousingTableDriftTests` (hosted,
 `TEST_RUNNER_ANDARIUM_HOUSING_DRIFT=1`) read the Mac's CoreSimulator device
