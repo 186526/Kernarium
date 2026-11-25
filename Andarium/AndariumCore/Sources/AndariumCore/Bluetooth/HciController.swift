@@ -55,6 +55,9 @@ public final class HciController: HciLinkEvents {
     var state = HciControllerState()
     /// Peers the guest disconnected, and when they may be connected again.
     var heldOff: [(address: HciAddress, until: UInt64)] = []
+    /// Until when a peer without an entry in `heldOff` is held off, because an
+    /// entry that had not expired was evicted for room.
+    var holdOffFloor: UInt64 = 0
     var nextHandle: UInt16 = 1
 
     /// `address` is the controller's own, from the guest's identity. `clock` is

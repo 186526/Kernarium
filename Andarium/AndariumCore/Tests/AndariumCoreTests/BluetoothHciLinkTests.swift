@@ -215,6 +215,62 @@ struct BluetoothHciLinkTests {
         #expect(rig.controller.memoryUse < BluetoothLimits.memoryCeiling)
     }
 
+    @Test func aPeerEvictedFromTheFullHoldOffTableStillWaitsOutItsSecond() {
+        let rig = rig()
+        let second = BluetoothLimits.nanosecondsPerMillisecond * 1000
+        var firstDisconnect: UInt64 = 0
+        // One more disconnect than the table holds, a millisecond apart: peer 1's entry goes for room.
+        for number in 1...(BluetoothLimits.disconnectedPeers + 1) {
+            rig.advance(milliseconds: 1)
+            rig.controller.holdOff(BluetoothRig.peer(number))
+            if number == 1 { firstDisconnect = rig.now }
+        }
+        #expect(rig.controller.heldOff.count == BluetoothLimits.disconnectedPeers)
+        let first = BluetoothRig.peer(1)
+        rig.link.knownPeers.insert(first)
+        rig.link.clearCalls()
+        rig.command(0x200d, BluetoothRig.createConnection(peer: first))
+        #expect(rig.link.calls.isEmpty)
+        #expect(rig.controller.nextDeadline == firstDisconnect + second)
+        rig.now = firstDisconnect + second - BluetoothLimits.nanosecondsPerMillisecond
+        rig.controller.tick()
+        #expect(rig.link.calls.isEmpty)
+        rig.advance(milliseconds: 1)
+        #expect(rig.link.calls == [.connect(first, known: true)])
+    }
+
+    @Test func aPeerWithNoEntryWaitsForTheEvictedSecondAndOnlyForIt() {
+        let rig = rig()
+        for number in 1...(BluetoothLimits.disconnectedPeers + 1) {
+            rig.advance(milliseconds: 1)
+            rig.controller.holdOff(BluetoothRig.peer(number))
+        }
+        let stranger = BluetoothRig.peer(100)
+        rig.link.knownPeers.insert(stranger)
+        rig.link.clearCalls()
+        rig.command(0x200d, BluetoothRig.createConnection(peer: stranger))
+        #expect(rig.link.calls.isEmpty)
+        rig.advance(milliseconds: 1000)
+        #expect(rig.link.calls == [.connect(stranger, known: true)])
+        rig.command(0x200e)
+        rig.link.clearCalls()
+        rig.command(0x200d, BluetoothRig.createConnection(peer: stranger))
+        #expect(rig.link.calls == [.connect(stranger, known: true)])
+    }
+
+    @Test func aTableThatNeverFillsHoldsOnlyTheDisconnectedPeers() {
+        let rig = rig()
+        for number in 1...BluetoothLimits.disconnectedPeers {
+            rig.advance(milliseconds: 1)
+            rig.controller.holdOff(BluetoothRig.peer(number))
+        }
+        let stranger = BluetoothRig.peer(100)
+        rig.link.knownPeers.insert(stranger)
+        rig.link.clearCalls()
+        rig.command(0x200d, BluetoothRig.createConnection(peer: stranger))
+        #expect(rig.link.calls == [.connect(stranger, known: true)])
+    }
+
     // MARK: Links
 
     @Test func theGuestDisconnectsALinkAndNoLateEventFollows() {

@@ -151,16 +151,27 @@ extension HciController {
         }
     }
 
+    /// When a peer may be connected again, if it is held off now. A peer with
+    /// an entry waits for its own; any other waits for `holdOffFloor`.
     private func heldOffUntil(_ address: HciAddress) -> UInt64? {
         let now = clock()
         heldOff.removeAll { $0.until <= now }
-        return heldOff.first { $0.address == address }?.until
+        let until = max(heldOff.first { $0.address == address }?.until ?? 0, holdOffFloor)
+        return until > now ? until : nil
     }
 
+    /// The peer was disconnected by the guest and is not connected again for a
+    /// second. The table holds `disconnectedPeers` entries: when a live one must
+    /// go for room, its end becomes `holdOffFloor`, which holds every peer
+    /// without an entry until then. A peer never connects early; at worst
+    /// another peer waits up to one second, and only while the table is full of
+    /// disconnects less than a second old.
     func holdOff(_ address: HciAddress) {
         let now = clock()
         heldOff.removeAll { $0.until <= now || $0.address == address }
-        if heldOff.count >= BluetoothLimits.disconnectedPeers { heldOff.removeFirst() }
+        if heldOff.count >= BluetoothLimits.disconnectedPeers {
+            holdOffFloor = max(holdOffFloor, heldOff.removeFirst().until)
+        }
         heldOff.append((address, now &+ BluetoothLimits.reconnectHoldOff))
     }
 
