@@ -4384,6 +4384,16 @@ def verify_target_files_fixtures(verifier: Path) -> None:
         good = root / "good.zip"
         write_fixture(good)
         run_tool(verifier, "--target-files", good, *kernel_options, check=True)
+        # The Bluetooth files the overlay really installs, with their comments and layout, are what the
+        # verifier accepts: the texts above are minimal, and the cases below change them.
+        overlay_root = verifier.parents[1] / "overlay"
+        real_bluetooth = root / "real-bluetooth.zip"
+        write_fixture(real_bluetooth, entries={
+            bluetooth_rc_path: (overlay_root / "bluetooth/android.hardware.bluetooth-service.andarium.rc").read_bytes(),
+            bluetooth_fragment_path: (overlay_root / "bluetooth/android.hardware.bluetooth-service.andarium.xml").read_bytes(),
+            bluetooth_stack_rc_path: (overlay_root / "tools/kernarium_bluetooth.rc").read_bytes(),
+        })
+        run_tool(verifier, "--target-files", real_bluetooth, *kernel_options, check=True)
         # A recent aapt2 writes a resource that holds one value as a compact entry.
         compact_good = root / "compact-good.zip"
         write_fixture(compact_good, flip_variant="compact", camera_variant="compact",
