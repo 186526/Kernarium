@@ -383,6 +383,30 @@ struct NowPlayingCenterTests {
         #expect(rig.info.writes == first)
     }
 
+    // MARK: A deferred clear leaves the card of its own run
+
+    @Test func aCardThatWaitsToBeTakenAwayKeepsTheRunItWasShownFor() {
+        let rig = Rig()
+        rig.center.show(Rig.plan(Rig.session()), now: 100, run: 1)
+        // The guest restarts: the new run has no session, and the interval has
+        // not passed, so the old card stays on the display.
+        rig.center.show(nil, now: 100.2, run: 2)
+        #expect(rig.info.info != nil)
+        #expect(rig.surface.card == RemoteCardBinding(package: Rig.package, run: 1))
+        let taken = rig.surface.deliverNow(.pause)
+        taken()
+        #expect(rig.received.cards == [RemoteCardBinding(package: Rig.package, run: 1)])
+    }
+
+    @Test func anotherAppsPlanThatWaitsLeavesTheDisplayedCardsRun() {
+        let rig = Rig()
+        rig.center.show(Rig.plan(Rig.session()), now: 100, run: 1)
+        var other = Rig.session(title: "Other")
+        other.package = "com.example.other"
+        rig.center.show(Rig.plan(other, now: 100.2), now: 100.2, run: 2)
+        #expect(rig.surface.card == RemoteCardBinding(package: Rig.package, run: 1))
+    }
+
     @Test func clearCancelsAChangeThatWaits() {
         let rig = Rig()
         rig.center.show(Rig.plan(Rig.session(title: "One")), now: 100, run: 1)

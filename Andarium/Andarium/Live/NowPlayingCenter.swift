@@ -68,6 +68,10 @@ final class NowPlayingCenter {
 
     private var publication = NowPlayingPublication()
     private var shown: NowPlayingPlan?
+    /// The guest run the card on the display is of. A card that waits to be
+    /// taken away or replaced stays the old run's: a command given for it must
+    /// not be for whatever the new run shows.
+    private var shownRun = 0
     private let timers: any PauseTimers
     private let clock: @MainActor () -> Double
     /// What the cache said of each package, and the packages being looked up:
@@ -137,7 +141,14 @@ final class NowPlayingCenter {
     /// `run` is the guest run the plan is of: the commands iOS hands over while
     /// the card stands are for this session of this run.
     func show(_ plan: NowPlayingPlan?, now: Double, run: Int) {
-        defer { surface.showsCard(shown.map { RemoteCardBinding(package: $0.package, run: run) }) }
+        defer {
+            // The card on the display is the current state's card when the plan
+            // is of the same app: it follows the run. A plan that is not (none,
+            // or another app's, still waiting for the interval) leaves the card
+            // of the run it was shown for.
+            if let plan, let shown, plan.package == shown.package { shownRun = run }
+            surface.showsCard(shown.map { RemoteCardBinding(package: $0.package, run: shownRun) })
+        }
         // A change that comes inside the interval waits for its end and is
         // decided again then: every state in between is skipped, and the last
         // one is shown.
