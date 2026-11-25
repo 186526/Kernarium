@@ -45,6 +45,19 @@ public protocol MediaSource: Sendable {
     /// Sends `op` to the session of `package`, which is the one the host last
     /// read and shows.
     func send(_ op: AndroidMediaOp, to package: String) async throws -> MediaSendResult
+    /// A source that is told of Android's media (the bridge's stream writes a
+    /// frame whenever the session changes) says so through `changed`, and the
+    /// channel reads it again then. A source that has to be asked ignores it.
+    /// `changed` may be called from any thread, and again after a reset.
+    func observe(_ changed: @escaping @Sendable () -> Void)
+    /// A guest run began or ended, or the guest restarted: nothing of the last
+    /// one carries over, and a stream the source holds ends.
+    func reset()
+}
+
+extension MediaSource {
+    public func observe(_ changed: @escaping @Sendable () -> Void) {}
+    public func reset() {}
 }
 
 /// Reads `dumpsys media_session` through the guest's shell, and sends the
@@ -140,6 +153,13 @@ public struct MediaReadScheduler: Equatable, Sendable {
 
     /// The timer fired.
     public mutating func timerFired() -> Action {
+        trigger()
+    }
+
+    /// The source has something new to read without being asked (the bridge's
+    /// stream wrote a frame). The read costs the guest nothing, so it is made
+    /// whether or not the sound plays.
+    public mutating func sourceChanged() -> Action {
         trigger()
     }
 

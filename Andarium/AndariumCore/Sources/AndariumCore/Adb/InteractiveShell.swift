@@ -1,0 +1,221 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import Foundation
+
+/// A shell command on adb's shell protocol v2 that is read and written while
+/// it runs: its standard output comes out of `readStdout`, and bytes for its
+/// standard input go in through `writeStdin` from any thread. `AdbStream`
+/// serves a caller that writes and then reads; this one serves a stream that
+/// stays open, which a reader thread owns and a writer feeds.
+///
+/// One thread calls `readStdout` (it also answers the peer's data and the
+/// acknowledgements of the writes). Any thread calls `writeStdin`; the writes
+/// go one at a time, each waiting for the peer to take the one before it, as
+/// adb's flow control asks. Every message the shell sends is behind one lock,
+/// so a write cannot cut an acknowledgement in two on the transport.
+///
+/// What the peer says is bounded: standard error is counted and dropped (at
+/// most `stderrLimit` bytes in all), and no packet is larger than a message.
+public final class AdbInteractiveShell: @unchecked Sendable {
+    public static let stderrLimit = 64 * 1024
+
+    private let connection: AdbConnection
+    private let localID: UInt32
+    private let remoteID: UInt32
+    private let sendLock = NSLock()
+    /// Guards `awaitingOkay` and `ended`; the writer waits on it.
+    private let flow = NSCondition()
+    private var awaitingOkay = false
+    private var ended = false
+    // The reader thread's own.
+    private var decoder = ShellV2Decoder()
+    private var queued: [Data] = []
+    private var stderrSeen = 0
+    private var exit: Int?
+
+    /// Opens `command` as a shell stream with the v2 protocol. The connection
+    /// must not carry another stream while this one lives.
+    public init(connection: AdbConnection, command: String) throws {
+        let stream = try connection.open(AdbConnection.shellService(command))
+        self.connection = connection
+        localID = stream.localID
+        remoteID = stream.remoteID
+    }
+
+    /// The command's exit status, once its stream has said it.
+    public var exitStatus: Int? { flow.withLock { exit } }
+
+    // MARK: Reading
+
+    /// The next standard output of the command, or nil when the stream has
+    /// ended. Blocks. Call it from one thread.
+    public func readStdout() throws -> Data? {
+        while true {
+            if !queued.isEmpty { return queued.removeFirst() }
+            if flow.withLock({ ended }) { return nil }
+            let message = try connection.receive()
+            guard message.arg1 == localID else { continue }
+            switch message.command {
+            case AdbWire.write:
+                try send(AdbMessage(command: AdbWire.okay, arg0: localID, arg1: remoteID))
+                for packet in try decoder.feed(message.payload) {
+                    switch packet.id {
+                    case ShellPacket.stdout:
+                        if !packet.data.isEmpty { queued.append(packet.data) }
+                    case ShellPacket.stderr:
+                        stderrSeen += packet.data.count
+                        if stderrSeen > Self.stderrLimit {
+                            throw AdbError.protocolViolation("more standard error than \(Self.stderrLimit) bytes")
+                        }
+                    case ShellPacket.exit:
+                        let status = packet.data.first.map(Int.init)
+                        flow.withLock { exit = status }
+                    default:
+                        break
+                    }
+                }
+            case AdbWire.okay:
+                flow.withLock {
+                    awaitingOkay = false
+                    flow.broadcast()
+                }
+            case AdbWire.close:
+                flow.withLock {
+                    ended = true
+                    flow.broadcast()
+                }
+                // Answer the close; the peer may already be gone.
+                try? send(AdbMessage(command: AdbWire.close, arg0: localID, arg1: remoteID))
+            default:
+                continue
+            }
+        }
+    }
+
+    // MARK: Writing
+
+    /// Sends `data` to the command's standard input, once the peer has taken
+    /// the write before it. Throws `AdbError.timedOut` when it has not within
+    /// `wait` of real time, and `streamClosed` when the stream ended.
+    public func writeStdin(_ data: Data, wait: Duration) throws {
+        let components = wait.components
+        let deadline = Date(timeIntervalSinceNow: Double(components.seconds) + Double(components.attoseconds) / 1e18)
+        var offset = data.startIndex
+        repeat {
+            let end = min(offset + ShellV2Decoder.maxPacket - 5, data.endIndex)
+            let packet = ShellPacket(id: ShellPacket.stdin, data: data[offset..<end])
+            try flow.withLock {
+                while awaitingOkay, !ended {
+                    guard flow.wait(until: deadline) else { throw AdbError.timedOut }
+                }
+                if ended { throw AdbError.streamClosed }
+                awaitingOkay = true
+            }
+            try send(AdbMessage(command: AdbWire.write, arg0: localID, arg1: remoteID, payload: packet.encoded()))
+            offset = end
+        } while offset < data.endIndex
+    }
+
+    // MARK: Ending
+
+    /// Ends the stream politely, from the reader's thread when it is done.
+    public func close() {
+        let wasEnded = flow.withLock { () -> Bool in
+            defer {
+                ended = true
+                flow.broadcast()
+            }
+            return ended
+        }
+        if !wasEnded { try? send(AdbMessage(command: AdbWire.close, arg0: localID, arg1: remoteID)) }
+    }
+
+    /// Ends the connection from any thread, which wakes a `readStdout` blocked
+    /// on it.
+    public func abort() {
+        flow.withLock {
+            ended = true
+            flow.broadcast()
+        }
+        connection.transport.shutdown()
+    }
+
+    private func send(_ message: AdbMessage) throws {
+        try sendLock.withLock { try connection.send(message) }
+    }
+}
+
+/// A `MediaBridgePipe` over an interactive shell: the tool's standard output
+/// and input, with the session's watchdog limiting how long a read waits.
+public final class AdbShellPipe: MediaBridgePipe, @unchecked Sendable {
+    /// How long a write waits for the tool to take the one before it, in real
+    /// time: the tool answers a command in milliseconds.
+    public static let writeWait = Duration.seconds(5)
+
+    private let shell: AdbInteractiveShell
+    private let watchdog: AdbWatchdog?
+
+    public init(shell: AdbInteractiveShell, watchdog: AdbWatchdog?) {
+        self.shell = shell
+        self.watchdog = watchdog
+    }
+
+    public func read(limit: Duration?) throws -> Data? {
+        if let limit { watchdog?.arm(idle: limit) } else { watchdog?.disarm() }
+        defer { watchdog?.disarm() }
+        do {
+            return try shell.readStdout()
+        } catch {
+            // The watchdog ended the connection at the limit.
+            if limit != nil, watchdog?.currentCause == .timedOut { throw MediaBridgePipeError.timedOut }
+            throw error
+        }
+    }
+
+    public func write(_ data: Data) throws {
+        try shell.writeStdin(data, wait: Self.writeWait)
+    }
+
+    public func close() {
+        shell.abort()
+    }
+}
+
+/// Starts the tool over adb: one session of its own, which connects, starts
+/// `kernarium_media serve`, and lives as long as the stream.
+public struct AdbMediaBridgeLink: MediaBridgeLink {
+    private let connector: any AdbConnector
+    private let signer: (any AdbSigner)?
+    private let clock: GuestRunClock
+
+    public init(connector: any AdbConnector, signer: (any AdbSigner)?, clock: GuestRunClock) {
+        self.connector = connector
+        self.signer = signer
+        self.clock = clock
+    }
+
+    public func makeAttempt() -> any MediaBridgeAttempt {
+        AdbMediaBridgeAttempt(session: AdbSession(connector: connector, signer: signer, clock: clock))
+    }
+}
+
+final class AdbMediaBridgeAttempt: MediaBridgeAttempt, @unchecked Sendable {
+    private let session: AdbSession
+
+    init(session: AdbSession) {
+        self.session = session
+    }
+
+    func run(version: Int, _ body: (any MediaBridgePipe) throws -> Void) throws {
+        try session.run { connection in
+            let shell = try AdbInteractiveShell(
+                connection: connection, command: MediaBridgeProtocol.startCommand(version: version))
+            defer { shell.close() }
+            try body(AdbShellPipe(shell: shell, watchdog: session.watchdog))
+        }
+    }
+
+    func cancel() {
+        session.cancel()
+    }
+}

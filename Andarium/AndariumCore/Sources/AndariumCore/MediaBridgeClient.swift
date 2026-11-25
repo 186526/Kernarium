@@ -1,0 +1,462 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import Foundation
+
+// MARK: - What the client runs on
+
+/// One stream to the tool: bytes the tool wrote, and bytes for its standard
+/// input. `read` blocks, on the thread of the stream's own; `write` and `close`
+/// may be called from any thread meanwhile, and `close` wakes a `read`.
+public protocol MediaBridgePipe: AnyObject, Sendable {
+    /// The next bytes the tool wrote, or nil when the tool ended its output.
+    /// Waits at most `limit` of the guest's running time for them (nil: no
+    /// limit) and throws `MediaBridgePipeError.timedOut` when none come.
+    func read(limit: Duration?) throws -> Data?
+    /// Writes to the tool's input, within a bound.
+    func write(_ data: Data) throws
+    func close()
+}
+
+public enum MediaBridgePipeError: Error, Equatable, Sendable {
+    case timedOut
+}
+
+/// One start of the tool: it connects, starts the tool, hands the stream to
+/// `body` on the calling thread, and closes everything when `body` ends.
+public protocol MediaBridgeAttempt: AnyObject, Sendable {
+    func run(version: Int, _ body: (any MediaBridgePipe) throws -> Void) throws
+    /// Ends the attempt from any thread, in whatever phase it is.
+    func cancel()
+}
+
+public protocol MediaBridgeLink: Sendable {
+    func makeAttempt() -> any MediaBridgeAttempt
+}
+
+/// The clock and the timers of the client. `schedule` never runs its work
+/// before it returns.
+public protocol MediaBridgeTimers: Sendable {
+    /// Seconds on a clock that does not go back: the guest's running time.
+    func now() -> Double
+    /// Runs `work` once, after `seconds`, on a queue of its own. The result
+    /// cancels it.
+    func schedule(after seconds: Double, _ work: @escaping @Sendable () -> Void) -> @Sendable () -> Void
+}
+
+public final class SystemMediaBridgeTimers: MediaBridgeTimers {
+    private let clock: GuestRunClock
+    private let queue = DispatchQueue(label: "andarium.media-bridge.timers", qos: .utility)
+
+    public init(clock: GuestRunClock) {
+        self.clock = clock
+    }
+
+    public func now() -> Double { clock.seconds }
+
+    public func schedule(after seconds: Double, _ work: @escaping @Sendable () -> Void) -> @Sendable () -> Void {
+        let flag = CancelFlag()
+        queue.asyncAfter(deadline: .now() + max(seconds, 0)) {
+            if !flag.isCancelled { work() }
+        }
+        return { flag.cancel() }
+    }
+}
+
+private final class CancelFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var cancelled = false
+    var isCancelled: Bool { lock.withLock { cancelled } }
+    func cancel() { lock.withLock { cancelled = true } }
+}
+
+/// How long the client waits for what the tool owes it, in seconds of the
+/// guest's running time.
+public struct MediaBridgeLimits: Equatable, Sendable {
+    /// From the stream's start to HELLO: the tool starts a Java runtime, which a
+    /// guest under load takes seconds to do.
+    public var helloWithin = 20.0
+    /// A frame that has begun must go on: this long without a byte.
+    public var frameIdle = 5.0
+    /// A frame must complete within this long of its first byte.
+    public var frameTotal = 10.0
+    /// A command's RESULT.
+    public var commandTimeout = 5.0
+    /// Commands that wait for a RESULT at once.
+    public var commandsInFlight = 8
+
+    public static let standard = MediaBridgeLimits()
+
+    public init() {}
+}
+
+// MARK: - The client
+
+/// The host's client of the media reader tool: it starts the tool when the
+/// first media plays, reads its frames through the decoder that holds every
+/// bound again, keeps the session the tool reports, and sends it commands. It
+/// is the `MediaSource` an image that carries the tool gets (`MediaPassthrough`).
+///
+/// - Threads. The stream runs on a thread of its own, which blocks in `read`;
+///   commands are written from a serial queue; the callers (`read`, `send`,
+///   `reset`) return at once and never wait for the guest, so the main actor is
+///   never held. Every field is behind one lock that is never held across a
+///   call out.
+/// - What a read says. Before the tool has said anything of the session: that
+///   the host does not know (`unreadable`), which leaves what the host knew as
+///   it was. From its NOW frames: the session, or none. After a stream that
+///   broke the protocol, or that the host gave up on: no media.
+/// - Restarts. A stream that ends is started again by the next read after
+///   `MediaBridgeRestartPolicy`'s wait; the client tells its observer when the
+///   wait is over, so that a read comes. It gives up after eight failures in a
+///   row, until the run begins again (`reset`).
+public final class MediaBridgeClient: MediaSource, @unchecked Sendable {
+    private struct Pending {
+        var continuation: CheckedContinuation<MediaSendResult, Never>
+        var cancelTimeout: @Sendable () -> Void
+    }
+
+    private enum End {
+        /// The tool or the connection ended.
+        case closed
+        case failed
+        case violation(MediaBridgeViolation)
+    }
+
+    private let link: any MediaBridgeLink
+    private let timers: any MediaBridgeTimers
+    private let limits: MediaBridgeLimits
+    private let writes = DispatchQueue(label: "andarium.media-bridge.write", qos: .userInitiated)
+    private let lock = NSLock()
+
+    private var generation = 0
+    private var wanted = false
+    private var running = false
+    private var attempt: (any MediaBridgeAttempt)?
+    private var pipe: (any MediaBridgePipe)?
+    private var helloAt: Double?
+    private var model = MediaBridgeModel()
+    private var policy = MediaBridgeRestartPolicy()
+    private var noMedia = false
+    private var changeHandler: (@Sendable () -> Void)?
+    private var commands: [UInt32: Pending] = [:]
+    private var nextCommandID: UInt32 = 1
+    private var cancelHold: (@Sendable () -> Void)?
+    private var cancelWake: (@Sendable () -> Void)?
+    private var started = 0
+    private var lastViolation: MediaBridgeViolation?
+
+    public init(link: any MediaBridgeLink, timers: any MediaBridgeTimers, limits: MediaBridgeLimits = .standard) {
+        self.link = link
+        self.timers = timers
+        self.limits = limits
+    }
+
+    deinit {
+        // A stream still running holds the client alive, so this is a client
+        // that never started one or one that has been reset already.
+        attempt?.cancel()
+    }
+
+    // MARK: Observation
+
+    /// Streams started since the client was made (a test reads it).
+    public var streamsStarted: Int { lock.withLock { started } }
+    /// What ended the last stream that broke the protocol (a test reads it).
+    public var lastViolationSeen: MediaBridgeViolation? { lock.withLock { lastViolation } }
+    /// Whether HELLO of the running stream has come.
+    public var isLive: Bool { lock.withLock { helloAt != nil && pipe != nil } }
+
+    public func observe(_ changed: @escaping @Sendable () -> Void) {
+        lock.withLock { changeHandler = changed }
+    }
+
+    /// The picture the shown session names, as the tool sent it.
+    public func artwork(id: UInt32) -> MediaBridgeArtwork? {
+        lock.withLock { model.artwork(id: id) }
+    }
+
+    // MARK: MediaSource
+
+    public func read() async throws -> MediaReading {
+        lock.withLock {
+            wanted = true
+            startIfAllowed()
+            if model.hasReading { return model.reading }
+            if noMedia { return MediaReading(outcome: .session(nil)) }
+            return MediaReading(outcome: .unreadable)
+        }
+    }
+
+    public func send(_ op: AndroidMediaOp, to package: String) async throws -> MediaSendResult {
+        await withCheckedContinuation { continuation in
+            enum Plan {
+                case answer(MediaSendResult)
+                case write(any MediaBridgePipe, Data, UInt32)
+            }
+            let plan = lock.withLock { () -> Plan in
+                // The command names the session the host shows and no other, which
+                // the host checks as the tool does.
+                guard helloAt != nil, let pipe, model.shownPackage == package, MediaSession.isPackageName(package)
+                else { return .answer(.noSuchSession) }
+                guard commands.count < limits.commandsInFlight else { return .answer(.failed) }
+                let id = nextCommandID
+                nextCommandID &+= 1
+                guard let frame = MediaBridgeEncoder.frame(for: MediaBridgeCommand(id: id, asking: op, of: package))
+                else { return .answer(.failed) }
+                let cancel = timers.schedule(after: limits.commandTimeout) { [weak self] in self?.complete(id, .failed) }
+                commands[id] = Pending(continuation: continuation, cancelTimeout: cancel)
+                return .write(pipe, frame, id)
+            }
+            switch plan {
+            case .answer(let result):
+                continuation.resume(returning: result)
+            case .write(let pipe, let frame, let id):
+                writes.async { [weak self] in
+                    do {
+                        try pipe.write(frame)
+                    } catch {
+                        // A tool that does not take its input is a stream to end.
+                        self?.complete(id, .failed)
+                        pipe.close()
+                    }
+                }
+            }
+        }
+    }
+
+    /// A guest run began or ended, or the guest restarted: the stream ends and
+    /// nothing of it carries over.
+    public func reset() {
+        struct Taken {
+            var attempt: (any MediaBridgeAttempt)?
+            var pipe: (any MediaBridgePipe)?
+            var waiting: [Pending]
+            var cancels: [@Sendable () -> Void]
+        }
+        let taken = lock.withLock { () -> Taken in
+            generation += 1
+            wanted = false
+            running = false
+            noMedia = false
+            helloAt = nil
+            model = MediaBridgeModel()
+            policy.reset()
+            let taken = Taken(
+                attempt: attempt, pipe: pipe, waiting: Array(commands.values),
+                cancels: [cancelHold, cancelWake].compactMap { $0 })
+            attempt = nil
+            pipe = nil
+            commands = [:]
+            cancelHold = nil
+            cancelWake = nil
+            return taken
+        }
+        for cancel in taken.cancels { cancel() }
+        taken.pipe?.close()
+        taken.attempt?.cancel()
+        for pending in taken.waiting {
+            pending.cancelTimeout()
+            pending.continuation.resume(returning: .failed)
+        }
+    }
+
+    // MARK: Starting a stream
+
+    /// Starts the tool when the host wants it and may (lock held).
+    private func startIfAllowed() {
+        guard wanted, !running, policy.mayStart(at: timers.now()) else { return }
+        generation += 1
+        started += 1
+        running = true
+        let mine = generation
+        let attempt = link.makeAttempt()
+        self.attempt = attempt
+        let thread = Thread { [self] in pump(attempt, generation: mine) }
+        thread.name = "andarium-media-bridge"
+        thread.qualityOfService = .utility
+        thread.start()
+    }
+
+    /// The stream's thread: runs the attempt, feeds what the tool writes
+    /// through the decoder, and says how it ended.
+    private func pump(_ attempt: any MediaBridgeAttempt, generation mine: Int) {
+        var end = End.closed
+        var decoder = MediaBridgeDecoder(requestedVersion: MediaBridgeProtocol.version)
+        var opened = timers.now()
+        do {
+            try attempt.run(version: MediaBridgeProtocol.version) { pipe in
+                let adopted = lock.withLock { () -> Bool in
+                    guard generation == mine else { return false }
+                    self.pipe = pipe
+                    return true
+                }
+                guard adopted else {
+                    pipe.close()
+                    return
+                }
+                opened = timers.now()
+                while true {
+                    let limit = try readLimit(decoder, opened: opened, now: timers.now())
+                    let chunk: Data?
+                    do {
+                        chunk = try pipe.read(limit: limit)
+                    } catch MediaBridgePipeError.timedOut {
+                        // The tool did not finish what it began, or did not begin.
+                        throw MediaBridgeViolation.stalled
+                    }
+                    guard let chunk else { return }
+                    let events = try decoder.feed(chunk, at: timers.now())
+                    guard handle(events, generation: mine) else { return }
+                }
+            }
+        } catch let violation as MediaBridgeViolation {
+            end = .violation(violation)
+        } catch {
+            end = .failed
+        }
+        finish(generation: mine, end: end)
+    }
+
+    /// How long the next read may wait for bytes, or nil for as long as it
+    /// takes: HELLO is owed within `helloWithin`, and a frame that has begun
+    /// within `frameIdle` of each byte and `frameTotal` of its first.
+    private func readLimit(_ decoder: MediaBridgeDecoder, opened: Double, now: Double) throws -> Duration? {
+        var seconds: Double?
+        if !decoder.sawHello { seconds = limits.helloWithin - (now - opened) }
+        if decoder.isMidFrame, let began = decoder.frameStartedAt {
+            let left = min(limits.frameIdle, limits.frameTotal - (now - began))
+            seconds = min(seconds ?? left, left)
+        }
+        guard let seconds else { return nil }
+        guard seconds > 0 else { throw MediaBridgeViolation.stalled }
+        return .milliseconds(Int64((seconds * 1000).rounded(.up)))
+    }
+
+    /// Takes the frames of a chunk; false when the stream is no longer the
+    /// client's.
+    private func handle(_ events: [MediaBridgeEvent], generation mine: Int) -> Bool {
+        let now = timers.now()
+        var changed = false
+        var hold: Double?
+        var answered: [(Pending, MediaSendResult)] = []
+        let current = lock.withLock { () -> Bool in
+            guard generation == mine else { return false }
+            for event in events {
+                switch event {
+                case .hello:
+                    helloAt = now
+                case .result(let result):
+                    if let pending = commands.removeValue(forKey: result.commandID) {
+                        answered.append((pending, Self.sendResult(result.status)))
+                    }
+                default:
+                    switch model.receive(event, at: now) {
+                    case .changed:
+                        changed = true
+                        noMedia = false
+                    case .hold(let until):
+                        hold = until
+                    case .none:
+                        break
+                    }
+                }
+            }
+            if let until = hold {
+                cancelHold?()
+                cancelHold = timers.schedule(after: max(until - now, 0)) { [weak self] in
+                    self?.release(generation: mine)
+                }
+            }
+            return true
+        }
+        for (pending, result) in answered {
+            pending.cancelTimeout()
+            pending.continuation.resume(returning: result)
+        }
+        if changed { notify() }
+        return current
+    }
+
+    /// A NOW the host held back is due.
+    private func release(generation mine: Int) {
+        let now = timers.now()
+        let action = lock.withLock { () -> MediaBridgeModel.Action in
+            guard generation == mine else { return .none }
+            let action = model.release(at: now)
+            switch action {
+            case .changed: noMedia = false
+            case .hold(let until):
+                cancelHold = timers.schedule(after: max(until - now, 0)) { [weak self] in
+                    self?.release(generation: mine)
+                }
+            case .none: break
+            }
+            return action
+        }
+        if action == .changed { notify() }
+    }
+
+    /// The stream ended: what it said goes, the commands that waited for it
+    /// fail, and the restart policy decides when the next one may start.
+    private func finish(generation mine: Int, end: End) {
+        let now = timers.now()
+        var waiting: [Pending] = []
+        var wake: Double?
+        let current = lock.withLock { () -> Bool in
+            guard generation == mine else { return false }
+            running = false
+            attempt = nil
+            pipe = nil
+            let ran = helloAt.map { now - $0 }
+            helloAt = nil
+            var violated = false
+            if case .violation(let why) = end {
+                violated = true
+                lastViolation = why
+            }
+            policy.ended(at: now, ran: ran, violated: violated)
+            model = MediaBridgeModel()
+            cancelHold?()
+            cancelHold = nil
+            waiting = Array(commands.values)
+            commands = [:]
+            noMedia = noMedia || violated || policy.givenUp
+            if wanted, !policy.givenUp { wake = policy.wait(at: now) }
+            return true
+        }
+        guard current else { return }
+        for pending in waiting {
+            pending.cancelTimeout()
+            pending.continuation.resume(returning: .failed)
+        }
+        if let wake {
+            // The observer reads again when the wait is over, and that read
+            // starts the next stream.
+            lock.withLock {
+                cancelWake?()
+                cancelWake = timers.schedule(after: wake) { [weak self] in self?.notify() }
+            }
+        }
+        notify()
+    }
+
+    private func notify() {
+        let handler = lock.withLock { changeHandler }
+        handler?()
+    }
+
+    private func complete(_ id: UInt32, _ result: MediaSendResult) {
+        let pending = lock.withLock { commands.removeValue(forKey: id) }
+        pending?.cancelTimeout()
+        pending?.continuation.resume(returning: result)
+    }
+
+    private static func sendResult(_ status: MediaBridgeResult.Status) -> MediaSendResult {
+        switch status {
+        case .sent: .sent
+        case .noSuchSession: .noSuchSession
+        case .notSupported: .notSupported
+        case .failed: .failed
+        }
+    }
+}

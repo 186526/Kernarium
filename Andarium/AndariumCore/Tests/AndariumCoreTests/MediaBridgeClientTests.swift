@@ -1,0 +1,500 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import AndariumCoreTestSupport
+import Foundation
+import Testing
+
+@testable import AndariumCore
+
+/// Counts what happens on other threads.
+private final class Tally: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = 0
+    var count: Int { lock.withLock { value } }
+    func bump() { lock.withLock { value += 1 } }
+}
+
+/// Waits, up to a bound, for `condition`.
+private func waitFor(_ what: String = "", _ condition: () -> Bool) -> Bool {
+    let deadline = Date(timeIntervalSinceNow: 10)
+    while Date() < deadline {
+        if condition() { return true }
+        Thread.sleep(forTimeInterval: 0.002)
+    }
+    return condition()
+}
+
+private let package = "org.example.player"
+
+private func playing(
+    serial: UInt32, title: String = "Song", state: Int = 3, artwork: UInt32 = 0, speed: Float = 1
+) -> MediaBridgeNow {
+    MediaBridgeNow(
+        serial: serial,
+        session: MediaBridgeNow.Playing(
+            package: package, state: state, positionMs: 5000, speed: speed, actions: 0x1_7F, usage: 1,
+            contentType: 2, playbackType: 1, title: title, artist: "Artist", album: "Album", durationMs: 180_000,
+            artworkID: artwork))
+}
+
+/// A client over a scripted tool, with time and the tool's stream in the test's hands.
+private final class Rig: @unchecked Sendable {
+    let timers = ManualMediaTimers()
+    let pipes: [ScriptedMediaPipe]
+    let link: ScriptedMediaLink
+    let client: MediaBridgeClient
+    let changes = Tally()
+
+    /// `plan` says what the nth start does (from 1); the default hands the nth
+    /// pipe of `pipes` (the last again for the later ones).
+    init(pipes count: Int = 1, plan: (@Sendable (Int, [ScriptedMediaPipe]) -> ScriptedMediaLink.Plan)? = nil,
+         limits: MediaBridgeLimits = .standard) {
+        let pipes = (0..<count).map { _ in ScriptedMediaPipe() }
+        self.pipes = pipes
+        link = ScriptedMediaLink { index in
+            plan?(index, pipes) ?? .stream(pipes[min(index - 1, pipes.count - 1)])
+        }
+        client = MediaBridgeClient(link: link, timers: timers, limits: limits)
+        let changes = changes
+        client.observe { changes.bump() }
+    }
+
+    var pipe: ScriptedMediaPipe { pipes[0] }
+
+    func session() async throws -> MediaSession? {
+        if case .session(let session) = try await client.read().outcome { return session }
+        return nil
+    }
+
+    func outcome() async throws -> MediaReading.Outcome { try await client.read().outcome }
+
+    /// HELLO, a picture and the NOW that names it.
+    func goLive(artwork id: UInt32 = 0, in pipe: ScriptedMediaPipe? = nil) async throws {
+        let pipe = pipe ?? self.pipe
+        _ = try await client.read()
+        pipe.feed(MediaBridgeGuestFrames.hello())
+        if id != 0 { pipe.feed(MediaBridgeGuestFrames.artwork(id: id, width: 2, height: 2)) }
+        let before = changes.count
+        pipe.feed(MediaBridgeGuestFrames.now(playing(serial: 0, artwork: id)))
+        #expect(waitFor { changes.count > before })
+    }
+}
+
+@Suite(.timeLimit(.minutes(2)))
+struct MediaBridgeClientTests {
+    // MARK: The stream's life
+
+    @Test func theToolStartsWithTheFirstReadAndNotBefore() async throws {
+        let rig = Rig()
+        #expect(rig.link.attempts == 0 && rig.client.streamsStarted == 0)
+        // Nothing yet from the tool: the host does not know, which leaves what it knew as it was.
+        #expect(try await rig.outcome() == .unreadable)
+        #expect(waitFor { rig.link.attempts == 1 })
+        #expect(rig.link.versions == [1] || waitFor { rig.link.versions == [1] })
+        // Reads again meanwhile do not start another stream.
+        _ = try await rig.client.read()
+        _ = try await rig.client.read()
+        #expect(rig.link.attempts == 1)
+    }
+
+    @Test func theSessionAndItsPictureComeFromTheFrames() async throws {
+        let rig = Rig()
+        try await rig.goLive(artwork: 7)
+        let session = try #require(try await rig.session())
+        #expect(session.source == .bridge && session.canSeek)
+        #expect(session.package == package && session.title == "Song" && session.artist == "Artist")
+        #expect(session.durationMs == 180_000 && session.positionMs == 5000 && session.updatedMs == 0)
+        #expect(session.artworkID == 7)
+        #expect(session.actions.contains(.seekTo) && session.actions.contains(.skipToNext))
+        let picture = try #require(rig.client.artwork(id: 7))
+        #expect(picture.width == 2 && picture.height == 2 && picture.rgba.count == 16)
+        // Any other id names no picture.
+        #expect(rig.client.artwork(id: 8) == nil && rig.client.artwork(id: 0) == nil)
+        #expect(rig.client.isLive)
+    }
+
+    @Test func aPictureNobodyNamedIsNotShown() async throws {
+        let rig = Rig()
+        _ = try await rig.client.read()
+        rig.pipe.feed(MediaBridgeGuestFrames.hello())
+        rig.pipe.feed(MediaBridgeGuestFrames.artwork(id: 5, width: 1, height: 1))
+        let before = rig.changes.count
+        // The NOW names another picture.
+        rig.pipe.feed(MediaBridgeGuestFrames.now(playing(serial: 0, artwork: 6)))
+        #expect(waitFor { rig.changes.count > before })
+        #expect(try await rig.session()?.artworkID == nil)
+    }
+
+    @Test func noSessionIsSaidAsNoSession() async throws {
+        let rig = Rig()
+        _ = try await rig.client.read()
+        rig.pipe.feed(MediaBridgeGuestFrames.hello())
+        let before = rig.changes.count
+        rig.pipe.feed(MediaBridgeGuestFrames.now(MediaBridgeNow(serial: 0, session: nil)))
+        #expect(waitFor { rig.changes.count > before })
+        #expect(try await rig.outcome() == .session(nil))
+    }
+
+    @Test func nowFramesAreAppliedFourASecondAndTheNewestWins() async throws {
+        let rig = Rig()
+        try await rig.goLive()
+        let before = rig.changes.count
+        // Four more at one instant: the first of them waits for its turn and the
+        // later ones replace it.
+        for serial in 1...4 { rig.pipe.feed(MediaBridgeGuestFrames.now(playing(serial: UInt32(serial), title: "Song \(serial)"))) }
+        #expect(waitFor { rig.pipe.readCount >= 6 })
+        #expect(try await rig.session()?.title == "Song")
+        #expect(rig.changes.count == before)
+        rig.timers.advance(by: 0.25)
+        #expect(waitFor { rig.changes.count == before + 1 })
+        #expect(try await rig.session()?.title == "Song 4")
+        // A frame older than the newest is dropped, wrap-around included.
+        rig.timers.advance(by: 1)
+        rig.pipe.feed(MediaBridgeGuestFrames.now(playing(serial: 2, title: "Old")))
+        rig.pipe.feed(MediaBridgeGuestFrames.now(playing(serial: 5, title: "New")))
+        #expect(waitFor { rig.changes.count == before + 2 })
+        #expect(try await rig.session()?.title == "New")
+    }
+
+    // MARK: Commands
+
+    @Test func aCommandReachesTheShownSessionAndItsAnswerComesBack() async throws {
+        let rig = Rig()
+        try await rig.goLive()
+        let pipe = rig.pipe
+        pipe.onWrite { data in
+            // RESULT with the command's id: sent.
+            let id = data.subdata(in: 8..<12)
+            pipe.feed(MediaBridgeGuestFrames.frame(type: 0x04, payload: id + Data([0])))
+        }
+        let result = try await rig.client.send(.pause, to: package)
+        #expect(result == .sent)
+        #expect(pipe.written.count == 1)
+        let expected = MediaBridgeEncoder.frame(for: MediaBridgeCommand(id: 1, op: 2, package: package))
+        #expect(pipe.written.first == expected)
+        // A seek carries its position; the next command has the next id.
+        let seek = try await rig.client.send(.seek(positionMs: 95_000), to: package)
+        #expect(seek == .sent)
+        #expect(pipe.written.last == MediaBridgeEncoder.frame(for: MediaBridgeCommand(id: 2, op: 6, argument: 95_000, package: package)))
+    }
+
+    @Test func aCommandForAnotherSessionIsNotWritten() async throws {
+        let rig = Rig()
+        try await rig.goLive()
+        #expect(try await rig.client.send(.play, to: "org.example.other") == .noSuchSession)
+        #expect(try await rig.client.send(.play, to: "not a package") == .noSuchSession)
+        #expect(try await rig.client.send(.play, to: String(repeating: "a", count: 300)) == .noSuchSession)
+        #expect(rig.pipe.written.isEmpty)
+    }
+
+    @Test func aCommandBeforeTheToolIsUpIsNotWritten() async throws {
+        let rig = Rig()
+        #expect(try await rig.client.send(.play, to: package) == .noSuchSession)
+        _ = try await rig.client.read()
+        // HELLO has not come: still no session to name.
+        #expect(try await rig.client.send(.play, to: package) == .noSuchSession)
+        #expect(rig.pipe.written.isEmpty)
+    }
+
+    @Test func theToolsAnswersAreMappedAndOnesWithoutACommandAreIgnored() async throws {
+        let rig = Rig()
+        try await rig.goLive()
+        let pipe = rig.pipe
+        let statuses = Tally()
+        pipe.onWrite { data in
+            let id = data.subdata(in: 8..<12)
+            // An answer to a command nobody sent first, then the right one.
+            pipe.feed(MediaBridgeGuestFrames.frame(type: 0x04, payload: Data([9, 9, 9, 9, 0])))
+            pipe.feed(MediaBridgeGuestFrames.frame(type: 0x04, payload: id + Data([UInt8(2 + statuses.count % 2)])))
+            statuses.bump()
+        }
+        #expect(try await rig.client.send(.next, to: package) == .notSupported)
+        #expect(try await rig.client.send(.next, to: package) == .failed)
+    }
+
+    @Test func aCommandTheToolDoesNotAnswerFailsAfterItsTime() async throws {
+        let rig = Rig()
+        try await rig.goLive()
+        let pending = Task { try await rig.client.send(.play, to: package) }
+        #expect(waitFor { rig.pipe.written.count == 1 })
+        // Not yet.
+        rig.timers.advance(by: 4.9)
+        // The timer is the test's: advancing past the limit answers.
+        rig.timers.advance(by: 0.2)
+        #expect(try await pending.value == .failed)
+        // A late answer changes nothing, and the next command goes as usual.
+        let id = try #require(rig.pipe.written.first).subdata(in: 8..<12)
+        rig.pipe.feed(MediaBridgeGuestFrames.frame(type: 0x04, payload: id + Data([0])))
+        let pipe = rig.pipe
+        pipe.onWrite { data in pipe.feed(MediaBridgeGuestFrames.frame(type: 0x04, payload: data.subdata(in: 8..<12) + Data([0]))) }
+        #expect(try await rig.client.send(.play, to: package) == .sent)
+    }
+
+    @Test func atMostEightCommandsWaitForAnAnswer() async throws {
+        let rig = Rig()
+        try await rig.goLive()
+        let waiting = (0..<8).map { _ in Task { try await rig.client.send(.next, to: package) } }
+        #expect(waitFor { rig.pipe.written.count == 8 })
+        #expect(try await rig.client.send(.next, to: package) == .failed)
+        #expect(rig.pipe.written.count == 8)
+        rig.timers.advance(by: 6)
+        for task in waiting { #expect(try await task.value == .failed) }
+    }
+
+    @Test func aToolThatDoesNotTakeItsInputFailsTheCommandAndIsClosed() async throws {
+        let rig = Rig()
+        try await rig.goLive()
+        rig.pipe.failWrites(with: AdbError.timedOut)
+        #expect(try await rig.client.send(.play, to: package) == .failed)
+        #expect(waitFor { rig.pipe.isClosed })
+    }
+
+    // MARK: A hostile or broken stream
+
+    @Test func aFrameThatBreaksTheProtocolClosesTheStreamAndReportsNoMedia() async throws {
+        let rig = Rig()
+        try await rig.goLive()
+        #expect(try await rig.session() != nil)
+        let bad = try MediaBridgeGolden.vector("refuse-host-now-state-12").bytes
+        rig.pipe.feed(bad)
+        #expect(waitFor { rig.pipe.isClosed })
+        #expect(waitFor { rig.client.lastViolationSeen == .field(.state) })
+        #expect(try await rig.outcome() == .session(nil))
+        #expect(rig.client.artwork(id: 7) == nil)
+        // And a command to the session it showed is not written any more.
+        #expect(try await rig.client.send(.play, to: package) == .noSuchSession)
+    }
+
+    @Test func everyViolationOfTheGoldenHeaderClosesTheStream() async throws {
+        let vectors = try MediaBridgeGolden.vectors().filter { $0.name.hasPrefix("refuse-host-") }
+        for vector in vectors {
+            let rig = Rig()
+            _ = try await rig.client.read()
+            if !vector.name.hasPrefix("refuse-host-hello") { rig.pipe.feed(MediaBridgeGuestFrames.hello()) }
+            rig.pipe.feed(vector.bytes)
+            #expect(waitFor { rig.pipe.isClosed }, "\(vector.name)")
+            #expect(rig.client.lastViolationSeen != nil, "\(vector.name)")
+            #expect(try await rig.outcome() == .session(nil), "\(vector.name)")
+        }
+    }
+
+    @Test func aStreamThatStallsInsideAFrameIsEnded() async throws {
+        let rig = Rig()
+        _ = try await rig.client.read()
+        rig.pipe.feed(MediaBridgeGuestFrames.hello())
+        rig.pipe.timesOutAtOnce = true
+        // Half a NOW, then nothing.
+        let frame = MediaBridgeGuestFrames.now(playing(serial: 0))
+        rig.pipe.feed(frame.prefix(frame.count / 2))
+        #expect(waitFor { rig.client.lastViolationSeen == .stalled })
+        #expect(waitFor { rig.pipe.isClosed })
+        // The wait it was given was bounded: the idle time of a frame.
+        let limits = rig.pipe.limits.compactMap { $0 }
+        #expect(limits.first == .seconds(20), "HELLO is waited for with its own time")
+        #expect(limits.last.map { $0 <= .seconds(5) } == true, "a frame that has begun is waited for 5 s at most")
+        #expect(try await rig.outcome() == .session(nil))
+    }
+
+    @Test func aTrickleCannotKeepAFrameOpenLongerThanItsTotalTime() async throws {
+        let rig = Rig()
+        _ = try await rig.client.read()
+        rig.pipe.feed(MediaBridgeGuestFrames.hello())
+        let frame = MediaBridgeGuestFrames.now(playing(serial: 0))
+        rig.pipe.feed(frame.prefix(10))
+        #expect(waitFor { rig.pipe.readCount >= 2 })
+        // Each byte comes inside the idle time, but the frame is never done.
+        for index in 10..<20 {
+            rig.timers.advance(by: 4)
+            rig.pipe.feed(frame[index..<(index + 1)])
+            if rig.client.lastViolationSeen != nil { break }
+        }
+        #expect(waitFor { rig.client.lastViolationSeen == .stalled })
+        #expect(rig.client.streamsStarted == 1)
+    }
+
+    @Test func helloMustComeWithinItsTime() async throws {
+        let rig = Rig()
+        _ = try await rig.client.read()
+        #expect(waitFor { rig.pipe.readCount >= 1 })
+        // The first read waits for HELLO with the time that is left for it.
+        #expect(rig.pipe.limits.first == .some(.seconds(20)))
+        rig.timers.advance(by: 15)
+        rig.pipe.feed(Data([0x4B]))
+        #expect(waitFor { rig.pipe.readCount >= 2 })
+        let second = try #require(rig.pipe.limits[1])
+        #expect(second <= .seconds(5))
+        rig.pipe.timesOutAtOnce = true
+        #expect(waitFor { rig.client.lastViolationSeen == .stalled })
+    }
+
+    @Test func aToolThatEndsOnItsOwnIsNotAViolation() async throws {
+        let rig = Rig()
+        try await rig.goLive()
+        rig.pipe.endOutput()
+        #expect(waitFor { !rig.client.isLive && rig.client.streamsStarted == 1 && rig.timers.pending > 0 })
+        #expect(rig.client.lastViolationSeen == nil)
+        // What it said goes, and the host does not know: what it knew stays.
+        #expect(try await rig.outcome() == .unreadable)
+    }
+
+    @Test func anEndlessStreamOfSkippedFramesClosesTheStream() async throws {
+        let rig = Rig()
+        _ = try await rig.client.read()
+        rig.pipe.feed(MediaBridgeGuestFrames.hello())
+        let frame = MediaBridgeGuestFrames.frame(type: 0x70, payload: Data([1]))
+        for _ in 0..<40 { rig.pipe.feed(frame) }
+        #expect(waitFor { rig.client.lastViolationSeen == .flood(.unknownFrames) })
+        #expect(waitFor { rig.pipe.isClosed })
+    }
+
+    // MARK: Restarts
+
+    @Test func aToolThatDiesAtOnceIsStartedWithABackoffAndGivenUpOn() async throws {
+        // Every start ends at once, with no HELLO.
+        let rig = Rig(pipes: 12)
+        for pipe in rig.pipes { pipe.endOutput() }
+        let waits = [1.0, 2, 4, 8, 16, 32, 60]
+        var started = 0
+        for index in 0..<8 {
+            _ = try await rig.client.read()
+            started += 1
+            #expect(waitFor { rig.client.streamsStarted == started && rig.link.attempts == started })
+            // The end is seen, and the next start is not allowed yet.
+            #expect(waitFor { rig.timers.pending == 1 || index == 7 })
+            if index < 7 {
+                rig.timers.advance(by: waits[index] - 0.5)
+                _ = try await rig.client.read()
+                #expect(rig.client.streamsStarted == started, "start \(started + 1) came early")
+                rig.timers.advance(by: 0.6)
+            }
+        }
+        // Eight failures in a row: no more, however long it waits and however often it is asked.
+        for _ in 0..<5 {
+            rig.timers.advance(by: 3600)
+            _ = try await rig.client.read()
+        }
+        #expect(rig.client.streamsStarted == 8)
+        var outcome = try await rig.outcome()
+        for _ in 0..<2000 where outcome != .session(nil) {
+            try await Task.sleep(for: .milliseconds(2))
+            outcome = try await rig.outcome()
+        }
+        #expect(outcome == .session(nil), "after the eighth failure the host reports no media")
+    }
+
+    @Test func aRestartIsToldToTheObserverWhenTheWaitIsOver() async throws {
+        let rig = Rig(pipes: 2)
+        try await rig.goLive()
+        // Ended before it ran for ten seconds: a failure, with a wait of a second.
+        rig.pipes[0].endOutput()
+        #expect(waitFor { rig.timers.pending == 1 })
+        let before = rig.changes.count
+        rig.timers.advance(by: 1.1)
+        #expect(waitFor { rig.changes.count > before })
+        _ = try await rig.client.read()
+        #expect(waitFor { rig.client.streamsStarted == 2 })
+    }
+
+    @Test func aStreamThatRanForTenSecondsWasHealthyWhateverEndedIt() async throws {
+        let rig = Rig(pipes: 2)
+        try await rig.goLive()
+        rig.timers.advance(by: 11)
+        rig.pipes[0].endOutput()
+        #expect(waitFor { !rig.client.isLive && rig.timers.pending == 1 })
+        // No wait: the guest's suspend ended it, and the next play starts it again.
+        _ = try await rig.client.read()
+        #expect(waitFor { rig.client.streamsStarted == 2 })
+    }
+
+    @Test func aViolationWaitsAtLeastTenSecondsBeforeAnotherStart() async throws {
+        let rig = Rig(pipes: 2)
+        try await rig.goLive()
+        rig.pipes[0].feed(try MediaBridgeGolden.vector("refuse-host-magic").bytes)
+        #expect(waitFor { rig.client.lastViolationSeen == .badMagic && rig.timers.pending == 1 })
+        rig.timers.advance(by: 9)
+        _ = try await rig.client.read()
+        #expect(rig.client.streamsStarted == 1)
+        rig.timers.advance(by: 1.5)
+        _ = try await rig.client.read()
+        #expect(waitFor { rig.client.streamsStarted == 2 })
+        // Still no media until the new stream says something.
+        #expect(try await rig.outcome() == .session(nil))
+        rig.pipes[1].feed(MediaBridgeGuestFrames.hello())
+        let before = rig.changes.count
+        rig.pipes[1].feed(MediaBridgeGuestFrames.now(playing(serial: 0, title: "Back")))
+        #expect(waitFor { rig.changes.count > before })
+        #expect(try await rig.session()?.title == "Back")
+    }
+
+    @Test func aStartThatCannotConnectIsAFailureToo() async throws {
+        let rig = Rig(plan: { _, _ in .fail(AdbError.refused) })
+        for _ in 0..<3 {
+            _ = try await rig.client.read()
+            #expect(waitFor { rig.timers.pending == 1 })
+            rig.timers.advance(by: 100)
+        }
+        #expect(rig.client.streamsStarted == 3)
+    }
+
+    @Test func aNewRunStartsFromNothing() async throws {
+        let rig = Rig(pipes: 2)
+        try await rig.goLive(artwork: 3)
+        let waiting = Task { try await rig.client.send(.play, to: package) }
+        #expect(waitFor { rig.pipe.written.count == 1 })
+        rig.client.reset()
+        #expect(try await waiting.value == .failed)
+        #expect(waitFor { rig.pipe.isClosed })
+        #expect(rig.client.artwork(id: 3) == nil)
+        #expect(!rig.client.isLive)
+        // A stream that ended after the reset cannot touch the new run's state.
+        let startedBefore = rig.client.streamsStarted
+        #expect(try await rig.outcome() == .unreadable)
+        #expect(waitFor { rig.client.streamsStarted == startedBefore + 1 })
+        rig.pipes[1].feed(MediaBridgeGuestFrames.hello())
+        let before = rig.changes.count
+        rig.pipes[1].feed(MediaBridgeGuestFrames.now(playing(serial: 0, title: "Next run")))
+        #expect(waitFor { rig.changes.count > before })
+        #expect(try await rig.session()?.title == "Next run")
+        // After eight failures the next run still starts: nothing carries over.
+    }
+
+    @Test func aResetClientAsksNothingUntilItIsReadAgain() async throws {
+        let rig = Rig(pipes: 2)
+        try await rig.goLive()
+        rig.client.reset()
+        #expect(waitFor { rig.pipe.isClosed })
+        rig.timers.advance(by: 100)
+        #expect(rig.client.streamsStarted == 1)
+    }
+
+    // MARK: Seeded fuzz of a whole stream
+
+    @Test func aHostileStreamOfRandomBytesNeverHangsThrowsOrStartsMoreThanThePolicyAllows() async throws {
+        var generator = SeededGenerator(seed: 0xC11E47)
+        for round in 0..<40 {
+            let rig = Rig(pipes: 3)
+            _ = try await rig.client.read()
+            let pipe = rig.pipe
+            pipe.feed(MediaBridgeGuestFrames.hello())
+            for _ in 0..<Int.random(in: 1...20, using: &generator) {
+                switch Int.random(in: 0..<4, using: &generator) {
+                case 0:
+                    pipe.feed(Data((0..<Int.random(in: 1...200, using: &generator)).map { _ in UInt8.random(in: 0...255, using: &generator) }))
+                case 1:
+                    pipe.feed(MediaBridgeGuestFrames.now(playing(serial: UInt32.random(in: 0...20, using: &generator))))
+                case 2:
+                    pipe.feed(MediaBridgeGuestFrames.artwork(id: UInt32.random(in: 0...3, using: &generator), width: UInt16.random(in: 0...3, using: &generator), height: 2))
+                default:
+                    pipe.feed(MediaBridgeGuestFrames.frame(type: UInt8.random(in: 0...255, using: &generator), payload: Data(repeating: 1, count: Int.random(in: 0...40, using: &generator))))
+                }
+            }
+            pipe.timesOutAtOnce = true
+            // However it ends, the stream ends: closed by a violation, a stall or the tool.
+            pipe.endOutput()
+            #expect(waitFor("round \(round)") { rig.pipe.isClosed })
+            // And the reading is one of the three answers, with nothing thrown.
+            _ = try await rig.outcome()
+            #expect(rig.client.streamsStarted <= 2)
+        }
+    }
+}

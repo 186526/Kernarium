@@ -142,6 +142,15 @@ struct MediaChannelCoreTests {
         #expect(schedule.readFinished() == .none)
     }
 
+    @Test func aSourceThatSaysItChangedIsReadAtOnceWhetherOrNotSoundPlaysAndOneReadAtATime() {
+        var schedule = MediaReadScheduler()
+        #expect(schedule.sourceChanged() == .read)
+        // One more for what arrived meanwhile, and no timer: no stream plays.
+        #expect(schedule.sourceChanged() == .none)
+        #expect(schedule.readFinished() == .read)
+        #expect(schedule.readFinished() == .none)
+    }
+
     @Test func aNewRunForgetsEverything() {
         var schedule = MediaReadScheduler()
         _ = schedule.audio(.outputStarted)
