@@ -641,7 +641,10 @@ address space holds, so this is a fallback.
   Playing card and the remote commands (`NowPlayingCenter`) that reach Android's
   session through the media channel (`MediaChannel`). The guest pauses once the
   media has ended, or once the guest has not told its session for 40 s (a read
-  that stalls, fails or cannot be read renews nothing). The microphone is closed first at every edge, whatever
+  that stalls, fails or cannot be read renews nothing). A Pause the host asked
+  for (a route lost, a call) is held to a deadline of its own: a guest whose
+  session still plays 8 s after it, or at the next edge, is paused whether or
+  not Android obeyed. The microphone is closed first at every edge, whatever
   happens to the guest, and opened again on the return: a recording guest would
   keep iOS's audio session, and the process, alive behind the screen. Nothing
   else keeps the process running: the `audio`

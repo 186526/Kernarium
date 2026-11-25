@@ -117,7 +117,7 @@ enum Oracles {
         // The machine's phase after the edge is not consulted; its effects
         // are: no quiesce asked, none owed.
         if ev == .enterBackground, before.front, before.ghost.live, before.env.mode == .media, !before.world.spacePauser,
-           before.ghost.keeps(at: before.now), let frame = before.ghost.frame, frame.playing,
+           before.ghost.keeps(at: before.now), let frame = before.ghost.frame, frame.playing, before.ghost.askedEnd != frame.package,
            !before.ghost.debts.contains(where: { $0.package == frame.package }) {
             let quiesced = effects.contains { if case .quiesce = $0 { true } else { false } }
                 || after.world.assertions.contains(.mediaQuiesce)
@@ -252,7 +252,7 @@ enum Oracles {
             if !armed.isEmpty { fail("I12: timers \(armed.keys) in \(m.run)") }
             if !w.assertions.isEmpty { fail("I12: assertions \(w.assertions) in \(m.run)") }
         case .backgroundMedia(let grace, _):
-            for kind in armed.keys where kind != .grace && kind != .outputRecheck { fail("I12: timer \(kind) in backgroundMedia") }
+            for kind in armed.keys where kind != .grace && kind != .outputRecheck && kind != .pauseDeadline { fail("I12: timer \(kind) in backgroundMedia") }
             if w.assertions.contains(.mediaRemote) || w.assertions.contains(.mediaQuiesce) { fail("I12: a remote or interruption assertion in backgroundMedia") }
             switch grace {
             case .keeping:

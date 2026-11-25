@@ -2408,3 +2408,89 @@ struct PauseMediaStaleReadingTests {
         #expect(state.cardIsKept(at: rig.timers.now))
     }
 }
+
+// MARK: A Pause the host asked stands on the host's own deadline
+
+/// A route loss or a call ends the playback whatever Android does with the
+/// command: a Pause that went out is not a Pause that was obeyed, and the guest
+/// is paused when the session still plays after the host's own deadline.
+@MainActor
+struct PauseMediaAskedPauseTests {
+    @Test func aRouteLossPauseThatAndroidIgnoresPausesTheGuestAtTheDeadline() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.clearCalls()
+        rig.controller.audioEvent(.routeLost)
+        #expect(rig.calls == ["dispatch(pause)"])
+        // Android says "playing" at every read and its sound goes on.
+        rig.timers.advance(by: 7.5)
+        #expect(rig.controller.phase == .media)
+        rig.timers.advance(by: 1)
+        #expect(rig.controller.phase == .paused)
+        #expect(rig.calls.contains("quiesce(pause not obeyed,wait)"))
+    }
+
+    @Test func aRouteLossPauseThatAndroidObeysLeavesTheGraceToEndTheGuest() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.controller.audioEvent(.routeLost)
+        rig.clearCalls()
+        rig.timers.advance(by: 1)
+        rig.controller.mediaSessionDidChange(musicSession(state: 2))
+        rig.controller.audioEvent(.outputStopped)
+        rig.timers.advance(by: 30)
+        #expect(rig.controller.phase == .paused)
+        #expect(rig.calls.contains("quiesce(media ended,wait)"))
+        #expect(!rig.calls.contains("quiesce(pause not obeyed,wait)"))
+    }
+
+    @Test func aRouteLossInFrontThatAndroidIgnoredIsNotKeptAtTheEdge() throws {
+        let rig = try Rig()
+        rig.play()
+        rig.controller.audioEvent(.routeLost)
+        rig.timers.advance(by: 2)
+        rig.clearCalls()
+        rig.controller.didEnterBackground()
+        #expect(rig.controller.phase == .paused)
+        #expect(rig.calls.contains("quiesce(background,wait)"))
+    }
+
+    @Test func aCallThatBeginsJustBeforeTheEdgeIsNotKept() throws {
+        let rig = try Rig()
+        rig.play()
+        rig.controller.audioEvent(.interruptionBegan)
+        rig.clearCalls()
+        rig.controller.didEnterBackground()
+        #expect(rig.controller.phase == .paused)
+        #expect(rig.calls.contains("quiesce(background,wait)"))
+    }
+
+    @Test func mediaThatPlaysAgainAfterAPausedRouteLossIsKeptAtTheEdge() throws {
+        let rig = try Rig()
+        rig.play()
+        rig.controller.audioEvent(.routeLost)
+        rig.controller.mediaSessionDidChange(musicSession(state: 2))
+        rig.controller.audioEvent(.outputStopped)
+        rig.timers.advance(by: 5)
+        // The person plays it again.
+        rig.controller.mediaSessionDidChange(musicSession())
+        rig.controller.audioEvent(.outputStarted)
+        rig.clearCalls()
+        rig.controller.didEnterBackground()
+        #expect(rig.controller.phase == .media)
+    }
+
+    @Test func aPlayFromTheLockScreenEndsTheAskedPause() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.controller.audioEvent(.routeLost)
+        rig.controller.mediaSessionDidChange(musicSession(state: 2))
+        rig.controller.audioEvent(.outputStopped)
+        rig.timers.advance(by: 4)
+        rig.controller.remoteCommand(.play)
+        rig.controller.mediaSessionDidChange(musicSession())
+        rig.controller.audioEvent(.outputStarted)
+        rig.timers.advance(by: 30)
+        #expect(rig.controller.phase == .media)
+    }
+}

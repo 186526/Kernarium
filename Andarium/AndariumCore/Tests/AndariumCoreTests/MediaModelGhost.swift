@@ -94,6 +94,10 @@ struct Ghost {
     var cardPackage: String?
     var cardAt = -1e9
     var debts: [Debt] = []
+    /// The session that an interruption or a route loss was sent a Pause for,
+    /// and that has gone on playing since: the Pause went out, and nothing
+    /// says it was obeyed.
+    var askedEnd: String?
     /// The session an interruption that paused it still holds (its claim and
     /// its card stand for as long as the interruption does), and whether the
     /// interruption ended advising to resume while it held it.
@@ -305,11 +309,13 @@ extension Sim {
                     personDebt(mode: before.env.mode, stop: false, audible: liveBefore)
                 }
             } else {
+                ghost.askedEnd = nil
                 ghost.personPaused = false
                 ghost.userPlay = wasLive && !before.front
                 ghost.debts.removeAll()
             }
         case .some(.cmdPlay):
+            ghost.askedEnd = nil
             ghost.personPaused = false
             ghost.userPlay = wasLive && !before.front
             ghost.debts.removeAll()
@@ -391,9 +397,11 @@ extension Sim {
                     fail("I4: \(op) to \(package), which asked for the other")
                 }
                 observed.paused = true
+                if asked.contains(where: { $0.kind != .person }) { ghost.askedEnd = package }
                 ghost.debts.removeAll { $0.package == package }
             case .quiesce, .beginSpacePauser:
                 observed.paused = true
+                ghost.askedEnd = nil
                 ghost.debts.removeAll()
                 ghost.playSent = nil
                 // The guest that is suspended takes nothing more from its wake.
@@ -414,6 +422,7 @@ extension Sim {
         let frame = Frames.of(ev)!
         ghost.readAt = now
         guard let session = frame.session else {
+            ghost.askedEnd = nil
             ghost.frame = nil
             ghost.anchorMs = nil
             ghost.renewedAt = -1e9
@@ -453,6 +462,11 @@ extension Sim {
             if ghost.beganSinceStart { ghost.selectedOtherSinceBegan = true }
         }
         ghost.debts.removeAll { $0.package == new.package && (!new.playing || !(old?.playing ?? false)) }
+        // A session that no longer plays, another one, or one that plays
+        // afresh, answered the Pause.
+        if let asked = ghost.askedEnd, asked != new.package || !new.playing || !(old?.playing ?? false) {
+            ghost.askedEnd = nil
+        }
         ghost.frame = new
         if session.positionMs < 0 {
             ghost.anchorMs = nil

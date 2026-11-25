@@ -341,7 +341,7 @@ struct Sim {
     /// Applies `ev`; false when the event is not possible in this state (a
     /// resume that is not outstanding cannot return).
     mutating func apply(_ ev: Ev) -> Bool {
-        let before = self
+        var before = self
         var effects: [M.Effect] = []
         switch ev {
         case .aPlay, .aBuffer, .aPause, .aSeek, .aStopOnly, .aNoActions, .aTitle, .aStamped, .bPause, .bPlay, .noSession:
@@ -434,10 +434,13 @@ struct Sim {
             effects = feed(.willTerminate)
             orphans += outstanding
             outstanding = []
-        case .wait06: advance(by: 0.6); effects = []
-        case .wait4: advance(by: 4); effects = []
-        case .wait15: advance(by: 15); effects = []
-        case .wait700: advance(by: 700); effects = []
+        // What a wait leaves is judged from the state it ends in: the timers
+        // that fired inside it (a Pause not obeyed, a stale reading) have
+        // already changed the guest, and the history with it.
+        case .wait06: advance(by: 0.6); effects = []; before = self
+        case .wait4: advance(by: 4); effects = []; before = self
+        case .wait15: advance(by: 15); effects = []; before = self
+        case .wait700: advance(by: 700); effects = []; before = self
         case .suspend15: now += 15; effects = []
         case .suspend700: now += 700; effects = []
         case .fireDue: advance(by: 0); effects = []
