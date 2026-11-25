@@ -15,9 +15,25 @@ struct BluetoothFuzzGenerator: RandomNumberGenerator {
     }
 }
 
-/// A radio that keeps the seam's contract: it answers attempts by number, holds
-/// packets as scripted and never calls back from inside a call.
+/// A radio that keeps the seam's contract: it answers attempts by number and
+/// holds packets as scripted. It never calls back from inside a call unless the
+/// run posts actions to `inside`, which it then runs from inside its next call
+/// (the layer that breaks the contract the way a real one would, by accident).
 final class FuzzLink: HciLinkLayer {
+    var inside: [() -> Void] = []
+    private var running = false
+    var insideRuns = 0
+
+    func runInside() {
+        guard !running, !inside.isEmpty else { return }
+        running = true
+        defer { running = false }
+        let todo = inside
+        inside.removeAll()
+        insideRuns += todo.count
+        for action in todo { action() }
+    }
+
     weak var events: (any HciLinkEvents)?
     var knownPeers: Set<HciAddress> = []
     /// The attempts asked for known peers and not yet answered, ended or cancelled.
@@ -29,21 +45,30 @@ final class FuzzLink: HciLinkLayer {
     var generator = BluetoothFuzzGenerator(state: 5)
     var roomCalls = 0
 
-    func setScanning(_ on: Bool) {}
-    func setWanted(_ addresses: [HciAddress]) {}
+    func setScanning(_ on: Bool) { runInside() }
+    func setWanted(_ addresses: [HciAddress]) { runInside() }
 
     func connect(_ address: HciAddress, attempt: HciConnectAttempt) -> Bool {
         everAsked.append(attempt)
         if everAsked.count > 64 { everAsked.removeFirst() }
+        defer { runInside() }
         guard knownPeers.contains(address) else { return false }
         live[attempt] = address
         return true
     }
 
-    func cancelConnect(_ attempt: HciConnectAttempt) { live[attempt] = nil }
-    func disconnect(handle: UInt16) { held[handle] = nil }
+    func cancelConnect(_ attempt: HciConnectAttempt) {
+        live[attempt] = nil
+        runInside()
+    }
+
+    func disconnect(handle: UInt16) {
+        held[handle] = nil
+        runInside()
+    }
 
     func sendACL(handle: UInt16, boundary: UInt8, data: [UInt8]) -> HciACLDisposition {
+        defer { runInside() }
         if randomHold, Bool.random(using: &generator) {
             held[handle, default: 0] += 1
             return .held
@@ -51,12 +76,27 @@ final class FuzzLink: HciLinkLayer {
         return .consumed
     }
 
-    func readRSSI(handle: UInt16) {}
-    func outputRoom() { roomCalls += 1 }
+    func readRSSI(handle: UInt16) { runInside() }
+
+    func outputRoom() {
+        roomCalls += 1
+        runInside()
+    }
 
     func reset() {
         live.removeAll()
         held.removeAll()
+        runInside()
+    }
+}
+
+/// A separate coin, so the radio's choice does not shift the guest's sequence.
+struct BluetoothFuzzCoin {
+    var state: UInt64
+
+    mutating func flip() -> Bool {
+        state = state &* 2_862_933_555_777_941_757 &+ 3_037_000_493
+        return (state >> 33) & 1 == 1
     }
 }
 
@@ -232,24 +272,37 @@ struct BluetoothSeamFuzzTests {
 
     private func le16(_ value: UInt16) -> [UInt8] { HciEvents.le16(value) }
 
-    @Test(arguments: [false, true]) func aGdLikeGuestAgainstARadioKeepsEveryInvariant(randomHold: Bool) {
-        var generator = BluetoothFuzzGenerator(state: randomHold ? 77 : 1125)
+    /// A guest that behaves as the stack's own connection manager does, against a radio that answers by the
+    /// contract (`reentrant` false) or that makes about half of what it tells the controller from inside the
+    /// controller's next call to it (true): the same invariants hold either way.
+    @Test(arguments: [false, true], [false, true])
+    func aGdLikeGuestAgainstARadioKeepsEveryInvariant(randomHold: Bool, reentrant: Bool) {
+        var generator = BluetoothFuzzGenerator(state: (randomHold ? 77 : 1125) &+ (reentrant ? 1000 : 0))
         var now: UInt64 = 10 * BluetoothLimits.nanosecondsPerSecond
         let link = FuzzLink()
         link.randomHold = randomHold
         let controller = HciController(address: BluetoothRig.localAddress, link: link, clock: { now }, random: { Array(repeating: 7, count: $0) })
         link.events = controller
+        controller.assertsOnReentry = !reentrant
         var hostReader = BluetoothHostFrameReader()
+        var readFailures: [String] = []
         func events() -> [BluetoothEvent] {
             var out: [BluetoothEvent] = []
             while controller.outputByteCount > 0 {
                 let bytes = controller.peekOutput(maxBytes: 4096)
                 controller.consumeOutput(bytes.count)
-                for frame in hostReader.feed(bytes).frames {
+                let read = hostReader.feed(bytes)
+                if let failure = read.failure { readFailures.append(failure) }
+                for frame in read.frames {
                     if case .event(let code, let parameters) = frame { out.append(BluetoothEvent(code: code, parameters: parameters)) }
                 }
             }
             return out
+        }
+        var radioCoin = BluetoothFuzzCoin(state: randomHold ? 3 : 4)
+        /// What the radio tells the controller: at once, or (in a re-entrant run) from inside its next call.
+        func radio(_ action: @escaping () -> Void) {
+            if reentrant, radioCoin.flip() { link.inside.append(action) } else { action() }
         }
         controller.streamOpened()
         controller.receive(BluetoothWire.hello)
@@ -321,39 +374,45 @@ struct BluetoothSeamFuzzTests {
                         BluetoothWire.encode(guest: .acl(handleAndFlags: handle | 0x2000, data: [4, 0, 4, 0, 0x0a, 1, 0, 0])))
                 }
             case 55..<70:
-                controller.linkAdvertisement(
-                    HciAdvertisingReport(
-                        address: peer, connectable: Bool.random(using: &generator), data: [2, 1, 6],
-                        scanResponse: Bool.random(using: &generator) ? [2, 9, 0x41] : nil))
+                let report = HciAdvertisingReport(
+                    address: peer, connectable: Bool.random(using: &generator), data: [2, 1, 6],
+                    scanResponse: Bool.random(using: &generator) ? [2, 9, 0x41] : nil)
+                radio { controller.linkAdvertisement(report) }
             case 70..<76:
                 if let attempt = link.live.keys.randomElement(using: &generator) {
                     link.live[attempt] = nil
-                    _ = controller.linkConnected(attempt)
+                    radio { _ = controller.linkConnected(attempt) }
                 }
             case 76..<79:
                 if let attempt = link.live.keys.randomElement(using: &generator) {
                     link.live[attempt] = nil
-                    controller.linkConnectFailed(attempt)
+                    radio { controller.linkConnectFailed(attempt) }
                 }
             case 79..<82:
                 // A late answer for an attempt that is over: inert.
                 if let attempt = link.everAsked.randomElement(using: &generator), link.live[attempt] == nil {
-                    if Bool.random(using: &generator) { controller.linkConnectFailed(attempt) } else { _ = controller.linkConnected(attempt) }
+                    if Bool.random(using: &generator) {
+                        radio { controller.linkConnectFailed(attempt) }
+                    } else {
+                        radio { _ = controller.linkConnected(attempt) }
+                    }
                 }
             case 82..<86:
                 if let handle = controller.state.links.keys.randomElement(using: &generator) {
                     link.held[handle] = nil
                     endedAt[handle] = now
-                    controller.linkDisconnected(handle: handle, reason: 0x08)
+                    radio { controller.linkDisconnected(handle: handle, reason: 0x08) }
                 }
             case 86..<90:
                 if let handle = controller.state.links.keys.randomElement(using: &generator) {
-                    _ = controller.linkACL(handle: handle, pdu: [UInt8](repeating: 1, count: Int.random(in: 1...600, using: &generator)))
+                    let pdu = [UInt8](repeating: 1, count: Int.random(in: 1...600, using: &generator))
+                    // A layer that is refused keeps the PDU (it is not offered again here).
+                    radio { _ = controller.linkACL(handle: handle, pdu: pdu) }
                 }
             case 90..<95:
                 if let (handle, count) = link.held.first(where: { $0.value > 0 }) {
                     link.held[handle] = count - 1
-                    controller.linkReleaseCredit(handle: handle)
+                    radio { controller.linkReleaseCredit(handle: handle) }
                 }
             default:
                 now += UInt64.random(in: 0...300, using: &generator) * BluetoothLimits.nanosecondsPerMillisecond
@@ -383,10 +442,16 @@ struct BluetoothSeamFuzzTests {
         #expect(observer.failures.isEmpty, "\(observer.failures)")
         #expect(observer.answered > 5_000)
         #expect(observer.connects > 100)
-        #expect(observer.nocp > 100)
+        #expect(observer.nocp > (reentrant ? 50 : 100), "completed-packet events \(observer.nocp), connects \(observer.connects), answered \(observer.answered), pairs \(observer.pairs)")
         #expect(observer.pairs > 50)
         #expect(controller.counters.totalViolationCloses == 0)
-        #expect(controller.counters.layerReentries == 0)
+        #expect(readFailures.isEmpty, "\(readFailures)")
+        if reentrant {
+            #expect(controller.counters.layerReentries > 1_000)
+            #expect(link.insideRuns > 1_000)
+        } else {
+            #expect(controller.counters.layerReentries == 0)
+        }
     }
 
     @Test func aHostileGuestWithALayerThatCallsBackFromEveryCallKeepsEveryBound() {
@@ -398,27 +463,60 @@ struct BluetoothSeamFuzzTests {
         link.events = controller
         var closes = 0
         controller.onClose = { _ in closes += 1 }
-        var violations = 0, nocpAfterGone = 0
+        var violations = 0, nocpAfterGone = 0, completionsWithoutProcedure = 0, liveHandleCompleted = 0
+        var proceduresOpened = 0, completions = 0, creditEvents = 0, linksMade = 0
+        var readFailures: [String] = []
+        var bytesRead = 0
         let opcodes = HciCommandTable.specs.map(\.opcode)
         var hostReader = BluetoothHostFrameReader()
         var live = Set<UInt16>()
-        func watch() {
-            while controller.outputByteCount > 0 {
-                let bytes = controller.peekOutput(maxBytes: 4096)
-                controller.consumeOutput(bytes.count)
-                for frame in hostReader.feed(bytes).frames {
-                    guard case .event(let code, let parameters) = frame else { continue }
-                    if code == HciEventCode.leMeta, parameters.first == 0x01, parameters.count > 3, parameters[1] == 0 {
-                        live.insert(UInt16(parameters[2]) | UInt16(parameters[3]) << 8)
-                    } else if code == HciEventCode.disconnectionComplete, parameters.count >= 3 {
-                        live.remove(UInt16(parameters[1]) | UInt16(parameters[2]) << 8)
-                    } else if code == HciEventCode.numberOfCompletedPackets {
-                        for index in 0..<Int(parameters[0]) {
-                            let handle = UInt16(parameters[1 + 4 * index]) | UInt16(parameters[2 + 4 * index]) << 8
-                            if !live.contains(handle) { nocpAfterGone += 1 }
-                        }
+        var procedureOpen = false
+        /// Takes `count` bytes (at most) of what the controller has for the guest, and reads every one of them.
+        func take(_ count: Int) {
+            let bytes = controller.peekOutput(maxBytes: count)
+            controller.consumeOutput(bytes.count)
+            bytesRead += bytes.count
+            let read = hostReader.feed(bytes)
+            if let failure = read.failure { readFailures.append(failure) }
+            for frame in read.frames {
+                guard case .event(let code, let parameters) = frame else { continue }
+                if code == HciEventCode.commandStatus, parameters.count >= 4, parameters[0] == 0,
+                    UInt16(parameters[2]) | UInt16(parameters[3]) << 8 == 0x200d
+                {
+                    procedureOpen = true
+                    proceduresOpened += 1
+                } else if code == HciEventCode.commandComplete, parameters.count >= 4, parameters[1] == 0x03, parameters[2] == 0x0c {
+                    // A Reset ends links and procedures without an event.
+                    live.removeAll()
+                    procedureOpen = false
+                } else if code == HciEventCode.leMeta, parameters.first == 0x01, parameters.count > 3 {
+                    // One completion for each procedure, and none for a handle that is already live.
+                    completions += 1
+                    if !procedureOpen { completionsWithoutProcedure += 1 }
+                    procedureOpen = false
+                    if parameters[1] == 0 {
+                        let handle = UInt16(parameters[2]) | UInt16(parameters[3]) << 8
+                        linksMade += 1
+                        if !live.insert(handle).inserted { liveHandleCompleted += 1 }
+                    }
+                } else if code == HciEventCode.disconnectionComplete, parameters.count >= 3 {
+                    live.remove(UInt16(parameters[1]) | UInt16(parameters[2]) << 8)
+                } else if code == HciEventCode.numberOfCompletedPackets, let handles = parameters.first {
+                    creditEvents += 1
+                    for index in 0..<Int(handles) where parameters.count >= 1 + 4 * (index + 1) {
+                        let handle = UInt16(parameters[1 + 4 * index]) | UInt16(parameters[2 + 4 * index]) << 8
+                        if !live.contains(handle) { nocpAfterGone += 1 }
                     }
                 }
+            }
+        }
+        func watch() {
+            while controller.outputByteCount > 0 { take(4096) }
+        }
+        /// The guest's stack lets every event through, as it does after each Reset; the observer sees what it needs.
+        func setMasks() {
+            for (opcode, mask) in [(UInt16(0x0c01), UInt64.max), (0x2001, UInt64.max)] {
+                controller.receive(BluetoothWire.encode(guest: .command(opcode: opcode, parameters: HciEvents.le64(mask))))
             }
         }
         func reopen() {
@@ -426,15 +524,31 @@ struct BluetoothSeamFuzzTests {
             controller.streamOpened()
             hostReader = BluetoothHostFrameReader()
             live.removeAll()
+            procedureOpen = false
             controller.receive(BluetoothWire.hello)
             controller.receive(BluetoothWire.encode(guest: .control(.open, body: [])))
+            setMasks()
         }
         controller.streamOpened()
         controller.receive(BluetoothWire.hello)
         controller.receive(BluetoothWire.encode(guest: .control(.open, body: [])))
+        setMasks()
         for step in 0..<200_000 {
             switch Int.random(in: 0..<100, using: &generator) {
-            case 0..<45:
+            case 0..<15:
+                // A well-formed command, so that procedures, links and credits happen at all.
+                let peer = link.peers.randomElement(using: &generator)!
+                let command: (opcode: UInt16, parameters: [UInt8])
+                switch Int.random(in: 0..<6, using: &generator) {
+                case 0, 1:
+                    command = (0x200d, BluetoothRig.createConnection(peer: peer, policy: UInt8.random(in: 0...1, using: &generator)))
+                case 2: command = (0x2011, BluetoothRig.acceptEntry(peer))
+                case 3: command = (0x200e, [])
+                case 4: command = (0x0406, HciEvents.le16(live.randomElement(using: &generator) ?? 1) + [0x13])
+                default: command = (0x0c01, HciEvents.le64(.max))
+                }
+                controller.receive(BluetoothWire.encode(guest: .command(opcode: command.opcode, parameters: command.parameters)))
+            case 15..<45:
                 let opcode = opcodes.randomElement(using: &generator)!
                 let spec = HciCommandTable.byOpcode[opcode]!
                 let length = max(0, spec.minimumParameters + Int.random(in: -2...3, using: &generator))
@@ -445,24 +559,39 @@ struct BluetoothSeamFuzzTests {
                 }
                 if opcode == 0x0c01 || opcode == 0x2001 { parameters = HciEvents.le64(.max) }
                 controller.receive(BluetoothWire.encode(guest: .command(opcode: opcode, parameters: parameters)))
+                if opcode == 0x0c03 { setMasks() }
             case 45..<65:
-                let handle = UInt16.random(in: 0...12, using: &generator) | UInt16.random(in: 0...3, using: &generator) << 12
+                // Mostly data for a link the guest knows, with flags that are usually valid.
+                let known = Int.random(in: 0..<4, using: &generator) != 0 ? live.randomElement(using: &generator) : nil
+                let flags = known != nil && Int.random(in: 0..<4, using: &generator) != 0 ? UInt16(2) : UInt16.random(in: 0...3, using: &generator)
+                let handle = (known ?? UInt16.random(in: 0...12, using: &generator)) | flags << 12
                 controller.receive(
                     BluetoothWire.encode(
                         guest: .acl(handleAndFlags: handle, data: [UInt8](repeating: 3, count: Int.random(in: 0...251, using: &generator)))))
             case 65..<70:
                 controller.receive((0..<Int.random(in: 1...300, using: &generator)).map { _ in UInt8.random(in: 0...255, using: &generator) })
-            case 70..<85:
+            case 70..<80:
                 link.depth = 0
                 link.chaos()
                 link.chaos()
+            case 80..<85:
+                // The radio connects an attempt the controller is waiting for.
+                if let attempt = controller.state.pending?.candidates.first(where: { $0.state == .active })?.attempt {
+                    _ = controller.linkConnected(attempt)
+                }
             case 85..<88:
-                controller.receive(BluetoothWire.encode(guest: .control(Bool.random(using: &generator) ? .open : .closed, body: [])))
+                // Both end every link and procedure without an event.
+                live.removeAll()
+                procedureOpen = false
+                let kind: BluetoothWire.ControlKind = Bool.random(using: &generator) ? .open : .closed
+                controller.receive(BluetoothWire.encode(guest: .control(kind, body: [])))
+                if kind == .open { setMasks() }
             default:
                 now += UInt64.random(in: 0...2_000_000_000, using: &generator)
                 controller.tick()
             }
-            if step % 3 == 0 { controller.consumeOutput(Int.random(in: 0...8000, using: &generator)) }
+            // The guest reads some of what is waiting, or all: every byte it takes is read by the observer.
+            if step % 3 == 0 { take(Int.random(in: 0...8000, using: &generator)) }
             watch()
             #expect(controller.outputByteCount <= BluetoothLimits.outbound)
             #expect(controller.memoryUse <= BluetoothLimits.memoryCeiling)
@@ -478,6 +607,12 @@ struct BluetoothSeamFuzzTests {
             }
         }
         #expect(nocpAfterGone == 0)
+        #expect(completionsWithoutProcedure == 0 && liveHandleCompleted == 0)
+        #expect(readFailures.isEmpty, "\(readFailures)")
+        #expect(bytesRead > 1_000_000)
+        #expect(
+            proceduresOpened > 100 && completions > 20 && creditEvents > 10,
+            "procedures \(proceduresOpened), completions \(completions), links \(linksMade), credit events \(creditEvents)")
         #expect(closes == violations)
         #expect(controller.counters.layerReentries > 1_000)
     }
