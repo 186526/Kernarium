@@ -352,7 +352,18 @@ fake guests and players, the haptics wire against the golden frames in
 `tests/unit/andarium/fixtures`, which the guest's vibrator, thermal and gamepad
 relay test against too; the game controllers' wire against that directory's
 gamepad frames, each family's reports read back through a test-only HID
-descriptor parser, and the stream and session on a fake relay; the session
+descriptor parser, and the stream and session on a fake relay; the Bluetooth
+controller (`Bluetooth*Tests`): its stream's wire against that directory's
+Bluetooth frames, the answer of every HCI command it handles (and that the
+Supported Commands bitmap lists exactly those), its event masks, accept list,
+connections, credits and advertising reports on a scripted layer below it, the
+layer's contract (a layer that calls back from inside its own calls, stale
+attempts, back-pressure), each bound of `BluetoothLimits` exceeded and each
+violation's close, its memory ceiling with every bound full, and seeded runs
+of random frames, of a stack-like guest against a radio that keeps the
+contract and one that calls back from inside its calls, and of hostile bytes
+against a layer that breaks the contract, none of which may trap or break an
+invariant; the session
 record's stall, network, storage and camera slots (a camera's mounting and
 connection lines and its failed stills) against the golden slots there, which
 `runtime-stall-record` and `runtime-session-record` check the runtime's writers
@@ -626,7 +637,9 @@ harness launch, which hides it. No test attaches, scans for or pairs a real
 controller: the game controller tests use software controllers and the
 system's virtual controller (which needs the host's window) against a fake
 relay, and the package's test-only `andarium-gamepad-probe` plays a script to a
-TCP port, where the macOS launcher's `--vsock-forward` reaches a guest's relay.
+TCP port, where the macOS launcher's `--vsock-forward` reaches a guest's relay;
+its `andarium-bluetooth-probe` runs the Bluetooth controller, with no radio
+behind it, against the port that reaches the guest's Bluetooth stream.
 The script and the guest end of the wire are the package's
 `AndariumCoreTestSupport` target, which only the package's tests, the probe
 and `AndariumTests` link, and the test bundle carries in its own Frameworks
