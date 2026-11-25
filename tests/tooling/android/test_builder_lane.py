@@ -1323,14 +1323,17 @@ def adjust_archive(path: Path, entries: dict[str, bytes | None]) -> None:
     """Rewrite a fixture archive: drop the entries mapped to None and add or
     replace the others."""
     with zipfile.ZipFile(path) as source:
-        kept = [
-            (info.filename, source.read(info))
-            for info in source.infolist()
-            if info.filename not in entries
-        ]
+        kept = []
+        for info in source.infolist():
+            if info.filename not in entries:
+                # The entry keeps the mode it was written with: a target-files zip carries one.
+                copy = zipfile.ZipInfo(info.filename, info.date_time)
+                copy.external_attr = info.external_attr
+                copy.compress_type = info.compress_type
+                kept.append((copy, source.read(info)))
     with zipfile.ZipFile(path, "w") as archive:
-        for name, payload in kept:
-            archive.writestr(name, payload)
+        for info, payload in kept:
+            archive.writestr(info, payload)
         for name, payload in entries.items():
             if payload is not None:
                 archive.writestr(name, payload)
@@ -2803,7 +2806,11 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                             fail(f"the media reader's wrapper lacks '{old_text}' for the {variant} variant")
                         media_wrapper = media_wrapper.replace(old_text, new_text)
                 if mediacmd_variant != "missing-wrapper":
-                    archive.writestr("SYSTEM_EXT/bin/kernarium_media", media_wrapper)
+                    # The mode the zip carries: what the build gives an installed command, or the variant's.
+                    media_mode = {"wrapper-not-executable": 0o100640, "wrapper-no-mode": 0}.get(mediacmd_variant, 0o100755)
+                    media_info = zipfile.ZipInfo("SYSTEM_EXT/bin/kernarium_media")
+                    media_info.external_attr = media_mode << 16
+                    archive.writestr(media_info, media_wrapper)
                 media_jar = io.BytesIO()
                 with zipfile.ZipFile(media_jar, "w") as jar:
                     jar.writestr("META-INF/MANIFEST.MF", "Manifest-Version: 1.0\n")
@@ -7261,6 +7268,8 @@ def verify_target_files_fixtures(verifier: Path) -> None:
              "kernarium_media does not contain 'exec app_process"),
             ("media-command-wrapper-system-base", {"mediacmd_variant": "wrapper-system-base"},
              "kernarium_media does not contain 'base=/system_ext'"),
+            ("media-command-wrapper-not-executable", {"mediacmd_variant": "wrapper-not-executable"},
+             "/system_ext/bin/kernarium_media is mode 640: the adb shell user could not run it"),
             ("media-command-jar-not-zip", {"mediacmd_variant": "jar-not-zip"},
              "kernarium_media.jar is not a readable jar"),
             ("media-command-jar-without-class", {"mediacmd_variant": "jar-without-class"},

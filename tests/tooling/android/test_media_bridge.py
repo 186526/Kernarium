@@ -154,6 +154,72 @@ def wiring_problems() -> list[str]:
     return problems
 
 
+def load_tool(name: str):
+    """A script of android/lineage-24/tools as a module (its name has a hyphen)."""
+    import importlib.util  # noqa: PLC0415
+
+    path = ANDROID / "tools" / f"{name}.py"
+    sys.path.insert(0, str(path.parent))
+    try:
+        specification = importlib.util.spec_from_file_location(name.replace("-", "_") + "_media_bridge", path)
+        module = importlib.util.module_from_spec(specification)
+        specification.loader.exec_module(module)
+    finally:
+        sys.path.remove(str(path.parent))
+    return module
+
+
+def release_claim_problems() -> list[str]:
+    """What a release claims of the tool is what the tool is: the version that the product sets as a property is the
+    version that Protocol.java speaks and that the golden frames name, the publisher accepts and records it, the manifest
+    schema allows it, and the verifier refuses a wrapper that the adb shell user could not run."""
+    import io  # noqa: PLC0415
+    import zipfile  # noqa: PLC0415
+
+    problems = []
+    version = protocol_constants().get("VERSION")
+    match = re.search(r"^PRODUCT_SYSTEM_EXT_PROPERTIES \+= ro\.kernarium\.media_bridge=(\d+)$", read(MAKEFILE), re.MULTILINE)
+    if match is None:
+        return ["lineage_andarium.mk sets no ro.kernarium.media_bridge"]
+    claimed = int(match.group(1))
+    if claimed != version:
+        problems.append(f"the product claims protocol version {claimed} and Protocol.java speaks {version}")
+    header = re.search(r"protocol version (\d+)", read(GOLDEN))
+    if header is None or int(header.group(1)) != version:
+        problems.append(f"the golden frames are of protocol version {header and header.group(1)}, not {version}")
+    publisher = load_tool("publish-release")
+    common = load_tool("release_common")
+    if claimed not in common.MEDIA_BRIDGE_VERSIONS:
+        problems.append(f"the manifest schema does not accept the claimed version {claimed}")
+
+    def target(members: dict[str, str]) -> "zipfile.ZipFile":
+        stream = io.BytesIO()
+        with zipfile.ZipFile(stream, "w") as archive:
+            for name, text in members.items():
+                archive.writestr(name, text)
+        return zipfile.ZipFile(io.BytesIO(stream.getvalue()))
+
+    recorded = publisher.media_bridge_version(target({
+        "SYSTEM_EXT/etc/build.prop": f"ro.kernarium.media_bridge={claimed}\n", "SYSTEM_EXT/bin/kernarium_media": "x"}))
+    if recorded != version:
+        problems.append(f"the publisher records {recorded} for the property {claimed}, and the tool speaks {version}")
+    verifier = load_tool("verify-target-files")
+    jar = io.BytesIO()
+    with zipfile.ZipFile(jar, "w") as archive:
+        archive.writestr("classes.dex", b"dex\n035\0Lcom/kernarium/media/Main;")
+    wrapper = read(MODULE / "kernarium_media").encode()
+    for mode, accepted in ((0, True), (0o100755, True), (0o755, True), (0o100644, False), (0o100750, False),
+                           (0o100700, False), (0o100751, False)):
+        try:
+            verifier.check_media_command(wrapper, jar.getvalue(), set(), mode)
+            runs = True
+        except BaseException as stop:  # noqa: BLE001  (the verifier's failure ends the run, whatever its type)
+            runs = False if "could not run it" in str(stop) else None
+        if runs is None or runs != accepted:
+            problems.append(f"the verifier {'refuses' if accepted else 'accepts'} a wrapper of mode {mode:o}")
+    return problems
+
+
 def source_problems() -> list[str]:
     """What the sources may name."""
     problems = []
@@ -368,7 +434,7 @@ def mutant_problems(javac: str, java: str, base: pathlib.Path) -> list[str]:
 
 def main() -> int:
     for label, problems in (("module", module_problems()), ("wiring", wiring_problems()), ("sources", source_problems()),
-                            ("bounds", golden_bound_problems())):
+                            ("bounds", golden_bound_problems()), ("release claim", release_claim_problems())):
         if problems:
             print(f"FAIL: the media bridge's {label}: " + "; ".join(problems), file=sys.stderr)
             return 1

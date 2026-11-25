@@ -1668,6 +1668,7 @@ def check_boot_policy(
         read_small(archive, infos[MEDIA_WRAPPER]),
         read_small(archive, infos[MEDIA_JAR]),
         set(infos),
+        infos[MEDIA_WRAPPER].external_attr >> 16,
     )
     check_icons_app(
         archive,
@@ -4999,8 +5000,14 @@ def check_apps_command(wrapper: bytes, jar: bytes, packaged: set[str]) -> None:
     check_shell_java_tool(wrapper, jar, packaged, APPS_COMMAND, APPS_JAR, APPS_CLASS, APPS_WRAPPER_REQUIRED)
 
 
-def check_media_command(wrapper: bytes, jar: bytes, packaged: set[str]) -> None:
+def check_media_command(wrapper: bytes, jar: bytes, packaged: set[str], mode: int = 0) -> None:
+    """The media reader's wrapper and jar (see check_shell_java_tool), and the wrapper's mode where the target files
+    carry one: the adb shell user is neither the owner nor in the group of a file in system_ext, so it can start the
+    command only if everyone may read and run it. A zip that carries no mode (0) says nothing of it."""
     check_shell_java_tool(wrapper, jar, packaged, MEDIA_COMMAND, MEDIA_JAR, MEDIA_CLASS, MEDIA_WRAPPER_REQUIRED)
+    permissions = stat.S_IMODE(mode)
+    if permissions and permissions & 0o005 != 0o005:
+        fail(f"/system_ext/bin/{MEDIA_COMMAND} is mode {permissions:o}: the adb shell user could not run it")
 
 
 def check_shell_java_tool(
