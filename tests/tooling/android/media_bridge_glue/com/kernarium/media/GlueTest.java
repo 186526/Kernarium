@@ -1,0 +1,239 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+package com.kernarium.media;
+
+import android.graphics.Bitmap;
+import android.media.AudioAttributes;
+import android.media.MediaFrameworkPlatformInitializer;
+import android.media.MediaMetadata;
+import android.media.session.MediaController;
+import android.media.session.MediaSessionManager;
+import android.media.session.PlaybackState;
+import android.os.SystemClock;
+
+import java.util.Arrays;
+
+/**
+ * AndroidPlatform against stand-ins that the test scripts: which sessions exist, what each read returns or throws,
+ * and the callbacks that the platform would make. The stand-ins hold the platform's declarations, not its behaviour
+ * (that is the guest test's): what is checked here is what the glue does with whatever the platform hands it.
+ */
+public final class GlueTest {
+    private GlueTest() {}
+
+    static final String ONE = "org.example.one";
+    static final String TWO = "org.example.two";
+    static final long ACTIONS = Fakes.ALL_ACTIONS;
+
+    /** A wake that counts. */
+    static final class Pokes {
+        int count;
+        final Wake wake = new Wake();
+
+        Pokes() {
+            wake.attach(() -> count++);
+        }
+    }
+
+    static PlaybackState state(int code, long position, long updatedAt, float speed) {
+        return new PlaybackState(code, position, updatedAt, speed, ACTIONS);
+    }
+
+    /** A session with a state and a title, added to the manager's list. */
+    static MediaController session(String packageName, int code, long position, String title) {
+        MediaController controller = new MediaController(packageName);
+        controller.state = state(code, position, 0, code == 3 ? 1f : 0f);
+        controller.metadata = new MediaMetadata();
+        controller.metadata.values.put(MediaMetadata.METADATA_KEY_TITLE, title);
+        controller.info = new MediaController.PlaybackInfo();
+        controller.info.attributes = new AudioAttributes();
+        MediaSessionManager.sessions.add(controller);
+        return controller;
+    }
+
+    /** The manager, the clocks and the wake of one test, all new. */
+    static AndroidPlatform fresh(Pokes pokes) throws Exception {
+        MediaSessionManager.reset();
+        SystemClock.uptime = 1000;
+        SystemClock.elapsed = 1000;
+        return new AndroidPlatform(pokes.wake);
+    }
+
+    public static void main(String[] args) throws Exception {
+        start();
+        choice();
+        fields();
+        callbacks();
+        watching();
+        artwork();
+        dispatch();
+        failure();
+        Check.pass("GlueTest");
+    }
+
+    /** The manager gets its service once, and both listeners are registered. */
+    private static void start() throws Exception {
+        int before = MediaFrameworkPlatformInitializer.initialised;
+        Pokes pokes = new Pokes();
+        fresh(pokes);
+        Check.equal(before + 1, MediaFrameworkPlatformInitializer.initialised, "the media service is set once");
+        Check.isTrue(MediaSessionManager.activeListener != null, "the list of sessions is listened to");
+        Check.isTrue(MediaSessionManager.keyListener != null, "and so is the media key session");
+        MediaSessionManager.activeListener.onActiveSessionsChanged(MediaSessionManager.sessions);
+        MediaSessionManager.keyListener.onMediaKeyEventSessionChanged(ONE, null);
+        Check.equal(2, pokes.count, "each of them wakes the tool");
+    }
+
+    /** The media key session, else the playing session that changed last; a session with no valid package never. */
+    private static void choice() throws Exception {
+        Pokes pokes = new Pokes();
+        AndroidPlatform platform = fresh(pokes);
+        Check.equal(null, platform.read(), "no session, no snapshot");
+        session(ONE, 2, 0, "Paused");
+        Check.equal(null, platform.read(), "a paused session is not chosen");
+        MediaController key = session(TWO, 2, 0, "Key");
+        MediaSessionManager.mediaKey = key.token;
+        Check.equal(TWO, platform.read().packageName, "the media key session is chosen, paused or not");
+        MediaSessionManager.mediaKey = null;
+        SystemClock.uptime = 2000;
+        MediaController playing = session("org.example.three", 3, 0, "Playing");
+        Check.equal("org.example.three", platform.read().packageName, "else the playing session");
+        SystemClock.uptime = 3000;
+        MediaController later = session("org.example.four", 3, 0, "Later");
+        Check.equal("org.example.four", platform.read().packageName, "that changed last");
+        MediaSessionManager.sessions.remove(later);
+        Check.equal("org.example.three", platform.read().packageName, "and when it goes, the one before");
+        MediaSessionManager.sessions.remove(playing);
+        MediaController invalid = session("not a package", 3, 0, "Invalid");
+        MediaSessionManager.mediaKey = invalid.token;
+        Check.equal(null, platform.read(), "a session with no valid package name is never chosen");
+    }
+
+    /** What a snapshot says: the state, the text with its fallbacks, the numbers and the position carried on. */
+    private static void fields() throws Exception {
+        Pokes pokes = new Pokes();
+        AndroidPlatform platform = fresh(pokes);
+        MediaController controller = session(ONE, 3, 5000, "");
+        controller.state = state(3, 5000, 1000, 1f);
+        MediaMetadata metadata = controller.metadata;
+        metadata.values.put(MediaMetadata.METADATA_KEY_TITLE, "");
+        metadata.values.put(MediaMetadata.METADATA_KEY_DISPLAY_TITLE, "Display title");
+        metadata.values.put(MediaMetadata.METADATA_KEY_ALBUM_ARTIST, "Album artist");
+        metadata.values.put(MediaMetadata.METADATA_KEY_ALBUM, "Album");
+        metadata.values.put(MediaMetadata.METADATA_KEY_DURATION, 200_000L);
+        controller.info.type = 2;
+        controller.info.attributes.usage = 1;
+        controller.info.attributes.contentType = 2;
+        SystemClock.elapsed = 3000;
+        Snapshot snapshot = platform.read();
+        Check.equal(ONE, snapshot.packageName, "package");
+        Check.equal(3, snapshot.state, "state");
+        Check.equal(7000L, snapshot.positionMs, "the position is carried from its update time to now");
+        Check.equal(1f, snapshot.speed, "speed");
+        Check.equal(ACTIONS, snapshot.actions, "actions");
+        Check.equal(200_000L, snapshot.durationMs, "duration");
+        Check.equal(2, snapshot.playbackType, "playback type");
+        Check.equal(1, snapshot.usage, "usage");
+        Check.equal(2, snapshot.contentType, "content type");
+        Check.equal("Display title", new String(snapshot.title, java.nio.charset.StandardCharsets.UTF_8),
+                "an empty title falls back to the display title");
+        Check.equal("Album artist", new String(snapshot.artist, java.nio.charset.StandardCharsets.UTF_8),
+                "no artist falls back to the album artist");
+        Check.equal("Album", new String(snapshot.album, java.nio.charset.StandardCharsets.UTF_8), "album");
+        Check.isTrue(snapshot.handle == controller, "the snapshot can reach its session");
+        // No state: state 0, position unknown; no metadata or info: nothing said.
+        MediaController bare = new MediaController(TWO);
+        MediaSessionManager.sessions.clear();
+        MediaSessionManager.sessions.add(bare);
+        MediaSessionManager.mediaKey = bare.token;
+        Snapshot empty = platform.read();
+        Check.equal(0, empty.state, "no state is state 0");
+        Check.equal(-1L, empty.positionMs, "and no position");
+        Check.equal(-1L, empty.durationMs, "and no duration");
+        Check.equal(0, empty.title.length, "and no title");
+        Check.equal(0, empty.playbackType, "and no playback type");
+    }
+
+    /** Every change a session makes reaches the tool as a callback. */
+    private static void callbacks() throws Exception {
+        Pokes pokes = new Pokes();
+        AndroidPlatform platform = fresh(pokes);
+        MediaController controller = session(ONE, 3, 0, "One");
+        platform.read();
+        Check.equal(1, controller.callbacks.size(), "the session is watched once it is read");
+        MediaController.Callback callback = controller.callbacks.get(0);
+        callback.onPlaybackStateChanged(null);
+        callback.onMetadataChanged(null);
+        callback.onAudioInfoChanged(null);
+        callback.onSessionDestroyed();
+        Check.equal(4, pokes.count, "its state, metadata, audio info and end each wake the tool");
+        platform.read();
+        Check.equal(1, controller.callbacks.size(), "and it is not watched twice");
+    }
+
+    /** A session is watched before it is read, and let go when it ends. */
+    private static void watching() throws Exception {
+        Pokes pokes = new Pokes();
+        AndroidPlatform platform = fresh(pokes);
+        MediaController one = session(ONE, 3, 0, "One");
+        MediaController two = session(TWO, 2, 0, "Two");
+        platform.read();
+        Check.equal(1, one.callbacks.size(), "the first is watched");
+        Check.equal(1, two.callbacks.size(), "and the second, though it is not chosen");
+        MediaSessionManager.sessions.remove(two);
+        platform.read();
+        Check.equal(0, two.callbacks.size(), "a session that has gone is let go");
+        Check.equal(1, one.callbacks.size(), "and the other is kept");
+    }
+
+    /** The picture is the first of the three keys that has one, and a picture in graphics memory has no pixels. */
+    private static void artwork() throws Exception {
+        Pokes pokes = new Pokes();
+        AndroidPlatform platform = fresh(pokes);
+        MediaController controller = session(ONE, 3, 0, "One");
+        Bitmap display = new Bitmap(4, 4);
+        Bitmap art = new Bitmap(8, 8);
+        controller.metadata.values.put(MediaMetadata.METADATA_KEY_DISPLAY_ICON, display);
+        Check.isTrue(platform.read().artworkKey == display, "the display icon is a picture");
+        controller.metadata.values.put(MediaMetadata.METADATA_KEY_ART, art);
+        Check.isTrue(platform.read().artworkKey == art, "art comes before it");
+        Bitmap album = new Bitmap(16, 16);
+        album.colour = (x, y) -> 0xFF102030;
+        controller.metadata.values.put(MediaMetadata.METADATA_KEY_ALBUM_ART, album);
+        Snapshot snapshot = platform.read();
+        Check.isTrue(snapshot.artworkKey == album, "and the album art before that");
+        PixelSource source = platform.loadArtwork(snapshot.artworkKey);
+        Check.equal(16, source.width(), "the source has the picture's width");
+        Check.equal(16, source.height(), "and height");
+        int[] row = new int[16];
+        source.readRow(3, row);
+        Check.equal(0xFF102030, row[5], "and its pixels");
+        album.config = Bitmap.Config.HARDWARE;
+        Check.equal(null, platform.loadArtwork(album), "a picture in graphics memory is no picture");
+    }
+
+    /** Each operation is the session's own transport control. */
+    private static void dispatch() throws Exception {
+        Pokes pokes = new Pokes();
+        AndroidPlatform platform = fresh(pokes);
+        MediaController controller = session(ONE, 3, 0, "One");
+        Snapshot snapshot = platform.read();
+        int[] ops = {Protocol.OP_PLAY, Protocol.OP_PAUSE, Protocol.OP_NEXT, Protocol.OP_PREVIOUS, Protocol.OP_SEEK,
+            Protocol.OP_SKIP_FORWARD, Protocol.OP_SKIP_BACKWARD, Protocol.OP_STOP};
+        for (int op : ops) {
+            Check.equal(Protocol.STATUS_SENT, platform.dispatch(snapshot, op, 4242), "op " + op + " is sent");
+        }
+        Check.equal(Arrays.asList("play", "pause", "skipToNext", "skipToPrevious", "seekTo 4242", "fastForward",
+                "rewind", "stop"), controller.controls.calls, "each to its transport control");
+        Check.equal(Protocol.STATUS_FAILED, platform.dispatch(snapshot, Protocol.OP_TOGGLE, 0),
+                "the toggle is the bridge's to turn into play or pause");
+    }
+
+    /** A manager that cannot list its sessions is the caller's failure. */
+    private static void failure() throws Exception {
+        Pokes pokes = new Pokes();
+        AndroidPlatform platform = fresh(pokes);
+        session(ONE, 3, 0, "One");
+        MediaSessionManager.listProblem = new IllegalStateException("the media service is gone");
+        Check.throwsA(IllegalStateException.class, platform::read, "a listing that fails is the caller's");
+    }
+}

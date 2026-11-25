@@ -54,7 +54,7 @@ final class Serve {
             out.flush();
         }, Protocol.VERSION);
         Runner runner = new Runner(bridge, clock);
-        wake.attach(runner);
+        wake.attach(runner::poke);
         Thread reader = new Thread(() -> readCommands(in, runner, err), NAME + "-stdin");
         reader.setDaemon(true);
         reader.start();

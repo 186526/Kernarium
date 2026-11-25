@@ -22,8 +22,9 @@ can state and the image build cannot:
   on real streams;
 - the same logic again with one rule removed at a time, where the named test must fail;
 - the glue (AndroidPlatform, Main) compiled against stand-ins shaped after the platform's declarations
-  (media_bridge_platform_stubs.py), which proves its names and types and nothing of its behaviour: that is the guest
-  test's.
+  (media_bridge_stubs), which proves its names and types; and AndroidPlatform run (media_bridge_glue/GlueTest) against
+  those stand-ins, which the test scripts: which sessions exist, what each read returns or throws, and the callbacks
+  the platform would make. The stand-ins hold no behaviour of the platform's: that is the guest test's.
 
 Skipped (status 77) where the host has no JDK.
 """
@@ -40,14 +41,14 @@ import tempfile
 
 HERE = pathlib.Path(__file__).resolve().parent
 REPOSITORY = HERE.parents[2]
-sys.path.insert(0, str(HERE))
-import media_bridge_platform_stubs  # noqa: E402
 
 ANDROID = REPOSITORY / "android" / "lineage-24"
 OVERLAY = ANDROID / "overlay"
 MODULE = OVERLAY / "media_bridge"
 SOURCES = MODULE / "src" / "com" / "kernarium" / "media"
 TESTS = HERE / "media_bridge" / "com" / "kernarium" / "media"
+GLUE_TESTS = HERE / "media_bridge_glue" / "com" / "kernarium" / "media"
+STUBS = HERE / "media_bridge_stubs"
 GOLDEN = REPOSITORY / "tests" / "unit" / "andarium" / "fixtures" / "media-bridge-golden-frames.txt"
 SEPOLICY = OVERLAY / "sepolicy"
 MAKEFILE = OVERLAY / "lineage_andarium.mk"
@@ -57,6 +58,7 @@ PLATFORM_FREE = {"Protocol.java", "Utf8.java", "Snapshot.java", "Position.java",
                  "Bridge.java", "Wake.java", "Runner.java", "Serve.java"}
 # The test classes that run, each printing PASS.
 MAINS = ("TextTest", "ChoiceTest", "ArtworkTest", "FrameCodecTest", "BridgeTest", "ServeTest")
+GLUE_MAIN = "GlueTest"
 SKIP = 77
 
 # What no source of the tool may name, and why. The tool's only way out is the binder calls of the media session
@@ -350,13 +352,21 @@ def main() -> int:
             if ran.returncode != 0 or not ran.stdout.rstrip().endswith("PASS"):
                 print(f"FAIL: {main_class}", file=sys.stderr)
                 return 1
+        # The glue runs against stand-ins that the test scripts: the platform's declarations, not its behaviour.
         glue_classes = base / "glue"
         glue_classes.mkdir()
-        stubs = media_bridge_platform_stubs.write_stubs(base / "stubs")
         compiled = run([javac, "-Xlint:all", "-Werror", "-encoding", "UTF-8", "-d", str(glue_classes),
-                        *(str(path) for path in stubs), *(str(SOURCES / name) for name in sorted(PLATFORM_FREE | GLUE))])
+                        *(str(path) for path in sorted(STUBS.rglob("*.java"))),
+                        *(str(SOURCES / name) for name in sorted(PLATFORM_FREE | GLUE)),
+                        *(str(path) for path in sorted(TESTS.glob("*.java"))),
+                        *(str(path) for path in sorted(GLUE_TESTS.glob("*.java")))])
         if compiled.returncode != 0:
             print(f"FAIL: javac of the glue against the platform's stand-ins:\n{compiled.stdout}", file=sys.stderr)
+            return 1
+        ran = run_main(java, glue_classes, GLUE_MAIN)
+        print(ran.stdout, end="")
+        if ran.returncode != 0 or not ran.stdout.rstrip().endswith("PASS"):
+            print(f"FAIL: {GLUE_MAIN}", file=sys.stderr)
             return 1
         problems = mutant_problems(javac, java, base)
         if problems:
