@@ -286,6 +286,72 @@ struct ShellV2Tests {
         #expect(throws: AdbError.self) { try decoder.feed(bytes) }
     }
 
+    @Test func standardOutputIsGivenOnAsItArrivesWhereverTheMessagesSplitIt() throws {
+        var bytes = Data()
+        bytes.append(ShellPacket(id: ShellPacket.stdout, data: Data("hello ".utf8)).encoded())
+        bytes.append(ShellPacket(id: ShellPacket.stderr, data: Data("oops".utf8)).encoded())
+        bytes.append(ShellPacket(id: ShellPacket.stdout, data: Data()).encoded())
+        bytes.append(ShellPacket(id: ShellPacket.stdout, data: Data("world".utf8)).encoded())
+        bytes.append(ShellPacket(id: ShellPacket.exit, data: Data([3])).encoded())
+        for size in [1, 2, 5, 7, bytes.count] {
+            var decoder = ShellV2OutputDecoder()
+            var out = Data()
+            var begins = 0
+            var whole: [ShellPacket] = []
+            var offset = 0
+            while offset < bytes.count {
+                let end = min(offset + size, bytes.count)
+                for piece in try decoder.feed(bytes[offset..<end]) {
+                    switch piece {
+                    case .stdout(let data, let begun):
+                        out.append(data)
+                        if begun { begins += 1 }
+                    case .packet(let packet):
+                        whole.append(packet)
+                    }
+                }
+                offset = end
+            }
+            #expect(String(decoding: out, as: UTF8.self) == "hello world", "split every \(size) bytes")
+            #expect(begins == 2, "split every \(size) bytes")
+            #expect(whole.map(\.id) == [2, 1, 3], "split every \(size) bytes")
+            #expect(whole.first?.data == Data("oops".utf8) && whole.last?.data == Data([3]))
+            #expect(whole[1].data.isEmpty)
+            #expect(decoder.pendingID == nil)
+        }
+    }
+
+    @Test func theFirstBytesOfAPacketAreGivenBeforeItsLastAreIn() throws {
+        var decoder = ShellV2OutputDecoder()
+        let packet = ShellPacket(id: ShellPacket.stdout, data: Data((0..<10).map { UInt8($0) })).encoded()
+        // A header and no more: nothing to give yet, and a standard-output packet has begun.
+        #expect(try decoder.feed(packet.prefix(3)).isEmpty)
+        #expect(decoder.pendingID == ShellPacket.stdout)
+        #expect(try decoder.feed(packet[3..<5]).isEmpty)
+        // The first bytes of its data are given at once.
+        let first = try decoder.feed(packet[5..<8])
+        #expect(first == [.stdout(Data([0, 1, 2]), begins: true)])
+        #expect(decoder.pendingID == ShellPacket.stdout)
+        let rest = try decoder.feed(packet[8...])
+        #expect(rest == [.stdout(Data((3..<10).map { UInt8($0) }), begins: false)])
+        #expect(decoder.pendingID == nil)
+    }
+
+    @Test func aPacketOfAnyOtherKindIsGivenWholeOnlyWhenItIsAllIn() throws {
+        var decoder = ShellV2OutputDecoder()
+        let packet = ShellPacket(id: ShellPacket.stderr, data: Data("oops".utf8)).encoded()
+        #expect(try decoder.feed(packet.prefix(7)).isEmpty)
+        #expect(decoder.pendingID == ShellPacket.stderr)
+        #expect(try decoder.feed(packet.dropFirst(7)) == [.packet(ShellPacket(id: ShellPacket.stderr, data: Data("oops".utf8)))])
+    }
+
+    @Test func aPacketLargerThanAMessageIsRefusedByTheOutputDecoderToo() {
+        var bytes = Data([1])
+        bytes.appendLittleEndian(UInt32(ShellV2Decoder.maxPacket + 1))
+        var decoder = ShellV2OutputDecoder()
+        #expect(throws: AdbError.self) { try decoder.feed(bytes) }
+    }
+
     @Test(.timeLimit(.minutes(1))) func aCommandReturnsItsOutputAndExitCode() throws {
         let adbd = FakeAdbd(services: ["shell,v2,raw:echo hi": { stream in
             var bytes = Data()

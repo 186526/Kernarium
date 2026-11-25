@@ -364,6 +364,72 @@ struct MediaBridgeAdbTests {
         #expect(try await client.read().outcome == .session(nil))
     }
 
+    // MARK: A frame that begins in one message of the shell and ends in another
+
+    /// The shell packet that carries a NOW, cut after the first nine bytes of the frame: what the
+    /// peer sends in the first message, and what it sends in the rest.
+    private static func nowCutInTheFirstMessage() -> (first: Data, rest: Data) {
+        let packet = ShellPacket(id: ShellPacket.stdout, data: MediaBridgeNowWire().frame()).encoded()
+        return (Data(packet.prefix(5 + 9)), Data(packet.dropFirst(5 + 9)))
+    }
+
+    private final class Box<Value: Sendable>: @unchecked Sendable {
+        private let lock = NSLock()
+        private var held: Value?
+        var value: Value? {
+            get { lock.withLock { held } }
+            set { lock.withLock { held = newValue } }
+        }
+    }
+
+    @Test func theRestOfAFrameThatBeganInAMessageOfTheShellIsOwedInTime() async throws {
+        let (first, rest) = Self.nowCutInTheFirstMessage()
+        let (client, adbd) = client { stream in
+            try stream.send(ShellPacket(id: ShellPacket.stdout, data: MediaBridgeGuestFrames.hello()).encoded())
+            try stream.send(first)
+            // The idle limit of the frame is 0.3 s here, and the whole of it 0.5.
+            Thread.sleep(forTimeInterval: 0.9)
+            try? stream.send(rest)
+            _ = try? stream.receive()
+        }
+        defer { adbd.shutdown(); client.reset() }
+        _ = try await client.read()
+        #expect(waitUntil { client.lastViolationSeen == .stalled }, "\(String(describing: client.lastViolationSeen))")
+        // What came too late is not shown.
+        #expect(try await client.read().outcome == .session(nil))
+    }
+
+    @Test func aStreamThatEndsInAFrameThatBeganInAMessageOfTheShellIsAViolation() async throws {
+        let (first, _) = Self.nowCutInTheFirstMessage()
+        let (client, adbd) = client { stream in
+            try stream.send(ShellPacket(id: ShellPacket.stdout, data: MediaBridgeGuestFrames.hello()).encoded())
+            try stream.send(first)
+            Thread.sleep(forTimeInterval: 0.1)
+            try stream.close()
+        }
+        defer { adbd.shutdown(); client.reset() }
+        _ = try await client.read()
+        #expect(waitUntil { client.lastViolationSeen == .stalled }, "\(String(describing: client.lastViolationSeen))")
+        #expect(try await client.read().outcome == .session(nil))
+    }
+
+    @Test func aSocketThatEndsInAFrameThatBeganInAMessageOfTheShellIsAViolation() async throws {
+        let (first, _) = Self.nowCutInTheFirstMessage()
+        let server = Box<FakeAdbd>()
+        let (client, adbd) = client { stream in
+            try stream.send(ShellPacket(id: ShellPacket.stdout, data: MediaBridgeGuestFrames.hello()).encoded())
+            try stream.send(first)
+            Thread.sleep(forTimeInterval: 0.1)
+            // No CLOSE: the connection goes.
+            server.value?.shutdown()
+        }
+        server.value = adbd
+        defer { adbd.shutdown(); client.reset() }
+        _ = try await client.read()
+        #expect(waitUntil { client.lastViolationSeen == .stalled }, "\(String(describing: client.lastViolationSeen))")
+        #expect(try await client.read().outcome == .session(nil))
+    }
+
     @Test func tooMuchStandardErrorOverAdbIsAViolation() async throws {
         let (client, adbd) = client { stream in
             try stream.send(ShellPacket(id: ShellPacket.stdout, data: MediaBridgeGuestFrames.hello()).encoded())
@@ -462,7 +528,10 @@ struct MediaBridgeAdbTests {
         }])
         defer { adbd.shutdown() }
         let shell = try AdbInteractiveShell(connection: connect(adbd), command: MediaBridgeProtocol.startCommand())
-        #expect(try shell.readStdout() == picture)
+        // Standard output is given as it comes: the picture arrives in order, in pieces.
+        var got = Data()
+        while got.count < picture.count, let piece = try shell.readStdout() { got.append(piece) }
+        #expect(got == picture)
         shell.abort()
     }
 
@@ -475,7 +544,7 @@ struct MediaBridgeAdbTests {
         }])
         defer { adbd.shutdown() }
         let shell = try AdbInteractiveShell(connection: connect(adbd), command: MediaBridgeProtocol.startCommand())
-        #expect(throws: AdbShellLimit.transport) { _ = try shell.readStdout() }
+        #expect(throws: AdbShellLimit.transport) { while try shell.readStdout() != nil {} }
     }
 
     @Test func aMessageOfManyOneBytePacketsCostsABoundedNumberOfPackets() throws {

@@ -58,7 +58,7 @@ public final class AdbInteractiveShell: @unchecked Sendable {
     private var transport = AdbInteractiveShell.transportBudget
     private var work = AdbInteractiveShell.workBudget
     private var unproductive = 0
-    private var decoder = ShellV2Decoder()
+    private var decoder = ShellV2OutputDecoder()
     private var queued = PacketQueue()
     private var stderrSeen = 0
     private var exit: Int?
@@ -85,7 +85,10 @@ public final class AdbInteractiveShell: @unchecked Sendable {
     // MARK: Reading
 
     /// The next standard output of the command, or nil when the stream has
-    /// ended. Blocks. Call it from one thread.
+    /// ended. Blocks. Call it from one thread. It is given as it comes: a
+    /// packet that spans messages is given in as many pieces, the first as
+    /// soon as its first bytes are in, so that whoever reads frames out of the
+    /// bytes counts a frame's time from its beginning.
     public func readStdout() throws -> Data? {
         while true {
             if !queued.isEmpty { return queued.removeFirst() }
@@ -102,40 +105,45 @@ public final class AdbInteractiveShell: @unchecked Sendable {
             case AdbWire.write:
                 try chargeWork()
                 try send(AdbMessage(command: AdbWire.okay, arg0: localID, arg1: remoteID))
-                let packets = try decoder.feed(message.payload)
-                if packets.isEmpty {
-                    // Bytes that carry a standard-output packet on are progress
-                    // toward a frame, however small the message; an empty message
-                    // or the bytes of any other packet carry nothing.
+                let pieces = try decoder.feed(message.payload)
+                if pieces.isEmpty {
+                    // The head of a standard-output packet (a header, and no more) is
+                    // progress toward a frame, however small the message; an empty
+                    // message or the bytes of any other packet carry nothing.
                     if !message.payload.isEmpty, decoder.pendingID == ShellPacket.stdout {
                         unproductive = 0
                     } else {
                         try charge()
                     }
                 }
-                for packet in packets {
-                    packetsHandled += 1
-                    switch packet.id {
-                    case ShellPacket.stdout:
-                        if packet.data.isEmpty {
-                            try charge()
-                        } else {
+                for piece in pieces {
+                    switch piece {
+                    case .stdout(let bytes, let begins):
+                        // Standard output is given on as it comes, a packet's first bytes
+                        // before its last: the unit of work is the packet's hand-over.
+                        if begins {
+                            packetsHandled += 1
                             try chargeWork()
-                            queued.append(packet.data)
-                            unproductive = 0
                         }
-                    case ShellPacket.stderr:
-                        try charge()
-                        stderrSeen += packet.data.count
-                        if stderrSeen > Self.stderrLimit {
-                            throw AdbShellLimit.standardError
+                        queued.append(bytes)
+                        unproductive = 0
+                    case .packet(let packet):
+                        packetsHandled += 1
+                        switch packet.id {
+                        case ShellPacket.stderr:
+                            try charge()
+                            stderrSeen += packet.data.count
+                            if stderrSeen > Self.stderrLimit {
+                                throw AdbShellLimit.standardError
+                            }
+                        case ShellPacket.exit:
+                            let status = packet.data.first.map(Int.init)
+                            flow.withLock { exit = status }
+                            try charge()
+                        default:
+                            // An empty standard-output packet, or one of any other kind.
+                            try charge()
                         }
-                    case ShellPacket.exit:
-                        let status = packet.data.first.map(Int.init)
-                        flow.withLock { exit = status }
-                        try charge()
-                    default:
-                        try charge()
                     }
                 }
             case AdbWire.okay:
