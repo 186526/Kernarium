@@ -100,6 +100,9 @@ FRAME_SECONDS = 15
 EXIT_SECONDS = 20
 RESULT_SECONDS = 10
 IDLE_SECONDS = 4
+# What the wrapper asks of the runtime for the Java heap (-Xmx), and how long the tool idles before it is measured.
+HEAP_CAP_MIB = 64
+MEMORY_SETTLE_SECONDS = 5
 #: The state of the player after a command, as the NOW shows it.
 EFFECT_SECONDS = 15
 #: The tracks and what the player may take to index and play them.
@@ -421,6 +424,47 @@ def no_leftover(guest) -> None:
         if time.monotonic() >= deadline:
             raise Failure(f"a process of the tool is left after its stream ended: {left}")
         time.sleep(1)
+
+
+def tool_memory(rollup: str, regions: str) -> tuple[dict[str, int], int | None]:
+    """What `smaps_rollup` says the process costs (Rss, Pss and Private_Dirty, in kB), and the size in MiB of the address
+    space that the runtime reserved for the Java heap, from the header lines of `smaps` that name its region space; None
+    when there is none."""
+    costs = {name: int(value) for name, value in re.findall(r"^(Rss|Pss|Private_Dirty):\s+(\d+) kB", rollup, re.MULTILINE)}
+    reserved = 0
+    for start, end in re.findall(r"^([0-9a-f]+)-([0-9a-f]+) .*dalvik-main space", regions, re.MULTILINE):
+        reserved += int(end, 16) - int(start, 16)
+    return costs, (reserved >> 20) or None
+
+
+def check_tool_memory(guest, report: "Report") -> None:
+    """The tool's process while it idles: its cost for the record, and the Java heap that the wrapper's -Xmx leaves it. A
+    reserved heap far over the cap says the flag is not in force; that is a NOTE, for the tool works either way."""
+    tool, _ = first_absent(guest)
+    try:
+        time.sleep(MEMORY_SETTLE_SECONDS)
+        found = tool_processes(guest)
+        if not found:
+            report.add("the tool's memory", "NOTE", "no process of the tool was found to measure")
+        else:
+            pid = found[0].split()[0]
+            rollup = guest.run(f"cat /proc/{pid}/smaps_rollup").out
+            regions = guest.run(f"grep -E '^[0-9a-f]+-[0-9a-f]+ .*dalvik-main space' /proc/{pid}/smaps").out
+            costs, heap = tool_memory(rollup, regions)
+            text = ", ".join(f"{costs.get(name, '?')} kB {label}" for name, label in
+                             (("Rss", "Rss"), ("Pss", "Pss"), ("Private_Dirty", "private dirty")))
+            if heap is None:
+                report.add("the tool's memory", "NOTE", f"{text}; no Java heap region was found to compare with the cap")
+            elif heap > 2 * HEAP_CAP_MIB:
+                report.add("the tool's memory", "NOTE", f"{text}; the Java heap reserves {heap} MiB against the wrapper's cap of "
+                           f"{HEAP_CAP_MIB}: the flag is not in force")
+            else:
+                report.add("the tool's memory", "PASS", f"{text}; the Java heap reserves {heap} MiB under the wrapper's cap of "
+                           f"{HEAP_CAP_MIB}")
+        tool.finish()
+    finally:
+        tool.stop()
+    no_leftover(guest)
 
 
 def check_idle_stream(guest) -> str:
@@ -977,6 +1021,7 @@ def run(options: argparse.Namespace, adb: str, private: pathlib.Path, report: Re
         before = denial_lines(guest)
         report.run("the command line", lambda: check_usage(guest))
         report.run("an idle stream: HELLO, no session, quiet, status 0", lambda: check_idle_stream(guest))
+        check_tool_memory(guest, report)
         report.run("the host's bytes that the tool must refuse", lambda: check_hostile_host(guest, golden))
         report.run("frames that are skipped, and a command in pieces", lambda: check_skips_and_splits(guest, golden))
         report.run("commands with no session; the rate", lambda: check_commands_without_session(guest))

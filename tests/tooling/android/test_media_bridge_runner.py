@@ -571,6 +571,23 @@ class Steps(unittest.TestCase):
         if text:
             self.assertIn(text, str(caught.exception))
 
+    def test_the_tool_memory_is_read_from_the_process_files(self) -> None:
+        rollup = ("Rss:              135000 kB\nPss:               45000 kB\nPrivate_Clean:      1000 kB\n"
+                  "Private_Dirty:      36000 kB\n")
+        regions = ("7a00000000-7a04000000 rw-p 00000000 00:00 0   [anon:dalvik-main space (region space)]\n")
+        costs, heap = runner.tool_memory(rollup, regions)
+        self.assertEqual({"Rss": 135000, "Pss": 45000, "Private_Dirty": 36000}, costs)
+        self.assertEqual(64, heap)
+        self.assertEqual(({}, None), runner.tool_memory("", ""))
+
+    def test_the_tool_memory_step_notes_what_it_cannot_measure_and_what_the_cap_does_not_hold(self) -> None:
+        guest = self.guest()
+        report = runner.Report()
+        runner.MEMORY_SETTLE_SECONDS = 0
+        runner.check_tool_memory(guest, report)
+        self.assertEqual("NOTE", report.rows[-1][1])
+        self.assertIn("no process of the tool", report.rows[-1][2])
+
     def test_the_image_and_the_command_line(self) -> None:
         guest = self.guest()
         self.assertIn("ro.kernarium.media_bridge=1", runner.check_image(guest))
