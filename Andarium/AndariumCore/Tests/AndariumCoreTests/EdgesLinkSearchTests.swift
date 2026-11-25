@@ -104,9 +104,9 @@ private struct LinkWorld {
     // trigger during the exchange.
     var owed = false
     var triggeredInFlight = false
-    // An outside loss: whether a trigger followed it, whether an exchange sent after that trigger has been answered,
-    // and whether the exchange in flight was sent after it.
-    var lossActive = false, triggerSinceLoss = false, freshDelivered = false
+    // An outside loss: whether a trigger followed it, whether Whole screen stood then, whether an exchange sent
+    // after that trigger has been answered, and whether the exchange in flight was sent after it.
+    var lossActive = false, triggerSinceLoss = false, standingAtTrigger = false, freshDelivered = false
     var inflightFresh = false
     /// While the readings disagree the area uses the last settled need, if it was for the same display.
     var lastNeed: NeedShape?, lastHousing = true, lastWindowed = false
@@ -158,7 +158,7 @@ private struct LinkWorld {
         put(lastID, 1)
         put(
             (owed ? 1 : 0) | (triggeredInFlight ? 2 : 0) | (lossActive ? 4 : 0) | (triggerSinceLoss ? 8 : 0)
-                | (freshDelivered ? 16 : 0) | (inflightFresh ? 32 : 0), 6)
+                | (standingAtTrigger ? 16 : 0) | (freshDelivered ? 32 : 0) | (inflightFresh ? 64 : 0), 7)
         put(lastNeed.map { $0.rawValue + 1 } ?? 0, 3)
         put((lastHousing ? 1 : 0) | (lastWindowed ? 2 : 0), 2)
         return bits
@@ -192,6 +192,7 @@ private struct LinkWorld {
             if link.up && need != nil { owed = true }
             sent(ticket)
         }
+        if first { standingAtTrigger = area == .whole }
     }
 
     mutating func restartBoot(keepQuarantine: Bool) {
@@ -199,7 +200,7 @@ private struct LinkWorld {
         link.guestStarted()
         answer = nil; owed = false; triggeredInFlight = false
         if !keepQuarantine { quarantined = nil }
-        if lossActive { triggerSinceLoss = true; freshDelivered = false }
+        if lossActive { triggerSinceLoss = true; freshDelivered = false; standingAtTrigger = false }
     }
 }
 
@@ -285,7 +286,7 @@ private struct LinkSearch {
                 guard a != .quarantined else { return nil }
                 if a == .verifyFailed { guard w.quarantined == nil else { return nil }; w.quarantined = shape }
             }
-            if a == .success { w.helper = [shape]; w.lossActive = false; w.triggerSinceLoss = false }
+            if a == .success { w.helper = [shape]; w.lossActive = false; w.triggerSinceLoss = false; w.standingAtTrigger = false }
             w.answer = a
         case .deliver:
             guard let sending = w.link.sending, let a = w.answer else { return nil }
@@ -347,22 +348,25 @@ private struct LinkSearch {
         case .lose:
             guard !w.lossActive else { return nil }
             w.helper = [.O]
-            w.lossActive = true; w.triggerSinceLoss = false; w.freshDelivered = false
+            w.lossActive = true; w.triggerSinceLoss = false; w.standingAtTrigger = false; w.freshDelivered = false
             w.inflightFresh = false
         case .dismiss:
             guard w.notice != nil else { return nil }
             w.dismissed = true
         }
+        if w.area != .whole { w.standingAtTrigger = false }
         return w
     }
 
     mutating func invariants(_ w0: LinkWorld, _ e: LinkEvent, _ w: LinkWorld) {
         let a = w.area, o = w.option
-        // I1 housing, with the residual of an outside loss stated exactly: the link cannot know of the loss until an
-        // exchange sent after its first trigger since then is answered, and until then the grant it holds is all it
-        // has, so Whole screen may stand, drop and rise again by coverage while that exchange is out.
+        // I1 housing, with the residual of an outside loss stated exactly: the Whole screen that stood at the first
+        // trigger since the loss may stand until the exchange sent after it is answered (one exchange of exposure);
+        // it is not raised again by coverage once dropped, nor by an answer older than that trigger.
         if a == .whole, let d = w.areaNeed, !w.helper.allSatisfy({ NeedShape.covers($0, d) }) {
-            check(w.lossActive && !w.freshDelivered, "I1 whole over a helper that does not cover it", "after \(e)")
+            let residual = w.lossActive && (!w.triggerSinceLoss || (w.standingAtTrigger && !w.freshDelivered))
+            check(residual, "I1 whole over a helper that does not cover it", "after \(e)")
+            if w0.area != .whole { check(w.lossActive && !w.triggerSinceLoss, "I1 whole raised after a trigger that followed a loss", "after \(e)") }
         }
         if a == .whole { check(w.areaNeed != nil, "I1 whole with no settled need", "") }
         // I2 strict boot.

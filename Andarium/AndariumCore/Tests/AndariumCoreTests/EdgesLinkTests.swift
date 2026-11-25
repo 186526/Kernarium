@@ -352,6 +352,56 @@ struct EdgesLinkTests {
         #expect(!rig.link.covered(LinkRig.housing))
     }
 
+    @Test func aWholeScreenThatDroppedWhileACheckRunsIsNotRaisedAgainByCoverage() throws {
+        // The housing's shape is held and the check of the smaller corners runs: both cover the corners. The need
+        // goes back to the housing's shape, which the check does not cover, and Whole screen drops with what was
+        // held. The need coming back to the corners does not raise it again before an answer to a check after
+        // those triggers: Android may have lost what was held, and the link can know no sooner.
+        let rig = LinkRig()
+        let first = try #require(rig.up(LinkRig.housing))
+        rig.finish(first, LinkRig.answer(first), need: LinkRig.housing)
+        let check = try #require(rig.trigger(LinkRig.corners))
+        #expect(rig.link.covered(LinkRig.corners), "up while the check runs")
+        _ = rig.trigger(LinkRig.housing)
+        #expect(!rig.link.covered(LinkRig.housing) && rig.link.held == nil, "dropped, and what was held is forgotten")
+        for _ in 0..<2 {
+            _ = rig.trigger(LinkRig.corners)
+            #expect(!rig.link.covered(LinkRig.corners), "not raised again by coverage")
+            _ = rig.trigger(LinkRig.housing)
+        }
+        // The answer of the check is older than those triggers: it raises nothing, and the follow-up states the need.
+        _ = rig.trigger(LinkRig.corners)
+        let done = rig.finish(check, LinkRig.answer(check), need: LinkRig.corners)
+        #expect(rig.link.held == nil && !rig.link.covered(LinkRig.corners), "an older answer raises nothing")
+        let follow = try #require(done.next)
+        #expect(follow.request.payload == LinkRig.corners)
+        rig.finish(follow, LinkRig.answer(follow), need: LinkRig.corners)
+        #expect(rig.link.covered(LinkRig.corners) && rig.link.outcome == .told)
+    }
+
+    @Test func anAnswerInTransitAtTheFirstTriggerLeavesWholeScreenWhereItWasAndItDropsForGood() throws {
+        // A check of the housing's shape runs when the need becomes the corners (the first trigger after a return):
+        // Whole screen stands, as it did. The check's answer, older than the trigger, keeps it up while the
+        // follow-up runs; the need then alternating between the shapes drops it once and it stays down.
+        let rig = LinkRig()
+        let first = try #require(rig.up(LinkRig.housing))
+        rig.finish(first, LinkRig.answer(first), need: LinkRig.housing)
+        let old = try #require(rig.trigger(LinkRig.housing))
+        _ = rig.trigger(LinkRig.corners)
+        #expect(rig.link.covered(LinkRig.corners), "it stood")
+        let done = rig.finish(old, LinkRig.answer(old), need: LinkRig.corners)
+        let fresh = try #require(done.next)
+        #expect(rig.link.covered(LinkRig.corners), "the older answer neither raises it nor drops it")
+        for _ in 0..<2 {
+            _ = rig.trigger(LinkRig.housing)
+            #expect(!rig.link.covered(LinkRig.housing))
+            _ = rig.trigger(LinkRig.corners)
+            #expect(!rig.link.covered(LinkRig.corners), "down until the fresh answer")
+        }
+        let end = rig.finish(fresh, .unreachable, need: LinkRig.corners)
+        #expect(end.failure != nil && !rig.link.covered(LinkRig.corners))
+    }
+
     @Test func anOvertakenFailureForgetsWhatIsHeldAndIsAnnouncedUnlessItIsARangeRefusal() throws {
         let failures: [(String, (EdgesLink.Ticket) -> EdgesLink.Reply, Bool)] = [
             ("range", { LinkRig.answer($0, .refused(.range)) }, false),

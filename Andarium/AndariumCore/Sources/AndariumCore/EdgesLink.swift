@@ -19,8 +19,8 @@ import Foundation
 /// - **An answer counts** only with the id of the request in flight in this boot (`finished(_:_:)`). A reply of
 ///   another boot, an earlier request or another id changes nothing.
 /// - **What Android holds** (`held`) is what its last answer confirmed, and is forgotten by a failure, by a
-///   trigger whose need it does not cover, and by a start. A success that a trigger overtook moves it to the
-///   shape confirmed while something is held, and never raises what the guest takes.
+///   trigger whose need it or the exchange in flight does not cover, and by a start. A success that a trigger
+///   overtook moves it to the shape confirmed while something is held, and never raises what the guest takes.
 public struct EdgesLink: Equatable, Sendable {
     /// What the boot's exchanges have come to.
     public enum Outcome: Equatable, Sendable {
@@ -138,9 +138,11 @@ public struct EdgesLink: Equatable, Sendable {
     private mutating func request(_ need: EdgesPayload?, makeID: () -> String) -> Ticket? {
         // 1. Nothing before Android is up.
         guard up else { return nil }
-        // 2. A trigger for a need that what Android holds does not cover forgets it: Android is about to be told
-        // another shape, and the old answer says nothing of that one.
-        if let need, !Self.covers(held, need) { held = nil }
+        // 2. A trigger for a need that what Android holds does not cover, or that the exchange in flight does not
+        // cover (`covered`), forgets it: Android is about to be told another shape, and the old answer says nothing
+        // of that one. So Whole screen, once dropped, is not raised again by coverage before an answer to a check
+        // that came after the trigger: Android may have lost what was held, and the link can know no sooner.
+        if let need, !covered(need) { held = nil }
         // 3. One exchange at a time; a trigger during one asks for exactly one follow-up, even with no need yet.
         if sending != nil {
             again = true
