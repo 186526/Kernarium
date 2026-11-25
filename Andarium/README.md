@@ -651,7 +651,9 @@ address space holds, so this is a fallback.
   word over a hold of it that is under way. The media channel reads at most once
   a second, gives a read 15 s and drops its late answer, asks a source nothing
   while a read it gave up on is still out, and sends or reads only for the run
-  that asked. The microphone is closed first at every edge, whatever
+  that asked. Work that waits on the runtime's queue (the minute's and the memory
+  warning's write-back, the page-cache trim) is for the run that asked and starts
+  only while that run stands (`GuestRunOwner`). The microphone is closed first at every edge, whatever
   happens to the guest, and opened again on the return: a recording guest would
   keep iOS's audio session, and the process, alive behind the screen. Nothing
   else keeps the process running: the `audio`

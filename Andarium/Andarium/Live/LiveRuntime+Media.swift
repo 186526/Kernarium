@@ -60,6 +60,7 @@ extension LiveRuntime {
               let source = makeMediaSource(operations)
         else { return }
         media.active = true
+        pauseEffects.owner.advance()
         let center = media.nowPlaying ?? NowPlayingCenter(
             sink: SystemNowPlayingInfo(), surface: SystemRemoteCommands(),
             apps: StoredMediaApps(store: { [weak model] in model?.androidApps.store }),
@@ -84,6 +85,8 @@ extension LiveRuntime {
     func endMedia() {
         guard media.active else { return }
         media.active = false
+        // Work still waiting on the runtime's queue was asked for this run.
+        pauseEffects.owner.advance()
         media.audio?.uninstall()
         media.audio = nil
         media.session?.stop()
@@ -102,6 +105,7 @@ extension LiveRuntime {
     /// host knew of the old one's media holds.
     func guestRestartedMedia() {
         guard media.active else { return }
+        pauseEffects.owner.advance()
         pause.guestDidRestart()
         media.channel?.reset()
         media.audio?.reset()
@@ -147,10 +151,13 @@ extension LiveRuntime {
             return
         }
         guard media.syncTask == nil else { return }
+        let run = pauseEffects.owner.current
         media.syncTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: LiveMedia.syncInterval)
-                guard !Task.isCancelled, let self, pause.phase == .media else { continue }
+                // A run that ended takes its minute with it.
+                guard !Task.isCancelled, let self, pauseEffects.owner.owns(run) else { return }
+                guard pause.phase == .media else { continue }
                 pauseEffects.syncGuest(reason: "media")
             }
         }

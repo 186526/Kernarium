@@ -50,6 +50,26 @@ nonisolated final class GuestGPUHoldBound: @unchecked Sendable {
     }
 }
 
+/// Which guest run the host's queued runtime work belongs to. The runtime's
+/// calls wait their turn on one serial queue, and a run can end, and another
+/// begin, while work for the first still waits: work that carries the run it
+/// was asked for starts only if that run still stands, so that a write-back or
+/// a trim meant for one guest never reaches the guest that replaced it.
+nonisolated final class GuestRunOwner: @unchecked Sendable {
+    private let lock = NSLock()
+    private var run = 0
+
+    /// The run that stands now.
+    var current: Int { lock.withLock { run } }
+
+    /// A run began, ended or restarted: work asked for before it is not for
+    /// what stands after it.
+    func advance() { lock.withLock { run += 1 } }
+
+    /// Whether work asked for `run` may start.
+    func owns(_ run: Int) -> Bool { lock.withLock { self.run == run } }
+}
+
 /// Timers on the system's clock, and the background task that keeps the
 /// process scheduled while the policy waits on iOS.
 @MainActor
@@ -83,6 +103,10 @@ final class LiveMediaEffects: MediaBackgroundEffects {
 
     private let queue: DispatchQueue
     private let bound: GuestGPUHoldBound
+    private let owner: GuestRunOwner
+    /// The runtime's page-cache trimming, which may wait for the guest's
+    /// console.
+    private let trimming: @Sendable (Bool) -> Int32
     /// Closes the microphone (true) or gives it back as the person's switch
     /// says (false).
     private let microphone: @MainActor (Bool) -> Void
@@ -90,9 +114,15 @@ final class LiveMediaEffects: MediaBackgroundEffects {
     /// controller this serves.
     var dispatch: @MainActor (AndroidMediaOp, String) -> Void = { _, _ in }
 
-    init(queue: DispatchQueue, bound: GuestGPUHoldBound, microphone: @escaping @MainActor (Bool) -> Void) {
+    init(
+        queue: DispatchQueue, bound: GuestGPUHoldBound, owner: GuestRunOwner = GuestRunOwner(),
+        trimming: @escaping @Sendable (Bool) -> Int32 = { kernarium_runtime_loader_set_page_cache_trimming($0 ? 1 : 0) },
+        microphone: @escaping @MainActor (Bool) -> Void
+    ) {
         self.queue = queue
         self.bound = bound
+        self.owner = owner
+        self.trimming = trimming
         self.microphone = microphone
     }
 
@@ -120,9 +150,14 @@ final class LiveMediaEffects: MediaBackgroundEffects {
 
     func setPageCacheTrimming(_ enabled: Bool) {
         // It may wait for the guest's console: behind any write-back or
-        // quiesce already asked for, and off the main actor.
+        // quiesce already asked for, and off the main actor. It is for the
+        // run that asked, and does nothing for one that replaced it.
+        let run = owner.current
+        let owner = owner
+        let trimming = trimming
         queue.async {
-            let result = kernarium_runtime_loader_set_page_cache_trimming(enabled ? 1 : 0)
+            guard owner.owns(run) else { return }
+            let result = trimming(enabled)
             print("Andarium: guest page-cache trimming \(enabled ? "on" : "off") (\(result))")
         }
     }

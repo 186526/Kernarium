@@ -296,7 +296,7 @@ final class LiveRuntime: RuntimeDriver {
         let settings = LiveMediaSettings()
         mediaSettings = settings
         let mediaEffects = LiveMediaEffects(
-            queue: effects.queue, bound: bound,
+            queue: effects.queue, bound: bound, owner: effects.owner,
             microphone: { [weak model] closed in model?.microphone?.setClosedInBackground(closed) })
         pause = PauseController(
             effects: effects, marker: marker, runClock: clock,
@@ -1933,13 +1933,21 @@ final class LivePauseEffects: PauseEffects {
     private let bound: GuestGPUHoldBound
     /// The runtime's hold (1), hold at once (2) and release (0).
     private let gpuHold: @Sendable (Int32) -> Int32
+    /// Which guest run work that waits on the queue is for.
+    let owner: GuestRunOwner
+    /// The runtime's write-back (false) or quiesce (true) of the guest.
+    private let settleCall: @Sendable (Bool) -> GuestSettle
 
     init(
         bound: GuestGPUHoldBound = GuestGPUHoldBound(),
-        gpuHold: @escaping @Sendable (Int32) -> Int32 = { kernarium_runtime_loader_set_gpu_hold($0) }
+        owner: GuestRunOwner = GuestRunOwner(),
+        gpuHold: @escaping @Sendable (Int32) -> Int32 = { kernarium_runtime_loader_set_gpu_hold($0) },
+        settleCall: @escaping @Sendable (Bool) -> GuestSettle = { $0 ? GuestSettle.quiesce() : GuestSettle.sync() }
     ) {
         self.bound = bound
+        self.owner = owner
         self.gpuHold = gpuHold
+        self.settleCall = settleCall
     }
 
     func holdGuestGPU() {
@@ -1967,7 +1975,9 @@ final class LivePauseEffects: PauseEffects {
     /// its own: a guest kept running behind its screen is written back every
     /// minute and at a memory warning, since iOS may end it without a word.
     func syncGuest(reason: String) {
-        settle(reason: reason, quiesce: false, until: nil)
+        // For the run that asks: a write-back that waits its turn while the
+        // run ends is not made on the guest that replaced it.
+        settle(reason: reason, quiesce: false, until: nil, ownedBy: owner.current)
     }
 
     func quiesceGuest(reason: String, until deadline: DispatchTime?) {
@@ -2030,11 +2040,18 @@ final class LivePauseEffects: PauseEffects {
 
     /// Writes the guest's storage back, and suspends the guest when asked,
     /// under an assertion that keeps the process scheduled until it is done.
-    private func settle(reason: String, quiesce: Bool, until deadline: DispatchTime?) {
+    private func settle(reason: String, quiesce: Bool, until deadline: DispatchTime?, ownedBy run: Int? = nil) {
         let assertion = PauseTaskAssertion(named: "guest-sync")
         let finished = DispatchSemaphore(value: 0)
+        let owner = owner
+        let call = settleCall
         queue.async {
-            let settle = quiesce ? GuestSettle.quiesce() : GuestSettle.sync()
+            if let run, !owner.owns(run) {
+                finished.signal()
+                Task { @MainActor in assertion.end() }
+                return
+            }
+            let settle = call(quiesce)
             finished.signal()
             Task { @MainActor in
                 print("Andarium: " + settle.logLine(reason: reason))
