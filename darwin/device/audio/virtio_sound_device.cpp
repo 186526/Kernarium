@@ -530,10 +530,10 @@ uml::virtio::VhostUserQueueResult VirtioSoundDevice::processControl(
         } else if (command == protocol::Request::pcmStop) {
             if (state_ != StreamState::running)
                 return status(protocol::Status::ioError, responseCapacity);
-            // The time the stream ran counts up to the stop, and none after.
+            // The time the stream ran was counted at the start of this call
+            // and none after it counts; what the given periods still cover
+            // waits for the start.
             const auto now = clock_->now();
-            settleIdle(now);
-            // What the given periods still cover waits for the start.
             coverLeft_ = fedUntil_ > now
                 ? std::chrono::duration_cast<std::chrono::nanoseconds>(
                       fedUntil_ - now)
