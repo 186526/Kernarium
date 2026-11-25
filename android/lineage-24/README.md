@@ -1303,6 +1303,91 @@ that read, so no call draws a denial and the shell domain gains no permission.
   are between the tool and the application of one image, which ship together. `tests/integration/android/run_android_app_shortcuts.py`
   qualifies it ([testing](../../docs/testing.md#android)).
 
+### Media sessions
+
+Andarium passes the media that Android plays to iOS (Now Playing information, the
+artwork, the scrubber and the remote commands), so the host reads the guest's
+active media session and sends commands to it. The image carries one tool for
+both, `kernarium_media` (`overlay/media_bridge`, a Java tool that `app_process`
+starts, installed on system_ext like `kernarium_oldapp`). An image that carries it
+sets `ro.kernarium.media_bridge=1`, which the release manifest records as
+`media_bridge` (absent on an older image, whose host does not offer the feature).
+
+- **Reach.** The host starts `kernarium_media serve 1` as the adb shell user over
+  its adb connection and the tool lives exactly as long as that stream: frames go
+  out on standard output, the host's commands come in on standard input, and the
+  end of the stream ends the tool. It has no service, file, socket, property or
+  SELinux rule of its own, and it holds no wake lock.
+- **Permissions.** Only the shell user's own: the platform lets that uid list and
+  control the sessions of every application (`MEDIA_CONTENT_CONTROL`). The tool
+  reads sessions and sends a session its transport controls (play, pause, next,
+  previous, seek, fast forward, rewind, stop); it writes nothing and starts nothing.
+- **Session.** The one the host is told about is the media key session, else the
+  playing session whose state changed most recently (a change is noted when the
+  session's callback says it happened; of two that a read found at one time, the one
+  whose callback came last), else none. A session that cannot be read, or
+  has ended, is skipped; so is a field of it that cannot be read. A NOW frame carries
+  the whole state of that session (package, state, position, speed, actions, audio
+  usage and content type, local or remote playback, title, artist, album, duration
+  and the picture's id) and is written only when the host would learn something. The
+  position is the session's own, carried forward from before the read to the time the frame is written
+  (unknown when the session says so), so the tool needs no timer while a session
+  plays: every change of a session is called back.
+- **Picture.** The session's bitmap is read when it has pixels (a hardware bitmap
+  has none), scaled down with a box filter to at most 512 by 512, and written as
+  straight RGBA with an id from the picture's digest (another id when the host holds
+  that one for a different picture). The platform hands a new bitmap with every read
+  of a session, so a picture is the one converted before only when the platform
+  compares them and finds every pixel the same (`Bitmap.sameAs`), whichever session
+  or track it came with: a state update does not convert it again, and a picture that
+  differs in one pixel is another picture. Its size is judged first: no pixel of a
+  picture over 4096 on a side or 4194304 pixels is read or compared. A session
+  without a usable picture, or one that must wait for the rate limit, names none and
+  the host shows the application's icon.
+- **Commands.** A command names the package that the host was shown; the tool
+  carries it out only for the session of its last read, which every callback of the
+  platform renews, and only for an operation that the session's actions offer, and
+  answers each with one RESULT (sent, no such session, not supported, failed). A
+  toggle is play or pause by the session's state as last read, unless the tool itself
+  asked that session to play or pause in the last two seconds and the read still shows
+  the state it was in then: two toggles in a row are play and then pause.
+- **Hostile applications.** Every byte of a session is an application's. What one
+  can make the tool write is therefore bounded in the tool, and again in the host:
+  text of at most 1024 bytes of valid UTF-8 per field, a package name of the
+  package grammar, numbers inside their stated ranges, one picture of at most 512
+  by 512, and the rates (four NOW a second, one picture a second and 4 MiB a minute,
+  eight commands a second). An application cannot make the tool read a file or a URL
+  (it reads only the bitmaps that the session service hands over), start anything,
+  write anywhere but its standard streams, or emit a frame that is not one of the
+  four kinds. A picture that is huge or fails to decode is no picture. The platform
+  hands a controller a session's queue (in slices) and the bitmaps of its metadata
+  before the tool's bounds can apply, as it does for every media controller, so the
+  bounds are on what the tool keeps, converts and writes. The tool's Java heap has the
+  platform's own limit and the tool does not lower it: the runtime appends its own heap
+  options after those that a wrapper passes, so a cap in the wrapper is not in force (a
+  start with `-Xmx64m` still reserved the platform's 512 MiB, under its growth limit of
+  192 MiB), and the wrapper passes none. A flood of slices can therefore grow the heap
+  to that limit, and an out-of-memory on one of the tool's binder threads is caught and
+  logged by the framework and does not end the tool. The pixels of a bitmap live in
+  native or shared memory that the Java heap limit does not bound, so that limit covers
+  the queue slices and not the pictures; the guest's low-memory killer covers both. The
+  process costs about 133 MB Rss, 44 MB Pss and 35 MB private dirty while it runs.
+- **Limits.** The rates are counted when a call begins, so a call to a session that
+  returns late can let one more complete in a window than the limit says. A command
+  that passed its check just before the tool recorded a refusal may still reach its
+  session, with no RESULT written, and the guard that stops frames after a refusal
+  has the same gap between its check and its write. The image check names the tool's
+  files, the wrapper's mode (from the partition's filesystem config), and the version
+  property; it does not show that the DEX runs, which the guest run on the proof image
+  does.
+- **Kept by a later release.** The command's name and arguments, the frames, their
+  bounds and the exit statuses (0 the host ended the stream, 1 the platform failed,
+  2 a version the tool does not speak or bytes the protocol refuses, 64 usage). They
+  are the header of `tests/unit/andarium/fixtures/media-bridge-golden-frames.txt`,
+  which the tool's JVM test and the host's tests read; the tool's logic runs on a plain
+  JVM against it. `tests/integration/android/run_android_media_bridge.py` qualifies the
+  image ([testing](../../docs/testing.md#android)).
+
 ### Branding and diagnostics
 
 The Setup Wizard names the system Andarium through its runtime resource

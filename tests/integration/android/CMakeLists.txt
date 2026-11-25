@@ -79,6 +79,27 @@ if(UML_ANDROID_OLDAPP_SWITCH_RELEASE AND TARGET uml-darwin-android17)
         RESOURCE_GROUPS cpus:4)
 endif()
 
+# The media reader tool (android/lineage-24/overlay/media_bridge), as the adb shell user: the
+# runner reads the stream with its own decoder and checks the image, the command line, the
+# idle stream, the host bytes the tool must refuse, the commands with no session and the
+# rate, and, with the image's music player playing a track the runner writes, the session as
+# the frames show it and the commands that change it. It boots Android with the macOS
+# launcher, so it is opt-in: name a release built with the tool.
+set(UML_ANDROID_MEDIA_BRIDGE_RELEASE "" CACHE PATH
+    "Installed Android release directory, built with kernarium_media, that the android-media-bridge test boots")
+if(UML_ANDROID_MEDIA_BRIDGE_RELEASE AND TARGET uml-darwin-android17)
+    uml_add_integration_test(
+        NAME android-media-bridge
+        COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/run_android_media_bridge.py
+            --release ${UML_ANDROID_MEDIA_BRIDGE_RELEASE}
+            --emulator $<TARGET_FILE:uml-darwin-android17>
+        LABELS guest;boot;android
+        TIMEOUT 1800
+        PROCESSORS 4
+        RESOURCE_GROUPS cpus:4)
+endif()
+
 # The launcher-application shell command of Add to Home Screen
 # (android/lineage-24/overlay/app_shortcuts), as the adb shell user: the runner installs probe
 # applications (appsprobe_apk.py), checks the digest, the list, the icons and the launch with its
