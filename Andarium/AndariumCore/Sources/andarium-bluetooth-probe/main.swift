@@ -140,6 +140,8 @@ let address = HciAddress.randomLocal(using: HciController.systemRandom)
 let controller = HciController(address: address, link: bridge, clock: now, log: { say("log \($0)") })
 bridge.events = controller
 radio.events = bridge
+// The bridge asks nothing of a radio until the radio says it is on: the scripted one always is.
+bridge.radioPower(.on)
 for peripheral in scriptedPeers {
     radio.add(peripheral)
     say("peer \(peripheral.name ?? "") address \(text(PeerAddress.derive(salt: salt, key: peripheral.key)))")
