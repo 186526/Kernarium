@@ -113,6 +113,12 @@ public final class MediaBridgeClient: MediaSource, @unchecked Sendable {
     private struct Pending {
         var continuation: CheckedContinuation<MediaSendResult, Never>
         var cancelTimeout: @Sendable () -> Void
+        /// The session the command names, and the stream it was admitted on:
+        /// both are checked again when it is written.
+        var package: String
+        var generation: Int
+        /// The write has begun: only then can a RESULT answer it.
+        var written = false
     }
 
     private enum End {
@@ -139,6 +145,10 @@ public final class MediaBridgeClient: MediaSource, @unchecked Sendable {
     private var noMedia = false
     private var changeHandler: (@Sendable () -> Void)?
     private var commands: [UInt32: Pending] = [:]
+    /// Writes admitted and not yet finished, including those whose callers
+    /// have their answer already: the bound of `commandsInFlight` counts these
+    /// too, so a peer that takes each write slowly cannot grow the queue.
+    private var queuedWrites = 0
     private var nextCommandID: UInt32 = 1
     private var cancelHold: (@Sendable () -> Void)?
     private var cancelWake: (@Sendable () -> Void)?
@@ -193,35 +203,67 @@ public final class MediaBridgeClient: MediaSource, @unchecked Sendable {
         await withCheckedContinuation { continuation in
             enum Plan {
                 case answer(MediaSendResult)
-                case write(any MediaBridgePipe, Data, UInt32)
+                case write(any MediaBridgePipe, Data, UInt32, Int)
             }
             let plan = lock.withLock { () -> Plan in
                 // The command names the session the host shows and no other, which
                 // the host checks as the tool does.
                 guard helloAt != nil, let pipe, model.shownPackage == package, MediaSession.isPackageName(package)
                 else { return .answer(.noSuchSession) }
-                guard commands.count < limits.commandsInFlight else { return .answer(.failed) }
+                // The bound counts the answers awaited and the writes still queued.
+                guard commands.count < limits.commandsInFlight, queuedWrites < limits.commandsInFlight
+                else { return .answer(.failed) }
                 let id = nextCommandID
                 nextCommandID &+= 1
                 guard let frame = MediaBridgeEncoder.frame(for: MediaBridgeCommand(id: id, asking: op, of: package))
                 else { return .answer(.failed) }
                 let cancel = timers.schedule(after: limits.commandTimeout) { [weak self] in self?.complete(id, .failed) }
-                commands[id] = Pending(continuation: continuation, cancelTimeout: cancel)
-                return .write(pipe, frame, id)
+                commands[id] = Pending(
+                    continuation: continuation, cancelTimeout: cancel, package: package, generation: generation)
+                queuedWrites += 1
+                return .write(pipe, frame, id, generation)
             }
             switch plan {
             case .answer(let result):
                 continuation.resume(returning: result)
-            case .write(let pipe, let frame, let id):
-                writes.async { [weak self] in
-                    do {
-                        try pipe.write(frame)
-                    } catch {
-                        // A tool that does not take its input is a stream to end.
-                        self?.complete(id, .failed)
-                        pipe.close()
-                    }
-                }
+            case .write(let pipe, let frame, let id, let mine):
+                writes.async { [weak self] in self?.transmit(frame, id: id, over: pipe, generation: mine) }
+            }
+        }
+    }
+
+    /// The write of a command, on the writer's queue: whatever was true when it
+    /// was admitted is checked again now. A command whose caller has its answer
+    /// (it timed out, the stream ended) is never written, and one for a session
+    /// that is no longer shown is answered and not written.
+    private func transmit(_ frame: Data, id: UInt32, over pipe: any MediaBridgePipe, generation mine: Int) {
+        enum Check {
+            case write
+            case skip
+            case drop
+        }
+        // The write counts in the bound until it is over, a blocked one included.
+        defer { lock.withLock { queuedWrites -= 1 } }
+        let check = lock.withLock { () -> Check in
+            guard generation == mine, self.pipe === pipe, helloAt != nil, let pending = commands[id],
+                  pending.generation == mine
+            else { return .skip }
+            guard model.shownPackage == pending.package else { return .drop }
+            commands[id]?.written = true
+            return .write
+        }
+        switch check {
+        case .skip:
+            return
+        case .drop:
+            complete(id, .noSuchSession)
+        case .write:
+            do {
+                try pipe.write(frame)
+            } catch {
+                // A tool that does not take its input is a stream to end.
+                complete(id, .failed)
+                pipe.close()
             }
         }
     }
@@ -348,7 +390,10 @@ public final class MediaBridgeClient: MediaSource, @unchecked Sendable {
                 case .hello:
                     helloAt = now
                 case .result(let result):
-                    if let pending = commands.removeValue(forKey: result.commandID) {
+                    // An answer to an id the host allocated and has not written is
+                    // the tool's invention, and ends nothing.
+                    if commands[result.commandID]?.written == true,
+                       let pending = commands.removeValue(forKey: result.commandID) {
                         answered.append((pending, Self.sendResult(result.status)))
                     }
                 default:

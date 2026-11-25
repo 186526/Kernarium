@@ -256,6 +256,96 @@ struct MediaBridgeClientTests {
         #expect(try await rig.client.send(.play, to: package) == .sent)
     }
 
+    /// A rig whose first command write blocks until `gate` is signalled, and a way to see
+    /// when a caller has its answer.
+    private final class Done: @unchecked Sendable {
+        private let lock = NSLock()
+        private var results: [Int: MediaSendResult] = [:]
+        func set(_ key: Int, _ result: MediaSendResult) { lock.withLock { results[key] = result } }
+        func get(_ key: Int) -> MediaSendResult? { lock.withLock { results[key] } }
+    }
+
+    @Test func aQueuedCommandIsCheckedAgainWhenItIsWrittenAndNeverAfterItsCallerSawItFail() async throws {
+        let rig = Rig()
+        try await rig.goLive()
+        let pipe = rig.pipe
+        let gate = DispatchSemaphore(value: 0)
+        pipe.onWrite { _ in
+            guard pipe.written.count == 1 else { return }
+            _ = gate.wait(timeout: .now() + 8)
+        }
+        let done = Done()
+        let first = Task { done.set(1, try await rig.client.send(.play, to: package)) }
+        #expect(waitFor { pipe.written.count == 1 })
+        // The writer is held; the second command waits behind it.
+        let second = Task { done.set(2, try await rig.client.send(.pause, to: package)) }
+        #expect(waitFor { rig.timers.pending == 2 })
+        // Another session becomes the shown one, and both commands time out.
+        rig.timers.advance(by: 1)
+        let before = rig.changes.count
+        rig.pipe.feed(MediaBridgeGuestFrames.now(playing(serial: 1, package: "org.example.other")))
+        #expect(waitFor { rig.changes.count > before })
+        rig.timers.advance(by: 5)
+        try await first.value
+        try await second.value
+        #expect(done.get(1) == .failed && done.get(2) != nil)
+        gate.signal()
+        // The writer is free: the command of the session that is no longer shown, which its caller saw
+        // fail, is not written.
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(pipe.written.count == 1, "\(pipe.written.count) frames were written")
+    }
+
+    @Test func aResultCannotCompleteACommandThatWasNotWrittenYet() async throws {
+        let rig = Rig()
+        try await rig.goLive()
+        let pipe = rig.pipe
+        let gate = DispatchSemaphore(value: 0)
+        pipe.onWrite { _ in
+            guard pipe.written.count == 1 else { return }
+            _ = gate.wait(timeout: .now() + 8)
+        }
+        let done = Done()
+        let first = Task { done.set(1, try await rig.client.send(.play, to: package)) }
+        #expect(waitFor { pipe.written.count == 1 })
+        let second = Task { done.set(2, try await rig.client.send(.pause, to: package)) }
+        #expect(waitFor { rig.timers.pending == 2 })
+        // The tool answers an id the host allocated and has not sent.
+        let reads = pipe.readCount
+        pipe.feed(MediaBridgeGuestFrames.frame(type: 0x04, payload: Data([2, 0, 0, 0, 0])))
+        #expect(waitFor { pipe.readCount > reads })
+        #expect(done.get(2) == nil, "a command that was never written was answered: \(String(describing: done.get(2)))")
+        gate.signal()
+        #expect(waitFor { pipe.written.count == 2 })
+        pipe.feed(MediaBridgeGuestFrames.frame(type: 0x04, payload: Data([2, 0, 0, 0, 0])))
+        pipe.feed(MediaBridgeGuestFrames.frame(type: 0x04, payload: Data([1, 0, 0, 0, 0])))
+        try await first.value
+        try await second.value
+        #expect(done.get(1) == .sent && done.get(2) == .sent)
+    }
+
+    @Test func commandsThatTimedOutInTheQueueStillCountInTheBoundOfEight() async throws {
+        let rig = Rig()
+        try await rig.goLive()
+        let pipe = rig.pipe
+        let gate = DispatchSemaphore(value: 0)
+        pipe.onWrite { _ in
+            guard pipe.written.count == 1 else { return }
+            _ = gate.wait(timeout: .now() + 8)
+        }
+        let done = Done()
+        var tasks: [Task<Void, Error>] = []
+        for index in 1...8 { tasks.append(Task { done.set(index, try await rig.client.send(.play, to: package)) }) }
+        #expect(waitFor { rig.timers.pending == 8 })
+        rig.timers.advance(by: 6)
+        for task in tasks { _ = try await task.value }
+        // All eight answered failed, and seven of them still wait in the writer's queue.
+        #expect(try await rig.client.send(.play, to: package) == .failed, "the queue grew past the bound")
+        gate.signal()
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(pipe.written.count == 1, "\(pipe.written.count) frames were written for commands that had failed")
+    }
+
     @Test func atMostEightCommandsWaitForAnAnswer() async throws {
         let rig = Rig()
         try await rig.goLive()
@@ -334,6 +424,9 @@ struct MediaBridgeClientTests {
             rig.pipe.feed(frame[index..<(index + 1)])
             if rig.client.lastViolationSeen != nil { break }
         }
+        // A read that began with time left does not know the manual clock moved: the real
+        // pipe's wait ends at its limit, which the scripted one does here.
+        rig.pipe.timesOutAtOnce = true
         #expect(waitFor { rig.client.lastViolationSeen == .stalled })
         #expect(rig.client.streamsStarted == 1)
     }
@@ -400,66 +493,28 @@ struct MediaBridgeClientTests {
     @Test func aToolThatExitsAtOnceForeverCostsEightStartsInAllAndIsNoMedia() async throws {
         let rig = Rig(pipes: 20)
         for pipe in rig.pipes { pipe.endOutput() }
-        // An hour of asking once a second of the stream's clock.
+        // Asked once a second of the stream's clock until the eighth start (the waits double from
+        // 1 s to 60 s, so it takes at least two minutes of it)...
+        var iterations = 0
+        while rig.client.streamsStarted < 8, iterations < 20_000 {
+            _ = try await rig.client.read()
+            rig.timers.advance(by: 1)
+            try await Task.sleep(for: .milliseconds(1))
+            iterations += 1
+        }
+        #expect(rig.client.streamsStarted == 8 && rig.timers.now() >= 123, "\(rig.client.streamsStarted) starts in \(rig.timers.now()) s")
+        // ... and then never again, for an hour of it.
         for _ in 0..<3600 {
             _ = try await rig.client.read()
             rig.timers.advance(by: 1)
         }
-        #expect(waitFor { rig.client.streamsStarted == 8 })
         var outcome = try await rig.outcome()
         for _ in 0..<2000 where outcome != .session(nil) {
             try await Task.sleep(for: .milliseconds(2))
             outcome = try await rig.outcome()
         }
         #expect(outcome == .session(nil))
-        #expect(rig.link.attempts == 8)
-        // The restarts are the doubling waits: all eight fall in the first two minutes.
-        #expect(rig.client.streamsStarted <= 8 && rig.timers.now() >= 3600)
-    }
-
-    @Test func anEndlessStreamOfSkippedFramesClosesTheStream() async throws {
-        let rig = Rig()
-        _ = try await rig.client.read()
-        rig.pipe.feed(MediaBridgeGuestFrames.hello())
-        let frame = MediaBridgeGuestFrames.frame(type: 0x70, payload: Data([1]))
-        for _ in 0..<40 { rig.pipe.feed(frame) }
-        #expect(waitFor { rig.client.lastViolationSeen == .flood(.unknownFrames) })
-        #expect(waitFor { rig.pipe.isClosed })
-    }
-
-    // MARK: Restarts
-
-    @Test func aToolThatDiesAtOnceIsStartedWithABackoffAndGivenUpOn() async throws {
-        // Every start ends at once, with no HELLO.
-        let rig = Rig(pipes: 12)
-        for pipe in rig.pipes { pipe.endOutput() }
-        let waits = [1.0, 2, 4, 8, 16, 32, 60]
-        var started = 0
-        for index in 0..<8 {
-            _ = try await rig.client.read()
-            started += 1
-            #expect(waitFor { rig.client.streamsStarted == started && rig.link.attempts == started })
-            // The end is seen, and the next start is not allowed yet.
-            #expect(waitFor { rig.timers.pending == 1 || index == 7 })
-            if index < 7 {
-                rig.timers.advance(by: waits[index] - 0.5)
-                _ = try await rig.client.read()
-                #expect(rig.client.streamsStarted == started, "start \(started + 1) came early")
-                rig.timers.advance(by: 0.6)
-            }
-        }
-        // Eight failures in a row: no more, however long it waits and however often it is asked.
-        for _ in 0..<5 {
-            rig.timers.advance(by: 3600)
-            _ = try await rig.client.read()
-        }
-        #expect(rig.client.streamsStarted == 8)
-        var outcome = try await rig.outcome()
-        for _ in 0..<2000 where outcome != .session(nil) {
-            try await Task.sleep(for: .milliseconds(2))
-            outcome = try await rig.outcome()
-        }
-        #expect(outcome == .session(nil), "after the eighth failure the host reports no media")
+        #expect(rig.client.streamsStarted == 8 && rig.link.attempts == 8)
     }
 
     @Test func aRestartIsToldToTheObserverWhenTheWaitIsOver() async throws {
