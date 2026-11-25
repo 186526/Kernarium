@@ -72,6 +72,7 @@ struct HomeView: View {
                 case .resize: ResizeSheet()
                 case .system: SystemSheet()
                 case .resolution: ResolutionSheet()
+                case .screenArea: ScreenAreaSheet()
                 case .info: InfoSheet(page: hints.infoPage)
                 case .snapshots: SnapshotsSheet()
                 case .whatsNew:

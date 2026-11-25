@@ -13,7 +13,7 @@ enum StatisticsViewer: Hashable {
 }
 
 enum SheetKind: String, Identifiable, Hashable, CaseIterable {
-    case create, resize, info, system, resolution, whatsNew, snapshots, appUpdate
+    case create, resize, info, system, resolution, screenArea, whatsNew, snapshots, appUpdate
 
     var id: String { rawValue }
 }
@@ -254,35 +254,136 @@ final class AppModel {
     var fold: FoldReading?
     /// Where the scene is: `.plain` unless the display folds.
     var foldPose: FoldPose { fold?.pose ?? .plain }
-    /// The session's layout on a folding display; nil elsewhere.
+    /// The session's layout on a folding display; nil elsewhere. The guest takes the
+    /// area the option in force gives (`planArea`), and the cover's guest takes its
+    /// camera's column only under option 3 and once Android has been told the camera
+    /// (`housingCovered`).
     var sessionPlan: SessionPlan? {
-        fold.flatMap { SessionPlan($0, wholeScreen: wholeScreen && sessionDefersBottomEdge) }
+        fold.flatMap { SessionPlan($0, area: planArea, housingCovered: housingCovered) }
     }
-    /// Home's "Whole screen" on a folding iPhone, on the cover and on the
-    /// inner display: the guest takes the strip the home indicator keeps too,
-    /// where the session defers the bottom edge (`sessionDefersBottomEdge`).
-    /// Kept for the install (`WholeScreenPreference`).
-    var wholeScreen = WholeScreenPreference.defaultIsOn
-    /// The launch decided the switch for its own run, so what the person
-    /// stored stays (`WholeScreenPreference.launch`).
-    var wholeScreenDecidedByLaunch = false
-    /// The switch to keep, or nil where the launch decided it.
-    var wholeScreenToKeep: Bool? { wholeScreenDecidedByLaunch ? nil : wholeScreen }
+
+    /// The option the folding display's guest takes now: the option in force where
+    /// the session defers the bottom edge, and, with the helper in the image, once
+    /// the layout may take it. A release without the helper asks nothing of
+    /// Android, so the option's area stands from the start; one with it keeps the
+    /// safe area until Android has been told.
+    private var planArea: ScreenArea {
+        guard sessionDefersBottomEdge, displayEdges < 1 else { return .safeArea }
+        return areaInForce
+    }
+
+    /// Whether Android has been told what the cover's camera needs. The cover's
+    /// guest takes the whole cover, camera column included, only then.
+    private var housingCovered: Bool { false }
+
+    /// The layout the folding display will have once Android has been told,
+    /// which Home states the guest's size from: option 2's area, the whole cover
+    /// with an image that tells Android the camera under option 3, the
+    /// safe-area width beside it without.
+    var statedSessionPlan: SessionPlan? {
+        fold.flatMap {
+            SessionPlan($0, area: sessionDefersBottomEdge ? areaInForce : .safeArea, housingCovered: displayEdges >= 1)
+        }
+    }
+    /// Home's "Screen area" as the person chose it, one value for every
+    /// display (`ScreenAreaPreference`). What the guest takes from it depends
+    /// on the display and the release (`areaInForce`), and only where the
+    /// session defers the bottom edge's system gesture
+    /// (`sessionDefersBottomEdge`), which a swipe from the bottom reaches the
+    /// guest by.
+    var screenArea = ScreenAreaPreference.defaultArea
+    /// The launch decided the choice for its own run, so what the person
+    /// stored stays (`ScreenAreaPreference.launch`).
+    var screenAreaDecidedByLaunch = false
+    /// The choice to keep, or nil where the launch decided it.
+    var screenAreaToKeep: ScreenArea? { screenAreaDecidedByLaunch ? nil : screenArea }
+    /// What the display in use has to show of the choices: nil while neither
+    /// the window nor the fold has been read, and on a display that is not
+    /// offered one.
+    var screenAreaDisplay: ScreenAreaDisplay? {
+        if let screen { return screen.areaDisplay }
+        switch foldPose {
+        case .plain: return nil
+        case .cover: return .withHousing
+        case .upright, .turned: return .withoutHousing
+        }
+    }
+    /// The choice ticked in Home's list for the display in use: the option in
+    /// force on a display with a housing, and on one without, the whole screen
+    /// for any value that extends the area. Nil where no choice is offered.
+    var screenAreaTicked: ScreenArea? {
+        screenAreaDisplay.map { screenArea.ticked(on: $0, releaseHasHelper: displayEdges >= 1) }
+    }
+    /// The option the guest runs with: the stored choice on the display in
+    /// use, for the release (`ScreenArea.inForce`). Option 1 until the display
+    /// is known.
+    var areaInForce: ScreenArea {
+        guard let display = screenAreaDisplay else { return .safeArea }
+        return screenArea.inForce(on: display, releaseHasHelper: displayEdges >= 1)
+    }
     /// Whether a run in this scene defers the bottom edge's system gesture
     /// (`SessionGestureDeferral.defersBottomEdge`), which the scene's root
     /// reads. A swipe from the bottom reaches the guest only then, so only
     /// then does the guest take the strip the home indicator keeps. True until
     /// the root says otherwise.
     var sessionDefersBottomEdge = true
-    /// Home's "Whole screen", which can only change between
-    /// runs (Home shows only while no guest runs). The plan reads the value
-    /// live, so a change during a run would resize the guest: the change is
-    /// not animated, since an animation would take the guest's display through
-    /// every size in between, and each is a resize of Android. The guest is
-    /// resized once, as a turn of the display does it; Andarium's own pieces
-    /// stay where they are (`SessionPlan.controls`).
-    func setWholeScreen(_ on: Bool) {
-        wholeScreen = on
+    /// Home's "Screen area", which can only change between runs (Home shows
+    /// only while no guest runs). The plan reads the value live, so a change
+    /// during a run would resize the guest: the change is not animated, since
+    /// an animation would take the guest's display through every size in
+    /// between, and each is a resize of Android. The guest is resized once, as
+    /// a turn of the display does it; Andarium's own pieces stay where they are
+    /// (`SessionPlan.controls`).
+    func setScreenArea(_ area: ScreenArea) {
+        screenArea = area
+    }
+
+    // MARK: The screen area on every device (`GuestEdges`)
+
+    /// What the system says of the scene's window, which the scene's root reads
+    /// at every layout (`ScreenSceneReader`); nil before it has.
+    var screen: ScreenReading?
+    /// The helper's version in the installed release (`SystemInfo.displayEdges`):
+    /// 0 for a release that carries none, which is told nothing.
+    var displayEdges: Int { system.displayEdges }
+
+    /// Whether Home shows "Screen area": on every device that has a sensor
+    /// housing, a home indicator's strip or corners to gain from (a folding
+    /// iPhone, an iPhone with a strip, an iPad), whatever the release; a Mac, a
+    /// Vision Pro and an iPhone with a home button keep the safe area.
+    var offersScreenArea: Bool {
+        if foldPose.folds { return true }
+        guard let screen else { return false }
+        return GuestEdges.isOffered(screen)
+    }
+
+    /// What this scene needs of the guest's rectangle and of Android under the
+    /// option in force, whether or not the release can be told anything; nil
+    /// while the readings disagree.
+    private var areaNeed: EdgesNeed? {
+        guard let screen else { return nil }
+        return GuestEdges.need(
+            for: screen, bottomDeferred: sessionDefersBottomEdge, area: areaInForce,
+            pixelsPerPoint: resolution.resolved(nativeScale: screenNativeScale) ?? 1)
+    }
+
+    /// The rectangle the guest's display takes, in the window's coordinates,
+    /// where it is not the scene's own layout: on a folding display the plan's
+    /// guest, elsewhere the option's area (the safe area carried down to the
+    /// bottom edge, or the whole window) where the release asks nothing of
+    /// Android. Nil keeps today's layout, the guest in the scene's safe area.
+    var guestArea: CGRect? {
+        if let plan = sessionPlan { return plan.guest }
+        guard displayEdges < 1, areaInForce != .safeArea, let screen, screen.fillsScreen else { return nil }
+        return areaNeed?.layout?.guest
+    }
+
+    /// The size Home states for the guest's display where the next start
+    /// gives the guest more than the scene's safe area; nil keeps the scene's.
+    var statedGuestSize: CGSize? {
+        if let plan = statedSessionPlan { return plan.guest.size }
+        guard let screen, screen.fillsScreen, let layout = areaNeed?.layout else { return nil }
+        return layout.guest.size
     }
 
     var sessionPreset = SessionPreset()

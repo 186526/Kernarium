@@ -2623,6 +2623,52 @@
         }
       }
     },
+    "Android reaches every edge of the screen." : {
+      "comment" : "The line under the Whole screen choice of Screen area, on a display with no camera cutout (an iPad, the folding phone's inner display).",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidは画面の端まで表示されます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android延伸到屏幕的每一边。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android延伸至螢幕的每一邊。"
+          }
+        }
+      }
+    },
+    "Android reaches the bottom edge. Its status bar stays below the camera." : {
+      "comment" : "The line under the Extend to bottom choice of Screen area, on a display with a camera cutout.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidは画面の下端まで表示されます。ステータスバーはカメラの下に表示されます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android延伸到屏幕底边，其状态栏保持在摄像头下方。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android延伸至螢幕底邊，其狀態列維持在相機下方。"
+          }
+        }
+      }
+    },
     "Android receives it as an incoming text." : {
       "localizations" : {
         "ja" : {
@@ -2685,6 +2731,75 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Android畫面"
+          }
+        }
+      }
+    },
+    "Android stays clear of the bar at the bottom." : {
+      "comment" : "The line under the Safe area choice of Screen area, on a display with no camera cutout (an iPad, the folding phone's inner display).",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidは下部のバーを避けて表示されます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android避开底部横条。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android避開底部橫條。"
+          }
+        }
+      }
+    },
+    "Android stays clear of the camera and the bar at the bottom." : {
+      "comment" : "The line under the Safe area choice of Screen area, on a display with a camera cutout. Android is the virtual machine's system.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidはカメラと下部のバーを避けて表示されます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android避开摄像头和底部横条。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android避開相機和底部橫條。"
+          }
+        }
+      }
+    },
+    "Android takes every edge and is told where the camera is." : {
+      "comment" : "The line under the Whole screen choice of Screen area, on a display with a camera cutout.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidは画面の端まで使い、カメラの位置を伝えられます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android使用屏幕的每一边，并获知摄像头的位置。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android使用螢幕的每一邊，並得知相機的位置。"
           }
         }
       }
@@ -3757,6 +3872,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "更改解析度"
+          }
+        }
+      }
+    },
+    "Change screen area" : {
+      "comment" : "What VoiceOver says for the Change button of the Screen area row.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "画面の範囲を変更"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "更改屏幕区域"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "更改螢幕範圍"
           }
         }
       }
@@ -5171,6 +5309,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "正在匯出%@"
+          }
+        }
+      }
+    },
+    "Extend to bottom" : {
+      "comment" : "A choice of Screen area: the virtual machine's display is carried down to the bottom edge of the screen, the bar at the bottom where the home indicator is included, and stays clear of the camera.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "下端まで"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "延伸到底部"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "延伸至底部"
           }
         }
       }
@@ -7431,6 +7592,29 @@
         }
       }
     },
+    "Needs a newer Android version." : {
+      "comment" : "The line under the Whole screen choice of Screen area while the installed Android release cannot be told where the camera is; the choice is dimmed.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新しいバージョンのAndroidが必要です。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "需要更新版本的Android。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "需要較新版本的Android。"
+          }
+        }
+      }
+    },
     "New" : {
       "localizations" : {
         "ja" : {
@@ -9504,6 +9688,29 @@
         }
       }
     },
+    "Safe area" : {
+      "comment" : "A choice of Screen area: the virtual machine's display keeps to the area the system keeps safe, clear of the camera, the rounded corners and the bar at the bottom where the home indicator is.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "セーフエリア"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "安全区域"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "安全區域"
+          }
+        }
+      }
+    },
     "Save" : {
       "localizations" : {
         "ja" : {
@@ -9522,6 +9729,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "儲存"
+          }
+        }
+      }
+    },
+    "Screen area" : {
+      "comment" : "Title of the Home row beside Resolution, and of its list: how much of the screen the virtual machine's display takes. Applies at the next start.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "画面の範囲"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "屏幕区域"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "螢幕範圍"
           }
         }
       }
@@ -11305,6 +11535,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "建立時間"
+          }
+        }
+      }
+    },
+    "Takes effect at the next start." : {
+      "comment" : "Note under the list of Screen area choices.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "次回の起動から有効です。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "下次启动时生效。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "下次啟動時生效。"
           }
         }
       }
@@ -14958,7 +15211,7 @@
       }
     },
     "Whole screen" : {
-      "comment" : "Title of the switch on Home, beside Resolution, on a folding iPhone, on either display: the virtual machine's screen takes the whole display, the strip at the bottom where the home indicator is included. Applies at the next start.",
+      "comment" : "A choice of Screen area: the virtual machine's display takes every edge of the screen, and Android is told where the camera, the bar at the bottom and the rounded corners are.",
       "localizations" : {
         "ja" : {
           "stringUnit" : {

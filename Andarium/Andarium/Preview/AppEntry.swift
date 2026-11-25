@@ -81,6 +81,14 @@ struct AppEntry {
     /// How many seconds the closed side keys stay whole once left alone
     /// ("-sideKeysIdleDelay 6"), instead of three.
     var sideKeysIdleDelay: Int?
+    /// The version of the display edges helper the mock system carries
+    /// ("-displayEdges 1"), so that "Whole screen" is available on a display
+    /// with a housing and Android is told the edges; absent, the mock system
+    /// has none, as the accepted release does.
+    var displayEdges: Int?
+    /// The stored "Screen area" this run starts with ("-screenArea safeArea",
+    /// "bottom" or "whole"); absent, the default.
+    var screenArea: ScreenArea?
 
     static func fromArguments() -> AppEntry {
         let defaults = UserDefaults.standard
@@ -107,7 +115,9 @@ struct AppEntry {
             talkBack: defaults.string(forKey: "talkBack"),
             talkBackAct: defaults.string(forKey: "talkBackAct"),
             sideKeysIdleOpacity: defaults.string(forKey: "sideKeysIdleOpacity").flatMap { Int($0) },
-            sideKeysIdleDelay: defaults.string(forKey: "sideKeysIdleDelay").flatMap { Int($0) }
+            sideKeysIdleDelay: defaults.string(forKey: "sideKeysIdleDelay").flatMap { Int($0) },
+            displayEdges: defaults.string(forKey: "displayEdges").flatMap { Int($0) },
+            screenArea: defaults.string(forKey: "screenArea").flatMap(ScreenArea.init(rawValue:))
         )
     }
 
@@ -120,7 +130,7 @@ struct AppEntry {
     /// Where Home scrolls to for a screen that shows a lower section.
     private static let scrollTargets: [String: String] = [
         "home-options": "erase", "home-erase": "erase", "erase": "erase",
-        "home-resolution": "resolution",
+        "home-resolution": "resolution", "home-screen-area": "screen-area",
         "home-capabilities": "capabilities", "home-mic-on": "capabilities", "home-mic-denied": "capabilities",
         "home-haptics-off": "capabilities",
         "home-mic-alert": "capabilities",
@@ -206,6 +216,8 @@ struct AppEntry {
             createRequirementBytes: PreviewData.createRequirementBytes
         )
         applyDisplay(to: model)
+        if let displayEdges { model.system.displayEdges = displayEdges }
+        if let screenArea { model.screenArea = screenArea }
         model.sideKeysIdleOpacity = SideKeysPreference.clampedIdleOpacity(Double(sideKeysIdleOpacity ?? 100) / 100)
         if let sideKeysIdleDelay { model.sideKeysIdleDelay = .seconds(max(sideKeysIdleDelay, 1)) }
         let files = MockGuestFiles()
@@ -827,6 +839,8 @@ struct AppEntry {
             model.sheet = .system
         case "resolution-sheet":
             model.sheet = .resolution
+        case "screen-area-sheet":
+            model.sheet = .screenArea
         case "home-mic-alert":
             model.setMicrophone(true)
         case "home-location-alert", "home-location-restricted-alert", "home-location-services-off-alert",

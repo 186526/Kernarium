@@ -139,17 +139,17 @@ struct ScreenAreaSheetTests {
     /// The row shows on every device that has something to gain, on any release, and only there: an island, a
     /// notch and an iPad do, a Mac, a Vision Pro and a phone with a home button do not.
     @Test func theRowShowsOnEveryOfferedDeviceOnAnyRelease() async throws {
-        var plainPhone = EdgesRuntimeTests.island()
+        var plainPhone = ScreenFixtures.island()
         plainPhone.safeArea = CGRect(x: 0, y: 0, width: 402, height: 874)
         plainPhone.model = "iPhone14,6"
         plainPhone.occlusions = []
-        var mac = EdgesRuntimeTests.pad()
+        var mac = ScreenFixtures.pad()
         mac.device = .mac
-        var vision = EdgesRuntimeTests.pad()
+        var vision = ScreenFixtures.pad()
         vision.device = .vision
         let cases: [(String, ScreenReading, Bool)] = [
-            ("an island iPhone", EdgesRuntimeTests.island(), true),
-            ("an iPad", EdgesRuntimeTests.pad(), true),
+            ("an island iPhone", ScreenFixtures.island(), true),
+            ("an iPad", ScreenFixtures.pad(), true),
             ("a Mac", mac, false),
             ("a Vision Pro", vision, false),
             ("an iPhone with a home button", plainPhone, false),
@@ -192,8 +192,8 @@ struct ScreenAreaSheetTests {
             ("cover, whole, no helper", FoldSessionHostingTests.Pose.cover.reading, nil, 0, .whole, "Extend to bottom"),
             ("inner, bottom", FoldSessionHostingTests.Pose.uprightFlat.reading, nil, 0, .bottom, "Whole screen"),
             ("inner, safe", FoldSessionHostingTests.Pose.uprightFlat.reading, nil, 0, .safeArea, "Safe area"),
-            ("island", nil, EdgesRuntimeTests.island(), 1, .bottom, "Extend to bottom"),
-            ("iPad", nil, EdgesRuntimeTests.pad(), 0, .bottom, "Whole screen"),
+            ("island", nil, ScreenFixtures.island(), 1, .bottom, "Extend to bottom"),
+            ("iPad", nil, ScreenFixtures.pad(), 0, .bottom, "Whole screen"),
         ]
         for (name, fold, screen, edges, area, choice) in cases {
             let model = model(fold: fold, screen: screen, displayEdges: edges)
@@ -250,7 +250,7 @@ struct ScreenAreaSheetTests {
     /// screen is dimmed with its own line where the release carries no helper.
     @Test func aDisplayWithAHousingListsThreeChoicesAndDimsTheWholeScreenWithoutTheHelper() async throws {
         for edges in [1, 0] {
-            let model = model(fold: nil, screen: EdgesRuntimeTests.island(), displayEdges: edges)
+            let model = model(fold: nil, screen: ScreenFixtures.island(), displayEdges: edges)
             let sheet = try await SheetHost(model)
             defer { sheet.end() }
             let elements = try await sheet.settled()
@@ -276,7 +276,7 @@ struct ScreenAreaSheetTests {
     /// A display without a housing lists two, with lines that name no camera, whatever the release.
     @Test func aDisplayWithoutAHousingListsTwoChoicesAndNeverDimsTheWholeScreen() async throws {
         for (name, fold, screen) in [
-            ("iPad", FoldReading?.none, Optional(EdgesRuntimeTests.pad())),
+            ("iPad", FoldReading?.none, Optional(ScreenFixtures.pad())),
             ("inner", FoldSessionHostingTests.Pose.uprightFlat.reading, nil),
         ] {
             for edges in [1, 0] {
@@ -300,7 +300,7 @@ struct ScreenAreaSheetTests {
     /// row other than the ticked one is picked.
     @Test func savingKeepsThePickedRowAndNothingWhereTheTickDidNotChange() async throws {
         // An iPad ticks the whole screen for the stored default; picking it again changes nothing.
-        let pad = model(fold: nil, screen: EdgesRuntimeTests.pad(), displayEdges: 1)
+        let pad = model(fold: nil, screen: ScreenFixtures.pad(), displayEdges: 1)
         let padSheet = try await SheetHost(pad)
         var elements = try await padSheet.settled()
         let wholeOnPad = try #require(Self.choice(elements, "Whole screen"))
@@ -321,7 +321,7 @@ struct ScreenAreaSheetTests {
         padSheet.end()
 
         // A display with a housing and the helper: the whole screen is stored as the whole screen.
-        let island = model(fold: nil, screen: EdgesRuntimeTests.island(), displayEdges: 1)
+        let island = model(fold: nil, screen: ScreenFixtures.island(), displayEdges: 1)
         let islandSheet = try await SheetHost(island)
         defer { islandSheet.end() }
         elements = try await islandSheet.settled()
@@ -403,7 +403,7 @@ struct ScreenAreaSheetTests {
     /// A stored whole screen the release cannot tell shows as Extend to bottom, the choice in force, and saving
     /// with that tick unchanged leaves what is stored as it is.
     @Test func aWholeScreenTheReleaseCannotTellIsNotRewrittenByASaveThatChangesNothing() async throws {
-        let model = model(fold: nil, screen: EdgesRuntimeTests.island(), displayEdges: 0)
+        let model = model(fold: nil, screen: ScreenFixtures.island(), displayEdges: 0)
         model.screenArea = .whole
         let sheet = try await SheetHost(model)
         defer { sheet.end() }
