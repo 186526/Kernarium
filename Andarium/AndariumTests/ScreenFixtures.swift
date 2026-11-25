@@ -1,0 +1,60 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import AndariumCore
+import Foundation
+
+/// What the system says of the scene's window on the devices the screen area is tested on, as the
+/// Simulator gives it (`GuestEdgesTests` has the same numbers).
+enum ScreenFixtures {
+    static func island() -> ScreenReading {
+        let size = CGSize(width: 402, height: 874)
+        return ScreenReading(
+            device: .phone, window: CGRect(origin: .zero, size: size),
+            safeArea: CGRect(x: 0, y: 62, width: 402, height: 778),
+            occlusions: [CGRect(x: 0, y: 0, width: 402, height: 54)], corners: .uniform(62), cornersWindow: size,
+            model: "iPhone19,2", nativeScale: 3)
+    }
+
+    static func pad(size: CGSize = CGSize(width: 834, height: 1210)) -> ScreenReading {
+        ScreenReading(
+            device: .pad, window: CGRect(origin: .zero, size: size),
+            safeArea: CGRect(x: 0, y: 0, width: size.width, height: size.height - 20),
+            occlusions: [CGRect(x: 0, y: 0, width: size.width, height: 32)], corners: .uniform(32), cornersWindow: size,
+            model: "iPad17,2", nativeScale: 2)
+    }
+
+    /// The cover of the folding iPhone, with its camera and the strip beside it.
+    static func cover() -> ScreenReading {
+        let window = CGRect(x: 0, y: 0, width: 466, height: 678)
+        let fold = FoldReading(
+            window: window, safeArea: CGRect(x: 0, y: 0, width: 382, height: 644), hinge: .closed,
+            occlusions: [CGRect(x: 399.67, y: 29.33, width: 37, height: 37), CGRect(x: 382, y: 0, width: 84, height: 82)])
+        return ScreenReading(
+            device: .phone, window: window, safeArea: fold.sessionSafeArea, occlusions: fold.occlusions,
+            corners: ScreenReading.Corners(topLeft: 8, topRight: 59, bottomLeft: 8, bottomRight: 59),
+            cornersWindow: window.size, model: "iPhone19,4", nativeScale: 3, fold: fold)
+    }
+
+    /// The inner display upright and flat.
+    static func inner() -> ScreenReading {
+        let window = CGRect(x: 0, y: 0, width: 951, height: 669)
+        let fold = FoldReading(
+            window: window, safeArea: CGRect(x: 0, y: 0, width: 951, height: 635), hinge: .fullyOpen,
+            division: .init(frame: CGRect(x: 455.5, y: 0, width: 40, height: 669), isActive: false))
+        return ScreenReading(
+            device: .phone, window: window, safeArea: fold.sessionSafeArea, corners: .uniform(55),
+            cornersWindow: window.size, model: "iPhone19,4", nativeScale: 3, fold: fold)
+    }
+
+    /// The inner display turned, flat or standing on its lower half like a laptop (the guest then takes the
+    /// upper half).
+    static func turned(bent: Bool) -> ScreenReading {
+        let window = CGRect(x: 0, y: 0, width: 951, height: 669)
+        let fold = FoldReading(
+            window: window, safeArea: CGRect(x: 0, y: 0, width: 951, height: 635), hinge: bent ? .partiallyOpen : .fullyOpen,
+            division: .init(frame: CGRect(x: 0, y: 314.5, width: 951, height: 40), isActive: bent))
+        return ScreenReading(
+            device: .phone, window: window, safeArea: fold.sessionSafeArea, corners: .uniform(55),
+            cornersWindow: window.size, model: "iPhone19,4", nativeScale: 3, fold: fold)
+    }
+}

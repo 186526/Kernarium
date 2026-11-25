@@ -124,6 +124,14 @@ struct LaunchOverridesTests {
         #expect(!launch([.followsOrientation: "1"]).isEmpty)
     }
 
+    @Test func aLaunchMayStateTheScreenAreaItStartsWith() {
+        #expect(launch([:]).screenArea == nil)
+        for area in ScreenArea.allCases { #expect(launch([.screenArea: area.rawValue]).screenArea == area) }
+        for text in ["", "Whole", "3", "yes"] { #expect(launch([.screenArea: text]).screenArea == nil, "\(text)") }
+        // A launch that states it is a harness's, which keeps nothing.
+        #expect(!launch([.screenArea: "safeArea"]).isEmpty)
+    }
+
     @Test func isolatedInstanceNamesCannotEscapeTheirDirectory() {
         #expect(launch([.instance: "armeabi-legacy_1"]).instance == "armeabi-legacy_1")
         for name in ["", ".", "..", "../Guest", "/tmp/guest", "a/b", "a b", "游戏", String(repeating: "a", count: 65)] {

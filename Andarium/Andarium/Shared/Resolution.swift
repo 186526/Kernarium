@@ -94,32 +94,6 @@ struct ResolutionRow: View {
     }
 }
 
-/// Whether the guest takes the whole screen of a folding iPhone, the strip the
-/// home indicator keeps included, on the cover and on the inner display, where
-/// the run defers the bottom edge's system gesture (`SessionPlan`). It follows
-/// the resolution it changes the pixels of, in the same group, and is drawn
-/// in every pose of a display that folds, and only there. The guest's display is sized when Android starts and Home shows only
-/// while no guest runs, so a change applies at the next start, as a
-/// resolution's does. It is an option row: VoiceOver reads the switch, which
-/// carries the title, and no second stop.
-struct WholeScreenRow: View {
-    static let symbol = "rectangle.inset.filled"
-
-    @Environment(AppModel.self) private var model
-
-    var body: some View {
-        OptionRow(title: String(localized: "Whole screen"), symbol: Self.symbol) {
-            Toggle("Whole screen", isOn: Binding(
-                get: { model.wholeScreen },
-                set: { model.setWholeScreen($0) }
-            ))
-            .labelsHidden()
-            .accessibilityIdentifier("home-whole-screen-switch")
-        }
-        .id("whole-screen")
-    }
-}
-
 /// Change on the resolution row: every choice, the sharpest first, with its
 /// resolution and its density. Save keeps the one ticked; it takes effect
 /// when the guest next starts.
@@ -237,7 +211,7 @@ struct DisplayAreaProbe: View {
                     publish()
                 }
             }
-            .onChange(of: model.sessionPlan?.guest.size) { publish() }
+            .onChange(of: model.statedGuestSize) { publish() }
             .allowsHitTesting(false)
             .accessibilityHidden(true)
     }
@@ -248,9 +222,11 @@ struct DisplayAreaProbe: View {
         guard size.width > 0, size.height > 0, let window else { return }
         // A folding display has a layout of its own (`SessionPlan`), which
         // knows the session's safe area whichever screen this is, and where
-        // the device stands the upper half.
-        if let plan = model.sessionPlan {
-            model.displayPointsDidChange(plan.guest.size)
+        // the device stands the upper half; with the display edges helper,
+        // every display that offers the whole screen states that
+        // (`AppModel.statedGuestSize`).
+        if let size = model.statedGuestSize {
+            model.displayPointsDidChange(size)
             return
         }
         model.displayPointsDidChange(

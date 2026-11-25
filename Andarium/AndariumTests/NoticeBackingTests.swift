@@ -453,6 +453,8 @@ struct NoticeBackingTests {
         let notices: [(name: String, view: AnyView)] = [
             ("network", AnyView(NetworkNoticeBanner(denial: .wifi, openSettings: {}, dismiss: {}))),
             ("graphics memory", AnyView(GraphicsNoticeBanner(dismiss: {}))),
+            ("Android kept to the safe area", AnyView(EdgesNoticeBanner(kind: .keptToSafeArea, dismiss: {}))),
+            ("Android may be partly covered", AnyView(EdgesNoticeBanner(kind: .partlyCovered, dismiss: {}))),
             ("heat", AnyView(ThermalNoticeBanner(ask: {}, dismiss: {}))),
             ("camera", AnyView(CameraNoticeBanner(notice: .cameraOff, dismiss: {}))),
             ("camera paused", AnyView(CameraNoticeBanner(notice: .pausedForOtherApps, dismiss: {}))),

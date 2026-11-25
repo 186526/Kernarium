@@ -304,6 +304,21 @@ struct ShellV2Tests {
         #expect(String(decoding: result.stderr, as: UTF8.self) == "warn\n")
         #expect(result.exitCode == 7)
     }
+
+    @Test(.timeLimit(.minutes(1))) func aStreamCutInsideAPacketIsNotAResult() throws {
+        let adbd = FakeAdbd(services: ["shell,v2,raw:echo hi": { stream in
+            var bytes = Data()
+            bytes.append(ShellPacket(id: ShellPacket.stdout, data: Data("hi\n".utf8)).encoded())
+            bytes.append(ShellPacket(id: ShellPacket.exit, data: Data([0])).encoded())
+            // Another packet begins and the stream ends before it is whole.
+            bytes.append(ShellPacket(id: ShellPacket.stdout, data: Data("more output".utf8)).encoded().prefix(8))
+            try stream.send(bytes)
+        }])
+        defer { adbd.shutdown() }
+        let connection = AdbConnection(transport: adbd.client)
+        try connection.handshake(signer: nil)
+        #expect(throws: AdbError.self) { try connection.runShell("echo hi") }
+    }
 }
 
 @Suite(.timeLimit(.minutes(1)))
