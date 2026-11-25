@@ -112,6 +112,16 @@ final class Bridge {
     private final ArrayDeque<long[]> artworkWindow = new ArrayDeque<>();
 
     private final ArrayDeque<Long> commandTimes = new ArrayDeque<>();
+    /**
+     * What the tool last asked a session to do to its playback (play or pause, 0 for neither), with the session's state when it
+     * asked and when: a toggle that comes before the read that shows the effect acts on that, not on the state last read.
+     */
+    private String causedPackage = "";
+    private int causedOp;
+    private int causedFromState;
+    private long causedAt;
+    /** How long the session is taken to have done what it was asked, until a read says otherwise. */
+    static final long CAUSED_MS = 2000;
 
     Bridge(Platform platform, Sink sink, int version, Runner.Clock clock) {
         this.platform = platform;
@@ -354,17 +364,31 @@ final class Bridge {
         }
         int op = command.op;
         if (op == Protocol.OP_TOGGLE) {
-            op = session.isPlaying() ? Protocol.OP_PAUSE : Protocol.OP_PLAY;
+            boolean playing = session.isPlaying();
+            if (causedOp != 0 && causedPackage.equals(session.packageName) && causedFromState == session.state
+                    && at - causedAt < CAUSED_MS) {
+                // The last read still shows the state that the tool asked to change: it is as it was asked.
+                playing = causedOp == Protocol.OP_PLAY;
+            }
+            op = playing ? Protocol.OP_PAUSE : Protocol.OP_PLAY;
         }
         if ((session.actions & requiredActions(op)) == 0) {
             return Protocol.STATUS_NOT_SUPPORTED;
         }
         try {
-            return platform.dispatch(session, op, command.argumentMs) == Protocol.STATUS_SENT
-                    ? Protocol.STATUS_SENT : Protocol.STATUS_FAILED;
+            if (platform.dispatch(session, op, command.argumentMs) != Protocol.STATUS_SENT) {
+                return Protocol.STATUS_FAILED;
+            }
         } catch (Exception problem) {
             return Protocol.STATUS_FAILED;
         }
+        if (op == Protocol.OP_PLAY || op == Protocol.OP_PAUSE) {
+            causedPackage = session.packageName;
+            causedOp = op;
+            causedFromState = session.state;
+            causedAt = at;
+        }
+        return Protocol.STATUS_SENT;
     }
 
     /** The actions of which the session must offer at least one for the operation to be sent. */

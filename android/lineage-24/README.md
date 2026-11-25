@@ -1346,7 +1346,10 @@ sets `ro.kernarium.media_bridge=1`, which the release manifest records as
 - **Commands.** A command names the package that the host was shown; the tool
   carries it out only for the session of its last read, which every callback of the
   platform renews, and only for an operation that the session's actions offer, and
-  answers each with one RESULT (sent, no such session, not supported, failed).
+  answers each with one RESULT (sent, no such session, not supported, failed). A
+  toggle is play or pause by the session's state as last read, unless the tool itself
+  asked that session to play or pause in the last two seconds and the read still shows
+  the state it was in then: two toggles in a row are play and then pause.
 - **Hostile applications.** Every byte of a session is an application's. What one
   can make the tool write is therefore bounded in the tool, and again in the host:
   text of at most 1024 bytes of valid UTF-8 per field, a package name of the

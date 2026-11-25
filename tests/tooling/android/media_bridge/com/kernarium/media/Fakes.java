@@ -55,6 +55,8 @@ final class Fakes {
         final List<String> dispatched = new ArrayList<>();
         int dispatchStatus = Protocol.STATUS_SENT;
         boolean dispatchThrows;
+        /** What the session does as it is called, when it does anything: its state changes at once. */
+        java.util.function.IntConsumer afterDispatch;
 
         @Override
         public Snapshot read() {
@@ -106,6 +108,9 @@ final class Fakes {
                 throw new IllegalStateException("the session is gone");
             }
             dispatched.add(op + ":" + argumentMs + ":" + session.packageName);
+            if (afterDispatch != null) {
+                afterDispatch.accept(op);
+            }
             if (clock != null) {
                 dispatchTimes.add(clock.now);
             }

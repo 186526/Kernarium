@@ -41,6 +41,7 @@ public final class BridgeTest {
         artworkFailures();
         commands();
         commandRate();
+        toggleTwice();
         nowTimesAtTheSink();
         pictureTimesAtTheSink();
         dispatchTimesAtTheSession();
@@ -471,6 +472,64 @@ public final class BridgeTest {
         }
     }
 
+    /**
+     * A toggle acts on what the tool last caused as well as on what it last read. The tool reads the platform at most every
+     * 250 ms, so a second toggle can come before the read that shows what the first did: two in a row are play, then pause.
+     * A command that the session ignores is assumed done only for a moment: then the session's own state decides.
+     */
+    private static void toggleTwice() throws Exception {
+        Fakes.Platform platform = new Fakes.Platform();
+        Fakes.Sink sink = new Fakes.Sink();
+        Bridge bridge = bridge(platform, sink);
+        platform.current = Fakes.snapshot(2, 0, "Song");
+        bridge.step(0);
+        sink.clear();
+        // A session that does what it is told at once.
+        platform.afterDispatch = op -> platform.current = Fakes.snapshot(op == Protocol.OP_PLAY ? 3 : 2, 0, "Song");
+        bridge.command(command(1, Protocol.OP_TOGGLE, 0, Fakes.PACKAGE), 10_000);
+        bridge.command(command(2, Protocol.OP_TOGGLE, 0, Fakes.PACKAGE), 10_010);
+        Check.equal("[1:0:" + Fakes.PACKAGE + ", 2:0:" + Fakes.PACKAGE + "]", platform.dispatched.toString(),
+                "two toggles before a read are play, then pause");
+        bridge.command(command(3, Protocol.OP_TOGGLE, 0, Fakes.PACKAGE), 10_020);
+        Check.equal(3, platform.dispatched.size(), "and a third");
+        Check.equal("1:0:" + Fakes.PACKAGE, platform.dispatched.get(2), "is play again");
+        // Once the tool has read the session, the session's word is the state.
+        platform.dispatched.clear();
+        refresh(bridge, sink, 11_000);
+        bridge.command(command(4, Protocol.OP_TOGGLE, 0, Fakes.PACKAGE), 11_010);
+        Check.equal("[2:0:" + Fakes.PACKAGE + "]", platform.dispatched.toString(), "a playing session that has been read is paused");
+        // A session that ignores the command: the next toggle within the moment is the other, after it the read decides.
+        platform.afterDispatch = null;
+        platform.current = Fakes.snapshot(2, 0, "Song");
+        platform.dispatched.clear();
+        refresh(bridge, sink, 20_000);
+        bridge.command(command(5, Protocol.OP_TOGGLE, 0, Fakes.PACKAGE), 20_010);
+        refresh(bridge, sink, 23_000);
+        bridge.command(command(6, Protocol.OP_TOGGLE, 0, Fakes.PACKAGE), 23_010);
+        Check.equal("[1:0:" + Fakes.PACKAGE + ", 1:0:" + Fakes.PACKAGE + "]", platform.dispatched.toString(),
+                "a command that the session ignored is not assumed done for long");
+        // A read that shows another state than the one the tool asked to change is the session's own word: it paused a
+        // playing session, which now buffers (still playing).
+        platform.dispatched.clear();
+        platform.current = Fakes.snapshot(3, 0, "Song");
+        refresh(bridge, sink, 30_000);
+        bridge.command(command(7, Protocol.OP_TOGGLE, 0, Fakes.PACKAGE), 30_010);
+        platform.current = Fakes.snapshot(6, 0, "Song");
+        refresh(bridge, sink, 30_500);
+        bridge.command(command(8, Protocol.OP_TOGGLE, 0, Fakes.PACKAGE), 30_510);
+        Check.equal("[2:0:" + Fakes.PACKAGE + ", 2:0:" + Fakes.PACKAGE + "]", platform.dispatched.toString(),
+                "a session that is playing by the read is paused, whatever was asked of it before");
+        // What was asked of one session says nothing of another's.
+        platform.current = Fakes.snapshot(3, 0, "Song");
+        refresh(bridge, sink, 31_000);
+        bridge.command(command(9, Protocol.OP_TOGGLE, 0, Fakes.PACKAGE), 31_010);
+        platform.dispatched.clear();
+        platform.current = new Snapshot("org.example.other", 3, 0, 1f, Fakes.ALL_ACTIONS, 1, 2, 1, "Song", "", "", 200000, null, "other");
+        refresh(bridge, sink, 31_500);
+        bridge.command(command(10, Protocol.OP_TOGGLE, 0, "org.example.other"), 31_510);
+        Check.equal("[2:0:org.example.other]", platform.dispatched.toString(), "and another session's is its own");
+    }
+
     /** A picture that cannot be read, or is not worth reading, is no picture; it is not tried again. */
     private static void artworkFailures() throws Exception {
         for (int problem = 0; problem < 5; problem++) {
@@ -510,9 +569,9 @@ public final class BridgeTest {
         long now = 10_000;
         // [op, argument, package, expected status, expected dispatch]
         Object[][] table = {
+            {Protocol.OP_TOGGLE, 0L, Fakes.PACKAGE, Protocol.STATUS_SENT, "2:0:" + Fakes.PACKAGE},
             {Protocol.OP_PLAY, 0L, Fakes.PACKAGE, Protocol.STATUS_SENT, "1:0:" + Fakes.PACKAGE},
             {Protocol.OP_PAUSE, 0L, Fakes.PACKAGE, Protocol.STATUS_SENT, "2:0:" + Fakes.PACKAGE},
-            {Protocol.OP_TOGGLE, 0L, Fakes.PACKAGE, Protocol.STATUS_SENT, "2:0:" + Fakes.PACKAGE},
             {Protocol.OP_NEXT, 0L, Fakes.PACKAGE, Protocol.STATUS_SENT, "4:0:" + Fakes.PACKAGE},
             {Protocol.OP_PREVIOUS, 0L, Fakes.PACKAGE, Protocol.STATUS_SENT, "5:0:" + Fakes.PACKAGE},
             {Protocol.OP_SEEK, 95_000L, Fakes.PACKAGE, Protocol.STATUS_SENT, "6:95000:" + Fakes.PACKAGE},
