@@ -86,8 +86,9 @@ public final class HciController: HciLinkEvents {
     var sightings = HciSightings()
     /// The next radio attempt: rises through the run and survives a Reset, so
     /// no attempt is used twice and an answer from before a Reset is not mistaken
-    /// for a live one.
-    var nextAttempt: UInt32 = 1
+    /// for a live one. Past `UInt32.max` there is none: the stream is closed
+    /// (a seam fault) rather than a number reused.
+    var nextAttempt: UInt64 = 1
     /// Layer calls on the stack, calls from the layer made inside them that wait
     /// for the outermost to return, and whether those are running.
     var layerDepth = 0

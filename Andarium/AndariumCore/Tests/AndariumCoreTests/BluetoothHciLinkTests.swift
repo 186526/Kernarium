@@ -1226,6 +1226,30 @@ struct BluetoothHciLinkTests {
         #expect(seen == seen.sorted() && Set(seen).count == 3)
     }
 
+    @Test func anAttemptNumberIsNeverUsedTwiceInARunAndTheLastOneEndsTheStream() {
+        let rig = rig()
+        let a = BluetoothRig.peer(1), b = BluetoothRig.peer(2)
+        rig.link.knownPeers.formUnion([a, b])
+        rig.command(0x200d, BluetoothRig.createConnection(peer: a))
+        let old = rig.link.lastAttempt(for: a)!
+        rig.command(0x200e)
+        // The numbers run out after the one that is 2^32 - 1: no wrap to 1, which the old attempt still carries.
+        rig.controller.nextAttempt = .init(UInt32.max)
+        rig.command(0x200d, BluetoothRig.createConnection(peer: b))
+        #expect(rig.link.lastAttempt(for: b)?.raw == UInt32.max)
+        rig.command(0x200e)
+        rig.link.clearCalls()
+        rig.command(0x200d, BluetoothRig.createConnection(peer: b))
+        #expect(rig.controller.violation == .seamFault)
+        #expect(rig.closes == [.seamFault])
+        #expect(rig.layerCalls.filter { if case .connect = $0 { return true } else { return false } }.isEmpty)
+        let numbers = rig.link.attempts.map(\.attempt.raw)
+        #expect(Set(numbers).count == numbers.count)
+        // A late success of the old attempt matches nothing.
+        #expect(rig.controller.linkConnected(old) == nil)
+        #expect(rig.controller.state.links.isEmpty)
+    }
+
     @Test func theLayerIsToldWhatTheProcedureWantsAndWhenItEnds() {
         let a = BluetoothRig.peer(1), b = BluetoothRig.peer(2), c = BluetoothRig.peer(3)
         func started(policy: UInt8 = 1) -> BluetoothRig {

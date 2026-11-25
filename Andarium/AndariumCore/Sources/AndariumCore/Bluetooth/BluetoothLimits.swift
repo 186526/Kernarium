@@ -155,9 +155,9 @@ public enum BluetoothViolation: String, CaseIterable, Sendable {
     case packetFlood
     /// The guest is not reading what the controller must deliver.
     case outboundOverflow
-    /// The layer below broke its contract: more than
+    /// The layer below broke its contract (more than
     /// `BluetoothLimits.deferredLayerCalls` calls made from inside its own
-    /// calls.
+    /// calls in one drain), or the run used every number an attempt can have.
     case seamFault
 }
 

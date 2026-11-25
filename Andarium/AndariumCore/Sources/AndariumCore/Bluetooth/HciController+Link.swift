@@ -154,10 +154,11 @@ extension HciController {
         state.pending?.candidates[index].attempt = newState == .active ? attempt : nil
     }
 
-    private func newAttempt() -> HciConnectAttempt {
-        let attempt = HciConnectAttempt(raw: nextAttempt)
-        nextAttempt = nextAttempt == UInt32.max ? 1 : nextAttempt + 1
-        return attempt
+    /// The next attempt number, or nil when the run has used them all.
+    private func newAttempt() -> HciConnectAttempt? {
+        guard nextAttempt <= UInt64(UInt32.max) else { return nil }
+        defer { nextAttempt += 1 }
+        return HciConnectAttempt(raw: UInt32(nextAttempt))
     }
 
     private var activeCandidates: Int {
@@ -174,7 +175,7 @@ extension HciController {
             return setCandidate(address, .untried)
         }
         if let until = heldOffUntil(address) { return setCandidate(address, .waiting(until)) }
-        let token = newAttempt()
+        guard let token = newAttempt() else { return violate(.seamFault) }
         setCandidate(address, .active, attempt: token)
         let known = layer { $0.connect(address, attempt: token) } ?? false
         if !known {
