@@ -159,7 +159,10 @@ returns promptly.
   nothing). A stop of the whole process that no hold covers (system sleep, a
   suspension the guest did not confirm, a debugger) counts as idle time, since
   the clock keeps running, so `silent` and `sound` can be published together at
-  the first wake. The count is the output's, not a stream's: it
+  the first wake. A hold begins or ends for the count at the moment the device
+  first sees it, so the wake's latency (tens of milliseconds at most) counts as
+  running time and spends a period's cover, and `silent` can come that much
+  early around a hold. The count is the output's, not a stream's: it
   accumulates across streams, so a stream that is stopped, released and opened
   again does not restart it. A period counts when it reaches a running stream,
   at its acceptance, whatever the output does with it afterwards; the periods
