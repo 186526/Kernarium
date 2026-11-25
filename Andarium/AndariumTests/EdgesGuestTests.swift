@@ -9,9 +9,9 @@ import UIKit
 /// What Andarium tells a real Android of the screen's edges, with the display edges helper in the image
 /// (`EdgesRuntime`, `EdgesLink`), and what it does with a release that has none. Runs alone with
 /// ANDARIUM_EDGES_TESTS=1 and ANDARIUM_GUEST_INSTANCE=edges, on an isolated guest. A release whose manifest
-/// names `android.display_edges` is told the screen (a proof release from the image lane: the accepted one
-/// has none yet); a release without it is asked nothing. The Simulator or the Mac the test runs on decides the
-/// device class: the folding iPhone Simulator in the cover and the inner pose
+/// names `android.display_edges` is told the screen (a proof release, `stage-system-image.py --unsigned-proof`,
+/// until an accepted one has it); a release without it is asked nothing. The Simulator or the Mac the test
+/// runs on decides the device class: the folding iPhone Simulator in the cover and the inner pose
 /// (`TEST_RUNNER_ANDARIUM_FOLD_POSE`), an island iPhone, a notch iPhone and an iPad each run it once. The
 /// option under test is "Whole screen" unless ANDARIUM_EDGES_AREA=bottom asks for "Extend to bottom".
 ///
