@@ -103,15 +103,23 @@ public final class AdbInteractiveShell: @unchecked Sendable {
         var offset = data.startIndex
         repeat {
             let end = min(offset + ShellV2Decoder.maxPacket - 5, data.endIndex)
-            let packet = ShellPacket(id: ShellPacket.stdin, data: data[offset..<end])
-            try flow.withLock {
-                while awaitingOkay, !ended {
-                    guard flow.wait(until: deadline) else { throw AdbError.timedOut }
+            let encoded = ShellPacket(id: ShellPacket.stdin, data: data[offset..<end]).encoded()
+            // The shell packets are a byte stream over the WRTE messages, which
+            // adbd reads across their edges: a message holds at most what the
+            // connection negotiated, whatever the packet's size.
+            var sent = encoded.startIndex
+            while sent < encoded.endIndex {
+                let stop = min(sent + connection.maxData, encoded.endIndex)
+                try flow.withLock {
+                    while awaitingOkay, !ended {
+                        guard flow.wait(until: deadline) else { throw AdbError.timedOut }
+                    }
+                    if ended { throw AdbError.streamClosed }
+                    awaitingOkay = true
                 }
-                if ended { throw AdbError.streamClosed }
-                awaitingOkay = true
+                try send(AdbMessage(command: AdbWire.write, arg0: localID, arg1: remoteID, payload: encoded[sent..<stop]))
+                sent = stop
             }
-            try send(AdbMessage(command: AdbWire.write, arg0: localID, arg1: remoteID, payload: packet.encoded()))
             offset = end
         } while offset < data.endIndex
     }

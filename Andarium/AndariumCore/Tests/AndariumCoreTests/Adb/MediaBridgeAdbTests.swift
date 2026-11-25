@@ -75,6 +75,32 @@ struct MediaBridgeAdbTests {
         shell.abort()
     }
 
+    @Test func aWriteIsSplitAtTheSizeTheConnectionNegotiated() throws {
+        // adbd takes 128 bytes a message; a valid package name of 140 bytes makes a command of 163 bytes,
+        // and the shell packet around it 168.
+        let chunks = FrameBox()
+        let adbd = FakeAdbd(maxData: 128, services: [Self.service: { stream in
+            while let chunk = try stream.receive() { chunks.add(chunk) }
+        }])
+        defer { adbd.shutdown() }
+        let shell = try AdbInteractiveShell(connection: connect(adbd), command: MediaBridgeProtocol.startCommand())
+        let package = String(repeating: "a", count: 70) + "." + String(repeating: "b", count: 69)
+        let command = try #require(MediaBridgeEncoder.frame(for: MediaBridgeCommand(id: 1, op: 2, package: package)))
+        #expect(command.count == 163)
+        // The reader thread takes the acknowledgements, as the client's stream does.
+        let reader = Thread { while (try? shell.readStdout()) != nil {} }
+        reader.start()
+        try shell.writeStdin(command, wait: .seconds(5))
+        #expect(waitUntil { chunks.frames.reduce(0) { $0 + $1.count } >= 168 })
+        shell.abort()
+        let sizes = chunks.frames.map(\.count)
+        #expect(sizes.allSatisfy { $0 <= 128 }, "\(sizes)")
+        // The pieces are the one shell packet, and its data is the command.
+        var decoder = ShellV2Decoder()
+        let packets = try chunks.frames.flatMap { try decoder.feed($0) }
+        #expect(packets.count == 1 && packets.first?.id == ShellPacket.stdin && packets.first?.data == command)
+    }
+
     @Test func aWriteFromAnotherThreadGoesWhileTheReaderBlocks() throws {
         let received = FrameBox()
         let adbd = FakeAdbd(services: [Self.service: { stream in
