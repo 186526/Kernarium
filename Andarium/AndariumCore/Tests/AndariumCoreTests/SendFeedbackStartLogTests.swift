@@ -454,16 +454,19 @@ struct SendFeedbackStartLogTests {
             ("{\"bluetooth_address\": \"\(bluetoothAddress)\", \"bluetooth_salt\": \"\(bluetoothSalt)\", "
                 + "\"schema\": 1, \"serialno\": \"\(serial)\"}").utf8)
 
-        /// The read, on another thread, and whether it came back within the bound.
-        func read(timeout: TimeInterval = 5) -> GuestIdentifiers? {
+        /// The read, on a thread of its own (the shared pool can be starved by the other suites
+        /// that run beside this one), and whether it came back within the bound. A read that waits
+        /// on a pipe never comes back, so the bound only has to be longer than a loaded host's delay.
+        func read(timeout: TimeInterval = 30) -> GuestIdentifiers? {
             final class Box: @unchecked Sendable { var value: GuestIdentifiers? }
             let box = Box()
             let done = DispatchSemaphore(value: 0)
             let file = files.identity
-            DispatchQueue.global().async {
+            let thread = Thread {
                 box.value = GuestIdentifiers.reading(identityFile: file, adbKey: nil, timeZones: [])
                 done.signal()
             }
+            thread.start()
             return done.wait(timeout: .now() + timeout) == .success ? box.value : nil
         }
 
