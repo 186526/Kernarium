@@ -35,12 +35,14 @@ public final class BluetoothBridge: HciLinkLayer, BluetoothRadioEvents {
         case connected
         /// The radio lost the peer between its connect and the controller being told.
         case lost
+        /// The radio failed the connect; the controller has not been told yet (the guest may cancel before).
+        case failed
     }
 
     private struct Attempt {
         var peer: PeerKey
-        /// The radio operation of this connect.
-        var operation: RadioOperation
+        /// The radio operation of this connect; nil while the radio has none (it was not asked yet, or it lost power).
+        var operation: RadioOperation?
         var state: AttemptState
     }
 
@@ -194,10 +196,9 @@ public final class BluetoothBridge: HciLinkLayer, BluetoothRadioEvents {
             guard let peer = peers.key(for: address), linksByPeer[peer] == nil else { return false }
             // The older attempt for a peer is over: the controller starts one only after ending the last.
             if let older = attemptByPeer[peer] { dropAttempt(older, radioCancel: true) }
-            let operation = newOperation()
-            attempts[attempt] = Attempt(peer: peer, operation: operation, state: .connecting)
+            attempts[attempt] = Attempt(peer: peer, operation: nil, state: .connecting)
             attemptByPeer[peer] = attempt
-            if power == .on || power == .unknown { radio.connect(peer, operation) }
+            issue(attempt)
             return true
         }
     }
@@ -211,6 +212,16 @@ public final class BluetoothBridge: HciLinkLayer, BluetoothRadioEvents {
         return RadioOperation(raw: lastOperation)
     }
 
+    /// Asks the radio for an attempt's connect, once: only while the radio is on, and only an attempt it does not
+    /// hold (a connect the radio lost with its power is asked again, under a new operation).
+    private func issue(_ id: HciConnectAttempt) {
+        guard power == .on, var attempt = attempts[id], attempt.state == .connecting, attempt.operation == nil else { return }
+        let operation = newOperation()
+        attempt.operation = operation
+        attempts[id] = attempt
+        radio.connect(attempt.peer, operation)
+    }
+
     /// Forgets an attempt. What the radio was asked for it is cancelled, by its operation: whatever the radio
     /// still says under that operation is stale and ignored.
     private func dropAttempt(_ attempt: HciConnectAttempt, radioCancel: Bool) {
@@ -219,10 +230,10 @@ public final class BluetoothBridge: HciLinkLayer, BluetoothRadioEvents {
         guard radioCancel else { return }
         switch dropped.state {
         case .connecting:
-            radio.cancelConnect(dropped.peer, dropped.operation)
+            if let operation = dropped.operation { radio.cancelConnect(dropped.peer, operation) }
         case .connected:
-            radio.disconnect(dropped.peer, dropped.operation)
-        case .lost:
+            if let operation = dropped.operation { radio.disconnect(dropped.peer, operation) }
+        case .lost, .failed:
             break
         }
     }
@@ -275,10 +286,11 @@ public final class BluetoothBridge: HciLinkLayer, BluetoothRadioEvents {
             links.removeAll()
             linksByPeer.removeAll()
             for (_, attempt) in attempts {
+                guard let operation = attempt.operation else { continue }
                 switch attempt.state {
-                case .connecting: radio.cancelConnect(attempt.peer, attempt.operation)
-                case .connected: radio.disconnect(attempt.peer, attempt.operation)
-                case .lost: break
+                case .connecting: radio.cancelConnect(attempt.peer, operation)
+                case .connected: radio.disconnect(attempt.peer, operation)
+                case .lost, .failed: break
                 }
             }
             attempts.removeAll()
@@ -304,7 +316,8 @@ public final class BluetoothBridge: HciLinkLayer, BluetoothRadioEvents {
         let desired: ScanState = guestScanning ? .full : (learning ? .learning : .off)
         guard desired != scanState else { return }
         scanState = desired
-        guard power == .on || power == .unknown else { return }
+        // Nothing is asked of a radio that has not said it is on: it is told what the guest wants when it does.
+        guard power == .on else { return }
         radio.setScanning(desired != .off, allowDuplicates: desired == .full)
     }
 
@@ -316,17 +329,21 @@ public final class BluetoothBridge: HciLinkLayer, BluetoothRadioEvents {
             self.power = power
             guard before != power else { return }
             if power == .on {
-                // The radio starts again: what the guest still wants is asked of it again.
+                // The radio starts again: what the guest still wants is asked of it, each connect once.
                 if scanState != .off { radio.setScanning(true, allowDuplicates: scanState == .full) }
-                // What the radio had before it lost power is gone with it: each connect is asked again, under a new operation.
-                for id in Array(attempts.keys) where attempts[id]?.state == .connecting {
-                    let operation = newOperation()
-                    attempts[id]?.operation = operation
-                    if let peer = attempts[id]?.peer { radio.connect(peer, operation) }
-                }
-            } else if power != .unknown {
-                // No radio, no links: they end as a link that timed out does.
+                for id in Array(attempts.keys) { issue(id) }
+            } else if before == .on {
+                // No radio, no links: they end as a link that timed out does. What the radio held of an attempt
+                // is gone too: a connect it answered is lost (its news, already posted, reports a failure), one it
+                // had not answered is asked again when the power returns.
                 for link in Array(links.values) { end(link, reason: 0x08, tellRadio: false) }
+                for id in Array(attempts.keys) {
+                    switch attempts[id]?.state {
+                    case .connecting: attempts[id]?.operation = nil
+                    case .connected: attempts[id]?.state = .lost
+                    default: break
+                    }
+                }
             }
         }
     }
@@ -380,22 +397,32 @@ public final class BluetoothBridge: HciLinkLayer, BluetoothRadioEvents {
             dropAttempt(id, radioCancel: false)
             events.linkConnectFailed(id)
         case .connected:
+            guard let operation = attempt.operation else { return }
             let peer = attempt.peer
-            let operation = attempt.operation
             let handle = events.linkConnected(id)
             // A reset while the controller answered ended the attempt, and the radio link with it.
-            guard attempts[id] != nil else { return }
+            guard let after = attempts[id] else { return }
+            // The radio may have lost the peer, or its power, while the controller answered.
+            let stands = after.state == .connected
             dropAttempt(id, radioCancel: false)
-            guard let handle, links[handle] == nil, linksByPeer[peer] == nil else {
-                radio.disconnect(peer, operation)
+            guard let handle, stands, links[handle] == nil, linksByPeer[peer] == nil else {
+                if stands { radio.disconnect(peer, operation) }
+                if let handle, !stands { later { [weak self] in self?.events?.linkDisconnected(handle: handle, reason: 0x08) } }
                 return
             }
             let link = BridgeLink(handle: handle, peer: peer, connectOperation: operation, bridge: self, stats: stats, clock: clock)
             links[handle] = link
             linksByPeer[peer] = link
-        case .connecting:
+        case .connecting, .failed:
             break
         }
+    }
+
+    /// Tells the controller of a connect the radio failed, unless the guest cancelled it meanwhile.
+    private func tellFailed(_ id: HciConnectAttempt) {
+        guard attempts[id]?.state == .failed else { return }
+        dropAttempt(id, radioCancel: false)
+        events?.linkConnectFailed(id)
     }
 
     public func radioConnectFailed(_ peer: PeerKey, _ operation: RadioOperation, _ error: RadioError) {
@@ -406,8 +433,8 @@ public final class BluetoothBridge: HciLinkLayer, BluetoothRadioEvents {
                 stats.value.radioStale += 1
                 return
             }
-            dropAttempt(id, radioCancel: false)
-            later { [weak self] in self?.events?.linkConnectFailed(id) }
+            attempts[id]?.state = .failed
+            later { [weak self] in self?.tellFailed(id) }
         }
     }
 
@@ -416,8 +443,17 @@ public final class BluetoothBridge: HciLinkLayer, BluetoothRadioEvents {
             if let link = linksByPeer[peer], link.connectOperation == operation {
                 stats.value.linksEndedByRadio += 1
                 end(link, reason: error.map(\.hciReason) ?? 0x16, tellRadio: false)
-            } else if let id = attemptByPeer[peer], attempts[id]?.operation == operation, attempts[id]?.state == .connected {
-                attempts[id]?.state = .lost
+            } else if let id = attemptByPeer[peer], attempts[id]?.operation == operation, let state = attempts[id]?.state,
+                state == .connected || state == .connecting
+            {
+                // The radio ended the connect: one it had answered is lost before the controller was told, one it had
+                // not answered has failed.
+                if state == .connected {
+                    attempts[id]?.state = .lost
+                } else {
+                    attempts[id]?.state = .failed
+                    later { [weak self] in self?.tellFailed(id) }
+                }
             } else {
                 stats.value.radioStale += 1
             }

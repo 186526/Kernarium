@@ -42,7 +42,9 @@ final class BridgeRig {
         set { clock.now = newValue }
     }
 
-    init(open: Bool = true) {
+    /// `radioPower` is what the radio reported before the guest's stream opened (the application's radio says
+    /// `on` at once); `unknown` is a radio that has not reported.
+    init(open: Bool = true, radioPower: RadioPower = .on) {
         let clock = self.clock
         let posts = self.posts
         radio = ScriptedRadio(clock: { clock.now })
@@ -52,6 +54,7 @@ final class BridgeRig {
             address: BridgeRig.localAddress, link: bridge, clock: { clock.now }, random: { Array(repeating: 7, count: $0) })
         bridge.events = controller
         radio.events = bridge
+        if radioPower != .unknown { bridge.radioPower(radioPower) }
         controller.onClose = { [unowned self] in closes.append($0) }
         if open {
             controller.streamOpened()
