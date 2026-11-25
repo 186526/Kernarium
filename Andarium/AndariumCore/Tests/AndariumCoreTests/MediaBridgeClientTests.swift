@@ -143,7 +143,10 @@ struct MediaBridgeClientTests {
         // Four more at one instant: the first of them waits for its turn and the
         // later ones replace it.
         for serial in 1...4 { rig.pipe.feed(MediaBridgeGuestFrames.now(playing(serial: UInt32(serial), title: "Song \(serial)"))) }
-        #expect(waitFor { rig.pipe.readCount >= 6 })
+        // Seven reads have begun when the stream is waiting for more after the last
+        // update (one for HELLO, one for the first NOW, one for each of the four),
+        // which is when the clock may move: a count of six has the last one in hand.
+        #expect(waitFor { rig.pipe.readCount >= 7 })
         #expect(try await rig.session()?.title == "Song")
         #expect(rig.changes.count == before)
         rig.timers.advance(by: 0.25)
