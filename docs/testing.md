@@ -396,7 +396,8 @@ search once found replayed by name);
 `andarium-motion-protocol`, `andarium-device-orientation`,
 `andarium-haptics-protocol`, `andarium-haptics-player`,
 `andarium-thermal-protocol` (the MODERATE record included),
-`andarium-thermal-levels` and `andarium-gamepad-protocol` (unit), `andarium-stage-system-image`,
+`andarium-thermal-levels`, `andarium-gamepad-protocol`, `andarium-bluetooth-wire` and
+`andarium-bluetooth-core` (unit), `andarium-stage-system-image`,
 `andarium-capture-screens` and `andarium-localization` (tooling) cover the
 motion wire format (its device-orientation and magnetic field records and its
 control frames, "ANC3" included, against the golden frames in
@@ -416,7 +417,10 @@ of every sample between two lines and its line), the vibrator
 HAL's haptics wire (against those golden frames, whose path the test takes as
 its argument), timelines and state, the thermal HAL's wire and the status,
 temperature and thresholds of each severity, the gamepad relay's wire (the
-ranges of every field and the frame reader), system image staging, the
+ranges of every field and the frame reader), the Bluetooth HAL's wire (against
+the host controller's golden frames, whose path the test takes as its argument,
+and the frame reader) and its state machine (the open handshake, the deadlines,
+a stream that ends, stalls or fails a write, the stack's death), system image staging, the
 screenshot script, the String Catalogs' check and their sync with the
 compiler's extraction ([the gate after a build](../Andarium/README.md#languages)),
 and `kernarium-host-features` (unit) the table of host features the boot

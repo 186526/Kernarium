@@ -178,8 +178,13 @@ MEDIA_BRIDGE_VERSIONS = range(1, 10)
 ABI_NAME_RE = re.compile(r"[a-z0-9_]+(?:-[a-z0-9_]+)*")
 # The boot options a release may name, each with the target-files entry that makes
 # the image take it: "safe_mode" is the init file that turns the host's safe-mode
-# argument into Android's own safe mode (overlay/tools/kernarium_safe_mode.rc).
-BOOT_OPTION_ENTRIES = {"safe_mode": "SYSTEM_EXT/etc/init/kernarium_safe_mode.rc"}
+# argument into Android's own safe mode (overlay/tools/kernarium_safe_mode.rc), and
+# "bluetooth" is the Bluetooth HAL, which init starts when the host passes
+# androidboot.kernarium.bluetooth=1 (overlay/bluetooth).
+BOOT_OPTION_ENTRIES = {
+    "safe_mode": "SYSTEM_EXT/etc/init/kernarium_safe_mode.rc",
+    "bluetooth": "VENDOR/bin/hw/android.hardware.bluetooth-service.andarium",
+}
 BOOT_OPTIONS = tuple(BOOT_OPTION_ENTRIES)
 
 
