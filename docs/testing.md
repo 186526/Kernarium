@@ -363,7 +363,15 @@ violation's close, its memory ceiling with every bound full, and seeded runs
 of random frames, of a stack-like guest against a radio that keeps the
 contract and one that calls back from inside its calls, and of hostile bytes
 against a layer that breaks the contract, none of which may trap or break an
-invariant; the session
+invariant; the Bluetooth bridge under it (`BluetoothBridge*Tests`,
+`BluetoothAtt*Tests`, `BluetoothL2capTests`, `BluetoothPeerAddressTests`,
+`BluetoothAdvertisingTests`) on the real controller over a scripted radio: peer
+addresses and their collisions, advertising packed into its two fields, L2CAP
+reassembly and its drops, the refusal of pairing, the attribute table and every
+ATT request against it, the notification, indication and write queues and their
+bounds, a radio that answers late, twice, never or from inside a call, a peer
+that vanishes or changes its services, the memory ceiling with every bound full,
+and seeded runs of a hostile guest against misbehaving peripherals; the session
 record's stall, network, storage and camera slots (a camera's mounting and
 connection lines and its failed stills) against the golden slots there, which
 `runtime-stall-record` and `runtime-session-record` check the runtime's writers
@@ -638,8 +646,9 @@ controller: the game controller tests use software controllers and the
 system's virtual controller (which needs the host's window) against a fake
 relay, and the package's test-only `andarium-gamepad-probe` plays a script to a
 TCP port, where the macOS launcher's `--vsock-forward` reaches a guest's relay;
-its `andarium-bluetooth-probe` runs the Bluetooth controller, with no radio
-behind it, against the port that reaches the guest's Bluetooth stream.
+its `andarium-bluetooth-probe` runs the Bluetooth controller and bridge over a
+scripted radio (empty, or the peripherals of a peers file) against the port
+that reaches the guest's Bluetooth stream.
 The script and the guest end of the wire are the package's
 `AndariumCoreTestSupport` target, which only the package's tests, the probe
 and `AndariumTests` link, and the test bundle carries in its own Frameworks
