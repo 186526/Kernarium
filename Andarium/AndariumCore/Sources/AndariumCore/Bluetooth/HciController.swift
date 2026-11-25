@@ -90,9 +90,12 @@ public final class HciController: HciLinkEvents {
     /// (a seam fault) rather than a number reused.
     var nextAttempt: UInt64 = 1
     /// Layer calls on the stack, calls from the layer made inside them that wait
-    /// for the outermost to return, and whether those are running.
+    /// to run (`drainDeferred`), how many were kept since the queue was last
+    /// empty (the bound counts them all, those kept while it runs included), and
+    /// whether the queue is running.
     var layerDepth = 0
     var deferredCalls: [() -> Void] = []
+    var deferredCount = 0
     var drainingDeferred = false
     /// The layer's data was refused: it is told when the output has room again.
     var owesRoom = false
@@ -133,9 +136,9 @@ public final class HciController: HciLinkEvents {
 
     /// A call of the layer below. While it is on the stack, calls from the layer
     /// are not run but kept (`deferIfReentrant`), and run in order once the
-    /// controller's own call, the one that made the layer call, has returned: the
-    /// operation that asked is finished, so it never finds its state changed
-    /// under it.
+    /// controller's own work has returned: after each frame of the guest's bytes
+    /// it served, and when any other entry point returns. The operation that
+    /// asked is finished then, so it never finds its state changed under it.
     @discardableResult
     func layer<T>(_ call: (any HciLinkLayer) -> T) -> T? {
         guard let link else { return nil }
@@ -144,25 +147,36 @@ public final class HciController: HciLinkEvents {
         return call(link)
     }
 
-    private func runDeferred() {
+    /// Runs the kept calls in order, those they keep in turn included, until
+    /// none is left or the stream is closed.
+    func drainDeferred() {
+        guard !drainingDeferred, layerDepth == 0 else { return }
         drainingDeferred = true
         defer { drainingDeferred = false }
-        while !deferredCalls.isEmpty {
+        while violation == nil, !deferredCalls.isEmpty {
             let next = deferredCalls.removeFirst()
             next()
-            if violation != nil { deferredCalls.removeAll() }
         }
+        discardDeferred()
+    }
+
+    /// Drops what is kept: nothing queued outlives the stream that raised it,
+    /// and the count of one drain does not carry into the next.
+    func discardDeferred() {
+        deferredCalls.removeAll()
+        deferredCount = 0
     }
 
     /// True when a call from the layer arrived inside a layer call: it is
     /// counted, asserted and kept to run afterwards, and `call` is that run.
-    /// More kept than `deferredLayerCalls` is a seam fault.
+    /// More than `deferredLayerCalls` in one drain is a seam fault.
     func deferIfReentrant(_ call: @escaping () -> Void) -> Bool {
         guard layerDepth > 0 else { return false }
         noteReentry()
-        if deferredCalls.count >= BluetoothLimits.deferredLayerCalls {
+        if deferredCount >= BluetoothLimits.deferredLayerCalls {
             violate(.seamFault)
         } else {
+            deferredCount += 1
             deferredCalls.append(call)
         }
         return true
@@ -253,6 +267,8 @@ public final class HciController: HciLinkEvents {
             }
             for frame in result.frames {
                 dispatch(frame)
+                // What the layer answered inside the frame's calls is served before the next frame is.
+                drainDeferred()
                 if violation != nil { return }
             }
             if let failure = result.failure { return violate(failure.violation) }
@@ -312,7 +328,7 @@ public final class HciController: HciLinkEvents {
     func leaveCall() {
         callDepth -= 1
         guard callDepth == 0 else { return }
-        if !drainingDeferred, !deferredCalls.isEmpty { runDeferred() }
+        drainDeferred()
         guard closePending, let reason = violation else { return }
         closePending = false
         onClose?(reason)

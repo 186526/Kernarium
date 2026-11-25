@@ -1332,6 +1332,77 @@ struct BluetoothHciLinkTests {
         #expect(rig.closes == [.seamFault])
     }
 
+    @Test func aLayerThatReportsTheSightingOfItsOwnPeerFromInsideConnectEndsInASeamFault() {
+        // Connect to a peer the layer does not know reports the peer's advertisement at once; each report asks again.
+        let rig = rig()
+        rig.controller.assertsOnReentry = false
+        let peer = BluetoothRig.peer(1)
+        var connects = 0
+        rig.link.reenter = { [unowned rig] call in
+            guard case .connect(let address, _) = call, connects < 5000 else { return }
+            connects += 1
+            rig.controller.linkAdvertisement(HciAdvertisingReport(address: address, connectable: true, data: []))
+        }
+        rig.command(0x200d, BluetoothRig.createConnection(peer: peer))
+        // The call returned: the sixty-fifth deferral closes the stream, and nothing spins.
+        #expect(rig.controller.violation == .seamFault)
+        #expect(rig.closes == [.seamFault])
+        #expect(connects == BluetoothLimits.deferredLayerCalls + 1)
+        #expect(rig.controller.counters.layerReentries == BluetoothLimits.deferredLayerCalls + 1)
+        #expect(rig.controller.deferredCalls.isEmpty)
+    }
+
+    @Test func callsDeferredWhileTheQueueRunsCountTowardTheSameSixtyFour() {
+        // Each drained sighting asks again and defers one more; the count runs through the drain, not per queue length.
+        let rig = rig()
+        rig.controller.assertsOnReentry = false
+        let peer = BluetoothRig.peer(1)
+        var deferrals = 0
+        rig.link.reenter = { [unowned rig] call in
+            guard case .connect(let address, _) = call, deferrals < BluetoothLimits.deferredLayerCalls else { return }
+            deferrals += 1
+            rig.controller.linkAdvertisement(HciAdvertisingReport(address: address, connectable: true, data: []))
+        }
+        rig.command(0x200d, BluetoothRig.createConnection(peer: peer))
+        // Exactly 64 deferrals in one drain are within the bound: the last one's connect asks nothing more.
+        #expect(rig.controller.violation == nil)
+        #expect(rig.controller.counters.layerReentries == BluetoothLimits.deferredLayerCalls)
+        #expect(rig.closes.isEmpty)
+    }
+
+    @Test func eachGuestFrameDrainsTheCallsItDeferredAndTheCountStartsAgain() {
+        let rig = rig()
+        rig.controller.assertsOnReentry = false
+        let first = rig.connect(BluetoothRig.peer(1))!
+        let second = rig.connect(BluetoothRig.peer(2))!
+        // Two frames in one receive, each of which makes the layer defer forty calls: eighty in one entry point.
+        rig.link.reenter = { [unowned rig] call in
+            guard case .acl(let handle, _, _) = call else { return }
+            for _ in 0..<40 { rig.controller.linkRSSI(handle: handle, rssi: handle == first ? -11 : -22) }
+        }
+        let frames = [first, second].flatMap { BluetoothWire.encode(guest: .acl(handleAndFlags: $0, data: [1])) }
+        rig.controller.receive(frames)
+        #expect(rig.controller.violation == nil)
+        #expect(rig.controller.counters.layerReentries == 80)
+        #expect(rig.controller.state.links[first]?.rssi == -11 && rig.controller.state.links[second]?.rssi == -22)
+    }
+
+    @Test func aResultTheLayerSuppliesInsideACallIsSeenByTheNextCommandOfTheSameReceive() {
+        let rig = rig()
+        rig.controller.assertsOnReentry = false
+        let handle = rig.connect(BluetoothRig.peer(1))!
+        rig.link.reenter = { [unowned rig] call in
+            if case .readRSSI(let which) = call { rig.controller.linkRSSI(handle: which, rssi: -43) }
+        }
+        let read = BluetoothWire.encode(guest: .command(opcode: 0x1405, parameters: HciEvents.le16(handle)))
+        rig.controller.receive(read + read)
+        let answers = rig.events().filter { $0.opcode == 0x1405 }
+        #expect(answers.count == 2)
+        // The first read could only say what was known; the second, in the same receive, sees what the first brought.
+        #expect(answers.first?.returned.last == 127)
+        #expect(answers.last?.returned.last == UInt8(bitPattern: -43))
+    }
+
     @Test func aResultForAnAttemptThatIsNotLiveIsInertAfterACancelAResetAClosedAndAStreamClose() {
         let peer = BluetoothRig.peer(1)
         // Each way the first attempt ends, then a second attempt to the same peer that the late results must not touch.
