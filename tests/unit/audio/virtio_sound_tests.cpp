@@ -2354,17 +2354,20 @@ void anAudiblePeriodAfterTheDrainedSilencePublishesSoundOnce()
     passTime(fixture, 60s);
     require(silenceEvents(heard) == std::vector {ActivityEvent::silent});
 
-    play(fixture, periodBytes, 0x01);
+    // The period is handed in and not yet played: the minute's deadline is
+    // back on the clock at once, whatever the output does next.
+    const auto id = handIn(fixture, periodBytes, 0x01);
     require(silenceEvents(heard) ==
         (std::vector {ActivityEvent::silent, ActivityEvent::sound}));
     require(published(*background) ==
         std::pair(ActivityEvent::started, ActivityEvent::sound));
+    require(fixture.clock->armed.has_value());
+    fixture.sink->completions.push_back({.requestId = id});
+    (void)serve(fixture);
     play(fixture, periodBytes, 0x01);
     require(silenceEvents(heard).size() == 2);
 
-    // The silence that follows is a whole minute, said once, with the
-    // deadline back on the clock.
-    require(fixture.clock->armed.has_value());
+    // The silence that follows is a whole minute, said once.
     passTime(fixture, 59s);
     require(silenceEvents(heard).size() == 2);
     passTime(fixture, 2s);
