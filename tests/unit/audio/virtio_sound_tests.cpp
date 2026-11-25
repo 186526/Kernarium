@@ -158,6 +158,8 @@ struct Fixture final {
     TestCapture* capture {};
     std::shared_ptr<TestClock> clock;
     std::unique_ptr<uml::audio::VirtioSoundDevice> device;
+    // The clock's notifications the device has been served for.
+    unsigned notified {};
 };
 
 uml::virtio::VhostUserQueueResult control(
@@ -521,6 +523,7 @@ std::vector<std::pair<std::uint64_t, protocol::PcmStatus>> serve(
 {
     fixture.clock->fire();
     fixture.device->drainEventSource();
+    fixture.notified = fixture.clock->notifyCount;
     std::vector<std::pair<std::uint64_t, protocol::PcmStatus>> completed;
     uml::virtio::VhostUserQueueCompletion completion;
     while (fixture.device->takeQueueCompletion(completion)) {
@@ -2291,6 +2294,879 @@ void aDeviceWithoutABackgroundReportsAndWakesNothing()
     fixture.device->reset();
 }
 
+/* The time the frames take at the output's rate, rounded down. */
+std::chrono::nanoseconds timeOfFrames(std::uint64_t frames)
+{
+    return std::chrono::nanoseconds(static_cast<std::int64_t>(
+        frames * 1'000'000'000ULL / protocol::sampleRate));
+}
+
+/* Time passes on the host's clock and the transport serves the device, as it
+ * does when the descriptor is readable. */
+void passTime(Fixture& fixture, std::chrono::nanoseconds duration)
+{
+    fixture.clock->time += duration;
+    (void)serve(fixture);
+}
+
+/* Time passes as it does in production: the transport serves the device when
+ * the clock's deadline has come or when the clock was notified, and at no
+ * other time. */
+void runFor(Fixture& fixture, std::chrono::nanoseconds duration)
+{
+    const auto end = fixture.clock->time + duration;
+    const auto serveIfWoken = [&] {
+        if (fixture.clock->notifyCount != fixture.notified)
+            (void)serve(fixture);
+    };
+    serveIfWoken();
+    while (fixture.clock->armed && *fixture.clock->armed <= end) {
+        fixture.clock->time =
+            std::max(fixture.clock->time, *fixture.clock->armed);
+        (void)serve(fixture);
+        serveIfWoken();
+    }
+    fixture.clock->time = end;
+}
+
+/* A request the device refuses: any call into the device is a count. */
+void refusedRequest(Fixture& fixture)
+{
+    (void)fixture.device->processQueue(
+        protocol::transmitQueue, 9100, std::vector<std::uint8_t>(3, 0xff),
+        sizeof(protocol::PcmStatus));
+}
+
+/* The host's hold counts the time before it, not the time it lasts: a stream
+ * given nothing for 45 seconds and held for 30 has 45 to the minute's 60 when
+ * the hold ends, whether the device was woken when the hold began or was in a
+ * call (and counted at the start of that call). */
+void aHoldCountsTheTimeBeforeItAndNotTheHeldTime()
+{
+    {
+        // The hold's beginning wakes the device, which counts to that
+        // moment.
+        const auto background = std::make_shared<uml::audio::AudioBackground>();
+        Heard heard(*background);
+        Fixture fixture(background);
+        prepareStream(fixture, parameters());
+        command(fixture, protocol::Request::pcmStart);
+        runFor(fixture, 45s);
+        require(background->beginHold());
+        runFor(fixture, 0ns);
+        // The guest is stopped, and nothing is served, for 30 seconds.
+        fixture.clock->time += 30s;
+        background->endHold();
+        runFor(fixture, 0ns);
+        require(silenceEvents(heard).empty());
+        runFor(fixture, 14s);
+        require(silenceEvents(heard).empty());
+        runFor(fixture, 1100ms);
+        require(silenceEvents(heard) == std::vector {ActivityEvent::silent});
+    }
+    {
+        // The hold began while the device was in a call: that call counted
+        // at its start, and the device was not served again until the hold
+        // ended.
+        const auto background = std::make_shared<uml::audio::AudioBackground>();
+        Heard heard(*background);
+        Fixture fixture(background);
+        prepareStream(fixture, parameters());
+        command(fixture, protocol::Request::pcmStart);
+        runFor(fixture, 45s);
+        refusedRequest(fixture);
+        require(background->beginHold());
+        fixture.clock->time += 30s;
+        background->endHold();
+        runFor(fixture, 0ns);
+        require(silenceEvents(heard).empty());
+        runFor(fixture, 14s);
+        require(silenceEvents(heard).empty());
+        runFor(fixture, 1100ms);
+        require(silenceEvents(heard) == std::vector {ActivityEvent::silent});
+    }
+}
+
+/* A period of a second, four to the buffer. */
+protocol::PcmSetParameters secondPeriodParameters()
+{
+    auto chosen = parameters();
+    chosen.periodBytes = protocol::sampleRate * protocol::frameBytes;
+    chosen.bufferBytes = 4 * chosen.periodBytes;
+    return chosen;
+}
+
+/* A period covers its own length of the stream's time, and the part of it
+ * that has not passed when the stream stops, or the host holds the guest,
+ * still covers the stream's time after: it was counted once, as a period. */
+void theUnexpiredTimeOfAPeriodIsNotCountedAgainAfterAStopOrAHold()
+{
+    const auto selected = secondPeriodParameters();
+    for (const bool hold : {false, true}) {
+        const auto background = std::make_shared<uml::audio::AudioBackground>();
+        Heard heard(*background);
+        Fixture fixture(background);
+        prepareStream(fixture, selected);
+        command(fixture, protocol::Request::pcmStart);
+        play(fixture, selected.periodBytes, 0);
+        runFor(fixture, 500ms);
+        if (hold) {
+            require(background->beginHold());
+            runFor(fixture, 0ns);
+        } else {
+            command(fixture, protocol::Request::pcmStop);
+        }
+        fixture.clock->time += 10s;
+        if (hold) {
+            background->endHold();
+            runFor(fixture, 0ns);
+        } else {
+            command(fixture, protocol::Request::pcmStart);
+        }
+        // The 500 milliseconds of the period that remain, and then the 59
+        // seconds of the minute that are left.
+        runFor(fixture, 59s + 400ms);
+        require(silenceEvents(heard).empty());
+        runFor(fixture, 200ms);
+        require(silenceEvents(heard) == std::vector {ActivityEvent::silent});
+    }
+}
+
+/* What a stopped stream's periods still cover is for its start only: a
+ * release or a device reset ends the stream they covered. */
+void theCoverOfAStoppedStreamEndsWithTheStream()
+{
+    const auto selected = secondPeriodParameters();
+    for (const bool reset : {false, true}) {
+        const auto background = std::make_shared<uml::audio::AudioBackground>();
+        Heard heard(*background);
+        Fixture fixture(background);
+        prepareStream(fixture, selected);
+        command(fixture, protocol::Request::pcmStart);
+        play(fixture, selected.periodBytes, 0);
+        runFor(fixture, 500ms);
+        command(fixture, protocol::Request::pcmStop);
+        if (reset)
+            fixture.device->reset();
+        else
+            command(fixture, protocol::Request::pcmRelease);
+        prepareStream(fixture, selected);
+        command(fixture, protocol::Request::pcmStart);
+        // The second of silence the period gave is kept by a release and
+        // gone with a reset; the half second it still covered is neither's.
+        const auto left = reset ? 60s : 59s;
+        runFor(fixture, left - 100ms);
+        require(silenceEvents(heard).empty());
+        runFor(fixture, 200ms);
+        require(silenceEvents(heard) == std::vector {ActivityEvent::silent});
+    }
+}
+
+/* A hold that came and went before the device was called again, right after
+ * a start, costs the time since the start and not the time before the stop
+ * the stream was started from. */
+void aHoldRightAfterAStartCostsOnlyTheTimeSinceTheStart()
+{
+    const auto selected = secondPeriodParameters();
+    const auto background = std::make_shared<uml::audio::AudioBackground>();
+    Heard heard(*background);
+    Fixture fixture(background);
+    prepareStream(fixture, selected);
+    command(fixture, protocol::Request::pcmStart);
+    play(fixture, selected.periodBytes, 0);
+    runFor(fixture, 100ms);
+    command(fixture, protocol::Request::pcmStop);
+    fixture.clock->time += 10s;
+    command(fixture, protocol::Request::pcmStart);
+    const auto start = fixture.clock->time;
+    require(background->beginHold());
+    background->endHold();
+    fixture.clock->time += 1s;
+    refusedRequest(fixture);
+    // The 900 milliseconds the period still covers, the second of the hold
+    // they wait through, and the 59 seconds of the minute.
+    runFor(fixture, 59s);
+    require(silenceEvents(heard).empty());
+    runFor(fixture, 1s);
+    require(silenceEvents(heard) == std::vector {ActivityEvent::silent});
+    require(fixture.clock->time == start + 61s);
+}
+
+/* An audible period leaves nothing of the tally: not the silent frames, and
+ * not the part of a frame the idle time before it had left over. Fifteen
+ * microseconds of idle time are 0.72 of a frame; after a second-long audible
+ * period, the minute is silence that ends 59.99999 seconds after the period's
+ * cover, ten microseconds short of it, and so is no silence at all. The
+ * period is given to a running stream, or to one that only prepared. */
+void anAudiblePeriodLeavesNothingOfTheTally()
+{
+    const auto selected = secondPeriodParameters();
+    for (const bool prepared : {false, true}) {
+        const auto background = std::make_shared<uml::audio::AudioBackground>();
+        Heard heard(*background);
+        Fixture fixture(background);
+        prepareStream(fixture, selected);
+        command(fixture, protocol::Request::pcmStart);
+        fixture.clock->time += 15us;
+        if (prepared) {
+            // The stop counts the 15 microseconds, and a new stream takes
+            // the period before it starts.
+            command(fixture, protocol::Request::pcmStop);
+            command(fixture, protocol::Request::pcmRelease);
+            prepareStream(fixture, selected);
+            play(fixture, selected.periodBytes, 0x01);
+            command(fixture, protocol::Request::pcmStart);
+        } else {
+            play(fixture, selected.periodBytes, 0x01);
+        }
+        // The second the period covers, and the silence short of a minute.
+        runFor(fixture, 1s + 59s + 999990us);
+        require(silenceEvents(heard).empty());
+        play(fixture, selected.periodBytes, 0x01);
+        require(silenceEvents(heard).empty());
+    }
+}
+
+/* Time shorter than a frame is carried, not dropped: a guest that stops and
+ * starts the stream, or hands in a period of one frame, at intervals shorter
+ * than a frame of the output's time cannot postpone the minute without bound.
+ * Both begin ten milliseconds, 480 frames, short of it. */
+void idleTimeShorterThanAFrameIsNeverLost()
+{
+    const auto nearTheMinute = [](Fixture& fixture,
+                                   const protocol::PcmSetParameters& chosen) {
+        prepareStream(fixture, chosen);
+        command(fixture, protocol::Request::pcmStart);
+        runFor(fixture, 59s + 990ms);
+    };
+    {
+        // Ten microseconds are 0.48 of a frame.
+        const auto background = std::make_shared<uml::audio::AudioBackground>();
+        Heard heard(*background);
+        Fixture fixture(background);
+        nearTheMinute(fixture, parameters());
+        for (int cycle = 0; cycle < 999; ++cycle) {
+            fixture.clock->time += 10us;
+            command(fixture, protocol::Request::pcmStop);
+            command(fixture, protocol::Request::pcmStart);
+        }
+        require(silenceEvents(heard).empty());
+        fixture.clock->time += 10us;
+        command(fixture, protocol::Request::pcmStop);
+        require(silenceEvents(heard) == std::vector {ActivityEvent::silent});
+    }
+    {
+        // A period of one frame every 100 microseconds is 4.8 frames of the
+        // stream's time, one of them given.
+        auto chosen = parameters();
+        chosen.periodBytes = protocol::frameBytes;
+        chosen.bufferBytes = 4 * protocol::frameBytes;
+        const auto background = std::make_shared<uml::audio::AudioBackground>();
+        Heard heard(*background);
+        Fixture fixture(background);
+        nearTheMinute(fixture, chosen);
+        for (int cycle = 0; cycle < 99; ++cycle) {
+            fixture.clock->time += 100us;
+            play(fixture, chosen.periodBytes, 0);
+        }
+        require(silenceEvents(heard).empty());
+        fixture.clock->time += 100us;
+        play(fixture, chosen.periodBytes, 0);
+        require(silenceEvents(heard) == std::vector {ActivityEvent::silent});
+    }
+    {
+        // A device reset ends the carry with the count: a new stream's
+        // minute is sixty seconds from its start, to the nanosecond.
+        const auto background = std::make_shared<uml::audio::AudioBackground>();
+        Fixture fixture(background);
+        prepareStream(fixture, parameters());
+        command(fixture, protocol::Request::pcmStart);
+        fixture.clock->time += 100us;
+        command(fixture, protocol::Request::pcmStop);
+        fixture.device->reset();
+        prepareStream(fixture, parameters());
+        command(fixture, protocol::Request::pcmStart);
+        require(fixture.clock->armed &&
+                *fixture.clock->armed == fixture.clock->time + 60s);
+    }
+}
+
+/* The minute's deadline is not asked for while the host holds the guest:
+ * nothing counts then, so a deadline a frame ahead would only wake the sound
+ * thread again and again. Ending the hold wakes the device. */
+void aHoldAsksNoDeadlineForTheMinute()
+{
+    const auto background = std::make_shared<uml::audio::AudioBackground>();
+    Heard heard(*background);
+    Fixture fixture(background);
+    prepareStream(fixture, parameters());
+    command(fixture, protocol::Request::pcmStart);
+    // One frame, and less, short of the minute.
+    runFor(fixture, 60s - 20us);
+    require(background->beginHold());
+    runFor(fixture, 0ns);
+    require(silenceEvents(heard).empty());
+    require(!fixture.clock->armed);
+    const auto drains = fixture.clock->drainCount;
+    runFor(fixture, 1s);
+    require(fixture.clock->drainCount == drains);
+    require(!fixture.clock->armed);
+    require(silenceEvents(heard).empty());
+    background->endHold();
+    runFor(fixture, 1ms);
+    require(silenceEvents(heard) == std::vector {ActivityEvent::silent});
+}
+
+/* The minute ends at its own deadline when nothing calls the device: the
+ * clock wakes it, and nothing else does. The device is served as production
+ * serves it, when the clock's deadline has come or the clock was notified,
+ * after silent periods, after gaps between periods, after a stop and after
+ * periods handed in while the stream only prepared. */
+void theMinuteEndsAtItsOwnDeadlineWhenNothingCallsTheDevice()
+{
+    const auto selected = parameters();
+    const auto periodBytes = selected.periodBytes;
+    const std::uint64_t periodFrames = periodBytes / protocol::frameBytes;
+    const auto periodsIn = [&](std::uint64_t seconds) {
+        return seconds * protocol::sampleRate / periodFrames;
+    };
+    // What a buffer of four periods covers after the last of them.
+    const auto covered = 4 * timeOfFrames(periodFrames);
+    {
+        // Twenty seconds of silent periods in a burst, and then nothing.
+        const auto background = std::make_shared<uml::audio::AudioBackground>();
+        Heard heard(*background);
+        Fixture fixture(background);
+        prepareStream(fixture, selected);
+        command(fixture, protocol::Request::pcmStart);
+        for (std::uint64_t index = 0; index < periodsIn(20); ++index)
+            play(fixture, periodBytes, 0);
+        runFor(fixture, 40s + covered - 2ms);
+        require(silenceEvents(heard).empty());
+        runFor(fixture, 4ms);
+        require(silenceEvents(heard) == std::vector {ActivityEvent::silent});
+    }
+    {
+        // A period and a second, fifty-nine times.
+        const auto background = std::make_shared<uml::audio::AudioBackground>();
+        Heard heard(*background);
+        Fixture fixture(background);
+        prepareStream(fixture, selected);
+        command(fixture, protocol::Request::pcmStart);
+        for (int cycle = 0; cycle < 59; ++cycle) {
+            play(fixture, periodBytes, 0);
+            runFor(fixture, 1s);
+        }
+        require(silenceEvents(heard).empty());
+        // The sixtieth second ends the minute, between two periods, and the
+        // first wake on the deadline the device asked for finds it ended.
+        require(fixture.clock->armed.has_value());
+        const auto deadline = *fixture.clock->armed;
+        require(deadline > fixture.clock->time + 900ms &&
+                deadline < fixture.clock->time + 1100ms);
+        runFor(fixture, deadline - fixture.clock->time - 1us);
+        require(silenceEvents(heard).empty());
+        runFor(fixture, 1us);
+        require(silenceEvents(heard) == std::vector {ActivityEvent::silent});
+    }
+    {
+        // Thirty seconds of silent periods, a stop, and a start long after.
+        const auto background = std::make_shared<uml::audio::AudioBackground>();
+        Heard heard(*background);
+        Fixture fixture(background);
+        prepareStream(fixture, selected);
+        command(fixture, protocol::Request::pcmStart);
+        for (std::uint64_t index = 0; index < periodsIn(30); ++index)
+            play(fixture, periodBytes, 0);
+        command(fixture, protocol::Request::pcmStop);
+        fixture.clock->time += 5s;
+        command(fixture, protocol::Request::pcmStart);
+        runFor(fixture, 30s + covered - 2ms);
+        require(silenceEvents(heard).empty());
+        runFor(fixture, 4ms);
+        require(silenceEvents(heard) == std::vector {ActivityEvent::silent});
+    }
+    {
+        // Twenty seconds of silent periods handed in while the stream only
+        // prepared, and a start.
+        const auto background = std::make_shared<uml::audio::AudioBackground>();
+        Heard heard(*background);
+        Fixture fixture(background);
+        prepareStream(fixture, selected);
+        for (std::uint64_t index = 0; index < periodsIn(20); ++index)
+            play(fixture, periodBytes, 0);
+        fixture.clock->time += 5s;
+        command(fixture, protocol::Request::pcmStart);
+        runFor(fixture, 40s + covered - 2ms);
+        require(silenceEvents(heard).empty());
+        runFor(fixture, 4ms);
+        require(silenceEvents(heard) == std::vector {ActivityEvent::silent});
+    }
+}
+
+/* The minute's deadline and the capture stream's ticks share the clock, and
+ * each comes on time: the minute falls a millisecond after a tick, and SILENT
+ * does not wait for the next one. */
+void theMinutesDeadlineAndTheCaptureTickBothComeOnTime()
+{
+    const auto background = std::make_shared<uml::audio::AudioBackground>();
+    Heard heard(*background);
+    Fixture fixture(background);
+    prepareStream(fixture, parameters());
+    prepareCapture(fixture, captureParameters());
+    const auto base = fixture.clock->time;
+    require(captureControl(fixture, protocol::Request::pcmStart) ==
+            protocol::Status::ok);
+    runFor(fixture, 1ms);
+    command(fixture, protocol::Request::pcmStart);
+    // The capture ticks fall at multiples of five milliseconds from `base`;
+    // the minute ends a millisecond after the tick that is sixty seconds in.
+    runFor(fixture, 60s - 100us);
+    require(silenceEvents(heard).empty());
+    runFor(fixture, 300us);
+    require(silenceEvents(heard) == std::vector {ActivityEvent::silent});
+    require(fixture.clock->armed && *fixture.clock->armed == base + 60s + 5ms);
+}
+
+/* A stream that was started and is handed no period reaches SILENT a minute
+ * after the start, on the host's clock, in every mode of the output; the one
+ * deadline the device asks of the clock is that minute's end. */
+void aRunningStreamThatIsGivenNothingReachesSilentAtTheMinute()
+{
+    for (const auto mode : {uml::audio::BackgroundMode::front,
+             uml::audio::BackgroundMode::paused,
+             uml::audio::BackgroundMode::media}) {
+        const auto background = std::make_shared<uml::audio::AudioBackground>();
+        background->setMode(mode);
+        Heard heard(*background);
+        Fixture fixture(background);
+        prepareStream(fixture, parameters());
+        command(fixture, protocol::Request::pcmStart);
+        const auto start = fixture.clock->time;
+        heard.events.clear();
+        require(fixture.clock->armed && *fixture.clock->armed == start + 60s);
+
+        passTime(fixture, 59s + 999ms);
+        require(heard.events.empty());
+        require(published(*background) ==
+            std::pair(ActivityEvent::started, ActivityEvent::sound));
+        passTime(fixture, 1ms);
+        require(heard.is({ActivityEvent::silent}));
+        require(published(*background) ==
+            std::pair(ActivityEvent::started, ActivityEvent::silent));
+
+        // It is said once, and the clock has nothing left to wake the device
+        // for.
+        passTime(fixture, 10min);
+        require(heard.is({ActivityEvent::silent}));
+        require(!fixture.clock->armed);
+    }
+}
+
+/* The sound that follows the drained silence is published once, and the
+ * count starts over from it. */
+void anAudiblePeriodAfterTheDrainedSilencePublishesSoundOnce()
+{
+    const auto background = std::make_shared<uml::audio::AudioBackground>();
+    Heard heard(*background);
+    Fixture fixture(background);
+    const auto periodBytes = parameters().periodBytes;
+    prepareStream(fixture, parameters());
+    command(fixture, protocol::Request::pcmStart);
+    passTime(fixture, 60s);
+    require(silenceEvents(heard) == std::vector {ActivityEvent::silent});
+
+    // The period is handed in and not yet played: the minute's deadline is
+    // back on the clock at once, whatever the output does next.
+    const auto id = handIn(fixture, periodBytes, 0x01);
+    require(silenceEvents(heard) ==
+        (std::vector {ActivityEvent::silent, ActivityEvent::sound}));
+    require(published(*background) ==
+        std::pair(ActivityEvent::started, ActivityEvent::sound));
+    require(fixture.clock->armed.has_value());
+    fixture.sink->completions.push_back({.requestId = id});
+    (void)serve(fixture);
+    play(fixture, periodBytes, 0x01);
+    require(silenceEvents(heard).size() == 2);
+
+    // The silence that follows is a whole minute, said once.
+    passTime(fixture, 59s);
+    require(silenceEvents(heard).size() == 2);
+    passTime(fixture, 2s);
+    require(silenceEvents(heard) ==
+        (std::vector {ActivityEvent::silent, ActivityEvent::sound,
+            ActivityEvent::silent}));
+    passTime(fixture, 5min);
+    require(silenceEvents(heard).size() == 3);
+}
+
+/* Stopping and starting a stream does not restart the count: the time the
+ * stream ran counts at the stop, and the time it did not run counts for
+ * nothing. */
+void stopAndStartCyclesCannotPostponeTheDrain()
+{
+    const auto background = std::make_shared<uml::audio::AudioBackground>();
+    Heard heard(*background);
+    Fixture fixture(background);
+    prepareStream(fixture, parameters());
+    // Nine runs of six seconds, each ended by a stop that nobody served in
+    // between, and an hour with the stream stopped after each.
+    for (int cycle = 0; cycle < 9; ++cycle) {
+        command(fixture, protocol::Request::pcmStart);
+        fixture.clock->time += 6s;
+        command(fixture, protocol::Request::pcmStop);
+        passTime(fixture, 1h);
+        require(silenceEvents(heard).empty());
+        require(!fixture.clock->armed);
+    }
+    // The tenth run reaches the minute at its stop, before the stop is said.
+    command(fixture, protocol::Request::pcmStart);
+    fixture.clock->time += 6s + 1ms;
+    heard.events.clear();
+    command(fixture, protocol::Request::pcmStop);
+    require(heard.is({ActivityEvent::silent, ActivityEvent::stopped}));
+    require(published(*background) ==
+        std::pair(ActivityEvent::stopped, ActivityEvent::silent));
+}
+
+/* Periods handed in while a stream only prepared add to the count when they
+ * are silent; the time it waits to start counts for nothing; and a release
+ * between streams restarts nothing. */
+void aPreparedStreamCannotPostponeTheDrain()
+{
+    const auto background = std::make_shared<uml::audio::AudioBackground>();
+    Heard heard(*background);
+    Fixture fixture(background);
+    const auto periodBytes = parameters().periodBytes;
+    prepareStream(fixture, parameters());
+    command(fixture, protocol::Request::pcmStart);
+    passTime(fixture, 59s);
+    command(fixture, protocol::Request::pcmStop);
+    command(fixture, protocol::Request::pcmRelease);
+
+    prepareStream(fixture, parameters());
+    for (int index = 0; index < 100; ++index)
+        play(fixture, periodBytes, 0);
+    passTime(fixture, 1h);
+    require(silenceEvents(heard).empty());
+    require(!fixture.clock->armed);
+    command(fixture, protocol::Request::pcmStart);
+    require(silenceEvents(heard).empty());
+
+    // A minute less the 59 seconds and the hundred periods is what is left,
+    // counted from the periods' own time after the start.
+    heard.events.clear();
+    passTime(fixture, 450ms);
+    require(heard.events.empty());
+    passTime(fixture, 50ms);
+    require(heard.is({ActivityEvent::silent}));
+}
+
+/* The time a stream is stopped or released does not count. */
+void timeWhileStoppedOrReleasedDoesNotCount()
+{
+    const auto background = std::make_shared<uml::audio::AudioBackground>();
+    Heard heard(*background);
+    Fixture fixture(background);
+    prepareStream(fixture, parameters());
+    command(fixture, protocol::Request::pcmStart);
+    passTime(fixture, 30s);
+    command(fixture, protocol::Request::pcmStop);
+    passTime(fixture, 2h);
+    require(silenceEvents(heard).empty());
+    require(!fixture.clock->armed);
+    command(fixture, protocol::Request::pcmRelease);
+    passTime(fixture, 2h);
+    require(silenceEvents(heard).empty());
+    require(!fixture.clock->armed);
+
+    prepareStream(fixture, parameters());
+    passTime(fixture, 2h);
+    require(silenceEvents(heard).empty());
+    command(fixture, protocol::Request::pcmStart);
+    passTime(fixture, 29s);
+    require(silenceEvents(heard).empty());
+    passTime(fixture, 1100ms);
+    require(silenceEvents(heard) == std::vector {ActivityEvent::silent});
+}
+
+/* Silent periods given and time with nothing given add up to the same
+ * minute, each frame once. */
+void silentPeriodsAndGapsAddUpToTheMinute()
+{
+    const auto periodBytes = parameters().periodBytes;
+    const std::uint64_t periodFrames = periodBytes / protocol::frameBytes;
+    {
+        // Twenty seconds of silence in a burst, and forty of nothing.
+        const auto background = std::make_shared<uml::audio::AudioBackground>();
+        Heard heard(*background);
+        Fixture fixture(background);
+        prepareStream(fixture, parameters());
+        command(fixture, protocol::Request::pcmStart);
+        const auto start = fixture.clock->time;
+        for (std::uint64_t index = 0;
+             index < 20ULL * protocol::sampleRate / periodFrames; ++index) {
+            play(fixture, periodBytes, 0);
+        }
+        require(silenceEvents(heard).empty());
+        // The burst covers what a buffer holds, four periods, and nothing
+        // more; the forty seconds start after it.
+        const auto covered = timeOfFrames(4 * periodFrames);
+        passTime(fixture, 40s - 100ms);
+        require(silenceEvents(heard).empty());
+        passTime(fixture, 101ms + covered);
+        require(silenceEvents(heard) == std::vector {ActivityEvent::silent});
+        require(fixture.clock->time >= start + 40s);
+    }
+    {
+        // A period and a gap, a hundred milliseconds in all, six hundred
+        // times. A frame counted as given and as time would end it sooner.
+        const auto background = std::make_shared<uml::audio::AudioBackground>();
+        Heard heard(*background);
+        Fixture fixture(background);
+        prepareStream(fixture, parameters());
+        command(fixture, protocol::Request::pcmStart);
+        for (int iteration = 0; iteration < 595; ++iteration) {
+            play(fixture, periodBytes, 0);
+            passTime(fixture, 100ms);
+        }
+        require(silenceEvents(heard).empty());
+        for (int iteration = 595; iteration < 605; ++iteration) {
+            play(fixture, periodBytes, 0);
+            passTime(fixture, 100ms);
+        }
+        require(silenceEvents(heard) == std::vector {ActivityEvent::silent});
+    }
+}
+
+/* A stream the guest feeds at the rate of audio has no time with nothing
+ * given: the minute is its silent frames, once, not its frames and its
+ * time. */
+void aStreamFedInRealTimeIsNotCountedTwice()
+{
+    const auto background = std::make_shared<uml::audio::AudioBackground>();
+    Heard heard(*background);
+    Fixture fixture(background);
+    const auto periodBytes = parameters().periodBytes;
+    const std::uint64_t periodFrames = periodBytes / protocol::frameBytes;
+    const std::uint64_t periods = uml::audio::silenceFrames / periodFrames;
+    prepareStream(fixture, parameters());
+    command(fixture, protocol::Request::pcmStart);
+    heard.events.clear();
+    for (std::uint64_t index = 0; index + 50 < periods; ++index) {
+        play(fixture, periodBytes, 0);
+        fixture.clock->time += timeOfFrames(periodFrames);
+    }
+    require(silenceEvents(heard).empty());
+    for (std::uint64_t index = periods - 50; index < periods + 10; ++index) {
+        play(fixture, periodBytes, 0);
+        fixture.clock->time += timeOfFrames(periodFrames);
+    }
+    require(silenceEvents(heard) == std::vector {ActivityEvent::silent});
+}
+
+/* A guest that hands in periods faster than the stream plays them has no more
+ * of the stream's time covered than its buffer holds, so a burst cannot buy
+ * the idle time that follows it. */
+void aBurstOfPeriodsBuysNoMoreTimeThanTheBuffer()
+{
+    const auto background = std::make_shared<uml::audio::AudioBackground>();
+    Heard heard(*background);
+    Fixture fixture(background);
+    const auto periodBytes = parameters().periodBytes;
+    prepareStream(fixture, parameters());
+    command(fixture, protocol::Request::pcmStart);
+    // 26 and two thirds of a second of silence, all at one instant.
+    for (std::uint64_t index = 0; index < 5000; ++index)
+        play(fixture, periodBytes, 0);
+    require(silenceEvents(heard).empty());
+    // 33 and a third seconds are left of the minute: with the buffer's four
+    // periods covered, they run out a few milliseconds after that.
+    passTime(fixture, 33s + 300ms);
+    require(silenceEvents(heard).empty());
+    passTime(fixture, 100ms);
+    require(silenceEvents(heard) == std::vector {ActivityEvent::silent});
+}
+
+/* Periods handed in while the stream only prepared cover the stream's time
+ * from its start, up to its buffer. */
+void aPreparedPeriodCoversTheTimeAfterTheStart()
+{
+    const auto background = std::make_shared<uml::audio::AudioBackground>();
+    Heard heard(*background);
+    Fixture fixture(background);
+    const auto periodBytes = parameters().periodBytes;
+    prepareStream(fixture, parameters());
+    for (int index = 0; index < 3; ++index)
+        play(fixture, periodBytes, 0x01);
+    command(fixture, protocol::Request::pcmStart);
+    heard.events.clear();
+    passTime(fixture, 60s);
+    require(heard.events.empty());
+    passTime(fixture, 20ms);
+    require(heard.is({ActivityEvent::silent}));
+}
+
+/* A period that is malformed, too small, or for another stream is refused,
+ * and gives the count nothing: the minute still ends at the minute. */
+void malformedAndTinyPeriodsCannotPostponeTheDrain()
+{
+    const auto background = std::make_shared<uml::audio::AudioBackground>();
+    Heard heard(*background);
+    Fixture fixture(background);
+    const auto periodBytes = parameters().periodBytes;
+    prepareStream(fixture, parameters());
+    command(fixture, protocol::Request::pcmStart);
+    heard.events.clear();
+
+    const auto refused = [&](std::vector<std::uint8_t> request) {
+        const auto result = fixture.device->processQueue(
+            protocol::transmitQueue, 9000, request,
+            sizeof(protocol::PcmStatus));
+        require(result.action != uml::virtio::VhostUserQueueAction::defer);
+    };
+    const protocol::PcmTransfer other {.streamId = protocol::inputStreamId};
+    auto otherStream = bytes(other);
+    otherStream.resize(otherStream.size() + periodBytes, 0x7f);
+    for (int index = 0; index < 12; ++index) {
+        refused(periodOf(periodBytes - 4, 0x7f));
+        refused(periodOf(4, 0x7f));
+        refused(std::vector<std::uint8_t>(3, 0xff));
+        refused(otherStream);
+        if (index + 1 < 12) {
+            passTime(fixture, 5s);
+            require(heard.events.empty());
+        }
+    }
+    passTime(fixture, 5s);
+    require(heard.is({ActivityEvent::silent}));
+}
+
+/* The host's hold on the guest, which stops it for as long as the host
+ * pleases, is not time the guest had nothing to give. */
+void aHoldDoesNotCountAsTimeWithNothingGiven()
+{
+    {
+        const auto background = std::make_shared<uml::audio::AudioBackground>();
+        Heard heard(*background);
+        Fixture fixture(background);
+        prepareStream(fixture, parameters());
+        command(fixture, protocol::Request::pcmStart);
+        // Nothing serves the device for the thirty seconds before the hold,
+        // so the count that finds the hold has them to count.
+        runFor(fixture, 30s);
+        require(background->beginHold());
+        runFor(fixture, 0ns);
+        fixture.clock->time += 10min;
+        background->endHold();
+        runFor(fixture, 1ms);
+        require(silenceEvents(heard).empty());
+        // The thirty seconds before the hold and the thirty after it.
+        runFor(fixture, 29s);
+        require(silenceEvents(heard).empty());
+        runFor(fixture, 1100ms);
+        require(silenceEvents(heard) == std::vector {ActivityEvent::silent});
+    }
+    {
+        // A hold that began and ended with the device never called in it:
+        // the count before it, at thirty seconds, is all the device knew.
+        const auto background = std::make_shared<uml::audio::AudioBackground>();
+        Heard heard(*background);
+        Fixture fixture(background);
+        prepareStream(fixture, parameters());
+        command(fixture, protocol::Request::pcmStart);
+        passTime(fixture, 30s);
+        require(background->beginHold());
+        background->endHold();
+        passTime(fixture, 10min);
+        require(silenceEvents(heard).empty());
+        passTime(fixture, 29s);
+        require(silenceEvents(heard).empty());
+        passTime(fixture, 1100ms);
+        require(silenceEvents(heard) == std::vector {ActivityEvent::silent});
+    }
+}
+
+/* Nothing is said after the stream or the device ends, and the clock holds no
+ * deadline of the device's once it is gone. */
+void nothingIsSaidAfterAReleaseOrAResetOrWhenTheDeviceIsGone()
+{
+    {
+        const auto background = std::make_shared<uml::audio::AudioBackground>();
+        Heard heard(*background);
+        Fixture fixture(background);
+        prepareStream(fixture, parameters());
+        command(fixture, protocol::Request::pcmStart);
+        passTime(fixture, 30s);
+        command(fixture, protocol::Request::pcmStop);
+        command(fixture, protocol::Request::pcmRelease);
+        passTime(fixture, 10min);
+        require(silenceEvents(heard).empty());
+        require(!fixture.clock->armed);
+    }
+    {
+        const auto background = std::make_shared<uml::audio::AudioBackground>();
+        Heard heard(*background);
+        Fixture fixture(background);
+        prepareStream(fixture, parameters());
+        command(fixture, protocol::Request::pcmStart);
+        passTime(fixture, 30s);
+        fixture.device->reset();
+        passTime(fixture, 10min);
+        require(silenceEvents(heard).empty());
+        require(!fixture.clock->armed);
+        // The count starts over at the reset: a whole minute again.
+        prepareStream(fixture, parameters());
+        command(fixture, protocol::Request::pcmStart);
+        passTime(fixture, 59s);
+        require(silenceEvents(heard).empty());
+        passTime(fixture, 1100ms);
+        require(silenceEvents(heard) == std::vector {ActivityEvent::silent});
+    }
+    {
+        const auto background = std::make_shared<uml::audio::AudioBackground>();
+        Fixture fixture(background);
+        prepareStream(fixture, parameters());
+        command(fixture, protocol::Request::pcmStart);
+        require(fixture.clock->armed.has_value());
+        fixture.device.reset();
+        require(!fixture.clock->armed);
+    }
+}
+
+/* A device with no hub says nothing and asks nothing of the clock. */
+void aDeviceWithoutABackgroundAsksNoDeadlineForTheSilence()
+{
+    Fixture fixture;
+    prepareStream(fixture, parameters());
+    command(fixture, protocol::Request::pcmStart);
+    require(!fixture.clock->armed);
+    passTime(fixture, 10min);
+    require(!fixture.clock->armed);
+}
+
+/* The minute's deadline is the clock's one deadline: a paced period that falls
+ * due sooner takes it, and it returns when that period is served. */
+void theMinutesDeadlineYieldsToPacingAndComesBack()
+{
+    const auto background = std::make_shared<uml::audio::AudioBackground>();
+    Heard heard(*background);
+    Fixture fixture(background);
+    prepareStream(fixture, parameters());
+    fixture.sink->enqueueResult = uml::audio::PlaybackEnqueueResult::discarded;
+    command(fixture, protocol::Request::pcmStart);
+    const auto start = fixture.clock->time;
+    (void)handIn(fixture, parameters().periodBytes, 0x01);
+    const auto period = timeOfFrames(
+        parameters().periodBytes / protocol::frameBytes);
+    require(fixture.clock->armed && *fixture.clock->armed == start + period);
+    passTime(fixture, period);
+    require(fixture.clock->armed &&
+        *fixture.clock->armed > fixture.clock->time + 59s);
+    passTime(fixture, 61s);
+    require(silenceEvents(heard) == std::vector {ActivityEvent::silent});
+}
+
 } // namespace
 
 /* UML_TEST_ONLY=<name> runs one test, to see that a test fails without the
@@ -2347,6 +3223,29 @@ int main()
     RUN(theQueryOnlyEverReadsAPairTheDevicePublished);
     RUN(theBackgroundWakesTheDeviceWhileItLives);
     RUN(aDeviceWithoutABackgroundReportsAndWakesNothing);
+    RUN(aRunningStreamThatIsGivenNothingReachesSilentAtTheMinute);
+    RUN(aHoldCountsTheTimeBeforeItAndNotTheHeldTime);
+    RUN(theUnexpiredTimeOfAPeriodIsNotCountedAgainAfterAStopOrAHold);
+    RUN(theCoverOfAStoppedStreamEndsWithTheStream);
+    RUN(aHoldRightAfterAStartCostsOnlyTheTimeSinceTheStart);
+    RUN(anAudiblePeriodLeavesNothingOfTheTally);
+    RUN(idleTimeShorterThanAFrameIsNeverLost);
+    RUN(aHoldAsksNoDeadlineForTheMinute);
+    RUN(theMinuteEndsAtItsOwnDeadlineWhenNothingCallsTheDevice);
+    RUN(theMinutesDeadlineAndTheCaptureTickBothComeOnTime);
+    RUN(anAudiblePeriodAfterTheDrainedSilencePublishesSoundOnce);
+    RUN(stopAndStartCyclesCannotPostponeTheDrain);
+    RUN(aPreparedStreamCannotPostponeTheDrain);
+    RUN(timeWhileStoppedOrReleasedDoesNotCount);
+    RUN(silentPeriodsAndGapsAddUpToTheMinute);
+    RUN(aStreamFedInRealTimeIsNotCountedTwice);
+    RUN(aBurstOfPeriodsBuysNoMoreTimeThanTheBuffer);
+    RUN(aPreparedPeriodCoversTheTimeAfterTheStart);
+    RUN(malformedAndTinyPeriodsCannotPostponeTheDrain);
+    RUN(aHoldDoesNotCountAsTimeWithNothingGiven);
+    RUN(nothingIsSaidAfterAReleaseOrAResetOrWhenTheDeviceIsGone);
+    RUN(aDeviceWithoutABackgroundAsksNoDeadlineForTheSilence);
+    RUN(theMinutesDeadlineYieldsToPacingAndComesBack);
 #undef RUN
     return EXIT_SUCCESS;
 }
