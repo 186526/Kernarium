@@ -8,8 +8,5 @@
 typeattribute hal_bluetooth_default unconstrained_vsock_violators;
 allow hal_bluetooth_default self:vsock_socket { create bind listen accept read write shutdown getattr getopt };
 
-# Debug dump output goes to dumpsys's pipes.
-allow hal_bluetooth_default shell:fd use;
-allow hal_bluetooth_default shell:fifo_file write;
-allow hal_bluetooth_default dumpstate:fd use;
-allow hal_bluetooth_default dumpstate:fifo_file write;
+# The HAL implements no dump: the binder library's default writes nothing, so
+# unlike the thermal and vibrator HALs it takes no grant for dumpsys's pipes.

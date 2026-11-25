@@ -25,10 +25,16 @@ int main() {
     // (a second at most) while another still closes the HAL.
     ABinderProcess_setThreadPoolMaxThreadCount(1);
 
-    // The object lives as long as the process: the binder death recipient
-    // holds a raw pointer to it.
+    // The object lives as long as the process: the binder death notices reach
+    // it through a pointer.
     static std::shared_ptr<BluetoothHci> hci = ndk::SharedRefBase::make<BluetoothHci>();
-    hci->start();
+    // A HAL that cannot listen is not registered, so that no stack finds a HAL
+    // that never answers: the process ends and init starts it again, with its own
+    // backoff, as long as the property is set.
+    if (!hci->start()) {
+        ALOGE("the link cannot be made: exiting");
+        return 1;
+    }
 
     const std::string instance = std::string(IBluetoothHci::descriptor) + "/default";
     if (AServiceManager_addService(hci->asBinder().get(), instance.c_str()) != STATUS_OK) {

@@ -16,6 +16,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <iterator>
 #include <map>
 #include <sstream>
 #include <string>
@@ -442,6 +443,41 @@ void check_reader(const std::map<std::string, Bytes>& fixture) {
     // The reader's memory is fixed: a frame is held whole only up to the longest packet.
     require(sizeof(FrameReader) < 400, "the reader holds one frame");
 }
+
+// The host frames the controller lane's fix round added: an event with two completed-packet handles and the LE advertising
+// reports of an active scan (a report, and its scan response as the second report of the same event). The HAL reads each as
+// one event whose packet is the bytes after the type byte, whole, a byte at a time and with the HAL's own hello first.
+void check_controller_events(const std::map<std::string, Bytes>& fixture) {
+    const char* const names[] = {"host-event-number-of-completed-packets-two-handles",
+                                 "host-event-le-advertising-report-active-connectable-with-response",
+                                 "host-event-le-advertising-report-active-connectable-without-response",
+                                 "host-event-le-advertising-report-active-scannable",
+                                 "host-event-le-advertising-report-active-nonconnectable"};
+    Bytes all = hello_bytes();
+    for (const auto* name : names) {
+        const auto& frame = frame_named(fixture, name);
+        require(frame.size() >= 3 && frame[0] == 0x04 && frame[2] == frame.size() - 3,
+                std::string(name) + " is an event whose length byte covers its parameters");
+        FrameReader reader(Direction::from_host);
+        const auto read = read_all(reader, join({hello_bytes(), frame}));
+        require(read.intact && read.packets.size() == 1 && read.types[0] == FrameType::event &&
+                    read.packets[0] == Bytes(frame.begin() + 1, frame.end()),
+                std::string("the guest's reader reads ") + name);
+        all.insert(all.end(), frame.begin(), frame.end());
+    }
+    // All of them in one stream, in uneven pieces: the reader finds each frame's end from its own length byte.
+    FrameReader pieces(Direction::from_host);
+    Read seen;
+    for (std::size_t at = 0, size = 3; at < all.size(); at += size, size = size % 7 + 2) {
+        const auto read = read_all(pieces, std::span(all).subspan(at, std::min(size, all.size() - at)));
+        require(read.intact, "the controller's events in uneven pieces");
+        seen.packets.insert(seen.packets.end(), read.packets.begin(), read.packets.end());
+    }
+    require(seen.packets.size() == std::size(names), "five events come out of the stream");
+    // The completed-packets event: two handle numbers, then two counts, as the golden line says: handle 1 with 4, handle 2 with 1.
+    require(seen.packets[0] == Bytes({0x13, 0x09, 0x02, 0x01, 0x00, 0x04, 0x00, 0x02, 0x00, 0x01, 0x00}),
+            "the completed-packets event is read as it is written");
+}
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -452,6 +488,7 @@ int main(int argc, char** argv) {
     check_named(fixture);
     check_every_byte();
     check_reader(fixture);
+    check_controller_events(fixture);
     std::puts("bluetooth wire: ok");
     return 0;
 }
