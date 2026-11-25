@@ -261,16 +261,22 @@ void VirtioSoundDevice::countGiven(bool silent) noexcept
  * minute as digital silence, frame for frame, on the host's monotonic clock:
  * from the end of the time the given periods cover (or the last time counted,
  * whichever is later) to now. The host's hold on the guest stops it, and the
- * time the hold lasts is not counted, whatever the device was called in. */
+ * time the hold lasts is not counted: a hold that begins is first seen by the
+ * count that finds it on, which counts the time up to that moment, and the
+ * time from then to the hold's end is dropped. A hold the device never saw on
+ * costs the time since the count before it, and every call into the device
+ * counts at its start, so that is at most one call. */
 void VirtioSoundDevice::settleIdle(ClockTime now) noexcept
 {
     if (!background_ || state_ != StreamState::running)
         return;
     const auto hold = background_->hold();
+    const bool begins = hold.on && !holdSeen_.on &&
+        hold.generation == holdSeen_.generation + 1;
     const bool held = hold.on || holdSeen_.on ||
         hold.generation != holdSeen_.generation;
     holdSeen_ = hold;
-    if (held) {
+    if (held && !begins) {
         settledAt_ = std::max(settledAt_, now);
         return;
     }
@@ -602,6 +608,7 @@ uml::virtio::VhostUserQueueResult VirtioSoundDevice::processQueue(
     std::size_t responseCapacity)
 {
     const Call call(*this);
+    settleIdle(clock_->now());
     switch (index) {
     case protocol::controlQueue:
         return processControl(request, responseCapacity);
@@ -677,6 +684,7 @@ bool VirtioSoundDevice::takeQueueCompletion(
     uml::virtio::VhostUserQueueCompletion& completion)
 {
     const Call call(*this);
+    settleIdle(clock_->now());
     releasePacedTransfers(clock_->now());
     for (;;) {
         std::uint32_t latencyBytes {};

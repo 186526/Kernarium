@@ -158,6 +158,8 @@ struct Fixture final {
     TestCapture* capture {};
     std::shared_ptr<TestClock> clock;
     std::unique_ptr<uml::audio::VirtioSoundDevice> device;
+    // The clock's notifications the device has been served for.
+    unsigned notified {};
 };
 
 uml::virtio::VhostUserQueueResult control(
@@ -521,6 +523,7 @@ std::vector<std::pair<std::uint64_t, protocol::PcmStatus>> serve(
 {
     fixture.clock->fire();
     fixture.device->drainEventSource();
+    fixture.notified = fixture.clock->notifyCount;
     std::vector<std::pair<std::uint64_t, protocol::PcmStatus>> completed;
     uml::virtio::VhostUserQueueCompletion completion;
     while (fixture.device->takeQueueCompletion(completion)) {
@@ -2306,6 +2309,84 @@ void passTime(Fixture& fixture, std::chrono::nanoseconds duration)
     (void)serve(fixture);
 }
 
+/* Time passes as it does in production: the transport serves the device when
+ * the clock's deadline has come or when the clock was notified, and at no
+ * other time. */
+void runFor(Fixture& fixture, std::chrono::nanoseconds duration)
+{
+    const auto end = fixture.clock->time + duration;
+    const auto serveIfWoken = [&] {
+        if (fixture.clock->notifyCount != fixture.notified)
+            (void)serve(fixture);
+    };
+    serveIfWoken();
+    while (fixture.clock->armed && *fixture.clock->armed <= end) {
+        fixture.clock->time =
+            std::max(fixture.clock->time, *fixture.clock->armed);
+        (void)serve(fixture);
+        serveIfWoken();
+    }
+    fixture.clock->time = end;
+}
+
+/* A request the device refuses: any call into the device is a count. */
+void refusedRequest(Fixture& fixture)
+{
+    (void)fixture.device->processQueue(
+        protocol::transmitQueue, 9100, std::vector<std::uint8_t>(3, 0xff),
+        sizeof(protocol::PcmStatus));
+}
+
+/* The host's hold counts the time before it, not the time it lasts: a stream
+ * given nothing for 45 seconds and held for 30 has 45 to the minute's 60 when
+ * the hold ends, whether the device was woken when the hold began or was in a
+ * call (and counted at the start of that call). */
+void aHoldCountsTheTimeBeforeItAndNotTheHeldTime()
+{
+    {
+        // The hold's beginning wakes the device, which counts to that
+        // moment.
+        const auto background = std::make_shared<uml::audio::AudioBackground>();
+        Heard heard(*background);
+        Fixture fixture(background);
+        prepareStream(fixture, parameters());
+        command(fixture, protocol::Request::pcmStart);
+        runFor(fixture, 45s);
+        require(background->beginHold());
+        runFor(fixture, 0ns);
+        // The guest is stopped, and nothing is served, for 30 seconds.
+        fixture.clock->time += 30s;
+        background->endHold();
+        runFor(fixture, 0ns);
+        require(silenceEvents(heard).empty());
+        runFor(fixture, 14s);
+        require(silenceEvents(heard).empty());
+        runFor(fixture, 1100ms);
+        require(silenceEvents(heard) == std::vector {ActivityEvent::silent});
+    }
+    {
+        // The hold began while the device was in a call: that call counted
+        // at its start, and the device was not served again until the hold
+        // ended.
+        const auto background = std::make_shared<uml::audio::AudioBackground>();
+        Heard heard(*background);
+        Fixture fixture(background);
+        prepareStream(fixture, parameters());
+        command(fixture, protocol::Request::pcmStart);
+        runFor(fixture, 45s);
+        refusedRequest(fixture);
+        require(background->beginHold());
+        fixture.clock->time += 30s;
+        background->endHold();
+        runFor(fixture, 0ns);
+        require(silenceEvents(heard).empty());
+        runFor(fixture, 14s);
+        require(silenceEvents(heard).empty());
+        runFor(fixture, 1100ms);
+        require(silenceEvents(heard) == std::vector {ActivityEvent::silent});
+    }
+}
+
 /* A stream that was started and is handed no period reaches SILENT a minute
  * after the start, on the host's clock, in every mode of the output; the one
  * deadline the device asks of the clock is that minute's end. */
@@ -2799,6 +2880,7 @@ int main()
     RUN(theBackgroundWakesTheDeviceWhileItLives);
     RUN(aDeviceWithoutABackgroundReportsAndWakesNothing);
     RUN(aRunningStreamThatIsGivenNothingReachesSilentAtTheMinute);
+    RUN(aHoldCountsTheTimeBeforeItAndNotTheHeldTime);
     RUN(anAudiblePeriodAfterTheDrainedSilencePublishesSoundOnce);
     RUN(stopAndStartCyclesCannotPostponeTheDrain);
     RUN(aPreparedStreamCannotPostponeTheDrain);
