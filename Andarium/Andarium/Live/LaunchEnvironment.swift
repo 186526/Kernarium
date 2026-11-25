@@ -20,6 +20,7 @@ extension LaunchOverrides {
         case .stats: "ANDARIUM_STATS"
         case .instance: "ANDARIUM_GUEST_INSTANCE"
         case .followsOrientation: "ANDARIUM_FOLLOW_ORIENTATION"
+        case .screenArea: "ANDARIUM_SCREEN_AREA"
         }
     }
 

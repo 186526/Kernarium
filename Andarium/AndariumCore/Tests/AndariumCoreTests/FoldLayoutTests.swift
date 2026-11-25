@@ -89,7 +89,7 @@ struct FoldPoseTests {
             let read = reading(pose, statusBarHidden: false)
             #expect(HomePages(read, frame: read.safeArea) == nil, "\(pose)")
             #expect(FoldSheet.detentHeight(read) == nil, "\(pose)")
-            let plan = try #require(SessionPlan(reading(pose), wholeScreen: true))
+            let plan = try #require(SessionPlan(reading(pose), area: .bottom))
             #expect(plan.keys == .edge && plan.hud == read.sessionSafeArea, "\(pose)")
             #expect(FoldHalves(read) == nil, "\(pose)")
         }
@@ -173,16 +173,17 @@ struct FoldPoseTests {
 }
 
 struct SessionPlanTests {
-    /// The plan with "Whole screen" on: the tests of this suite state the switch they run with,
-    /// so that the default (`WholeScreenPreference.defaultIsOn`) is one line to change.
+    /// The plan with "Extend to bottom" (option 2), which is the default: the tests of this suite state the
+    /// option they run with, so that the default (`ScreenAreaPreference.defaultArea`) is one line to change.
     private func plan(_ pose: Pose, statusBarHidden: Bool = true) throws -> SessionPlan {
-        try #require(SessionPlan(reading(pose, statusBarHidden: statusBarHidden), wholeScreen: true))
+        try #require(SessionPlan(reading(pose, statusBarHidden: statusBarHidden), area: .bottom))
     }
 
-    @Test func theDefaultSwitchIsTheOneNamedConstant() throws {
+    @Test func theDefaultAreaIsTheOneNamedConstant() throws {
+        #expect(ScreenAreaPreference.defaultArea == .bottom)
         for pose in [Pose.cover, .upright(bent: true), .upright(bent: false), .turned(bent: true), .turned(bent: false)] {
             #expect(
-                SessionPlan(reading(pose)) == SessionPlan(reading(pose), wholeScreen: WholeScreenPreference.defaultIsOn),
+                SessionPlan(reading(pose)) == SessionPlan(reading(pose), area: ScreenAreaPreference.defaultArea),
                 "\(pose)")
         }
     }
@@ -202,8 +203,8 @@ struct SessionPlanTests {
         #expect(plan.controls == rect(0, 0, 382, 644))
     }
 
-    @Test func theCoverWithoutTheSwitchIsTodaysPhoneAboveTheHomeIndicator() throws {
-        let off = try #require(SessionPlan(reading(.cover), wholeScreen: false))
+    @Test func theCoverInTheSafeAreaIsTodaysPhoneAboveTheHomeIndicator() throws {
+        let off = try #require(SessionPlan(reading(.cover), area: .safeArea))
         #expect(off.guest == rect(0, 0, 382, 644))
         #expect(off.keys == .rail(rect(382, 86, 84, 558)))
         #expect(off.hud == off.guest)
@@ -223,12 +224,12 @@ struct SessionPlanTests {
         #expect(plan.controls == rect(84, 0, 594, 432))
     }
 
-    @Test func theCoverTakesTheBottomStripInEachTurnAndOnlyWithTheSwitch() throws {
+    @Test func theCoverTakesTheBottomStripInEachTurnAndOnlyBeyondTheSafeArea() throws {
         for pose in [Pose.cover, .coverLeadingStrip] {
             let read = reading(pose)
             let safe = read.sessionSafeArea
-            let on = try #require(SessionPlan(read, wholeScreen: true))
-            let off = try #require(SessionPlan(read, wholeScreen: false))
+            let on = try #require(SessionPlan(read, area: .bottom))
+            let off = try #require(SessionPlan(read, area: .safeArea))
             // On, the guest reaches the display's bottom edge and no strip beside the camera.
             #expect(on.guest.maxY == read.window.maxY, "\(pose)")
             #expect(on.guest.minX == safe.minX && on.guest.maxX == safe.maxX, "\(pose)")
@@ -314,7 +315,7 @@ struct SessionPlanTests {
 
     @Test func flatNothingOfTheSessionIsPlacedByTheFoldAsOnAnIPad() throws {
         for pose in [Pose.upright(bent: false), .turned(bent: false)] {
-            let plan = try #require(SessionPlan(reading(pose), wholeScreen: true))
+            let plan = try #require(SessionPlan(reading(pose), area: .bottom))
             #expect(plan.keys == .edge, "\(pose)")
             #expect(plan.hud == plan.controls, "\(pose)")
         }
@@ -329,14 +330,14 @@ struct SessionPlanTests {
     /// Whatever the guest takes, Andarium's own pieces keep to the session's safe area: the strip the home
     /// indicator keeps and the rounded corners are the guest's alone, on the inner display. Only the cover's
     /// rail, beside the guest in the strip its camera keeps, is outside it by design.
-    @Test(arguments: [true, false])
-    func theControlsKeepToTheSessionsSafeAreaWhateverTheGuestTakes(whole: Bool) throws {
+    @Test(arguments: ScreenArea.allCases)
+    func theControlsKeepToTheSessionsSafeAreaWhateverTheGuestTakes(area: ScreenArea) throws {
         for pose in allPoses {
             for statusBarHidden in [true, false] {
                 let read = reading(pose, statusBarHidden: statusBarHidden)
-                let plan = try #require(SessionPlan(read, wholeScreen: whole))
+                let plan = try #require(SessionPlan(read, area: area))
                 let safe = read.sessionSafeArea
-                let why = "\(pose), whole \(whole), status bar hidden \(statusBarHidden)"
+                let why = "\(pose), \(area), status bar hidden \(statusBarHidden)"
                 #expect(safe.contains(plan.controls), "\(why): the controls \(plan.controls) are not in \(safe)")
                 #expect(plan.controls.contains(plan.hud), "\(why): the hud \(plan.hud) is not in the controls")
                 if case .deck(let deck) = plan.keys {
@@ -348,12 +349,12 @@ struct SessionPlanTests {
         }
     }
 
-    /// The switch moves the guest and nothing of Andarium's.
-    @Test func theSwitchMovesTheGuestAndNothingOfAndariums() throws {
+    /// The area moves the guest and nothing of Andarium's.
+    @Test func theAreaMovesTheGuestAndNothingOfAndariums() throws {
         for pose in allPoses {
             let read = reading(pose)
-            let on = try #require(SessionPlan(read, wholeScreen: true))
-            let off = try #require(SessionPlan(read, wholeScreen: false))
+            let on = try #require(SessionPlan(read, area: .bottom))
+            let off = try #require(SessionPlan(read, area: .safeArea))
             #expect(on.controls == off.controls, "\(pose)")
             #expect(on.hud == off.hud, "\(pose)")
             #expect(on.keys == off.keys, "\(pose)")
@@ -392,10 +393,10 @@ struct SessionPlanTests {
         #expect(SessionPlan.resizesGuest(from: nil, to: cover))
     }
 
-    @Test func withoutTheWholeScreenTheGuestStaysAboveTheHomeIndicator() throws {
-        // Home's "Whole screen" off: the layout before it.
+    @Test func inTheSafeAreaTheGuestStaysAboveTheHomeIndicator() throws {
+        // Home's "Safe area": the layout before the options.
         func plan(_ pose: Pose) throws -> SessionPlan {
-            try #require(SessionPlan(reading(pose), wholeScreen: false))
+            try #require(SessionPlan(reading(pose), area: .safeArea))
         }
         #expect(try plan(.upright(bent: false)).guest == rect(0, 0, 951, 635))
         #expect(try plan(.upright(bent: true)).guest == rect(0, 0, 951, 635))
@@ -410,11 +411,11 @@ struct SessionPlanTests {
         #expect(SessionPlan.resizesGuest(from: try plan(.cover), to: try self.plan(.cover)))
     }
 
-    @Test func theSwitchChangesTheGuestInEveryPoseButStanding() throws {
+    @Test func theAreaChangesTheGuestInEveryPoseButStanding() throws {
         for pose in allPoses {
             let read = reading(pose)
-            let on = try #require(SessionPlan(read, wholeScreen: true))
-            let off = try #require(SessionPlan(read, wholeScreen: false))
+            let on = try #require(SessionPlan(read, area: .bottom))
+            let off = try #require(SessionPlan(read, area: .safeArea))
             if case .turned(bent: true) = pose {
                 #expect(on == off, "\(pose)")
             } else {
@@ -596,5 +597,87 @@ struct FoldRotationTests {
         }
         #expect(inputs(rotates: true) != inputs(rotates: false))
         #expect(inputs(rotates: true) == inputs(rotates: true))
+    }
+}
+
+/// The cover's guest once Android has been told the camera (`EdgesAreaRule`): the whole cover, with the
+/// strip's keys over the camera's column. Nothing else of the plan, and nothing on the inner display, moves.
+struct SessionPlanHousingTests {
+    private let poses: [Pose] = [
+        .cover, .coverLeadingStrip, .upright(bent: true), .upright(bent: false), .turned(bent: true), .turned(bent: false),
+    ]
+
+    @Test func theCoverTakesItsWholeWindowOnceTheCameraIsToldAndOnlyUnderTheWholeScreen() throws {
+        let read = reading(.cover)
+        let told = try #require(SessionPlan(read, area: .whole, housingCovered: true))
+        #expect(told.guest == rect(0, 0, 466, 678))
+        #expect(told.guest == read.window)
+        let waiting = try #require(SessionPlan(read, area: .whole, housingCovered: false))
+        #expect(waiting.guest == rect(0, 0, 382, 678))
+        // The default is to wait, as on an image that tells Android nothing.
+        #expect(SessionPlan(read, area: .bottom) == waiting)
+        let off = try #require(SessionPlan(read, area: .safeArea, housingCovered: true))
+        #expect(off.guest == rect(0, 0, 382, 644), "the switch off is the safe area whatever Android was told")
+    }
+
+    @Test func theLeadingStripCoverTakesItsWholeWindowToo() throws {
+        let read = reading(.coverLeadingStrip)
+        let told = try #require(SessionPlan(read, area: .whole, housingCovered: true))
+        #expect(told.guest == read.window)
+        #expect(try #require(SessionPlan(read, area: .bottom)).guest == rect(84, 0, 594, 466))
+    }
+
+    @Test func nothingOfAndariumsMovesWhenTheCameraIsTold() throws {
+        for pose in [Pose.cover, .coverLeadingStrip] {
+            for statusBarHidden in [true, false] {
+                let read = reading(pose, statusBarHidden: statusBarHidden)
+                let told = try #require(SessionPlan(read, area: .whole, housingCovered: true))
+                let waiting = try #require(SessionPlan(read, area: .whole, housingCovered: false))
+                #expect(told.controls == waiting.controls && told.hud == waiting.hud && told.keys == waiting.keys, "\(pose)")
+                #expect(told.guest.contains(waiting.guest) && told.guest.contains(told.controls), "\(pose)")
+                #expect(read.sessionSafeArea.contains(told.controls), "\(pose): the controls stay in the safe area")
+            }
+        }
+    }
+
+    @Test func theInnerDisplayHasNoHousingAndNeverWaits() throws {
+        for pose in poses.dropFirst(2) {
+            let read = reading(pose)
+            #expect(
+                SessionPlan(read, area: .whole, housingCovered: true) == SessionPlan(read, area: .bottom), "\(pose)")
+        }
+    }
+
+    /// Option 2 has no housing to wait for or to take: the cover's guest is the safe area carried down to the
+    /// bottom edge, beside the camera's column, whatever Android was told.
+    @Test func theCoverUnderOptionTwoNeverTakesTheCamerasColumn() throws {
+        for pose in [Pose.cover, .coverLeadingStrip] {
+            let read = reading(pose)
+            let told = try #require(SessionPlan(read, area: .bottom, housingCovered: true))
+            let waiting = try #require(SessionPlan(read, area: .bottom, housingCovered: false))
+            #expect(told == waiting, "\(pose)")
+            #expect(told.guest == read.sessionGuestArea, "\(pose)")
+            #expect(told.guest.maxY == read.window.maxY && told.guest.width < read.window.width, "\(pose)")
+        }
+    }
+
+    /// Option 3 and option 2 differ on the cover only by the camera's column, and on no other display at all.
+    @Test func theTwoOptionsDifferOnlyOnTheCoverAndOnlyOnceTheCameraIsTold() throws {
+        for pose in poses {
+            let read = reading(pose)
+            let two = try #require(SessionPlan(read, area: .bottom, housingCovered: true))
+            let three = try #require(SessionPlan(read, area: .whole, housingCovered: true))
+            switch pose {
+            case .cover, .coverLeadingStrip: #expect(two != three, "\(pose)")
+            default: #expect(two == three, "\(pose)")
+            }
+        }
+    }
+
+    @Test func aDisplayThatDoesNotFoldHasNoPlanWhateverIsTold() {
+        for area in ScreenArea.allCases {
+            #expect(SessionPlan(plainPhone, area: area, housingCovered: true) == nil)
+            #expect(SessionPlan(plainPad, area: area, housingCovered: true) == nil)
+        }
     }
 }

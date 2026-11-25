@@ -120,27 +120,21 @@ every screen is laid out as on an iPad of the same size and shape.
   on its edge and the statistics and notices at its top. Bent, the device
   stands like a laptop: the guest is the upper half and the lower half is a
   deck with the keys in one row and the statistics and notices above them.
-- **Whole screen.** On either display the guest takes the strip the home
-  indicator keeps at the foot of the display (`FoldReading.sessionGuestArea`)
-  where the session defers the bottom edge's system gesture
-  (`SessionGestureDeferral`): a first swipe from the bottom then reaches
-  Android, and the indicator is drawn over it. On the inner display, held
-  upright, flat or bent, and turned flat, the guest is the whole display; on
-  the cover it is the display's full height beside the camera's strip.
-  Standing, the guest is the upper half, which does not reach the bottom edge,
-  and the switch changes nothing. Recovery, and a scene that does not fill its
-  screen, defer nothing, so the guest stays above the strip there. The side
-  keys, the cover's column, the statistics, the notices and the deck stay in
-  the safe area (`SessionPlan.controls`). Home's "Whole screen"
-  (`WholeScreenRow`, in the Virtual machine group after Resolution, in every
-  pose of a folding iPhone and nowhere else) turns it off, and the guest then
-  stays above the strip as on an iPhone. Its default is
-  `WholeScreenPreference.defaultIsOn`, a harness launch starts with it and
-  keeps nothing, and the stored key keeps its earlier name so that an install
-  keeps its value. Home shows only while no guest runs, so a change applies at
-  the next start, as Resolution's does, and Resolution's row states the pixels
-  the next start gives on the display in use. VoiceOver reads the row as its
-  switch, which carries the title, as it reads every option row.
+- **Screen area.** Home's "Screen area" ([below](#the-screen-area)) applies on
+  both displays: the cover is a display with a housing, the inner display one
+  without. The guest takes the strip the home indicator keeps at the foot of
+  the display (`FoldReading.sessionGuestArea`) where the session defers the
+  bottom edge's system gesture (`SessionGestureDeferral`): a first swipe from
+  the bottom then reaches Android, and the indicator is drawn over it. On the
+  inner display, held upright, flat or bent, and turned flat, the guest is the
+  whole display; on the cover it is the display's full height beside the
+  camera's column, and takes the column too only under "Whole screen", once
+  Android has been told the camera. Standing, the guest is the upper half,
+  which does not reach the bottom edge, and the choice changes nothing.
+  Recovery, and a scene that does not fill its screen, defer nothing, so the
+  guest stays above the strip there. The side keys, the cover's column, the
+  statistics, the notices and the deck stay in the safe area
+  (`SessionPlan.controls`).
 - **Other screens.** Bent, Home is one page each side of the fold; flat it is
   Home as on an iPad, one scrolling list with Start at the foot of the screen.
   Flat, Welcome, the boot, the busy, low-space and end cards, and the cards
@@ -156,6 +150,96 @@ every screen is laid out as on an iPad of the same size and shape.
   the turn does meanwhile.
   On the cover the file browser's Import is a round button in the toolbar's
   column beside the camera, between More and Done, and the bar keeps Export.
+
+### The screen area
+
+Home's "Screen area" (`ScreenAreaRow`, in the Virtual machine group after
+Resolution) is on every device that has a sensor housing, a home indicator's
+strip or rounded corners to gain from, whether or not the installed release
+carries the display edges helper (the Android release's
+`android.display_edges`, which the [Android README](../android/lineage-24/README.md)
+owns), and not on a Mac, a Vision Pro or a phone with a home button. The row
+states the choice the display will get, and Change opens a list of the
+display's choices, each with a picture and a line (`ScreenAreaSheet`). The
+guest's display is sized when Android starts, so a change applies at the next
+start, as Resolution's does.
+
+- **Safe area** keeps Android clear of the housing, the corners and the strip.
+  Android is told nothing, or `off` with the helper.
+- **Extend to bottom** carries the safe area down to the window's bottom edge
+  and keeps every other inset, so that Android's status bar stays below the
+  housing and its keys sit above the strip's indicator. It is the default.
+  With the helper Android is told the strip (a band 0.4 of the guest's width,
+  the guest's whole width beside the cover's camera) and the corners the guest
+  meets, never a housing or a top piece.
+- **Whole screen** takes every edge, and Android is told what the screen does
+  not show so that its status bar, navigation bar and apps keep clear of it:
+  the housing, the strip, and the corners' radii and padding, in the guest's own
+  pixels at rotation 0. It needs the helper on a display with a housing (an
+  island or notch iPhone, the folding phone's cover), where the list dims it
+  without. A display without a housing (an iPad, the folding phone's inner
+  display) lists two choices, and its whole screen is Extend to bottom's area;
+  an iPad window keeps the guest in its safe area and is told the window's
+  corners.
+
+One value is stored for every display (`ScreenAreaPreference`,
+`andarium.screenArea`: `safeArea`, `bottom` or `whole`; `bottom` by default), and
+what a display makes of it is `ScreenArea.inForce`: the option the guest runs
+with, which rewrites nothing, so that a stored `whole` returns to Whole screen
+when the release gains the helper. A display that shows only two choices shows
+a stored `bottom` as Whole screen, and Save writes only when the ticked row
+changed. An earlier install's switch (`andarium.wholeInnerDisplay`) is carried
+over once at a person's launch, and a harness launch starts with the default
+and keeps nothing.
+
+The rules are `AndariumCore`'s pure functions and value types, and the app only
+reads and runs them:
+
+- **Readings** are public APIs only: the safe area, the reserved regions (iOS
+  27.1 and later), a corner probe the size of the window, the scene's coverage
+  of its screen, and a table by model for the housing, which has no API
+  (`ScreenSceneReader`, `GuestEdges`, `HousingTable`). A model the table lacks
+  has its island estimated from the reserved band, or keeps its top inset.
+  `HousingTableDriftTests` is an opt-in check on a Mac with the Simulator: it
+  regenerates the notch rows from the device types' masks, requires a row for
+  each island model they list, and checks the running Simulator's own island
+  row, so one run checks the island of the model it runs on.
+- **One exchange at a time** (`EdgesLink`, run by `EdgesRuntime`). The state is
+  one value per guest boot, and the application only runs the exchanges it
+  hands out. Nothing is sent before Android has finished booting. A trigger
+  (Android's boot finishing, a return to the foreground, a settled change of what
+  the scene needs or of the window's size) states the whole shape the scene
+  needs: one adb shell that checks the user, writes the key and waits for the
+  helper's answer, in 30 s at most, with an id of its own (`EdgesProtocol`,
+  `EdgesShell`). A trigger while one runs asks for exactly one follow-up, sent
+  when it ends. An answer counts only with the boot and the id of the exchange
+  in flight, and is read as bytes: one ASCII line and its line ending. A start (a
+  launch, a restart in the process, the end of a run) cancels the exchange that
+  runs, and what it brings back is ignored. The scene is read again once it has
+  stopped changing for 300 ms, and while its readings disagree nothing is
+  needed. What Android holds is what its last answer confirmed; a failure, a
+  need that neither it nor the exchange in flight covers, and a start forget
+  it, so that Whole screen, once dropped, is not raised again before an answer
+  to a check sent after the trigger. An answer that a later trigger overtook
+  moves it to the shape confirmed while something is held, so that a grant the
+  new shape still covers stands. A release without the helper is asked nothing.
+- **What the guest takes** (`EdgesAreaRule`) follows from the option, the
+  helper, whether Extend to bottom's area is the safe area, and what the boot's
+  exchanges have come to. Safe area takes the safe area. Extend to bottom takes
+  its area from the first outcome, an answer or a failure, on, and from the
+  start without the helper. Whole screen takes the whole screen only while
+  Android holds, and any exchange in flight carries, a shape that covers what
+  the scene needs now; while Android holds another shape it takes Extend to
+  bottom's area, and before the first answer and after a failure the safe area.
+  The area follows the answer, so that a fold, a turn or a change of the
+  window's size changes it as Android is told; the application keeps no frame
+  of the old size.
+- **The notice** (`EdgesNoticeBanner`, `EdgesNotice.Kind`) says that Android was
+  not told what the guest takes, after a failed exchange: "Android kept to the
+  safe area" under "Whole screen", and "Android may be partly covered" under
+  "Extend to bottom" where the area stands below the safe area. It shows once a
+  run, and the person's dismissal holds for the run. A release without the helper
+  never shows one.
 
 The guest is resized only where its shape changes: between the cover and the
 inner display, between standing and the other turned poses, and where it takes
@@ -1789,7 +1873,10 @@ runs the thermal session against a stand-in for the guest's HAL, and its log
 says what the guest would be told (`heat told <severity>`).
 `ANDARIUM_FOLLOW_ORIENTATION` (`1` or `0`) states whether the guest follows the
 device's orientation, where the device's idiom (an iPhone follows) would
-otherwise decide.
+otherwise decide. `ANDARIUM_SCREEN_AREA` (`safeArea`, `bottom` or `whole`), or
+`-screenArea` as the preview reads it, states Home's "Screen area" for the run;
+the stored choice stays, and a launch of any harness starts on the default and
+keeps nothing.
 `ANDARIUM_HAPTICS=0` plays none of the guest's haptics on the device for that
 launch, as with the Haptics switch off, and leaves the stored switch alone; any
 other value states nothing. A launch that states only it is still the person's
