@@ -46,6 +46,7 @@ public final class BridgeTest {
         pictureTimesAtTheSink();
         dispatchTimesAtTheSession();
         positionAtThePublication();
+        positionAnchorBeforeTheRead();
         positionAtTheEnd();
         failures();
         Check.pass("BridgeTest");
@@ -876,6 +877,24 @@ public final class BridgeTest {
         clock.reach(clock.now + 2000);
         pausedBridge.step(clock.now);
         Check.equal("-1", pausedSink.decoded(pausedSink.frames.size() - 1).get("position"), "an unknown position stays unknown");
+    }
+
+    /**
+     * The platform samples a session's position somewhere in its read, and the tool counts from the time before the read
+     * began: a read that takes 400 ms carries the position forward by what it took, and does not lose it.
+     */
+    private static void positionAnchorBeforeTheRead() throws Exception {
+        Fakes.Clock clock = new Fakes.Clock();
+        Fakes.Platform platform = new Fakes.Platform();
+        platform.clock = clock;
+        platform.readCosts.add(400L);
+        Fakes.Sink sink = new Fakes.Sink();
+        Bridge bridge = new Bridge(platform, sink, 1, clock);
+        // The platform sampled the position as the read began (the fake gives the session as it was then).
+        platform.current = Fakes.snapshot(3, 10_000, "Song");
+        bridge.step(0);
+        Check.equal(Arrays.asList(HELLO, NOW), sink.types(), "HELLO and the NOW");
+        Check.equal("10400", sink.decoded(1).get("position"), "the position counts from before the read, which took 400 ms");
     }
 
     /** The position that a NOW promised does not run past the end of the track: held at its end, the next callback 2500 ms later is no seek. */
