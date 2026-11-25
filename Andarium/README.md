@@ -44,8 +44,9 @@ project names no team.
 
 `Andarium` is the device application (iPhone and iPad, and an Apple silicon
 Mac in Designed for iPad mode). It embeds the Android runtime frameworks and
-carries the system image. It has no background mode: the guest runs while
-Andarium is in the foreground and is paused when it leaves. It runs one scene
+carries the system image. The guest runs while Andarium is in the foreground
+and is paused when it leaves, except while Android's own media plays on an image
+that passes it through ([Background](#runtime)). It runs one scene
 and one guest per process, and needs the increased memory limit and extended
 virtual addressing entitlements (`Config/Andarium.entitlements`). The model
 and the runtime belong to the process (`AndariumProcess`), so a scene that
@@ -631,6 +632,32 @@ out-of-memory status is not, and the failure screen names the
 memory and says to lower it; the settings offer only sizes the process's
 address space holds, so this is a fallback.
 
+- **Background.** A guest left behind the screen is paused (`PauseController`),
+  except in the media mode (`BackgroundMode.media`): while an Android app plays
+  local media and its sound reaches the host's output (`MediaRule`), the guest
+  keeps running with its screen off (the power key, the GPU held, the vCPUs
+  throttled, the page cache trimmed, the microphone closed), its storage is
+  written back every minute and at a memory warning, and iOS shows the Now
+  Playing card and the remote commands (`NowPlayingCenter`) that reach Android's
+  session through the media channel (`MediaChannel`). The guest pauses once the
+  media has ended. Nothing else keeps the process running: the `audio`
+  background mode of `Config/Info.plist` is the only one, and a guest whose
+  sound has no media session behind it (a game) is paused at the edge. The
+  output's state comes from the runtime's audio-activity query, and iOS's
+  interruptions and route loss from the application's own observers
+  (`AudioActivityBridge`, `AudioSessionObserver`). What the guest says of its
+  media (title, artist, album, artwork, durations) reaches iOS only through the
+  sanitiser and the bounds of `AndariumCore` (`MediaText`, `MediaSession`).
+  The passthrough is offered only where the image carries the media reader tool
+  (`android.media_bridge` of the release manifest, `SystemInfo.mediaBridge`) and
+  the application has a client that speaks its protocol
+  (`MediaPassthrough.clientVersions`): `LiveRuntime.makeMediaSource` makes the
+  reader (a `MediaSource`) of such an image and nothing exists on any other
+  image. No client exists yet, so no image is offered it: every guest pauses at
+  the edge and Home has no Background section. `DumpMediaSource` (a
+  `dumpsys media_session` reader that reaches only the media button session) is
+  for tests. The opt-in `MediaBackgroundGuestTests` run a real guest through the
+  edges ([`docs/testing.md`](../docs/testing.md)).
 - **No Google apps, on purpose.** The boot screen of a new installation's
   first Android boot (a first start, and the retry of one that ended before
   Android booted) carries a panel saying that Android has no Google apps.
@@ -1083,6 +1110,16 @@ address space holds, so this is a fallback.
   is stored as a scale and stays. Native's host allocations count against the
   same iOS process limit as guest RAM; neither the graphics-memory estimate
   nor the memory default counts the display's pixels.
+- **Background.** Home's Background section (`BackgroundSection`) has "When
+  you leave", a menu of the modes that work on the image (`BackgroundModeOffer`:
+  Pause Android, and Keep media playing where the media passes through), with
+  the mode in force under the title and its note under the panel. It is drawn
+  only where there is a choice, below Performance. The choice is the guest's
+  own (`Guest.background`, Keep media playing by default) and applies at the
+  next edge; a stored mode that does not work (Picture in Picture and Keep
+  running are not offered) is kept and in force as Pause. The Preview screens
+  `home-background`, `home-background-pause` and `home-background-no-bridge`
+  show it.
 - **JIT.** A build on a device has a JIT row in Home's Performance section,
   off until the person turns it on and kept for the install
   (`JitPreference`). An iOS
