@@ -102,15 +102,18 @@ UML implementation. `Build.SOC_MANUFACTURER` and `SOC_MODEL` are `Kernarium` and
   meta-data, present that certificate, and nothing else does. It has no
   setting, permission or API.
 - **Settings.** Settings is the stock application apart from route `p0009`,
-  which removes the pages for hardware the product lacks (the Connected devices
-  entry, the Bluetooth developer option, the media output switcher, and the
-  hearing, Bluetooth pairing, telephony, biometric and USB pages) and hides the
-  Wi-Fi hotspot, wireless display and System update pages.
+  which removes the pages for hardware the product lacks (the Bluetooth
+  developer option, the media output switcher, and the hearing, Bluetooth
+  pairing, telephony, biometric and USB pages; the Connected devices and
+  Bluetooth pages exist only on a device with Bluetooth LE,
+  [Bluetooth](#bluetooth)) and hides the Wi-Fi hotspot, wireless display and
+  System update pages.
 - **Hardware not advertised.** Telephony (apart from receiving text
   messages), NFC, UWB, Thread,
-  biometric, secure element, USB, Bluetooth and Trusty; the vibrator only on a
-  device with haptics ([Haptics](#haptics)) and the cameras only as the host
-  has them ([Camera](#camera)). The host's position is declared on
+  biometric, secure element, USB and Trusty; Bluetooth only as the host offers
+  it ([Bluetooth](#bluetooth)); the vibrator only on a device with haptics
+  ([Haptics](#haptics)) and the cameras only as the host has them
+  ([Camera](#camera)). The host's position is declared on
   every device ([Location](#location)). SecureElement is kept but not
   persistent (route `p0024`): nothing starts it at boot, and the first
   `SEService` client that binds it starts it.
@@ -473,6 +476,65 @@ format, which the golden frames in `tests/unit/andarium/fixtures` pin.
 `tests/integration/android/run_android_gamepad.py` (`android-gamepad`) plays the
 host against a booted release; its probe app is
 [`tests/integration/android/gamepad`](../../tests/integration/android/gamepad/README.md).
+
+### Bluetooth
+
+A guest has Bluetooth only when the host application shares a Bluetooth LE
+controller: the launch passes `androidboot.kernarium.bluetooth=1`
+(`ro.boot.kernarium.bluetooth` in the guest; every reader tests for the literal
+`1`). Without it the same image starts no Bluetooth: no feature is declared, the
+system server starts no Bluetooth service, no HAL runs and Settings shows no
+Bluetooth page. With it the guest has Bluetooth LE as a central, and nothing
+else; the controller refuses pairing and carries no classic Bluetooth, audio,
+SCO or ISO data.
+
+The stack is the stock `com.android.bt` APEX over `overlay/bluetooth/`, the
+vendor AIDL HAL `android.hardware.bluetooth.IBluetoothHci/default`. The vendor
+manifest declares it on every boot, because an AIDL service that is not
+declared cannot register; init starts it only with the property. The HAL
+listens on vsock port 5561, accepts only host CID 2 and holds one stream: the
+host application is the controller, and the HAL carries the stack's HCI
+commands and ACL data to it and its events and ACL data back, in order, with no
+queue. A write that has not gone whole in a second, a bad or late hello and a
+frame outside the wire end the stream, and the HAL exits when the stream ends
+while a stack is open, which init restarts. It exits too, unregistered, when its
+link cannot be made or its link thread cannot go on. A second host connection
+is turned away while the first is live. Sixteen seconds without the host's
+READY, counted from the stack's `initialize`, are a hardware initialization
+error and end the stream as well, so that a late READY is never taken for the
+answer to the next OPEN; the stack's own wait is 24 seconds from six vCPUs and
+40 below, and the host's stream is back within nine seconds of a loss.
+`overlay/bluetooth/bluetooth_wire.hpp` and
+`Andarium/AndariumCore/Sources/AndariumCore/Bluetooth/BluetoothWire.swift` own
+the wire format, which the golden frames in `tests/unit/andarium/fixtures` pin,
+and `overlay/bluetooth/hal_core.hpp` is the state machine between the two ends.
+
+`android.hardware.bluetooth` and `android.hardware.bluetooth_le` are declared in
+the vendor's `permissions/kernarium_bluetooth/` directory, which the
+`SystemConfig` topic of route `p0007` reads only with the property; no other
+file declares either, and the inherited `bluetooth_excluded_hardware.xml` is
+not installed. The platform init script `kernarium_bluetooth.rc` sets the
+stack's profile properties on the same property, in `early-init`: only GATT is
+enabled. Route `p0009` disables the Connected devices and Bluetooth pages and
+their two shortcut aliases in Settings' manifest, and the component override
+`kernarium_bluetooth_settings.xml` of the same directory enables them while the
+packages are scanned, for a boot with the property alone. The override is the
+mechanism that makes Settings follow the boot: no boot writes a component
+state, so none outlives a boot and the first query of each boot sees that
+boot's pages. A state that an earlier image stored (an enabled page, or the
+shortcut left disabled) would win over the override, so Settings'
+`BluetoothComponentReset` returns the seven components to the default state on
+`PRE_BOOT_COMPLETED`, which the platform sends each user once, before
+`BOOT_COMPLETED`, when the build fingerprint changes; a user's own choice made
+after the update survives ordinary boots. On the first start after an image
+update, until the reset has run, the stored state of an earlier image can still
+apply. The reset runs at every image change, so a state set by hand on one of
+the seven components (possible only with developer tools) is returned to the
+default at the next update. The pairing, device picker, hearing, audio sharing
+and media output pages, the Bluetooth developer page and the "Pair new device"
+rows stay unavailable. A release names `bluetooth` in its
+`android.boot_options` only when its image carries the HAL, and
+`verify-target-files.py` checks all of the above.
 
 ### Camera
 
