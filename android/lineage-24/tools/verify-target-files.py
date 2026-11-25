@@ -1216,6 +1216,9 @@ def check_apex_payload_filesystem(
                     window = carry + chunk
                     if BLUETOOTH_FEATURE_DECLARATION.search(window):
                         fail(f"APEX {info.filename} declares a Bluetooth feature: only {BLUETOOTH_PERMISSION_DIRECTORY} does")
+                    # A window of raw bytes cannot tell a comment from an element (a comment may open in an earlier
+                    # window, or in another file of the payload), so a match inside a comment is refused too: the
+                    # safe side. A file that parses is read by its elements (overrides_bluetooth_settings).
                     if BLUETOOTH_COMPONENT_OVERRIDE.search(window):
                         fail(
                             f"APEX {info.filename} overrides a Settings page that needs Bluetooth: only "
@@ -3754,10 +3757,15 @@ BLUETOOTH_SETTINGS_COMPONENTS = frozenset(
 # they match the attributes of a tag in any order.
 XML_ATTRIBUTE = rb"""\s+[^\s=/>]+\s*=\s*(?:"[^"]*"|'[^']*')"""
 # A <component> of one of those pages, in the raw bytes of an XML file (a window of an APEX payload, a file that
-# does not parse). A file that parses is read by its elements: overrides_bluetooth_settings.
+# does not parse), spelt in full or, as SystemConfig also reads it, relative to the package (".Settings$X").
+# A file that parses is read by its elements: overrides_bluetooth_settings.
 BLUETOOTH_COMPONENT_OVERRIDE = re.compile(
     rb"<component(?:" + XML_ATTRIBUTE + rb")*?\s+class\s*=\s*[\"'](?:"
-    + b"|".join(re.escape(name.encode()) for name in sorted(BLUETOOTH_SETTINGS_COMPONENTS))
+    + b"|".join(
+        re.escape(spelling.encode())
+        for name in sorted(BLUETOOTH_SETTINGS_COMPONENTS)
+        for spelling in (name, name[len(BLUETOOTH_SETTINGS_PACKAGE) :])
+    )
     + rb")[\"']"
 )
 BLUETOOTH_STACK_RC = "SYSTEM_EXT/etc/init/kernarium_bluetooth.rc"
@@ -3832,11 +3840,13 @@ def overrides_bluetooth_settings(raw: bytes) -> bool:
         root = ET.fromstring(raw)
     except ET.ParseError:
         return BLUETOOTH_COMPONENT_OVERRIDE.search(raw) is not None
+    # SystemConfig expands a class name that starts with a dot against the override's package.
     return any(
-        component.get("class") in BLUETOOTH_SETTINGS_COMPONENTS
+        (BLUETOOTH_SETTINGS_PACKAGE + name if name.startswith(".") else name) in BLUETOOTH_SETTINGS_COMPONENTS
         for override in root.iter("component-override")
         if override.get("package") == BLUETOOTH_SETTINGS_PACKAGE
         for component in override.iter("component")
+        for name in [component.get("class") or ""]
     )
 
 
@@ -7744,7 +7754,7 @@ def main() -> None:
                 if path.suffix == ".apex":
                     check_apex_payload_filesystem(archive, info)
                     apex_count += 1
-            if path.name in {"build.prop", "default.prop"}:
+            if path.name in {"build.prop", "default.prop", "prop.default"}:
                 check_property_file(archive, info)
             if path.parts[0] not in TARGET_PARTITIONS:
                 continue

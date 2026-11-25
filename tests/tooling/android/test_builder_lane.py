@@ -6830,6 +6830,19 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                     ("com.android.settings.Settings$WifiSettingsActivity",
                      "com.android.settings.Settings$BluetoothDashboardActivity"), enabled="false")}},
              "overrides a Settings page that needs Bluetooth"),
+            # SystemConfig expands a class name that starts with a dot against the package, so a relative spelling is the page too.
+            ("bluetooth-settings-page-by-a-relative-class-name", {"entries": {
+                "VENDOR/etc/permissions/other_settings.xml": bluetooth_settings_xml(
+                    (".Settings$ConnectedDeviceDashboardActivity",))}},
+             "overrides a Settings page that needs Bluetooth"),
+            ("bluetooth-settings-page-by-a-relative-class-name-disabled", {"entries": {
+                "SYSTEM_EXT/etc/sysconfig/other_settings.xml": bluetooth_settings_xml(
+                    (".bluetooth.BluetoothSettings",), enabled="false")}},
+             "overrides a Settings page that needs Bluetooth"),
+            ("bluetooth-settings-page-by-a-relative-class-name-in-a-broken-file", {"entries": {
+                "PRODUCT/etc/sysconfig/other_settings.xml": bluetooth_settings_xml(
+                    (".Settings$BluetoothDashboardActivity",))[:-12]}},
+             "overrides a Settings page that needs Bluetooth"),
             ("bluetooth-settings-page-in-an-apex", {"entries": {
                 "SYSTEM/apex/com.android.bt.apex": synthetic_apex(
                     content=b'<permissions><component-override package="com.android.settings">'
@@ -6995,6 +7008,13 @@ def verify_target_files_fixtures(verifier: Path) -> None:
             # for a host that offers Bluetooth: a build.prop may enable only the profiles that script sets.
             ("bluetooth-extra-profile-in-a-property-file", {"vendor_property_variant": "bluetooth-profile-extra"},
              "VENDOR/build.prop enables bluetooth.profile.sap.server.enabled"),
+            # init loads prop.default as well: the same property checks read it.
+            ("bluetooth-extra-profile-in-prop-default", {"entries": {
+                "SYSTEM/etc/prop.default": b"ro.secure=1\nbluetooth.profile.sap.server.enabled=true\n"}},
+             "SYSTEM/etc/prop.default enables bluetooth.profile.sap.server.enabled"),
+            ("bluetooth-property-in-prop-default", {"entries": {
+                "VENDOR/etc/prop.default": b"ro.boot.kernarium.bluetooth=1\n"}},
+             "VENDOR/etc/prop.default sets ro.boot.kernarium.bluetooth=1: the launch alone states whether the host offers Bluetooth"),
             ("bluetooth-extra-profile-enabled-as-1-in-a-property-file",
              {"vendor_property_variant": "bluetooth-profile-extra-on-as-1"},
              "VENDOR/build.prop enables bluetooth.profile.sap.server.enabled"),
@@ -8252,6 +8272,12 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                     ("com.android.settings.Settings$WifiSettingsActivity",), enabled="false")}}, b""),
             ("bluetooth-settings-classes-of-another-package", {"entries": {
                 "SYSTEM_EXT/etc/sysconfig/other_package.xml": bluetooth_settings_xml(package="com.example.settings")}},
+             b""),
+            ("relative-class-name-of-another-settings-page", {"entries": {
+                "VENDOR/etc/permissions/wifi_settings.xml": bluetooth_settings_xml(
+                    (".Settings$WifiSettingsActivity",), enabled="false")}}, b""),
+            ("bluetooth-profile-turned-off-in-prop-default", {"entries": {
+                "SYSTEM/etc/prop.default": b"ro.secure=1\nro.debuggable=0\nbluetooth.profile.sap.server.enabled=false\n"}},
              b""),
             ("bluetooth-extra-profile-turned-off", {"vendor_property_variant": "bluetooth-profile-extra-off"}, b""),
             ("bluetooth-gated-profile-in-a-property-file", {"vendor_property_variant": "bluetooth-profile-gated-on"},
