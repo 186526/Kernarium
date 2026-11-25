@@ -224,6 +224,11 @@ public final class ScriptedRadio: BluetoothRadio {
     public var deliverInline = false
     /// The advertisement interval of a present peripheral while the radio scans.
     public var advertisingInterval: UInt64 = 100 * BluetoothLimits.nanosecondsPerMillisecond
+    /// What the radio reports once the bridge says `radioNeeded`, and never before: a radio that creates its central
+    /// manager only when the guest uses Bluetooth. Nil is a radio that reports on its own, as a test's rig does.
+    public var powerOnNeed: RadioPower?
+    /// How many times the bridge said the radio is needed.
+    public private(set) var neededCount = 0
     /// Called at the start of every `maximumWriteLength` query, for a test that makes the radio talk from inside one.
     public var onMaximumWriteLength: ((PeerKey) -> Void)?
     public private(set) var scanning = false
@@ -407,6 +412,12 @@ public final class ScriptedRadio: BluetoothRadio {
     }
 
     // MARK: BluetoothRadio
+
+    public func radioNeeded() {
+        neededCount += 1
+        guard let power = powerOnNeed else { return }
+        schedule { [self] in events?.radioPower(power) }
+    }
 
     public func setScanning(_ on: Bool, allowDuplicates: Bool) {
         calls.append(.scanning(on, allowDuplicates: allowDuplicates))

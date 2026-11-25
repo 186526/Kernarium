@@ -140,8 +140,8 @@ let address = HciAddress.randomLocal(using: HciController.systemRandom)
 let controller = HciController(address: address, link: bridge, clock: now, log: { say("log \($0)") })
 bridge.events = controller
 radio.events = bridge
-// The bridge asks nothing of a radio until the radio says it is on: the scripted one always is.
-bridge.radioPower(.on)
+// The scripted radio follows the seam: it is silent until the bridge says the guest needs it, and then it is on.
+radio.powerOnNeed = .on
 for peripheral in scriptedPeers {
     radio.add(peripheral)
     say("peer \(peripheral.name ?? "") address \(text(PeerAddress.derive(salt: salt, key: peripheral.key)))")
@@ -156,6 +156,8 @@ var commands = 0
 var seenOpcodes: Set<UInt16> = []
 var commandBuffer: [UInt8] = []
 var commandsOpen = options.commands
+/// How many times the bridge has said the radio is needed, as far as the log has told.
+var neededReported = 0
 /// The peripherals whose services the `change` command has changed.
 var changed: Set<PeerKey> = []
 
@@ -163,6 +165,10 @@ var changed: Set<PeerKey> = []
 
 /// Says what the bridge asked of the radio since the last call.
 @MainActor func report() {
+    if radio.neededCount > neededReported {
+        neededReported = radio.neededCount
+        say("radio needed")
+    }
     for call in radio.calls {
         switch call {
         case .scanning(let on, let duplicates): say("radio scan \(on ? "on" : "off")\(duplicates ? " duplicates" : "")")

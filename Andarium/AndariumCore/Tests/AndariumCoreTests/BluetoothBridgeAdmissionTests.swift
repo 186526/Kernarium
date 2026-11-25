@@ -16,6 +16,7 @@ struct BluetoothBridgeAdmissionTests {
         var insideConnect: ((PeerKey, RadioOperation) -> Void)?
         var insideDiscover: ((PeerKey, RadioOperation) -> Void)?
 
+        func radioNeeded() {}
         func setScanning(_ on: Bool, allowDuplicates: Bool) {}
         func connect(_ peer: PeerKey, _ operation: RadioOperation) {
             for number in 0..<floodBeforeConnect {

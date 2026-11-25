@@ -73,6 +73,8 @@ public final class BluetoothBridge: HciLinkLayer, BluetoothRadioEvents {
     /// When a start that the limit held can be made.
     private var scanRetryAt: UInt64?
     private var power = RadioPower.unknown
+    /// The radio was told once that the guest needs it (while it had not reported).
+    private var radioAsked = false
 
     private var outbox: [() -> Void] = []
     private var flushScheduled = false
@@ -295,7 +297,8 @@ public final class BluetoothBridge: HciLinkLayer, BluetoothRadioEvents {
     /// Asks the radio for an attempt's connect, once: only while the radio is on, and only an attempt it does not
     /// hold (a connect the radio lost with its power is asked again, under a new operation).
     private func issue(_ id: HciConnectAttempt) {
-        guard power == .on, var attempt = attempts[id], attempt.state == .connecting, attempt.operation == nil else { return }
+        guard var attempt = attempts[id], attempt.state == .connecting, attempt.operation == nil else { return }
+        guard power == .on else { return needRadio() }
         let operation = newOperation()
         attempt.operation = operation
         attempts[id] = attempt
@@ -411,11 +414,21 @@ public final class BluetoothBridge: HciLinkLayer, BluetoothRadioEvents {
         reconcileScan()
     }
 
+    /// The guest wants a scan or a connect, and the radio has not reported its power: it is told, once in the bridge's
+    /// life, and what is wanted is held (with no timer of the bridge's own) until the radio says it is on. Nothing
+    /// is asked of a radio that reports it is off, unauthorized or unsupported.
+    private func needRadio() {
+        guard power == .unknown, !radioAsked else { return }
+        radioAsked = true
+        radio.radioNeeded()
+    }
+
     /// Tells the radio what the bridge wants of its scan. Nothing is asked of a radio that has not said it is
     /// on (it is told when it does), a stop is always made, and a start is made at most
     /// `scanStartsPerSecond` times a second: a start the limit holds is made by `tick`, if it is still wanted.
     private func reconcileScan() {
         scanRetryAt = nil
+        if scanState != .off { needRadio() }
         guard power == .on, scanState != radioScan else { return }
         guard scanState != .off else {
             radioScan = .off

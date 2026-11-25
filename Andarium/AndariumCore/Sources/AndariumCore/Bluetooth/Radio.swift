@@ -136,7 +136,8 @@ public struct AttributeID: Hashable, Sendable {
 
 /// The radio's state, as Core Bluetooth reports its manager. `unknown` is only
 /// the state before the radio's first report (the bridge asks nothing of the
-/// radio until it says `on`); Core Bluetooth's `resetting` is `off`.
+/// radio until it says `on`, and says once that the guest needs it:
+/// `radioNeeded`); Core Bluetooth's `resetting` is `off`.
 public enum RadioPower: Equatable, Sendable {
     case unknown, on, off, unauthorized, unsupported
 }
@@ -281,41 +282,57 @@ public struct AttributeTree: Equatable, Sendable {
 /// says of them carries it back. The radio's obligations, which the bridge
 /// relies on (Core Bluetooth cannot tell two connects to one peripheral apart,
 /// so the radio does):
-/// - O1. Each answer names the operation it answers. A connect operation gets at
-///   most one connect result and at most one disconnect, a discovery operation at
-///   most one `radioDiscovered`. The radio names no operation it was not given,
-///   and none again after its end.
-/// - O2. At most one connect and at most one discovery chain is outstanding for a
-///   peripheral at Core Bluetooth. A connect asked while a cancelled one has not
-///   been seen to end is held until that one ends (`didFailToConnect` or
-///   `didDisconnect` for the peripheral, or 2 seconds); a discovery asked while a
-///   chain runs is held until the chain ends, and a chain is abandoned after 20
-///   seconds and reported failed under its own operation. A disconnect ends the
-///   chain in flight and reports it failed under its own operation.
-/// - O3. A callback that cannot say which operation it answers goes to the
-///   operation that is current for the peripheral and the kind: a `didConnect`
-///   while a connect is held completes the held one (one connection serves
-///   whoever wants the peripheral); a `didFailToConnect` or `didDisconnect`
-///   during the hold ends the cancelled one, under its own number, and the held
-///   one is then issued. A callback with no current operation is reported under
-///   the most recently ended operation of its kind, which the bridge ignores; so
-///   is a `didDisconnect` while the peripheral's state is connected.
-/// - O4. The radio makes no connection the bridge did not ask for (no automatic
-///   reconnection): it would have no operation.
-/// - O5. The attribution of O2 and O3 is a pure type of this module, tested
-///   without Core Bluetooth.
+/// - O1. Live answers. An operation is live from the call that gave it until its end. A live
+///   connect gets at most one outcome (`radioConnected` or `radioConnectFailed`) and, after
+///   `radioConnected`, at most one `radioDisconnected`. A live discovery gets at most one
+///   `radioDiscovered`.
+///   A connect ends at its outcome if that is a failure, or at its disconnect, at the bridge's
+///   `cancelConnect` or `disconnect` for it, or when the power leaves `on`. A discovery ends at
+///   its answer, at a disconnection of its link, or when the power leaves `on`.
+///   The radio never names an operation it was not given, or one that has ended. The bridge may
+///   still see an answer under an operation it forgot without a call (its own discovery
+///   deadline). It ignores that answer.
+/// - O2. One at a time at Core Bluetooth. For each peripheral, at most one connect and one
+///   discovery chain are outstanding, and its one connection has at most one owning operation.
+///   - A connect is held while the peripheral's previous connect or connection is being ended (a
+///     `cancelPeripheralConnection` whose `didFailToConnect` or `didDisconnect` has not come),
+///     until that end comes or 2 s pass.
+///   - A discovery is held while a chain runs. A chain is abandoned after 20 s, and a
+///     disconnection ends it; either way it is answered failed if its operation is still live.
+/// - O3. Attribution. A callback goes to the live operation that owns the peripheral for its kind.
+///   - A `didConnect` during a hold completes the held operation.
+///   - A `didDisconnect` while the peripheral's state is connected is ignored.
+///   - A callback that no live operation owns is not reported. A connection nobody owns is ended
+///     by the radio itself (`cancelPeripheralConnection`); a discovery result nobody owns is
+///     dropped.
+/// - O4. Adoption. A connect for a peripheral whose earlier operation ended without a cancel (the
+///   power left `on`) takes what Core Bluetooth still has for it:
+///   - connected: `radioConnected` at once;
+///   - connecting: the pending connect, with no second `connectPeripheral`;
+///   - being ended: held as in O2;
+///   - otherwise: a new `connectPeripheral`.
+/// - O5. Spacing. A `connectPeripheral` for a peripheral is made no sooner than 1 s after the
+///   previous `connectPeripheral` or `cancelPeripheralConnection` for it, and at most 8 a second
+///   in all. A connect asked sooner is held; a cancel of a held connect never reaches Core
+///   Bluetooth.
+/// - O6. No connection the bridge did not ask for (no automatic reconnection).
+/// - O7. Holds, attribution, adoption and spacing are a pure type of this module, tested without
+///   Core Bluetooth.
 public protocol BluetoothRadio: AnyObject {
+    /// The guest uses Bluetooth. If there is no central manager, the radio creates one (with the power
+    /// alert, E3) and reports its power. Idempotent; its only answer is `radioPower`.
+    func radioNeeded()
     /// Scans for every advertisement, or stops. `allowDuplicates` is false for
     /// a scan that only learns the keys of peers a connect wants.
     func setScanning(_ on: Bool, allowDuplicates: Bool)
     /// Connects to a peer under a new operation. The radio does not time a connect out.
     func connect(_ peer: PeerKey, _ operation: RadioOperation)
-    /// Ends the connect `operation` if it has not completed. The radio ends the
-    /// operation with its own `radioConnectFailed`; one that still comes under a
-    /// number the bridge no longer holds is ignored.
+    /// Ends the connect `operation`. It ends now, and nothing more is said under it. If it owns the
+    /// peripheral's connect or connection, the radio ends that at Core Bluetooth. If it owns nothing
+    /// (held, ended, never given), only the hold, if any, is dropped.
     func cancelConnect(_ peer: PeerKey, _ operation: RadioOperation)
-    /// Ends the link `operation` made (or a connect that completed after the bridge
-    /// no longer wanted it); its end is told as `radioDisconnected` under that operation.
+    /// Ends the link of the connect `operation`, as `cancelConnect` does: it ends now, nothing more is
+    /// said under it, and the connection is ended only if that operation owns it.
     func disconnect(_ peer: PeerKey, _ operation: RadioOperation)
     /// Discovers the services of a connected peer, with their included
     /// services, characteristics and descriptors, under a new operation.
