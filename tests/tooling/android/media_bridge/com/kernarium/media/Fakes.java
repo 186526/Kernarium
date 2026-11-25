@@ -41,6 +41,8 @@ final class Fakes {
         Clock clock;
         /** How long each read takes, in order, then no time at all. */
         final java.util.ArrayDeque<Long> readCosts = new java.util.ArrayDeque<>();
+        /** How long the loading of a picture takes, when there is a clock. */
+        long artworkCost;
         /** The time of each dispatch. */
         final List<Long> dispatchTimes = new ArrayList<>();
         /** While set, dispatch() waits for it to be released: a call to a session that does not return. */
@@ -77,6 +79,9 @@ final class Fakes {
         @Override
         public PixelSource loadArtwork(Object key) throws Exception {
             artworkLoads++;
+            if (clock != null) {
+                clock.now += artworkCost;
+            }
             if (artworkProblem instanceof Exception) {
                 throw (Exception) artworkProblem;
             }

@@ -52,6 +52,12 @@ final class AndroidPlatform implements Bridge.Platform {
         int state = -1;
         /** Whether the last read of the session found a state: one that did and then does not, has ended. */
         boolean hadState;
+        /**
+         * Whether the state that the session last sent says its position is unknown. The platform's own read projects
+         * the position of a playing session from the time of its update, and so turns an unknown position into a
+         * number that grows; the state that a callback carries is the session's own.
+         */
+        boolean unknownPosition;
         long changedAtMs;
 
         Watched(MediaController controller) {
@@ -172,6 +178,7 @@ final class AndroidPlatform implements Bridge.Platform {
                 long at = SystemClock.uptimeMillis();
                 synchronized (AndroidPlatform.this) {
                     entry.observe(state == null ? 0 : state.getState(), at);
+                    entry.unknownPosition = state != null && state.getPosition() < 0;
                 }
                 wake.poke();
             }
@@ -212,8 +219,9 @@ final class AndroidPlatform implements Bridge.Platform {
         int code = state == null ? 0 : state.getState();
         long duration = metadata == null ? -1 : guarded(() -> metadata.getLong(MediaMetadata.METADATA_KEY_DURATION), -1L);
         float speed = state == null ? 0f : state.getPlaybackSpeed();
-        long position = state == null ? -1 : Position.now(state.getPosition(), state.getLastPositionUpdateTime(),
-                SystemClock.elapsedRealtime(), speed, Snapshot.advancesState(code), duration);
+        long position = state == null || entry.unknownPosition ? -1
+                : Position.now(state.getPosition(), state.getLastPositionUpdateTime(), SystemClock.elapsedRealtime(),
+                        speed, Snapshot.advancesState(code), duration);
         AudioAttributes attributes = info == null ? null : guarded(info::getAudioAttributes, null);
         String title = first(metadata, MediaMetadata.METADATA_KEY_TITLE, MediaMetadata.METADATA_KEY_DISPLAY_TITLE);
         String artist = first(metadata, MediaMetadata.METADATA_KEY_ARTIST, MediaMetadata.METADATA_KEY_ALBUM_ARTIST,

@@ -378,6 +378,10 @@ MUTANTS = [
     ("Bridge.java", "due = Math.max(due, lastNowAt + Protocol.MIN_INTERVAL_MS);", "due = Math.max(due, 0);", "BridgeTest"),
     ("Bridge.java", "lastArtworkAt = sample(at);", "lastArtworkAt = start;", "BridgeTest"),
     ("Bridge.java", "if (!lastReadKnown) {", "if (false) {", "BridgeTest"),
+    ("Bridge.java", "Snapshot published = snapshot.movedOn(readAt, publishAt);", "Snapshot published = snapshot;", "BridgeTest"),
+    ("Bridge.java", "long expected = sentSnapshot.movedOn(sentAt, at).positionMs;", "long expected = sentSnapshot.positionMs\n                + (long) ((at - sentAt) * (double) sentSnapshot.speed);",
+     "BridgeTest"),
+    ("Snapshot.java", "if (positionMs < 0 || !advances() || laterMs <= sinceMs) {", "if (!advances() || laterMs <= sinceMs) {", "BridgeTest"),
     ("Bridge.java", "Arrays.equals(artwork.digest, heldDigest)", "artwork.id == lastArtworkId", "BridgeTest"),
     ("Bridge.java", "artworkId = artwork.idAvoiding(lastArtworkId);", "artworkId = artwork.id;", "BridgeTest"),
     ("Artwork.java", "if (candidate != held) {", "if (false) {", "ArtworkTest"),
@@ -393,6 +397,7 @@ MUTANTS = [
 
 # The same for the glue, which GlueTest runs against its stand-ins.
 GLUE_MUTANTS = [
+    ("AndroidPlatform.java", "entry.unknownPosition = state != null && state.getPosition() < 0;", "entry.unknownPosition = false;", "GlueTest"),
     ("AndroidPlatform.java", "if (state == null && entry.hadState) {", "if (false) {", "GlueTest"),
     ("AndroidPlatform.java", "} catch (RuntimeException problem) {\n                candidates.remove(chosen);",
      "} catch (IllegalArgumentException problem) {\n                candidates.remove(chosen);", "GlueTest"),

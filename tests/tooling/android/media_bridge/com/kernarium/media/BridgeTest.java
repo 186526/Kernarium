@@ -43,6 +43,8 @@ public final class BridgeTest {
         nowTimesAtTheSink();
         pictureTimesAtTheSink();
         dispatchTimesAtTheSession();
+        positionAtThePublication();
+        positionAtTheEnd();
         failures();
         Check.pass("BridgeTest");
     }
@@ -702,6 +704,58 @@ public final class BridgeTest {
             Check.isTrue(inSecond <= Protocol.COMMANDS_PER_SECOND,
                     "at most 8 calls to a session in a second: " + sessions.dispatchTimes);
         }
+    }
+
+    /** The position of a NOW is where the playback is when the frame is written, whatever was done between the read and the write. */
+    private static void positionAtThePublication() throws Exception {
+        Fakes.Clock clock = new Fakes.Clock();
+        Fakes.Platform platform = new Fakes.Platform();
+        platform.clock = clock;
+        platform.artworkCost = 700;
+        Object key = new Object();
+        platform.pictures.put(key, Fakes.solid(8, 8, 0xFF336699));
+        Fakes.Sink sink = new Fakes.Sink();
+        Bridge bridge = new Bridge(platform, sink, 1, clock);
+        platform.current = Fakes.withKey(Fakes.snapshot(3, 10_000, "Song"), key);
+        bridge.step(0);
+        Check.equal(Arrays.asList(HELLO, ARTWORK, NOW), sink.types(), "the picture and the NOW");
+        Check.equal("10700", sink.decoded(2).get("position"), "the position is the one at the write: 700 ms after the read");
+        // A paused session, and one that does not say, are not moved.
+        Fakes.Platform paused = new Fakes.Platform();
+        paused.clock = clock;
+        paused.artworkCost = 700;
+        paused.pictures.put(key, Fakes.solid(8, 8, 0xFF336699));
+        Fakes.Sink pausedSink = new Fakes.Sink();
+        Bridge pausedBridge = new Bridge(paused, pausedSink, 1, clock);
+        paused.current = Fakes.withKey(Fakes.snapshot(2, 10_000, "Song"), key);
+        pausedBridge.step(clock.now);
+        Check.equal("10000", pausedSink.decoded(2).get("position"), "a paused session does not move on");
+        Object another = new Object();
+        paused.pictures.put(another, Fakes.solid(8, 8, 0xFF993366));
+        paused.current = Fakes.withKey(Fakes.snapshot(3, -1, "Song"), another);
+        pausedBridge.poke();
+        clock.reach(clock.now + 2000);
+        pausedBridge.step(clock.now);
+        Check.equal("-1", pausedSink.decoded(pausedSink.frames.size() - 1).get("position"), "an unknown position stays unknown");
+    }
+
+    /** The position that a NOW promised does not run past the end of the track: held at its end, the next callback 2500 ms later is no seek. */
+    private static void positionAtTheEnd() throws Exception {
+        Fakes.Platform ending = new Fakes.Platform();
+        Fakes.Sink endingSink = new Fakes.Sink();
+        Bridge endingBridge = bridge(ending, endingSink);
+        ending.current = new Snapshot(Fakes.PACKAGE, 3, 10_000, 1f, Fakes.ALL_ACTIONS, 1, 2, 1, "Song", "Artist", "Album",
+                10_000, null, "h");
+        endingBridge.step(0);
+        endingSink.clear();
+        endingBridge.poke();
+        endingBridge.step(2500);
+        Check.equal(0, endingSink.frames.size(), "a position held at the end of the track is where the NOW said it would be");
+        ending.current = new Snapshot(Fakes.PACKAGE, 3, 1000, 1f, Fakes.ALL_ACTIONS, 1, 2, 1, "Song", "Artist", "Album",
+                10_000, null, "h");
+        endingBridge.poke();
+        endingBridge.step(5000);
+        Check.equal(1, endingSink.frames.size(), "and one that went back to the start is a seek");
     }
 
     /** A platform that fails is retried, and the tool ends only when it keeps failing. */

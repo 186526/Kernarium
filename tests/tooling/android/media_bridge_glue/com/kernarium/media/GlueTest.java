@@ -80,6 +80,7 @@ public final class GlueTest {
         transitions();
         pictureCache();
         ended();
+        unknownPosition();
         Check.pass("GlueTest");
     }
 
@@ -420,6 +421,31 @@ public final class GlueTest {
         MediaSessionManager.sessions.add(bare);
         MediaSessionManager.mediaKey = bare.token;
         Check.equal(0, platform.read().state, "a session with no state at all is state 0");
+    }
+
+    /**
+     * The platform projects the position of a playing session from its update time, an unknown position among them
+     * (-1 and a second of playing is 999). What the callback carries is the session's own: a session that says its
+     * position is unknown is reported so, until it says another.
+     */
+    private static void unknownPosition() throws Exception {
+        Pokes pokes = new Pokes();
+        AndroidPlatform platform = fresh(pokes);
+        MediaController controller = session(ONE, 3, 0, "Live");
+        SystemClock.elapsed = 5000;
+        controller.state = state(3, 999, 5000, 1f);
+        Check.equal(999L, platform.read().positionMs, "before the session has said anything, what the platform says");
+        controller.callbacks.get(0).onPlaybackStateChanged(state(3, -1, 4000, 1f));
+        SystemClock.elapsed = 6000;
+        controller.state = state(3, 1999, 6000, 1f);
+        Check.equal(-1L, platform.read().positionMs, "a session that said its position is unknown is reported so");
+        SystemClock.elapsed = 9000;
+        controller.state = state(3, 4999, 9000, 1f);
+        Check.equal(-1L, platform.read().positionMs, "for as long as it does not say another");
+        controller.callbacks.get(0).onPlaybackStateChanged(state(3, 30_000, 9500, 1f));
+        controller.state = state(3, 30_000, 9500, 1f);
+        SystemClock.elapsed = 10_500;
+        Check.equal(31_000L, platform.read().positionMs, "and a position it says is carried on from its update");
     }
 
     private static long rowsRead(java.util.List<Bitmap> bitmaps) {

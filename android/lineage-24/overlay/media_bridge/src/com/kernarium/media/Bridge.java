@@ -178,6 +178,7 @@ final class Bridge {
         }
         lastRead = snapshot;
         lastReadKnown = true;
+        long readAt = sample(start);
         if (snapshot == null) {
             if (!sentAny || sentPresent) {
                 sink.write(Frames.nowAbsent(nextSerial()));
@@ -192,7 +193,7 @@ final class Bridge {
         }
         Artwork artwork = snapshot.artworkKey == null ? null : artworkFor(snapshot.artworkKey);
         // The picture's conversion took the time it took: what may be written is judged by the time now.
-        long at = sample(start);
+        long at = sample(readAt);
         long artworkId = 0;
         boolean sendArtwork = false;
         if (artwork != null && Arrays.equals(artwork.digest, heldDigest)) {
@@ -209,7 +210,7 @@ final class Bridge {
                 artworkRetryAt = allowedAt;
             }
         }
-        if (sentAny && sentPresent && !differs(snapshot, artworkId, at)) {
+        if (sentAny && sentPresent && !differs(snapshot.movedOn(readAt, at), artworkId, at)) {
             return;
         }
         if (sendArtwork) {
@@ -219,12 +220,15 @@ final class Bridge {
             lastArtworkAt = sample(at);
             artworkWindow.addLast(new long[] {lastArtworkAt, artwork.payloadBytes()});
         }
-        sink.write(Frames.now(nextSerial(), snapshot, artworkId));
+        // The position is where the playback is as the frame is written, not as the platform was read.
+        long publishAt = sample(at);
+        Snapshot published = snapshot.movedOn(readAt, publishAt);
+        sink.write(Frames.now(nextSerial(), published, artworkId));
         sentAny = true;
         sentPresent = true;
-        sentSnapshot = snapshot;
-        sentAt = sample(at);
-        lastNowAt = sentAt;
+        sentSnapshot = published;
+        sentAt = publishAt;
+        lastNowAt = sample(publishAt);
         sentArtworkId = artworkId;
     }
 
@@ -241,10 +245,8 @@ final class Bridge {
         if (now.positionMs < 0 || was < 0) {
             return now.positionMs != was;
         }
-        long expected = was;
-        if (sentSnapshot.advances()) {
-            expected += (long) ((at - sentAt) * (double) sentSnapshot.speed);
-        }
+        // Where the last NOW said the playback would be now: it goes no further than the end of the track.
+        long expected = sentSnapshot.movedOn(sentAt, at).positionMs;
         return Math.abs(now.positionMs - expected) > Protocol.SEEK_TOLERANCE_MS;
     }
 
