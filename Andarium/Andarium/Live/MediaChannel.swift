@@ -25,11 +25,24 @@ final class MediaChannel {
         self.source = source
         self.pause = pause
         self.timers = timers
+        // A source that is told of a change by the guest (the bridge's stream)
+        // says so, from any thread, and the channel reads it again at once.
+        source.observe { [weak self] in
+            guard let channel = self else { return }
+            Task { @MainActor in channel.sourceChanged() }
+        }
     }
 
     isolated deinit {
         timer?.cancel()
         reads?.cancel()
+        source.observe {}
+        source.reset()
+    }
+
+    /// The source has something new to read.
+    private func sourceChanged() {
+        perform(scheduler.sourceChanged())
     }
 
     /// The output reported something (the policy was told too).
@@ -48,12 +61,14 @@ final class MediaChannel {
         }
     }
 
-    /// A guest run began or ended: nothing of the last one carries over.
+    /// A guest run began or ended: nothing of the last one carries over, and a
+    /// stream the source holds ends.
     func reset() {
         generation += 1
         reads?.cancel()
         reads = nil
         perform(scheduler.reset())
+        source.reset()
     }
 
     private func perform(_ action: MediaReadScheduler.Action) {

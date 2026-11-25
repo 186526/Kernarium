@@ -16,13 +16,15 @@ import UIKit
 ///         -only-testing:AndariumTests/MediaBackgroundGuestTests
 ///
 /// The image's music player plays a tone the test writes to the guest's
-/// storage. The image's media reader tool has no client in this application
-/// yet, so a test that needs the passthrough offered says so itself and reads
-/// through `DumpMediaSource`, which is how these tests see Android's session;
-/// the test of the gate leaves the model as a release has it. What proves a
-/// guest is kept is that it answers adb and its CPU time goes on while the
-/// application is away; what proves one is held is that nothing answers and
-/// the CPU time stands still.
+/// storage. The cases of the edge use an image of today, which has no media
+/// reader tool, so a test that needs the passthrough offered says so itself and
+/// reads through `DumpMediaSource`, which is how these tests see Android's
+/// session; the test of the gate leaves the model as a release has it. The one
+/// case of the tool (`theMediaReaderToolOfTheImageGivesTheSessionItsPictureAndSeeking`,
+/// opt in with `TEST_RUNNER_ANDARIUM_MEDIA_BRIDGE_TESTS=1`) needs an image that
+/// carries it. What proves a guest is kept is that it answers adb and its CPU
+/// time goes on while the application is away; what proves one is held is that
+/// nothing answers and the CPU time stands still.
 ///
 /// The Simulator's audio output needs the Mac's display awake: a run that
 /// finds no sound reach the output says so.
@@ -31,6 +33,10 @@ import UIKit
 struct MediaBackgroundGuestTests {
     private static var enabled: Bool {
         ProcessInfo.processInfo.environment["ANDARIUM_MEDIA_BACKGROUND_TESTS"] == "1"
+    }
+
+    private static var bridgeEnabled: Bool {
+        ProcessInfo.processInfo.environment["ANDARIUM_MEDIA_BRIDGE_TESTS"] == "1"
     }
 
     private static let player = "org.lineageos.twelve"
@@ -180,6 +186,61 @@ struct MediaBackgroundGuestTests {
                 "no foreground: \(runtime.pause.phase)")
             let back = try await operations.shell("echo back", limit: .seconds(60))
             #expect(back.text.contains("back"))
+        }
+    }
+
+    /// On an image that carries the media reader tool, with the application's
+    /// own client (nothing is replaced): the host reads the session through
+    /// the tool, which gives what `dumpsys` cannot (the duration, so the
+    /// scrubber, and seeking), a seek from iOS lands in Android, and the
+    /// tool's cost in Android's memory is measured.
+    @Test(.timeLimit(.minutes(30)))
+    func theMediaReaderToolOfTheImageGivesTheSessionItsPictureAndSeeking() async throws {
+        guard Self.bridgeEnabled else { return }
+        var runtime: LiveRuntime?
+        try await withAndroidGuest(cleanupCommand: Self.cleanup, prepare: { model in
+            model.guest?.background = .media
+            runtime = try #require(model.driver as? LiveRuntime)
+        }) { model, operations in
+            let runtime = try #require(runtime)
+            try #require(model.mediaPassthroughOffered, "the image has no media reader tool, or this client does not speak its version")
+            #expect(runtime.media.active && runtime.media.channel != nil)
+            try await Self.playTone(operations)
+            try await Self.requireSound(runtime)
+            // The tool is started by the first play, and its first NOW reaches the policy.
+            let seen = await Self.eventually(.seconds(90)) {
+                runtime.pause.mediaState.session?.package == Self.player
+                    && runtime.pause.mediaState.session?.source == .bridge
+            }
+            if !seen { await Self.diagnose(operations) }
+            try #require(seen, "no session through the tool: \(String(describing: runtime.pause.mediaState.session))")
+            let session = try #require(runtime.pause.mediaState.session)
+            print("MEDIA_BRIDGE: session \(session.title) / \(session.artist) duration \(session.durationMs) ms actions \(session.actions.rawValue) artwork \(String(describing: session.artworkID))")
+            #expect(session.canSeek && session.durationMs > 0, "the tool gives no duration")
+            #expect(session.isPlaying)
+
+            // What the tool costs Android's memory while it runs.
+            let memory = try await operations.shell(
+                "for p in $(pidof app_process app_process64 2>/dev/null); do "
+                    + "if tr '\\0' ' ' < /proc/$p/cmdline | grep -q com.kernarium.media; then "
+                    + "echo pid $p; grep -E '^(Rss|Pss|Private_Dirty):' /proc/$p/smaps_rollup; fi; done",
+                limit: .seconds(60))
+            print("MEDIA_BRIDGE: tool memory in the guest: \(memory.text.replacingOccurrences(of: "\n", with: "; "))")
+            #expect(memory.text.contains("Rss"), "no media reader process found: \(memory.text)")
+
+            // A seek from iOS's scrubber lands in Android's session.
+            let before = runtime.pause.mediaState.positionSeconds(at: MonotonicClock.continuousSeconds()) ?? 0
+            runtime.pause.remoteCommand(.changePlaybackPosition(seconds: before + 40))
+            let landed = await Self.eventually(.seconds(30)) {
+                let position = runtime.pause.mediaState.positionSeconds(at: MonotonicClock.continuousSeconds()) ?? 0
+                return position > before + 30
+            }
+            print("MEDIA_BRIDGE: seek from \(before) s: now \(String(describing: runtime.pause.mediaState.positionSeconds(at: MonotonicClock.continuousSeconds())))")
+            #expect(landed, "the seek did not reach Android's session")
+
+            // Pause from iOS reaches the session and the tool says it paused.
+            runtime.pause.remoteCommand(.pause)
+            #expect(await Self.eventually(.seconds(60)) { runtime.pause.mediaState.session?.isPlaying != true })
         }
     }
 

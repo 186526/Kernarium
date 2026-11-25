@@ -111,6 +111,25 @@ private final class GatedSource: MediaSource, @unchecked Sendable {
         lock.withLock { sentCommands.append((op, package)) }
         return .sent
     }
+
+    private var changed: (@Sendable () -> Void)?
+    private var resetCount = 0
+
+    func observe(_ changed: @escaping @Sendable () -> Void) {
+        lock.withLock { self.changed = changed }
+    }
+
+    func reset() {
+        lock.withLock { resetCount += 1 }
+    }
+
+    var resets: Int { lock.withLock { resetCount } }
+
+    /// The source tells the channel that it has something new.
+    func fireChange() {
+        let handler = lock.withLock { changed }
+        handler?()
+    }
 }
 
 @MainActor
@@ -236,6 +255,43 @@ struct MediaChannelTests {
         rig.source.answerAlways(Rig.reading("New"))
         rig.channel.audio(.outputStarted)
         #expect(await rig.until { rig.controller.mediaState.session?.title == "New" })
+    }
+
+    @Test func aSourceThatSaysItChangedIsReadWithoutTheOutputSayingAnything() async throws {
+        let rig = try Rig()
+        rig.source.answerAlways(Rig.reading("Pushed"))
+        rig.source.fireChange()
+        #expect(await rig.until { rig.source.reads == 1 })
+        #expect(await rig.until { rig.controller.mediaState.session?.title == "Pushed" })
+        // No stream plays, so no timer follows.
+        #expect(await rig.until { rig.timers.pending == 0 })
+    }
+
+    @Test func aChangeWhileAReadIsOutMakesOneMoreReadAndNoMore() async throws {
+        let rig = try Rig()
+        rig.source.fireChange()
+        #expect(await rig.until { rig.source.pendingReads == 1 })
+        for _ in 0..<10 { rig.source.fireChange() }
+        await rig.settle()
+        #expect(rig.source.reads == 1)
+        rig.source.answerAlways(Rig.reading("Latest"))
+        #expect(await rig.until { rig.source.reads == 2 })
+        #expect(await rig.until { rig.controller.mediaState.session?.title == "Latest" })
+    }
+
+    @Test func resetAndTheEndOfTheChannelLetTheSourceGo() async throws {
+        let rig = try Rig()
+        rig.channel.reset()
+        #expect(rig.source.resets == 1)
+        let source = rig.source
+        do {
+            let controller = rig.controller
+            var channel: MediaChannel? = MediaChannel(source: source, pause: controller, timers: rig.timers)
+            channel = nil
+            _ = channel
+        }
+        await rig.settle()
+        #expect(source.resets == 2)
     }
 
     @Test func aCommandIsSentToTheSessionAndTheSessionIsReadOnceAndroidSettles() async throws {

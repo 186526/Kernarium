@@ -66,10 +66,13 @@ final class LiveRuntime: RuntimeDriver {
     private let mediaSettings: LiveMediaSettings
     /// Android's media as iOS shows it (`LiveRuntime+Media`).
     let media = LiveMedia()
-    /// Where Android's media is read from, for an image that passes it through.
-    /// The client of the image's reader tool is made here; none exists yet,
-    /// and a test makes its own source.
-    var makeMediaSource: (AdbGuestOperations) -> (any MediaSource)? = { _ in nil }
+    /// Where Android's media is read from, for an image that passes it through:
+    /// the client of the image's reader tool (`MediaBridgeChannel`), which needs
+    /// the key this boot carries to reach adb. A guest without it has no media
+    /// passed through. A test makes its own source.
+    var makeMediaSource: (AdbGuestOperations) -> (any MediaSource)? = {
+        $0.identity == nil ? nil : MediaBridgeChannel(operations: $0)
+    }
     /// Counts the time the guest runs, for the limits of adb operations and
     /// the boot screen's notice that a start is slow: it stops while the
     /// application holds the guest paused, and while it is away before the

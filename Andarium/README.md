@@ -651,10 +651,21 @@ address space holds, so this is a fallback.
   The passthrough is offered only where the image carries the media reader tool
   (`android.media_bridge` of the release manifest, `SystemInfo.mediaBridge`) and
   the application has a client that speaks its protocol
-  (`MediaPassthrough.clientVersions`): `LiveRuntime.makeMediaSource` makes the
-  reader (a `MediaSource`) of such an image and nothing exists on any other
-  image. No client exists yet, so no image is offered it: every guest pauses at
-  the edge and Home has no Background section. `DumpMediaSource` (a
+  (`MediaPassthrough.clientVersions`, the versions of `MediaBridgeProtocol`):
+  `LiveRuntime.makeMediaSource` makes the reader (a `MediaSource`) of such an
+  image, `MediaBridgeChannel`, and nothing exists on any other image or on a
+  boot without the adb key. The reader is `MediaBridgeClient` of
+  `AndariumCore`: it runs the image's `kernarium_media serve` over an
+  interactive adb stream and treats the guest as hostile. The decoder
+  (`MediaBridgeDecoder`) enforces every bound of the golden frames again
+  (frame and payload lengths before any allocation, exact layouts, strict
+  UTF-8, ranges, picture sizes with overflow-checked arithmetic, the hello
+  first and once) and the host's own limits (frames, bytes and unknown frames
+  per second, at most four state frames a second read, one picture a second
+  and 4 MiB a minute, a stalled frame); a violation closes the stream, the
+  session is shown as no media, and the tool is started again with a growing
+  wait up to a count. The picture is built from the guest's RGBA bytes at their
+  exact size, with no image decoder (`AlbumArtImage`). `DumpMediaSource` (a
   `dumpsys media_session` reader that reaches only the media button session) is
   for tests. The opt-in `MediaBackgroundGuestTests` run a real guest through the
   edges ([`docs/testing.md`](../docs/testing.md)).

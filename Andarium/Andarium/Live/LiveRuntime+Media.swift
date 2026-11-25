@@ -65,6 +65,8 @@ extension LiveRuntime {
             apps: StoredMediaApps(store: { [weak model] in model?.androidApps.store }),
             handler: { [weak self] command in self?.pause.remoteCommand(command) })
         media.nowPlaying = center
+        // The pictures of the source, where it has any, for the card.
+        center.albumArt = source as? any AlbumArtLookup
         let channel = MediaChannel(source: source, pause: pause, timers: LivePauseTimers())
         media.channel = channel
         media.effects?.dispatch = { [weak channel] op, package in channel?.send(op, to: package) }
@@ -92,6 +94,7 @@ extension LiveRuntime {
         media.channel = nil
         media.effects?.dispatch = { _, _ in }
         media.nowPlaying?.clear()
+        media.nowPlaying?.albumArt = nil
         media.syncTask?.cancel()
         media.syncTask = nil
         media.cardTimer?.cancel()

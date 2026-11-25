@@ -38,6 +38,16 @@ private final class FakeApps: MediaAppLookup {
 }
 
 @MainActor
+private final class FakeAlbumArt: AlbumArtLookup {
+    var images: [UInt32: UIImage] = [:]
+    private(set) var lookups: [UInt32] = []
+    func albumArt(id: UInt32) -> UIImage? {
+        lookups.append(id)
+        return images[id]
+    }
+}
+
+@MainActor
 private struct Rig {
     let info = FakeInfo()
     let surface = FakeSurface()
@@ -175,6 +185,34 @@ struct NowPlayingCenterTests {
         rig.center.show(Rig.plan(Rig.session(title: "Two")), now: 101)
         #expect(rig.info.info?[MPMediaItemPropertyArtwork] is MPMediaItemArtwork)
         #expect(rig.apps.iconLookups == 1)
+    }
+
+    @Test func theAlbumArtTheToolSentIsTheCardsPictureAndTheIconStandsInWhereItIsGone() throws {
+        let rig = Rig()
+        let albumArt = FakeAlbumArt()
+        let picture = try #require(UIImage(systemName: "photo"))
+        albumArt.images[7] = picture
+        rig.center.albumArt = albumArt
+        rig.apps.icons[Rig.package] = UIImage(systemName: "music.note")
+        var session = Rig.session(title: "One")
+        session.artworkID = 7
+        session.source = .bridge
+        rig.center.show(Rig.plan(session), now: 100)
+        #expect(albumArt.lookups == [7])
+        #expect(rig.apps.iconLookups == 0)
+        let artwork = rig.info.info?[MPMediaItemPropertyArtwork] as? MPMediaItemArtwork
+        #expect(artwork?.bounds.size == picture.size)
+        // The picture is no longer held (the stream ended): the app's icon.
+        albumArt.images[7] = nil
+        session.title = "Two"
+        rig.center.show(Rig.plan(session), now: 101)
+        #expect(rig.apps.iconLookups == 1)
+        #expect(rig.info.info?[MPMediaItemPropertyArtwork] is MPMediaItemArtwork)
+        // Without a bridge at all, an id names nothing.
+        rig.center.albumArt = nil
+        session.title = "Three"
+        rig.center.show(Rig.plan(session), now: 102)
+        #expect(albumArt.lookups.count == 2)
     }
 
     @Test func anAppWithoutAnIconGivesNoArtworkAndiOSDrawsItsOwn() {

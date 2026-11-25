@@ -373,7 +373,12 @@ history of the inputs and the world the effects built, never what the
 machine decided), with random walks of
 eight to sixteen events over the same alphabet (`MEDIA_MODEL_SOAK` runs many
 more), a pair of audio levels merged away, and the sequences the reviews and the
-search once found replayed by name);
+search once found replayed by name), and the host's client of the image's media
+reader tool (`MediaBridgeProtocolTests`, `MediaBridgeClientTests`,
+`MediaBridgeModelTests` and `MediaBridgeAdbTests` of `AndariumCoreTests`: the
+golden frames both ways, every refusal vector of the golden file, seeded
+fuzzing of the bounds and the rates, a stream cut or stalled in mid-frame, and
+the restarts' backoff on a scripted stream);
 `andarium-motion-protocol`, `andarium-device-orientation`,
 `andarium-haptics-protocol`, `andarium-haptics-player`,
 `andarium-thermal-protocol` (the MODERATE record included),
@@ -573,7 +578,10 @@ on an image that cannot pass Android's media through. `NowPlayingCenterTests`,
 `LiveMediaGateTests` (hosted) play the Now Playing card and its commands, the
 media channel's reads and dropped frames, the output's state as the policy hears
 it, the microphone closed behind the screen, and the runtime's gate (nothing of
-the media passthrough exists on an image without it); `BackgroundOfferTests`,
+the media passthrough exists on an image without it); `MediaBridgeChannelTests`
+(hosted) run the reader tool's channel over a scripted stream (the session, the
+album art as the pixels the guest sent, the observer's wake-up, a command's
+bytes, and a hostile stream closed with no media shown); `BackgroundOfferTests`,
 `MediaChannelCoreTests` and `NowPlayingPublicationTests` (`AndariumCoreTests`) the
 pure gate, the reader and its schedule, and which cards reach iOS.
 `GuestSmsTests`, `GuestSmsChannelTests` and `TextMessageNoticeTests` (`AndariumCoreTests`)
@@ -792,7 +800,9 @@ media behind the screen (`MediaBackgroundGuestTests`, with
 `TEST_RUNNER_ANDARIUM_MEDIA_BACKGROUND_TESTS=1`: the image's music player plays a
 tone the test writes, and the guest is kept, held or shown nothing at the
 lifecycle edges the test posts; the Simulator's audio output needs the Mac's
-display awake). The
+display awake; with `TEST_RUNNER_ANDARIUM_MEDIA_BRIDGE_TESTS=1`, on an image
+whose release carries the media reader tool, the application's own client reads
+the session, its duration and seeking from that tool). The
 storage test signs its helper APK with the AOSP test key, never a release
 key. When derived data is on a removable volume, macOS prompts once for
 access and the launch hangs until answered; build to the internal disk

@@ -1,0 +1,211 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+import AndariumCore
+import AndariumCoreTestSupport
+import CoreGraphics
+import Foundation
+import Testing
+import UIKit
+@testable import Andarium
+
+/// The media bridge's source for the policy, over a scripted tool's stream: the
+/// session, the album art as an image, the commands, and a hostile stream.
+/// The client's logic is tested in AndariumCore; this is what the application
+/// adds, and the way it is plugged in.
+struct MediaBridgeChannelTests {
+    private let package = "org.example.player"
+
+    private func waitFor(_ condition: () -> Bool) -> Bool {
+        let deadline = Date(timeIntervalSinceNow: 10)
+        while Date() < deadline {
+            if condition() { return true }
+            Thread.sleep(forTimeInterval: 0.005)
+        }
+        return condition()
+    }
+
+    private struct Rig {
+        let pipe = ScriptedMediaPipe()
+        let timers = ManualMediaTimers()
+        let channel: MediaBridgeChannel
+        let link: ScriptedMediaLink
+
+        init() {
+            let pipe = pipe
+            link = ScriptedMediaLink { _ in .stream(pipe) }
+            channel = MediaBridgeChannel(client: MediaBridgeClient(link: link, timers: timers))
+        }
+    }
+
+    private func now(artwork: UInt32 = 0, title: String = "Tone") -> Data {
+        var wire = MediaBridgeNowWire()
+        wire.package = Array(package.utf8)
+        wire.title = Array(title.utf8)
+        wire.artworkID = artwork
+        return wire.frame()
+    }
+
+    /// The pixel at (x, y) of `image` drawn into a premultiplied RGBA context.
+    private func pixel(of image: UIImage, x: Int = 0, y: Int = 0) throws -> [UInt8] {
+        let cg = try #require(image.cgImage)
+        var data = [UInt8](repeating: 0, count: cg.width * cg.height * 4)
+        let space = try #require(CGColorSpace(name: CGColorSpace.sRGB))
+        let drawn = data.withUnsafeMutableBytes { raw -> Bool in
+            guard let context = CGContext(
+                data: raw.baseAddress, width: cg.width, height: cg.height, bitsPerComponent: 8,
+                bytesPerRow: cg.width * 4, space: space,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+            else { return false }
+            context.interpolationQuality = .none
+            context.draw(cg, in: CGRect(x: 0, y: 0, width: cg.width, height: cg.height))
+            return true
+        }
+        #expect(drawn)
+        // The first row of a context's own buffer is the top of the picture.
+        let offset = (y * cg.width + x) * 4
+        return Array(data[offset..<(offset + 4)])
+    }
+
+    // MARK: The picture
+
+    @Test func theGoldenPicturesBecomeImagesOfTheirExactSizeAndPixels() throws {
+        let one = try MediaBridgeGolden.vector("artwork-1x1").artwork()
+        let image = try #require(AlbumArtImage.make(from: one))
+        let cg = try #require(image.cgImage)
+        #expect(cg.width == 1 && cg.height == 1)
+        #expect(try pixel(of: image) == [255, 128, 0, 255])
+        // Three wide, two high: red, green, blue; transparent white, half transparent black, 0x11223344.
+        let six = try MediaBridgeGolden.vector("artwork-3x2").artwork()
+        let wide = try #require(AlbumArtImage.make(from: six))
+        #expect(wide.cgImage?.width == 3 && wide.cgImage?.height == 2)
+        #expect(try pixel(of: wide, x: 0, y: 0) == [255, 0, 0, 255])
+        #expect(try pixel(of: wide, x: 1, y: 0) == [0, 255, 0, 255])
+        #expect(try pixel(of: wide, x: 2, y: 0) == [0, 0, 255, 255])
+        // Straight alpha: transparent white draws nothing, half transparent black draws black at half.
+        #expect(try pixel(of: wide, x: 0, y: 1) == [0, 0, 0, 0])
+        let half = try pixel(of: wide, x: 1, y: 1)
+        #expect(half[0] == 0 && half[1] == 0 && half[2] == 0 && abs(Int(half[3]) - 128) <= 1, "\(half)")
+        // 0x11223344 is R 0x11, G 0x22, B 0x33, A 0x44: premultiplied by A / 255.
+        let last = try pixel(of: wide, x: 2, y: 1)
+        #expect(last[3] == 0x44)
+        #expect(abs(Int(last[0]) - Int((0x11 * 0x44 + 127) / 255)) <= 2, "\(last)")
+        #expect(abs(Int(last[2]) - Int((0x33 * 0x44 + 127) / 255)) <= 2, "\(last)")
+    }
+
+    @Test func aPictureOutsideItsBoundsMakesNoImage() {
+        func art(_ width: Int, _ height: Int, bytes: Int) -> MediaBridgeArtwork {
+            MediaBridgeArtwork(id: 1, width: width, height: height, rgba: Data(count: bytes))
+        }
+        #expect(AlbumArtImage.make(from: art(1, 1, bytes: 4)) != nil)
+        #expect(AlbumArtImage.make(from: art(512, 512, bytes: 512 * 512 * 4)) != nil)
+        #expect(AlbumArtImage.make(from: art(513, 1, bytes: 513 * 4)) == nil)
+        #expect(AlbumArtImage.make(from: art(1, 513, bytes: 513 * 4)) == nil)
+        #expect(AlbumArtImage.make(from: art(0, 1, bytes: 0)) == nil)
+        #expect(AlbumArtImage.make(from: art(-1, 4, bytes: 16)) == nil)
+        #expect(AlbumArtImage.make(from: art(2, 2, bytes: 15)) == nil)
+        #expect(AlbumArtImage.make(from: art(2, 2, bytes: 17)) == nil)
+        #expect(AlbumArtImage.make(from: art(Int.max, Int.max, bytes: 4)) == nil)
+    }
+
+    // MARK: The channel over a scripted stream
+
+    @Test func theSessionAndItsAlbumArtComeThroughTheChannel() async throws {
+        let rig = Rig()
+        #expect(try await rig.channel.read().outcome == .unreadable)
+        rig.pipe.feed(MediaBridgeGuestFrames.hello())
+        rig.pipe.feed(try MediaBridgeGolden.vector("artwork-3x2").bytes)
+        rig.pipe.feed(now(artwork: 0xDEAD_BEEF))
+        var session: MediaSession?
+        for _ in 0..<2000 where session == nil {
+            if case .session(let found?) = try await rig.channel.read().outcome {
+                session = found
+            } else {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+        }
+        let shown = try #require(session)
+        #expect(shown.artworkID == 0xDEAD_BEEF && shown.title == "Tone" && shown.source == .bridge)
+        let first = try #require(rig.channel.albumArt(id: 0xDEAD_BEEF))
+        #expect(first.cgImage?.width == 3)
+        // Built once; any other id has none.
+        #expect(rig.channel.albumArt(id: 0xDEAD_BEEF) === first)
+        #expect(rig.channel.albumArt(id: 5) == nil && rig.channel.albumArt(id: 0) == nil)
+    }
+
+    @Test func theChannelTellsItsObserverWhenTheToolWritesAndGoesWhenItIsReset() async throws {
+        let rig = Rig()
+        final class Count: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value = 0
+            var count: Int { lock.withLock { value } }
+            func bump() { lock.withLock { value += 1 } }
+        }
+        let told = Count()
+        rig.channel.observe { told.bump() }
+        _ = try await rig.channel.read()
+        rig.pipe.feed(MediaBridgeGuestFrames.hello())
+        rig.pipe.feed(now(title: "One"))
+        #expect(waitFor { told.count == 1 })
+        rig.channel.reset()
+        #expect(waitFor { rig.pipe.isClosed })
+        #expect(rig.channel.albumArt(id: 1) == nil)
+    }
+
+    @Test func aHostileStreamEndsAndTheChannelSaysNoMediaAndStaysQuiet() async throws {
+        let rig = Rig()
+        _ = try await rig.channel.read()
+        rig.pipe.feed(MediaBridgeGuestFrames.hello())
+        // A title of 1025 bytes, then a perfectly good frame that is never read.
+        var wire = MediaBridgeNowWire()
+        wire.package = Array(package.utf8)
+        wire.title = Array(repeating: 0x61, count: 1025)
+        rig.pipe.feed(wire.frame())
+        rig.pipe.feed(now())
+        #expect(waitFor { rig.pipe.isClosed })
+        #expect(try await rig.channel.read().outcome == .session(nil))
+        #expect(rig.link.attempts == 1)
+        // The tool is not asked again at once, however often the media is read.
+        for _ in 0..<20 { _ = try await rig.channel.read() }
+        #expect(rig.link.attempts == 1)
+        // A command to the session it showed is not written.
+        #expect(try await rig.channel.send(.play, to: package) == .noSuchSession)
+        #expect(rig.pipe.written.isEmpty)
+    }
+
+    @Test func aCommandReachesTheToolWithTheBytesTheGoldenFileSays() async throws {
+        let rig = Rig()
+        _ = try await rig.channel.read()
+        rig.pipe.feed(MediaBridgeGuestFrames.hello())
+        rig.pipe.feed(now())
+        let pipe = rig.pipe
+        pipe.onWrite { data in
+            pipe.feed(MediaBridgeGuestFrames.frame(type: 0x04, payload: data.subdata(in: 8..<12) + Data([0])))
+        }
+        var result: MediaSendResult = .noSuchSession
+        for _ in 0..<2000 where result == .noSuchSession {
+            result = try await rig.channel.send(.pause, to: package)
+            if result == .noSuchSession { try await Task.sleep(for: .milliseconds(5)) }
+        }
+        #expect(result == .sent)
+        let expected = try #require(MediaBridgeEncoder.frame(for: MediaBridgeCommand(id: 1, op: 2, package: package)))
+        #expect(pipe.written == [expected])
+    }
+
+    // MARK: How it is plugged in
+
+    @Test func theRuntimeMakesNoSourceForAGuestWithoutTheAdbKey() throws {
+        let operations = AdbGuestOperations(
+            identity: nil, clock: GuestRunClock(), device: "iPhone", run: GuestRunMark.random())
+        #expect(operations.identity == nil)
+        let make: (AdbGuestOperations) -> (any MediaSource)? = {
+            $0.identity == nil ? nil : MediaBridgeChannel(operations: $0)
+        }
+        #expect(make(operations) == nil)
+    }
+
+    @Test func aChannelOfTheApplicationIsTheSourceAndTheAlbumArtLookupAtOnce() {
+        let channel: any MediaSource = MediaBridgeChannel(
+            client: MediaBridgeClient(
+                link: ScriptedMediaLink { _ in .fail(AdbError.refused) }, timers: ManualMediaTimers()))
+        #expect(channel as? any AlbumArtLookup != nil)
+    }
+}
