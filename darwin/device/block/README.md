@@ -86,13 +86,16 @@ file's, so everything that deletes an installation's identity by that prefix
 write of it left. A start that cannot write it, or whose identity is not kept,
 has values for that start only, and the identity is the file's all the same. So
 has a start whose name holds a file that is not a regular file within 4096
-bytes (a directory, a link, a pipe, a large file a person selected): such a
-file is neither replaced nor removed. `prepareInstallation`, which the macOS
-launcher and the Kernarium runtime both call before the lock and the disk,
-refuses a start whose identity file or Bluetooth file is the data disk, another
-disk or boot image of the start, or one another or the installation's lock
-file, by name or by file. A run that states values has no Bluetooth identity and
-touches no file.
+bytes (a directory, a link, a pipe, a large file a person selected) or is a
+valid identity file (another installation's): such a file is neither replaced
+nor removed. `prepareInstallation`, which the macOS launcher and the Kernarium
+runtime both call before the lock and the disk, refuses a start whose identity
+file or Bluetooth file is the data disk, another disk or boot image of the
+start, or one another or the installation's lock file, wherever the names lead
+(their directories resolved through links and `..`, so a file that is not there
+yet has one name) or by file, and a start whose identity file's own name ends in
+`.bluetooth`. A run that states values has no Bluetooth identity and touches no
+file.
 
 A start holds the installation's lock (`identity.lock`, an
 exclusive flock beside the file that is never removed) from preparing the data

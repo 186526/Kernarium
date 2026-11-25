@@ -68,16 +68,22 @@ std::filesystem::path bluetoothFile(const std::filesystem::path &identity);
 
 /* Whether the host may write the Bluetooth file at `file`: nothing is there, or
  * a regular file of at most 4096 bytes is (which is what the host itself
- * makes). A link, a directory, a pipe or any other file that is not a regular
- * one, and a regular file past the bound, are what the person or another
- * program put at that name, and the host never replaces them. */
+ * makes) that is not a valid identity file. A link, a directory, a pipe or any
+ * other file that is not a regular one, a regular file past the bound, and the
+ * identity file of another installation are what the person or another program
+ * put at that name, and the host never replaces them. */
 [[nodiscard]] bool bluetoothFileMayBeWritten(const std::filesystem::path &file);
 
 /* Throws std::invalid_argument when the identity file `identity`, or its
  * Bluetooth file, is any of `images` (the disks and boot images a start gives
  * the guest) or the installation's lock file, or when the two are one file
  * (names that differ, a link or a hard link included): a write of either would
- * destroy what the person selected. */
+ * destroy what the person selected. Names are compared where they lead: their
+ * directories are resolved through links and `..` as the kernel does, so a
+ * file that is not there yet is one name by any directory that leads to the
+ * same place, and a `..` behind a link is not folded away. It also throws when
+ * the identity file's own name ends in `.bluetooth`, which is how the Bluetooth
+ * file of another installation is named. */
 void rejectIdentityNameClash(const std::filesystem::path &identity,
 			     std::span<const std::filesystem::path> images);
 

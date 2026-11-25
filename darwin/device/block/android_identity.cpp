@@ -311,18 +311,48 @@ bool bluetoothFileMayBeWritten(const std::filesystem::path &file)
 	struct stat details {};
 	if (lstat(file.c_str(), &details) != 0)
 		return errno == ENOENT;
-	return S_ISREG(details.st_mode) && details.st_size >= 0 &&
-	       static_cast<std::uint64_t>(details.st_size) <= maximumFileSize;
+	if (!S_ISREG(details.st_mode) || details.st_size < 0 ||
+	    static_cast<std::uint64_t>(details.st_size) > maximumFileSize)
+		return false;
+	/* A valid identity file is another installation's primary, which the name
+	 * of this one's Bluetooth file happens to be. */
+	try {
+		return !readIdentityFile(file).has_value();
+	} catch (const std::invalid_argument &) {
+		return true;
+	} catch (const std::system_error &) {
+		return false;
+	}
 }
 
 namespace {
 
-/* Whether two names are one file: the same path, or any two that reach the
- * same file now (a link, a hard link, a relative path). */
+/* Where `name` leads as the kernel resolves it now: its directory through
+ * links and `..` (a part of the path that does not exist yet stays as it is),
+ * then its own name. Two names of a file that is not there yet are one name
+ * when their directories are one, and a `..` behind a link is not folded away
+ * before the link is followed. */
+std::filesystem::path resolvedLocation(const std::filesystem::path &name)
+{
+	std::error_code error;
+	const auto absolute = std::filesystem::absolute(name, error);
+	if (error)
+		return name.lexically_normal();
+	const auto leaf = absolute.filename();
+	const bool named = !leaf.empty() && leaf != "." && leaf != "..";
+	const auto directory = std::filesystem::weakly_canonical(
+		named ? absolute.parent_path() : absolute, error);
+	if (error)
+		return absolute.lexically_normal();
+	return named ? directory / leaf : directory;
+}
+
+/* Whether two names are one file: they lead to the same place, or reach the
+ * same file now (a link or a hard link to it). */
 bool sameFile(const std::filesystem::path &left,
 	      const std::filesystem::path &right)
 {
-	if (left.lexically_normal() == right.lexically_normal())
+	if (resolvedLocation(left) == resolvedLocation(right))
 		return true;
 	std::error_code error;
 	const bool same = std::filesystem::equivalent(left, right, error);
@@ -334,6 +364,13 @@ bool sameFile(const std::filesystem::path &left,
 void rejectIdentityNameClash(const std::filesystem::path &identity,
 			     std::span<const std::filesystem::path> images)
 {
+	/* The Bluetooth file of one installation is the name of no other's
+	 * identity file. */
+	if (identity.filename().string().ends_with(bluetoothFileSuffix))
+		throw std::invalid_argument(
+			"an identity file's name may not end in " +
+			std::string{bluetoothFileSuffix} +
+			", which names a Bluetooth file");
 	const auto sibling = bluetoothFile(identity);
 	const auto lock = installationLockFile(identity);
 	const auto refuse = [] {

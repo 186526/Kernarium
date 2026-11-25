@@ -1377,23 +1377,6 @@ void testIdentityNamesNeverClashWithDisks(const fs::path &directory, const fs::p
 		{.file = statedDirectory / "identity.json", .stated = {"abcdef123456", std::nullopt}});
 	require(statedDisk.identity.outcome == android::IdentityOutcome::stated);
 
-	/* A primary named as the sibling's old fixed name is an ordinary primary: its
-	 * Bluetooth file is its own name and `.bluetooth`. Both are made, then kept. */
-	const auto odd = directory / "odd";
-	fs::create_directory(odd);
-	const auto first = android::prepareInstallation(
-		layout, odd / "data.img", 0, {.file = odd / "identity.json.bluetooth"});
-	require(first.identity.outcome == android::IdentityOutcome::created && first.identity.bluetooth);
-	require(android::readIdentityFile(odd / "identity.json.bluetooth") == first.identity.identity);
-	require(android::readBluetoothFile(odd / "identity.json.bluetooth.bluetooth",
-					   *first.identity.identity.serial) == first.identity.bluetooth);
-	const auto second = android::prepareInstallation(
-		layout, odd / "data.img", 0, {.file = odd / "identity.json.bluetooth"});
-	require(second.identity.outcome == android::IdentityOutcome::kept &&
-		second.identity.identity == first.identity.identity &&
-		second.identity.bluetooth == first.identity.bluetooth &&
-		second.identity.bluetoothOutcome == android::BluetoothOutcome::kept);
-
 	/* Two identity files in one directory: each has its own Bluetooth file, and
 	 * starting A, B and A again leaves each as it was. */
 	const auto pair = directory / "pair";
@@ -1412,6 +1395,191 @@ void testIdentityNamesNeverClashWithDisks(const fs::path &directory, const fs::p
 		"two identity files in a directory rotate each other's Bluetooth values");
 	require(android::readBluetoothFile(pair / "A.json.bluetooth", *a1.identity.serial) == a1.bluetooth);
 	require(android::readBluetoothFile(pair / "B.json.bluetooth", *b1.identity.serial) == b1.bluetooth);
+}
+
+/* A valid primary identity file that stands at an installation's Bluetooth
+ * file's name (another installation's, made by a start that the next rule now
+ * refuses) is never replaced: the start has values it does not keep. */
+void testAnotherInstallationsPrimaryIsNotReplaced(const fs::path &directory,
+						  const fs::path &fixture)
+{
+	const auto layout =
+		android::readLayout(fixture / "release" / android::releaseLayout);
+	const android::InstallationIdentity other{
+		"0123456789abcdef", android::MacAddress{0x02, 0xaa, 0xbb, 0xcc, 0xdd, 0xee}};
+
+	/* B's primary is A's Bluetooth file's name; A starts, in either state. */
+	const auto standing = directory / "standing";
+	fs::create_directory(standing);
+	writeText(standing / "A.json.bluetooth", goodContent);
+	require(android::readIdentityFile(standing / "A.json.bluetooth") == other);
+	require(!android::bluetoothFileMayBeWritten(standing / "A.json.bluetooth"),
+		"another installation's primary is the host's to replace");
+	writeText(directory / "not-an-identity", "[1, 2]");
+	require(android::bluetoothFileMayBeWritten(directory / "not-an-identity"),
+		"a file that is no identity file is not the host's to replace");
+	fs::remove(directory / "not-an-identity");
+	for (const bool aExists : {false, true}) {
+		if (aExists)
+			require(fs::exists(standing / "A.json"));
+		for (int start = 0; start < 2; ++start) {
+			const auto a = android::prepareInstallation(
+				layout, standing / "a-data.img", 0, {.file = standing / "A.json"});
+			require(a.identity.bluetooth &&
+					a.identity.bluetoothOutcome == android::BluetoothOutcome::unsaved,
+				"A kept values at the name of another installation's primary");
+			require(readText(standing / "A.json.bluetooth") == goodContent,
+				"another installation's primary was replaced");
+			require(android::readIdentityFile(standing / "A.json.bluetooth") == other);
+		}
+	}
+	require(namesIn(standing) == std::vector<std::string>{"A.json", "A.json.bluetooth", "a-data.img",
+							      "identity.lock"},
+		"a start left or removed a file");
+
+}
+
+/* The primary of an installation is never named as a Bluetooth file: a start
+ * whose identity file's name ends in `.bluetooth` is refused before anything is
+ * touched, in either order of two installations that share a directory. */
+void testAPrimaryNamedAsABluetoothFileIsRefused(const fs::path &directory, const fs::path &fixture)
+{
+	const auto layout =
+		android::readLayout(fixture / "release" / android::releaseLayout);
+	const std::vector<fs::path> nothing;
+	for (const char *name : {"A.json.bluetooth", "identity.json.bluetooth", "x.bluetooth.bluetooth"}) {
+		requireThrows<std::invalid_argument>([&] {
+			android::rejectIdentityNameClash(directory / name, nothing);
+		});
+	}
+	android::rejectIdentityNameClash(directory / "bluetooth", nothing);
+	android::rejectIdentityNameClash(directory / "A.bluetooth.json", nothing);
+	const auto refused = directory / "refused";
+	fs::create_directory(refused);
+	requireThrows<std::invalid_argument>([&] {
+		(void)android::prepareInstallation(layout, refused / "data.img", 0,
+						   {.file = refused / "A.json.bluetooth"});
+	});
+	require(namesIn(refused).empty(), "a refused start touched the directory");
+
+	/* The other order: A has started, and B's primary is A's Bluetooth file. */
+	const auto ordered = directory / "ordered";
+	fs::create_directory(ordered);
+	const auto a = android::prepareInstallation(layout, ordered / "a-data.img", 0,
+						    {.file = ordered / "A.json"});
+	require(a.identity.bluetoothOutcome == android::BluetoothOutcome::created);
+	const auto bluetoothBytes = readText(ordered / "A.json.bluetooth");
+	requireThrows<std::invalid_argument>([&] {
+		(void)android::prepareInstallation(layout, ordered / "b-data.img", 0,
+						   {.file = ordered / "A.json.bluetooth"});
+	});
+	require(readText(ordered / "A.json.bluetooth") == bluetoothBytes &&
+			!fs::exists(ordered / "b-data.img"),
+		"B's refused start changed A's Bluetooth file");
+	const auto again = android::prepareInstallation(layout, ordered / "a-data.img", 0,
+							{.file = ordered / "A.json"});
+	require(again.identity.bluetoothOutcome == android::BluetoothOutcome::kept &&
+		again.identity.bluetooth == a.identity.bluetooth);
+}
+
+/* Two names are one name when they lead to one place, whether or not the file
+ * exists: a file that is not there yet reached through a link to its directory
+ * is the same file as the one reached through the directory itself. */
+void testAnAbsentFileThroughTwoDirectoryNames(const fs::path &directory, const fs::path &fixture)
+{
+	const auto layout =
+		android::readLayout(fixture / "release" / android::releaseLayout);
+	const auto real = directory / "real";
+	const auto alias = directory / "alias";
+	fs::create_directory(real);
+	fs::create_directory_symlink(real, alias);
+
+	/* The start: the data disk is the absent real/identity.json, the primary
+	 * alias/identity.json. Nothing is made before the refusal. */
+	requireThrows<std::invalid_argument>([&] {
+		(void)android::prepareInstallation(layout, real / "identity.json", 0,
+						   {.file = alias / "identity.json"});
+	});
+	require(namesIn(real).empty(), "a refused start made a disk or a file");
+	/* The data disk through the alias, the primary through the directory. */
+	requireThrows<std::invalid_argument>([&] {
+		(void)android::prepareInstallation(layout, alias / "identity.json", 0,
+						   {.file = real / "identity.json"});
+	});
+	require(namesIn(real).empty(), "a refused start made a disk or a file");
+
+	/* The rule, for the identity file, its Bluetooth file and the images. */
+	fs::create_directory(real / "sub");
+	for (const auto &[file, image] : std::vector<std::pair<fs::path, fs::path>>{
+		     {alias / "identity.json", real / "identity.json"},
+		     {real / "identity.json", alias / "identity.json"},
+		     {alias / "identity.json", real / "identity.json.bluetooth"},
+		     {real / "identity.json", alias / "identity.json.bluetooth"},
+		     {alias / "x.json", real / "x.json.bluetooth"},
+		     {directory / "alias" / "sub" / ".." / "identity.json", real / "identity.json"},
+		     {alias / "identity.json", directory / "real" / "." / "identity.json"}}) {
+		requireThrows<std::invalid_argument>([&] {
+			android::rejectIdentityNameClash(file, std::vector<fs::path>{image});
+		});
+	}
+	/* The lock is a name too. */
+	requireThrows<std::invalid_argument>([&] {
+		android::rejectIdentityNameClash(alias / "identity.lock",
+						 std::vector<fs::path>{real / "disk.img"});
+	});
+
+	/* Different files in the two directories stay different. */
+	const auto elsewhere = directory / "elsewhere";
+	fs::create_directory(elsewhere);
+	android::rejectIdentityNameClash(alias / "identity.json",
+					 std::vector<fs::path>{elsewhere / "identity.json", real / "data.img"});
+	const auto started = android::prepareInstallation(layout, elsewhere / "data.img", 0,
+							  {.file = alias / "identity.json"});
+	require(started.identity.outcome == android::IdentityOutcome::created);
+	require(fs::exists(real / "identity.json") && fs::exists(real / "identity.json.bluetooth") &&
+		!fs::exists(elsewhere / "identity.json"));
+}
+
+/* A `..` behind a link is followed where the link leads, not folded away in the
+ * name: with `plain/link` leading to `other/child`, `plain/link/../usable.img`
+ * is `other/usable.img`, a file of its own beside `plain/usable.img`. */
+void testADotDotBehindALinkIsNotFolded(const fs::path &directory, const fs::path &fixture)
+{
+	const auto layout =
+		android::readLayout(fixture / "release" / android::releaseLayout);
+	const auto plain = directory / "plain";
+	const auto other = directory / "other";
+	fs::create_directory(plain);
+	fs::create_directories(other / "child");
+	fs::create_directory_symlink(other / "child", plain / "link");
+	const auto spelled = plain / "link" / ".." / "usable.img";
+	const auto disk = plain / "usable.img";
+
+	/* Distinct files: the rule accepts, and a start makes the disk where it
+	 * stands and the identity where the kernel puts it. */
+	android::rejectIdentityNameClash(spelled, std::vector<fs::path>{disk});
+	android::rejectIdentityNameClash(disk, std::vector<fs::path>{spelled});
+	android::rejectIdentityNameClash(spelled, std::vector<fs::path>{plain / "usable.img.bluetooth"});
+	const auto started = android::prepareInstallation(layout, disk, 0, {.file = spelled});
+	require(started.identity.outcome == android::IdentityOutcome::created &&
+		started.identity.bluetoothOutcome == android::BluetoothOutcome::created);
+	require(fs::exists(disk) && !fs::exists(plain / "usable.img.bluetooth") &&
+			!fs::exists(plain / "identity.lock"),
+		"the start wrote beside the disk");
+	require(android::readIdentityFile(other / "usable.img") == started.identity.identity);
+	require(fs::exists(other / "usable.img.bluetooth") && fs::exists(other / "identity.lock"));
+
+	/* The same file reached the same way is still the same file. */
+	requireThrows<std::invalid_argument>([&] {
+		android::rejectIdentityNameClash(spelled, std::vector<fs::path>{other / "usable.img"});
+	});
+	requireThrows<std::invalid_argument>([&] {
+		android::rejectIdentityNameClash(other / "usable.img", std::vector<fs::path>{spelled});
+	});
+	requireThrows<std::invalid_argument>([&] {
+		android::rejectIdentityNameClash(spelled, std::vector<fs::path>{
+								  other / "usable.img.bluetooth"});
+	});
 }
 
 /* The reader of the build before the Bluetooth values, reduced to its rules:
@@ -1681,6 +1849,10 @@ int main(int argc, char *argv[])
 	testBluetoothResolution(fresh("bluetooth-resolution"));
 	testBluetoothNameThatIsNotTheHostsToReplace(fresh("bluetooth-foreign-name"));
 	testIdentityNamesNeverClashWithDisks(fresh("identity-names"), fixtureRoot);
+	testAnotherInstallationsPrimaryIsNotReplaced(fresh("identity-of-another"), fixtureRoot);
+	testAPrimaryNamedAsABluetoothFileIsRefused(fresh("identity-bluetooth-name"), fixtureRoot);
+	testAnAbsentFileThroughTwoDirectoryNames(fresh("identity-aliases"), fixtureRoot);
+	testADotDotBehindALinkIsNotFolded(fresh("identity-dot-dot"), fixtureRoot);
 	testEarlierBuildsInTheMiddle(fresh("earlier-builds"));
 	testBluetoothWriteCutShort(fresh("bluetooth-cut-short"));
 	testTwoStartsOfOneBluetoothFile(fresh("bluetooth-two-starts"));
