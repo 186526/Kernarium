@@ -803,7 +803,7 @@ final class AttServer {
         // else nothing was built and nothing is asked: the discovery the next request starts sees the new database
     }
 
-    func discovered(_ operation: RadioOperation, _ result: Result<AttributeTree, RadioError>) {
+    func discovered(_ operation: RadioOperation, _ result: Result<AttTable, RadioError>) {
         // An answer under another operation is for a discovery that was given up or replaced: it builds nothing,
         // and the live one waits until it completes or its own deadline passes.
         if expire() { return }
@@ -818,7 +818,7 @@ final class AttServer {
             discoverAgain = false
             if error.endsLink { return host.attLinkEnds(error) }
             discoveryFailed(error)
-        case .success(let tree):
+        case .success(let built):
             if discoverAgain {
                 // What changed again while this ran: it is read again, within the same deadline.
                 discoverAgain = false
@@ -830,7 +830,7 @@ final class AttServer {
             discoveryFailures = 0
             let announce = announcePending
             announcePending = false
-            rebuild(tree, announce: announce)
+            rebuild(built, announce: announce)
             releaseWaiting()
         }
     }
@@ -892,9 +892,8 @@ final class AttServer {
         }
     }
 
-    private func rebuild(_ tree: AttributeTree, announce: Bool) {
+    private func rebuild(_ built: AttTable, announce: Bool) {
         bank()
-        let built = AttTable(tree: tree)
         stats.value.tableEntriesOmitted += built.omitted
         // The radio subscriptions of the old table, or being made when it was replaced.
         var old = notifying

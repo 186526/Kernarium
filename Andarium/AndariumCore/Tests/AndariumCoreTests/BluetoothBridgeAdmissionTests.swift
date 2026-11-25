@@ -12,17 +12,21 @@ struct BluetoothBridgeAdmissionTests {
     private final class FloodingRadio: BluetoothRadio {
         weak var events: (any BluetoothRadioEvents)?
         var floodBeforeConnect = 0
+        /// What the radio says from inside a connect and from inside a discovery.
+        var insideConnect: ((PeerKey, RadioOperation) -> Void)?
+        var insideDiscover: ((PeerKey, RadioOperation) -> Void)?
 
         func setScanning(_ on: Bool, allowDuplicates: Bool) {}
         func connect(_ peer: PeerKey, _ operation: RadioOperation) {
             for number in 0..<floodBeforeConnect {
                 events?.radioAdvertisement(Advertisement(peer: PeerKey(bytes: [UInt8(number & 0xff), UInt8(number >> 8), 7])))
             }
+            insideConnect?(peer, operation)
             events?.radioConnected(peer, operation)
         }
         func cancelConnect(_ peer: PeerKey, _ operation: RadioOperation) {}
         func disconnect(_ peer: PeerKey, _ operation: RadioOperation) {}
-        func discover(_ peer: PeerKey, _ operation: RadioOperation) {}
+        func discover(_ peer: PeerKey, _ operation: RadioOperation) { insideDiscover?(peer, operation) }
         func read(_ peer: PeerKey, _ attribute: AttributeID) {}
         func write(_ peer: PeerKey, _ attribute: AttributeID, _ value: [UInt8], withResponse: Bool) {}
         func setNotify(_ peer: PeerKey, _ characteristic: AttributeID, _ on: Bool) {}
@@ -34,14 +38,20 @@ struct BluetoothBridgeAdmissionTests {
     private final class RecordingEvents: HciLinkEvents {
         var connected: [HciConnectAttempt] = []
         var reports = 0
+        /// The handle the next connection gets, if the test wants a link.
+        var handle: UInt16?
+        var acl: [(handle: UInt16, pdu: [UInt8])] = []
         func linkAdvertisement(_ report: HciAdvertisingReport) { reports += 1 }
         func linkConnected(_ attempt: HciConnectAttempt) -> UInt16? {
             connected.append(attempt)
-            return nil
+            return handle
         }
         func linkConnectFailed(_ attempt: HciConnectAttempt) {}
         func linkDisconnected(handle: UInt16, reason: UInt8) {}
-        func linkACL(handle: UInt16, pdu: [UInt8]) -> Bool { true }
+        func linkACL(handle: UInt16, pdu: [UInt8]) -> Bool {
+            acl.append((handle, pdu))
+            return true
+        }
         func linkReleaseCredit(handle: UInt16) {}
         func linkRSSI(handle: UInt16, rssi: Int8) {}
     }
@@ -175,6 +185,118 @@ struct BluetoothBridgeAdmissionTests {
         #expect(rig.bridge.counters.radioEventsDropped == 99)
     }
 
+    // MARK: State is coalesced and what is kept is bounded at the door
+
+    /// A bridge with a link to a peer, the radio talking from inside the calls that the test sets.
+    private func linked() -> (BluetoothBridge, FloodingRadio, RecordingEvents, run: () -> Void, peer: PeerKey) {
+        let (bridge, radio, recorder, run) = make()
+        let peer = PeerKey(bytes: [1, 2, 3])
+        recorder.handle = 0x40
+        bridge.radioAdvertisement(Advertisement(peer: peer))
+        run()
+        #expect(bridge.connect(BridgeRig.address(of: peer), attempt: HciConnectAttempt(raw: 1)))
+        run()
+        #expect(bridge.linkCount == 1)
+        return (bridge, radio, recorder, run, peer)
+    }
+
+    private func attRequest(_ bridge: BluetoothBridge, _ pdu: [UInt8]) {
+        _ = bridge.sendACL(handle: 0x40, boundary: 2, data: L2capChannel.frame(channel: L2capChannel.att, payload: pdu))
+    }
+
+    @Test func aStateEventRepeatedFromInsideACallAddsNothingToWhatWaits() {
+        let (bridge, radio, _, run, peer) = linked()
+        var inside = 0
+        radio.insideDiscover = { peer, operation in
+            for _ in 0..<100_000 {
+                bridge.radioPower(.on)
+                bridge.radioReadyToWriteWithoutResponse(peer)
+                bridge.radioConnected(peer, operation)
+                bridge.radioDisconnected(peer, operation, nil)
+            }
+            inside = bridge.memoryUse
+        }
+        attRequest(bridge, [0x04, 1, 0, 1, 0])
+        #expect(inside > 0 && inside < 64 * 1024)
+        run()
+    }
+
+    @Test func eventsForPeersTheBridgeHoldsNothingOfAreCountedAndKeepNothing() {
+        let (bridge, radio, _, run, _) = linked()
+        var inside = 0
+        let before = bridge.counters.radioStale
+        radio.insideDiscover = { _, operation in
+            for number in 0..<10_000 {
+                let stranger = PeerKey(bytes: [UInt8(number & 0xff), UInt8(number >> 8), 0xee])
+                bridge.radioConnected(stranger, operation)
+                bridge.radioDisconnected(stranger, operation, nil)
+                bridge.radioReadyToWriteWithoutResponse(stranger)
+            }
+            inside = bridge.memoryUse
+        }
+        attRequest(bridge, [0x04, 1, 0, 1, 0])
+        #expect(inside > 0 && inside < 64 * 1024)
+        run()
+        #expect(bridge.counters.radioStale == before + 30_000)
+    }
+
+    @Test func discoveryAnswersFromInsideTheDiscoveryKeepOnlyTheLastTableTheLinkWaitsFor() {
+        let (bridge, radio, _, run, peer) = linked()
+        let huge = AttributeTree.Characteristic(
+            id: AttributeID(raw: 2), uuid: BluetoothUUID(short: 0x2a00), properties: 0x02,
+            descriptors: [AttributeTree.Descriptor](repeating: .init(id: AttributeID(raw: 1), uuid: BluetoothUUID(short: 0x2901)), count: 100))
+        let big = AttributeTree(
+            peerName: String(repeating: "N", count: 100_000),
+            services: [AttributeTree.Service](
+                repeating: AttributeTree.Service(uuid: BluetoothUUID(short: 0x1234), characteristics: [AttributeTree.Characteristic](repeating: huge, count: 5000)),
+                count: 500))
+        var inside = 0
+        radio.insideDiscover = { peer, operation in
+            for _ in 0..<200 { bridge.radioDiscovered(peer, operation, .success(big)) }
+            // Answers under an operation nobody asked for keep nothing either.
+            for number in 0..<200 { bridge.radioDiscovered(peer, RadioOperation(raw: 5_000 + UInt64(number)), .success(big)) }
+            inside = bridge.memoryUse
+        }
+        attRequest(bridge, [0x04, 1, 0, 1, 0])
+        #expect(inside > 0 && inside < 512 * 1024)
+        run()
+        #expect(bridge.counters.radioStale == 200)
+        #expect(bridge.counters.tableEntriesOmitted > 0)
+        _ = peer
+    }
+
+    @Test func theFirstSixtyFourEligibleServicesAreTakenAfterTheReplacedOnesAreSkipped() {
+        let rig = BridgeRig()
+        let replaced = (0..<3).map { _ in ScriptedPeripheral.Service(uuid: BluetoothUUID(short: 0x1800), characteristics: []) }
+        let eligible = (0..<(BluetoothLimits.tableServices + 1)).map { ScriptedPeripheral.Service(uuid: BluetoothUUID(short: UInt16(0x2000 + $0)), characteristics: []) }
+        let peripheral = ScriptedPeripheral(key: BridgeRig.key(2), name: "Many", services: replaced + eligible)
+        let link = rig.link(peripheral)
+        // The services of the peer, from handle 0x0a, one handle each.
+        var found: [UInt16] = []
+        var start: UInt16 = 0x0a
+        while start != 0 {
+            guard let answer = rig.request(link.handle, [0x10] + rig.le(start) + rig.le(0xffff) + [0x00, 0x28]), answer[0] == 0x11 else { break }
+            let size = Int(answer[1])
+            for offset in stride(from: 2, to: answer.count, by: size) { found.append(UInt16(answer[offset]) | UInt16(answer[offset + 1]) << 8) }
+            start = (found.last ?? 0xffff) &+ 1
+            if start == 0 { break }
+        }
+        #expect(found.count == BluetoothLimits.tableServices)
+        #expect(rig.bridge.counters.tableEntriesOmitted == 1)
+    }
+
+    @Test func descriptorsTheTableCutsAreCountedWhereTheTableCountsThem() {
+        let rig = BridgeRig()
+        let characteristic = ScriptedPeripheral.Characteristic(
+            uuid: BluetoothUUID(short: 0x2a99), properties: 0x02, value: [1],
+            descriptors: (0..<(BluetoothLimits.descriptorsPerCharacteristic + 1)).map { ScriptedPeripheral.Descriptor(uuid: BluetoothUUID(short: UInt16(0x2900 + $0))) })
+        let peripheral = ScriptedPeripheral(
+            key: BridgeRig.key(3), name: "Described", services: [.init(uuid: BluetoothUUID(short: 0x1111), characteristics: [characteristic])])
+        let link = rig.link(peripheral)
+        _ = rig.request(link.handle, [0x04, 1, 0, 1, 0])
+        #expect(rig.bridge.counters.tableEntriesOmitted == 1)
+    }
+
     // MARK: What is copied of a large tree or value
 
     @Test func aHugeTreeGivesATableOfTheFirstSixtyFourServicesAndCountsTheRest() {
@@ -182,23 +304,6 @@ struct BluetoothBridgeAdmissionTests {
         let table = AttTable(tree: AttributeTree(peerName: "Many", services: services))
         #expect(table.omitted == 100_000 - BluetoothLimits.tableServices)
         #expect(table.entries.filter(\.isService).count == BluetoothLimits.tableServices + 2)
-    }
-
-    @Test func aTreeIsBoundedAtTheDoorAndASmallOneIsKeptAsItIs() {
-        let descriptor = AttributeTree.Descriptor(id: AttributeID(raw: 1), uuid: BluetoothUUID(short: 0x2901))
-        let characteristic = AttributeTree.Characteristic(
-            id: AttributeID(raw: 2), uuid: BluetoothUUID(short: 0x2a00), properties: 0x02,
-            descriptors: [AttributeTree.Descriptor](repeating: descriptor, count: 100))
-        let service = AttributeTree.Service(
-            uuid: BluetoothUUID(short: 0x1234), characteristics: [AttributeTree.Characteristic](repeating: characteristic, count: 5000))
-        let tree = AttributeTree(peerName: "Big", services: [AttributeTree.Service](repeating: service, count: 500))
-        let bounded = tree.bounded()
-        #expect(bounded.services.count == BluetoothLimits.tableServices + 2)
-        #expect(bounded.services.allSatisfy { $0.characteristics.count == BluetoothLimits.attributeHandles })
-        #expect(bounded.services[0].characteristics.allSatisfy { $0.descriptors.count == BluetoothLimits.descriptorsPerCharacteristic })
-        #expect(bounded.peerName == "Big")
-        let small = AttributeTree(peerName: "Small", services: [service].map { var kept = $0; kept.characteristics = []; return kept })
-        #expect(small.bounded() == small)
     }
 
     @Test func aServiceDataValueThatCannotFitIsDroppedAndCountedWhileOneThatFitsIsKept() {
