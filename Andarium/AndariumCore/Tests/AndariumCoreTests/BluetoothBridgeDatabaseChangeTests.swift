@@ -182,7 +182,7 @@ struct BluetoothBridgeDatabaseChangeTests {
         #expect(rig.take(link.handle) == [[0x1b, 0x0c, 0x00, 0x11]])
     }
 
-    @Test func aDatabaseChangeDuringTheRestoresRetiresThemAndTheirLateAnswersAreStale() {
+    @Test func aDatabaseChangeDuringTheRestoresKeepsTheirSlotsAndRestoresAgainWhenTheyAnswer() {
         let rig = BridgeRig()
         let peripheral = ScriptedPeripheral(
             key: BridgeRig.key(7), name: "Twice",
@@ -195,18 +195,90 @@ struct BluetoothBridgeDatabaseChangeTests {
         rig.radio.changeDatabase(peripheral.key) { _ in }
         rig.advance(milliseconds: 1_001)
         #expect(setNotifies(rig, on: true).count == 32)
-        // It changes again while the first thirty-two are out: they and the eight waiting are retired.
-        let stale = rig.bridge.counters.radioStale
+        // It changes again while the first thirty-two are out: they are retired, and their slots stay taken.
         rig.radio.latency = 500 * BluetoothLimits.nanosecondsPerMillisecond
         rig.radio.changeDatabase(peripheral.key) { _ in }
         rig.advance(milliseconds: 600)
-        #expect(setNotifies(rig, on: true).count == 64)
+        #expect(setNotifies(rig, on: true).count == 32)
+        // Each answer frees its slot, and the table that stands now is restored, thirty-two at a time.
         rig.advance(milliseconds: 500)
-        #expect(rig.bridge.counters.radioStale == stale + 32)
+        #expect(setNotifies(rig, on: true).count == 64)
         rig.radio.latency = 0
         rig.advance(milliseconds: 3_000)
         for index in [0, 31, 32, 39] { #expect(cccd(rig, link, UInt16(0x0d + 3 * index)) == [0x0b, 1, 0]) }
         #expect(setNotifies(rig, on: true).count == 72)
+        #expect(setNotifies(rig, on: false).isEmpty)
+    }
+
+    @Test func theEndsTheFirstRebuildQueuedSurviveASecondRebuild() {
+        let rig = BridgeRig()
+        let peripheral = ScriptedPeripheral(
+            key: BridgeRig.key(13), name: "Ends",
+            services: [.init(uuid: BluetoothUUID(short: 0x1234), characteristics: characteristics(33, base: 0x3000))])
+        let link = rig.link(peripheral)
+        _ = rig.request(link.handle, [0x04, 0x01, 0x00, 0x01, 0x00])
+        for index in 0..<33 { subscribe(rig, link, cccd: UInt16(0x0d + 3 * index)) }
+        rig.radio.clearCalls()
+        rig.radio.latency = second
+        // The peer drops every characteristic: thirty-three subscriptions to end, thirty-two at a time.
+        rig.radio.changeDatabase(peripheral.key) { $0[0].characteristics.removeAll() }
+        rig.advance(milliseconds: 1_001)
+        #expect(setNotifies(rig, on: false).count == 32)
+        // The database changes again, and is read again, before the first thirty-two have answered: the one
+        // waiting is not forgotten.
+        rig.radio.latency = 400 * BluetoothLimits.nanosecondsPerMillisecond
+        rig.radio.changeDatabase(peripheral.key) { _ in }
+        rig.advance(milliseconds: 500)
+        #expect(setNotifies(rig, on: false).count == 32)
+        rig.advance(milliseconds: 5_000)
+        #expect(setNotifies(rig, on: false).count == 33)
+        #expect(setNotifies(rig, on: true).isEmpty)
+    }
+
+    @Test func aValueForACharacteristicWhoseRestoreHasNotSucceededIsNotDelivered() {
+        let rig = BridgeRig()
+        let peripheral = ScriptedPeripheral(
+            key: BridgeRig.key(14), name: "Early",
+            services: [.init(uuid: BluetoothUUID(short: 0x1111), characteristics: characteristics(1, base: 0x3001))])
+        let link = rig.link(peripheral)
+        _ = rig.request(link.handle, [0x04, 0x01, 0x00, 0x01, 0x00])
+        subscribe(rig, link, cccd: 0x0d)
+        _ = rig.take(link.handle)
+        rig.radio.latency = second
+        rig.radio.changeDatabase(peripheral.key) { _ in }
+        rig.advance(milliseconds: 1_100)
+        // The restore is out and has not answered: the radio's value is not the guest's yet.
+        rig.radio.notify(peripheral.key, service: 0, characteristic: 0, value: [0xe1])
+        rig.settle()
+        #expect(rig.take(link.handle).isEmpty)
+        rig.advance(milliseconds: 1_000)
+        rig.radio.notify(peripheral.key, service: 0, characteristic: 0, value: [0xe2])
+        rig.settle()
+        #expect(rig.take(link.handle) == [[0x1b, 0x0c, 0x00, 0xe2]])
+    }
+
+    @Test func aGuestSubscribeInFlightAtARebuildIsEndedAtTheRadioWhenItAnswers() {
+        let rig = BridgeRig()
+        let peripheral = ScriptedPeripheral(
+            key: BridgeRig.key(15), name: "Late",
+            services: [.init(uuid: BluetoothUUID(short: 0x1111), characteristics: characteristics(1, base: 0x3001))])
+        let link = rig.link(peripheral)
+        _ = rig.request(link.handle, [0x04, 0x01, 0x00, 0x01, 0x00])
+        rig.radio.clearCalls()
+        rig.radio.latency = 10 * second
+        rig.send(.acl(handleAndFlags: link.handle | 0x2000, data: L2capChannel.frame(channel: L2capChannel.att, payload: [0x12, 0x0d, 0x00, 0x01, 0x00])))
+        rig.settle()
+        let issued = setNotifies(rig, on: true)
+        #expect(issued.count == 1)
+        rig.radio.latency = 0
+        rig.radio.changeDatabase(peripheral.key) { _ in }
+        rig.settle()
+        // The guest's write is answered with an error and its subscription is the radio's to end, once it answers.
+        #expect(rig.take(link.handle) == [[0x01, 0x12, 0x0d, 0x00, 0x0e]])
+        #expect(setNotifies(rig, on: false).isEmpty)
+        rig.advance(milliseconds: 10_001)
+        #expect(setNotifies(rig, on: false) == issued)
+        #expect(cccd(rig, link, 0x0d) == [0x0b, 0, 0])
     }
 
     // MARK: Work against the old table

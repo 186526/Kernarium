@@ -173,13 +173,19 @@ final class AttServer {
     /// What the guest enabled on the characteristics of a table that was dropped, for the table that replaces it.
     private var carried: [CharacteristicKey: UInt16] = [:]
 
-    /// A subscription the bridge itself asks of the radio after a database change: one it makes again, or one it ends.
+    /// A subscription the bridge itself asks of the radio after a database change: one it makes again, or one it ends,
+    /// or the guest's own that a database change found under way. It holds one of the link's radio operations until the
+    /// radio answers it, whatever has happened to the table since.
     private struct NotifyOperation {
         var id: AttributeID
         var on: Bool
-        var key: CharacteristicKey
+        /// The characteristic of the table that stands, for a subscription made again.
+        var key: CharacteristicKey?
         /// The configuration the guest wrote, for a subscription made again.
         var handle: UInt16
+        /// A subscription the table that stands asked for: it counts on its own answer. Any other only holds its
+        /// place until it answers.
+        var live: Bool
     }
 
     private var notifyQueue: [NotifyOperation] = []
@@ -669,7 +675,8 @@ final class AttServer {
             return
         }
         let mode = table.cccdHandle(ofValue: valueHandle).flatMap { cccd[$0] } ?? 0
-        guard mode & 0x03 != 0 else {
+        // The radio's subscription counts when the radio has answered it: a value before that is not the guest's yet.
+        guard mode & 0x03 != 0, notifying[id] != nil else {
             stats.value.valuesUnsubscribed += 1
             return
         }
@@ -703,9 +710,10 @@ final class AttServer {
     func radioNotifyState(_ id: AttributeID, _ error: RadioError?) {
         if expire() { return }
         if let operation = notifyOut.removeValue(forKey: id) {
-            // A subscription the bridge made again or ended after a database change: it counts on its own answer.
+            // A subscription the bridge made again or ended after a database change: a restore of the table that
+            // stands counts on its own answer, any other only frees its place.
             if let error, error.endsLink { return host.attLinkEnds(error) }
-            if operation.on {
+            if operation.on, operation.live {
                 if error == nil { notifying[id] = operation.key } else { cccd[operation.handle] = 0 }
             }
             issueNotifyOperations()
@@ -864,8 +872,12 @@ final class AttServer {
         if let step = current?.step {
             let opcode = current?.request.first ?? 0
             switch step {
-            case .reading(_, let handle, _), .writing(_, let handle), .subscribing(_, let handle, _):
+            case .reading(_, let handle, _), .writing(_, let handle):
                 fail(opcode, handle, 0x0e)
+            case .subscribing(let id, let handle, let mode):
+                fail(opcode, handle, 0x0e)
+                // The radio has the guest's subscription under way: it holds its place until it answers.
+                if notifyOut[id] == nil { notifyOut[id] = NotifyOperation(id: id, on: mode != 0, key: nil, handle: 0, live: false) }
             case .executing(let writes, let index):
                 fail(opcode, writes[index].handle, 0x0e)
             case .waitingForTable, .responding:
@@ -879,14 +891,22 @@ final class AttServer {
         cache.removeAll()
         prepared.removeAll()
         preparedBytes = 0
-        notifyQueue.removeAll()
-        notifyOut.removeAll()
+        // What the bridge had still to restore is for a table that is gone; what it had to end it still has to. What
+        // is out at the radio holds its place until the radio answers: no more than `radioOperationsPerLink` at any time.
+        notifyQueue.removeAll { $0.on }
+        for id in Array(notifyOut.keys) { notifyOut[id]?.live = false }
     }
 
     /// At most `radioOperationsPerLink` of the bridge's own subscription operations are out at once.
     private func issueNotifyOperations() {
-        while notifyOut.count < BluetoothLimits.radioOperationsPerLink, !notifyQueue.isEmpty {
-            let operation = notifyQueue.removeFirst()
+        var index = 0
+        while notifyOut.count < BluetoothLimits.radioOperationsPerLink, index < notifyQueue.count {
+            // One operation at a time for a characteristic: a later one waits for the answer to the earlier.
+            guard notifyOut[notifyQueue[index].id] == nil else {
+                index += 1
+                continue
+            }
+            let operation = notifyQueue.remove(at: index)
             notifyOut[operation.id] = operation
             host.attSetNotify(operation.id, operation.on)
         }
@@ -895,9 +915,11 @@ final class AttServer {
     private func rebuild(_ built: AttTable, announce: Bool) {
         bank()
         stats.value.tableEntriesOmitted += built.omitted
-        // The radio subscriptions of the old table, or being made when it was replaced.
-        var old = notifying
-        for operation in notifyOut.values where operation.on { old[operation.id] = operation.key }
+        // The radio subscriptions of the old table, and the ones it has under way (the bridge's own restores, the
+        // guest's own subscribe): each is ended at the radio unless the new table restores it for the guest.
+        var ending: [(id: AttributeID, key: CharacteristicKey?)] = notifying.map { ($0.key, $0.value) }
+        for operation in notifyOut.values where operation.on && operation.live { ending.append((operation.id, operation.key)) }
+        if let step = current?.step, case .subscribing(let id, _, let mode) = step, mode != 0 { ending.append((id, table?.key(of: id))) }
         retireWork()
         let serviceChangedMode = cccd[AttTable.serviceChangedCCCDHandle] ?? 0
         table = built
@@ -909,18 +931,20 @@ final class AttServer {
         var operations: [NotifyOperation] = []
         for slot in built.peerCCCDs {
             guard let mode = carried[slot.key] else { continue }
-            let possible = (slot.properties & 0x10 != 0 ? 1 : 0) | (slot.properties & 0x20 != 0 ? 2 : 0)
-            guard mode & UInt16(possible) != 0 else { continue }
-            cccd[slot.handle] = mode & UInt16(possible)
+            // The guest's mode is kept as it wrote it: delivery uses what the characteristic does.
+            guard slot.properties & 0x30 != 0 else { continue }
+            cccd[slot.handle] = mode
             restored.insert(slot.key)
-            operations.append(NotifyOperation(id: slot.characteristic, on: true, key: slot.key, handle: slot.handle))
+            operations.append(NotifyOperation(id: slot.characteristic, on: true, key: slot.key, handle: slot.handle, live: true))
         }
         carried.removeAll()
-        // A subscription on a characteristic that did not come through is ended at the radio.
-        let ended = old.filter { !restored.contains($0.value) && built.valueHandle(of: $0.key) == nil }
-        notifyQueue =
-            ended.sorted { $0.key.raw < $1.key.raw }.map { NotifyOperation(id: $0.key, on: false, key: $0.value, handle: 0) }
-            + operations
+        // The ends that wait from an earlier change stay, and the ones this change adds follow them.
+        var waiting = Set(notifyQueue.map(\.id))
+        let ended = ending.filter { $0.key.map { !restored.contains($0) } ?? true }.sorted { $0.id.raw < $1.id.raw }
+        for entry in ended where waiting.insert(entry.id).inserted {
+            notifyQueue.append(NotifyOperation(id: entry.id, on: false, key: nil, handle: 0, live: false))
+        }
+        notifyQueue += operations
         issueNotifyOperations()
         if announce, serviceChangedMode & 2 != 0 {
             let value: [UInt8] = le(AttTable.firstPeerHandle) + [0xff, 0xff]
