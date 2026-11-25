@@ -170,7 +170,8 @@ final class LiveMediaEffects: MediaBackgroundEffects {
     func setPageCacheTrimming(_ enabled: Bool) {
         // It may wait for the guest's console: behind any write-back or
         // quiesce already asked for, and off the main actor. It is for the
-        // run that asked, and does nothing for one that replaced it.
+        // run that asked, and does nothing for one that replaced it, except
+        // that the final "off" of a run that ended still reaches the runtime.
         // A refusal is asked again (the guest refuses while it is busy, and a
         // guest left awake in front would go on trimming): until the guest
         // applies it, the attempts are used up, the run ends or another
@@ -186,7 +187,12 @@ final class LiveMediaEffects: MediaBackgroundEffects {
         let delay = retryDelay
         let attempts = attempts
         queue.async { [weak self] in
-            guard owner.owns(run), requests.isCurrent(request) else { return }
+            // Trimming on is for the run that asked. Trimming off is the
+            // state of a guest in front, and the runtime remembers the last
+            // request: the final one of a run that ended must reach it once,
+            // or a later restart in front would apply the stale "on". A newer
+            // request of any run replaces it.
+            guard owner.owns(run) || (!enabled && attempt == 1), requests.isCurrent(request) else { return }
             let result = trimming(enabled)
             print("Andarium: guest page-cache trimming \(enabled ? "on" : "off") (\(result))")
             guard result != 0, attempt < attempts else { return }

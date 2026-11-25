@@ -64,6 +64,51 @@ struct GuestRunOwnerTests {
         #expect(calls.values == ["trim(true)"])
     }
 
+    @Test func theFinalTrimOffOfARunThatEndedStillReachesTheRuntime() throws {
+        let calls = Recorder()
+        let owner = GuestRunOwner()
+        let queue = DispatchQueue(label: "test.guest-sync")
+        let effects = LiveMediaEffects(
+            queue: queue, bound: GuestGPUHoldBound(), owner: owner,
+            trimming: { enabled in
+                calls.add("trim(\(enabled))")
+                return 0
+            },
+            microphone: { _ in })
+        // The run ends while it is kept: its trim-off is queued, and the owner
+        // advances before the busy queue gets to it.
+        let gate = DispatchSemaphore(value: 0)
+        queue.async { gate.wait() }
+        effects.setPageCacheTrimming(false)
+        owner.advance()
+        gate.signal()
+        drain(queue)
+        #expect(calls.values == ["trim(false)"])
+    }
+
+    @Test func aTrimOffOfAnEarlierRunIsReplacedByTheNewRunsOwnRequest() throws {
+        let calls = Recorder()
+        let owner = GuestRunOwner()
+        let queue = DispatchQueue(label: "test.guest-sync")
+        let effects = LiveMediaEffects(
+            queue: queue, bound: GuestGPUHoldBound(), owner: owner,
+            trimming: { enabled in
+                calls.add("trim(\(enabled))")
+                return 0
+            },
+            microphone: { _ in })
+        let gate = DispatchSemaphore(value: 0)
+        queue.async { gate.wait() }
+        effects.setPageCacheTrimming(false)
+        owner.advance()
+        // The new run keeps its guest before the old trim-off ran: the newest
+        // request is the one that stands.
+        effects.setPageCacheTrimming(true)
+        gate.signal()
+        drain(queue)
+        #expect(calls.values == ["trim(true)"])
+    }
+
     @Test func aWriteBackForTheRunThatStandsIsMade() throws {
         let calls = Recorder()
         let effects = LivePauseEffects(settleCall: { quiesce in
