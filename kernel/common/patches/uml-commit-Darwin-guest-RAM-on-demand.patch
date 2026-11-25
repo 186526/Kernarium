@@ -18,7 +18,7 @@ the process footprint and unwires them on iOS. The host keeps a released
 range's contents only until it wants the memory and does not count it,
 so it has to be committed again before reuse; skipping that would let
 the emulator exceed its memory limit unseen and leave reused guest pages
-unwired. One bit per 32-page chunk records what the host holds, and the
+unwired. One bit per 8-page chunk records what the host holds, and the
 hook costs the allocation fast path one load once every chunk is
 committed.
 
@@ -98,7 +98,7 @@ index a8cd49bd5cc95f9ab038ab184b25766f1320a08c..bbd1872f3c26d629f54198b930918519
  }
  
 diff --git a/arch/um/kernel/physmem.c b/arch/um/kernel/physmem.c
-index e739fa5ab8f956ab8802ee7a759eb2134a03be4b..140b50af8ea238e32614f2c1f340745343fa1246 100644
+index e739fa5ab8f956ab8802ee7a759eb2134a03be4b..d791371b0b855133765b16205f1e5d444eadcd19 100644
 --- a/arch/um/kernel/physmem.c
 +++ b/arch/um/kernel/physmem.c
 @@ -4,10 +4,14 @@
@@ -146,12 +146,12 @@ index e739fa5ab8f956ab8802ee7a759eb2134a03be4b..140b50af8ea238e32614f2c1f3407453
 + * Releases and commits cover whole chunks of 2^UML_PHYSMEM_CHUNK_ORDER pages,
 + * the minimum reporting order, so one bit per chunk records what the host
 + * holds. The order is deliberately well below pageblock_order. A pageblock
-+ * is 4 MiB, and a busy guest rarely has a whole one free; 128 KiB still
-+ * amortizes one host call over 32 pages. A larger
-+ * page_reporting.page_reporting_order= still works. A smaller one reports
-+ * ranges this code leaves committed.
++ * is 4 MiB, and a busy guest rarely has a whole one free; 32 KiB, two host
++ * pages, keeps more of the free memory out of the footprint for one host
++ * call per 8 pages. A larger page_reporting.page_reporting_order= still
++ * works. A smaller one reports ranges this code leaves committed.
 + */
-+#define UML_PAGE_REPORTING_ORDER 5
++#define UML_PAGE_REPORTING_ORDER 3
 +#define UML_PHYSMEM_CHUNK_ORDER UML_PAGE_REPORTING_ORDER
 +#define UML_PHYSMEM_CHUNK_PAGES (1UL << UML_PHYSMEM_CHUNK_ORDER)
 +
