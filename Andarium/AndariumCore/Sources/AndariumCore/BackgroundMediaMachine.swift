@@ -1922,10 +1922,12 @@ struct BackgroundMediaMachine {
         }
     }
 
-    /// Looks again when the output's verdict next changes by itself: the sound
-    /// window of a stopped stream ends.
+    /// Looks again when the verdict next changes by itself: the sound window
+    /// of a stopped stream ends, or the reading of the session stops being
+    /// current (the guest told nothing more).
     private mutating func syncRecheckTimer() {
-        guard case .backgroundMedia(.keeping, _) = run, let next = media.output.soundWindowExpiresAt(at: now) else {
+        guard case .backgroundMedia(.keeping, _) = run,
+              let next = [media.output.soundWindowExpiresAt(at: now), media.readingExpiresAt].compactMap({ $0 }).min() else {
             cancelTimer(.outputRecheck)
             return
         }

@@ -65,6 +65,9 @@ struct Ghost {
     var live = false
     var frame: GhostFrame?
     var renewedAt = -1e9
+    /// When the guest last told its session: nil until it does, and again
+    /// once the guest is suspended.
+    var readAt: Double?
     var outputRunning = false
     var stoppedAt = -1e9
     /// When a stream stopped (not released) and so still sounds for a moment.
@@ -102,6 +105,8 @@ struct Ghost {
 
     static let duration = 3_600_000.0
     static let soundWindow = 3.0
+    /// How long what the guest last told of its session stands.
+    static let readingLifetime = 40.0
     static let cardRetention = 600.0
     /// How old the end of an interruption may be when its Play is sent.
     static let recoveryAge = 5.0
@@ -154,6 +159,16 @@ struct Ghost {
         guard live, let frame, frame.playing, !silent else { return false }
         return outputRunning || now - windowFrom <= Self.soundWindow
     }
+
+    /// Whether the guest told its session within the reading's lifetime.
+    func readingStands(at now: Double) -> Bool {
+        guard let readAt else { return false }
+        return now - readAt <= Self.readingLifetime
+    }
+
+    /// Whether the rule keeps the guest running at `now`: sound reaches the
+    /// output of the session that plays, on a reading that stands.
+    func keeps(at now: Double) -> Bool { sounds(at: now) && readingStands(at: now) }
 
     /// Whether the session `package` still has its card at `now`.
     func cardKept(for package: String, at now: Double) -> Bool {
@@ -335,6 +350,7 @@ extension Sim {
             ghost.renewedAt = -1e9
             ghost.stoppedAt = -1e9
             ghost.windowFrom = -1e9
+            ghost.readAt = nil
         }
         let moves = Self.audible(self) && ghost.frame.map { $0.rate != 0 } == true
             && ghost.outputRunning && !ghost.silent && ghost.anchorMs != nil
@@ -396,6 +412,7 @@ extension Sim {
 
     mutating func ghostFrame(_ ev: Ev, live: Bool) {
         let frame = Frames.of(ev)!
+        ghost.readAt = now
         guard let session = frame.session else {
             ghost.frame = nil
             ghost.anchorMs = nil

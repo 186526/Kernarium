@@ -117,7 +117,7 @@ enum Oracles {
         // The machine's phase after the edge is not consulted; its effects
         // are: no quiesce asked, none owed.
         if ev == .enterBackground, before.front, before.ghost.live, before.env.mode == .media, !before.world.spacePauser,
-           before.ghost.sounds(at: before.now), let frame = before.ghost.frame, frame.playing,
+           before.ghost.keeps(at: before.now), let frame = before.ghost.frame, frame.playing,
            !before.ghost.debts.contains(where: { $0.package == frame.package }) {
             let quiesced = effects.contains { if case .quiesce = $0 { true } else { false } }
                 || after.world.assertions.contains(.mediaQuiesce)
@@ -300,7 +300,7 @@ enum Oracles {
         if case .backgroundMedia(let grace, _) = m.run {
             // The look comes a little after the sound window ends
             // (`recheckSlack`): the verdict may lag that long.
-            let keeps = sim.ghost.sounds(at: sim.now - BackgroundMediaMachine.recheckSlack)
+            let keeps = sim.ghost.keeps(at: sim.now - BackgroundMediaMachine.recheckSlack)
             let overdue = w.timers.values.contains { $0.due <= sim.now }
             switch grace {
             case .keeping:
@@ -309,7 +309,7 @@ enum Oracles {
             case .inGrace:
                 // A grace is entered by an input at `now` that judges the
                 // verdict itself, not by the look that comes after the slack.
-                if sim.ghost.sounds(at: sim.now) { fail("I10: in a grace on a verdict that holds") }
+                if sim.ghost.keeps(at: sim.now) { fail("I10: in a grace on a verdict that holds") }
             }
         }
         // Resumes outstanding are the runtime's, and bounded (D8).

@@ -134,14 +134,31 @@ private final class ManualTimers: PauseTimers {
 
     var pending: Int { entries.filter { !$0.handle.cancelled }.count }
 
+    /// What the media reader does each `readInterval` that passes: it tells the
+    /// policy the session once more, as its scheduler does while the guest's
+    /// stream runs. A test of a reader that stalls sets it to nil.
+    var reader: (@MainActor () -> Void)?
+    static let readInterval = 10.0
+    private var nextRead = 1_000.0 + ManualTimers.readInterval
+
     func advance(by seconds: Double) {
         let target = now + seconds
-        while let next = entries.filter({ !$0.handle.cancelled && $0.due <= target }).min(by: { $0.due < $1.due }) {
+        while true {
+            let timer = entries.filter { !$0.handle.cancelled && $0.due <= target }.min(by: { $0.due < $1.due })
+            let read = reader != nil && nextRead <= target ? nextRead : nil
+            if let read, timer == nil || read < timer!.due {
+                now = max(now, read)
+                nextRead = read + Self.readInterval
+                reader?()
+                continue
+            }
+            guard let next = timer else { break }
             now = max(now, next.due)
             entries.removeAll { $0.handle === next.handle }
             next.handle.fired = true
             next.action()
         }
+        if reader == nil { nextRead = max(nextRead, target + Self.readInterval) }
         now = target
     }
 }
@@ -185,6 +202,12 @@ private struct Rig {
                 effects: media, timers: timers, mode: { settings.mode }, run: { settings.run },
                 now: { timers.now }))
         controller.guestDidStart()
+        let controller = controller
+        timers.reader = {
+            guard controller.guestCanBeAsked, controller.mediaState.output.stream == .running,
+                  let session = controller.mediaState.session else { return }
+            controller.mediaSessionDidChange(session)
+        }
     }
 
     var calls: [String] { log.calls }
@@ -2309,5 +2332,79 @@ struct PauseMediaMicrophoneTests {
         rig.clearCalls()
         rig.controller.didEnterBackground()
         #expect(rig.calls.first == "mic(closed)")
+    }
+}
+
+// MARK: A reading expires
+
+/// A reading of the session stands for a bounded time on the host's clock: a
+/// refresh that stalls, fails or cannot be read leaves no "playing" that keeps
+/// the guest running.
+@MainActor
+struct PauseMediaStaleReadingTests {
+    @Test func aGuestWhoseReadingsStopIsPausedAfterTheirLifetimeAndTheGrace() throws {
+        let rig = try Rig()
+        rig.timers.reader = nil
+        rig.leaveWhilePlaying()
+        rig.clearCalls()
+        // No read comes back (one stalls, or each fails): the last "playing"
+        // stands for its lifetime and no longer.
+        rig.timers.advance(by: 30)
+        #expect(rig.controller.phase == .media)
+        #expect(rig.calls.isEmpty)
+        rig.timers.advance(by: 11)
+        #expect(rig.calls == ["task:media-grace"])
+        rig.timers.advance(by: 10.2)
+        #expect(rig.controller.phase == .paused)
+        #expect(rig.calls.contains("quiesce(media ended,wait)"))
+    }
+
+    @Test func aReadingThatKeepsComingKeepsTheGuestForAsLongAsItPlays() throws {
+        let rig = try Rig()
+        rig.timers.reader = nil
+        rig.leaveWhilePlaying()
+        rig.clearCalls()
+        for _ in 0..<60 {
+            rig.timers.advance(by: 10)
+            rig.controller.mediaSessionDidChange(musicSession())
+        }
+        #expect(rig.controller.phase == .media)
+        #expect(rig.calls.isEmpty)
+    }
+
+    @Test func aReadingThatComesInsideTheGraceEndsIt() throws {
+        let rig = try Rig()
+        rig.timers.reader = nil
+        rig.leaveWhilePlaying()
+        rig.timers.advance(by: 45)
+        rig.clearCalls()
+        rig.controller.mediaSessionDidChange(musicSession())
+        #expect(rig.calls == ["task-end:media-grace"])
+        rig.timers.advance(by: 30)
+        #expect(rig.controller.phase == .media)
+    }
+
+    @Test func anEdgeWithAnOldReadingPausesTheGuest() throws {
+        let rig = try Rig()
+        rig.timers.reader = nil
+        rig.play()
+        // The reader is silent while the person stays in Andarium.
+        rig.timers.advance(by: 90)
+        rig.clearCalls()
+        rig.controller.didEnterBackground()
+        #expect(rig.controller.phase == .paused)
+        #expect(rig.calls.contains("quiesce(background,wait)"))
+    }
+
+    @Test func aPausedCardIsNotAffectedByTheAgeOfTheReading() throws {
+        let rig = try Rig()
+        rig.timers.reader = nil
+        rig.leaveWhilePlaying()
+        rig.controller.mediaSessionDidChange(musicSession(state: 2))
+        rig.timers.advance(by: 11)
+        #expect(rig.controller.phase == .paused)
+        rig.timers.advance(by: 300)
+        let state = rig.controller.mediaState
+        #expect(state.cardIsKept(at: rig.timers.now))
     }
 }

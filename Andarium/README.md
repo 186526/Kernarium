@@ -640,7 +640,8 @@ address space holds, so this is a fallback.
   written back every minute and at a memory warning, and iOS shows the Now
   Playing card and the remote commands (`NowPlayingCenter`) that reach Android's
   session through the media channel (`MediaChannel`). The guest pauses once the
-  media has ended. The microphone is closed first at every edge, whatever
+  media has ended, or once the guest has not told its session for 40 s (a read
+  that stalls, fails or cannot be read renews nothing). The microphone is closed first at every edge, whatever
   happens to the guest, and opened again on the return: a recording guest would
   keep iOS's audio session, and the process, alive behind the screen. Nothing
   else keeps the process running: the `audio`
