@@ -253,9 +253,11 @@ extension HciController {
     }
 
     public func linkConnected(_ attempt: HciConnectAttempt) -> UInt16? {
-        // A result from inside a layer call is not taken: the layer disconnects that radio link.
+        // A result from inside a layer call is not taken: the layer disconnects that radio link, and the
+        // attempt counts as failed once the call that made it has returned (so it is asked again on the
+        // retry schedule, and does not stay active for an attempt that is over).
         if layerDepth > 0 {
-            noteReentry()
+            _ = deferIfReentrant { [self] in linkConnectFailed(attempt) }
             return nil
         }
         enterCall()

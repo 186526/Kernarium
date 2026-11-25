@@ -1393,6 +1393,45 @@ struct BluetoothHciLinkTests {
         #expect(rig.controller.state.links.isEmpty)
     }
 
+    @Test func aSuccessFromInsideConnectIsRefusedAndTheAttemptCountsAsFailedAtTheDrain() {
+        let rig = rig()
+        rig.controller.assertsOnReentry = false
+        let peer = BluetoothRig.peer(1)
+        rig.link.knownPeers.insert(peer)
+        var answers: [UInt16?] = []
+        // The layer connects at once and reports it from inside connect: each answer is nil, and the attempt is failed.
+        rig.link.reenter = { [unowned rig] call in
+            guard case .connect(let address, true) = call, let attempt = rig.link.lastAttempt(for: address) else { return }
+            answers.append(rig.controller.linkConnected(attempt))
+        }
+        let started = rig.now
+        rig.command(0x200d, BluetoothRig.createConnection(peer: peer))
+        func connects() -> Int { rig.layerCalls.filter { $0 == .connect(peer, known: true) }.count }
+        #expect(answers == [nil] && connects() == 1)
+        #expect(rig.controller.counters.layerReentries == 1)  // the misuse is counted
+        #expect(rig.controller.state.pending?.candidates.first?.state == .waiting(started + 1000 * BluetoothLimits.nanosecondsPerMillisecond))
+        #expect(rig.controller.state.pending?.candidates.first?.failures == 1)
+        #expect(rig.events().isEmpty)
+        // It waits a second, and is asked again with a new attempt.
+        rig.advance(milliseconds: 999)
+        #expect(connects() == 1)
+        rig.advance(milliseconds: 1)
+        #expect(connects() == 2 && answers.count == 2)
+        // And two seconds after that, a third time; its failure ends the procedure naming the peer.
+        rig.advance(milliseconds: 1999)
+        #expect(connects() == 2)
+        let events: [BluetoothEvent]
+        rig.advance(milliseconds: 1)
+        events = rig.events()
+        #expect(connects() == 3 && answers == [nil, nil, nil])
+        #expect(rig.now == started + 3000 * BluetoothLimits.nanosecondsPerMillisecond)
+        #expect(events.count == 1 && events[0].subevent == 0x01 && events[0].parameters[1] == 0x3e)
+        #expect(Array(events[0].parameters[6..<12]) == peer.bytes)
+        #expect(rig.controller.state.pending == nil && rig.controller.state.links.isEmpty)
+        #expect(rig.controller.nextDeadline == nil)
+        #expect(rig.link.calls.last == .setWanted([]))
+    }
+
     @Test func moreThan64CallsFromInsideALayerCallAreASeamFaultThatClosesTheStream() {
         let rig = rig()
         rig.controller.assertsOnReentry = false
