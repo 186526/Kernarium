@@ -393,6 +393,9 @@ MUTANTS = [
 
 # The same for the glue, which GlueTest runs against its stand-ins.
 GLUE_MUTANTS = [
+    ("AndroidPlatform.java", "if (state == null && entry.hadState) {", "if (false) {", "GlueTest"),
+    ("AndroidPlatform.java", "} catch (RuntimeException problem) {\n                candidates.remove(chosen);",
+     "} catch (IllegalArgumentException problem) {\n                candidates.remove(chosen);", "GlueTest"),
     ("PictureKey.java", "width == key.width && height == key.height && sample == key.sample",
      "width == key.width && height == key.height", "GlueTest"),
     ("PictureKey.java", "long hash = 0xcbf29ce484222325L ^ text;", "long hash = 0xcbf29ce484222325L;", "GlueTest"),

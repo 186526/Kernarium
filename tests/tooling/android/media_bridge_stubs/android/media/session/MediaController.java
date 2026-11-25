@@ -75,6 +75,8 @@ public final class MediaController {
     public MediaSession.Token token = new MediaSession.Token();
     public String packageName;
     public PlaybackState state;
+    /** When set, the state that read number n (from 1) returns, in place of {@link #state}: a session that ends. */
+    public java.util.function.IntFunction<PlaybackState> stateScript;
     public MediaMetadata metadata;
     /** When set, each read of the metadata is a new one made by this, as every Binder read is. */
     public java.util.function.Supplier<MediaMetadata> metadataSource;
@@ -109,7 +111,7 @@ public final class MediaController {
         if (stateProblem != null) {
             throw stateProblem;
         }
-        return state;
+        return stateScript != null ? stateScript.apply(stateReads) : state;
     }
 
     public MediaMetadata getMetadata() {

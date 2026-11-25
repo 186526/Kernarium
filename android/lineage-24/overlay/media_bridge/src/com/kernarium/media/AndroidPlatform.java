@@ -50,6 +50,8 @@ final class AndroidPlatform implements Bridge.Platform {
         final MediaController controller;
         MediaController.Callback callback;
         int state = -1;
+        /** Whether the last read of the session found a state: one that did and then does not, has ended. */
+        boolean hadState;
         long changedAtMs;
 
         Watched(MediaController controller) {
@@ -131,6 +133,7 @@ final class AndroidPlatform implements Bridge.Platform {
                 }
                 PlaybackState state = controller.getPlaybackState();
                 int code = state == null ? 0 : state.getState();
+                entry.hadState = state != null;
                 entry.observe(code, now);
                 candidates.add(new SessionChoice.Candidate(entry, controller.getPackageName(), token.equals(key),
                         Snapshot.isPlayingState(code), entry.changedAtMs));
@@ -151,7 +154,7 @@ final class AndroidPlatform implements Bridge.Platform {
                 return null;
             }
             try {
-                return snapshot(((Watched) chosen.handle).controller, chosen.packageName);
+                return snapshot((Watched) chosen.handle, chosen.packageName);
             } catch (RuntimeException problem) {
                 candidates.remove(chosen);
             }
@@ -194,12 +197,16 @@ final class AndroidPlatform implements Bridge.Platform {
     }
 
     /**
-     * What the session says now. Its state is read here once more, and a session that no longer has one is not
-     * answered for (the caller throws it out); every other field is the application's to get wrong, and one that
-     * cannot be read is absent.
+     * What the session says now. Its state is read here once more, and a session that had one when it was chosen and
+     * has none now has ended: it is not answered for (the caller throws it out and chooses again). Every other field
+     * is the application's to get wrong, and one that cannot be read is absent.
      */
-    private static Snapshot snapshot(MediaController controller, String packageName) {
+    private static Snapshot snapshot(Watched entry, String packageName) {
+        MediaController controller = entry.controller;
         PlaybackState state = controller.getPlaybackState();
+        if (state == null && entry.hadState) {
+            throw new IllegalStateException("the session has ended");
+        }
         MediaMetadata metadata = guarded(controller::getMetadata, null);
         MediaController.PlaybackInfo info = guarded(controller::getPlaybackInfo, null);
         int code = state == null ? 0 : state.getState();

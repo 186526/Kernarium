@@ -79,6 +79,7 @@ public final class GlueTest {
         guards();
         transitions();
         pictureCache();
+        ended();
         Check.pass("GlueTest");
     }
 
@@ -397,6 +398,28 @@ public final class GlueTest {
         bridge.step(9500);
         Check.isTrue(rowsRead(made) > afterChange, "a track that changed converts the picture again");
         Check.equal(java.util.Arrays.asList(Protocol.NOW), sink.types(), "and sends no picture, for it is the same");
+    }
+
+    /** A session that ends between the choice and the snapshot is not published, present with state 0: the next one is. */
+    private static void ended() throws Exception {
+        Pokes pokes = new Pokes();
+        AndroidPlatform platform = fresh(pokes);
+        session(TWO, 3, 0, "Other");
+        Check.equal(TWO, platform.read().packageName, "the one that plays");
+        SystemClock.uptime = 2000;
+        MediaController gone = session(ONE, 3, 0, "Gone");
+        PlaybackState playing = state(3, 0, 0, 1f);
+        gone.stateScript = read -> read <= 1 ? playing : null;
+        Snapshot snapshot = platform.read();
+        Check.equal(TWO, snapshot.packageName, "a session that ended after it was chosen gives way to the one before it");
+        MediaSessionManager.sessions.remove(MediaSessionManager.sessions.get(0));
+        gone.stateReads = 0;
+        Check.equal(null, platform.read(), "and with none before it, none: not a session present with state 0");
+        // A session that never had a state is still there, with state 0, when it is the media key session.
+        MediaController bare = new MediaController("org.example.bare");
+        MediaSessionManager.sessions.add(bare);
+        MediaSessionManager.mediaKey = bare.token;
+        Check.equal(0, platform.read().state, "a session with no state at all is state 0");
     }
 
     private static long rowsRead(java.util.List<Bitmap> bitmaps) {
