@@ -26,6 +26,13 @@ public enum AdbShellLimit: Error, Equatable, Sendable {
 /// most `stderrLimit` bytes in all), and no packet is larger than a message.
 public final class AdbInteractiveShell: @unchecked Sendable {
     public static let stderrLimit = 64 * 1024
+    /// What the reader takes of traffic that carries no media: a burst of 128
+    /// messages, and 8 a second on average (real time). The tool and adbd send
+    /// next to none, so a peer that sends more is ending its own stream.
+    static let transportBudget = FloodBucket(capacity: 128, perSecond: 8)
+    /// ... and at most this many in all between two outputs of the tool, however
+    /// slowly they come.
+    static let unproductiveLimit = 2048
     /// How long one message may take to go out, in real time: a message is
     /// a few bytes, and a peer that has not taken it by then has stopped
     /// reading.
@@ -36,11 +43,14 @@ public final class AdbInteractiveShell: @unchecked Sendable {
     private let remoteID: UInt32
     private let sendLock = NSLock()
     private let sendWait: Duration
+    private let clock: @Sendable () -> Double
     /// Guards `awaitingOkay` and `ended`; the writer waits on it.
     private let flow = NSCondition()
     private var awaitingOkay = false
     private var ended = false
     // The reader thread's own.
+    private var transport = AdbInteractiveShell.transportBudget
+    private var unproductive = 0
     private var decoder = ShellV2Decoder()
     private var queued: [Data] = []
     private var stderrSeen = 0
@@ -48,10 +58,14 @@ public final class AdbInteractiveShell: @unchecked Sendable {
 
     /// Opens `command` as a shell stream with the v2 protocol. The connection
     /// must not carry another stream while this one lives.
-    public init(connection: AdbConnection, command: String, sendWait: Duration = AdbInteractiveShell.sendWait) throws {
+    public init(
+        connection: AdbConnection, command: String, sendWait: Duration = AdbInteractiveShell.sendWait,
+        clock: @escaping @Sendable () -> Double = { ProcessInfo.processInfo.systemUptime }
+    ) throws {
         let stream = try connection.open(AdbConnection.shellService(command))
         self.connection = connection
         self.sendWait = sendWait
+        self.clock = clock
         localID = stream.localID
         remoteID = stream.remoteID
     }
@@ -68,15 +82,29 @@ public final class AdbInteractiveShell: @unchecked Sendable {
             if !queued.isEmpty { return queued.removeFirst() }
             if flow.withLock({ ended }) { return nil }
             let message = try connection.receive()
-            guard message.arg1 == localID else { continue }
+            // Everything below that is not media is charged to the budget of
+            // `AdbInteractiveShell.transportBudget`: the loop has no other limit,
+            // since the tool may be silent for as long as nothing plays.
+            guard message.arg1 == localID else {
+                try charge()
+                continue
+            }
             switch message.command {
             case AdbWire.write:
                 try send(AdbMessage(command: AdbWire.okay, arg0: localID, arg1: remoteID))
-                for packet in try decoder.feed(message.payload) {
+                let packets = try decoder.feed(message.payload)
+                if packets.isEmpty { try charge() }
+                for packet in packets {
                     switch packet.id {
                     case ShellPacket.stdout:
-                        if !packet.data.isEmpty { queued.append(packet.data) }
+                        if packet.data.isEmpty {
+                            try charge()
+                        } else {
+                            queued.append(packet.data)
+                            unproductive = 0
+                        }
                     case ShellPacket.stderr:
+                        try charge()
                         stderrSeen += packet.data.count
                         if stderrSeen > Self.stderrLimit {
                             throw AdbShellLimit.standardError
@@ -84,15 +112,21 @@ public final class AdbInteractiveShell: @unchecked Sendable {
                     case ShellPacket.exit:
                         let status = packet.data.first.map(Int.init)
                         flow.withLock { exit = status }
+                        try charge()
                     default:
-                        break
+                        try charge()
                     }
                 }
             case AdbWire.okay:
-                flow.withLock {
-                    awaitingOkay = false
-                    flow.broadcast()
+                // The acknowledgement of a write is the one an awaiting writer expects.
+                let awaited = flow.withLock { () -> Bool in
+                    defer {
+                        awaitingOkay = false
+                        flow.broadcast()
+                    }
+                    return awaitingOkay
                 }
+                if !awaited { try charge() }
             case AdbWire.close:
                 flow.withLock {
                     ended = true
@@ -101,8 +135,19 @@ public final class AdbInteractiveShell: @unchecked Sendable {
                 // Answer the close; the peer may already be gone.
                 try? send(AdbMessage(command: AdbWire.close, arg0: localID, arg1: remoteID))
             default:
-                continue
+                try charge()
             }
+        }
+    }
+
+    /// One message of the kind that carries no media: empty and unknown
+    /// packets, an acknowledgement nobody awaits, a message of another stream,
+    /// a command adbd has no reason to send.
+    private func charge() throws {
+        // Over the rate, or too many in all since the last output of the tool.
+        unproductive += 1
+        guard transport.take(1, at: clock()), unproductive <= Self.unproductiveLimit else {
+            throw AdbShellLimit.transport
         }
     }
 

@@ -192,6 +192,63 @@ struct MediaBridgeAdbTests {
         #expect(throws: AdbShellLimit.standardError) { _ = try shell.readStdout() }
     }
 
+    /// Traffic that carries no media, which adbd has no reason to send: each kind in a burst far over
+    /// what the shell takes at once, with the shell's own clock held still so that nothing refills.
+    @Test func trafficThatCarriesNoMediaIsChargedToABudget() throws {
+        let kinds: [(String, @Sendable (FakeStream) throws -> Void)] = [
+            ("empty standard output", { try $0.send(ShellPacket(id: ShellPacket.stdout, data: Data()).encoded()) }),
+            ("unknown packet ids", { try $0.send(ShellPacket(id: 77, data: Data([1])).encoded()) }),
+            ("empty standard error", { try $0.send(ShellPacket(id: ShellPacket.stderr, data: Data()).encoded()) }),
+            ("empty writes", { try $0.send(Data()) }),
+            ("acknowledgements nobody awaits", { try $0.raw(AdbWire.okay) }),
+            ("messages of another stream", { try $0.raw(AdbWire.write, arg1: 99, payload: Data([1])) }),
+            ("unknown commands", { try $0.raw(0x1234_5678) }),
+        ]
+        for (name, junk) in kinds {
+            let adbd = FakeAdbd(services: [Self.service: { stream in
+                for _ in 0..<400 { try junk(stream) }
+                try stream.send(ShellPacket(id: ShellPacket.stdout, data: Data([9])).encoded())
+            }])
+            defer { adbd.shutdown() }
+            let shell = try AdbInteractiveShell(
+                connection: connect(adbd), command: MediaBridgeProtocol.startCommand(), clock: { 0 })
+            let (finished, error) = finishes(within: 5) { _ = try shell.readStdout() }
+            #expect(finished, "\(name): the reader took 400 messages and went on")
+            #expect(error as? AdbShellLimit == .transport, "\(name): \(String(describing: error))")
+        }
+    }
+
+    @Test func aSlowTrickleOfTrafficWithoutMediaEndsToo() throws {
+        // The budget refills, so a peer that stays under its rate is not ended by it; but 2048 messages
+        // that carry no media, with none in between, are as many as the host takes for nothing.
+        let adbd = FakeAdbd(services: [Self.service: { stream in
+            for _ in 0..<2600 { try stream.send(ShellPacket(id: 77, data: Data([1])).encoded()) }
+            try stream.send(ShellPacket(id: ShellPacket.stdout, data: Data([9])).encoded())
+        }])
+        defer { adbd.shutdown() }
+        let ticks = Ticks()
+        let shell = try AdbInteractiveShell(
+            connection: connect(adbd), command: MediaBridgeProtocol.startCommand(), clock: { ticks.next() })
+        let (finished, error) = finishes(within: 10) { _ = try shell.readStdout() }
+        #expect(finished && error as? AdbShellLimit == .transport, "\(String(describing: error))")
+    }
+
+    @Test func theBudgetRefillsWithTimeAndMediaIsNotCharged() throws {
+        let adbd = FakeAdbd(services: [Self.service: { stream in
+            // 600 packets that carry media: never charged.
+            for _ in 0..<600 { try stream.send(ShellPacket(id: ShellPacket.stdout, data: Data([1])).encoded()) }
+            // 60 of other kinds, which is half the burst.
+            for _ in 0..<60 { try stream.send(ShellPacket(id: 77, data: Data([1])).encoded()) }
+            try stream.send(ShellPacket(id: ShellPacket.stdout, data: Data([2])).encoded())
+        }])
+        defer { adbd.shutdown() }
+        let shell = try AdbInteractiveShell(
+            connection: connect(adbd), command: MediaBridgeProtocol.startCommand(), clock: { 0 })
+        var count = 0
+        while let chunk = try shell.readStdout(), chunk != Data([2]) { count += 1 }
+        #expect(count == 600)
+    }
+
     @Test func aPacketOfAnyOtherKindIsIgnored() throws {
         let adbd = FakeAdbd(services: [Self.service: { stream in
             try stream.send(ShellPacket(id: 77, data: Data([1, 2, 3])).encoded())
@@ -363,4 +420,11 @@ private final class BackpressuredTransport: AdbTransport, @unchecked Sendable {
         }
         inner.shutdown()
     }
+}
+
+/// A clock that is a second later every time it is read.
+private final class Ticks: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = 0.0
+    func next() -> Double { lock.withLock { value += 1; return value } }
 }

@@ -207,6 +207,12 @@ final class FakeStream: @unchecked Sendable {
         return taken
     }
 
+    /// A message of any kind on this stream, with no acknowledgement awaited, for the traffic that
+    /// a real adbd does not send.
+    func raw(_ command: UInt32, arg1: UInt32? = nil, payload: Data = Data()) throws {
+        try adbd.send(AdbMessage(command: command, arg0: local, arg1: arg1 ?? peer, payload: payload))
+    }
+
     func close() throws {
         guard !closed else { return }
         closed = true
