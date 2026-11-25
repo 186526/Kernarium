@@ -385,15 +385,36 @@ public final class MediaBridgeClient: MediaSource, @unchecked Sendable {
     /// after the wait for the transport's flow control, and not before: until
     /// then its caller may be answered (cancelled, timed out, the stream ended)
     /// or the session it names may stop being the one shown, and then nothing
-    /// is written. The decision is taken by `admitWrite`, under the client's
-    /// lock, by the pipe at that moment.
+    /// is written. The decision is taken twice: here, as the command leaves the
+    /// queue (a command for a session that is no longer shown is refused before
+    /// it can wait for the tool to take the one before it, which a stream of
+    /// the session now shown would pay for), and by `admitWrite`, under the
+    /// client's lock, by the pipe at the moment of hand-over.
     private func transmit(_ frame: Data, id: UInt32, over pipe: any MediaBridgePipe, generation mine: Int) {
+        enum Check {
+            case go
+            /// Its caller has its answer, or the stream is not this one's any more.
+            case gone
+            /// The session it names is not the one shown.
+            case refused
+        }
         // The write counts in the bound until it is over, a blocked one included.
         defer { lock.withLock { queuedWrites -= 1 } }
-        let stillOwed = lock.withLock {
-            generation == mine && self.pipe === pipe && helloAt != nil && commands[id]?.generation == mine
+        let check = lock.withLock { () -> Check in
+            guard generation == mine, self.pipe === pipe, helloAt != nil, let pending = commands[id],
+                  pending.generation == mine
+            else { return .gone }
+            return model.shownPackage == pending.package ? .go : .refused
         }
-        guard stillOwed else { return }
+        switch check {
+        case .gone:
+            return
+        case .refused:
+            complete(id, .noSuchSession)
+            return
+        case .go:
+            break
+        }
         do {
             let handedOver = try pipe.write(frame, ifStillWanted: { [self] in admitWrite(id, over: pipe, generation: mine) })
             if handedOver {

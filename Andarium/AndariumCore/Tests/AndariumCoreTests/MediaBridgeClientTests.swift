@@ -14,6 +14,14 @@ private final class Tally: @unchecked Sendable {
     func bump() { lock.withLock { value += 1 } }
 }
 
+/// The answer of a command, given on another thread.
+private final class Answered: @unchecked Sendable {
+    private let lock = NSLock()
+    private var held: MediaSendResult?
+    var value: MediaSendResult? { lock.withLock { held } }
+    func set(_ result: MediaSendResult?) { lock.withLock { held = result } }
+}
+
 /// Waits, up to a bound, for `condition`.
 private func waitFor(_ what: String = "", _ condition: () -> Bool) -> Bool {
     let deadline = Date(timeIntervalSinceNow: 10)
@@ -911,6 +919,39 @@ struct MediaBridgeClientTests {
         pipe.releaseFlow()
         #expect(try await task.value == .noSuchSession)
         #expect(pipe.written.isEmpty, "a command for a package that was no longer shown was written")
+    }
+
+    @Test func aQueuedCommandForASessionThatStoppedBeingShownIsRefusedBeforeItWaitsForTheTransport() async throws {
+        let rig = Rig()
+        try await rig.goLive()
+        let pipe = rig.pipe
+        let before = rig.changes.count
+        let other = DispatchSemaphore(value: 0)
+        // The first command goes, and the tool has not taken it in when the next is due (the flow is
+        // held). The writer is busy with the first until another session is the one shown, so the
+        // second is still in the queue of writes then.
+        pipe.onWrite { _ in
+            pipe.holdFlow()
+            other.wait()
+            pipe.feed(MediaBridgeGuestFrames.now(playing(serial: 1, package: "org.example.other")))
+            for _ in 0..<400 where rig.changes.count == before {
+                rig.timers.advance(by: 0.25)
+                Thread.sleep(forTimeInterval: 0.005)
+            }
+        }
+        let first = Task { try await rig.client.send(.pause, to: package) }
+        #expect(waitFor { pipe.written.count == 1 })
+        let answer = Answered()
+        Task { answer.set(try? await rig.client.send(.play, to: package)) }
+        try await Task.sleep(for: .milliseconds(100))
+        other.signal()
+        #expect(waitFor { answer.value != nil }, "the second command waited for the transport")
+        #expect(answer.value == .noSuchSession)
+        #expect(pipe.waitingWrites == 0, "the second command reached the wait for the tool's acknowledgement")
+        #expect(pipe.written.count == 1 && !pipe.isClosed)
+        pipe.releaseFlow()
+        rig.client.reset()
+        _ = try await first.value
     }
 
     @Test func anAnswerToACommandWhoseWriteHasNotBeenHandedOverIsNotAnAnswer() async throws {
