@@ -226,7 +226,8 @@ final class AttServer {
         case 0x52:
             return writeCommand(pdu)
         case 0x1e:
-            confirmation()
+            // A confirmation is the opcode alone: one with more after it is no confirmation of anything.
+            if pdu.count == 1 { confirmation() } else { stats.value.attMalformed += 1 }
         case 0x1d:
             // The guest's own server indicates to the peer: absorbed, and confirmed.
             if pdu.count >= 3 { host.attSend([0x1e], kind: .control) }
@@ -490,7 +491,11 @@ final class AttServer {
             cccd[handle] = mode
             respond([0x13])
         case .cccd(let characteristic):
-            guard mode <= 3, let id = table?.entry(characteristic)?.radio else { return fail(0x12, handle, 0x13) }
+            // Only the bits of what the characteristic does: the properties are in its declaration, just before its value.
+            let properties = table?.entry(characteristic - 1)?.value?.first ?? 0
+            guard mode <= 3, mode & 1 == 0 || properties & 0x10 != 0, mode & 2 == 0 || properties & 0x20 != 0,
+                let id = table?.entry(characteristic)?.radio
+            else { return fail(0x12, handle, 0x13) }
             let wanted = mode != 0
             if wanted == notifying.contains(id) {
                 cccd[handle] = mode
@@ -553,8 +558,10 @@ final class AttServer {
     /// A write command: to the radio at once when it can take one, else kept
     /// and the guest's credit held (the guest stops sending at its credits).
     private func writeCommand(_ pdu: [UInt8]) -> Receipt {
-        guard pdu.count >= 3, let table, let entry = table.entry(u16(pdu, 1)), entry.writableWithoutResponse, entry.special == nil,
-            let id = entry.radio
+        // A command is held to the MTU as every other PDU is. One before the table exists names a handle that no
+        // table gave the guest: dropped, and counted, as one for an attribute that takes none.
+        guard pdu.count >= 3, pdu.count <= mtu, let table, let entry = table.entry(u16(pdu, 1)), entry.writableWithoutResponse,
+            entry.special == nil, let id = entry.radio
         else {
             stats.value.writesWithoutResponseDropped += 1
             return .consumed
@@ -584,7 +591,12 @@ final class AttServer {
         while let first = writes.first, host.attCanWriteWithoutResponse {
             writes.removeFirst()
             writeBytes -= first.value.count
-            host.attWrite(first.id, first.value, withResponse: false)
+            // The radio's limit may have fallen while the command waited.
+            if fits(first.value, withResponse: false) {
+                host.attWrite(first.id, first.value, withResponse: false)
+            } else {
+                stats.value.writesWithoutResponseDropped += 1
+            }
             host.attReleaseCredit()
         }
     }

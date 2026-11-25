@@ -411,8 +411,67 @@ struct BluetoothAttServerTests {
         // Enabling again while the radio is already notifying asks nothing of it.
         _ = rig.request(heart.handle, [0x12, 0x0d, 0x00, 0x01, 0x00])
         rig.radio.clearCalls()
-        #expect(rig.request(heart.handle, [0x12, 0x0d, 0x00, 0x03, 0x00]) == [0x13])
+        #expect(rig.request(heart.handle, [0x12, 0x0d, 0x00, 0x01, 0x00]) == [0x13])
         #expect(rig.radio.calls.isEmpty)
+    }
+
+    @Test func aConfigurationTakesOnlyTheBitsOfWhatTheCharacteristicDoes() {
+        let (rig, link, _) = box()
+        // The box's value at 0x12 indicates and does not notify.
+        #expect(rig.request(link.handle, [0x12] + rig.le(Box.indicateCCCD) + [0x01, 0x00]) == error(0x12, Box.indicateCCCD, 0x13))
+        #expect(rig.request(link.handle, [0x12] + rig.le(Box.indicateCCCD) + [0x03, 0x00]) == error(0x12, Box.indicateCCCD, 0x13))
+        #expect(rig.request(link.handle, [0x0a] + rig.le(Box.indicateCCCD)) == [0x0b, 0, 0])
+        #expect(rig.request(link.handle, [0x12] + rig.le(Box.indicateCCCD) + [0x02, 0x00]) == [0x13])
+        // The heart rate value notifies and does not indicate.
+        let rigHeart = BridgeRig()
+        let heart = rigHeart.link(ScriptedPeripheral.heartRate(key: BridgeRig.key(3)))
+        #expect(rigHeart.request(heart.handle, [0x12, 0x0d, 0x00, 0x02, 0x00]) == error(0x12, 0x0d, 0x13))
+        #expect(rigHeart.request(heart.handle, [0x12, 0x0d, 0x00, 0x01, 0x00]) == [0x13])
+    }
+
+    @Test func aConfirmationWithMoreThanTheOpcodeIsMalformedAndConfirmsNothing() {
+        let (rig, link, peripheral) = box()
+        _ = rig.request(link.handle, [0x12] + rig.le(Box.indicateCCCD) + [0x02, 0x00])
+        rig.radio.notify(peripheral.key, service: 0, characteristic: 3, value: [1])
+        rig.radio.notify(peripheral.key, service: 0, characteristic: 3, value: [2])
+        rig.settle()
+        #expect(rig.take(link.handle) == [[0x1d] + rig.le(Box.indicate) + [1]])
+        #expect(rig.att(link.handle, [0x1e, 0x00]).isEmpty)
+        #expect(rig.bridge.counters.attMalformed == 1)
+        // The first indication is still outstanding: the second waits for a proper confirmation.
+        #expect(rig.att(link.handle, [0x1e]) == [[0x1d] + rig.le(Box.indicate) + [2]])
+    }
+
+    @Test func aWriteCommandLongerThanTheMTUIsDroppedLikeAnyOtherPDUThatLong() {
+        let (rig, link, peripheral) = box()
+        discover(rig, link)
+        // The MTU is 23: a command of 23 bytes (20 of value) goes, one of 24 does not.
+        #expect(rig.att(link.handle, [0x52] + rig.le(Box.noResponse) + [UInt8](repeating: 1, count: 20)).isEmpty)
+        #expect(peripheral.received.count == 1)
+        let before = rig.bridge.counters.writesWithoutResponseDropped
+        #expect(rig.att(link.handle, [0x52] + rig.le(Box.noResponse) + [UInt8](repeating: 2, count: 21)).isEmpty)
+        #expect(peripheral.received.count == 1)
+        #expect(rig.bridge.counters.writesWithoutResponseDropped == before + 1)
+        // After the MTU is exchanged, the longer one goes.
+        _ = exchangeMTU(rig, link)
+        #expect(rig.att(link.handle, [0x52] + rig.le(Box.noResponse) + [UInt8](repeating: 3, count: 21)).isEmpty)
+        #expect(peripheral.received.count == 2)
+    }
+
+    @Test func aCommandThatWaitedIsCheckedAgainstWhatTheRadioWritesWhenItIsSent() {
+        let (rig, link, peripheral) = box()
+        discover(rig, link)
+        peripheral.writeBurst = 1
+        // The first goes; the second waits for the radio's ready signal.
+        rig.send(.acl(handleAndFlags: link.handle | 0x2000, data: L2capChannel.frame(channel: 4, payload: [0x52] + rig.le(Box.noResponse) + [1])))
+        rig.send(.acl(handleAndFlags: link.handle | 0x2000, data: L2capChannel.frame(channel: 4, payload: [0x52] + rig.le(Box.noResponse) + [UInt8](repeating: 2, count: 10))))
+        #expect(peripheral.received.count == 1)
+        // The radio's limit fell meanwhile: the command is dropped when it would be sent, and its credit is returned.
+        peripheral.maximumWriteWithoutResponse = 3
+        rig.advance(milliseconds: 50)
+        #expect(peripheral.received.count == 1)
+        #expect(rig.bridge.counters.writesWithoutResponseDropped == 1)
+        #expect(rig.controller.state.creditsInUse == 0)
     }
 
     @Test func anIndicationIsSentOneAtATimeAndWaitsForItsConfirmation() {

@@ -13,6 +13,8 @@ struct BluetoothBridgeBoundsTests {
         let rig = BridgeRig()
         let peripheral = ScriptedPeripheral.box(key: BridgeRig.key(1), name: "Box")
         peripheral.maximumWriteWithoutResponse = 514
+        // The value that fills the output notifies and indicates, as the tests that use it ask.
+        peripheral.services[0].characteristics[3].properties = 0x32
         return (rig, rig.link(peripheral), peripheral)
     }
 
@@ -149,7 +151,7 @@ struct BluetoothBridgeBoundsTests {
     private func bigPeripheral(_ number: UInt8) -> ScriptedPeripheral {
         let characteristics = (0..<250).map { index in
             ScriptedPeripheral.Characteristic(
-                uuid: BluetoothAttServerTests.custom(UInt8(index & 0xff)), properties: 0x1a, value: [UInt8](repeating: UInt8(index & 0xff), count: 512),
+                uuid: BluetoothAttServerTests.custom(UInt8(index & 0xff)), properties: 0x3a, value: [UInt8](repeating: UInt8(index & 0xff), count: 512),
                 descriptors: [.init(uuid: BluetoothUUID(short: 0x2902)), .init(uuid: BluetoothUUID(short: 0x2901), value: [1])])
         }
         let peripheral = ScriptedPeripheral(
