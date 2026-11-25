@@ -904,6 +904,12 @@ struct BackgroundMediaMachine {
     /// route loss that nothing could end, refuse the keep: the guest is paused
     /// with the Pause carried to its quiesce.
     private mutating func leaveForeground(resume: Resume, space: SpaceState, gpuAlreadyHeld: Bool) {
+        // The microphone is closed before anything can wait, on every path of
+        // the edge: a guest that records keeps the host's input, and with it
+        // the audio session, alive behind the screen (iOS does not suspend a
+        // background audio app that is recording), whatever happens to the
+        // guest. The return opens it again (`restoreForegroundMedia`).
+        closeMicrophone()
         var resuming = 0
         if case .resuming(let inFlight, _) = resume { resuming = inFlight }
         // A Pause that the guest still owes while it resumes is carried to the
@@ -921,7 +927,6 @@ struct BackgroundMediaMachine {
                 out.append(.holdGPU)
                 out.append(.flush(wait: true))
                 applyMeasures()
-                closeMicrophone()
                 run = .backgroundMedia(grace: .keeping, resuming: resuming)
                 setMarker(true)
                 // A stream that stopped just now is looked at again when its

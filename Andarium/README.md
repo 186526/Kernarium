@@ -636,11 +636,14 @@ address space holds, so this is a fallback.
   except in the media mode (`BackgroundMode.media`): while an Android app plays
   local media and its sound reaches the host's output (`MediaRule`), the guest
   keeps running with its screen off (the power key, the GPU held, the vCPUs
-  throttled, the page cache trimmed, the microphone closed), its storage is
+  throttled, the page cache trimmed), its storage is
   written back every minute and at a memory warning, and iOS shows the Now
   Playing card and the remote commands (`NowPlayingCenter`) that reach Android's
   session through the media channel (`MediaChannel`). The guest pauses once the
-  media has ended. Nothing else keeps the process running: the `audio`
+  media has ended. The microphone is closed first at every edge, whatever
+  happens to the guest, and opened again on the return: a recording guest would
+  keep iOS's audio session, and the process, alive behind the screen. Nothing
+  else keeps the process running: the `audio`
   background mode of `Config/Info.plist` is the only one, and a guest whose
   sound has no media session behind it (a game) is paused at the edge. The
   output's state comes from the runtime's audio-activity query, and iOS's
