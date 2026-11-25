@@ -64,7 +64,14 @@ public final class BluetoothBridge: HciLinkLayer, BluetoothRadioEvents {
     private var lastOperation: UInt64 = 0
     private var wanted: [HciAddress] = []
     private var guestScanning = false
+    /// The scan the bridge wants (the guest's, or one that only learns a key), and the one the radio was told.
     private var scanState = ScanState.off
+    private var radioScan = ScanState.off
+    /// When the radio's scan was last started, newest last, at most `scanStartsPerSecond` kept: the limit holds
+    /// here, whoever asks for a start (the guest, a connect that learns a key, the radio's power returning).
+    private var scanStarts: [UInt64] = []
+    /// When a start that the limit held can be made.
+    private var scanRetryAt: UInt64?
     private var power = RadioPower.unknown
 
     private var outbox: [() -> Void] = []
@@ -114,7 +121,7 @@ public final class BluetoothBridge: HciLinkLayer, BluetoothRadioEvents {
     /// The time `tick` next has work, or nil: with no link waiting on a discovery,
     /// a radio transaction or an indication, the bridge asks for no wake.
     public var nextDeadline: UInt64? {
-        links.values.compactMap { $0.att.nextDeadline }.min()
+        (links.values.compactMap { $0.att.nextDeadline } + [scanRetryAt].compactMap { $0 }).min()
     }
 
     /// What the bridge holds, by its own count: the peers, each link's queues, table
@@ -305,6 +312,7 @@ public final class BluetoothBridge: HciLinkLayer, BluetoothRadioEvents {
     /// The owner's clock reached `nextDeadline`.
     public func tick() {
         entry {
+            if let due = scanRetryAt, clock() >= due { reconcileScan() }
             for link in Array(links.values) where links[link.handle] === link { link.att.tick() }
         }
     }
@@ -313,12 +321,31 @@ public final class BluetoothBridge: HciLinkLayer, BluetoothRadioEvents {
 
     private func updateRadioScan() {
         let learning = wanted.contains { peers.key(for: $0) == nil }
-        let desired: ScanState = guestScanning ? .full : (learning ? .learning : .off)
-        guard desired != scanState else { return }
-        scanState = desired
-        // Nothing is asked of a radio that has not said it is on: it is told what the guest wants when it does.
-        guard power == .on else { return }
-        radio.setScanning(desired != .off, allowDuplicates: desired == .full)
+        scanState = guestScanning ? .full : (learning ? .learning : .off)
+        reconcileScan()
+    }
+
+    /// Tells the radio what the bridge wants of its scan. Nothing is asked of a radio that has not said it is
+    /// on (it is told when it does), a stop is always made, and a start is made at most
+    /// `scanStartsPerSecond` times a second: a start the limit holds is made by `tick`, if it is still wanted.
+    private func reconcileScan() {
+        scanRetryAt = nil
+        guard power == .on, scanState != radioScan else { return }
+        guard scanState != .off else {
+            radioScan = .off
+            radio.setScanning(false, allowDuplicates: false)
+            return
+        }
+        let now = clock()
+        let window = BluetoothLimits.nanosecondsPerSecond
+        scanStarts.removeAll { now >= $0 && now - $0 >= window }
+        guard scanStarts.count < BluetoothLimits.scanStartsPerSecond else {
+            scanRetryAt = (scanStarts.first ?? now) &+ window
+            return
+        }
+        scanStarts.append(now)
+        radioScan = scanState
+        radio.setScanning(true, allowDuplicates: scanState == .full)
     }
 
     // MARK: The radio
@@ -330,13 +357,15 @@ public final class BluetoothBridge: HciLinkLayer, BluetoothRadioEvents {
             guard before != power else { return }
             if power == .on {
                 // The radio starts again: what the guest still wants is asked of it, each connect once.
-                if scanState != .off { radio.setScanning(true, allowDuplicates: scanState == .full) }
+                reconcileScan()
                 for id in Array(attempts.keys) { issue(id) }
             } else if before == .on {
                 // No radio, no links: they end as a link that timed out does. What the radio held of an attempt
                 // is gone too: a connect it answered is lost (its news, already posted, reports a failure), one it
                 // had not answered is asked again when the power returns.
                 for link in Array(links.values) { end(link, reason: 0x08, tellRadio: false) }
+                radioScan = .off
+                scanRetryAt = nil
                 for id in Array(attempts.keys) {
                     switch attempts[id]?.state {
                     case .connecting: attempts[id]?.operation = nil
@@ -351,9 +380,11 @@ public final class BluetoothBridge: HciLinkLayer, BluetoothRadioEvents {
     public func radioAdvertisement(_ advertisement: Advertisement) {
         radioEvent { [self] in
             stats.value.advertisementsHeard += 1
-            let known = peers.count
+            let known = peers.address(of: advertisement.peer) != nil
             guard let address = peers.hear(advertisement.peer, pinned: { pinnedKeys() }, wanted: wanted) else { return }
-            if peers.count != known, wanted.contains(address) { updateRadioScan() }
+            // A wanted address that has a key now ends a scan that only learned it, also when the table was full
+            // and the newcomer took the place of another peer.
+            if !known, wanted.contains(address) { updateRadioScan() }
             let synthesized = Advertising.synthesize(advertisement)
             stats.value.advertisingFieldsDropped += synthesized.dropped
             let report = HciAdvertisingReport(
