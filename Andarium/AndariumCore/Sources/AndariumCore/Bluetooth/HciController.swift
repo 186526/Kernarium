@@ -58,6 +58,9 @@ public final class HciController: HciLinkEvents {
     /// Until when a peer without an entry in `heldOff` is held off, because an
     /// entry that had not expired was evicted for room.
     var holdOffFloor: UInt64 = 0
+    /// The reports given in the last second. It is the controller's, not the
+    /// state Reset restores, so a Reset or an open does not renew the budget.
+    var rate = HciReportRate()
     var nextHandle: UInt16 = 1
 
     /// `address` is the controller's own, from the guest's identity. `clock` is
@@ -258,7 +261,7 @@ public final class HciController: HciLinkEvents {
     public var memoryUse: Int {
         let table = 64  // a table entry: an address or key and its bookkeeping
         return output.count + reader.pendingByteCount + 4096
-            + state.duplicates.count * table + state.ratePerPeer.count * table
+            + state.duplicates.count * table + rate.perPeer.count * table
             + state.acceptList.count * table + state.lastSeen.count * table + heldOff.count * table
             + state.links.count * 256 + state.returnQueue.count * table
             + (state.pending?.candidates.count ?? 0) * table
@@ -283,8 +286,6 @@ struct HciControllerState {
     var scanFilterPolicy: UInt8 = 0
     var filterDuplicates = false
     var duplicates = HciDuplicateFilter()
-    var rate = HciReportRate()
-    var ratePerPeer: [HciAddress: Int] { rate.perPeer }
     /// Whether the radio is told to scan, and when it was last told to start
     /// (kept across a Reset: the limit is the radio's).
     var radioScanning = false
@@ -373,23 +374,29 @@ struct HciDuplicateFilter {
     }
 }
 
-/// The reports given in the second that began at `windowStart`: in all and
-/// for each peer.
+/// The reports given in the last second, in all and for each peer: a trailing
+/// window, so no second of time has more than `reportsPerSecond` reports or
+/// `reportsPerPeerPerSecond` of one peer. It holds at most `reportsPerSecond`
+/// entries.
 struct HciReportRate {
-    private var windowStart: UInt64?
-    private var total = 0
+    private var admitted: [(time: UInt64, address: HciAddress)] = []
     private(set) var perPeer: [HciAddress: Int] = [:]
 
     mutating func admit(_ address: HciAddress, now: UInt64) -> Bool {
-        let inWindow = windowStart.map { now >= $0 && now - $0 < BluetoothLimits.nanosecondsPerSecond } ?? false
-        if !inWindow {
-            windowStart = now
-            total = 0
-            perPeer.removeAll(keepingCapacity: true)
+        var expired = 0
+        while expired < admitted.count {
+            let time = admitted[expired].time
+            // A time ahead of the clock is not in the past second: it goes too.
+            if time <= now, now - time < BluetoothLimits.nanosecondsPerSecond { break }
+            let peer = admitted[expired].address
+            if let count = perPeer[peer], count > 1 { perPeer[peer] = count - 1 } else { perPeer[peer] = nil }
+            expired += 1
         }
-        guard total < BluetoothLimits.reportsPerSecond, perPeer[address, default: 0] < BluetoothLimits.reportsPerPeerPerSecond
+        if expired > 0 { admitted.removeFirst(expired) }
+        guard admitted.count < BluetoothLimits.reportsPerSecond,
+            perPeer[address, default: 0] < BluetoothLimits.reportsPerPeerPerSecond
         else { return false }
-        total += 1
+        admitted.append((now, address))
         perPeer[address, default: 0] += 1
         return true
     }

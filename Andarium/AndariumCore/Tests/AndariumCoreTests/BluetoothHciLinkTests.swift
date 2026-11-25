@@ -656,6 +656,74 @@ struct BluetoothHciLinkTests {
         #expect(rig.events().count == 100)
     }
 
+    @Test func theReportBudgetsAreTheTrailingSecondNotAFixedWindow() {
+        let rig = rig()
+        scanning(rig)
+        let peer = BluetoothRig.peer(1)
+        rig.controller.linkAdvertisement(report(peer))
+        rig.advance(milliseconds: 950)
+        for _ in 0..<9 { rig.controller.linkAdvertisement(report(peer)) }
+        #expect(rig.events().count == 10)
+        // A second after the first: only that one has left the trailing second, so one more passes.
+        rig.advance(milliseconds: 50)
+        for _ in 0..<10 { rig.controller.linkAdvertisement(report(peer)) }
+        #expect(rig.events().count == 1)
+        rig.advance(milliseconds: 950)
+        for _ in 0..<10 { rig.controller.linkAdvertisement(report(peer)) }
+        #expect(rig.events().count == 9)
+        // The same holds for all peers together: 100 in any second.
+        let other = BluetoothRig.peer(2)
+        rig.advance(milliseconds: 2000)
+        rig.controller.linkAdvertisement(report(other))
+        rig.advance(milliseconds: 999)
+        for number in 3..<102 { rig.controller.linkAdvertisement(report(BluetoothRig.peer(number))) }
+        #expect(rig.events().count == 100)
+        rig.advance(milliseconds: 1)
+        for number in 200..<300 { rig.controller.linkAdvertisement(report(BluetoothRig.peer(number))) }
+        #expect(rig.events().count == 1)
+    }
+
+    @Test func theReportBudgetsSurviveResetOpenAndAClosedStream() {
+        let actions: [(String, (BluetoothRig) -> Void)] = [
+            ("reset", { $0.command(0x0c03) }),
+            ("open", { rig in rig.send(.control(.open, body: [])); _ = rig.events() }),
+            ("reopen", { $0.reopen() }),
+        ]
+        for (name, action) in actions {
+            let rig = rig()
+            scanning(rig)
+            let peer = BluetoothRig.peer(1)
+            for _ in 0..<10 { rig.controller.linkAdvertisement(report(peer)) }
+            #expect(rig.events().count == 10, "\(name)")
+            action(rig)
+            rig.setMasks()
+            scanning(rig)
+            // The radio's start waits for the half second since the last one; the second is not over.
+            rig.advance(milliseconds: 500)
+            rig.controller.linkAdvertisement(report(peer))
+            #expect(rig.events().isEmpty, "\(name)")
+            #expect(rig.controller.counters.reportsDroppedByRate == 1, "\(name)")
+            // A second after the first reports, the budget is there again.
+            rig.advance(milliseconds: 500)
+            rig.controller.linkAdvertisement(report(peer))
+            #expect(rig.events().count == 1, "\(name)")
+        }
+    }
+
+    @Test func aSightingWhileTheRadiosRestartIsDeferredIsNotReported() {
+        let rig = rig()
+        scanning(rig)
+        rig.command(0x200c, [0, 0])
+        rig.command(0x200c, [1, 0])
+        // The guest's scan is on, and the radio's start has not come: what the layer still says is not a report.
+        rig.controller.linkAdvertisement(report(BluetoothRig.peer(1)))
+        #expect(rig.events().isEmpty)
+        #expect(rig.controller.counters.reportsDroppedByRate == 0)
+        rig.advance(milliseconds: 500)
+        rig.controller.linkAdvertisement(report(BluetoothRig.peer(1)))
+        #expect(rig.events().count == 1)
+    }
+
     @Test func reportsAreDroppedWhileTheGuestHasNotReadMuchAndNothingElseIsLost() {
         let rig = rig()
         scanning(rig)

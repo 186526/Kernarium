@@ -39,7 +39,8 @@ extension HciController {
     public func linkAdvertisement(_ report: HciAdvertisingReport) {
         guard ready, violation == nil else { return }
         noteSighting(report.address)
-        guard state.scanEnabled else { return }
+        // A report belongs to the scan the radio runs: not to one whose start is still deferred.
+        guard state.scanEnabled, state.radioScanning else { return }
         if state.scanFilterPolicy == 1, !state.acceptList.contains(report.address) { return }
         guard state.mask.allows(leSubevent: HciEventCode.LE.advertisingReport) else { return }
         deliverReport(type: report.connectable ? 0x00 : 0x03, report: report, data: report.data, scanResponse: false)
@@ -56,7 +57,7 @@ extension HciController {
         }
         let key = HciDuplicateFilter.Key(address: report.address, scanResponse: scanResponse)
         if state.filterDuplicates, state.duplicates.contains(key) { return }
-        guard state.rate.admit(report.address, now: clock()) else {
+        guard rate.admit(report.address, now: clock()) else {
             counters.reportsDroppedByRate += 1
             return
         }

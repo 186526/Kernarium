@@ -68,9 +68,10 @@ public enum BluetoothLimits {
 
     // MARK: Rates
 
-    /// Advertising reports passed to the guest per peer and per second.
+    /// Advertising reports passed to the guest for each peer in any second
+    /// (a trailing window; Reset and open do not renew it).
     public static let reportsPerPeerPerSecond = 10
-    /// Advertising reports passed to the guest per second in all.
+    /// Advertising reports passed to the guest in any second, in all.
     public static let reportsPerSecond = 100
     /// The radio's scan is started at most this many times a second.
     public static let scanStartsPerSecond = 2
