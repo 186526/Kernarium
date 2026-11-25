@@ -518,10 +518,18 @@ stack's profile properties on the same property, in `early-init`: only GATT is
 enabled. Route `p0009` disables the Connected devices and Bluetooth pages and
 their two shortcut aliases in Settings' manifest, and the component override
 `kernarium_bluetooth_settings.xml` of the same directory enables them while the
-packages are scanned, for a boot with the property alone. Nothing writes their
-component state, so none outlives a boot and the first query of each boot sees
-that boot's pages; the pairing, device picker, hearing, audio sharing and media
-output pages, the Bluetooth developer page and the "Pair new device" rows stay
+packages are scanned, for a boot with the property alone. The override is the
+mechanism that makes Settings follow the boot: no boot writes a component
+state, so none outlives a boot and the first query of each boot sees that
+boot's pages. A state that an earlier image stored (an enabled page, or the
+shortcut left disabled) would win over the override, so Settings'
+`BluetoothComponentReset` returns the seven components to the default state on
+`PRE_BOOT_COMPLETED`, which the platform sends each user once, before
+`BOOT_COMPLETED`, when the build fingerprint changes; a user's own choice made
+after the update survives ordinary boots. On that first boot after an update,
+a package query made before the receiver has run can still see the earlier
+state. The pairing, device picker, hearing, audio sharing and media output
+pages, the Bluetooth developer page and the "Pair new device" rows stay
 unavailable. A release names `bluetooth` in its `android.boot_options` only
 when its image carries the HAL, and `verify-target-files.py` checks all of the
 above.

@@ -5,6 +5,8 @@
      Bluetooth has nothing to show there), and SystemConfig applies this file to the packages it
      scans only when it reads this directory, which is for a host that offers Bluetooth: no
      component state is written, so none survives into a boot without the host's controller.
+     Settings' BluetoothComponentReset returns these components to the default state once
+     after an image update, so a state that an earlier image stored does not win over this file.
      The first six are the connected devices, connection preferences, Bluetooth dashboard,
      device details, previously connected and the Bluetooth settings alias; the last is the
      old connected devices shortcut. The pairing, device picker, hearing device and audio
