@@ -623,6 +623,67 @@ struct MediaBridgeAdbTests {
         #expect(ran.count == 1)
     }
 
+    @Test func aCompletionThatClaimsADeadlineAfterItsTimeHonoursTheExpiry() {
+        let clock = Clock()
+        let monitor = SendDeadlineMonitor(now: { clock.value })
+        defer { monitor.stop() }
+        let started = Counter()
+        let ran = Counter()
+        let hold = DispatchSemaphore(value: 0)
+        defer { hold.signal() }
+        // The monitor is busy: the work of an entry that is due holds its thread.
+        _ = monitor.add(after: 0.01) {
+            started.add()
+            hold.wait()
+        }
+        clock.value = 0.02
+        #expect(waitUntil { started.count == 1 })
+        // A deadline of 30 ms, and a completion that comes 90 ms after it was set: the monitor has
+        // not looked at it, but its time was over, and the completion does not take it back.
+        let late = monitor.add(after: 0.03) { ran.add() }
+        clock.value = 0.11
+        #expect(!monitor.remove(late), "a deadline that was over was given back to the caller")
+        #expect(waitUntil { ran.count == 1 }, "the work of a deadline that was over did not run")
+    }
+
+    @Test func aWriteWhoseWaitRanOutStaysTimedOutWhenTheAcknowledgementComesInTheGap() throws {
+        let clock = Clock()
+        let release = DispatchSemaphore(value: 0)
+        let taken = FrameBox()
+        let adbd = FakeAdbd(services: [Self.service: { stream in
+            release.wait()
+            while let chunk = try stream.receive() { taken.add(chunk) }
+        }])
+        defer { adbd.shutdown() }
+        let shell = try AdbInteractiveShell(
+            connection: connect(adbd), command: MediaBridgeProtocol.startCommand(), clock: { clock.value })
+        let reader = Thread { while (try? shell.readStdout()) != nil {} }
+        reader.start()
+        // The first write is not taken in until the service says: its acknowledgement is owed.
+        try shell.writeStdin(Data([1]), wait: .seconds(5))
+        let outcome = Box<String>()
+        let writer = Thread {
+            do {
+                _ = try shell.writeStdin(Data([2]), wait: .seconds(5))
+                outcome.value = "sent"
+            } catch {
+                outcome.value = "\(error)"
+            }
+        }
+        writer.start()
+        Thread.sleep(forTimeInterval: 0.3)
+        #expect(outcome.value == nil, "the write did not wait for the acknowledgement")
+        // The write's time is over, and the acknowledgement comes before the writer looks at the
+        // clock again.
+        clock.value = 10
+        release.signal()
+        #expect(waitUntil { outcome.value != nil })
+        #expect(outcome.value == "\(AdbError.timedOut)", "a wait that had run out went on: \(String(describing: outcome.value))")
+        Thread.sleep(forTimeInterval: 0.2)
+        #expect(taken.frames.count == 1, "the write whose wait had run out was sent")
+        shell.abort()
+    }
+
     @Test func aDeadlineFollowsTheMonitorsClockAndNotADateOfTheCalendar() {
         let clock = Clock()
         let monitor = SendDeadlineMonitor(now: { clock.value })

@@ -202,7 +202,8 @@ public final class AdbInteractiveShell: @unchecked Sendable {
     /// whole of `data` goes (a cut command would corrupt the stream).
     public func writeStdin(_ data: Data, wait: Duration, admit: () -> Bool) throws -> Bool {
         let components = wait.components
-        let deadline = MonotonicDeadline(after: Double(components.seconds) + Double(components.attoseconds) / 1e18)
+        let deadline = MonotonicDeadline(
+            after: Double(components.seconds) + Double(components.attoseconds) / 1e18, now: clock)
         var offset = data.startIndex
         var asked = false
         repeat {
@@ -215,10 +216,15 @@ public final class AdbInteractiveShell: @unchecked Sendable {
             while sent < encoded.endIndex {
                 let stop = min(sent + connection.maxData, encoded.endIndex)
                 try flow.withLock {
+                    var waited = false
                     while awaitingOkay, !ended {
+                        waited = true
                         try deadline.wait(on: flow)
                     }
                     if ended { throw AdbError.streamClosed }
+                    // A wait that ran out stays out when the acknowledgement it waited for
+                    // took the lock before the writer did.
+                    if waited, deadline.remaining <= 0 { throw AdbError.timedOut }
                     awaitingOkay = true
                 }
                 let message = AdbMessage(command: AdbWire.write, arg0: localID, arg1: remoteID, payload: encoded[sent..<stop])
@@ -302,12 +308,14 @@ public final class AdbInteractiveShell: @unchecked Sendable {
 /// neither way.
 struct MonotonicDeadline {
     private let due: Double
+    private let now: @Sendable () -> Double
 
-    init(after seconds: Double) {
-        due = ProcessInfo.processInfo.systemUptime + max(seconds, 0)
+    init(after seconds: Double, now: @escaping @Sendable () -> Double = { ProcessInfo.processInfo.systemUptime }) {
+        self.now = now
+        due = now() + max(seconds, 0)
     }
 
-    var remaining: Double { due - ProcessInfo.processInfo.systemUptime }
+    var remaining: Double { due - now() }
 
     /// Waits on `condition` (locked by the caller) for a signal, or until the
     /// deadline: throws `AdbError.timedOut` once it has passed. The wait is cut
@@ -408,11 +416,21 @@ final class SendDeadlineMonitor: @unchecked Sendable {
     }
 
     /// Takes the entry away: true when it was still the caller's, false when
-    /// the monitor had taken it (its work runs or ran).
+    /// the monitor had taken it (its work runs or ran). An entry whose time was
+    /// over when the caller claims it is the monitor's, whether or not the
+    /// thread has looked at it yet (it may be busy with another's work): its
+    /// work runs here, and the caller is told it lost.
     func remove(_ key: UInt64) -> Bool {
         condition.lock()
-        defer { condition.unlock() }
-        return entries.removeValue(forKey: key) != nil
+        guard let entry = entries.removeValue(forKey: key) else {
+            condition.unlock()
+            return false
+        }
+        let over = entry.due <= now()
+        condition.unlock()
+        guard over else { return true }
+        entry.work()
+        return false
     }
 
     /// Ends the thread, for a monitor of a test.
