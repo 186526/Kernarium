@@ -481,8 +481,9 @@ def main() -> None:
         )
         # What a start of the image can take beyond the ordinary one, as the image
         # itself says: the verifier required the init file that turns the host's
-        # safe-mode argument into Android's safe mode, and the manifest names the
-        # option only because that file is in the image.
+        # safe-mode argument into Android's safe mode and the Bluetooth HAL that init
+        # starts for a host that offers Bluetooth, and the manifest names each option
+        # only because the file that makes the image take it is in the image.
         boot_options = boot_options_of(archive.namelist())
         # The ABIs the image enables, in its own preference order.
         abi_list = [

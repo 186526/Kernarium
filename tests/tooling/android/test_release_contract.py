@@ -679,6 +679,12 @@ def main() -> None:
         manifest["android"]["boot_options"] = ["safe_mode"]
         manifest_path.write_text(json.dumps(manifest))
         verify_release(release_root, android_root, semantic=False)
+        # "bluetooth" is a boot option too (the image carries the HAL for it), alone or with the other.
+        for options in (["bluetooth"], ["safe_mode", "bluetooth"]):
+            manifest["android"]["boot_options"] = options
+            manifest_path.write_text(json.dumps(manifest))
+            verify_release(release_root, android_root, semantic=False)
+        manifest["android"]["boot_options"] = ["safe_mode"]
         del manifest["android"]["abi_list"]
         manifest_path.write_text(json.dumps(manifest))
         verify_release(release_root, android_root, semantic=False)
@@ -686,6 +692,9 @@ def main() -> None:
             ([], "an empty boot option list"),
             ("safe_mode", "a textual boot option list"),
             (["safe_mode", "safe_mode"], "a repeated boot option"),
+            (["bluetooth", "bluetooth"], "a repeated Bluetooth boot option"),
+            (["Bluetooth"], "the Bluetooth boot option with a capital"),
+            (["bluetooth_le"], "a Bluetooth option no verifier knows"),
             (["safe_mode", 7], "a numeric boot option"),
             (["Safe_Mode"], "a boot option with capitals"),
             (["something_new"], "a boot option no verifier knows"),

@@ -1676,6 +1676,10 @@ def verify_target_files_fixtures(verifier: Path) -> None:
             "/(vendor|system/vendor)/bin/hw/android\\.hardware\\.thermal-service\\.andarium"
             "  u:object_r:hal_thermal_default_exec:s0\n"
         )
+        good_bluetooth_label = (
+            "/(vendor|system/vendor)/bin/hw/android\\.hardware\\.bluetooth-service\\.andarium"
+            "  u:object_r:hal_bluetooth_default_exec:s0\n"
+        )
         good_camera_label = (
             "/vendor/bin/hw/android\\.hardware\\.camera\\.provider@2\\.7-service-google-lazy"
             " u:object_r:hal_camera_default_exec:s0\n"
@@ -1691,6 +1695,7 @@ def verify_target_files_fixtures(verifier: Path) -> None:
             + good_vibrator_label
             + good_gnss_label
             + good_thermal_label
+            + good_bluetooth_label
             + good_camera_label
             + good_gamepad_label
         )
@@ -1761,6 +1766,31 @@ def verify_target_files_fixtures(verifier: Path) -> None:
             "    interface aidl android.hardware.thermal.IThermal/default\n"
             "    class hal\n    user nobody\n    group system\n"
         )
+        # The Bluetooth HAL: declared on every device by one vendor fragment, started by init only for a host
+        # that offers Bluetooth; a platform rc sets the stack to GATT alone for the same launch; the two
+        # features are in a directory of their own that SystemConfig reads for that launch.
+        good_bluetooth_manifest = (
+            '<manifest version="1.0" type="device"><hal format="aidl">'
+            "<name>android.hardware.bluetooth</name>"
+            "<fqname>IBluetoothHci/default</fqname></hal></manifest>"
+        )
+        good_bluetooth_rc = (
+            "service vendor.bluetooth-andarium /vendor/bin/hw/android.hardware.bluetooth-service.andarium\n"
+            "    interface aidl android.hardware.bluetooth.IBluetoothHci/default\n"
+            "    class hal\n    user bluetooth\n    group bluetooth\n    disabled\n\n"
+            "on boot && property:ro.boot.kernarium.bluetooth=1\n"
+            "    enable vendor.bluetooth-andarium\n    start vendor.bluetooth-andarium\n"
+        )
+        good_bluetooth_stack_rc = (
+            "on early-init && property:ro.boot.kernarium.bluetooth=1\n"
+            + "".join(f"    setprop {name} {value}\n"
+                      for name, value in tool.BLUETOOTH_STACK_PROPERTIES.items())
+        )
+        bluetooth_rc_path = "VENDOR/etc/init/android.hardware.bluetooth-service.andarium.rc"
+        bluetooth_fragment_path = "VENDOR/etc/vintf/manifest/android.hardware.bluetooth-service.andarium.xml"
+        bluetooth_stack_rc_path = "SYSTEM_EXT/etc/init/kernarium_bluetooth.rc"
+        bluetooth_feature_path = "VENDOR/etc/permissions/kernarium_bluetooth/android.hardware.bluetooth.xml"
+        bluetooth_le_feature_path = "VENDOR/etc/permissions/kernarium_bluetooth/android.hardware.bluetooth_le.xml"
         # The gamepad relay: a daemon that init starts with its class, in a domain of its own.
         good_gamepad_rc = (
             "service kernarium_gamepad /vendor/bin/kernarium_gamepad\n"
@@ -3893,6 +3923,14 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                 archive.writestr("VENDOR/bin/hw/android.hardware.thermal-service.andarium", synthetic_aarch64_elf())
                 archive.writestr(thermal_rc_path, good_thermal_rc)
                 archive.writestr(thermal_fragment_path, good_thermal_manifest)
+                archive.writestr("VENDOR/bin/hw/android.hardware.bluetooth-service.andarium", synthetic_aarch64_elf())
+                archive.writestr(bluetooth_rc_path, good_bluetooth_rc)
+                archive.writestr(bluetooth_fragment_path, good_bluetooth_manifest)
+                archive.writestr(bluetooth_stack_rc_path, good_bluetooth_stack_rc)
+                archive.writestr(bluetooth_feature_path,
+                                 '<permissions><feature name="android.hardware.bluetooth"/></permissions>')
+                archive.writestr(bluetooth_le_feature_path,
+                                 '<permissions><feature name="android.hardware.bluetooth_le"/></permissions>')
                 archive.writestr(display_config_path, good_display_config)
                 archive.writestr(gamepad_binary_path, synthetic_aarch64_elf())
                 archive.writestr(gamepad_rc_path, good_gamepad_rc)
@@ -3948,11 +3986,6 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                     "<permissions>"
                     + "".join(f'<feature name="{name}"/>' for name in advertised_features)
                     + "</permissions>",
-                )
-                archive.writestr(
-                    "VENDOR/etc/permissions/bluetooth_excluded_hardware.xml",
-                    '<permissions><unavailable-feature '
-                    'name="android.hardware.bluetooth"/></permissions>',
                 )
                 archive.writestr(
                     "RECOVERY/RAMDISK/system/bin/recovery", b"recovery"
@@ -4198,6 +4231,10 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                                else b"ro.boot.kernarium.compass\x00")
                             + (b"" if services_jar_variant == "no-compass-directory-marker"
                                else b"kernarium_compass\x00")
+                            + (b"" if services_jar_variant == "no-bluetooth-marker"
+                               else b"ro.boot.kernarium.bluetooth\x00")
+                            + (b"" if services_jar_variant == "no-bluetooth-directory-marker"
+                               else b"kernarium_bluetooth\x00")
                             + (b"" if services_jar_variant == "no-sensor-reminder-marker"
                                else b"kernarium: no reminder for a camera that the hardware toggle blocks (\x00")
                         )
@@ -6649,6 +6686,178 @@ def verify_target_files_fixtures(verifier: Path) -> None:
             ("thermal-label", {"entries": {"VENDOR/etc/selinux/vendor_file_contexts":
                 good_video_contexts.replace("hal_thermal_default_exec", "vendor_file").encode()}},
              "hal_thermal_default_exec label"),
+            ("missing-bluetooth-service", {"entries": {
+                "VENDOR/bin/hw/android.hardware.bluetooth-service.andarium": None}},
+             "required entries are missing"),
+            ("missing-bluetooth-rc", {"entries": {bluetooth_rc_path: None}}, "required entries are missing"),
+            ("missing-bluetooth-fragment", {"entries": {bluetooth_fragment_path: None}},
+             "required entries are missing"),
+            ("missing-bluetooth-stack-rc", {"entries": {bluetooth_stack_rc_path: None}},
+             "required entries are missing"),
+            ("missing-bluetooth-feature", {"entries": {bluetooth_feature_path: None}},
+             "required entries are missing"),
+            ("missing-bluetooth-le-feature", {"entries": {bluetooth_le_feature_path: None}},
+             "required entries are missing"),
+            # The inherited product's unavailable-feature file would cancel the features of the directory.
+            ("bluetooth-excluded-hardware-file", {"entries": {
+                "VENDOR/etc/permissions/bluetooth_excluded_hardware.xml": b'<permissions><unavailable-feature name="android.hardware.bluetooth"/></permissions>'}},
+             "nonstatic image or metadata is forbidden"),
+            ("bluetooth-unavailable-feature-elsewhere", {"entries": {
+                "VENDOR/etc/permissions/other_hardware.xml": b'<permissions><unavailable-feature name="android.hardware.bluetooth"/></permissions>'}},
+             "takes the Bluetooth feature android.hardware.bluetooth away"),
+            ("bluetooth-feature-in-another-permission-file", {"entries": {
+                "VENDOR/etc/permissions/other_hardware.xml":
+                    b'<permissions><feature name="android.hardware.bluetooth_le"/></permissions>'}},
+             "declared outside VENDOR/etc/permissions/kernarium_bluetooth"),
+            ("bluetooth-feature-file-in-its_old_place", {"entries": {
+                "VENDOR/etc/permissions/android.hardware.bluetooth_le.xml":
+                    b'<permissions><feature name="android.hardware.bluetooth_le"/></permissions>'}},
+             "absent hardware feature declaration is forbidden"),
+            ("bluetooth-feature-in-a-sysconfig-file", {"entries": {
+                "VENDOR/etc/sysconfig/bluetooth.xml":
+                    b'<config><feature name="android.hardware.bluetooth"/></config>'}},
+             "declared or taken away in the sysconfig file"),
+            ("bluetooth-unavailable-feature-in-a-sysconfig-file", {"entries": {
+                "SYSTEM/etc/sysconfig/bluetooth.xml":
+                    b'<config><unavailable-feature name="android.hardware.bluetooth_le"/></config>'}},
+             "declared or taken away in the sysconfig file"),
+            ("bluetooth-directory-with-another-file", {"entries": {
+                "VENDOR/etc/permissions/kernarium_bluetooth/other.xml": b"<permissions/>"}},
+             "holds the two Bluetooth features alone"),
+            ("bluetooth-feature-file-without-its-feature", {"entries": {
+                bluetooth_feature_path: b"<permissions/>"}},
+             "is not one <feature"),
+            ("bluetooth-feature-file-with-a-version", {"entries": {
+                bluetooth_le_feature_path:
+                    b'<permissions><feature name="android.hardware.bluetooth_le" version="1"/></permissions>'}},
+             "is not one <feature"),
+            ("bluetooth-feature-file-with-another-element", {"entries": {
+                bluetooth_feature_path:
+                    b'<permissions><feature name="android.hardware.bluetooth"/>'
+                    b'<allow-in-power-save package="com.example"/></permissions>'}},
+             "is not one <feature"),
+            ("bluetooth-feature-file-with-the-wrong-root", {"entries": {
+                bluetooth_le_feature_path:
+                    b'<config><feature name="android.hardware.bluetooth_le"/></config>'}},
+             "is not one <feature"),
+            ("bluetooth-feature-file-with-the-wrong-feature", {"entries": {
+                bluetooth_feature_path:
+                    b'<permissions><feature name="android.hardware.bluetooth_le"/></permissions>'}},
+             "declared outside VENDOR/etc/permissions/kernarium_bluetooth"),
+            ("bluetooth-feature-file-that-takes-it-away", {"entries": {
+                bluetooth_feature_path: b'<permissions><unavailable-feature name="android.hardware.bluetooth"/></permissions>'}},
+             "takes the Bluetooth feature android.hardware.bluetooth away"),
+            ("bluetooth-in-the-vendor-manifest", {"entries": {
+                "VENDOR/etc/vintf/manifest.xml": good_bluetooth_manifest.encode()}},
+             "declares android.hardware.bluetooth: only"),
+            ("bluetooth-audio-in-a-fragment", {"entries": {
+                "VENDOR/etc/vintf/manifest/android.hardware.bluetooth.audio.xml": good_bluetooth_manifest.replace(
+                    "android.hardware.bluetooth<", "android.hardware.bluetooth.audio<").encode()}},
+             "declares android.hardware.bluetooth.audio: only"),
+            ("bluetooth-in-the-plain-odm-manifest", {"entries": {
+                "ODM/etc/vintf/manifest.xml": good_bluetooth_manifest.encode()}},
+             "declares android.hardware.bluetooth: only"),
+            ("cuttlefish-bluetooth-apex", {"entries": {
+                "VENDOR/apex/com.google.cf.bt.apex": b"apex"}},
+             "nonstatic image or metadata is forbidden"),
+            ("bluetooth-fragment-version-2", {"entries": {
+                bluetooth_fragment_path: good_bluetooth_manifest.replace(
+                    "<name>android.hardware.bluetooth</name>",
+                    "<name>android.hardware.bluetooth</name><version>2</version>").encode()}},
+             "must declare exactly the AIDL IBluetoothHci/default at version 1"),
+            ("bluetooth-fragment-with-a-second-hal", {"entries": {
+                bluetooth_fragment_path: good_bluetooth_manifest.replace(
+                    "</manifest>", '<hal format="aidl"><name>android.hardware.light</name>'
+                    "<version>2</version><fqname>ILights/default</fqname></hal></manifest>").encode()}},
+             "must declare exactly the AIDL IBluetoothHci/default at version 1"),
+            ("bluetooth-fragment-other-instance", {"entries": {
+                bluetooth_fragment_path: good_bluetooth_manifest.replace(
+                    "IBluetoothHci/default", "IBluetoothHci/other").encode()}},
+             "must declare exactly the AIDL IBluetoothHci/default at version 1"),
+            ("bluetooth-service-not-disabled", {"entries": {
+                bluetooth_rc_path: good_bluetooth_rc.replace("    disabled\n", "").encode()}},
+             "must carry 'disabled'"),
+            ("bluetooth-service-oneshot", {"entries": {
+                bluetooth_rc_path: good_bluetooth_rc.replace("    disabled\n", "    disabled\n    oneshot\n").encode()}},
+             "neither oneshot nor critical"),
+            ("bluetooth-service-critical", {"entries": {
+                bluetooth_rc_path: good_bluetooth_rc.replace("    disabled\n", "    disabled\n    critical\n").encode()}},
+             "neither oneshot nor critical"),
+            ("bluetooth-service-without-trigger", {"entries": {
+                bluetooth_rc_path: good_bluetooth_rc.split("\non boot")[0].encode()}},
+             "has no trigger but"),
+            ("bluetooth-service-on-the-wrong-property", {"entries": {
+                bluetooth_rc_path: good_bluetooth_rc.replace(
+                    "ro.boot.kernarium.bluetooth=1", "ro.boot.kernarium.bluetooth=0").encode()}},
+             "has no trigger but"),
+            ("bluetooth-service-with-a-second-trigger", {"entries": {
+                bluetooth_rc_path: (good_bluetooth_rc + "\non boot\n    start vendor.bluetooth-andarium\n").encode()}},
+             "has no trigger but"),
+            ("bluetooth-service-triggered-without-enable", {"entries": {
+                bluetooth_rc_path: good_bluetooth_rc.replace("    enable vendor.bluetooth-andarium\n", "").encode()}},
+             "must enable and start"),
+            ("bluetooth-service-with-another-command", {"entries": {
+                bluetooth_rc_path: (good_bluetooth_rc + "    setprop bluetooth.profile.gatt.enabled true\n").encode()}},
+             "must enable and start"),
+            ("bluetooth-service-without-interface", {"entries": {
+                bluetooth_rc_path: good_bluetooth_rc.replace(
+                    "    interface aidl android.hardware.bluetooth.IBluetoothHci/default\n", "").encode()}},
+             "must carry 'interface aidl"),
+            ("bluetooth-service-wrong-user", {"entries": {
+                bluetooth_rc_path: good_bluetooth_rc.replace("user bluetooth", "user root").encode()}},
+             "must carry 'user bluetooth'"),
+            ("bluetooth-service-wrong-group", {"entries": {
+                bluetooth_rc_path: good_bluetooth_rc.replace("group bluetooth", "group root").encode()}},
+             "must carry 'group bluetooth'"),
+            ("bluetooth-service-wrong-binary", {"entries": {
+                bluetooth_rc_path: good_bluetooth_rc.replace(
+                    "android.hardware.bluetooth-service.andarium",
+                    "android.hardware.bluetooth-service.default").encode()}},
+             "must define one service that runs the Andarium Bluetooth HAL"),
+            ("bluetooth-label", {"entries": {"VENDOR/etc/selinux/vendor_file_contexts":
+                good_video_contexts.replace("hal_bluetooth_default_exec", "vendor_file").encode()}},
+             "hal_bluetooth_default_exec label"),
+            ("bluetooth-stack-rc-on-the-wrong-trigger", {"entries": {
+                bluetooth_stack_rc_path: good_bluetooth_stack_rc.replace("early-init", "boot").encode()}},
+             "must be one 'on early-init && property:ro.boot.kernarium.bluetooth=1' action"),
+            ("bluetooth-stack-rc-without-trigger", {"entries": {
+                bluetooth_stack_rc_path: good_bluetooth_stack_rc.split("\n", 1)[1].encode()}},
+             "must be one 'on early-init && property:ro.boot.kernarium.bluetooth=1' action"),
+            ("bluetooth-stack-rc-leaves-a-profile-on", {"entries": {
+                bluetooth_stack_rc_path: good_bluetooth_stack_rc.replace(
+                    "bluetooth.profile.a2dp.source.enabled false", "bluetooth.profile.a2dp.source.enabled true"
+                ).encode()}},
+             "must set exactly GATT on, every other profile off"),
+            ("bluetooth-stack-rc-forgets-a-profile", {"entries": {
+                bluetooth_stack_rc_path: good_bluetooth_stack_rc.replace(
+                    "    setprop bluetooth.profile.hid.host.enabled false\n", "").encode()}},
+             "must set exactly GATT on, every other profile off"),
+            ("bluetooth-stack-rc-turns-gatt-off", {"entries": {
+                bluetooth_stack_rc_path: good_bluetooth_stack_rc.replace(
+                    "bluetooth.profile.gatt.enabled true", "bluetooth.profile.gatt.enabled false").encode()}},
+             "must set exactly GATT on, every other profile off"),
+            ("bluetooth-stack-rc-keeps-vendor-commands", {"entries": {
+                bluetooth_stack_rc_path: good_bluetooth_stack_rc.replace(
+                    "bluetooth.ble.vnd.included false", "bluetooth.ble.vnd.included true").encode()}},
+             "must set exactly GATT on, every other profile off"),
+            ("bluetooth-stack-rc-sets-another-property", {"entries": {
+                bluetooth_stack_rc_path: (good_bluetooth_stack_rc + "    setprop persist.example 1\n").encode()}},
+             "must set exactly GATT on, every other profile off"),
+            ("bluetooth-stack-rc-with-another-command", {"entries": {
+                bluetooth_stack_rc_path: (good_bluetooth_stack_rc + "    start example\n").encode()}},
+             "has a command that is not one setprop"),
+            ("bluetooth-stack-rc-sets-a-property-twice", {"entries": {
+                bluetooth_stack_rc_path: (
+                    good_bluetooth_stack_rc + "    setprop bluetooth.profile.gatt.enabled true\n").encode()}},
+             "has a command that is not one setprop"),
+            ("init-sets-the-bluetooth-property", {"entries": {
+                "SYSTEM/etc/init/early-bluetooth.rc":
+                    b"on early-init\n    setprop ro.boot.kernarium.bluetooth 1\n"}},
+             "early-bluetooth.rc sets ro.boot.kernarium.bluetooth"),
+            ("services-jar-without-the-bluetooth-property", {"services_jar_variant": "no-bluetooth-marker"},
+             "lacks the SystemConfig topic that reads the Bluetooth features for a host that offers Bluetooth"),
+            ("services-jar-without-the-bluetooth-directory", {"services_jar_variant": "no-bluetooth-directory-marker"},
+             "lacks the directory that SystemConfig topic reads"),
             ("display-config-in-the-product-partition", {"entries": {
                 "PRODUCT/etc/displayconfig/default.xml": good_display_config.encode()}},
              "would hide VENDOR/etc/displayconfig/default.xml"),
@@ -10433,6 +10642,8 @@ def verify_package_assertions(android_root: Path) -> None:
         "android.hardware.sensors-service.multihal",
         "android.hardware.sensors@2.1-impl.andarium",
         "android.hardware.thermal-service.andarium",
+        "android.hardware.bluetooth-service.andarium",
+        "kernarium_bluetooth.rc",
         "kernarium_gamepad",
         "com.android.hardware.cas",
         "libclearkeycasplugin",
@@ -10496,8 +10707,8 @@ def verify_safe_mode(android_root: Path) -> None:
             fail(f"{path.relative_to(android_root)} sets ro.sys.safemode, which only kernarium_safe_mode.rc may")
     # The manifest names the option the image takes through this file.
     common = load_tool(android_root / "tools/release_common.py")
-    if common.BOOT_OPTION_ENTRIES != {"safe_mode": verifier.SAFE_MODE_RC}:
-        fail("release_common names a safe_mode boot option for another file than the verifier requires")
+    if common.BOOT_OPTION_ENTRIES != {"safe_mode": verifier.SAFE_MODE_RC, "bluetooth": verifier.BLUETOOTH_BINARY}:
+        fail("release_common names a boot option for another file than the verifier requires")
 
 
 def verify_keyboard_default(android_root: Path) -> None:

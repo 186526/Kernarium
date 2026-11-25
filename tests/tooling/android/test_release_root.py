@@ -802,12 +802,22 @@ class ProducerTests(unittest.TestCase):
         carried = ["SYSTEM/build.prop", "SYSTEM_EXT/etc/init/kernarium_safe_mode.rc"]
         self.assertEqual(release_common.boot_options_of(carried), ["safe_mode"])
         self.assertEqual(release_common.boot_options_of(iter(carried)), ["safe_mode"])
+        # The Bluetooth HAL's binary is what makes an image take the "bluetooth" option, on its own or
+        # beside the other.
+        hal = "VENDOR/bin/hw/android.hardware.bluetooth-service.andarium"
+        self.assertEqual(release_common.boot_options_of(["SYSTEM/build.prop", hal]), ["bluetooth"])
+        self.assertEqual(release_common.boot_options_of([*carried, hal]), ["safe_mode", "bluetooth"])
         # An image without the file claims nothing, whatever else it holds: the key is then left out.
         for entries in ([], ["SYSTEM/build.prop"], ["SYSTEM/etc/init/kernarium_safe_mode.rc"],
-                        ["VENDOR/etc/init/kernarium_safe_mode.rc", "SYSTEM_EXT/etc/init/kernarium_safe_mode.rc/"]):
+                        ["VENDOR/etc/init/kernarium_safe_mode.rc", "SYSTEM_EXT/etc/init/kernarium_safe_mode.rc/"],
+                        ["VENDOR/etc/init/android.hardware.bluetooth-service.andarium.rc",
+                         "VENDOR/bin/android.hardware.bluetooth-service.andarium",
+                         "VENDOR/bin/hw/android.hardware.bluetooth-service.andarium/"]):
             self.assertEqual(release_common.boot_options_of(entries), [], entries)
         self.assertEqual(
-            release_common.BOOT_OPTION_ENTRIES, {"safe_mode": "SYSTEM_EXT/etc/init/kernarium_safe_mode.rc"})
+            release_common.BOOT_OPTION_ENTRIES,
+            {"safe_mode": "SYSTEM_EXT/etc/init/kernarium_safe_mode.rc",
+             "bluetooth": "VENDOR/bin/hw/android.hardware.bluetooth-service.andarium"})
 
     def test_the_publisher_needs_root_files_or_an_explicit_choice_not_to(self) -> None:
         base = [
