@@ -2432,6 +2432,55 @@ void theUnexpiredTimeOfAPeriodIsNotCountedAgainAfterAStopOrAHold()
     }
 }
 
+/* Time shorter than a frame is carried, not dropped: a guest that stops and
+ * starts the stream, or hands in a period of one frame, at intervals shorter
+ * than a frame of the output's time cannot postpone the minute without bound.
+ * Both begin ten milliseconds, 480 frames, short of it. */
+void idleTimeShorterThanAFrameIsNeverLost()
+{
+    const auto nearTheMinute = [](Fixture& fixture,
+                                   const protocol::PcmSetParameters& chosen) {
+        prepareStream(fixture, chosen);
+        command(fixture, protocol::Request::pcmStart);
+        runFor(fixture, 59s + 990ms);
+    };
+    {
+        // Ten microseconds are 0.48 of a frame.
+        const auto background = std::make_shared<uml::audio::AudioBackground>();
+        Heard heard(*background);
+        Fixture fixture(background);
+        nearTheMinute(fixture, parameters());
+        for (int cycle = 0; cycle < 999; ++cycle) {
+            fixture.clock->time += 10us;
+            command(fixture, protocol::Request::pcmStop);
+            command(fixture, protocol::Request::pcmStart);
+        }
+        require(silenceEvents(heard).empty());
+        fixture.clock->time += 10us;
+        command(fixture, protocol::Request::pcmStop);
+        require(silenceEvents(heard) == std::vector {ActivityEvent::silent});
+    }
+    {
+        // A period of one frame every 100 microseconds is 4.8 frames of the
+        // stream's time, one of them given.
+        auto chosen = parameters();
+        chosen.periodBytes = protocol::frameBytes;
+        chosen.bufferBytes = 4 * protocol::frameBytes;
+        const auto background = std::make_shared<uml::audio::AudioBackground>();
+        Heard heard(*background);
+        Fixture fixture(background);
+        nearTheMinute(fixture, chosen);
+        for (int cycle = 0; cycle < 99; ++cycle) {
+            fixture.clock->time += 100us;
+            play(fixture, chosen.periodBytes, 0);
+        }
+        require(silenceEvents(heard).empty());
+        fixture.clock->time += 100us;
+        play(fixture, chosen.periodBytes, 0);
+        require(silenceEvents(heard) == std::vector {ActivityEvent::silent});
+    }
+}
+
 /* A stream that was started and is handed no period reaches SILENT a minute
  * after the start, on the host's clock, in every mode of the output; the one
  * deadline the device asks of the clock is that minute's end. */
@@ -2927,6 +2976,7 @@ int main()
     RUN(aRunningStreamThatIsGivenNothingReachesSilentAtTheMinute);
     RUN(aHoldCountsTheTimeBeforeItAndNotTheHeldTime);
     RUN(theUnexpiredTimeOfAPeriodIsNotCountedAgainAfterAStopOrAHold);
+    RUN(idleTimeShorterThanAFrameIsNeverLost);
     RUN(anAudiblePeriodAfterTheDrainedSilencePublishesSoundOnce);
     RUN(stopAndStartCyclesCannotPostponeTheDrain);
     RUN(aPreparedStreamCannotPostponeTheDrain);

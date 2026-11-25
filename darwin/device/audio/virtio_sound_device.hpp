@@ -134,6 +134,8 @@ private:
     // Counts into the silence the host's time in which the running stream was
     // given nothing, from the last time it was counted to `now`.
     void settleIdle(ClockTime now) noexcept;
+    // One span of that time in frames; less than a frame is carried over.
+    void countIdle(std::chrono::nanoseconds span) noexcept;
     // When the running stream's idle time reaches the minute, if it is given
     // nothing more; none while it does not run or the output is silent.
     [[nodiscard]] std::optional<ClockTime> silenceDeadline() const noexcept;
@@ -156,6 +158,9 @@ private:
     // given nothing, across the streams it ran. Only a device reset clears
     // them.
     std::uint64_t silentFrames_ {};
+    // The part of a frame the idle time counted so far holds beyond the whole
+    // frames, in a billionth of a frame.
+    std::uint64_t idleCarry_ {};
     // The running stream's idle time, on the host's clock: the time the
     // periods the guest gave it cover (up to its buffer's worth ahead of now)
     // ends at `fedUntil_`, and the time up to `settledAt_` is counted. The

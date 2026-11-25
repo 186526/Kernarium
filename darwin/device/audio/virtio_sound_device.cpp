@@ -93,24 +93,9 @@ using uml::virtio::toBytes;
     return true;
 }
 
-/* The frames of the output's rate that `time` holds, rounded down. */
-[[nodiscard]] std::uint64_t framesOfTime(std::chrono::nanoseconds time) noexcept
-{
-    constexpr std::int64_t second = 1'000'000'000;
-    const auto count = std::max<std::int64_t>(time.count(), 0);
-    return static_cast<std::uint64_t>(count / second) * protocol::sampleRate +
-        static_cast<std::uint64_t>(count % second) * protocol::sampleRate /
-        static_cast<std::uint64_t>(second);
-}
-
-/* The time `frames` frames take at the output's rate, rounded down or up. */
-[[nodiscard]] std::chrono::nanoseconds timeOfFrames(
-    std::uint64_t frames, bool roundUp) noexcept
-{
-    return std::chrono::nanoseconds(static_cast<std::int64_t>(
-        (frames * 1'000'000'000ULL + (roundUp ? protocol::sampleRate - 1 : 0)) /
-        protocol::sampleRate));
-}
+/* The idle count is exact: a span of time is that many nanoseconds times the
+ * output's rate in units, and a frame is a billion of them. */
+constexpr std::uint64_t unitsPerFrame = 1'000'000'000;
 
 // The shortest wait the clock is asked for. A guest that chooses periods
 // shorter than this is served in batches rather than woken for each one.
@@ -285,18 +270,24 @@ void VirtioSoundDevice::settleIdle(ClockTime now) noexcept
         return;
     }
     const auto from = std::max(settledAt_, fedUntil_);
-    if (now <= from) {
-        // Covered by the given periods: the time is accounted for, and a
-        // hold that begins here starts from this moment.
-        settledAt_ = std::max(settledAt_, now);
+    // Covered by the given periods, or counted below: the time is accounted
+    // for, and a hold that begins here starts from this moment.
+    settledAt_ = std::max(settledAt_, now);
+    if (now <= from)
         return;
-    }
-    // More than the minute saturates any count; the rest is dropped, and what
-    // is less than a frame stays for the next count.
-    const auto idle = framesOfTime(now - from);
-    const auto frames = std::min<std::uint64_t>(idle, silenceFrames);
-    settledAt_ = idle >= silenceFrames ? now : from + timeOfFrames(frames, false);
-    applySilence(true, frames);
+    countIdle(std::chrono::duration_cast<std::chrono::nanoseconds>(now - from));
+}
+
+/* Counts a span of idle time in frames. What is less than a frame is carried
+ * to the next count, so that no pattern of short spans loses any time. More
+ * than the minute saturates the count, and the rest is dropped. */
+void VirtioSoundDevice::countIdle(std::chrono::nanoseconds span) noexcept
+{
+    span = std::min(span, std::chrono::nanoseconds(std::chrono::minutes(2)));
+    const auto units = idleCarry_ +
+        static_cast<std::uint64_t>(span.count()) * protocol::sampleRate;
+    idleCarry_ = units % unitsPerFrame;
+    applySilence(true, units / unitsPerFrame);
 }
 
 std::optional<ClockTime> VirtioSoundDevice::silenceDeadline() const noexcept
@@ -307,8 +298,12 @@ std::optional<ClockTime> VirtioSoundDevice::silenceDeadline() const noexcept
     }
     const auto remaining =
         silenceFrames > silentFrames_ ? silenceFrames - silentFrames_ : 0;
+    const auto missing = remaining * unitsPerFrame;
+    const auto units = missing > idleCarry_ ? missing - idleCarry_ : 0;
     // Rounded up, so that a wake on the deadline finds all of it past.
-    return std::max(settledAt_, fedUntil_) + timeOfFrames(remaining, true);
+    return std::max(settledAt_, fedUntil_) +
+        std::chrono::nanoseconds(static_cast<std::int64_t>(
+            (units + protocol::sampleRate - 1) / protocol::sampleRate));
 }
 
 /* A period handed in while the stream only prepared is folded as the running
@@ -652,6 +647,7 @@ void VirtioSoundDevice::reset() noexcept
     const bool live = running || state_ == StreamState::prepared ||
         state_ == StreamState::stopped;
     silentFrames_ = 0;
+    idleCarry_ = 0;
     coverLeft_ = {};
     dropPreparedPeriods();
     if (background_) {
