@@ -424,6 +424,75 @@ struct BluetoothHciLinkTests {
         #expect(rig.controller.nextDeadline == nil)
     }
 
+    @Test func aRetryThatIsDueTakesBackTheSlotThatPassedToAnotherCandidate() {
+        let rig = rig()
+        let peers = (1...9).map { BluetoothRig.peer($0) }
+        for peer in peers {
+            rig.command(0x2011, BluetoothRig.acceptEntry(peer))
+            rig.link.knownPeers.insert(peer)
+        }
+        rig.command(0x200d, BluetoothRig.createConnection(peer: BluetoothRig.peer(99), policy: 1))
+        #expect(asked(rig) == Array(peers.prefix(8)))
+        let a = peers[0], ninth = peers[8]
+        func activeCount() -> Int { rig.controller.state.pending?.candidates.filter { $0.state == .active }.count ?? 0 }
+        // A fails and its slot passes to the ninth: eight attempts are pending, the other seven never end.
+        rig.link.clearCalls()
+        rig.connectFailed(a)
+        #expect(rig.layerCalls == [.connect(ninth, known: true)])
+        #expect(activeCount() == 8)
+        let failedAt = rig.now
+        #expect(rig.controller.nextDeadline == failedAt + 1000 * BluetoothLimits.nanosecondsPerMillisecond)
+        rig.link.clearCalls()
+        rig.advance(milliseconds: 999)
+        #expect(rig.layerCalls.isEmpty)
+        // At its second A is asked again: the slot that passed comes back, and the ninth waits for the next free one.
+        rig.advance(milliseconds: 1)
+        #expect(rig.layerCalls == [.cancelConnect(ninth), .connect(a, known: true)])
+        #expect(activeCount() == 8)
+        #expect(rig.controller.state.pending?.candidates.first { $0.address == ninth }?.state == .untried)
+        #expect(rig.controller.state.pending?.candidates.first { $0.address == ninth }?.failures == 0)
+        // A fails again: the slot passes again, and A's second retry takes it back two seconds later.
+        rig.link.clearCalls()
+        rig.connectFailed(a)
+        #expect(rig.layerCalls == [.connect(ninth, known: true)])
+        rig.link.clearCalls()
+        rig.advance(milliseconds: 1999)
+        #expect(rig.layerCalls.isEmpty)
+        rig.advance(milliseconds: 1)
+        #expect(rig.layerCalls == [.cancelConnect(ninth), .connect(a, known: true)])
+        // The third failure ends the procedure naming A, and nothing waits for a timer.
+        rig.link.clearCalls()
+        rig.connectFailed(a)
+        let events = rig.events()
+        #expect(events.count == 1 && events[0].parameters[1] == 0x3e)
+        #expect(Array(events[0].parameters[6..<12]) == a.bytes)
+        #expect(rig.controller.nextDeadline == nil)
+        #expect(rig.controller.state.pending == nil)
+    }
+
+    @Test func aRetryThatIsDueWaitsForAFreeSlotWhenEveryOtherAttemptIsARetryToo() {
+        let rig = rig()
+        let peers = (1...9).map { BluetoothRig.peer($0) }
+        for peer in peers {
+            rig.command(0x2011, BluetoothRig.acceptEntry(peer))
+            rig.link.knownPeers.insert(peer)
+        }
+        rig.command(0x200d, BluetoothRig.createConnection(peer: BluetoothRig.peer(99), policy: 1))
+        // Peers 1-8 each fail once, and each retry takes its slot back from the ninth, then from one that was a retry.
+        for peer in peers.prefix(8) { rig.connectFailed(peer) }
+        #expect(rig.link.calls.filter { if case .connect(peers[8], _) = $0 { return true } else { return false } }.count >= 1)
+        rig.link.clearCalls()
+        rig.advance(milliseconds: 1000)
+        let active = rig.controller.state.pending?.candidates.filter { $0.state == .active } ?? []
+        #expect(active.count == BluetoothLimits.pendingConnects)
+        #expect(active.allSatisfy { $0.address != peers[8] })
+        #expect(asked(rig).count == 8 && Set(asked(rig)).count == 8)
+        // Nothing can be done while every attempt is a retry: the ninth is asked when one of them ends.
+        rig.link.clearCalls()
+        rig.connectFailed(peers[0])
+        #expect(asked(rig) == [peers[8]])
+    }
+
     @Test func aRetryIsANewAttemptAndTheFirstAttemptsLateResultIsInert() {
         let rig = rig()
         let peer = BluetoothRig.peer(1)

@@ -179,12 +179,26 @@ extension HciController {
     /// is one: fewer than `links` links and than `pendingConnects` radio connects.
     /// The candidates are chosen as of now, in the order of now (what was heard
     /// since the procedure began, and the entries whose links ended, count).
+    ///
+    /// The slot of a candidate that failed passes to the next in line, and comes
+    /// back for its retry: with every slot taken, the retry that is due ends the
+    /// radio connect of the last candidate in line that never failed, which waits
+    /// for the next free slot (its attempt is cancelled, not failed). So a retry
+    /// is made when it is due, with at most `pendingConnects` radio connects.
     func fillSlots() {
         refreshCandidates()
         while violation == nil, let pending = state.pending, state.links.count < BluetoothLimits.links,
-            activeCandidates < BluetoothLimits.pendingConnects,
             let next = pending.candidates.filter({ $0.state == .untried }).min(by: isAskedBefore)
         {
+            if activeCandidates >= BluetoothLimits.pendingConnects {
+                guard next.failures > 0,
+                    let lent = pending.candidates.filter({ $0.state == .active && $0.failures == 0 }).max(by: isAskedBefore),
+                    let attempt = lent.attempt
+                else { break }
+                setCandidate(lent.address, .untried)
+                layer { $0.cancelConnect(attempt) }
+                continue
+            }
             ask(next.address)
             // It left the queue (it is active, unknown or held off), or the procedure ended: never asked twice.
             if state.pending?.candidates.first(where: { $0.address == next.address })?.state == .untried { break }
