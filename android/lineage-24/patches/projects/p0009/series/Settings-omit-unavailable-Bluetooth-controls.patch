@@ -15,8 +15,9 @@ devices tile by the tile rule when Settings starts, and every one of
 them by a receiver at boot completed, which also leaves them disabled
 after a boot without the feature, because a component's enabled state
 outlives a boot. The pairing page, device picker, hearing device pages
-and audio sharing pages stay disabled: Bluetooth here is for LE, central
-only, and refuses pairing.
+and audio sharing pages stay disabled, and the "Pair new device" rows of
+the connected devices and Bluetooth pages are unavailable: Bluetooth
+here is for LE, central only, and refuses pairing.
 
 The Accessibility page built a hearing devices row from a controller
 that dereferences the Bluetooth manager, which a device without an
@@ -45,9 +46,11 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  .../AccessibilityDetailsSettingsFragment.java |  3 +-
  .../accessibility/AccessibilitySettings.java  |  7 ---
  .../accessibility/HearingAidHelper.java       | 17 +++++-
+ .../BluetoothPairingPreferenceController.java |  4 +-
  .../bluetooth/BluetoothSupportReceiver.java   | 58 +++++++++++++++++++
+ .../AddDevicePreferenceController.java        |  6 +-
  .../DevelopmentSettingsDashboardFragment.java |  2 -
- 10 files changed, 96 insertions(+), 37 deletions(-)
+ 12 files changed, 101 insertions(+), 42 deletions(-)
  create mode 100644 src/com/android/settings/bluetooth/BluetoothSupportReceiver.java
 
 diff --git a/AndroidManifest.xml b/AndroidManifest.xml
@@ -311,6 +314,28 @@ index a2c6925d2ec4dc0a7d7b9eaf78233eec133b23e3..dbca981b250135701dfe36bb996900fa
          HearingAidProfile hearingAidProfile = mProfileManager.getHearingAidProfile();
          if (hearingAidProfile != null && !hearingAidProfile.isProfileReady()) {
              return false;
+diff --git a/src/com/android/settings/bluetooth/BluetoothPairingPreferenceController.java b/src/com/android/settings/bluetooth/BluetoothPairingPreferenceController.java
+index c83558606869faad3e65730a8edf3584cb4e88aa..1fc472a9cefebbe2a06e99401b2adc199a9fc1b2 100644
+--- a/src/com/android/settings/bluetooth/BluetoothPairingPreferenceController.java
++++ b/src/com/android/settings/bluetooth/BluetoothPairingPreferenceController.java
+@@ -45,7 +45,8 @@ public class BluetoothPairingPreferenceController extends AbstractPreferenceCont
+ 
+     @Override
+     public boolean isAvailable() {
+-        return true;
++        // The Bluetooth controller of this product refuses pairing: there is nothing to pair.
++        return false;
+     }
+ 
+     @Override
+@@ -79,6 +80,7 @@ public class BluetoothPairingPreferenceController extends AbstractPreferenceCont
+         mPreference.setIcon(R.drawable.ic_add_24dp);
+         mPreference.setOrder(order);
+         mPreference.setTitle(R.string.bluetooth_pairing_pref_title);
++        mPreference.setVisible(isAvailable());
+ 
+         return mPreference;
+     }
 diff --git a/src/com/android/settings/bluetooth/BluetoothSupportReceiver.java b/src/com/android/settings/bluetooth/BluetoothSupportReceiver.java
 new file mode 100644
 index 0000000000000000000000000000000000000000..a8d236f587a9e49bca1b5399dbf0eebf2006aa98
@@ -375,6 +400,30 @@ index 0000000000000000000000000000000000000000..a8d236f587a9e49bca1b5399dbf0eebf
 +        }
 +    }
 +}
+diff --git a/src/com/android/settings/connecteddevice/AddDevicePreferenceController.java b/src/com/android/settings/connecteddevice/AddDevicePreferenceController.java
+index fa6fa7c69b1debbbac5c8862b2941ea6a70f30db..c96816bca0bef7ad420005596ff30584368c9067 100644
+--- a/src/com/android/settings/connecteddevice/AddDevicePreferenceController.java
++++ b/src/com/android/settings/connecteddevice/AddDevicePreferenceController.java
+@@ -20,7 +20,6 @@ import android.content.BroadcastReceiver;
+ import android.content.Context;
+ import android.content.Intent;
+ import android.content.IntentFilter;
+-import android.content.pm.PackageManager;
+ 
+ import androidx.preference.Preference;
+ import androidx.preference.PreferenceScreen;
+@@ -78,9 +77,8 @@ public class AddDevicePreferenceController extends BasePreferenceController
+ 
+     @Override
+     public int getAvailabilityStatus() {
+-        return mContext.getPackageManager().hasSystemFeature(PackageManager.FEATURE_BLUETOOTH)
+-                ? AVAILABLE
+-                : UNSUPPORTED_ON_DEVICE;
++        // The Bluetooth controller of this product refuses pairing: there is nothing to pair.
++        return UNSUPPORTED_ON_DEVICE;
+     }
+ 
+     @Override
 diff --git a/src/com/android/settings/development/DevelopmentSettingsDashboardFragment.java b/src/com/android/settings/development/DevelopmentSettingsDashboardFragment.java
 index 0d6ff75450c7f3b4b0be913be4838974df635a16..94e2df9a594c1a1e2ac65c9177f0a5ffb96ab1b9 100644
 --- a/src/com/android/settings/development/DevelopmentSettingsDashboardFragment.java
