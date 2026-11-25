@@ -1,0 +1,191 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import Foundation
+import Testing
+@testable import AndariumCore
+import AndariumCoreTestSupport
+
+/// The golden frames of the Bluetooth stream, which the guest's HAL and the host
+/// both test against (`tests/unit/andarium/fixtures`).
+enum BluetoothFixture {
+    struct Frame {
+        var name: String
+        var bytes: [UInt8]
+    }
+
+    static func frames() throws -> [Frame] {
+        var url = URL(fileURLWithPath: #filePath)
+        for _ in 0..<5 { url.deleteLastPathComponent() }
+        url.append(path: "tests/unit/andarium/fixtures/bluetooth-golden-frames.txt")
+        let text = try String(contentsOf: url, encoding: .utf8)
+        return text.split(separator: "\n").compactMap { line -> Frame? in
+            guard !line.hasPrefix("#"), let colon = line.firstIndex(of: ":") else { return nil }
+            let bytes = line[line.index(after: colon)...].split(separator: " ").map { UInt8($0, radix: 16)! }
+            return Frame(name: String(line[..<colon]), bytes: bytes)
+        }
+    }
+
+    static func bytes(_ name: String) throws -> [UInt8] {
+        guard let frame = try frames().first(where: { $0.name == name }) else { throw Missing(name: name) }
+        return frame.bytes
+    }
+
+    struct Missing: Error { var name: String }
+}
+
+/// What the controller sent, decoded: an event with its parameters, as the
+/// guest's stack reads it.
+struct BluetoothEvent: Equatable {
+    var code: UInt8
+    var parameters: [UInt8]
+
+    /// The opcode a Command Complete or Command Status answers.
+    var opcode: UInt16? {
+        switch code {
+        case HciEventCode.commandComplete where parameters.count >= 3: UInt16(parameters[1]) | UInt16(parameters[2]) << 8
+        case HciEventCode.commandStatus where parameters.count >= 4: UInt16(parameters[2]) | UInt16(parameters[3]) << 8
+        default: nil
+        }
+    }
+
+    var isComplete: Bool { code == HciEventCode.commandComplete }
+    var isStatus: Bool { code == HciEventCode.commandStatus }
+
+    /// The status of a Command Complete or Command Status.
+    var status: UInt8? {
+        if isComplete, parameters.count >= 4 { return parameters[3] }
+        if isStatus, let first = parameters.first { return first }
+        return nil
+    }
+
+    /// The return parameters of a Command Complete, status included.
+    var returned: [UInt8] { isComplete ? Array(parameters.dropFirst(3)) : [] }
+
+    var subevent: UInt8? { code == HciEventCode.leMeta ? parameters.first : nil }
+}
+
+/// A controller with a scripted layer below it, a clock the test moves, and the
+/// guest's end of the stream.
+final class BluetoothRig {
+    var now: UInt64 = 10 * BluetoothLimits.nanosecondsPerSecond
+    let link = ScriptedHciLink()
+    let controller: HciController
+    var logs: [String] = []
+    var randomBytes: [UInt8] = [1, 2, 3, 4, 5, 6, 7, 8]
+    private var hostReader = BluetoothHostFrameReader()
+    private(set) var acl: [(handleAndFlags: UInt16, data: [UInt8])] = []
+    private(set) var controls: [BluetoothWire.ControlKind] = []
+
+    static let localAddress = HciAddress(type: 0, bytes: [0x01, 0x00, 0x00, 0x00, 0x00, 0x02])
+
+    /// A rig whose stream is open and whose controller is ready (the guest said
+    /// open and the ready frame was read), and whose masks let every event of
+    /// the controller through, as the stack sets them.
+    init(open: Bool = true) {
+        var rigNow: () -> UInt64 = { 0 }
+        var rigRandom: (Int) -> [UInt8] = { _ in [] }
+        var rigLog: (String) -> Void = { _ in }
+        controller = HciController(
+            address: BluetoothRig.localAddress, link: link, clock: { rigNow() }, random: { rigRandom($0) }, log: { rigLog($0) })
+        rigNow = { [unowned self] in now }
+        rigRandom = { [unowned self] count in Array((randomBytes + [UInt8](repeating: 0, count: count)).prefix(count)) }
+        rigLog = { [unowned self] in logs.append($0) }
+        link.events = controller
+        if open {
+            controller.streamOpened()
+            hello()
+            send(.control(.open, body: []))
+            _ = events()
+            link.clearCalls()
+        }
+    }
+
+    func hello() { controller.receive(BluetoothWire.hello) }
+
+    /// A new stream, as after the owner closed the old and connected again:
+    /// the hello is exchanged and the guest says open, if `ready`.
+    func reopen(ready: Bool = true) {
+        controller.streamClosed()
+        controller.streamOpened()
+        hostReader = BluetoothHostFrameReader()
+        if ready {
+            hello()
+            send(.control(.open, body: []))
+        }
+        _ = events()
+        link.clearCalls()
+    }
+
+    func send(_ frame: BluetoothGuestFrame) { controller.receive(BluetoothWire.encode(guest: frame)) }
+
+    func advance(milliseconds: UInt64) {
+        now += milliseconds * BluetoothLimits.nanosecondsPerMillisecond
+        controller.tick()
+    }
+
+    /// The frames the controller has for the guest, taken out. ACL data and
+    /// control frames are kept for `acl` and `controls`.
+    func frames() -> [BluetoothHostFrame] {
+        var all: [BluetoothHostFrame] = []
+        while controller.outputByteCount > 0 {
+            let bytes = controller.peekOutput(maxBytes: 1000)
+            controller.consumeOutput(bytes.count)
+            all += hostReader.feed(bytes).frames
+        }
+        return all
+    }
+
+    /// The events among the frames the controller has for the guest.
+    func events() -> [BluetoothEvent] {
+        var events: [BluetoothEvent] = []
+        for frame in frames() {
+            switch frame {
+            case .event(let code, let parameters): events.append(BluetoothEvent(code: code, parameters: parameters))
+            case .acl(let handleAndFlags, let data): acl.append((handleAndFlags, data))
+            case .control(let kind, _): controls.append(kind)
+            }
+        }
+        return events
+    }
+
+    /// Sends a command and returns the events it caused.
+    @discardableResult
+    func command(_ opcode: UInt16, _ parameters: [UInt8] = []) -> [BluetoothEvent] {
+        send(.command(opcode: opcode, parameters: parameters))
+        return events()
+    }
+
+    /// The Command Complete or Command Status answering `opcode` in the events.
+    func answer(_ opcode: UInt16, _ parameters: [UInt8] = []) -> BluetoothEvent? {
+        command(opcode, parameters).first { $0.opcode == opcode }
+    }
+
+    func setMasks(primary: UInt64 = .max, le: UInt64 = .max) {
+        command(0x0c01, HciEvents.le64(primary))
+        command(0x2001, HciEvents.le64(le))
+    }
+
+    /// A link, made through LE Create Connection to a known peer.
+    @discardableResult
+    func connect(_ peer: HciAddress, interval: UInt16 = 0x18, timeout: UInt16 = 0x1f4) -> UInt16? {
+        link.knownPeers.insert(peer)
+        command(0x200d, BluetoothRig.createConnection(peer: peer, interval: interval, timeout: timeout))
+        guard let handle = controller.linkConnected(peer) else { return nil }
+        _ = events()
+        return handle
+    }
+
+    static func createConnection(
+        peer: HciAddress, policy: UInt8 = 0, interval: UInt16 = 0x18, latency: UInt16 = 0, timeout: UInt16 = 0x1f4
+    ) -> [UInt8] {
+        HciEvents.le16(0x60) + HciEvents.le16(0x30) + [policy, peer.type] + peer.bytes + [0]
+            + HciEvents.le16(interval) + HciEvents.le16(interval) + HciEvents.le16(latency) + HciEvents.le16(timeout)
+            + HciEvents.le16(0) + HciEvents.le16(0)
+    }
+
+    static func peer(_ number: Int) -> HciAddress {
+        HciAddress(type: 1, bytes: [UInt8(number & 0xff), UInt8((number >> 8) & 0xff), 0x22, 0x33, 0x44, 0xc5])
+    }
+
+    static func acceptEntry(_ address: HciAddress) -> [UInt8] { [address.type] + address.bytes }
+}

@@ -1,0 +1,310 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import Foundation
+
+/// Scanning, connections, ACL data and credits: the controller's side of what
+/// the layer below does (`HciLinkEvents`) and asks for (`HciLinkLayer`).
+extension HciController {
+    // MARK: Scanning
+
+    /// Tells the layer below to scan, or to stop, as the guest's scan enable
+    /// says. A start comes at most `scanStartsPerSecond` times a second (a
+    /// guest that toggles fast waits for the next); a stop is at once.
+    func applyScan() {
+        let wanted = state.scanEnabled && ready && violation == nil
+        guard wanted != state.radioScanning else {
+            state.scanStartDeadline = nil
+            return
+        }
+        guard wanted else {
+            state.radioScanning = false
+            state.scanStartDeadline = nil
+            link?.setScanning(false)
+            return
+        }
+        let now = clock()
+        let gap = BluetoothLimits.nanosecondsPerSecond / UInt64(BluetoothLimits.scanStartsPerSecond)
+        if let last = state.lastScanStart, now >= last, now - last < gap {
+            state.scanStartDeadline = last + gap
+            return
+        }
+        state.lastScanStart = now
+        state.scanStartDeadline = nil
+        state.radioScanning = true
+        link?.setScanning(true)
+    }
+
+    // MARK: Advertisements
+
+    public func linkAdvertisement(_ report: HciAdvertisingReport) {
+        guard ready, violation == nil else { return }
+        noteSighting(report.address)
+        guard state.scanEnabled else { return }
+        if state.scanFilterPolicy == 1, !state.acceptList.contains(report.address) { return }
+        guard state.mask.allows(leSubevent: HciEventCode.LE.advertisingReport) else { return }
+        deliverReport(type: report.connectable ? 0x00 : 0x03, report: report, data: report.data, scanResponse: false)
+        if state.scanActive, let response = report.scanResponse, !response.isEmpty {
+            deliverReport(type: 0x04, report: report, data: response, scanResponse: true)
+        }
+    }
+
+    /// One report, if the output, the duplicate filter and the rates allow it.
+    private func deliverReport(type: UInt8, report: HciAdvertisingReport, data: [UInt8], scanResponse: Bool) {
+        guard outputByteCount < BluetoothLimits.outboundForReports else {
+            counters.reportsDroppedByOutput += 1
+            return
+        }
+        let key = HciDuplicateFilter.Key(address: report.address, scanResponse: scanResponse)
+        if state.filterDuplicates, state.duplicates.contains(key) { return }
+        guard state.rate.admit(report.address, now: clock()) else {
+            counters.reportsDroppedByRate += 1
+            return
+        }
+        if state.filterDuplicates { state.duplicates.insert(key) }
+        emit(HciEvents.leAdvertisingReport(type: type, address: report.address, data: data, rssi: report.rssi))
+    }
+
+    /// An address was heard: it is how recently an accept-listed peer was seen,
+    /// and a pending connect that could not reach the peer tries again.
+    private func noteSighting(_ address: HciAddress) {
+        if state.acceptList.contains(address) {
+            state.sightings += 1
+            state.lastSeen[address] = state.sightings
+        }
+        if let candidate = state.pending?.candidates.first(where: { $0.address == address }) {
+            switch candidate.state {
+            case .untried, .unknown: attempt(address)
+            default: break
+            }
+        }
+    }
+
+    // MARK: Connecting
+
+    func createLEConnection(_ p: [UInt8]) {
+        let opcode: UInt16 = 0x200d
+        let scanInterval = uint16(p, 0), scanWindow = uint16(p, 2)
+        let policy = p[4], peerType = p[5], ownType = p[12]
+        let minimum = uint16(p, 13), maximum = uint16(p, 15), latency = uint16(p, 17), timeout = uint16(p, 19)
+        let scanRanges = (0x0004...0x4000).contains(scanInterval) && (0x0004...0x4000).contains(scanWindow)
+            && scanWindow <= scanInterval
+        guard scanRanges, policy <= 1, peerType <= 1, ownType <= 3,
+            connectionParametersAreValid(minimum: minimum, maximum: maximum, latency: latency, timeout: timeout)
+        else { return status(opcode, 0x12) }
+        guard state.pending == nil else { return status(opcode, 0x0c) }
+        let peer = HciAddress(type: peerType, bytes: Array(p[6..<12]))
+        if policy == 0, state.links.values.contains(where: { $0.address == peer }) { return status(opcode, 0x0b) }
+        status(opcode, 0)
+        guard state.links.count < BluetoothLimits.links else {
+            // The fifth link: the answer is the event, and the radio is not asked.
+            emit(
+                HciEvents.leConnectionComplete(
+                    status: 0x09, handle: 0, peer: peer, interval: 0, latency: 0, timeout: 0))
+            return
+        }
+        var addresses = [peer]
+        if policy == 1 {
+            // The most recently heard first; each is connected to at most once.
+            let linked = Set(state.links.values.map(\.address))
+            addresses = state.acceptList.filter { !linked.contains($0) }
+                .enumerated().sorted {
+                    let left = state.lastSeen[$0.element] ?? 0, right = state.lastSeen[$1.element] ?? 0
+                    return left != right ? left > right : $0.offset < $1.offset
+                }.map(\.element)
+        }
+        state.pending = HciPendingConnection(
+            policy: policy, interval: maximum, latency: latency, timeout: timeout,
+            candidates: addresses.map { .init(address: $0, state: .untried) })
+        for address in addresses { attempt(address) }
+    }
+
+    private func setCandidate(_ address: HciAddress, _ newState: HciPendingConnection.State) {
+        guard let index = state.pending?.candidates.firstIndex(where: { $0.address == address }) else { return }
+        state.pending?.candidates[index].state = newState
+    }
+
+    private var activeCandidates: Int {
+        state.pending?.candidates.filter { $0.state == .active }.count ?? 0
+    }
+
+    /// Asks the layer below to connect a peer of the pending procedure: at once,
+    /// unless `pendingConnects` are already asked for or the guest just
+    /// disconnected the peer. The peer the layer does not know waits to be heard.
+    func attempt(_ address: HciAddress) {
+        guard let candidate = state.pending?.candidates.first(where: { $0.address == address }) else { return }
+        if candidate.state == .active || candidate.state == .failed { return }
+        guard activeCandidates < BluetoothLimits.pendingConnects else { return setCandidate(address, .untried) }
+        if let until = heldOffUntil(address) { return setCandidate(address, .waiting(until)) }
+        setCandidate(address, .active)
+        let known = link?.connect(address) ?? false
+        if !known, state.pending?.candidates.first(where: { $0.address == address })?.state == .active {
+            setCandidate(address, .unknown)
+            // The slot is free for a peer that was not asked yet.
+            if let next = state.pending?.candidates.first(where: { $0.state == .untried }) { attempt(next.address) }
+        }
+    }
+
+    func startDuePending(now: UInt64) {
+        guard let pending = state.pending else { return }
+        for candidate in pending.candidates {
+            if case .waiting(let until) = candidate.state, now >= until { attempt(candidate.address) }
+        }
+    }
+
+    private func heldOffUntil(_ address: HciAddress) -> UInt64? {
+        let now = clock()
+        heldOff.removeAll { $0.until <= now }
+        return heldOff.first { $0.address == address }?.until
+    }
+
+    func holdOff(_ address: HciAddress) {
+        let now = clock()
+        heldOff.removeAll { $0.until <= now || $0.address == address }
+        if heldOff.count >= BluetoothLimits.disconnectedPeers { heldOff.removeFirst() }
+        heldOff.append((address, now &+ BluetoothLimits.reconnectHoldOff))
+    }
+
+    public func linkConnected(_ address: HciAddress) -> UInt16? {
+        guard ready, violation == nil, let pending = state.pending,
+            pending.candidates.contains(where: { $0.address == address && $0.state == .active })
+        else { return nil }
+        guard state.links.count < BluetoothLimits.links, let handle = allocateHandle() else {
+            finishPending(status: 0x09, peer: address)
+            return nil
+        }
+        // The first to connect wins; every other radio connect is cancelled.
+        for candidate in pending.candidates where candidate.state == .active && candidate.address != address {
+            link?.cancelConnect(candidate.address)
+        }
+        state.pending = nil
+        state.links[handle] = HciLinkState(address: address)
+        counters.linksOpened += 1
+        emit(
+            HciEvents.leConnectionComplete(
+                status: 0, handle: handle, peer: address, interval: pending.interval, latency: pending.latency,
+                timeout: pending.timeout))
+        return handle
+    }
+
+    public func linkConnectFailed(_ address: HciAddress) {
+        guard ready, violation == nil, let candidate = state.pending?.candidates.first(where: { $0.address == address }),
+            candidate.state == .active
+        else { return }
+        setCandidate(address, .failed)
+        if let next = state.pending?.candidates.first(where: { $0.state == .untried }) { attempt(next.address) }
+        if state.pending?.candidates.allSatisfy({ $0.state == .failed }) == true {
+            finishPending(status: 0x3e, peer: address)
+        }
+    }
+
+    /// Ends the pending procedure with a status, and cancels its radio connects.
+    private func finishPending(status code: UInt8, peer: HciAddress) {
+        guard let pending = state.pending else { return }
+        for candidate in pending.candidates where candidate.state == .active { link?.cancelConnect(candidate.address) }
+        state.pending = nil
+        emit(HciEvents.leConnectionComplete(status: code, handle: 0, peer: peer, interval: 0, latency: 0, timeout: 0))
+    }
+
+    /// The next handle that is free: they count up from 1 and skip the ones in
+    /// use, so a handle is not used again at once.
+    private func allocateHandle() -> UInt16? {
+        for _ in 0..<Int(BluetoothLimits.largestHandle) {
+            let handle = nextHandle
+            nextHandle = handle >= BluetoothLimits.largestHandle ? 1 : handle + 1
+            if state.links[handle] == nil { return handle }
+        }
+        return nil
+    }
+
+    /// Takes a link out of the controller, with its credits and queued returns.
+    func removeLink(_ handle: UInt16) -> HciLinkState? {
+        guard let removed = state.links.removeValue(forKey: handle) else { return nil }
+        state.creditsInUse = max(0, state.creditsInUse - removed.inUse)
+        state.returnQueue.removeAll { $0.handle == handle }
+        if state.returnQueue.isEmpty { state.creditDeadline = nil }
+        return removed
+    }
+
+    public func linkDisconnected(handle: UInt16, reason: UInt8) {
+        guard ready, violation == nil, removeLink(handle) != nil else { return }
+        counters.linksEndedByRadio += 1
+        emit(HciEvents.disconnectionComplete(handle: handle, reason: reason))
+    }
+
+    public func linkRSSI(handle: UInt16, rssi: Int8) {
+        state.links[handle]?.rssi = rssi
+    }
+
+    // MARK: ACL data
+
+    func receiveACL(handleAndFlags: UInt16, data: [UInt8]) {
+        let handle = handleAndFlags & 0x0fff
+        let boundary = UInt8((handleAndFlags >> 12) & 3), broadcast = handleAndFlags >> 14
+        guard state.links[handle] != nil else {
+            counters.aclUnknownHandle += 1
+            return packetNotTaken()
+        }
+        guard broadcast == 0, boundary != 3 else {
+            counters.aclBadFlags += 1
+            return packetNotTaken()
+        }
+        guard state.creditsInUse < BluetoothLimits.leCredits else {
+            counters.aclOverCredit += 1
+            return packetNotTaken()
+        }
+        state.creditsInUse += 1
+        state.links[handle]?.inUse += 1
+        switch link?.sendACL(handle: handle, boundary: boundary, data: data) ?? .consumed {
+        case .consumed: queueCredit(handle)
+        case .held: state.links[handle]?.held += 1
+        }
+    }
+
+    /// A packet that is dropped and counted; too many in a run end the stream.
+    private func packetNotTaken() {
+        let total = counters.aclUnknownHandle + counters.aclBadFlags + counters.aclOverCredit
+        if total > BluetoothLimits.packetViolationsBeforeClose { violate(.packetFlood) }
+    }
+
+    public func linkReleaseCredit(handle: UInt16) {
+        guard ready, violation == nil, let held = state.links[handle]?.held, held > 0 else { return }
+        state.links[handle]?.held -= 1
+        queueCredit(handle)
+    }
+
+    private func queueCredit(_ handle: UInt16) {
+        if let index = state.returnQueue.firstIndex(where: { $0.handle == handle }) {
+            state.returnQueue[index].count += 1
+        } else {
+            state.returnQueue.append((handle, 1))
+        }
+        if state.creditDeadline == nil { state.creditDeadline = clock() &+ BluetoothLimits.creditBatch }
+    }
+
+    /// Returns the queued credits, one event for every handle.
+    func flushCredits() {
+        let returned = state.returnQueue
+        state.returnQueue.removeAll()
+        state.creditDeadline = nil
+        for entry in returned {
+            if let inUse = state.links[entry.handle]?.inUse { state.links[entry.handle]?.inUse = max(0, inUse - entry.count) }
+            state.creditsInUse = max(0, state.creditsInUse - entry.count)
+        }
+        if !returned.isEmpty { emit(HciEvents.numberOfCompletedPackets(returned.map { ($0.handle, $0.count) })) }
+    }
+
+    /// An L2CAP PDU for the guest: ACL packets of at most `aclData` bytes, the
+    /// first with the start flag and the rest as continuations.
+    public func linkACL(handle: UInt16, pdu: [UInt8]) {
+        guard ready, violation == nil, state.links[handle] != nil, !pdu.isEmpty else { return }
+        var offset = 0
+        while offset < pdu.count {
+            let end = min(pdu.count, offset + BluetoothLimits.aclData)
+            let flags: UInt16 = offset == 0 ? 0x2000 : 0x1000
+            enqueue(
+                BluetoothWire.encode(.acl(handleAndFlags: handle | flags, data: Array(pdu[offset..<end]))), droppable: false)
+            if violation != nil { return }
+            offset = end
+        }
+    }
+}

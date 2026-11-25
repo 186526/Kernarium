@@ -1,0 +1,728 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import Foundation
+import Testing
+@testable import AndariumCore
+import AndariumCoreTestSupport
+
+/// Connections, the accept list, ACL data and its credits, and advertising
+/// reports: what the controller does with what the layer below tells it.
+struct BluetoothHciLinkTests {
+    private func rig() -> BluetoothRig {
+        let rig = BluetoothRig()
+        rig.setMasks()
+        return rig
+    }
+
+    private func leEvent(_ events: [BluetoothEvent], _ subevent: UInt8) -> BluetoothEvent? {
+        events.first { $0.subevent == subevent }
+    }
+
+    private let sourceAddress: [UInt8] = [1, 2, 3, 4, 5, 0xc6]
+
+    // MARK: Create Connection
+
+    @Test func aConnectionCompletesWithTheRequestedParametersAndHandleOne() {
+        let rig = rig()
+        let peer = BluetoothRig.peer(1)
+        rig.link.knownPeers.insert(peer)
+        let created = rig.command(0x200d, BluetoothRig.createConnection(peer: peer, interval: 0x28, latency: 3, timeout: 0x200))
+        #expect(created.count == 1 && created[0].isStatus && created[0].status == 0)
+        #expect(rig.link.calls == [.connect(peer, known: true)])
+        let handle = rig.controller.linkConnected(peer)
+        #expect(handle == 1)
+        let events = rig.events()
+        #expect(events.count == 1)
+        #expect(
+            events[0].parameters == [0x01, 0, 1, 0, 0, peer.type] + peer.bytes + [0x28, 0, 3, 0, 0x00, 0x02, 0])
+        #expect(events[0].code == HciEventCode.leMeta)
+        #expect(rig.controller.counters.linksOpened == 1)
+        // The procedure is over: another create is not refused for one pending.
+        #expect(rig.answer(0x200d, BluetoothRig.createConnection(peer: BluetoothRig.peer(2)))?.status == 0)
+    }
+
+    @Test func createConnectionRefusesWhatIsOutOfRange() {
+        let rig = rig()
+        let peer = BluetoothRig.peer(1)
+        func parameters(
+            scanInterval: UInt16 = 0x60, scanWindow: UInt16 = 0x30, policy: UInt8 = 0, peerType: UInt8 = 1, own: UInt8 = 0,
+            minimum: UInt16 = 0x18, maximum: UInt16 = 0x18, latency: UInt16 = 0, timeout: UInt16 = 0x1f4
+        ) -> [UInt8] {
+            HciEvents.le16(scanInterval) + HciEvents.le16(scanWindow) + [policy, peerType] + peer.bytes + [own]
+                + HciEvents.le16(minimum) + HciEvents.le16(maximum) + HciEvents.le16(latency) + HciEvents.le16(timeout)
+                + HciEvents.le16(0) + HciEvents.le16(0)
+        }
+        #expect(rig.answer(0x200d, parameters(scanInterval: 3))?.status == 0x12)
+        #expect(rig.answer(0x200d, parameters(scanInterval: 0x4001))?.status == 0x12)
+        #expect(rig.answer(0x200d, parameters(scanInterval: 0x20, scanWindow: 0x30))?.status == 0x12)
+        #expect(rig.answer(0x200d, parameters(policy: 2))?.status == 0x12)
+        #expect(rig.answer(0x200d, parameters(peerType: 2))?.status == 0x12)
+        #expect(rig.answer(0x200d, parameters(own: 4))?.status == 0x12)
+        #expect(rig.answer(0x200d, parameters(minimum: 5, maximum: 0x18))?.status == 0x12)
+        #expect(rig.answer(0x200d, parameters(minimum: 0x20, maximum: 0x18))?.status == 0x12)
+        #expect(rig.answer(0x200d, parameters(minimum: 0x18, maximum: 0x0c81))?.status == 0x12)
+        #expect(rig.answer(0x200d, parameters(latency: 500))?.status == 0x12)
+        #expect(rig.answer(0x200d, parameters(timeout: 9))?.status == 0x12)
+        // A timeout that the latency and interval do not fit in.
+        #expect(rig.answer(0x200d, parameters(latency: 100, timeout: 0x50))?.status == 0x12)
+        #expect(rig.answer(0x200d, parameters(latency: 4, timeout: 0x1f4))?.status == 0)
+        #expect(rig.link.calls.count == 1)
+    }
+
+    @Test func oneCreateConnectionPendsAtATimeAndCancelEndsIt() {
+        let rig = rig()
+        let peer = BluetoothRig.peer(1)
+        rig.link.knownPeers.insert(peer)
+        #expect(rig.answer(0x200e)?.status == 0x0c)
+        rig.command(0x200d, BluetoothRig.createConnection(peer: peer))
+        #expect(rig.answer(0x200d, BluetoothRig.createConnection(peer: BluetoothRig.peer(2)))?.status == 0x0c)
+        rig.link.clearCalls()
+        let cancel = rig.command(0x200e)
+        #expect(cancel.count == 2)
+        #expect(cancel[0].isComplete && cancel[0].status == 0)
+        #expect(cancel[1].subevent == 0x01 && cancel[1].parameters[1] == 0x02)
+        #expect(rig.link.calls == [.cancelConnect(peer)])
+        // What the radio says after that is not reported.
+        #expect(rig.controller.linkConnected(peer) == nil)
+        rig.controller.linkConnectFailed(peer)
+        #expect(rig.events().isEmpty)
+    }
+
+    @Test func aRadioConnectFailureCompletesWith3EAndFreesTheProcedure() {
+        let rig = rig()
+        let peer = BluetoothRig.peer(1)
+        rig.link.knownPeers.insert(peer)
+        rig.command(0x200d, BluetoothRig.createConnection(peer: peer))
+        rig.controller.linkConnectFailed(peer)
+        let events = rig.events()
+        #expect(events.count == 1 && events[0].parameters[0] == 0x01 && events[0].parameters[1] == 0x3e)
+        #expect(rig.answer(0x200e)?.status == 0x0c)
+        #expect(rig.controller.counters.linksOpened == 0)
+    }
+
+    @Test func aFifthLinkCompletesWith09AndTheRadioIsNotAsked() {
+        let rig = rig()
+        for number in 1...4 { #expect(rig.connect(BluetoothRig.peer(number)) == UInt16(number)) }
+        rig.link.clearCalls()
+        let fifth = BluetoothRig.peer(5)
+        rig.link.knownPeers.insert(fifth)
+        let events = rig.command(0x200d, BluetoothRig.createConnection(peer: fifth))
+        #expect(events.count == 2)
+        #expect(events[0].isStatus && events[0].status == 0)
+        #expect(events[1].subevent == 0x01 && events[1].parameters[1] == 0x09)
+        #expect(rig.link.calls.isEmpty)
+        #expect(rig.answer(0x200e)?.status == 0x0c)
+    }
+
+    @Test func aDirectConnectToAPeerThatIsLinkedIsRefusedWith0B() {
+        let rig = rig()
+        let peer = BluetoothRig.peer(1)
+        rig.connect(peer)
+        #expect(rig.answer(0x200d, BluetoothRig.createConnection(peer: peer))?.status == 0x0b)
+    }
+
+    @Test func aPeerTheLayerDoesNotKnowIsAskedAgainWhenItIsHeard() {
+        let rig = rig()
+        let peer = BluetoothRig.peer(1)
+        rig.command(0x200d, BluetoothRig.createConnection(peer: peer))
+        #expect(rig.link.calls == [.connect(peer, known: false)])
+        rig.advance(milliseconds: 5000)
+        #expect(rig.events().isEmpty)
+        // Heard (also with no scan of the guest's): the layer knows it now, the guest hears nothing.
+        rig.link.knownPeers.insert(peer)
+        rig.controller.linkAdvertisement(HciAdvertisingReport(address: peer, connectable: true, data: [2, 1, 6]))
+        #expect(rig.link.calls == [.connect(peer, known: false), .connect(peer, known: true)])
+        #expect(rig.events().isEmpty)
+        #expect(rig.controller.linkConnected(peer) == 1)
+    }
+
+    // MARK: The accept list
+
+    @Test func aConnectThroughTheAcceptListAsksTheMostRecentlyHeardFirst() {
+        let rig = rig()
+        let peers = (1...3).map { BluetoothRig.peer($0) }
+        for peer in peers {
+            rig.command(0x2011, BluetoothRig.acceptEntry(peer))
+            rig.link.knownPeers.insert(peer)
+        }
+        for number in [2, 3, 1, 2] {
+            rig.controller.linkAdvertisement(HciAdvertisingReport(address: peers[number - 1], connectable: true, data: []))
+        }
+        rig.link.clearCalls()
+        rig.command(0x200d, BluetoothRig.createConnection(peer: BluetoothRig.peer(9), policy: 1))
+        #expect(rig.link.calls == [peers[1], peers[0], peers[2]].map { .connect($0, known: true) })
+        // The first to connect wins; the others are cancelled; a second that races in is refused.
+        rig.link.clearCalls()
+        #expect(rig.controller.linkConnected(peers[0]) == 1)
+        #expect(rig.link.calls == [.cancelConnect(peers[1]), .cancelConnect(peers[2])])
+        #expect(rig.controller.linkConnected(peers[1]) == nil)
+        #expect(rig.events().count == 1)
+    }
+
+    @Test func atMostEightRadioConnectsArePendingAndAFailureAsksTheNext() {
+        let rig = rig()
+        let peers = (1...12).map { BluetoothRig.peer($0) }
+        for peer in peers {
+            rig.command(0x2011, BluetoothRig.acceptEntry(peer))
+            rig.link.knownPeers.insert(peer)
+        }
+        rig.link.clearCalls()
+        rig.command(0x200d, BluetoothRig.createConnection(peer: peers[0], policy: 1))
+        #expect(rig.link.calls == peers.prefix(8).map { .connect($0, known: true) })
+        rig.link.clearCalls()
+        rig.controller.linkConnectFailed(peers[0])
+        #expect(rig.link.calls == [.connect(peers[8], known: true)])
+        #expect(rig.events().isEmpty)
+        // Every one of them failing is the failure of the procedure.
+        for peer in peers.dropFirst() { rig.controller.linkConnectFailed(peer) }
+        let events = rig.events()
+        #expect(events.count == 1 && events[0].parameters[1] == 0x3e)
+        #expect(BluetoothLimits.pendingConnects == 8)
+    }
+
+    @Test func aPeerTheGuestJustDisconnectedWaitsASecondBeforeItIsConnectedAgain() {
+        let rig = rig()
+        let peer = BluetoothRig.peer(1)
+        let handle = rig.connect(peer)!
+        rig.command(0x0406, HciEvents.le16(handle) + [0x13])
+        rig.link.clearCalls()
+        rig.advance(milliseconds: 300)
+        rig.command(0x200d, BluetoothRig.createConnection(peer: peer))
+        #expect(rig.link.calls.isEmpty)
+        #expect(rig.controller.nextDeadline == rig.now + 700 * BluetoothLimits.nanosecondsPerMillisecond)
+        rig.advance(milliseconds: 699)
+        #expect(rig.link.calls.isEmpty)
+        rig.advance(milliseconds: 1)
+        #expect(rig.link.calls == [.connect(peer, known: true)])
+        #expect(rig.controller.nextDeadline == nil)
+        // Another peer, and the same one after the second, are not held.
+        let other = BluetoothRig.peer(2)
+        rig.link.knownPeers.insert(other)
+        rig.command(0x200e)
+        rig.link.clearCalls()
+        rig.command(0x200d, BluetoothRig.createConnection(peer: other))
+        #expect(rig.link.calls == [.connect(other, known: true)])
+    }
+
+    @Test func theHoldOffTableIsBounded() {
+        let rig = rig()
+        for number in 1...40 {
+            let peer = BluetoothRig.peer(number)
+            rig.advance(milliseconds: 1)
+            if let handle = rig.connect(peer) { rig.command(0x0406, HciEvents.le16(handle) + [0x13]) }
+        }
+        #expect(rig.controller.heldOff.count <= BluetoothLimits.disconnectedPeers)
+        #expect(rig.controller.memoryUse < BluetoothLimits.memoryCeiling)
+    }
+
+    // MARK: Links
+
+    @Test func theGuestDisconnectsALinkAndNoLateEventFollows() {
+        let rig = rig()
+        let peer = BluetoothRig.peer(1)
+        let handle = rig.connect(peer)!
+        rig.link.clearCalls()
+        let events = rig.command(0x0406, HciEvents.le16(handle) + [0x13])
+        #expect(events.count == 2)
+        #expect(events[0].isStatus && events[0].status == 0)
+        #expect(events[1] == BluetoothEvent(code: 0x05, parameters: [0, 1, 0, 0x16]))
+        #expect(rig.link.calls == [.disconnect(1)])
+        rig.controller.linkDisconnected(handle: 1, reason: 0x08)
+        #expect(rig.events().isEmpty)
+        #expect(rig.answer(0x0406, HciEvents.le16(handle) + [0x13])?.status == 0x02)
+        #expect(rig.controller.counters.linksEndedByGuest == 1)
+        #expect(rig.controller.counters.linksEndedByRadio == 0)
+    }
+
+    @Test func aRadioDisconnectionIsReportedWithItsReason() {
+        let rig = rig()
+        let handle = rig.connect(BluetoothRig.peer(1))!
+        rig.controller.linkDisconnected(handle: handle, reason: 0x08)
+        #expect(rig.events() == [BluetoothEvent(code: 0x05, parameters: [0, 1, 0, 0x08])])
+        rig.controller.linkDisconnected(handle: handle, reason: 0x08)
+        rig.controller.linkDisconnected(handle: 77, reason: 0x08)
+        #expect(rig.events().isEmpty)
+        #expect(rig.controller.counters.linksEndedByRadio == 1)
+    }
+
+    @Test func handlesCountUpSkipTheOnesInUseAndWrapAt0EFF() {
+        let rig = rig()
+        let first = rig.connect(BluetoothRig.peer(1))!
+        #expect(first == 1)
+        rig.command(0x0406, HciEvents.le16(first) + [0x13])
+        #expect(rig.connect(BluetoothRig.peer(2)) == 2)  // not 1 again
+        rig.controller.nextHandle = 2
+        #expect(rig.connect(BluetoothRig.peer(3)) == 3)  // 2 is in use: skipped
+        rig.controller.nextHandle = 1
+        rig.command(0x0406, HciEvents.le16(3) + [0x13])
+        #expect(rig.connect(BluetoothRig.peer(5)) == 1)  // free again, and used once the counter comes back
+        rig.controller.nextHandle = BluetoothLimits.largestHandle
+        #expect(rig.connect(BluetoothRig.peer(4)) == BluetoothLimits.largestHandle)
+        #expect(rig.controller.nextHandle == 1)
+        #expect(BluetoothLimits.largestHandle == 0x0eff)
+    }
+
+    @Test func aConnectionUpdateIsAcknowledgedAsAskedAndRangesAreChecked() {
+        let rig = rig()
+        let handle = rig.connect(BluetoothRig.peer(1))!
+        func update(minimum: UInt16 = 0x10, maximum: UInt16 = 0x20, latency: UInt16 = 2, timeout: UInt16 = 0x100, handle: UInt16 = 1) -> [UInt8] {
+            HciEvents.le16(handle) + HciEvents.le16(minimum) + HciEvents.le16(maximum) + HciEvents.le16(latency)
+                + HciEvents.le16(timeout) + HciEvents.le16(0) + HciEvents.le16(0)
+        }
+        let events = rig.command(0x2013, update())
+        #expect(events.count == 2)
+        #expect(events[0].isStatus && events[0].status == 0)
+        #expect(events[1].parameters == [0x03, 0, 1, 0, 0x20, 0, 2, 0, 0x00, 0x01])
+        #expect(rig.answer(0x2013, update(minimum: 5))?.status == 0x12)
+        #expect(rig.answer(0x2013, update(minimum: 0x30))?.status == 0x12)
+        #expect(rig.answer(0x2013, update(latency: 0x1f4))?.status == 0x12)
+        #expect(rig.answer(0x2013, update(timeout: 9))?.status == 0x12)
+        #expect(rig.answer(0x2013, update(handle: handle + 1))?.status == 0x02)
+    }
+
+    @Test func remoteFeaturesAndVersionAreTheControllersOwn() {
+        let rig = rig()
+        let handle = rig.connect(BluetoothRig.peer(1))!
+        let features = rig.command(0x2016, HciEvents.le16(handle))
+        #expect(features[0].isStatus && features[0].status == 0)
+        #expect(features[1].parameters == [0x04, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0])
+        let version = rig.command(0x041d, HciEvents.le16(handle))
+        #expect(version[0].isStatus && version[0].status == 0)
+        #expect(version[1] == BluetoothEvent(code: 0x0c, parameters: [0, 1, 0, 9, 0xff, 0xff, 0, 0]))
+        #expect(rig.answer(0x2016, HciEvents.le16(9))?.status == 0x02)
+        #expect(rig.answer(0x041d, HciEvents.le16(9))?.status == 0x02)
+    }
+
+    @Test func startingEncryptionIsRefusedBecauseNoKeyExists() {
+        let rig = rig()
+        let handle = rig.connect(BluetoothRig.peer(1))!
+        let answer = rig.answer(0x2019, HciEvents.le16(handle) + [UInt8](repeating: 0, count: 26))
+        #expect(answer?.isStatus == true && answer?.status == 0x0c)
+        #expect(rig.events().isEmpty)
+    }
+
+    @Test func theSignalStrengthIsTheLastOneAndTheRadioIsAskedOnceASecond() {
+        let rig = rig()
+        let handle = rig.connect(BluetoothRig.peer(1))!
+        rig.link.clearCalls()
+        #expect(rig.command(0x1405, HciEvents.le16(handle))[0].returned == [0, 1, 0, 127])
+        #expect(rig.link.calls == [.readRSSI(1)])
+        rig.controller.linkRSSI(handle: handle, rssi: -60)
+        rig.advance(milliseconds: 999)
+        #expect(rig.command(0x1405, HciEvents.le16(handle))[0].returned == [0, 1, 0, UInt8(bitPattern: -60)])
+        #expect(rig.link.calls == [.readRSSI(1)])
+        rig.advance(milliseconds: 1)
+        rig.command(0x1405, HciEvents.le16(handle))
+        #expect(rig.link.calls == [.readRSSI(1), .readRSSI(1)])
+    }
+
+    // MARK: ACL data and credits
+
+    @Test func eachPacketUsesACreditAndTheReturnsComeInOneEventPerHandleWithinTenMilliseconds() {
+        let rig = rig()
+        let first = rig.connect(BluetoothRig.peer(1))!, second = rig.connect(BluetoothRig.peer(2))!
+        rig.link.clearCalls()
+        for _ in 0..<3 { rig.send(.acl(handleAndFlags: first, data: [1, 2, 3])) }
+        rig.send(.acl(handleAndFlags: second | 0x1000, data: [9]))
+        rig.send(.acl(handleAndFlags: first, data: [4]))
+        #expect(rig.link.calls.count == 5)
+        #expect(rig.link.calls[0] == .acl(handle: 1, boundary: 0, data: [1, 2, 3]))
+        #expect(rig.link.calls[3] == .acl(handle: 2, boundary: 1, data: [9]))
+        #expect(rig.events().isEmpty)
+        #expect(rig.controller.nextDeadline == rig.now + 10 * BluetoothLimits.nanosecondsPerMillisecond)
+        rig.advance(milliseconds: 9)
+        #expect(rig.events().isEmpty)
+        rig.advance(milliseconds: 1)
+        let events = rig.events()
+        #expect(events == [BluetoothEvent(code: 0x13, parameters: [2, 1, 0, 2, 0, 4, 0, 1, 0])])
+        #expect(rig.controller.nextDeadline == nil)
+    }
+
+    @Test func aPacketTheRadioHoldsKeepsItsCreditUntilTheLayerReleasesIt() {
+        let rig = rig()
+        let handle = rig.connect(BluetoothRig.peer(1))!
+        rig.link.aclDisposition = .held
+        for _ in 0..<BluetoothLimits.leCredits { rig.send(.acl(handleAndFlags: handle, data: [1])) }
+        rig.advance(milliseconds: 100)
+        #expect(rig.events().isEmpty)
+        // The sixteen are out: the guest sends no more; if it does, the packet is dropped and counted.
+        rig.link.clearCalls()
+        rig.send(.acl(handleAndFlags: handle, data: [1]))
+        #expect(rig.link.calls.isEmpty)
+        #expect(rig.controller.counters.aclOverCredit == 1)
+        rig.controller.linkReleaseCredit(handle: handle)
+        rig.controller.linkReleaseCredit(handle: handle)
+        rig.advance(milliseconds: 10)
+        #expect(rig.events() == [BluetoothEvent(code: 0x13, parameters: [1, 1, 0, 2, 0])])
+        rig.link.aclDisposition = .consumed
+        rig.send(.acl(handleAndFlags: handle, data: [1]))
+        #expect(rig.link.calls.count == 1)
+    }
+
+    @Test func aReleaseTheLayerHasNoPacketForIsIgnored() {
+        let rig = rig()
+        let handle = rig.connect(BluetoothRig.peer(1))!
+        rig.controller.linkReleaseCredit(handle: handle)
+        rig.controller.linkReleaseCredit(handle: 99)
+        rig.advance(milliseconds: 100)
+        #expect(rig.events().isEmpty)
+        #expect(rig.controller.nextDeadline == nil)
+    }
+
+    @Test func packetsForNoLinkOrWithBroadcastFlagsAreDroppedAndCounted() {
+        let rig = rig()
+        let handle = rig.connect(BluetoothRig.peer(1))!
+        rig.link.clearCalls()
+        rig.send(.acl(handleAndFlags: 5, data: [1]))
+        rig.send(.acl(handleAndFlags: handle | 0x4000, data: [1]))
+        rig.send(.acl(handleAndFlags: handle | 0x8000, data: [1]))
+        rig.send(.acl(handleAndFlags: handle | 0x3000, data: [1]))
+        #expect(rig.link.calls.isEmpty)
+        #expect(rig.controller.counters.aclUnknownHandle == 1)
+        #expect(rig.controller.counters.aclBadFlags == 3)
+        #expect(rig.controller.violation == nil)
+        rig.advance(milliseconds: 100)
+        #expect(rig.events().isEmpty)
+    }
+
+    @Test func morePacketsTheControllerCannotTakeThan64InARunCloseTheStream() {
+        let rig = rig()
+        for _ in 0..<BluetoothLimits.packetViolationsBeforeClose { rig.send(.acl(handleAndFlags: 9, data: [])) }
+        #expect(rig.controller.violation == nil)
+        rig.send(.acl(handleAndFlags: 9, data: []))
+        #expect(rig.controller.violation == .packetFlood)
+        #expect(rig.controller.counters.aclUnknownHandle == 65)
+        // The count belongs to the run: the next stream closes on the next such packet.
+        rig.reopen()
+        rig.send(.acl(handleAndFlags: 9, data: []))
+        #expect(rig.controller.violation == .packetFlood)
+    }
+
+    @Test func aDisconnectionFreesTheCreditsOfItsHandleWithoutAnEvent() {
+        let rig = rig()
+        let first = rig.connect(BluetoothRig.peer(1))!
+        rig.link.aclDisposition = .held
+        for _ in 0..<10 { rig.send(.acl(handleAndFlags: first, data: [1])) }
+        rig.command(0x0406, HciEvents.le16(first) + [0x13])
+        let second = rig.connect(BluetoothRig.peer(2))!
+        rig.link.clearCalls()
+        for _ in 0..<BluetoothLimits.leCredits { rig.send(.acl(handleAndFlags: second, data: [1])) }
+        #expect(rig.link.calls.count == BluetoothLimits.leCredits)
+        rig.advance(milliseconds: 50)
+        #expect(rig.events().isEmpty)
+        #expect(rig.controller.counters.aclOverCredit == 0)
+    }
+
+    @Test func aRadioDisconnectionFreesCreditsToo() {
+        let rig = rig()
+        let handle = rig.connect(BluetoothRig.peer(1))!
+        rig.link.aclDisposition = .held
+        for _ in 0..<16 { rig.send(.acl(handleAndFlags: handle, data: [1])) }
+        rig.controller.linkDisconnected(handle: handle, reason: 0x08)
+        _ = rig.events()
+        let next = rig.connect(BluetoothRig.peer(2))!
+        for _ in 0..<16 { rig.send(.acl(handleAndFlags: next, data: [1])) }
+        #expect(rig.controller.counters.aclOverCredit == 0)
+    }
+
+    @Test func aguestAclPacketOver251BytesClosesTheStream() {
+        let rig = rig()
+        let handle = rig.connect(BluetoothRig.peer(1))!
+        rig.send(.acl(handleAndFlags: handle, data: [UInt8](repeating: 1, count: 251)))
+        #expect(rig.controller.violation == nil)
+        rig.controller.receive([0x02, 1, 0, 252, 0])
+        #expect(rig.controller.violation == .oversizedACL)
+    }
+
+    @Test func dataForTheGuestIsFragmentedAt251BytesWithTheStartAndContinuingFlags() {
+        let rig = rig()
+        let handle = rig.connect(BluetoothRig.peer(1))!
+        let pdu = (0..<600).map { UInt8($0 & 0xff) }
+        rig.controller.linkACL(handle: handle, pdu: pdu)
+        _ = rig.events()
+        #expect(rig.acl.map(\.handleAndFlags) == [0x2001, 0x1001, 0x1001])
+        #expect(rig.acl.map(\.data.count) == [251, 251, 98])
+        #expect(rig.acl.flatMap(\.data) == pdu)
+        let before = rig.acl.count
+        rig.controller.linkACL(handle: handle, pdu: [UInt8](repeating: 1, count: 251))
+        rig.controller.linkACL(handle: handle, pdu: [UInt8](repeating: 1, count: 252))
+        rig.controller.linkACL(handle: handle, pdu: [])
+        rig.controller.linkACL(handle: 77, pdu: [1, 2, 3])
+        _ = rig.events()
+        #expect(rig.acl.count - before == 3)
+        #expect(rig.acl.suffix(2).map(\.data.count) == [251, 1])
+    }
+
+    @Test func dataTheGuestDoesNotReadIsBoundedAndClosesTheStream() {
+        let rig = rig()
+        let handle = rig.connect(BluetoothRig.peer(1))!
+        let pdu = [UInt8](repeating: 7, count: 500)
+        var sent = 0
+        while rig.controller.violation == nil, sent < 10_000 {
+            rig.controller.linkACL(handle: handle, pdu: pdu)
+            sent += 1
+            #expect(rig.controller.outputByteCount <= BluetoothLimits.outbound)
+        }
+        #expect(rig.controller.violation == .outboundOverflow)
+        #expect(sent < 1200)
+    }
+
+    // MARK: Advertising reports
+
+    private func report(_ peer: HciAddress, connectable: Bool = true, data: [UInt8] = [2, 1, 6], response: [UInt8]? = nil, rssi: Int8 = -50)
+        -> HciAdvertisingReport
+    {
+        HciAdvertisingReport(address: peer, connectable: connectable, data: data, scanResponse: response, rssi: rssi)
+    }
+
+    private func scanning(_ rig: BluetoothRig, active: Bool = false, duplicates: Bool = false, policy: UInt8 = 0) {
+        rig.command(0x200b, [active ? 1 : 0, 0x10, 0, 0x10, 0, 0, policy])
+        rig.command(0x200c, [1, duplicates ? 1 : 0])
+    }
+
+    @Test func aReportIsAnLEAdvertisingReportWithTheTypeAddressDataAndSignal() throws {
+        let rig = rig()
+        scanning(rig)
+        let peer = HciAddress(type: 1, bytes: sourceAddress)
+        rig.controller.linkAdvertisement(report(peer))
+        rig.controller.linkAdvertisement(report(BluetoothRig.peer(2), connectable: false, data: [1, 2], rssi: 127))
+        let events = rig.events()
+        #expect(events.count == 2)
+        #expect(events[0].parameters == [0x02, 1, 0x00, 1] + sourceAddress + [3, 2, 1, 6, 0xce])
+        #expect(events[1].parameters == [0x02, 1, 0x03, 1] + BluetoothRig.peer(2).bytes + [2, 1, 2, 127])
+        let golden = try BluetoothFixture.bytes("host-event-le-advertising-report")
+        #expect(golden == BluetoothWire.encode(.event(code: events[0].code, parameters: events[0].parameters)))
+    }
+
+    @Test func dataBeyond31BytesIsCutAndNothingIsReportedWhileTheScanIsOff() {
+        let rig = rig()
+        rig.controller.linkAdvertisement(report(BluetoothRig.peer(1)))
+        #expect(rig.events().isEmpty)
+        scanning(rig)
+        rig.controller.linkAdvertisement(report(BluetoothRig.peer(1), data: [UInt8](repeating: 5, count: 40)))
+        #expect(rig.events()[0].parameters[10] == 31)
+        rig.command(0x200c, [0, 0])
+        rig.controller.linkAdvertisement(report(BluetoothRig.peer(2)))
+        #expect(rig.events().isEmpty)
+    }
+
+    @Test func aScanResponseGoesToAnActiveScanOnly() {
+        let rig = rig()
+        scanning(rig, active: false)
+        let peer = BluetoothRig.peer(1)
+        rig.controller.linkAdvertisement(report(peer, response: [3, 9, 0x41, 0x42]))
+        #expect(rig.events().count == 1)
+        rig.command(0x200c, [0, 0])
+        rig.advance(milliseconds: 600)
+        scanning(rig, active: true)
+        rig.controller.linkAdvertisement(report(peer, response: [3, 9, 0x41, 0x42]))
+        rig.controller.linkAdvertisement(report(BluetoothRig.peer(2), response: []))
+        let events = rig.events()
+        #expect(events.count == 3)
+        #expect(events[1].parameters == [0x02, 1, 0x04, 1] + peer.bytes + [4, 3, 9, 0x41, 0x42, 0xce])
+    }
+
+    @Test func theAcceptListFiltersWhenThePolicyIsOne() {
+        let rig = rig()
+        let wanted = BluetoothRig.peer(1)
+        rig.command(0x2011, BluetoothRig.acceptEntry(wanted))
+        scanning(rig, policy: 1)
+        rig.controller.linkAdvertisement(report(BluetoothRig.peer(2)))
+        rig.controller.linkAdvertisement(report(wanted))
+        let events = rig.events()
+        #expect(events.count == 1)
+        #expect(Array(events[0].parameters[4..<10]) == wanted.bytes)
+    }
+
+    @Test func theDuplicateFilterPassesEachAddressAndKindOncePerScan() {
+        let rig = rig()
+        scanning(rig, active: true, duplicates: true)
+        let peer = BluetoothRig.peer(1)
+        for _ in 0..<3 { rig.controller.linkAdvertisement(report(peer, response: [2, 9, 0x41])) }
+        #expect(rig.events().count == 2)  // the advertisement and its response, once each
+        // Enabling the scan again starts a new filter.
+        rig.command(0x200c, [1, 1])
+        rig.controller.linkAdvertisement(report(peer))
+        #expect(rig.events().count == 1)
+        // Without the filter the same report passes again.
+        rig.command(0x200c, [1, 0])
+        rig.controller.linkAdvertisement(report(peer))
+        rig.controller.linkAdvertisement(report(peer))
+        #expect(rig.events().count == 2)
+    }
+
+    @Test func theDuplicateFilterHolds256EntriesAndForgetsTheOldest() {
+        let rig = rig()
+        scanning(rig, duplicates: true)
+        for number in 0..<BluetoothLimits.duplicateFilter {
+            if number % 90 == 0 { rig.advance(milliseconds: 1000) }
+            rig.controller.linkAdvertisement(report(BluetoothRig.peer(number)))
+        }
+        #expect(rig.controller.state.duplicates.count == BluetoothLimits.duplicateFilter)
+        rig.advance(milliseconds: 1000)
+        rig.controller.linkAdvertisement(report(BluetoothRig.peer(1000)))
+        #expect(rig.controller.state.duplicates.count == BluetoothLimits.duplicateFilter)
+        _ = rig.events()
+        rig.controller.linkAdvertisement(report(BluetoothRig.peer(1)))  // still known
+        #expect(rig.events().isEmpty)
+        rig.controller.linkAdvertisement(report(BluetoothRig.peer(0)))  // the oldest was forgotten
+        #expect(rig.events().count == 1)
+    }
+
+    @Test func noMoreThanTenReportsAPeerAndAHundredInAllPassInASecond() {
+        let rig = rig()
+        scanning(rig)
+        for _ in 0..<25 { rig.controller.linkAdvertisement(report(BluetoothRig.peer(1))) }
+        #expect(rig.events().count == 10)
+        #expect(rig.controller.counters.reportsDroppedByRate == 15)
+        rig.advance(milliseconds: 1000)
+        rig.controller.linkAdvertisement(report(BluetoothRig.peer(1)))
+        #expect(rig.events().count == 1)
+        rig.advance(milliseconds: 1000)
+        for round in 0..<10 {
+            for number in 10..<60 { rig.controller.linkAdvertisement(report(BluetoothRig.peer(number + round))) }
+        }
+        #expect(rig.events().count == 100)
+    }
+
+    @Test func reportsAreDroppedWhileTheGuestHasNotReadMuchAndNothingElseIsLost() {
+        let rig = rig()
+        scanning(rig)
+        // About 64 KiB waits unread: the answers of Read Local Supported Commands.
+        while rig.controller.outputByteCount < BluetoothLimits.outboundForReports { rig.send(.command(opcode: 0x1002, parameters: [])) }
+        let waiting = rig.controller.outputByteCount
+        rig.controller.linkAdvertisement(report(BluetoothRig.peer(1)))
+        #expect(rig.controller.outputByteCount == waiting)
+        #expect(rig.controller.counters.reportsDroppedByOutput == 1)
+        // A command is still answered.
+        rig.send(.command(opcode: 0x0c03, parameters: []))
+        #expect(rig.controller.outputByteCount > waiting)
+        #expect(rig.controller.violation == nil)
+    }
+
+    @Test func aGuestThatReadsNothingIsClosedWhenTheOutputReaches256KiB() {
+        let rig = rig()
+        var sent = 0
+        while rig.controller.violation == nil, sent < 100_000 {
+            rig.send(.command(opcode: 0x1002, parameters: []))
+            sent += 1
+            #expect(rig.controller.outputByteCount <= BluetoothLimits.outbound)
+        }
+        #expect(rig.controller.violation == .outboundOverflow)
+        #expect(sent > BluetoothLimits.outbound / 80)
+        #expect(rig.controller.outputByteCount == 0)
+    }
+
+    @Test func aScanHeardForAConnectAloneGivesTheGuestNothing() {
+        let rig = rig()
+        let peer = BluetoothRig.peer(1)
+        rig.command(0x2011, BluetoothRig.acceptEntry(peer))
+        rig.command(0x200d, BluetoothRig.createConnection(peer: peer, policy: 1))
+        rig.link.knownPeers.insert(peer)
+        rig.controller.linkAdvertisement(report(peer))
+        #expect(rig.events().isEmpty)
+        #expect(rig.link.calls.contains(.connect(peer, known: true)))
+    }
+
+    // MARK: Memory
+
+    @Test func withEveryBoundFullTheControllersAccountingStaysUnderTwoMebibytes() {
+        let rig = rig()
+        // Four links, sixteen accept-list entries and held packets.
+        rig.link.aclDisposition = .held
+        for number in 1...4 {
+            let handle = rig.connect(BluetoothRig.peer(number))!
+            for _ in 0..<4 { rig.send(.acl(handleAndFlags: handle, data: [UInt8](repeating: 1, count: 251))) }
+            rig.command(0x0406, HciEvents.le16(handle) + [0x13])  // each fills the hold-off table too
+        }
+        for number in 1...4 { rig.connect(BluetoothRig.peer(number + 100)) }
+        for number in 0..<16 { rig.command(0x2011, BluetoothRig.acceptEntry(BluetoothRig.peer(200 + number))) }
+        // A scan whose duplicate filter is full and whose rate table is full.
+        scanning(rig, duplicates: true)
+        for number in 0..<400 {
+            if number % 100 == 0 { rig.advance(milliseconds: 1000) }
+            rig.controller.linkAdvertisement(report(BluetoothRig.peer(300 + number)))
+        }
+        // A pending connect with its candidates, and an output that the guest does not read.
+        rig.command(0x2010)
+        while rig.controller.outputByteCount < BluetoothLimits.outbound - 100 { rig.send(.command(opcode: 0x1002, parameters: [])) }
+        #expect(rig.controller.outputByteCount > BluetoothLimits.outbound - 200)
+        #expect(rig.controller.violation == nil)
+        #expect(rig.controller.memoryUse <= BluetoothLimits.memoryCeiling)
+        #expect(rig.controller.memoryUse > BluetoothLimits.outbound)
+    }
+
+    // MARK: Fuzz
+
+    /// A small deterministic generator, so a failure repeats.
+    private struct Generator: RandomNumberGenerator {
+        var state: UInt64
+        mutating func next() -> UInt64 {
+            state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+            var value = state
+            value ^= value >> 33
+            value = value &* 0xff51_afd7_ed55_8ccd
+            value ^= value >> 33
+            return value
+        }
+    }
+
+    @Test func randomFramesAndEventsNeverTrapAndEveryCloseIsRecorded() {
+        var generator = Generator(state: 20_261_125)
+        let rig = rig()
+        let opcodes = HciCommandTable.specs.map(\.opcode) + [0x0000, 0x1234, 0xfc01, 0x2032, 0x0407]
+        var violations = 0
+        var peers = (0..<12).map { BluetoothRig.peer($0) }
+        rig.link.knownPeers = Set(peers.prefix(8))
+        for step in 0..<30_000 {
+            let choice = Int.random(in: 0..<100, using: &generator)
+            switch choice {
+            case 0..<35:
+                let opcode = opcodes.randomElement(using: &generator)!
+                let count = Int.random(in: 0...40, using: &generator)
+                var parameters = (0..<count).map { _ in UInt8.random(in: 0...255, using: &generator) }
+                if let spec = HciCommandTable.byOpcode[opcode], Bool.random(using: &generator), parameters.count < spec.minimumParameters {
+                    parameters += [UInt8](repeating: 0, count: spec.minimumParameters - parameters.count)
+                }
+                rig.controller.receive(BluetoothWire.encode(guest: .command(opcode: opcode, parameters: parameters)))
+            case 35..<50:
+                let handle = UInt16.random(in: 0...6, using: &generator) | UInt16.random(in: 0...3, using: &generator) << 12
+                let count = Int.random(in: 0...260, using: &generator)
+                rig.controller.receive(
+                    BluetoothWire.encode(
+                        guest: .acl(handleAndFlags: handle, data: [UInt8](repeating: 0x55, count: min(count, 251)))))
+            case 50..<60:
+                rig.controller.receive((0..<Int.random(in: 1...30, using: &generator)).map { _ in UInt8.random(in: 0...255, using: &generator) })
+            case 60..<65:
+                rig.send(.control(Bool.random(using: &generator) ? .open : .closed, body: []))
+            case 65..<80:
+                let peer = peers.randomElement(using: &generator)!
+                rig.controller.linkAdvertisement(report(peer, connectable: Bool.random(using: &generator), response: [2, 9, 0x41]))
+            case 80..<85:
+                let peer = peers.randomElement(using: &generator)!
+                if let handle = rig.controller.linkConnected(peer) { _ = handle }
+            case 85..<88:
+                rig.controller.linkConnectFailed(peers.randomElement(using: &generator)!)
+            case 88..<92:
+                rig.controller.linkDisconnected(handle: UInt16.random(in: 0...6, using: &generator), reason: 0x08)
+            case 92..<95:
+                rig.controller.linkACL(handle: UInt16.random(in: 0...6, using: &generator), pdu: [UInt8](repeating: 1, count: Int.random(in: 0...700, using: &generator)))
+            case 95..<97:
+                rig.controller.linkReleaseCredit(handle: UInt16.random(in: 0...6, using: &generator))
+            default:
+                rig.advance(milliseconds: UInt64.random(in: 0...1500, using: &generator))
+            }
+            if step % 7 == 0 { rig.controller.consumeOutput(Int.random(in: 0...4000, using: &generator)) }
+            #expect(rig.controller.outputByteCount <= BluetoothLimits.outbound)
+            #expect(rig.controller.memoryUse <= BluetoothLimits.memoryCeiling)
+            if rig.controller.violation != nil {
+                violations += 1
+                #expect(rig.controller.counters.totalViolationCloses == violations)
+                rig.reopen()
+                if step % 3 == 0 { peers.shuffle(using: &generator) }
+            }
+        }
+        #expect(violations >= 1)
+        #expect(rig.controller.counters.totalViolationCloses == violations)
+    }
+}

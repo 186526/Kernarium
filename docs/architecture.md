@@ -1061,7 +1061,10 @@ from the host application to a service in the guest (adbd) with no listening
 socket on the host; the guest cannot open a connection to the host. The
 [Virtio GNSS device](../darwin/device/gnss/README.md) is the guest's
 `/dev/gnssN`: it carries the host's fixes as an NMEA stream while the guest has
-the receiver open, and nothing else of the host's location. The
+the receiver open, and nothing else of the host's location. The Android
+guest's Bluetooth controller is no device of `darwin/device`: it is the
+application's own, in `AndariumCore`, and talks to the guest's HAL over a
+vsock stream the host opens (port 5561). The
 [Virtio camera device](../darwin/device/camera/README.md) serves the host's cameras
 through the video wire, on a platform camera the caller supplies; a blocked
 session never opens a capture session.
