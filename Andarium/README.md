@@ -659,7 +659,10 @@ address space holds, so this is a fallback.
   (`NowPlayingCenter`): a change inside the interval waits and the state that is
   true at its end is the one written. A card looks again when it may change with
   no input: the sound window of a stream that stopped ends, and a paused card ages
-  out (`NowPlayingPlan.look`). The microphone is closed first at every edge, whatever
+  out (`NowPlayingPlan.look`). The Android app's label and icon come from the
+  host's cache through a lookup that runs off the main actor
+  (`MediaAppLookup.resolver`): the card never waits on the catalog's lock and is
+  shown again when the lookup lands. The microphone is closed first at every edge, whatever
   happens to the guest, and opened again on the return: a recording guest would
   keep iOS's audio session, and the process, alive behind the screen. Nothing
   else keeps the process running: the `audio`

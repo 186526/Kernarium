@@ -67,15 +67,39 @@ private final class FakeTimers: PauseTimers {
     }
 }
 
+/// The cache's lookups, counted and observed from whatever thread they run on.
+private final class LookupLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var lookups: [String] = []
+    private var threads: [Bool] = []
+    func note(_ package: String) {
+        lock.withLock {
+            lookups.append(package)
+            threads.append(Thread.isMainThread)
+        }
+    }
+    var count: Int { lock.withLock { lookups.count } }
+    var ranOnMain: Bool { lock.withLock { threads.contains(true) } }
+}
+
 @MainActor
 private final class FakeApps: MediaAppLookup {
     var labels: [String: String] = [:]
-    var icons: [String: UIImage] = [:]
-    private(set) var iconLookups = 0
-    func label(forPackage package: String) -> String? { labels[package] }
-    func icon(forPackage package: String) -> UIImage? {
-        iconLookups += 1
-        return icons[package]
+    var icons: [String: Data] = [:]
+    let log = LookupLog()
+    /// A lookup that waits for the test: the catalog's lock held by a refresh.
+    var gate: DispatchSemaphore?
+
+    func resolver() -> @Sendable (String) -> MediaAppInfo {
+        let labels = labels
+        let icons = icons
+        let log = log
+        let gate = gate
+        return { package in
+            _ = gate?.wait(timeout: .now() + 2)
+            log.note(package)
+            return MediaAppInfo(label: labels[package], iconData: icons[package])
+        }
     }
 }
 
@@ -94,10 +118,10 @@ private struct Rig {
         var cards: [RemoteCardBinding?] = []
     }
 
-    init() {
+    init(clock: @escaping @MainActor () -> Double = { MonotonicClock.continuousSeconds() }) {
         let received = received
         center = NowPlayingCenter(
-            sink: info, surface: surface, apps: apps, timers: timers,
+            sink: info, surface: surface, apps: apps, timers: timers, clock: clock,
             handler: { command, card in
                 received.commands.append(command)
                 received.cards.append(card)
@@ -204,25 +228,74 @@ struct NowPlayingCenterTests {
         #expect(rig.received.commands == [.nextTrack, .skipForward(seconds: 15)])
     }
 
-    @Test func anEmptyTitleIsStoodForByTheLabelOfTheAndroidApp() {
+    private func until(_ condition: () -> Bool) async -> Bool {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !condition(), ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        return condition()
+    }
+
+    private static var iconData: Data { UIImage(systemName: "music.note")!.pngData()! }
+
+    @Test func anEmptyTitleIsStoodForByTheLabelOfTheAndroidApp() async {
         let rig = Rig()
         rig.apps.labels[Rig.package] = "Example Music"
+        // The first ask starts the lookup; the label is there once it lands.
+        #expect(rig.center.appLabel(for: Rig.package) == nil)
+        #expect(await until { rig.center.appLabel(for: Rig.package) == "Example Music" })
         let label = rig.center.appLabel(for: Rig.package)
-        #expect(label == "Example Music")
         #expect(rig.center.appLabel(for: nil) == nil)
         #expect(rig.center.appLabel(for: "com.example.unknown") == nil)
         rig.center.show(Rig.plan(Rig.session(title: ""), label: label), now: 100, run: 1)
         #expect(rig.info.info?[MPMediaItemPropertyTitle] as? String == "Example Music")
     }
 
-    @Test func theArtworkIsTheIconOfTheAndroidAppLookedUpOncePerPackage() throws {
+    @Test func theArtworkIsTheIconOfTheAndroidAppLookedUpOncePerPackage() async throws {
         let rig = Rig()
-        rig.apps.icons[Rig.package] = UIImage(systemName: "music.note")
+        rig.apps.icons[Rig.package] = Self.iconData
+        // The card is given again when the lookup lands, with the picture.
+        let center = rig.center
+        center.refresh = { center.show(Rig.plan(Rig.session(title: "One")), now: 102, run: 1) }
+        center.show(Rig.plan(Rig.session(title: "One")), now: 100, run: 1)
+        #expect(rig.info.info?[MPMediaItemPropertyArtwork] == nil)
+        #expect(await until { rig.info.info?[MPMediaItemPropertyArtwork] is MPMediaItemArtwork })
+        center.refresh = nil
+        rig.center.show(Rig.plan(Rig.session(title: "Two")), now: 104, run: 1)
+        #expect(rig.info.info?[MPMediaItemPropertyArtwork] is MPMediaItemArtwork)
+        #expect(rig.apps.log.count == 1)
+    }
+
+    @Test func aLookupNeverRunsOnTheMainActorAndTheCardNeverWaitsOnIt() async {
+        let rig = Rig()
+        rig.apps.labels[Rig.package] = "Example Music"
+        // The cache's lock is held by a refresh of the catalog.
+        let gate = DispatchSemaphore(value: 0)
+        rig.apps.gate = gate
+        let began = ContinuousClock.now
+        _ = rig.center.appLabel(for: Rig.package)
         rig.center.show(Rig.plan(Rig.session(title: "One")), now: 100, run: 1)
-        #expect(rig.info.info?[MPMediaItemPropertyArtwork] is MPMediaItemArtwork)
-        rig.center.show(Rig.plan(Rig.session(title: "Two")), now: 101, run: 1)
-        #expect(rig.info.info?[MPMediaItemPropertyArtwork] is MPMediaItemArtwork)
-        #expect(rig.apps.iconLookups == 1)
+        #expect(ContinuousClock.now - began < .milliseconds(500))
+        #expect(rig.info.info?[MPMediaItemPropertyTitle] as? String == "One")
+        gate.signal()
+        #expect(await until { rig.apps.log.count == 1 })
+        #expect(!rig.apps.log.ranOnMain)
+    }
+
+    @Test func aPackageNothingWasFoundForIsLookedUpAgainLater() async {
+        var now = 100.0
+        let rig = Rig(clock: { now })
+        _ = rig.center.appLabel(for: Rig.package)
+        #expect(await until { rig.apps.log.count == 1 })
+        // Asked again at once, it is not looked up again.
+        _ = rig.center.appLabel(for: Rig.package)
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(rig.apps.log.count == 1)
+        // The catalog is listed later: the next ask after the delay finds it.
+        rig.apps.labels[Rig.package] = "Example Music"
+        now += NowPlayingCenter.retryAfter + 1
+        _ = rig.center.appLabel(for: Rig.package)
+        #expect(await until { rig.center.appLabel(for: Rig.package) == "Example Music" })
     }
 
     @Test func anAppWithoutAnIconGivesNoArtworkAndiOSDrawsItsOwn() {

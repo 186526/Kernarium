@@ -28,13 +28,22 @@ protocol RemoteCommandSurface: AnyObject {
     func showsCard(_ card: RemoteCardBinding?)
 }
 
-/// What the Now Playing card shows of an Android app: the label that stands for
-/// an empty title and the icon that stands for missing album art, both from the
-/// host's own cache of Android's apps.
+/// What the host's own cache knows of an Android app: the label that stands for
+/// an empty title and the icon (PNG data) that stands for missing album art.
+struct MediaAppInfo: Sendable, Equatable {
+    var label: String?
+    var iconData: Data?
+
+    var isEmpty: Bool { label == nil && iconData == nil }
+}
+
+/// Where the card finds what it shows of an Android app. The cache is a file
+/// store behind a lock that a refresh of the catalog holds across every icon
+/// lookup, so a lookup never runs on the main actor: `resolver` is made on it
+/// and its function runs anywhere.
 @MainActor
 protocol MediaAppLookup: AnyObject {
-    func label(forPackage package: String) -> String?
-    func icon(forPackage package: String) -> UIImage?
+    func resolver() -> @Sendable (String) -> MediaAppInfo
 }
 
 /// The Now Playing card and the remote commands for Android's media. It shows
@@ -59,8 +68,15 @@ final class NowPlayingCenter {
 
     private var publication = NowPlayingPublication()
     private var shown: NowPlayingPlan?
-    private var icon: (package: String, image: UIImage?)?
     private let timers: any PauseTimers
+    private let clock: @MainActor () -> Double
+    /// What the cache said of each package, and the packages being looked up:
+    /// the card shows what is here and is shown again when a lookup lands.
+    private var resolved: [String: (info: MediaAppInfo, image: UIImage?, at: Double)] = [:]
+    private var resolving: Set<String> = []
+    /// A package the cache knew nothing of is looked up again after this long
+    /// (the catalog may have been listed meanwhile).
+    static let retryAfter = 30.0
     private var lastWrite: Double?
     private var deferred: (any PauseTimerHandle)?
     /// Asks the owner to decide the plan again: called when a change that waited
@@ -72,21 +88,49 @@ final class NowPlayingCenter {
     /// on the main actor.
     init(
         sink: any NowPlayingInfoSink, surface: any RemoteCommandSurface, apps: any MediaAppLookup,
-        timers: any PauseTimers,
+        timers: any PauseTimers, clock: @escaping @MainActor () -> Double = { MonotonicClock.continuousSeconds() },
         handler: @escaping @MainActor (RemoteCommand, RemoteCardBinding?) -> Void
     ) {
         self.sink = sink
         self.surface = surface
         self.apps = apps
         self.timers = timers
+        self.clock = clock
         surface.enable([])
         surface.deliver(to: handler)
     }
 
     /// The label of the Android app that owns the media, for a title that is
-    /// empty.
+    /// empty: what the cache said when it was last looked up, and nil until
+    /// the lookup, which runs off the main actor, lands.
     func appLabel(for package: String?) -> String? {
-        package.flatMap { apps.label(forPackage: $0) }
+        guard let package else { return nil }
+        lookUp(package)
+        return resolved[package]?.info.label
+    }
+
+    /// Starts the lookup of `package` unless it was found, is being looked up,
+    /// or nothing was found lately.
+    private func lookUp(_ package: String) {
+        if let known = resolved[package], !known.info.isEmpty || clock() - known.at < Self.retryAfter { return }
+        guard resolving.insert(package).inserted else { return }
+        let resolve = apps.resolver()
+        Task.detached(priority: .utility) { [weak self] in
+            let info = resolve(package)
+            await MainActor.run { self?.landed(package, info) }
+        }
+    }
+
+    private func landed(_ package: String, _ info: MediaAppInfo) {
+        resolving.remove(package)
+        let image = info.iconData.flatMap { UIImage(data: $0) }
+        let changed = resolved[package]?.info != info
+        resolved[package] = (info, image, clock())
+        guard changed else { return }
+        // The card that shows this app has its label and picture now: it is
+        // given to iOS again, whatever else did not change.
+        publication.reset()
+        refresh?()
     }
 
     /// Shows `plan`, or no card for nil, when it differs from what is shown.
@@ -174,10 +218,8 @@ final class NowPlayingCenter {
     }
 
     private func appIcon(_ package: String) -> UIImage? {
-        if let icon, icon.package == package { return icon.image }
-        let image = apps.icon(forPackage: package)
-        icon = (package, image)
-        return image
+        lookUp(package)
+        return resolved[package]?.image
     }
 }
 
@@ -291,14 +333,13 @@ final class StoredMediaApps: MediaAppLookup {
         self.store = store
     }
 
-    func label(forPackage package: String) -> String? {
-        store()?.catalog()?.app(forPackage: package)?.label
-    }
-
-    func icon(forPackage package: String) -> UIImage? {
-        guard let store = store(), let app = store.catalog()?.app(forPackage: package),
-              let data = store.icon(of: app)
-        else { return nil }
-        return UIImage(data: data)
+    func resolver() -> @Sendable (String) -> MediaAppInfo {
+        // The store is read on the main actor and used anywhere: it is the
+        // lock-protected object that the lookup waits on.
+        let store = store()
+        return { package in
+            guard let store, let app = store.catalog()?.app(forPackage: package) else { return MediaAppInfo() }
+            return MediaAppInfo(label: app.label, iconData: store.icon(of: app))
+        }
     }
 }
