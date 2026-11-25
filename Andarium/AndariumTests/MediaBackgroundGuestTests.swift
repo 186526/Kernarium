@@ -276,10 +276,14 @@ struct MediaBackgroundGuestTests {
         center.post(name: UIApplication.didBecomeActiveNotification, object: UIApplication.shared)
     }
 
-    /// Puts the model back as a release has it, for the next test.
+    /// Puts the model back as a release has it, for the next test. A test that
+    /// failed behind the screen leaves the app there, and the next boot would
+    /// wait at the launch hold for a return nobody sends, so the return goes
+    /// out here too (it does nothing in the foreground).
     private static func restore(_ runtime: LiveRuntime?, offered: Bool) {
         runtime?.model?.mediaPassthroughOffered = offered
         runtime?.makeMediaSource = { _ in nil }
+        returnToForeground()
     }
 
     /// The host's output has the guest's sound running: what the edge decides
