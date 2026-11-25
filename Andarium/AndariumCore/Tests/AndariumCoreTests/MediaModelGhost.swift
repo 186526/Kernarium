@@ -243,8 +243,11 @@ extension Sim {
                 ghost.held = ghost.personPaused ? nil : frame.package
             } else if wasLive, before.env.mode == .media, before.ghost.pausable(at: before.now), let frame = ghost.frame {
                 // A session that offers no Pause is paused by the quiesce of a
-                // guest behind the edge; it is held all the same.
+                // guest behind the edge; it is held all the same. In front
+                // nothing could be sent, and the host wants it ended: the
+                // next edge keeps nothing that still plays under the call.
                 ghost.held = ghost.personPaused ? nil : frame.package
+                if case .foreground(.awake, .none) = before.machine.run { ghost.askedEnd = frame.package }
             } else {
                 // An interruption that overtakes an end still waiting inherits
                 // its claim; one that begins with nothing to pause has none.
@@ -399,6 +402,9 @@ extension Sim {
                 observed.paused = true
                 if asked.contains(where: { $0.kind != .person }) { ghost.askedEnd = package }
                 ghost.debts.removeAll { $0.package == package }
+            case .dispatch(.play, let package):
+                // A Play the host sends answers the Pause it asked for.
+                if ghost.askedEnd == package { ghost.askedEnd = nil }
             case .quiesce, .beginSpacePauser:
                 observed.paused = true
                 ghost.askedEnd = nil
