@@ -612,8 +612,9 @@ private final class ControllerCallbacks: NSObject, AVPictureInPictureControllerD
 /// callback of an earlier run is dropped whole: the guest it was for is gone,
 /// and the window of the guest that runs now is none of its business. A
 /// callback of a controller this run let go of changes nothing of the window
-/// that stands, but a stop is still the policy's to hear (the window it kept
-/// was closed under it), and a start is closed.
+/// that stands, and a start is closed; a stop is still the policy's to hear
+/// while no later controller has been made (the window it kept was closed
+/// under it), and is not once another controller has replaced it.
 extension GuestPictureInPicture {
     func willStart(run: Int, controller: Int) {
         guard run == self.run, controller == currentController else { return }
@@ -645,6 +646,10 @@ extension GuestPictureInPicture {
 
     func didStop(run: Int, controller: Int) {
         guard run == self.run else { return }
+        // A stop of a controller that another has replaced is the end of a
+        // window the policy is no longer waiting on: the policy's window is the
+        // newest controller's, and that one has yet to start or stop.
+        guard controller == controllerNumber else { return }
         if controller == currentController {
             starting = false
             // The mirror goes back to the slow trickle only for a guest that

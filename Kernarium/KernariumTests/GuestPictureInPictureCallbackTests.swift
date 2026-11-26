@@ -210,6 +210,32 @@ struct GuestPictureInPictureCallbackTests {
     }
 
     @Test
+    func aStopOfAReplacedControllerIsNotTheNewOnesFailureOrStop() throws {
+        // Low space lets go of window A; the person resumes, and window B is
+        // made. A's stop reaches the main actor during B's wait for iOS.
+        var wanted = true
+        let rig = rig()
+        rig.window.wanted = { wanted }
+        rig.window.guestRunningChanged(true)
+        let run = rig.window.run
+        let a = try #require(rig.window.currentController)
+        wanted = false
+        rig.window.refresh()
+        wanted = true
+        rig.window.refresh()
+        let b = try #require(rig.window.currentController)
+        #expect(a != b)
+        rig.window.didStop(run: run, controller: a)
+        rig.window.didFailToStart(run: run, controller: a)
+        #expect(rig.events.stops == 0 && rig.events.failures == 0, "the policy heard a window it is not waiting on")
+        #expect(rig.window.currentController == b)
+        #expect(rig.sinks.rate == 2)
+        // B's own stop is the policy's to hear.
+        rig.window.didStop(run: run, controller: b)
+        #expect(rig.events.stops == 1)
+    }
+
+    @Test
     func theStopOfAWindowTheRunClosedUnderItsPolicyIsHeardButArmsNothing() throws {
         let rig = rig()
         rig.window.guestRunningChanged(true)
