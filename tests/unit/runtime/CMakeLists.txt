@@ -227,6 +227,11 @@ if(TARGET uml_arm64_aot_framework)
 else()
     target_compile_definitions(uml_runtime_sequential_run_tests PRIVATE
         UML_TEST_AOT=0 UML_TEST_KERNEL_RUNNER=0)
+    # A build without it refuses a launch that insists on it, and says that
+    # is why, not the JIT's cache budget.
+    uml_add_unit_test(
+        NAME runtime-no-component-budget
+        COMMAND uml_runtime_sequential_run_tests no-component-budget)
 endif()
 
 add_executable(uml_runtime_x86_tier_tests x86_tier_tests.cpp)

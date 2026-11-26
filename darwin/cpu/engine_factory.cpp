@@ -14,6 +14,7 @@
 
 #include <cctype>
 #include <cstdint>
+#include <cstdio>
 #include <utility>
 
 namespace uml::cpu {
@@ -69,6 +70,15 @@ bool translation_cache_funds_aot(std::size_t total_bytes,
 		total_bytes, executors, per_executor_bytes);
 }
 
+bool aot_in_build() noexcept
+{
+#if UML_AOT
+	return true;
+#else
+	return false;
+#endif
+}
+
 bool select_aot(AotSelection selection, const AotRelease *release,
 	std::string_view forced_off) noexcept
 {
@@ -77,7 +87,12 @@ bool select_aot(AotSelection selection, const AotRelease *release,
 #else
 	(void)release;
 	(void)forced_off;
-	return selection != AotSelection::on;
+	if (selection != AotSelection::on)
+		return true;
+	std::fputs("Darwin AOT: not entered: this build has no ahead-of-time "
+		   "component; the launch asked for it and does not start\n",
+		stderr);
+	return false;
 #endif
 }
 

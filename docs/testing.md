@@ -1123,7 +1123,9 @@ blocker in every one of them.
   `android-release-identity` the launcher's reading of the release identity,
   which `andarium-release-identity-readers` holds to the Python reader of
   the staging tools on one table of manifests
-  (`tests/support/android/release_identity_cases.txt`).
+  (`tests/support/android/release_identity_cases.txt`);
+  `runtime-no-component-budget` (a build without the component) holds a
+  refused `on` to its own reason.
   The same differential binary runs against the JIT executor
   (`--executor jit`): `arm64-aot-differential-jit` runs the fixture library
   with every row, `arm64-aot-jit-boundary` the rows of the JIT host (the entry

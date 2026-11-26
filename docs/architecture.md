@@ -756,7 +756,9 @@ TLB and `StaticGuestMemory::fetch`.
   reason (turned off by the launch or the environment, the blob not valid, no
   release stated, the release ID, the manifest digest or the system digest
   differing with the digests to 12 hex digits, or a session that already runs
-  without it); it holds public values only, in every configuration. Only a
+  without it); a launch that insists on it (`on`) adds that it does not start,
+  and a build without the component says it has none, never the JIT's cache
+  budget. The line holds public values only, in every configuration. Only a
   launcher that attaches an Android release states the release; the Linux
   launcher refuses `--aot-release=` on its command line. The tests of a build
   with `UML_AOT_DIAGNOSTICS` select it without a stated release; a product has

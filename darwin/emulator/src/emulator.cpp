@@ -733,10 +733,13 @@ public:
 			 * well as the JIT's caches (the geometry takes them out of the
 			 * budget, and the memory a device prepared for it fits): where
 			 * it cannot, the run is the JIT's alone, and a launch that
-			 * insists on the component does not start. */
+			 * insists on the component does not start. A build without the
+			 * component has no tables to fund: select_aot gives its own
+			 * reason, and the budget is not blamed. */
 			auto aot = prepared.aot;
 			std::string_view forced_off;
-			if (runtime_.execution_engine() ==
+			if (::uml::runtime::aot_in_build() &&
+			    runtime_.execution_engine() ==
 				    ::uml::runtime::ExecutionEngine::jit &&
 			    !::uml::runtime::translation_cache_funds_aot(
 				    prepared.jit_cache_budget, prepared.guest_cpus,

@@ -36,6 +36,10 @@ inline constexpr unsigned maximum_guest_cpu_count = 64;
 [[nodiscard]] bool set_translation_cache_budget(std::size_t total_bytes,
 	unsigned executors, std::size_t per_executor_bytes) noexcept;
 
+/* Whether this build carries the ahead-of-time component at all
+ * (cpu/engine_factory.hpp). */
+[[nodiscard]] bool aot_in_build() noexcept;
+
 /* Whether the cache budget a JIT run would set funds the tables of
  * ahead-of-time code too (cpu/engine_factory.hpp). */
 [[nodiscard]] bool translation_cache_funds_aot(std::size_t total_bytes,

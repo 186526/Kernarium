@@ -31,6 +31,12 @@ namespace uml::cpu {
 [[nodiscard]] bool set_translation_cache_budget(std::size_t total_bytes,
 	unsigned executors, std::size_t per_executor_bytes) noexcept;
 
+/* Whether this build carries the ahead-of-time component at all. A build
+ * that does not has no tables for a budget to fund, so it never answers
+ * `translation_cache_funds_aot`, and a launch that insists on the component
+ * is refused for that and not for the JIT's cache budget. */
+[[nodiscard]] bool aot_in_build() noexcept;
+
 /* Whether a JIT run's cache budget (the pair set_translation_cache_budget
  * takes) funds the tables of ahead-of-time code as well as the JIT's caches:
  * the one decision the geometry, the memory a device prepares and the launch's
@@ -44,7 +50,8 @@ namespace uml::cpu {
  * boots (null when the guest is not an Android release): false when it cannot
  * be kept, which is `on` for a build or a framework without the component,
  * for a release the framework was not made from (or none), or in a session
- * that already runs without it. Before each run's first executor;
+ * that already runs without it. Each refusal says why on stderr, a build
+ * without the component included. Before each run's first executor;
  * `automatic` is on for the release the framework was made from unless the
  * environment says DARWIN_UML_AOT=0, and off for any other. A later run of
  * the process that the framework no longer fits is off, never a failure. */
