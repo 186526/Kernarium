@@ -546,6 +546,81 @@ class AndroidRunnerTests(unittest.TestCase):
         self.assertEqual(outcome.summary["status"], "failed")
         self.assert_container_untouched(outcome)
 
+    def aot_run(self, setting: str | None, **environment: str) -> Outcome:
+        arguments = ["--app", str(self.scratch.app(automation=True)),
+                     "--script", str(self.scratch.script)]
+        if setting is not None:
+            arguments += ["--setting", f"ANDARIUM_AOT={setting}"]
+        return self.run_android(*arguments, environment=environment)
+
+    def test_a_run_that_asks_for_the_translated_libraries_and_enters_them_passes(
+            self) -> None:
+        outcome = self.aot_run("1")
+        self.assertEqual(outcome.status, 0, outcome.err)
+        self.assertEqual(outcome.summary["aot"], {
+            "asked": True, "entered": True, "release": "20261121-los24-r29",
+            "blob_bytes": 391176192, "libraries": 60, "not_entered": None, "lines": 1})
+        self.assertIsNotNone(outcome.summary["workload"]["script"])
+
+    def test_a_run_that_asks_for_them_and_does_not_enter_them_fails_with_the_reason(
+            self) -> None:
+        outcome = self.aot_run("1", FAKE_AOT="other-release")
+        self.assertEqual(outcome.status, 1)
+        message = ("ANDARIUM_AOT=1 asked for the translated libraries, and the guest ran "
+                   "without them: manifest digest differs (blob 0123456789ab, booted ba9876543210)")
+        self.assertIn(message, outcome.err)
+        self.assertIn(message, outcome.summary["problems"])
+        self.assertEqual(outcome.summary["status"], "failed")
+        self.assertIs(outcome.summary["aot"]["entered"], False)
+        self.assertEqual(outcome.summary["aot"]["not_entered"],
+                         "manifest digest differs (blob 0123456789ab, booted ba9876543210)")
+        # It measures nothing, so nothing runs: the workload is not started, the
+        # guest is still powered off and the application's container is as it was.
+        self.assertIsNone(outcome.summary["workload"])
+        self.assertEqual(outcome.summary["runtime_result"], 0)
+        self.assert_container_untouched(outcome)
+
+    def test_a_run_that_asks_for_them_and_hears_nothing_of_them_fails(self) -> None:
+        outcome = self.aot_run("1", FAKE_AOT="silent")
+        self.assertEqual(outcome.status, 1)
+        self.assertIn('the console has no "Darwin AOT:" line', outcome.err)
+        self.assertIsNone(outcome.summary["workload"])
+        self.assertEqual(outcome.summary["aot"]["lines"], 0)
+
+    def test_a_run_that_asks_for_none_is_not_judged_by_the_line(self) -> None:
+        outcome = self.aot_run("0")
+        self.assertEqual(outcome.status, 0, outcome.err)
+        self.assertIs(outcome.summary["aot"]["asked"], False)
+        self.assertIs(outcome.summary["aot"]["entered"], False)
+        self.assertIsNotNone(outcome.summary["workload"]["script"])
+
+    def test_a_run_that_asks_for_none_and_hears_nothing_still_passes(self) -> None:
+        outcome = self.aot_run("0", FAKE_AOT="silent")
+        self.assertEqual(outcome.status, 0, outcome.err)
+        self.assertEqual(outcome.summary["aot"]["lines"], 0)
+
+    def test_a_run_that_leaves_it_to_the_application_records_that_it_was_entered(self) -> None:
+        outcome = self.aot_run(None)
+        self.assertEqual(outcome.status, 0, outcome.err)
+        self.assertIsNone(outcome.summary["aot"]["asked"])
+        self.assertIs(outcome.summary["aot"]["entered"], True)
+
+    def test_a_run_that_leaves_it_to_the_application_records_that_it_was_not(self) -> None:
+        outcome = self.aot_run(None, FAKE_AOT="other-release")
+        self.assertEqual(outcome.status, 0, outcome.err)
+        self.assertIsNone(outcome.summary["aot"]["asked"])
+        self.assertIs(outcome.summary["aot"]["entered"], False)
+
+    def test_the_support_reads_the_last_line_of_a_console(self) -> None:
+        from andarium import aot_problem, aot_record
+        settings = {"ANDARIUM_AOT": "1"}
+        entered = "Darwin AOT: entered release r1 (blob 10 bytes, 2 libraries)\n"
+        refused = "Darwin AOT: not entered: the launch states no release\n"
+        self.assertIsNone(aot_problem(aot_record(settings, refused + entered)))
+        self.assertIn("the launch states no release", aot_problem(aot_record(settings, entered + refused)))
+        self.assertIsNone(aot_problem(aot_record({}, refused)))
+        self.assertIsNone(aot_problem(aot_record({"ANDARIUM_AOT": "yes"}, "")))
+
     def test_a_guest_that_ends_on_its_own_is_not_a_run(self) -> None:
         outcome = self.run_android(
             "--script", str(self.scratch.script),

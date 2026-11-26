@@ -32,6 +32,10 @@ Checked:
   shipped) adds the row that evicts the covered library and requires the
   pages read back to be verified by hash again;
 - every adb command and push reports success;
+- the AOT arm's launcher log says the emulator entered the component
+  ("Darwin AOT: entered release ..."): an arm asked for it and left without it
+  by the release the blob does not fit fails with the reason the line gives,
+  before any workload runs, and the line of each arm is printed;
 - without --diagnostics (the product emulator, which states nothing itself):
   residency evidence that the AOT arm touched the framework, judged from
   outside by the resident size of the framework's text in the emulator
@@ -160,6 +164,22 @@ PROBE_CASES = (
 
 class Failure(RuntimeError):
     pass
+
+
+# What the emulator writes to stderr at each start about the component
+# (docs/architecture.md, "Ahead-of-time code"); the launcher's log holds it.
+AOT_START_LINE = re.compile(r"^Darwin AOT: (?:entered release \S+ \(blob [0-9]+ bytes, "
+                            r"[0-9]+ libraries\)|not entered: .+)$", re.MULTILINE)
+
+
+def aot_start_line(log: pathlib.Path) -> str | None:
+    """The last line the emulator wrote about the component, without the
+    "Darwin AOT: " that starts it; None when it wrote none."""
+    try:
+        lines = AOT_START_LINE.findall(log.read_text(errors="replace"))
+    except OSError:
+        return None
+    return lines[-1][len("Darwin AOT: "):] if lines else None
 
 
 def ignore_termination() -> None:
@@ -554,6 +574,8 @@ class Arm:
         self.share_rounds: dict[str, list[dict[str, int]]] = {}
         self.report: dict[str, int] = {}
         self.resident: int | None = None
+        # What the emulator said about the component at the start.
+        self.component: str | None = None
 
     def run(self) -> None:
         options = self.options
@@ -589,6 +611,15 @@ class Arm:
                      lambda: device.connect() and
                      device.getprop("sys.boot_completed") == "1",
                      options.boot_timeout, guest)
+            self.component = aot_start_line(log_path)
+            if self.aot and not (self.component or "").startswith("entered release "):
+                # An arm that was asked to measure the component and runs
+                # without it measures nothing: stop before the workloads.
+                raise Failure(
+                    "the emulator did not enter the component the arm asked for: " +
+                    (self.component if self.component is not None else
+                     "the launcher log has no \"Darwin AOT:\" line (an emulator of "
+                     "another build, or one without the component)"))
             time.sleep(SETTLE_SECONDS)
             result = device.run("-s", serial, "shell", WORKLOADS,
                                 timeout=WORKLOAD_SECONDS)
@@ -963,6 +994,8 @@ def main() -> int:
             on = Arm("on", True, options, scratch)
             off.run()
             on.run()
+            print(f"component: the arm that asked for it: {on.component}; "
+                  f"the arm that turned it off: {off.component or 'no line'}")
             check(off, on, options)
             print("PASS")
             return 0

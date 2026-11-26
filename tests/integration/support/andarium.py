@@ -8,8 +8,10 @@ builds: ``ANDARIUM_START`` starts the guest without Home, the runtime's own
 ``KERNARIUM_*`` settings size it, and a loopback forward publishes the
 guest's adbd for ``iproxy``. The guest boots the system the application
 carries, and nothing is written into the container. The module also reads
-the console lines a run is judged by: the runtime's result and the thermal
-state at the start and the end.
+the console lines a run is judged by: the runtime's result, the thermal
+state at the start and the end, and whether the ahead-of-time component was
+entered (a run that asks for it with ``ANDARIUM_AOT=1`` and does not get it
+fails, with the reason the emulator gave).
 
 A device run keeps the phone silent: ``settings_for`` states
 ``ANDARIUM_HAPTICS=0``, so the application plays none of the guest's haptics
@@ -40,6 +42,18 @@ THERMAL_STATE = re.compile(
     r"state=(nominal|fair|serious|critical) uptime=([0-9]+(?:\.[0-9]+)?)"
 )
 ADB_AUTH_OFF_LINE = "Kernarium: ADB authorization is off for this launch"
+# The line the emulator writes at each start about the ahead-of-time component
+# (docs/architecture.md, "Ahead-of-time code"): it entered the blob, or why not.
+AOT_LINE = re.compile(
+    r"Darwin AOT: (?:entered release (?P<release>\S+) "
+    r"\(blob (?P<bytes>[0-9]+) bytes, (?P<libraries>[0-9]+) libraries\)"
+    r"|not entered: (?P<reason>[^\r\n]+))"
+)
+# Home's AOT row for a launch (Andarium/Andarium/Live/LaunchEnvironment.swift):
+# "1" asks for the translated libraries and "0" for none; the launch states the
+# release it boots and the emulator's selection stays `automatic`, which falls
+# back to the engine, with the line above, when the blob does not fit it.
+AOT_SETTING = "ANDARIUM_AOT"
 # The application reports losing and regaining focus, which a system alert
 # (iOS asking for local network access) causes until a person answers it.
 APPLICATION_ACTIVE_LINE = "Andarium: application active"
@@ -101,6 +115,44 @@ def require_adb_authorization_off(transcript: str) -> None:
             "installed build is the release runtime, whose first adb "
             "connection waits for a prompt nobody answers"
         )
+
+
+def aot_asked(settings: Mapping[str, str]) -> bool | None:
+    """Whether the launch asks for the translated libraries (True), for none
+    (False) or leaves it to the application's own switch (None)."""
+    return {"1": True, "0": False}.get(settings.get(AOT_SETTING, ""))
+
+
+def aot_record(settings: Mapping[str, str], transcript: str) -> dict[str, object]:
+    """What a run asked of the ahead-of-time component and what the console
+    says it got, so that every result records whether it was entered: the
+    run's last line about it decides (a restart decides again)."""
+    lines = list(AOT_LINE.finditer(transcript))
+    last = lines[-1] if lines else None
+    return {
+        "asked": aot_asked(settings),
+        "entered": last is not None and last.group("release") is not None,
+        "release": last.group("release") if last is not None else None,
+        "blob_bytes": int(last.group("bytes")) if last is not None and last.group("bytes") else None,
+        "libraries": int(last.group("libraries")) if last is not None and last.group("libraries") else None,
+        "not_entered": last.group("reason") if last is not None else None,
+        "lines": len(lines),
+    }
+
+
+def aot_problem(record: Mapping[str, object]) -> str | None:
+    """The message of a run that asked for the translated libraries and did
+    not enter them: it measures nothing of what it asked to measure, so it
+    fails. A run that asked for none, or left it to the application, is not
+    judged by the line."""
+    if record["asked"] is not True or record["entered"]:
+        return None
+    if record["not_entered"] is not None:
+        return (f"{AOT_SETTING}=1 asked for the translated libraries, and the guest ran "
+                f"without them: {record['not_entered']}")
+    return (f"{AOT_SETTING}=1 asked for the translated libraries, and the console has no "
+            "\"Darwin AOT:\" line: the installed build carries no ahead-of-time component "
+            "or predates the line, so the run cannot show it entered the blob")
 
 
 def host_port_from_slot(environment: Mapping[str, str]) -> int:

@@ -16,7 +16,10 @@ powers the guest off over adb and waits for the runtime to return.
 The console, the thermal state at the start and the end, and a summary are
 kept in the artifact directory. Nothing is typed on the device.
 
-The runner never uninstalls the application, never restarts the automation
+A run that asks for the translated libraries (``--setting ANDARIUM_AOT=1``)
+fails as soon as the guest is booted when the emulator's console line says it
+did not enter them, and every summary records whether it did (``aot``). The
+runner never uninstalls the application, never restarts the automation
 host and writes nothing into the container; it stops, recording no result,
 when adb is not ready. Andarium/README.md#automation owns the application's
 side, tests/perf/README.md the lane.
@@ -761,6 +764,8 @@ class Run:
                 log.read_text(errors="replace") if log.exists() else ""
             )
             self.summary["thermal"] = andarium.thermal_record(transcript)
+            # Whether the translated libraries were entered, for every run.
+            self.summary["aot"] = andarium.aot_record(self.settings, transcript)
             if self.options.engine == "jit" or self.serves_jit:
                 self.summary["jit"] = jit_record(
                     transcript, self.artifact / "jit-debugger.log")
@@ -788,16 +793,25 @@ class Run:
             self.summary["boot_seconds"] = round(
                 time.monotonic() - started, 1)
             ready = True
-            self.summary["waited_for_active_seconds"] = round(
-                wait_for_active(console, options.wait_active,
-                                options.poll_interval), 1)
-            if options.erase and not options.keep_setup_wizard:
-                self.summary["provisioned"] = provision_guest(adb)
-            time.sleep(options.settle)
-            self.summary["workload"] = run_workload(
-                adb, self.plan, options, self.artifact,
-                started + options.timeout, self.problems,
-            )
+            # The emulator states at its start whether it entered the
+            # translated libraries. A run that asked for them and ran without
+            # them measures nothing of what it asked to: it ends here, with
+            # the reason, instead of running a workload for hours.
+            aot = andarium.aot_problem(andarium.aot_record(
+                self.settings, console.transcript()))
+            if aot is not None:
+                self.problems.append(aot)
+            else:
+                self.summary["waited_for_active_seconds"] = round(
+                    wait_for_active(console, options.wait_active,
+                                    options.poll_interval), 1)
+                if options.erase and not options.keep_setup_wizard:
+                    self.summary["provisioned"] = provision_guest(adb)
+                time.sleep(options.settle)
+                self.summary["workload"] = run_workload(
+                    adb, self.plan, options, self.artifact,
+                    started + options.timeout, self.problems,
+                )
         except (ios_device.DeviceError, subprocess.SubprocessError,
                 OSError) as error:
             self.problems.append(str(error))

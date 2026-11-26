@@ -18,8 +18,9 @@ error); ``FAKE_REPORT_LIST`` (``fail``, ``garbage``) and ``FAKE_REPORT_COPY``
 (``fail``, ``short``, ``rename``) break the listing and the copy, and a failure
 prints an invented report name on stderr. Other ``FAKE_*`` variables choose a
 failure: ADB (``never-ready``), CONSOLE (``silent`` after power off), AUTH
-(``missing`` line), FOCUS (``alert`` or ``stuck``), GUEST (``dies``) and
-LOCKED. ``FAKE_LAUNCH_STATES`` lists the launch state of each ``am start -W``
+(``missing`` line), AOT (``other-release``: the component is not entered;
+``silent``: no line about it), FOCUS (``alert`` or ``stuck``), GUEST (``dies``)
+and LOCKED. ``FAKE_LAUNCH_STATES`` lists the launch state of each ``am start -W``
 in order (COLD when the list ends or names none): HOT prints no
 ``Displayed`` line, as a launch that resumes a running activity does on the
 guest, NONE prints no ``LaunchState`` line, and NOMARK reports COLD but logs
@@ -209,6 +210,19 @@ def launch(arguments: list[str]) -> int:
     if os.environ.get("FAKE_AUTH") != "missing":
         print("Kernarium: ADB authorization is off for this launch",
               flush=True)
+    aot = os.environ.get("FAKE_AOT")
+    if aot != "silent":
+        # The emulator's line about the component at its start: a launch that
+        # asks for none states no release; FAKE_AOT=other-release is a blob the
+        # booted release does not fit.
+        if environment.get("ANDARIUM_AOT") == "0":
+            print("Darwin AOT: not entered: the launch states no release", flush=True)
+        elif aot == "other-release":
+            print("Darwin AOT: not entered: manifest digest differs "
+                  "(blob 0123456789ab, booted ba9876543210)", flush=True)
+        else:
+            print("Darwin AOT: entered release 20261121-los24-r29 "
+                  "(blob 391176192 bytes, 60 libraries)", flush=True)
     focus = os.environ.get("FAKE_FOCUS")
     if focus:
         print("Andarium: application inactive", flush=True)

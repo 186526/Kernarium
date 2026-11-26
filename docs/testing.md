@@ -314,7 +314,11 @@ fakes, so no device is needed. A device run keeps the phone's haptics off
 `run_ios_device_android.py`, `ipad-automation.py launch` and `activate` (which
 refuses to start a stopped Andarium without it) and `ios_jit_debugger.py`,
 leaves the switch to the person. Kernarium plays no haptics. A device run
-starts with at least five free slots of JetsamEvent reports and of each tested
+that asks for the translated libraries (`--setting ANDARIUM_AOT=1`) fails as
+soon as the guest has booted when the emulator's line about the component
+(`Darwin AOT:`) says it was not entered, and every summary records whether it
+was (`aot`); `run_aot_guest.py` holds its component arm to the same line. A
+device run starts with at least five free slots of JetsamEvent reports and of each tested
 process's crash reports, since iOS drops the next report once a kind is full:
 otherwise the
 [preflight](../tests/integration/support/ios_device_reports.py) copies the

@@ -43,6 +43,9 @@ state = pathlib.Path(os.environ["FAKE_GUEST_STATE"])
 arm = {"1": "on", "0": "off"}[os.environ["DARWIN_UML_AOT"]]
 (state / "arm").write_text(arm)
 scenario = json.loads((state / "scenario.json").read_text())
+# What the emulator wrote to stderr about the component at its start.
+sys.stdout.write(scenario.get("console", {}).get(arm, ""))
+sys.stdout.flush()
 report = os.environ.get("DARWIN_UML_AOT_REPORT")
 template = scenario.get("report", {}).get(arm)
 clock = scenario.get("audit_clock")
@@ -189,6 +192,10 @@ GOOD_STACK = ("stack_free 59200 stack_size 65536 stack_kind 0 "
               "stack_task_bytes 65536 stack_engine_free 62000 stack_growth 2800\n")
 
 
+ENTERED = "Darwin AOT: entered release r1 (blob 100 bytes, 3 libraries)\n"
+TURNED_OFF = "Darwin AOT: not entered: turned off by DARWIN_UML_AOT=0\n"
+
+
 def good_scenario() -> dict:
     text = workload_text(good_workloads())
     return {"workloads": {"off": text, "on": text},
@@ -197,7 +204,8 @@ def good_scenario() -> dict:
             "report": {"on": REPORT_STAMP + "binds 3 enters 9 steps 2 poisoned 0 refills 0\n" +
                        GOOD_AUDIT + GOOD_STACK,
                        "off": None},
-            "vmmap": {"off": vmmap_text("16K"), "on": vmmap_text("19.3M")}}
+            "vmmap": {"off": vmmap_text("16K"), "on": vmmap_text("19.3M")},
+            "console": {"on": ENTERED, "off": TURNED_OFF}}
 
 
 class RunnerTest(unittest.TestCase):
@@ -253,6 +261,41 @@ class RunnerTest(unittest.TestCase):
     def test_complete_identical_arms_pass(self):
         result = self.passes(good_scenario())
         self.assertIn("registers compared, identical", result.stdout)
+
+    # The arm that asks for the component and does not get it measures nothing
+    # of it: the run fails, naming why, before any workload runs.
+    def console(self, on: str, off: str = TURNED_OFF) -> dict:
+        scenario = good_scenario()
+        scenario["console"] = {"on": on, "off": off}
+        return scenario
+
+    def test_the_lines_of_both_arms_are_printed(self):
+        result = self.passes(good_scenario())
+        self.assertIn("component: the arm that asked for it: entered release r1 "
+                      "(blob 100 bytes, 3 libraries); the arm that turned it off: "
+                      "not entered: turned off by DARWIN_UML_AOT=0", result.stdout)
+
+    def test_an_arm_that_asked_for_the_component_and_did_not_enter_it_fails(self):
+        for reason in ("release ID differs (blob r1, booted r2)",
+                       "manifest digest differs (blob 0123456789ab, booted ba9876543210)",
+                       "the launch states no release"):
+            with self.subTest(reason=reason):
+                self.fails(self.console(f"Darwin AOT: not entered: {reason}\n"),
+                           f"the emulator did not enter the component the arm asked for: "
+                           f"not entered: {reason}")
+
+    def test_an_arm_whose_log_says_nothing_of_the_component_fails(self):
+        self.fails(self.console(""), 'the launcher log has no "Darwin AOT:" line')
+
+    def test_the_last_word_of_the_log_decides(self):
+        # A restart decides again: the line that stands is the last one.
+        self.passes(self.console("Darwin AOT: not entered: the launch states no release\n" + ENTERED))
+        self.fails(self.console(ENTERED + "Darwin AOT: not entered: the launch states no release\n"),
+                   "not entered: the launch states no release")
+
+    def test_the_arm_that_turned_it_off_is_not_judged_by_its_line(self):
+        self.passes(self.console(ENTERED, off=""))
+        self.passes(self.console(ENTERED, off=ENTERED))
 
     def test_script_has_eight_workloads_and_three_repetitions(self):
         self.assertEqual(len(runner.WORKLOAD_NAMES), 8)
