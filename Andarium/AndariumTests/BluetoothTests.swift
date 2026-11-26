@@ -2,6 +2,7 @@
 import AndariumCore
 import AndariumCoreTestSupport
 import Foundation
+import SwiftUI
 import Testing
 import UIKit
 @testable import Andarium
@@ -369,6 +370,117 @@ struct BluetoothOfferTests {
                 version: "17", release: "r2", kernel: "Linux 6.18", architecture: "arm64, 4 KiB pages", appVersion: "1"),
             capabilities: .device, createRequirementBytes: 1)
         #expect(!model.bluetoothOffered && model.bluetoothAccess == .unavailable)
+    }
+}
+
+/// The Bluetooth row as VoiceOver finds it in the section: after Camera and before Haptics, one switch read as
+/// "Bluetooth" with its note, and a hint only where the switch will explain instead of turning on.
+@MainActor
+@Suite(.serialized)
+struct BluetoothRowAccessibilityTests {
+    private let host = HostDevice(
+        name: "iPhone", processorCount: 6, memory: MemoryPolicy(maximumsMiB: [4096]), freeStorageBytes: 40_000_000_000
+    )
+
+    private func model(_ access: BluetoothAccess) -> AppModel {
+        let model = AppModel(
+            guest: Guest.fresh(on: host), host: host,
+            system: SystemInfo(
+                version: "17", release: "r2", kernel: "Linux 6.18", architecture: "arm64, 4 KiB pages", appVersion: "1"),
+            capabilities: .device, createRequirementBytes: 1)
+        model.driver = StubDriver(plan: .normal)
+        model.bluetoothOffered = true
+        model.bluetoothAccess = access
+        return model
+    }
+
+    private func eventually(_ condition: () -> Bool) async -> Bool {
+        let deadline = ContinuousClock.now + .seconds(10)
+        while !condition(), ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        return condition()
+    }
+
+    /// Every accessibility node under `node`.
+    private func nodes(in node: NSObject, depth: Int = 0) -> [NSObject] {
+        guard depth < 64 else { return [] }
+        var children = (node.accessibilityElements ?? []).compactMap { $0 as? NSObject }
+        if let view = node as? UIView { children += view.subviews }
+        return [node] + children.flatMap { nodes(in: $0, depth: depth + 1) }
+    }
+
+    /// The nodes of the Bluetooth row (the ones whose label ends with its title: VoiceOver hears the note and then the
+    /// title, as for the other rows), once there are some.
+    /// SwiftUI publishes its accessibility elements only while application accessibility is on (the Simulator
+    /// preference `ApplicationAccessibilityEnabled`).
+    private func bluetoothNodes(of model: AppModel, in lease: HostWindow.Lease) async throws -> [NSObject] {
+        let controller = UIHostingController(rootView: CapabilitiesSection().environment(model).frame(width: 390))
+        lease.window.rootViewController = controller
+        var found: [NSObject] = []
+        let drawn = await eventually {
+            controller.view.setNeedsLayout()
+            controller.view.layoutIfNeeded()
+            found = nodes(in: controller.view).filter { ($0.accessibilityLabel ?? "").hasSuffix("Bluetooth") }
+            return !found.isEmpty
+        }
+        try #require(drawn, "the row has no accessibility node")
+        return found
+    }
+
+    /// The accessibility labels of the section, top to bottom.
+    private func labels(of model: AppModel, in lease: HostWindow.Lease) async throws -> [String] {
+        let controller = UIHostingController(rootView: CapabilitiesSection().environment(model).frame(width: 390))
+        lease.window.rootViewController = controller
+        var found: [String] = []
+        let drawn = await eventually {
+            controller.view.setNeedsLayout()
+            controller.view.layoutIfNeeded()
+            found = nodes(in: controller.view).compactMap(\.accessibilityLabel)
+            return found.contains { $0.hasSuffix("Bluetooth") } && found.contains("Haptics")
+        }
+        try #require(drawn, "the section's labels: \(found)")
+        return found
+    }
+
+    @Test func voiceOverReadsTheRowsLocationMicrophoneCameraBluetoothHaptics() async throws {
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        let all = model(.notDetermined)
+        all.hapticsAvailable = true
+        let found = try await labels(of: all, in: lease)
+        let order = ["Location", "Microphone", "Camera", "\(BluetoothWords.note), Bluetooth", "Haptics"]
+        let at = order.map { found.firstIndex(of: $0) }
+        #expect(!at.contains(nil), "\(found)")
+        #expect(at.compactMap { $0 } == at.compactMap { $0 }.sorted(), "\(found)")
+    }
+
+    @Test func onlyAnExplainingSwitchHasAHint() async throws {
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        let expected: [BluetoothAccess: String] = [
+            .denied: "Andarium is not allowed to use Bluetooth. Turning this on offers to open Settings.",
+            .restricted: "Bluetooth is restricted on this device. Turning this on explains why.",
+            .notDetermined: "", .allowed: "", .unavailable: "",
+        ]
+        for (access, hint) in expected {
+            let found = try await bluetoothNodes(of: model(access), in: lease)
+            let hints = Set(found.compactMap(\.accessibilityHint).filter { !$0.isEmpty })
+            #expect(hints == (hint.isEmpty ? [] : [hint]), "\(access): \(hints)")
+        }
+    }
+
+    @Test func theSwitchIsReadAsBluetoothWithItsNote() async throws {
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        let notes: [BluetoothAccess: String] = [
+            .notDetermined: BluetoothWords.note, .allowed: BluetoothWords.note, .denied: BluetoothWords.denied,
+            .restricted: BluetoothWords.restricted, .unavailable: BluetoothWords.unavailable,
+        ]
+        for (access, note) in notes {
+            let found = try await bluetoothNodes(of: model(access), in: lease)
+            #expect(found.contains { $0.accessibilityLabel == "\(note), Bluetooth" }, "\(access): \(found.map(\.accessibilityLabel))")
+        }
     }
 }
 
