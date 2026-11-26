@@ -47,22 +47,21 @@ public enum EntitlementNotice: Equatable, Sendable {
         }
     }
 
-    /// The effect and the way out, on the kind of device it is (`deviceName`
-    /// is "iPhone" or "iPad"). No figure of memory: the System sheet shows
+    /// The effect and the way out. No figure of memory: the System sheet shows
     /// the range this installation offers.
-    public func text(deviceName: String) -> String {
+    public var text: String {
         switch self {
         case .increasedMemoryLimit:
             String(
-                localized: "Android gets less memory on this \(deviceName), and iOS is more likely to close Andarium while it runs.",
+                localized: "Android gets less memory, and iOS may close Andarium more often.",
                 bundle: .module)
         case .extendedVirtualAddressing:
             String(
-                localized: "This \(deviceName) limits the virtual machine to a small amount of memory and may stop it from starting. Enabling it needs a paid Apple Developer account or certificate.",
+                localized: "The virtual machine gets little memory and may not start. Enabling it needs a paid Apple Developer account or certificate.",
                 bundle: .module)
         case .both:
             String(
-                localized: "This \(deviceName) limits the virtual machine to a small amount of memory, and iOS is more likely to close Andarium while it runs.",
+                localized: "The virtual machine gets little memory, and iOS may close Andarium more often.",
                 bundle: .module)
         }
     }

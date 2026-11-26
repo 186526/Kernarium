@@ -1977,28 +1977,6 @@
         }
       }
     },
-    "Andarium system image is updated to %@. The next start finishes the update and takes a little longer." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Andariumのシステムイメージが%@にアップデートされました。次回の起動でアップデートが完了するため、通常より少し時間がかかります。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Andarium系统镜像已更新到%@。下次启动将完成更新，耗时会稍长一些。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Andarium系統映像檔已更新到%@。下次啟動將完成更新，所需時間會稍長一些。"
-          }
-        }
-      }
-    },
     "Android" : {
       "localizations" : {
         "ja" : {
@@ -2174,52 +2152,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Android要求取得此裝置的位置。請在「設定」的「隱私權與安全性」中開啟定位服務。"
-          }
-        }
-      }
-    },
-    "Android can’t reach the internet over %@. Allow wireless data for Andarium in Settings." : {
-      "comment" : "Text of the notice shown when iOS blocks Andarium's Wi-Fi. The argument is the name Wi-Fi. Wireless Data is the name of the setting under Andarium in the iOS Settings app.",
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Androidは%@でインターネットに接続できません。“設定”でAndariumにワイヤレスデータの使用を許可してください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Android无法通过%@访问互联网。请在“设置”中允许Andarium使用无线数据。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Android無法透過%@連線到網際網路。請在「設定」中允許Andarium使用無線數據。"
-          }
-        }
-      }
-    },
-    "Android can’t reach the internet over cellular data. Turn on Cellular Data for Andarium in Settings." : {
-      "comment" : "Text of the notice shown when iOS blocks Andarium's cellular data. Cellular Data is the name of the switch under Andarium in the iOS Settings app.",
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Androidはモバイルデータ通信でインターネットに接続できません。“設定”でAndariumの“モバイルデータ通信”をオンにしてください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Android无法通过蜂窝数据访问互联网。请在“设置”中为Andarium打开“蜂窝数据”。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Android無法透過行動數據連線到網際網路。請在「設定」中為Andarium開啟「行動數據」。"
           }
         }
       }
@@ -2491,6 +2423,52 @@
         }
       }
     },
+    "Android is offline. Allow wireless data for Andarium in Settings." : {
+      "comment" : "Text of the notice shown when iOS blocks Andarium's Wi-Fi. Wireless Data is the name of the setting under Andarium in the iOS Settings app.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidはオフラインです。“設定”でAndariumにワイヤレスデータの使用を許可してください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android无法联网。请在“设置”中允许Andarium使用无线数据。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android無法連線。請在「設定」中允許Andarium使用無線數據。"
+          }
+        }
+      }
+    },
+    "Android is offline. Turn on Cellular Data for Andarium in Settings." : {
+      "comment" : "Text of the notice shown when iOS blocks Andarium's cellular data. Cellular Data is the name of the switch under Andarium in the iOS Settings app.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidはオフラインです。“設定”でAndariumの“モバイルデータ通信”をオンにしてください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android无法联网。请在“设置”中为Andarium打开“蜂窝数据”。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android無法連線。請在「設定」中為Andarium開啟「行動數據」。"
+          }
+        }
+      }
+    },
     "Android is paused for lack of space." : {
       "localizations" : {
         "ja" : {
@@ -2688,29 +2666,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Android延伸至螢幕的每一邊。"
-          }
-        }
-      }
-    },
-    "Android reaches the bottom edge. Its status bar stays below the camera." : {
-      "comment" : "The line under the Extend to bottom choice of Screen area, on a display with a camera cutout.",
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Androidは画面の下端まで表示されます。ステータスバーはカメラの下に表示されます。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Android延伸到屏幕底边，其状态栏保持在摄像头下方。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Android延伸至螢幕底邊，其狀態列維持在相機下方。"
           }
         }
       }
@@ -3178,6 +3133,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "在Android畫面上，Android的螢幕閱讀器會取代旁白。"
+          }
+        }
+      }
+    },
+    "Android’s status bar stays below the camera." : {
+      "comment" : "The line under the Extend to bottom choice of Screen area, on a display with a camera cutout.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidのステータスバーはカメラの下に表示されます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android的状态栏保持在摄像头下方。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android的狀態列維持在相機下方。"
           }
         }
       }
@@ -6566,94 +6544,6 @@
         }
       }
     },
-    "iOS is giving Andarium only the area you are in, because Precise Location is off for it. Apps in the virtual machine see a wide area. To share the exact position, turn on Precise Location for Andarium in Settings." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Andariumの“正確な位置情報”がオフになっているため、iOSからはおおよその現在地のみがAndariumに提供されています。仮想マシン内のアプリはおおよその範囲しか取得できません。正確な位置を共有するには、“設定”でAndariumの“正確な位置情報”をオンにしてください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "由于Andarium的“精确位置”已关闭，iOS仅向其提供你所在的区域。虚拟机中的应用只能看到较大的范围。要共享确切位置，请在“设置”中为Andarium打开“精确位置”。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "由於Andarium的「準確位置」已關閉，iOS僅向其提供你所在的區域。虛擬機器中的應用程式只能看到較大的範圍。若要分享確切位置，請在「設定」中為Andarium開啟「準確位置」。"
-          }
-        }
-      }
-    },
-    "iOS is not allowing Andarium to use the camera. Turn on Camera for Andarium in Settings, then come back to use it." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "iOSはAndariumによるカメラの使用を許可していません。“設定”でAndariumの“カメラ”をオンにしてから、このアプリに戻って使用してください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "iOS不允许Andarium使用相机。请在“设置”中为Andarium打开“相机”，然后返回使用。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "iOS不允許Andarium使用相機。請在「設定」中為Andarium開啟「相機」，然後回來使用。"
-          }
-        }
-      }
-    },
-    "iOS is not allowing Andarium to use the microphone. Turn on Microphone for Andarium in Settings, then come back to use it." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "iOSはAndariumによるマイクの使用を許可していません。“設定”でAndariumの“マイク”をオンにしてから、このアプリに戻って使用してください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "iOS不允许Andarium使用麦克风。请在“设置”中为Andarium打开“麦克风”，然后返回使用。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "iOS不允許Andarium使用麥克風。請在「設定」中為Andarium開啟「麥克風」，然後回來使用。"
-          }
-        }
-      }
-    },
-    "iOS is not allowing Andarium to use this device’s location. Turn on Location for Andarium in Settings, then come back to use it." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "iOSはAndariumによるこのデバイスの位置情報の使用を許可していません。“設定”でAndariumの“位置情報”をオンにしてから、このアプリに戻って使用してください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "iOS不允许Andarium使用此设备的位置。请在“设置”中为Andarium打开“位置”，然后返回使用。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "iOS不允許Andarium使用此裝置的位置。請在「設定」中為Andarium開啟「位置」，然後回來使用。"
-          }
-        }
-      }
-    },
     "It could not be asked to power off. Try again, or close Andarium and open it again." : {
       "localizations" : {
         "ja" : {
@@ -7209,28 +7099,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "此裝置上的定位服務已關閉。開啟此開關會說明如何開啟。"
-          }
-        }
-      }
-    },
-    "Location Services are turned off on this device. Turn them on in Settings, under Privacy & Security, then come back to use Location." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "このデバイスでは位置情報サービスがオフです。“設定”の“プライバシーとセキュリティ”でオンにしてから、Andariumに戻って位置情報をお使いください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此设备上的定位服务已关闭。请在“设置”的“隐私与安全性”中将其打开，然后返回Andarium使用位置功能。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此裝置上的定位服務已關閉。請在「設定」的「隱私權與安全性」中將其開啟，然後回到Andarium使用位置功能。"
           }
         }
       }
@@ -7950,6 +7818,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Android中沒有這個名稱的應用程式。"
+          }
+        }
+      }
+    },
+    "No data from before the update is left to restore. Erase the virtual machine to start over." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "復元できるアップデート前のデータは残っていません。仮想マシンを消去して最初からやり直してください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没有更新前的数据可供恢复。请抹掉虚拟机以重新开始。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "沒有更新前的資料可供回復。請清除虛擬機器以重新開始。"
           }
         }
       }
@@ -9091,6 +8981,28 @@
         }
       }
     },
+    "Precise Location is off, so Android sees only your area. Turn it on for Andarium in Settings." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“正確な位置情報”がオフのため、Androidにはおおよその範囲しか伝わりません。“設定”でAndariumの“正確な位置情報”をオンにしてください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“精确位置”已关闭，因此Android只能看到你所在的大致区域。请在“设置”中为Andarium打开“精确位置”。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "「準確位置」已關閉，因此Android只能看到你所在的大致區域。請在「設定」中為Andarium開啟「準確位置」。"
+          }
+        }
+      }
+    },
     "Prepares %@ for first use" : {
       "localizations" : {
         "ja" : {
@@ -9671,6 +9583,28 @@
         }
       }
     },
+    "Restore puts back your data from before the update." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“復元”で、データをアップデート前の状態に戻せます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用“恢复”可找回更新前的数据。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用「回復」可找回更新前的資料。"
+          }
+        }
+      }
+    },
     "Restore this snapshot?" : {
       "localizations" : {
         "ja" : {
@@ -9986,6 +9920,28 @@
         }
       }
     },
+    "Screen Time or a profile on this device doesn’t allow it." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このデバイスの“スクリーンタイム”またはプロファイルで許可されていません。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此设备的“屏幕使用时间”或描述文件不允许使用。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此裝置的「螢幕使用時間」或描述檔不允許使用。"
+          }
+        }
+      }
+    },
     "Search Android apps" : {
       "localizations" : {
         "ja" : {
@@ -10273,34 +10229,6 @@
         }
       }
     },
-    "Setting up the virtual machine needs %@ of free space. This %@ has %@. Free up space in Settings › General › %@ Storage." : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "new",
-            "value" : "Setting up needs %1$@ free for the virtual machine's setup. This %2$@ has %3$@. Free up space in Settings › General › %4$@ Storage."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "仮想マシンの設定には%1$@の空き容量が必要です。この%2$@の空き容量は%3$@です。“設定”＞“一般”＞“%4$@ストレージ”で容量を空けてください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "设置虚拟机需要%1$@的可用空间。此%2$@有%3$@可用。请在“设置”>“通用”>“%4$@储存空间”中释放空间。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "設定虛擬機器需要%1$@的可用空間。此%2$@有%3$@可用。請在「設定」>「一般」>「%4$@儲存空間」中釋出空間。"
-          }
-        }
-      }
-    },
     "Settings" : {
       "localizations" : {
         "ja" : {
@@ -10341,6 +10269,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "無法儲存設定"
+          }
+        }
+      }
+    },
+    "Setup needs %@ free, and this %@ has %@. Free up space in Settings › General › %@ Storage." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仮想マシンの設定には%1$@の空き容量が必要ですが、この%2$@には%3$@しかありません。“設定”＞“一般”＞“%4$@ストレージ”で容量を空けてください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "设置虚拟机需要%1$@可用空间，此%2$@只有%3$@。请在“设置”>“通用”>“%4$@储存空间”中释放空间。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "設定虛擬機器需要%1$@可用空間，此%2$@只有%3$@。請在「設定」>「一般」>「%4$@儲存空間」中釋出空間。"
           }
         }
       }
@@ -12433,72 +12383,6 @@
         }
       }
     },
-    "The update to %@ did not finish, and nothing from before it is left to put back. Erase the virtual machine to start over." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@へのアップデートが完了しませんでした。アップデート前のデータも残っていないため、元に戻せません。仮想マシンを消去して最初からやり直してください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@的更新未能完成，且没有更新前的数据可供恢复。请抹掉虚拟机以重新开始。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@的更新未能完成，且沒有更新前的資料可供回復。請清除虛擬機器以重新開始。"
-          }
-        }
-      }
-    },
-    "The update to %@ did not finish. Update and start tries it again, or erase the virtual machine to start over." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@へのアップデートが完了しませんでした。“アップデートして起動”で再試行するか、仮想マシンを消去して最初からやり直してください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@的更新未能完成。使用“更新并启动”可重试，或抹掉虚拟机以重新开始。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@的更新未能完成。使用「更新並啟動」可重試，或清除虛擬機器以重新開始。"
-          }
-        }
-      }
-    },
-    "The update to %@ did not finish. Update and start tries it again, or Restore puts back your data from before the update." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@へのアップデートが完了しませんでした。“アップデートして起動”で再試行するか、“復元”でデータをアップデート前の状態に戻せます。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@的更新未能完成。使用“更新并启动”可重试，使用“恢复”可找回更新前的数据。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@的更新未能完成。使用「更新並啟動」可重試，使用「回復」可找回更新前的資料。"
-          }
-        }
-      }
-    },
     "The virtual machine asks to allow the computer or app the first time it connects. ADB turns off when the virtual machine stops or USB debugging is turned off." : {
       "localizations" : {
         "ja" : {
@@ -13692,24 +13576,24 @@
         }
       }
     },
-    "This app version carries a different release than the update that did not finish. Restore puts back your data from before it, or erase the virtual machine to start over." : {
+    "This app version can’t finish it. Restore puts back your data from before the update, or erase the virtual machine to start over." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "このバージョンのアプリに含まれるシステムは、完了しなかったアップデートとバージョンが異なります。“復元”でデータをアップデート前の状態に戻すか、仮想マシンを消去して最初からやり直してください。"
+            "value" : "このバージョンのアプリでは完了できません。“復元”でデータをアップデート前の状態に戻すか、仮想マシンを消去して最初からやり直してください。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此App版本包含的系统与未完成的更新不同。使用“恢复”可找回更新前的数据，也可抹掉虚拟机以重新开始。"
+            "value" : "此App版本无法完成该更新。使用“恢复”可找回更新前的数据，也可抹掉虚拟机以重新开始。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此App版本所含的系統與未完成的更新不同。使用「回復」可找回更新前的資料，也可清除虛擬機器以重新開始。"
+            "value" : "此App版本無法完成該更新。使用「回復」可找回更新前的資料，也可清除虛擬機器以重新開始。"
           }
         }
       }
@@ -14089,50 +13973,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "裝置溫度較高。影格速率未受限制。"
-          }
-        }
-      }
-    },
-    "This device’s settings, such as Screen Time or a profile, do not let apps use the camera, so Andarium cannot share it." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "このデバイスの設定（“スクリーンタイム”やプロファイルなど）でアプリによるカメラの使用が許可されていないため、Andariumはカメラを共有できません。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此设备的设置（例如“屏幕时间”或描述文件）不允许App使用相机，因此Andarium无法共享相机。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此裝置的設定（例如「螢幕使用時間」或描述檔）不允許App使用相機，因此Andarium無法分享相機。"
-          }
-        }
-      }
-    },
-    "This device’s settings, such as Screen Time or a profile, do not let apps use the location, so Andarium cannot share it." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "このデバイスの設定（“スクリーンタイム”やプロファイルなど）でアプリによる位置情報の使用が許可されていないため、Andariumは位置情報を共有できません。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此设备的设置（例如“屏幕时间”或描述文件）不允许App使用位置，因此Andarium无法共享位置。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此裝置的設定（例如「螢幕使用時間」或描述檔）不允許App使用位置，因此Andarium無法分享位置。"
           }
         }
       }
@@ -14816,6 +14656,28 @@
         }
       }
     },
+    "Turn on Camera for Andarium in Settings." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“設定”でAndariumの“カメラ”をオンにしてください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请在“设置”中为Andarium打开“相机”。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請在「設定」中為Andarium開啟「相機」。"
+          }
+        }
+      }
+    },
     "Turn on for “%@”?" : {
       "comment" : "The title of the alert that asks before Old app compatibility is turned on for an app; the app's own name is quoted (Japanese and Traditional Chinese use their own corner quotes).",
       "localizations" : {
@@ -14835,6 +14697,50 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "要為「%@」開啟舊版應用程式相容性嗎？"
+          }
+        }
+      }
+    },
+    "Turn on Location for Andarium in Settings." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“設定”でAndariumの“位置情報”をオンにしてください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请在“设置”中为Andarium打开“位置”。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請在「設定」中為Andarium開啟「位置」。"
+          }
+        }
+      }
+    },
+    "Turn on Microphone for Andarium in Settings." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“設定”でAndariumの“マイク”をオンにしてください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请在“设置”中为Andarium打开“麦克风”。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請在「設定」中為Andarium開啟「麥克風」。"
           }
         }
       }
@@ -14902,6 +14808,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "若要透過網路使用ADB，請在虛擬機器的「開發人員選項」中開啟USB偵錯。"
+          }
+        }
+      }
+    },
+    "Turn them on in Settings, under Privacy & Security." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“設定”の“プライバシーとセキュリティ”でオンにしてください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请在“设置”的“隐私与安全性”中将其打开。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請在「設定」的「隱私權與安全性」中將其開啟。"
           }
         }
       }
@@ -15057,6 +14985,50 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "更新並啟動"
+          }
+        }
+      }
+    },
+    "Update and start tries again, or erase the virtual machine to start over." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“アップデートして起動”で再試行するか、仮想マシンを消去して最初からやり直してください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用“更新并启动”可重试，或抹掉虚拟机以重新开始。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用「更新並啟動」可重試，或清除虛擬機器以重新開始。"
+          }
+        }
+      }
+    },
+    "Updated to %@. The next start takes a little longer to finish it." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@にアップデートされました。次回の起動は、アップデートを完了するため少し時間がかかります。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已更新到%@。下次启动需要稍长时间来完成更新。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已更新到%@。下次啟動需要稍長時間來完成更新。"
           }
         }
       }

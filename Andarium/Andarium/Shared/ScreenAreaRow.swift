@@ -25,7 +25,7 @@ enum ScreenAreaWords {
     static func line(of area: ScreenArea, on display: ScreenAreaDisplay) -> String {
         switch (display, area) {
         case (.withHousing, .safeArea): String(localized: "Android stays clear of the camera and the bar at the bottom.")
-        case (.withHousing, .bottom): String(localized: "Android reaches the bottom edge. Its status bar stays below the camera.")
+        case (.withHousing, .bottom): String(localized: "Android’s status bar stays below the camera.")
         case (.withHousing, .whole): String(localized: "Android takes every edge and is told where the camera is.")
         case (.withoutHousing, .safeArea): String(localized: "Android stays clear of the bar at the bottom.")
         case (.withoutHousing, _): String(localized: "Android reaches every edge of the screen.")

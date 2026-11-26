@@ -248,7 +248,7 @@ struct SessionDiagnosticsTests {
         foreground.adoptDiagnostics(in: directory, containers: [], endedOutOfForeground: false)
         #expect(foreground.notice == .sessionEnded(SessionEndNotice(
             title: "iOS ended Andarium",
-            text: "Android was using almost all the memory iOS allows Andarium. A smaller memory size is safer.")))
+            text: "Android used almost all the memory iOS allows. A smaller size is safer.")))
 
         // Ended paused out of the foreground: the pause marker's notice stays.
         try write(nearLimit, to: current)

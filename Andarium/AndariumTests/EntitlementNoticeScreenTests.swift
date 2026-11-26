@@ -193,7 +193,7 @@ struct EntitlementNoticeScreenTests {
         func height(of place: CGFloat) async throws -> CGFloat {
             let card = NoticeCard(
                 symbol: "memorychip", color: .orange, title: EntitlementNotice.both.title,
-                text: EntitlementNotice.both.text(deviceName: "iPhone")
+                text: EntitlementNotice.both.text
             )
             .frame(width: 330, height: place, alignment: .top)
             let controller = UIHostingController(rootView: card)

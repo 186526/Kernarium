@@ -368,7 +368,7 @@ struct AppUpdateNoticeTests {
         let spoken = labels(in: controller.view)
         #expect(
             spoken.contains {
-                $0.contains("Checks once a day for a newer version. Sends no account, identifier or usage data.")
+                $0.contains("Checks once a day. Sends no account, identifier or usage data.")
             }, "\(spoken)")
         let row = try #require(element("Update Available", in: controller.view))
         #expect(row.accessibilityLabel?.contains("Update Available") == true && row.accessibilityLabel?.contains("1.1\u{A0}(16)") == true)
