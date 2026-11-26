@@ -95,14 +95,23 @@ struct LocalizationTests {
 
     /// Each permission text of the Info.plist reads differently in each
     /// language: the Info.plist's own value is the English text, and the
-    /// language's `InfoPlist.strings` must hold another.
+    /// language's `InfoPlist.strings` must hold another. A Debug build's text
+    /// for a feature no release carries yet (Bluetooth) is a placeholder that
+    /// waits for its review and has no catalog entry; Release has no such text.
     @Test(arguments: LocalizationTests.languages)
     func thePermissionTextsAreTranslated(language: String) throws {
         let path = try #require(Bundle.main.path(
             forResource: "InfoPlist", ofType: "strings", inDirectory: nil, forLocalization: language))
         let strings = try #require(NSDictionary(contentsOfFile: path) as? [String: String])
         let info = try #require(Bundle.main.infoDictionary)
-        let keys = info.keys.filter { $0.hasPrefix("NS") && $0.hasSuffix("UsageDescription") }.sorted()
+        let all = info.keys.filter { $0.hasPrefix("NS") && $0.hasSuffix("UsageDescription") }.sorted()
+        let placeholder = "PLACEHOLDER (Debug builds only"
+        let keys = all.filter { !((info[$0] as? String)?.hasPrefix(placeholder) ?? false) }
+        #if DEBUG
+        #expect(all.count - keys.count <= 1, "a placeholder text is the Bluetooth key's alone")
+        #else
+        #expect(all.count == keys.count, "a Release build carries no placeholder text")
+        #endif
         try #require(!keys.isEmpty)
         for key in keys {
             let english = try #require(info[key] as? String, "\(key) is no text")
