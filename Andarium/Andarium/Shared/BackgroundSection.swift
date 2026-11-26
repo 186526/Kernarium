@@ -3,53 +3,6 @@
 import AndariumCore
 import SwiftUI
 
-/// Every word of Home's Background section, in one place. The words are the
-/// owner's to choose; these are the proposals.
-enum BackgroundWords {
-    static let sectionTitle: LocalizedStringKey = "Background"
-    static let rowTitle = String(
-        localized: "When you leave",
-        comment: "The row of Home's Background section whose menu says what Android does when the person leaves Andarium. Its current choice is the line under it.")
-
-    /// The name of a choice, in the row and in its menu. A mode that is not
-    /// offered yet is in force as Pause (`BackgroundModeOffer.effective`).
-    static func title(_ mode: BackgroundMode) -> String {
-        guard mode == .media else {
-            return String(
-                localized: "Pause Android",
-                comment: "A choice of Home's \"When you leave\": Android pauses while Andarium is out of the foreground.")
-        }
-        return String(
-            localized: "Keep media playing",
-            comment: "A choice of Home's \"When you leave\": Android keeps running while one of its apps plays music, a podcast or other media.")
-    }
-
-    /// The line under a choice in the menu.
-    static func subtitle(_ mode: BackgroundMode) -> String {
-        guard mode == .media else {
-            return String(localized: "Everything pauses", comment: "The line under \"Pause Android\" in the \"When you leave\" menu.")
-        }
-        return String(localized: "Music and podcasts go on", comment: "The line under \"Keep media playing\" in the \"When you leave\" menu.")
-    }
-
-    /// What the choice in force does, under the section.
-    static func note(_ mode: BackgroundMode) -> String {
-        guard mode == .media else {
-            return String(
-                localized: "Android pauses when you leave Andarium and carries on when you return.",
-                comment: "The note under Home's Background section while Pause Android is chosen.")
-        }
-        return String(
-            localized:
-                "When an Android app is playing music, a podcast or other media, it keeps playing after you leave, with its controls on the Lock Screen and in Control Center. Games and other apps pause.",
-            comment: "The note under Home's Background section while Keep media playing is chosen.")
-    }
-
-    static func symbol(_ mode: BackgroundMode) -> String {
-        mode == .media ? "music.note" : "pause.fill"
-    }
-}
-
 /// Home's Background section: what Android does when the person leaves
 /// Andarium, as one row with a menu of the choices that work on this system
 /// (`BackgroundModeOffer`) and a note under it for the choice in force. The

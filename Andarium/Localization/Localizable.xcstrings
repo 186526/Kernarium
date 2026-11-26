@@ -763,6 +763,65 @@
         }
       }
     },
+    "%lld minutes left" : {
+      "comment" : "The line under the title of iOS's progress card while Android keeps running: the whole minutes until the time is up (at least one).",
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld minute left"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld minutes left"
+                }
+              }
+            }
+          }
+        },
+        "ja" : {
+          "variations" : {
+            "plural" : {
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "残り%lld分"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "variations" : {
+            "plural" : {
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "还剩%lld分钟"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hant" : {
+          "variations" : {
+            "plural" : {
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "還剩%lld分鐘"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "%lld more" : {
       "localizations" : {
         "ja" : {
@@ -2623,6 +2682,52 @@
         }
       }
     },
+    "Android keeps running" : {
+      "comment" : "The title of iOS's progress card while Android keeps running after the person left Andarium.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidを実行し続けています"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android持续运行中"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android持續執行中"
+          }
+        }
+      }
+    },
+    "Android keeps running in a small window over your other apps. It uses as much battery as it does in front. Close the window to pause it." : {
+      "comment" : "The note under Home's Background section while Picture in Picture is chosen.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidは、ほかのアプリの上の小さなウインドウで実行を続けます。前面にあるときと同じだけバッテリーを使います。ウインドウを閉じると一時停止します。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android会在其他应用上方的小窗口中继续运行，耗电量与在前台运行时一样。关闭小窗口即可暂停。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android會在其他應用程式上方的小視窗中繼續執行，耗電量與在前景執行時一樣。關閉小視窗即可暫停。"
+          }
+        }
+      }
+    },
     "Android reaches every edge of the screen." : {
       "comment" : "The line under the Whole screen choice of Screen area, on a display with no camera cutout (an iPad, the folding phone's inner display).",
       "localizations" : {
@@ -2800,6 +2905,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Android避開相機和底部橫條。"
+          }
+        }
+      }
+    },
+    "Android stays in a small window" : {
+      "comment" : "The line under \"Picture in Picture\" in the \"When you leave\" menu.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidは小さなウインドウに表示されます"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android显示在小窗口中"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android顯示在小視窗中"
           }
         }
       }
@@ -3538,6 +3666,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "備份"
+          }
+        }
+      }
+    },
+    "Before you leave, tap Keep Running in Settings. Android keeps working with its screen off until the time is up; iOS shows how long is left and can stop it." : {
+      "comment" : "The note under Home's Background section while Keep running is chosen. Keep Running is the button in the session's Settings.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "離れる前に、設定の“実行を続ける”をタップしてください。選んだ時間が終わるまで、Androidは画面をオフにしたまま動作を続けます。残り時間はiOSに表示され、iOSが止めることもあります。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "离开前，请在设置中点按“保持运行”。Android会在屏幕关闭的状态下持续工作，直到时间结束；iOS会显示剩余时间，也可能提前停止。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "離開前，請在設定中點一下「保持執行」。Android會在螢幕關閉的狀態下持續運作，直到時間結束；iOS會顯示剩餘時間，也可能提前停止。"
           }
         }
       }
@@ -5495,6 +5646,29 @@
         }
       }
     },
+    "Finishing" : {
+      "comment" : "The line under the title of iOS's progress card once the time is up.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "まもなく終了"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "即将结束"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "即將結束"
+          }
+        }
+      }
+    },
     "First start" : {
       "localizations" : {
         "ja" : {
@@ -5535,6 +5709,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "無法匯入檔案夾和套件。"
+          }
+        }
+      }
+    },
+    "For a time you choose, screen off" : {
+      "comment" : "The line under \"Keep running\" in the \"When you leave\" menu.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "選んだ時間、画面はオフ"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "持续你选择的时长，屏幕关闭"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "持續你選擇的時間，螢幕關閉"
           }
         }
       }
@@ -6849,6 +7046,52 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "持續播放媒體"
+          }
+        }
+      }
+    },
+    "Keep Running" : {
+      "comment" : "The button in the session's Settings, shown while Keep running is chosen, that starts the time during which Android keeps running after the person leaves.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "実行を続ける"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "保持运行"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "保持執行"
+          }
+        }
+      }
+    },
+    "Keep running" : {
+      "comment" : "A choice of Home's \"When you leave\": Android keeps running with its screen off for a time the person chooses.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "実行を続ける"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "保持运行"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "保持執行"
           }
         }
       }
@@ -8928,6 +9171,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "效能"
+          }
+        }
+      }
+    },
+    "Picture in Picture" : {
+      "comment" : "A choice of Home's \"When you leave\": Android keeps running in a small window over the person's other apps. iOS's own name for the feature.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ピクチャ・イン・ピクチャ"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "画中画"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "子母畫面"
           }
         }
       }
@@ -11264,6 +11530,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "停止並關閉"
+          }
+        }
+      }
+    },
+    "Stop Keeping Running" : {
+      "comment" : "The button in the session's Settings that ends the time during which Android keeps running after the person leaves.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "実行の継続を停止"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "停止保持运行"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "停止保持執行"
           }
         }
       }
@@ -14245,6 +14534,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "此版本的Android太舊，無法直接打開應用程式。請更新Andarium，然後再打開該應用程式。"
+          }
+        }
+      }
+    },
+    "Time limit" : {
+      "comment" : "The row under \"When you leave\" while Keep running is chosen: how long Android keeps running once the person starts it. Its current value is the line under it.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "制限時間"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "时间限制"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "時間限制"
           }
         }
       }
