@@ -980,20 +980,37 @@ address space holds, so this is a fallback.
   owns the relay.
 - **Bluetooth controller.** `AndariumCore` carries the emulated LE controller
   that the Android guest's Bluetooth stack talks to over the guest HAL's vsock
-  stream on port 5561 (`HciController`; the wire is `BluetoothWire`, whose golden
-  frames in `tests/unit/andarium/fixtures` the HAL's test shares). It answers
-  every HCI command at once and never waits for the radio, which it reaches only
-  through `HciLinkLayer` (address-based; the layer keeps the radio's keys, posts
-  its results instead of calling back from inside its own call, and answers each
-  connect attempt at most once) and reports every close to its owner through `onClose`. The
-  guest is hostile: each length, count and table it
-  drives has a named bound in `BluetoothLimits`, and a stream that breaks the
-  format or a bound is closed (`BluetoothViolation`) and opened again with a
-  backoff, not after a third such close in a run. Logs and counters carry
-  numbers and classes, never an address, a name or a value. The application
-  does not start it. The package's test-only `andarium-bluetooth-probe` runs it
-  with no radio against a TCP port that the macOS launcher's `--vsock-forward`
-  points at the guest's stream.
+  stream on port 5561 (`HciController`; the wire is `BluetoothWire`, whose
+  golden frames in `tests/unit/andarium/fixtures` the HAL's test shares). It
+  answers every HCI command at once and never waits for the radio, which it
+  reaches only through `HciLinkLayer` (address-based; the layer keeps the
+  radio's keys, posts its results instead of calling back from inside its own
+  call, and answers each connect attempt at most once) and reports every close
+  to its owner through `onClose`. The guest is hostile: each length, count and
+  table it drives has a named bound in `BluetoothLimits`, and a stream that
+  breaks the format or a bound is closed (`BluetoothViolation`) and opened
+  again with a backoff, not after a third such close in a run. Logs and
+  counters carry numbers and classes, never an address, a name or a value.
+  `BluetoothBridge` is the layer under it. It turns each advertisement the
+  radio hears into advertising data and a scan response, names a peer for the
+  guest by a static random address derived from the peer's key and the
+  installation's salt, speaks the fixed L2CAP channels, refuses pairing, and
+  serves ATT from a table of the connected peer's services (synthetic GAP and
+  GATT services first, the peer's after, with the Client Characteristic
+  Configuration the guest's subscriptions go through). It reaches the radio
+  only through `BluetoothRadio`, hears it only through `BluetoothRadioEvents`
+  (the radio's own calls into it are deferred, and a radio that answers late,
+  twice or never is tolerated), says once that the guest needs the radio (at
+  its first scan or connect, so that the radio can create its central manager
+  only then), numbers each connect and discovery so that the radio's answers
+  name the one they answer (the radio's obligations are in `Radio.swift`), and
+  asks for no wake while no link, scan or procedure is open. The radio itself
+  is the application's; the package's
+  `ScriptedRadio` (in `AndariumCoreTestSupport`) is a room of virtual
+  peripherals for tests. The application does not start any of it. The
+  package's test-only `andarium-bluetooth-probe` runs the controller and the
+  bridge over a scripted radio against a TCP port that the macOS launcher's
+  `--vsock-forward` points at the guest's stream.
 - **Location.** Location is a per-guest switch under Capabilities on Home,
   off for a new guest and for one stored before. iOS is asked, for
   when-in-use access, only when the person turns it on; Andarium has no
