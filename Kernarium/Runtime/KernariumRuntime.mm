@@ -1286,28 +1286,8 @@ const char* selectedGuestHibernation()
  * got. */
 uml::audio::OutputMode selectedAudioOutput()
 {
-    using kernarium::audiooutput::OutputRequest;
-    const char* requested =
-        std::getenv(kernarium::audiooutput::outputVariable);
-    switch (kernarium::audiooutput::parseOutput(requested)) {
-    case OutputRequest::null:
-        std::fputs(
-            "Kernarium: the guest's audio output is the null output for this "
-            "launch\n",
-            stderr);
-        return uml::audio::OutputMode::null;
-    case OutputRequest::invalid:
-        std::fprintf(
-            stderr,
-            "Kernarium: %s must be null or host, not '%s'; the host's output "
-            "is used\n",
-            kernarium::audiooutput::outputVariable,
-            requested);
-        break;
-    case OutputRequest::host:
-        break;
-    }
-    return uml::audio::OutputMode::host;
+    return kernarium::audiooutput::selectOutput<uml::audio::OutputMode>(
+        std::getenv(kernarium::audiooutput::outputVariable), stderr);
 }
 #endif
 

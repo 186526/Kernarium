@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 
+#include <cstdio>
 #include <cstring>
 
 namespace kernarium::audiooutput {
@@ -28,6 +29,36 @@ enum class OutputRequest { host, null, invalid };
         return OutputRequest::host;
     return std::strcmp(value, "null") == 0 ? OutputRequest::null
                                            : OutputRequest::invalid;
+}
+
+/* The output a launch gets, in the enumerators of `Mode`
+ * (uml::audio::OutputMode in the runtime): `requested` is the variable's
+ * value, and `log` the stream that says which output the launch got, which a
+ * test run reads. A mistaken value is reported and gets the host's output. The
+ * runtime hands the result to the audio service, so what a null request gets
+ * is decided here and nowhere else. */
+template <typename Mode>
+[[nodiscard]] inline Mode selectOutput(const char* requested, std::FILE* log)
+{
+    switch (parseOutput(requested)) {
+    case OutputRequest::null:
+        std::fputs(
+            "Kernarium: the guest's audio output is the null output for this "
+            "launch\n",
+            log);
+        return Mode::null;
+    case OutputRequest::invalid:
+        std::fprintf(
+            log,
+            "Kernarium: %s must be null or host, not '%s'; the host's output "
+            "is used\n",
+            outputVariable,
+            requested);
+        break;
+    case OutputRequest::host:
+        break;
+    }
+    return Mode::host;
 }
 
 } // namespace kernarium::audiooutput
