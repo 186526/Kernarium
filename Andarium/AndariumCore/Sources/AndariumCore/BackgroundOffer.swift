@@ -33,18 +33,21 @@ public enum MediaPassthrough {
 /// The background modes Home offers for a guest, in the order its menu lists
 /// them, and the mode that is in force for the one the guest stores. A mode is
 /// offered only where it works: Pause everywhere, Keep media playing where the
-/// image's media is passed through (`MediaPassthrough`). Picture in Picture
-/// and Keep running join the list when their own steps land.
+/// image's media is passed through (`MediaPassthrough`), Picture in Picture and
+/// Keep running where the device supports them (`BackgroundSupport`), whatever
+/// the image.
 public struct BackgroundModeOffer: Equatable, Sendable {
     public private(set) var modes: [BackgroundMode]
 
-    public init(mediaPassthrough: Bool) {
+    public init(mediaPassthrough: Bool, support: BackgroundSupport = .none) {
         modes = [.pause]
         if mediaPassthrough { modes.append(.media) }
+        if support.pictureInPicture { modes.append(.pictureInPicture) }
+        if support.keepRunning { modes.append(.keepRunning) }
     }
 
-    public init(system: SystemInfo) {
-        self.init(mediaPassthrough: MediaPassthrough.isOffered(system: system))
+    public init(system: SystemInfo, support: BackgroundSupport = .none) {
+        self.init(mediaPassthrough: MediaPassthrough.isOffered(system: system), support: support)
     }
 
     /// Whether the person has anything to choose: Home shows the row only

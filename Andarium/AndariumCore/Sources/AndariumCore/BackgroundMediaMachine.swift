@@ -16,6 +16,13 @@ import Foundation
 /// interruption's recovery is one case of `Interruption`, and an automatic
 /// Play exists only inside a case that can spend it. The rules, by owner:
 ///
+/// - Picture in Picture and Keep running keep the guest running behind the
+///   edge for a window or a task of their own (`Kept`), whether or not media
+///   plays: the media rule does not decide them, and no grace period ends
+///   them. What ends them is the window's close or failure to show, the task's
+///   end or expiry, a call, a route lost that nothing could end, a pause for
+///   space, or the return. The media inputs act on them as they do on a guest
+///   kept for media: commands reach Android, and an interruption pauses it.
 /// - The media rule (`MediaRule`) keeps the guest running behind the edge
 ///   while Android's media plays, and its grace period (10 s, or 25 s while
 ///   the session waits) ends in a quiesce.
@@ -81,6 +88,10 @@ struct BackgroundMediaMachine {
     /// obeyed, and a guest kept for a session that still plays after this is
     /// paused by the host's own hand.
     static let pauseDeadline = 8.0
+    /// How long iOS gets to show the Picture in Picture window before the
+    /// guest is paused: it starts it about a second and a half after the
+    /// application leaves.
+    static let windowStartBudget = 3.0
 
     // MARK: Types
 
@@ -88,6 +99,8 @@ struct BackgroundMediaMachine {
         case outputRecheck, grace, interruptionSettle, remoteStartWait
         /// The Pause the host asked of the media it keeps has had its time.
         case pauseDeadline
+        /// iOS has had `windowStartBudget` to show the window.
+        case windowStart
     }
 
     /// What keeps the process scheduled while the policy waits on iOS.
@@ -95,6 +108,8 @@ struct BackgroundMediaMachine {
         case mediaGrace, mediaRemote
         /// A quiesce is owed to a resume that is outstanding.
         case mediaQuiesce
+        /// The process waits for iOS to show the Picture in Picture window.
+        case window
     }
 
     enum SpaceState: Equatable, Sendable { case none, paused }
@@ -278,6 +293,20 @@ struct BackgroundMediaMachine {
         }
     }
 
+    /// What keeps a guest running behind the edge other than its media.
+    enum Kept: Equatable, Sendable {
+        /// Picture in Picture: the GPU is held and iOS is asked to show the
+        /// window, which it does or does not within `windowStartBudget`.
+        case awaitingWindow
+        /// The window is up. iOS keeps the GPU and the process while it is, so
+        /// the GPU is released, the guest runs at background priority with its
+        /// cache trimmed, and Android's screen stays on in the window.
+        case window
+        /// Keep running: the person started a continued task that iOS runs.
+        /// It has no GPU, so the GPU stays held and Android's screen is off.
+        case job
+    }
+
     enum Resume: Equatable, Sendable {
         case awake
         case resuming(inFlight: Int, generation: Int)
@@ -347,6 +376,9 @@ struct BackgroundMediaMachine {
         case backgroundPaused(space: SpaceState, resuming: Int, owedQuiesce: OwedQuiesce?)
         /// Out of the foreground with the guest running behind its screen.
         case backgroundMedia(grace: Grace, resuming: Int)
+        /// Out of the foreground with the guest running for a window or a
+        /// task (`Kept`), whatever the media does.
+        case backgroundKept(Kept, resuming: Int)
         /// Out of the foreground with the guest woken by a command.
         case backgroundWaking(stage: WakeStage, origin: WakeOrigin, generation: Int, resuming: Int)
         /// The application will exit. Where it was is kept: a guest that
@@ -360,6 +392,10 @@ struct BackgroundMediaMachine {
         var run = MediaRunConditions()
         /// Whether Android's display is on, or nil when the runtime cannot say.
         var displayActive: Bool?
+        /// Whether the Picture in Picture window can show.
+        var window = BackgroundWindowState.none
+        /// Whether the continued task of Keep running is running.
+        var jobActive = false
     }
 
     enum Input {
@@ -377,6 +413,14 @@ struct BackgroundMediaMachine {
         case spaceRetryWake
         /// Looks at the rule again, after the edge has waited for the screen.
         case look
+        /// The Picture in Picture window is on screen, iOS would not show it,
+        /// or the person closed it.
+        case windowStarted, windowFailed, windowStopped
+        /// The continued task ended: its time was up, the person stopped it,
+        /// iOS expired it, or the run ended.
+        case jobEnded
+        /// The application is active again.
+        case didBecomeActive
     }
 
     enum Effect: Equatable {
@@ -392,6 +436,8 @@ struct BackgroundMediaMachine {
         case wakeForSpaceRetry(generation: Int)
         case setTrim(Bool), setThrottle(Bool), setMicClosed(Bool), setAudio(AudioBackground)
         case dispatch(AndroidMediaOp, package: String)
+        /// Closes the Picture in Picture window if one is up.
+        case stopWindow
         case armMarker, disarmMarker, pauseRunClock, resumeRunClock
         case beginAssertion(AssertionKind), endAssertion(AssertionKind)
         case armTimer(TimerKind, after: Double, token: Int), cancelTimer(TimerKind)
@@ -442,6 +488,8 @@ struct BackgroundMediaMachine {
         case .noGuest(let inForeground, _): inForeground ? .foreground : .paused
         case .foreground: .foreground
         case .backgroundMedia: .media
+        case .backgroundKept(.job, _): .job
+        case .backgroundKept: .pictureInPicture
         case .backgroundPaused, .backgroundWaking, .terminated: .paused
         }
     }
@@ -460,6 +508,8 @@ struct BackgroundMediaMachine {
         case .noGuest(_, let held): held
         case .terminated(_, let held): held
         case .backgroundPaused, .backgroundMedia, .backgroundWaking: true
+        // The window's start releases the GPU: iOS keeps it for the window.
+        case .backgroundKept(let kept, _): kept != .window
         case .foreground: false
         }
     }
@@ -484,6 +534,7 @@ struct BackgroundMediaMachine {
         case .foreground(.resuming(let inFlight, _), _): inFlight
         case .backgroundPaused(_, let resuming, _): resuming
         case .backgroundMedia(_, let resuming): resuming
+        case .backgroundKept(_, let resuming): resuming
         case .backgroundWaking(.resuming, _, _, let resuming): resuming + 1
         case .backgroundWaking(.waitingForOutput, _, _, let resuming): resuming
         default: 0
@@ -515,7 +566,7 @@ struct BackgroundMediaMachine {
     /// issued.
     var guestLiveForAudio: Bool {
         switch run {
-        case .foreground(_, .none), .backgroundMedia, .backgroundWaking: true
+        case .foreground(_, .none), .backgroundMedia, .backgroundKept, .backgroundWaking: true
         case .backgroundPaused(.none, _, .some): true
         default: false
         }
@@ -538,6 +589,7 @@ struct BackgroundMediaMachine {
         switch run {
         case .foreground(.awake, .none): true
         case .backgroundMedia(_, let resuming): resuming == 0
+        case .backgroundKept(_, let resuming): resuming == 0
         case .backgroundWaking(.waitingForOutput, _, _, let resuming): resuming == 0
         default: false
         }
@@ -547,7 +599,7 @@ struct BackgroundMediaMachine {
     var desiredAudio: AudioBackground {
         switch run {
         case .noGuest, .foreground: .front
-        case .backgroundMedia, .backgroundWaking: .media
+        case .backgroundMedia, .backgroundKept, .backgroundWaking: .media
         case .backgroundPaused: .paused
         case .terminated: audio
         }
@@ -577,7 +629,7 @@ struct BackgroundMediaMachine {
     var canBeginSpacePause: Bool {
         guard resumesInFlight < Self.resumeBound else { return false }
         switch run {
-        case .foreground(_, .none), .backgroundMedia, .backgroundWaking: return true
+        case .foreground(_, .none), .backgroundMedia, .backgroundKept, .backgroundWaking: return true
         default: return false
         }
     }
@@ -627,6 +679,11 @@ struct BackgroundMediaMachine {
         case .resumeFromSpacePause: resumeFromSpacePause()
         case .spaceRetryWake: spaceRetryWake()
         case .look: syncBackgroundMedia()
+        case .windowStarted: windowStarted()
+        case .windowFailed: windowFailed()
+        case .windowStopped: windowStopped()
+        case .jobEnded: jobEnded()
+        case .didBecomeActive: didBecomeActive()
         }
         payLedger()
         media.held = heldPackage
@@ -730,6 +787,23 @@ struct BackgroundMediaMachine {
         out.append(.setTrim(false))
     }
 
+    /// What a kept guest runs under goes with the keep: a guest in a window is
+    /// throttled and trimmed, one in a task is trimmed only (iOS runs the task at
+    /// background priority), and one still waiting for the window has neither.
+    private mutating func removeKeptMeasures(_ kept: Kept) {
+        switch kept {
+        case .awaitingWindow: break
+        case .window: removeMeasures()
+        case .job: out.append(.setTrim(false))
+        }
+    }
+
+    /// Ends what waited on a window that did not come, whatever ends it.
+    private mutating func endWindowWait() {
+        cancelTimer(.windowStart)
+        endAssertion(.window)
+    }
+
     /// Drops what an interruption's end would do, and its wait.
     private mutating func cancelInterruption() {
         if case .settlingBackground = interruption { cancelTimer(.interruptionSettle) }
@@ -829,7 +903,9 @@ struct BackgroundMediaMachine {
         endAssertion(.mediaGrace)
         endAssertion(.mediaRemote)
         endAssertion(.mediaQuiesce)
+        endAssertion(.window)
         if hadMeasures { removeMeasures() }
+        if case .backgroundKept(let kept, _) = run { removeKeptMeasures(kept) }
         openMicrophone()
         screenTurnedOff = false
         emitAudio(.front)
@@ -877,6 +953,17 @@ struct BackgroundMediaMachine {
             applyMeasures()
             if microphoneClosed { out.append(.setMicClosed(true)) }
             enterRestartGrace(from: grace, resuming: 0)
+        case .backgroundKept(let kept, _):
+            // The new kernel boots with none of what the old one was given.
+            resumeFloor = resumeGeneration
+            setClockPaused(false)
+            switch kept {
+            case .awaitingWindow: break
+            case .window: applyMeasures()
+            case .job: out.append(.setTrim(true))
+            }
+            if microphoneClosed { out.append(.setMicClosed(true)) }
+            run = .backgroundKept(kept, resuming: 0)
         case .backgroundWaking:
             resumeFloor = resumeGeneration
             cancelTimer(.remoteStartWait)
@@ -993,6 +1080,16 @@ struct BackgroundMediaMachine {
                 return
             }
         }
+        // Picture in Picture and Keep running keep the guest for a window or a
+        // task, whether or not media plays. A guest paused for space has none.
+        if space == .none, env.mode == .pictureInPicture, env.window != .none {
+            enterWindow(resuming: resuming, gpuAlreadyHeld: gpuAlreadyHeld)
+            return
+        }
+        if space == .none, env.mode == .keepRunning, env.jobActive {
+            enterJob(resuming: resuming, gpuAlreadyHeld: gpuAlreadyHeld)
+            return
+        }
         if !gpuAlreadyHeld { out.append(.holdGPU) }
         emitAudio(.paused)
         var pending: OwedQuiesce?
@@ -1004,6 +1101,86 @@ struct BackgroundMediaMachine {
         }
         run = .backgroundPaused(space: space, resuming: resuming, owedQuiesce: pending)
         setMarker(true)
+    }
+
+    /// The edge of a guest kept in the Picture in Picture window. The GPU is held
+    /// first and the guest's storage written back inside the edge's budget, as
+    /// at every edge; the window then has `windowStartBudget` to show, unless it
+    /// is up already. Android's screen stays on: it is what the window shows.
+    private mutating func enterWindow(resuming: Int, gpuAlreadyHeld: Bool) {
+        emitAudio(.media)
+        if !gpuAlreadyHeld { out.append(.holdGPU) }
+        out.append(.flush(wait: true))
+        setMarker(true)
+        if env.window == .active {
+            out.append(.releaseGPU)
+            applyMeasures()
+            run = .backgroundKept(.window, resuming: resuming)
+        } else {
+            beginAssertion(.window)
+            armTimer(.windowStart, after: Self.windowStartBudget)
+            run = .backgroundKept(.awaitingWindow, resuming: resuming)
+        }
+    }
+
+    /// The edge of a guest kept for a continued task, in the keep-running job's
+    /// order: the bound on the hold is armed before anything can wait, Android's
+    /// screen goes off before the hold lands (a screen that is drawing when it
+    /// does leaves its threads waiting on a GPU that does not answer), and the
+    /// guest's storage is written back last, inside the edge's budget. iOS runs
+    /// the task at background priority, so the guest is only trimmed.
+    private mutating func enterJob(resuming: Int, gpuAlreadyHeld: Bool) {
+        emitAudio(.media)
+        if !gpuAlreadyHeld { out.append(.armGPUHold(after: Self.gpuHoldBound)) }
+        turnScreenOff()
+        if !gpuAlreadyHeld { out.append(.holdGPU) }
+        out.append(.flush(wait: true))
+        out.append(.setTrim(true))
+        run = .backgroundKept(.job, resuming: resuming)
+        setMarker(true)
+    }
+
+    /// The window is on screen: the host GPU stays available for it, and the
+    /// guest may use it again.
+    private mutating func windowStarted() {
+        guard case .backgroundKept(.awaitingWindow, let resuming) = run else { return }
+        endWindowWait()
+        out.append(.releaseGPU)
+        applyMeasures()
+        run = .backgroundKept(.window, resuming: resuming)
+    }
+
+    /// iOS would not show the window.
+    private mutating func windowFailed() {
+        guard case .backgroundKept(.awaitingWindow, _) = run else { return }
+        quiesceFromKept(reason: "picture in picture did not start", stopsWindow: false)
+    }
+
+    /// The person closed the window. In front that is the application's own
+    /// doing and changes nothing; behind the edge nothing keeps the process
+    /// running any more, so the guest is paused.
+    private mutating func windowStopped() {
+        switch run {
+        case .backgroundKept(.awaitingWindow, _):
+            windowFailed()
+        case .backgroundKept(.window, _):
+            quiesceFromKept(reason: "picture in picture closed", stopsWindow: false)
+        default:
+            break
+        }
+    }
+
+    /// The task ended. In front the guest carries on; behind the edge nothing
+    /// keeps the process running any more, so the guest is paused.
+    private mutating func jobEnded() {
+        guard case .backgroundKept(.job, _) = run else { return }
+        quiesceFromKept(reason: "job ended")
+    }
+
+    /// The application is active: a window that is still up has done its work.
+    private mutating func didBecomeActive() {
+        guard inForeground, guestRunning, env.window == .active else { return }
+        out.append(.stopWindow)
     }
 
     /// Whether a route loss that was not paid still stands for the session
@@ -1043,6 +1220,14 @@ struct BackgroundMediaMachine {
             removeMeasures()
             emitAudio(.front)
             out.append(.releaseGPU)
+            returnToForeground(resuming: resuming)
+        case .backgroundKept(let kept, let resuming):
+            endWindowWait()
+            cancelTimer(.pauseDeadline)
+            removeKeptMeasures(kept)
+            emitAudio(.front)
+            // A window that is up has released the GPU already.
+            if kept != .window { out.append(.releaseGPU) }
             returnToForeground(resuming: resuming)
         case .backgroundWaking(let stage, _, _, let resuming):
             cancelTimer(.remoteStartWait)
@@ -1143,6 +1328,11 @@ struct BackgroundMediaMachine {
             quiescedMedia()
             emitQuiesce(reason: "terminating", wait: true)
             setClockPaused(true)
+        case .backgroundKept(let kept, _):
+            removeKeptMeasures(kept)
+            quiescedMedia()
+            emitQuiesce(reason: "terminating", wait: true)
+            setClockPaused(true)
         case .backgroundWaking:
             quiescedMedia()
             emitQuiesce(reason: "terminating", wait: true)
@@ -1159,6 +1349,7 @@ struct BackgroundMediaMachine {
         endAssertion(.mediaGrace)
         endAssertion(.mediaRemote)
         endAssertion(.mediaQuiesce)
+        endAssertion(.window)
         ledger.discharge()
         run = .terminated(inForeground: front, gpuHeld: held)
     }
@@ -1222,6 +1413,10 @@ struct BackgroundMediaMachine {
         case .backgroundMedia(let grace, let resuming):
             let remaining = max(resuming - 1, 0)
             run = .backgroundMedia(grace: grace, resuming: remaining)
+            if remaining == 0 { setClockPaused(false) }
+        case .backgroundKept(let kept, let resuming):
+            let remaining = max(resuming - 1, 0)
+            run = .backgroundKept(kept, resuming: remaining)
             if remaining == 0 { setClockPaused(false) }
         case .backgroundWaking(.waitingForOutput(let played), let origin, let wake, let resuming):
             let remaining = max(resuming - 1, 0)
@@ -1426,7 +1621,7 @@ struct BackgroundMediaMachine {
         }
         guard env.mode.passesMediaThrough, let session = media.session else { return }
         switch run {
-        case .foreground(.awake, .none), .backgroundMedia:
+        case .foreground(.awake, .none), .backgroundMedia, .backgroundKept:
             send(command, to: session.package)
         case .backgroundWaking(.resuming(let startedEarly, var queue, var autoPlay, var cancelled), let origin, let wake, let resuming):
             // A wake that was ended takes nothing more, but a Play brings it back.
@@ -1479,6 +1674,12 @@ struct BackgroundMediaMachine {
             guard offered, let owed else { return false }
             quiesceFromMedia(reason: "media paused", pause: owed)
             return true
+        case .backgroundKept(_, let resuming) where resuming > 0:
+            // The guest is kept whatever the media does: the end is owed to the
+            // session until the resume returns.
+            guard offered, let owed else { return false }
+            ledger.owe(owed, at: now)
+            return true
         case .backgroundWaking(.resuming(let startedEarly, let queue, _, _), let origin, let wake, let resuming):
             // What was asked before it still goes out, and the Pause or Stop
             // goes out behind it; with nothing before it the wake is ended and
@@ -1527,9 +1728,15 @@ struct BackgroundMediaMachine {
             // The deadline is final: a session that still plays when it comes
             // is not the media to keep, whatever the stream did meanwhile (a
             // grace that the stream's restart would end changes nothing).
-            guard case .backgroundMedia = run, askedToEndStands, let asked = askedToEnd else { return }
+            guard askedToEndStands, let asked = askedToEnd else { return }
             let owed = OwedPause(target: asked, origin: .routeLoss, ending: .pauseElseStop)
-            quiesceFromMedia(reason: "pause not obeyed", pause: owed)
+            switch run {
+            case .backgroundMedia: quiesceFromMedia(reason: "pause not obeyed", pause: owed)
+            case .backgroundKept: quiesceFromKept(reason: "pause not obeyed", pause: owed)
+            default: return
+            }
+        case .windowStart:
+            windowFailed()
         case .interruptionSettle:
             guard case .settlingBackground(let recovery) = interruption else { return }
             interruption = .none
@@ -1559,6 +1766,24 @@ struct BackgroundMediaMachine {
             cancelInterruption()
             ledger.discharge()
             removeMeasures()
+            emitAudio(.paused)
+            out.append(.beginSpacePauser)
+            quiescedMedia()
+            setClockPaused(true)
+            run = .backgroundPaused(space: .paused, resuming: resuming, owedQuiesce: nil)
+        case .backgroundKept(let kept, let resuming):
+            // The keep ends: whatever ran the guest unseen goes first, so the
+            // suspension is not throttled, and the GPU is held again if the
+            // window had released it.
+            endWindowWait()
+            cancelTimer(.pauseDeadline)
+            cancelInterruption()
+            ledger.discharge()
+            removeKeptMeasures(kept)
+            if kept == .window {
+                out.append(.holdGPU)
+                out.append(.stopWindow)
+            }
             emitAudio(.paused)
             out.append(.beginSpacePauser)
             quiescedMedia()
@@ -1710,6 +1935,18 @@ struct BackgroundMediaMachine {
             quiesceFromMedia(reason: "interruption", pause: owedPause, guarded: true)
             interruption = armed.map { .interrupted($0, awaitingQuiesce: false) }
                 ?? overtaken.map { .interrupted($0, awaitingQuiesce: false) } ?? .none
+        case .backgroundKept:
+            // A call, Siri or another app's audio pauses the guest, as it does
+            // a guest kept for media: iOS suspends an interrupted background
+            // application, and a guest must not freeze mid-write.
+            var armed: Target?
+            if wasActive, let session, env.mode.passesMediaThrough {
+                send(.pause, to: session.package)
+                if authorised { armed = Target(package: session.package, run: runGeneration) }
+            }
+            quiesceFromKept(reason: "interruption", pause: owedPause, guarded: true)
+            interruption = armed.map { .interrupted($0, awaitingQuiesce: false) }
+                ?? overtaken.map { .interrupted($0, awaitingQuiesce: false) } ?? .none
         case .backgroundWaking(let stage, _, _, _):
             var armed: Target?
             var awaitsQuiesce = false
@@ -1783,7 +2020,7 @@ struct BackgroundMediaMachine {
         }
         let recovery = Recovery(target: target, endedAt: now, awaitingQuiesce: awaitingQuiesce)
         switch run {
-        case .foreground(.awake, .none), .backgroundMedia:
+        case .foreground(.awake, .none), .backgroundMedia, .backgroundKept:
             interruption = .none
             send(.play, to: target.package)
         case .foreground(.resuming(_, let generation), .none):
@@ -1828,13 +2065,15 @@ struct BackgroundMediaMachine {
                     ledger.owe(owed, at: now, expires: now + Self.carriedLossBound)
                 }
             }
-        case .backgroundMedia:
+        case .backgroundMedia, .backgroundKept:
             if wasActive, let session {
                 if endPlayback(of: session) {
                     // The command went out. Android has `pauseDeadline` to obey
                     // it; then the host pauses the guest whether it did or not.
                     askedToEnd = Target(package: session.package, run: runGeneration)
                     armTimer(.pauseDeadline, after: Self.pauseDeadline)
+                } else if case .backgroundKept = run {
+                    quiesceFromKept(reason: "route lost", pause: owed, pauseExpires: bound)
                 } else {
                     quiesceFromMedia(reason: "route lost", pause: owed, pauseExpires: bound)
                 }
@@ -1954,6 +2193,32 @@ struct BackgroundMediaMachine {
         run = .backgroundPaused(space: .none, resuming: outstanding, owedQuiesce: pending)
         if guarded, pending == nil { endAssertion(.mediaQuiesce) }
         endAssertion(.mediaGrace)
+    }
+
+    /// Pauses a guest kept for a window or a task, with the whole of the edge's
+    /// budget from now. What ran it unseen goes first, so that the quiesce is not
+    /// throttled; a window that released the GPU gets it held again, and the
+    /// window itself is closed (unless it is the one that just closed), so that it
+    /// does not go on showing a picture that no longer moves.
+    private mutating func quiesceFromKept(
+        reason: String, pause: OwedPause? = nil, pauseExpires: Double? = nil, guarded: Bool = false,
+        stopsWindow: Bool = true
+    ) {
+        guard case .backgroundKept(let kept, let outstanding) = run else { return }
+        if let pause { ledger.owe(pause, at: now, expires: pauseExpires) }
+        // The process stays scheduled across a quiesce that an interruption
+        // asks for: iOS may suspend an interrupted application.
+        if guarded { beginAssertion(.mediaQuiesce) }
+        endWindowWait()
+        removeKeptMeasures(kept)
+        if kept == .window {
+            out.append(.holdGPU)
+            if stopsWindow { out.append(.stopWindow) }
+        }
+        emitAudio(.paused)
+        let pending = suspend(reason: reason, resuming: outstanding)
+        run = .backgroundPaused(space: .none, resuming: outstanding, owedQuiesce: pending)
+        if guarded, pending == nil { endAssertion(.mediaQuiesce) }
     }
 
     private mutating func quiesceFromWaking(

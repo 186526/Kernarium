@@ -49,6 +49,10 @@ public protocol MediaBackgroundEffects: AnyObject {
     /// silence. `false` restores what the person's switch says.
     func setMicrophoneClosed(_ closed: Bool)
     func setAudioBackground(_ mode: AudioBackground)
+    /// Closes the Picture in Picture window, which a window that is up over a
+    /// guest that is paused would leave showing a picture that no longer moves.
+    /// It does nothing while no window is up.
+    func stopPictureInPicture()
     /// Asks Android's media session of `package` for `op`. The package names
     /// the session the host chose, so the command reaches it and no other.
     func dispatchMedia(_ op: AndroidMediaOp, package: String)
@@ -111,18 +115,26 @@ public struct MediaBackground {
     public var mode: () -> BackgroundMode
     /// What the run is doing, for the rule's first condition.
     public var run: () -> MediaRunConditions
+    /// Whether the Picture in Picture window can show, read where it can decide
+    /// something: at an edge, and where the application is active again.
+    public var window: () -> BackgroundWindowState
+    /// Whether the continued task of Keep running is running, read at an edge.
+    public var jobActive: () -> Bool
     /// Seconds on a monotonic clock, the one `MediaState` is given.
     public var now: () -> Double
 
     public init(
         effects: any MediaBackgroundEffects, timers: any PauseTimers = SystemPauseTimers(),
         mode: @escaping () -> BackgroundMode, run: @escaping () -> MediaRunConditions,
+        window: @escaping () -> BackgroundWindowState = { .none }, jobActive: @escaping () -> Bool = { false },
         now: @escaping () -> Double = { MonotonicClock.continuousSeconds() }
     ) {
         self.effects = effects
         self.timers = timers
         self.mode = mode
         self.run = run
+        self.window = window
+        self.jobActive = jobActive
         self.now = now
     }
 }

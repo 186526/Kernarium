@@ -47,6 +47,9 @@ public struct Guest: Equatable, Codable, Sendable {
     /// What Android does when Andarium leaves the foreground. Keeps media
     /// playing for a new guest and for one stored before the choice existed.
     public var background: BackgroundMode
+    /// How long a Keep running stay lasts, in minutes: one of
+    /// `KeepRunningLimit.choicesMinutes`. Read when the person starts a stay.
+    public var keepRunningMinutes: Int
 
     // Measured when the guest is loaded; never stored.
 
@@ -55,14 +58,15 @@ public struct Guest: Equatable, Codable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case cores, memoryMiB, capacityGiB, pendingCapacityGiB, microphone
-        case includeInBackups, location, haptics, camera, root, background
+        case includeInBackups, location, haptics, camera, root, background, keepRunningMinutes
     }
 
     public init(
         cores: Int, memoryMiB: Int, capacityGiB: Int, pendingCapacityGiB: Int? = nil,
         microphone: Bool = false, includeInBackups: Bool = false,
         location: Bool = false, haptics: Bool = true, camera: Bool = false, root: RootState = RootState(),
-        background: BackgroundMode = .default, usedBytes: UInt64 = 0
+        background: BackgroundMode = .default, keepRunningMinutes: Int = KeepRunningLimit.defaultMinutes,
+        usedBytes: UInt64 = 0
     ) {
         self.cores = cores
         self.memoryMiB = memoryMiB
@@ -75,6 +79,7 @@ public struct Guest: Equatable, Codable, Sendable {
         self.root = root
         self.includeInBackups = includeInBackups
         self.background = background
+        self.keepRunningMinutes = KeepRunningLimit.resolved(keepRunningMinutes)
         self.usedBytes = usedBytes
     }
 
@@ -94,6 +99,7 @@ public struct Guest: Equatable, Codable, Sendable {
         // know, is no choice: the guest takes the default rather than fail to
         // load.
         background = (try? values.decodeIfPresent(BackgroundMode.self, forKey: .background)) ?? .default
+        keepRunningMinutes = KeepRunningLimit.resolved(try? values.decodeIfPresent(Int.self, forKey: .keepRunningMinutes))
     }
 
     public var usedGiB: Double { Double(usedBytes) / Double(Limits.bytesPerGiB) }

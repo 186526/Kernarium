@@ -11,12 +11,13 @@ extension HostDevice {
     public init(
         name: String, processorCount: Int, memory: MemoryPolicy, freeStorageBytes: UInt64,
         runsGuestGraphics: Bool = true, supportsPointer: Bool = true, hasCompass: Bool = false,
-        hasCamera: Bool = false, memoryEntitlements: MemoryEntitlements = .notApplicable
+        hasCamera: Bool = false, memoryEntitlements: MemoryEntitlements = .notApplicable,
+        backgroundSupport: BackgroundSupport = .none
     ) {
         self.init(
             name: name, processorCount: processorCount, memory: memory, freeStorageBytes: freeStorageBytes,
             runsGuestGraphics: runsGuestGraphics, supportsPointer: supportsPointer, idiom: .phone,
             hasHaptics: false, hasCompass: hasCompass, hasCamera: hasCamera,
-            memoryEntitlements: memoryEntitlements)
+            memoryEntitlements: memoryEntitlements, backgroundSupport: backgroundSupport)
     }
 }

@@ -77,10 +77,12 @@ public protocol PauseEffects: SpacePauseEffects {
 /// Decides what happens to the guest at each lifecycle edge. A guest runs in
 /// the foreground only, except in the media mode (`BackgroundMode.media`)
 /// while Android's own media plays (`MediaRule`): then it keeps running with
-/// its screen off, and pauses when the media stops. The other background
-/// modes pause the guest here until they exist. The edge holds the GPU first
-/// and releases it only once the guest is running again, which keeps the GPU
-/// safe. The edge's budget starts with the edge: the hold is part of it, and
+/// its screen off, and pauses when the media stops; in Picture in Picture
+/// while iOS shows the window, which it keeps until the person closes it; and
+/// in Keep running while the continued task the person started runs, with the
+/// screen off, until it ends. Every other edge pauses the guest. The edge holds
+/// the GPU first and releases it only once the guest is running again (for a
+/// window, once iOS has shown it), which keeps the GPU safe. The edge's budget starts with the edge: the hold is part of it, and
 /// the write-back gets what the hold leaves.
 ///
 /// A guest can also be paused in the foreground, for want of space on the
@@ -101,6 +103,15 @@ public final class PauseController {
         /// kept for Android's media (`MediaBackground`). It ends in `.paused`
         /// when the media stops, and in `.foreground` at the return.
         case media
+        /// Out of the foreground with the guest running for the Picture in
+        /// Picture window, waiting for iOS to show it or with it up. It ends in
+        /// `.paused` when the window closes or does not show, and in
+        /// `.foreground` at the return.
+        case pictureInPicture
+        /// Out of the foreground with the guest running for the continued task
+        /// of Keep running, with its screen off. It ends in `.paused` when the
+        /// task ends, and in `.foreground` at the return.
+        case job
     }
 
     /// What an edge's own work may take: the watchdog answers to the edge
@@ -108,6 +119,14 @@ public final class PauseController {
     public nonisolated static let edgeBudget = DispatchTimeInterval.seconds(4)
 
     public var phase: Phase { machine.phase }
+    /// The guest runs behind the edge: for Android's media, or for the window
+    /// or the task of Picture in Picture and Keep running.
+    public var keepsGuestRunning: Bool {
+        switch phase {
+        case .media, .pictureInPicture, .job: true
+        case .foreground, .paused: false
+        }
+    }
     public var isPausedForSpace: Bool { space.isPaused }
     /// The guest can be asked something: the application is in the
     /// foreground and no resume is still under way. Opening a connection to a
@@ -216,6 +235,41 @@ public final class PauseController {
     public func willResignActive() { feed(.willResignActive) }
 
     public func didEnterBackground() { feed(.didEnterBackground) }
+
+    /// The application is active again: a Picture in Picture window that is
+    /// still up has done its work and is closed.
+    public func didBecomeActive() {
+        guard media != nil else { return }
+        feed(.didBecomeActive)
+    }
+
+    // MARK: The window and the task
+
+    /// The Picture in Picture window is on screen: the guest it kept running
+    /// waits no longer, and the GPU is iOS's to keep.
+    public func windowDidStart() {
+        guard media != nil else { return }
+        feed(.windowStarted)
+    }
+
+    /// iOS would not show the window.
+    public func windowDidFailToStart() {
+        guard media != nil else { return }
+        feed(.windowFailed)
+    }
+
+    /// The person closed the window.
+    public func windowDidStop() {
+        guard media != nil else { return }
+        feed(.windowStopped)
+    }
+
+    /// The continued task of Keep running ended: its time was up, the person
+    /// stopped it, iOS expired it, or the guest's run ended.
+    public func jobDidEnd() {
+        guard media != nil else { return }
+        feed(.jobEnded)
+    }
 
     /// Returns to the foreground. The marker stays while the resume is under
     /// way: a guest whose hibernated RAM cannot be restored ends the process
@@ -366,8 +420,18 @@ public final class PauseController {
         // The display is read where it can decide something: at an edge that
         // may keep the guest, and where the screen is given back.
         var reads = machine.screenTurnedOff
-        if case .didEnterBackground = input { reads = reads || environment.mode == .media }
-        if case .guestDidStart = input { reads = reads || environment.mode == .media }
+        // The window and the task are read where they decide the edge.
+        var edge = false
+        switch input {
+        case .didEnterBackground, .guestDidStart: edge = true
+        case .didBecomeActive: environment.window = media.window()
+        default: break
+        }
+        if edge {
+            reads = reads || environment.mode == .media || environment.mode == .keepRunning
+            environment.window = media.window()
+            environment.jobActive = media.jobActive()
+        }
         if reads { environment.displayActive = media.effects.guestDisplayActive }
         return environment
     }
@@ -442,6 +506,8 @@ public final class PauseController {
             media?.effects.setAudioBackground(mode)
         case .dispatch(let op, let package):
             media?.effects.dispatchMedia(op, package: package)
+        case .stopWindow:
+            media?.effects.stopPictureInPicture()
         case .armMarker:
             marker.arm()
         case .disarmMarker:
@@ -475,6 +541,7 @@ public final class PauseController {
         case .mediaGrace: "media-grace"
         case .mediaRemote: "media-remote"
         case .mediaQuiesce: "media-quiesce"
+        case .window: "picture-in-picture"
         }
     }
 }

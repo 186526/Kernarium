@@ -82,6 +82,7 @@ private final class MediaFake: MediaBackgroundEffects {
     func setAudioBackground(_ mode: AudioBackground) {
         log.calls.append("audio(\(["front", "paused", "media"][mode.rawValue]))")
     }
+    func stopPictureInPicture() { log.calls.append("stop-window") }
     /// Every package a command was sent to, in order.
     var dispatchedTo: [String] = []
     /// Every operation a command asked, in order.

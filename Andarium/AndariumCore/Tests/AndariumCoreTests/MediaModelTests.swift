@@ -229,6 +229,9 @@ struct Sim {
                 world.audio = mode
             case .pressPowerKey: world.display.toggle()
             case .waitDisplayOff: break
+            // The model's world has no window: only the machine's own tests
+            // (`PauseKeptTests`) reach a window or a task.
+            case .stopWindow: break
             case .flush: break
             case .armGPUHold: break
             case .resumeGuest(let generation):
@@ -517,6 +520,7 @@ enum Explorer {
             case .keeping: parts.append("Mk\(n)")
             case .inGrace(let lossAt, let duration): parts.append("Mg\(n)d\(Int(duration))a\(exact(sim.now - lossAt, cap: 26))")
             }
+        case .backgroundKept(let kept, let n): parts.append("K\(kept)\(n)")
         case .backgroundWaking(let stage, let origin, _, let n):
             switch stage {
             case .resuming(let early, let queue, let auto, let cancelled):
