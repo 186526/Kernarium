@@ -247,6 +247,18 @@ uml_add_tooling_test(
     LABELS android
     TIMEOUT 60)
 
+# The Bluetooth runner without a guest: the parsers of what the probe host and the
+# guest's dumps print, each judgement on records it must accept and records it must
+# reject (the scan record, the attribute tree, the burst's order, the notification
+# counter), the rows against a scripted guest that follows the contract and differs
+# one way at a time, and the probe application's manifest.
+uml_add_tooling_test(
+    NAME android17-bluetooth-runner
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_bluetooth_runner.py
+    LABELS android
+    TIMEOUT 60)
+
 # The Old app compatibility runner without a guest: the probe packages (manifests,
 # the stand-in library, the probe's script), the parsers, and every step against
 # a scripted image that follows the contract and differs one way at a time.

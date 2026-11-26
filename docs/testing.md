@@ -371,7 +371,15 @@ violation's close, its memory ceiling with every bound full, and seeded runs
 of random frames, of a stack-like guest against a radio that keeps the
 contract and one that calls back from inside its calls, and of hostile bytes
 against a layer that breaks the contract, none of which may trap or break an
-invariant; the session
+invariant; the Bluetooth bridge under it (`BluetoothBridge*Tests`,
+`BluetoothAtt*Tests`, `BluetoothL2capTests`, `BluetoothPeerAddressTests`,
+`BluetoothAdvertisingTests`) on the real controller over a scripted radio: peer
+addresses and their collisions, advertising packed into its two fields, L2CAP
+reassembly and its drops, the refusal of pairing, the attribute table and every
+ATT request against it, the notification, indication and write queues and their
+bounds, a radio that answers late, twice, never or from inside a call, a peer
+that vanishes or changes its services, the memory ceiling with every bound full,
+and seeded runs of a hostile guest against misbehaving peripherals; the session
 record's stall, network, storage and camera slots (a camera's mounting and
 connection lines and its failed stills) against the golden slots there, which
 `runtime-stall-record` and `runtime-session-record` check the runtime's writers
@@ -678,8 +686,9 @@ controller: the game controller tests use software controllers and the
 system's virtual controller (which needs the host's window) against a fake
 relay, and the package's test-only `andarium-gamepad-probe` plays a script to a
 TCP port, where the macOS launcher's `--vsock-forward` reaches a guest's relay;
-its `andarium-bluetooth-probe` runs the Bluetooth controller, with no radio
-behind it, against the port that reaches the guest's Bluetooth stream.
+its `andarium-bluetooth-probe` runs the Bluetooth controller and bridge over a
+scripted radio (empty, or the peripherals of a peers file) against the port
+that reaches the guest's Bluetooth stream.
 The script and the guest end of the wire are the package's
 `AndariumCoreTestSupport` target, which only the package's tests, the probe
 and `AndariumTests` link, and the test bundle carries in its own Frameworks
@@ -1894,6 +1903,28 @@ Android sees (devices, keys, axes), what comes back (rumble, lights, the
 drivers' feature requests), hot plug, the relay's recovery, and reports the
 guest's cost per report and the relay's memory. `android17-gamepad-runner`
 (tooling) runs its wire, controllers and parsers without a guest.
+`android-bluetooth` and `android-bluetooth-absent` (integration) register when
+`UML_ANDROID_BLUETOOTH_RELEASE` names a release that carries the Bluetooth HAL
+and `UML_ANDROID_BLUETOOTH_PROBE_APK` the probe application
+([`bluetooth/build-apk.sh`](../tests/integration/android/bluetooth/README.md)):
+the runner boots the release with `androidboot.kernarium.bluetooth=1` and a vsock
+forward to the HAL's stream, serves scripted peripherals with
+`andarium-bluetooth-probe` (built with `swift build` unless `--probe-binary` names
+it), and judges what the platform's own scanner and GATT client see: the adapter
+on soon after boot completed, scan records and a stable static random address,
+the attribute tree and its handle order, reads, writes, a burst of writes without
+response, a reliable write, descriptors, notifications, indications, service
+changes with rediscovery, the remote RSSI, a refused bond, a reconnect by
+`autoConnect`, classic discovery and a failing BR/EDR connect, Bluetooth switched
+off and on ten times, the Settings and Quick Settings surfaces, a screen that goes
+off with a subscription held, and the probe host's stream dropped and restarted.
+The absent test boots without the argument and checks that the guest has no
+Bluetooth feature, HAL process, `bluetooth_manager` or adapter. The rows that
+need a debuggable image (killing the HAL) are not run on a user build, and
+`--mode memory`, which measures the guest's cost with and without the argument,
+is run by hand. `android17-bluetooth-runner` (tooling) runs the runner's parsers
+and judgements, its model of the peripherals against the Swift that serves them,
+and the rows' reporting against a scripted guest.
 `android-sms-channel` and `android-sms-record` (integration) register when
 `UML_ANDROID_SMS_RELEASE` names the release and `UML_ANDROID_SMS_PROBE_APK` and
 `UML_ANDROID_SMS_VSOCKPROBE_DEX` the output of

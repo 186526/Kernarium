@@ -77,12 +77,11 @@ public struct HciConnectAttempt: Hashable, Sendable {
 ///   call.
 /// - The controller holds the layer strongly; the layer holds the controller
 ///   weakly.
-/// - The layer, not the controller, keeps one radio connect to a peer at a time:
-///   after `cancelConnect` for a peer it makes no new radio connect to it until
-///   the radio ended the old one or two seconds passed. A connect that arrives
-///   meanwhile is held, and dropped if its cancel comes first. A cancel can
-///   come for an attempt that never failed: a retry that is due takes the slot
-///   of the last candidate in line when every slot is taken.
+/// - Each radio connect the layer makes has its own operation number, and what
+///   the radio says of an older connect to the same peer is inert at the layer
+///   (the radio serializes connects to one peripheral, `Radio.swift`). A cancel
+///   can come for an attempt that never failed: a retry that is due takes the
+///   slot of the last candidate in line when every slot is taken.
 public protocol HciLinkLayer: AnyObject {
     /// Scans, or stops scanning, as the guest's scan says. The controller
     /// starts a scan at most twice a second, however fast the guest toggles.

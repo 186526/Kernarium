@@ -127,6 +127,92 @@ public enum BluetoothLimits {
         reconnectDelays[min(max(failures, 1), reconnectDelays.count) - 1]
     }
 
+    // MARK: L2CAP, pairing and ATT (the bridge)
+
+    /// The largest L2CAP payload (the length field of the basic header) the
+    /// bridge reassembles for each fixed channel it serves; a longer PDU is
+    /// dropped, counted, and its fragments skipped without being kept.
+    public static let l2capAttPayload = 521
+    public static let l2capSignalingPayload = 64
+    public static let l2capSmpPayload = 65
+    /// L2CAP drops (a bad length, a continuation without a start, a channel
+    /// the bridge does not serve, a PDU it cannot answer) in any
+    /// `l2capDropWindow` of one link; the last one ends the link.
+    public static let l2capDropsBeforeDisconnect = 32
+    public static let l2capDropWindow: UInt64 = 60 * nanosecondsPerSecond
+    /// Signaling and pairing answers a link holds for the guest while the
+    /// output is full. A PDU that would add another is dropped, as an L2CAP drop.
+    public static let controlResponsesQueued = 8
+    /// The refusal of pairing is sent at most this often for one link.
+    public static let smpRefusalInterval: UInt64 = 100 * nanosecondsPerMillisecond
+    /// The ATT MTU: at least the default, at most what the design offers.
+    public static let attMinimumMTU = 23
+    public static let attMaximumMTU = 517
+    /// An attribute value, read or written: a longer one is cut (a read, a
+    /// notification) or refused (a write).
+    public static let attributeValue = 512
+    /// Handles of a link's attribute table (the synthetic services included),
+    /// the services of the peer the table takes, and the descriptors it keeps
+    /// for each characteristic. What does not fit is left out and counted.
+    public static let attributeHandles = 1024
+    public static let tableServices = 64
+    public static let descriptorsPerCharacteristic = 8
+    /// The name the table gives the Device Name characteristic.
+    public static let deviceNameBytes = 248
+    /// Guest requests that wait behind the one being served, and the requests
+    /// dropped (counted) in any `attQueueDropWindow` of one link, the last of
+    /// which ends the link.
+    public static let queuedAttRequests = 4
+    public static let attQueueDropsBeforeDisconnect = 16
+    public static let attQueueDropWindow: UInt64 = 60 * nanosecondsPerSecond
+    /// The values of the last reads of a link, kept for blob reads (the
+    /// least recently read is forgotten first).
+    public static let readCacheBytes = 64 * 1024
+    /// Prepared writes of a link: more is "prepare queue full" (0x09).
+    public static let prepareQueueEntries = 64
+    public static let prepareQueueBytes = 8 * 1024
+    /// Writes without response that wait for the radio, for a link; the guest's
+    /// credit of each is held until it is handed on, so the guest stops sending.
+    public static let writeWithoutResponseEntries = 64
+    public static let writeWithoutResponseBytes = 32 * 1024
+    /// Notifications waiting for the guest, for a link: the oldest is dropped.
+    public static let notificationEntries = 64
+    public static let notificationBytes = 32 * 1024
+    /// Indications waiting behind the one outstanding: the newest is dropped.
+    public static let queuedIndications = 32
+    /// Radio operations a link has out at a time across the peer's database changes: the subscriptions the bridge
+    /// restores and ends, the guest's request that a change retired (it holds its place until the radio answers), and
+    /// the discovery. What would be the next waits for an answer.
+    public static let radioOperationsPerLink = 32
+    /// Of those, the subscriptions and the retired requests: one place is kept for the discovery that a database
+    /// change starts, so that a link never has more than `radioOperationsPerLink` operations out at the radio.
+    public static let notifyOperationsPerLink = radioOperationsPerLink - 1
+    /// The guest confirms an indication within this time, or its link ends.
+    public static let indicationConfirmation: UInt64 = 30 * nanosecondsPerSecond
+    /// The radio discovers a peer's attributes within this time, else the
+    /// request held for it is answered 0x0e; the second failure ends the link.
+    public static let discoveryTimeout: UInt64 = 20 * nanosecondsPerSecond
+    public static let discoveryFailuresBeforeDisconnect = 2
+    /// The radio answers a read, a write or a notify change within this time
+    /// (ATT's own transaction timeout), else the link ends.
+    public static let attTransaction: UInt64 = 30 * nanosecondsPerSecond
+    /// The peers whose keys the bridge keeps (the least recently heard goes
+    /// first, never a linked or wanted one).
+    public static let peerKeys = 256
+    /// What the bridge admits of a radio that talks without being asked, per call it is inside and
+    /// while its posted work has not run: events of the kinds that are not state (advertisements and values)
+    /// beyond these are dropped and counted. State (a connect result, a disconnect, a power change, readiness, a
+    /// discovery result, a change of services, an RSSI, the answer to the write or the subscription a link waits for)
+    /// is never dropped: it is kept as its latest, one for each peer, operation and kind, and only while the bridge
+    /// waits for it.
+    public static let deferredRadioEvents = 1024
+    public static let queuedAdvertisementReports = 256
+    /// Entries the bridge reads of a list the radio gives (the services of a
+    /// tree, the UUIDs of an advertisement, the service data of one).
+    public static let advertisementListEntries = 64
+    /// What an advertisement can hold: a legacy advertising PDU's data.
+    public static let advertisingData = 31
+
     // MARK: Memory
 
     /// What the controller's own accounting may reach with every bound full.
