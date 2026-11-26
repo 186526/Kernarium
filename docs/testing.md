@@ -399,12 +399,17 @@ ends, and the suite refuses to run while an environment variable named `S`,
 its own); the Bluetooth radio's decisions without Core Bluetooth (which operation
 a callback answers, what holds a connect back, what an id names and where a
 discovery stands: `BluetoothRadioAttributionTests`,
-`BluetoothRadioAttributesTests`), the away rule and the gate
+`BluetoothRadioAttributesTests`, `BluetoothRadioDeliveryTests`: what the radio says
+and when, one item at a time from a posted pass; the peripherals it keeps and the
+late answer of an abandoned discovery call: `BluetoothPeripheralTableTests`,
+`BluetoothDiscoveryLedgerTests`), the away rule and the gate
 (`BluetoothSessionPolicyTests`), the controller's identity and the start rule
 (`BluetoothControllerIdentityTests`), the session's connect loop, backoff, away
 rule, third-violation stop and snapshot over a socketpair guest and a scripted
-radio on a fake clock (`BluetoothSessionTests`), and the bug report's golden
-text (`BluetoothReportTests`); the session record's stall, network, storage and camera slots (a camera's mounting and
+radio on a fake clock (`BluetoothSessionTests`), how snapshots and opens are
+coalesced and what the radio keeps of what a remote device lists
+(`BluetoothSnapshotMailboxTests`, `BluetoothBoundedSmallestTests`), and the bug
+report's golden text (`BluetoothReportTests`); the session record's stall, network, storage and camera slots (a camera's mounting and
 connection lines and its failed stills) against the golden slots there, which
 `runtime-stall-record` and `runtime-session-record` check the runtime's writers
 against, and that the record quotes no identity value (`runtime-session-record`);

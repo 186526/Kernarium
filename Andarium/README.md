@@ -401,7 +401,8 @@ the iPad harness reads, as Debug does. A launch that sets no `ANDARIUM_` or
   file of `Live/` sits under that condition. The `Andarium` target's Debug
   configuration alone carries `NSBluetoothAlwaysUsageDescription` (a
   placeholder text, with no String Catalog entry until a release ships the
-  feature); `AndariumPreview` has neither. `check-release-archive.py` refuses
+  feature); `AndariumPreview`'s Debug configuration inherits the condition but
+  has no `Live/` code and no usage key. `check-release-archive.py` refuses
   an archive whose Info.plist has `NSBluetoothAlwaysUsageDescription` or
   `NSBluetoothPeripheralUsageDescription`, or whose executable, embedded
   framework or dylib beside the executable loads `CoreBluetooth.framework`
@@ -1065,11 +1066,12 @@ address space holds, so this is a fallback.
   (`BluetoothStart`). `BluetoothSession` is the run's one object: each boot
   gets its own radio, gate, bridge, controller and stream, and its counters
   and the run's totals are what the bug report says. The first round of
-  attempts to open the guest's stream starts when the boot completes, tries
-  every 250 ms and gives up 60 s later (one log line); a stream that closes is
-  reopened after the controller's backoff (0.5 s, doubling to 8 s), at 250 ms
-  for 60 s and then every 8 s, and the third violation close of a run ends
-  all connecting for it. `CoreBluetoothRadio` is the radio, central role only:
+  attempts to open the guest's stream starts with the boot, tries every
+  250 ms and gives up 60 s after boot completed (one log line; an open that
+  succeeds later is closed); a stream that closes is reopened after the
+  controller's backoff (0.5 s, doubling to 8 s), at 250 ms for 60 s and then
+  every 8 s, and the third violation close of a run ends all connecting for it
+  (a later boot still has its own counters). `CoreBluetoothRadio` is the radio, central role only:
   the central manager is made at the first `radioNeeded` with iOS's power
   alert on, no state restoration and no background mode, and a link iOS ends
   stays ended (it never reconnects a peripheral). The decisions Core
@@ -1077,8 +1079,9 @@ address space holds, so this is a fallback.
   holds a connect back, what an id names, where a discovery stands) are the
   package's pure types (`RadioAttribution`, `RadioAttributes`,
   `DiscoveryChain`), tested without Core Bluetooth; `AndariumCore` never
-  imports it. `BluetoothRadioGate` scans only while Andarium is in front, and
-  an absence of 180 s (the monotonic clock, which counts through sleep) ends
+  imports it. `BluetoothRadioGate` scans only while Andarium is in front, holds
+  a first need for the radio until the return (the system's power alert is
+  never raised from the background), and an absence of 180 s (the monotonic clock, which counts through sleep) ends
   every link and pending connect: the guest hears the disconnections and
   keeps its pending creates, and the return issues the scan and each pending
   connect once (`BluetoothSessionPolicy`). The
