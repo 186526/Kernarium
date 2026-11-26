@@ -108,6 +108,9 @@ enum PermissionPrompt: Identifiable, Equatable {
     /// The location is refused, restricted, off or approximate; the words
     /// follow the access (`LocationWords.alert`).
     case location
+    /// Bluetooth is refused or restricted; the words follow the access
+    /// (`BluetoothWords.alert`).
+    case bluetooth
 
     var id: Self { self }
 }
