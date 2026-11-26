@@ -473,6 +473,13 @@ struct BackgroundMediaMachine {
     /// went out, and nothing says Android obeyed it. It refuses the keep at
     /// an edge and, behind the screen, is held to `pauseDeadline`.
     private(set) var askedToEnd: Target?
+    /// A call, Siri or another app's audio has interrupted the session and
+    /// has not ended: the host asked Android to pause, and iOS suspends an
+    /// interrupted application that nothing else keeps. It stands across an
+    /// edge (a guest is not kept running into a call) and goes with the
+    /// guest's run and with the return to the foreground, which iOS reports
+    /// no end of for an application that was suspended meanwhile.
+    private(set) var callInProgress = false
     /// What was owed to the media and not paid (`Ledger`).
     private(set) var ledger = Ledger()
 
@@ -782,6 +789,14 @@ struct BackgroundMediaMachine {
         return true
     }
 
+    /// Whether what the host asked of the media stands at an edge: a call that
+    /// has not ended, a Pause the session has not obeyed (a route lost, a call)
+    /// and a route loss that nothing could end. It survives a return to the
+    /// foreground and a second leave, whatever deadline ran behind the edge.
+    private var keepIsRefusedByTheMedia: Bool {
+        callInProgress || askedToEndStands || unpaidLossStands()
+    }
+
     private mutating func removeMeasures() {
         out.append(.setThrottle(false))
         out.append(.setTrim(false))
@@ -875,6 +890,7 @@ struct BackgroundMediaMachine {
         resumeFloor = resumeGeneration
         resetMedia()
         personPaused = nil
+        callInProgress = false
         ledger.discharge()
         interruption = .none
         screenTurnedOff = false
@@ -911,6 +927,7 @@ struct BackgroundMediaMachine {
         emitAudio(.front)
         resetMedia()
         personPaused = nil
+        callInProgress = false
         ledger.discharge()
         runGeneration += 1
         resumeFloor = resumeGeneration
@@ -1081,14 +1098,19 @@ struct BackgroundMediaMachine {
             }
         }
         // Picture in Picture and Keep running keep the guest for a window or a
-        // task, whether or not media plays. A guest paused for space has none.
-        if space == .none, env.mode == .pictureInPicture, env.window != .none {
-            enterWindow(resuming: resuming, gpuAlreadyHeld: gpuAlreadyHeld)
-            return
-        }
-        if space == .none, env.mode == .keepRunning, env.jobActive {
-            enterJob(resuming: resuming, gpuAlreadyHeld: gpuAlreadyHeld)
-            return
+        // task, whether or not media plays. A guest paused for space has none,
+        // and neither has one that a call or a route lost has stood in the way
+        // of: the host asked Android to end what plays, and the guest is not
+        // kept for a window or a task while that stands.
+        if space == .none, !keepIsRefusedByTheMedia {
+            if env.mode == .pictureInPicture, env.window != .none {
+                enterWindow(resuming: resuming, gpuAlreadyHeld: gpuAlreadyHeld)
+                return
+            }
+            if env.mode == .keepRunning, env.jobActive {
+                enterJob(resuming: resuming, gpuAlreadyHeld: gpuAlreadyHeld)
+                return
+            }
         }
         if !gpuAlreadyHeld { out.append(.holdGPU) }
         emitAudio(.paused)
@@ -1213,6 +1235,10 @@ struct BackgroundMediaMachine {
     /// ends playback) is owed in front too, and goes out when the resume
     /// returns.
     private mutating func willEnterForeground() {
+        // iOS reports no end of a call to an application that was suspended
+        // through it: what is known of it ends here, and the next leave stands
+        // on what is heard from then on.
+        callInProgress = false
         switch run {
         case .noGuest(false, let held):
             if held { out.append(.releaseGPU) }
@@ -1560,8 +1586,12 @@ struct BackgroundMediaMachine {
             default:
                 break
             }
-        case .interruptionBegan: interruptionBegan(wasActive: wasActive)
-        case .interruptionEnded(let shouldResume): interruptionEnded(shouldResume: shouldResume)
+        case .interruptionBegan:
+            callInProgress = true
+            interruptionBegan(wasActive: wasActive)
+        case .interruptionEnded(let shouldResume):
+            callInProgress = false
+            interruptionEnded(shouldResume: shouldResume)
         case .routeLost: routeLost(wasActive: wasActive)
         case .outputStopped, .outputReleased, .silence, .sound: break
         }

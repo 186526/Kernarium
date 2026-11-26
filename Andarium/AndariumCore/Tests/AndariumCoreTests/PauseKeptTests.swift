@@ -693,6 +693,127 @@ struct PauseKeptJobTests {
     }
 }
 
+// MARK: What stands across an edge
+
+/// A call that has not ended, and a Pause that Android has not obeyed, stand
+/// at the next edge: the guest is not kept for a window or a task into them.
+@MainActor
+struct PauseKeptStandingTests {
+    private static let modes: [BackgroundMode] = [.pictureInPicture, .keepRunning]
+
+    private func assertPausedAtTheEdge(_ rig: Rig, _ comment: Comment? = nil) {
+        #expect(rig.controller.phase == .paused, comment)
+        #expect(!rig.controller.keepsGuestRunning, comment)
+        #expect(rig.calls.contains("hold"), comment)
+        #expect(rig.calls.contains { $0.hasPrefix("quiesce") }, comment)
+        #expect(!rig.calls.contains("task:picture-in-picture"), comment)
+        #expect(!rig.calls.contains("power-key"), comment)
+    }
+
+    @Test func aCallThatBeganInFrontStandsAtTheNextEdgeWhetherOrNotAndroidObeyedThePause() throws {
+        for mode in Self.modes {
+            // Android obeys the Pause the host asks when the call begins.
+            let obeyed = try Rig(mode: mode)
+            obeyed.play()
+            obeyed.controller.audioEvent(.interruptionBegan)
+            #expect(obeyed.calls.contains("dispatch(pause)"))
+            obeyed.controller.mediaSessionDidChange(musicSession(state: 2))
+            obeyed.controller.audioEvent(.outputStopped)
+            obeyed.clearCalls()
+            obeyed.controller.didEnterBackground()
+            assertPausedAtTheEdge(obeyed, "\(mode) after the Pause was obeyed")
+
+            // Nothing plays: the call is all there is.
+            let silent = try Rig(mode: mode)
+            silent.controller.audioEvent(.interruptionBegan)
+            silent.clearCalls()
+            silent.controller.didEnterBackground()
+            assertPausedAtTheEdge(silent, "\(mode) with nothing playing")
+        }
+    }
+
+    @Test func aCallThatEndedBeforeTheEdgeKeepsNothingFromIt() throws {
+        for mode in Self.modes {
+            let rig = try Rig(mode: mode)
+            rig.controller.audioEvent(.interruptionBegan)
+            rig.controller.audioEvent(.interruptionEnded(shouldResume: false))
+            rig.clearCalls()
+            rig.controller.didEnterBackground()
+            #expect(rig.controller.keepsGuestRunning, "\(mode)")
+        }
+    }
+
+    @Test func aCallThatBeganBeforeTheReturnIsNotHeldAgainstALaterLeave() throws {
+        // iOS tells a suspended application nothing of the call's end: what
+        // stood before the return does not stand after it.
+        for mode in Self.modes {
+            let rig = try Rig(mode: mode)
+            rig.controller.didEnterBackground()
+            if mode == .pictureInPicture { rig.controller.windowDidStart() }
+            rig.controller.audioEvent(.interruptionBegan)
+            #expect(rig.controller.phase == .paused)
+            rig.controller.willEnterForeground()
+            rig.effects.pendingResume?()
+            rig.clearCalls()
+            rig.controller.didEnterBackground()
+            #expect(rig.controller.keepsGuestRunning, "\(mode)")
+        }
+    }
+
+    @Test func aPauseThatAndroidIgnoredStandsAcrossAReturnAndASecondLeaveWithinTheDeadline() throws {
+        for mode in Self.modes {
+            let rig = try Rig(mode: mode)
+            rig.play()
+            rig.controller.didEnterBackground()
+            if mode == .pictureInPicture { rig.controller.windowDidStart() }
+            // Headphones come out: the host asks, and Android has eight seconds.
+            rig.controller.audioEvent(.routeLost)
+            #expect(rig.calls.contains("dispatch(pause)"))
+            #expect(rig.controller.keepsGuestRunning)
+            rig.timers.advance(by: 2)
+            // The person returns, and leaves again before they are up. The
+            // session still plays: the keep is not admitted.
+            rig.controller.willEnterForeground()
+            rig.effects.pendingResume?()
+            rig.timers.advance(by: 1)
+            rig.clearCalls()
+            rig.controller.didEnterBackground()
+            assertPausedAtTheEdge(rig, "\(mode)")
+            rig.timers.advance(by: 600)
+            #expect(rig.controller.phase == .paused)
+        }
+    }
+
+    @Test func aPauseThatAndroidObeyedIsNotHeldAgainstTheSecondLeave() throws {
+        for mode in Self.modes {
+            let rig = try Rig(mode: mode)
+            rig.play()
+            rig.controller.didEnterBackground()
+            if mode == .pictureInPicture { rig.controller.windowDidStart() }
+            rig.controller.audioEvent(.routeLost)
+            rig.controller.mediaSessionDidChange(musicSession(state: 2))
+            rig.controller.audioEvent(.outputStopped)
+            rig.controller.willEnterForeground()
+            rig.effects.pendingResume?()
+            rig.clearCalls()
+            rig.controller.didEnterBackground()
+            #expect(rig.controller.keepsGuestRunning, "\(mode)")
+        }
+    }
+
+    @Test func aRouteLostThatNothingCouldEndStandsAtTheNextEdge() throws {
+        // A session that offers neither a Pause nor a Stop: the loss is carried.
+        for mode in Self.modes {
+            let rig = try Rig(mode: mode)
+            rig.play(musicSession(actions: []))
+            rig.controller.audioEvent(.routeLost)
+            rig.clearCalls()
+            rig.controller.didEnterBackground()
+            assertPausedAtTheEdge(rig, "\(mode)")
+        }
+    }
+}
+
 // MARK: A bounded walk
 
 /// A small generator with a fixed sequence for a seed.
