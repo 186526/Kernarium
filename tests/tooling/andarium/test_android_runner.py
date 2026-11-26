@@ -559,7 +559,8 @@ class AndroidRunnerTests(unittest.TestCase):
         self.assertEqual(outcome.status, 0, outcome.err)
         self.assertEqual(outcome.summary["aot"], {
             "asked": True, "entered": True, "release": "20261121-los24-r29",
-            "blob_bytes": 391176192, "libraries": 60, "not_entered": None, "lines": 1})
+            "blob_bytes": 391176192, "libraries": 60, "not_entered": None,
+            "not_entered_start": None, "starts": 1})
         self.assertIsNotNone(outcome.summary["workload"]["script"])
 
     def test_a_run_that_asks_for_them_and_does_not_enter_them_fails_with_the_reason(
@@ -585,7 +586,7 @@ class AndroidRunnerTests(unittest.TestCase):
         self.assertEqual(outcome.status, 1)
         self.assertIn('the console has no "Darwin AOT:" line', outcome.err)
         self.assertIsNone(outcome.summary["workload"])
-        self.assertEqual(outcome.summary["aot"]["lines"], 0)
+        self.assertEqual(outcome.summary["aot"]["starts"], 0)
 
     def test_a_run_that_asks_for_none_is_not_judged_by_the_line(self) -> None:
         outcome = self.aot_run("0")
@@ -597,29 +598,88 @@ class AndroidRunnerTests(unittest.TestCase):
     def test_a_run_that_asks_for_none_and_hears_nothing_still_passes(self) -> None:
         outcome = self.aot_run("0", FAKE_AOT="silent")
         self.assertEqual(outcome.status, 0, outcome.err)
-        self.assertEqual(outcome.summary["aot"]["lines"], 0)
+        self.assertEqual(outcome.summary["aot"]["starts"], 0)
 
-    def test_a_run_that_leaves_it_to_the_application_records_that_it_was_entered(self) -> None:
-        outcome = self.aot_run(None)
+    def test_a_restart_inside_the_measured_work_that_does_not_enter_them_fails_the_run(
+            self) -> None:
+        # The boot entered the blob and the check after it passed; the guest then
+        # restarted and its start did not enter it: the work after it measured
+        # the engine, so the run fails, with the start named.
+        outcome = self.aot_run("1", FAKE_AOT="restart-refused")
+        self.assertEqual(outcome.status, 1)
+        message = ("ANDARIUM_AOT=1 asked for the translated libraries, and start 2 of 2 ran "
+                   "without them: the launch states no release")
+        self.assertIn(message, outcome.err)
+        self.assertEqual([problem for problem in outcome.summary["problems"] if "AOT" in problem],
+                         [message])
+        self.assertIsNotNone(outcome.summary["workload"]["script"])
+        self.assertIs(outcome.summary["aot"]["entered"], False)
+        self.assertEqual(outcome.summary["aot"]["not_entered_start"], 2)
+        self.assertEqual(outcome.summary["status"], "failed")
+        self.assertEqual(outcome.summary["runtime_result"], 0)
+
+    def test_the_same_restart_of_a_run_that_asks_for_none_passes(self) -> None:
+        outcome = self.aot_run("0", FAKE_AOT="restart-refused")
         self.assertEqual(outcome.status, 0, outcome.err)
-        self.assertIsNone(outcome.summary["aot"]["asked"])
-        self.assertIs(outcome.summary["aot"]["entered"], True)
 
-    def test_a_run_that_leaves_it_to_the_application_records_that_it_was_not(self) -> None:
-        outcome = self.aot_run(None, FAKE_AOT="other-release")
+    def test_the_same_restart_of_a_run_that_leaves_it_to_the_application_passes(self) -> None:
+        outcome = self.aot_run(None, FAKE_AOT="restart-refused")
         self.assertEqual(outcome.status, 0, outcome.err)
         self.assertIsNone(outcome.summary["aot"]["asked"])
         self.assertIs(outcome.summary["aot"]["entered"], False)
 
-    def test_the_support_reads_the_last_line_of_a_console(self) -> None:
+    def test_a_guest_line_that_carries_the_words_does_not_stand_for_a_refusal(self) -> None:
+        # The guest's console is relayed into the same file: behind the kernel's
+        # timestamp, "Darwin AOT: entered ..." is the guest's, and decides nothing.
+        outcome = self.aot_run("1", FAKE_AOT="other-release", FAKE_GUEST_LINE="1")
+        self.assertEqual(outcome.status, 1)
+        self.assertIn("ran without them: manifest digest differs", outcome.err)
+        self.assertIs(outcome.summary["aot"]["entered"], False)
+        self.assertEqual(outcome.summary["aot"]["starts"], 1)
+
+    def test_a_guest_line_that_carries_the_words_does_not_stand_for_the_emulators_line(self) -> None:
+        outcome = self.aot_run("1", FAKE_AOT="silent", FAKE_GUEST_LINE="1")
+        self.assertEqual(outcome.status, 1)
+        self.assertIn('the console has no "Darwin AOT:" line', outcome.err)
+        self.assertEqual(outcome.summary["aot"]["starts"], 0)
+
+    def test_a_device_console_ends_its_lines_with_a_carriage_return(self) -> None:
+        outcome = self.aot_run("1", FAKE_CONSOLE_EOL="crlf")
+        self.assertEqual(outcome.status, 0, outcome.err)
+        self.assertIs(outcome.summary["aot"]["entered"], True)
+        self.assertEqual(outcome.summary["aot"]["libraries"], 60)
+
+    def test_a_refusal_on_a_device_console_is_read_to_its_reason(self) -> None:
+        outcome = self.aot_run("1", FAKE_CONSOLE_EOL="crlf", FAKE_AOT="other-release")
+        self.assertEqual(outcome.status, 1)
+        self.assertEqual(outcome.summary["aot"]["not_entered"],
+                         "manifest digest differs (blob 0123456789ab, booted ba9876543210)")
+
+    def test_the_support_judges_every_start_and_reads_whole_lines_only(self) -> None:
         from andarium import aot_problem, aot_record
         settings = {"ANDARIUM_AOT": "1"}
         entered = "Darwin AOT: entered release r1 (blob 10 bytes, 2 libraries)\n"
         refused = "Darwin AOT: not entered: the launch states no release\n"
-        self.assertIsNone(aot_problem(aot_record(settings, refused + entered)))
-        self.assertIn("the launch states no release", aot_problem(aot_record(settings, entered + refused)))
+        # A refusal at any start fails the run, whichever start it is.
+        self.assertIn("start 1 of 2 ran without them: the launch states no release",
+                      aot_problem(aot_record(settings, refused + entered)))
+        self.assertIn("start 2 of 2 ran without them: the launch states no release",
+                      aot_problem(aot_record(settings, entered + refused)))
+        self.assertIn("the guest ran without them: the launch states no release",
+                      aot_problem(aot_record(settings, refused)))
+        self.assertIsNone(aot_problem(aot_record(settings, entered + entered)))
+        self.assertIsNone(aot_problem(aot_record(settings, entered.replace("\n", "\r\n"))))
+        # Runs that asked for none, or left it to the application, are not judged.
+        self.assertIsNone(aot_problem(aot_record({"ANDARIUM_AOT": "0"}, refused)))
         self.assertIsNone(aot_problem(aot_record({}, refused)))
         self.assertIsNone(aot_problem(aot_record({"ANDARIUM_AOT": "yes"}, "")))
+        # Only a whole line counts: a line another word starts or ends is not the emulator's.
+        for text in ("[   1.000000][    T1] init: " + entered,
+                     "init: " + refused,
+                     entered.rstrip("\n") + " (and more)\n",
+                     " " + entered):
+            with self.subTest(text=text):
+                self.assertEqual(aot_record(settings, text)["starts"], 0)
 
     def test_a_guest_that_ends_on_its_own_is_not_a_run(self) -> None:
         outcome = self.run_android(

@@ -1960,7 +1960,8 @@ Settings' "When hot" for the run: `0` tells the guest nothing of the heat.
 `ANDARIUM_HIGH_REFRESH` (`1` or `0`) states Home's "120 Hz" for the run.
 `ANDARIUM_AOT` (`1` or `0`) states Home's AOT row for the run, which keeps
 nothing; `run_ios_device_android.py` fails a run that states `1` when the
-console's `Darwin AOT:` line says the blob was not entered. A UI test's probe session (`ANDARIUM_INPUT_PROBE`) that states the thermal state
+console's `Darwin AOT:` line says the blob was not entered, at the guest's
+boot and again for the whole run. A UI test's probe session (`ANDARIUM_INPUT_PROBE`) that states the thermal state
 runs the thermal session against a stand-in for the guest's HAL, and its log
 says what the guest would be told (`heat told <severity>`).
 `ANDARIUM_FOLLOW_ORIENTATION` (`1` or `0`) states whether the guest follows the

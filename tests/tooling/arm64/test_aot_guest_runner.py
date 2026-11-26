@@ -42,10 +42,14 @@ import os, pathlib, signal, sys, time
 state = pathlib.Path(os.environ["FAKE_GUEST_STATE"])
 arm = {"1": "on", "0": "off"}[os.environ["DARWIN_UML_AOT"]]
 (state / "arm").write_text(arm)
+(state / "workload-ran").unlink(missing_ok=True)
+(state / "late-written").unlink(missing_ok=True)
 scenario = json.loads((state / "scenario.json").read_text())
 # What the emulator wrote to stderr about the component at its start.
 sys.stdout.write(scenario.get("console", {}).get(arm, ""))
 sys.stdout.flush()
+# What it wrote once the guest's work had begun: a restart's start.
+late = scenario.get("console_late", {}).get(arm, "")
 report = os.environ.get("DARWIN_UML_AOT_REPORT")
 template = scenario.get("report", {}).get(arm)
 clock = scenario.get("audit_clock")
@@ -84,6 +88,11 @@ signal.signal(signal.SIGTERM, stop)
 deadline = time.monotonic() + 120
 while time.monotonic() < deadline:
     time.sleep(0.05)
+    if late and (state / "workload-ran").exists():
+        sys.stdout.write(late)
+        sys.stdout.flush()
+        (state / "late-written").write_text("1")
+        late = ""
     if clock is not None and report and template is not None:
         write_report()
 child.kill()
@@ -110,7 +119,7 @@ def vmmap_text(resident: str, framework: str = "UmlArm64Aot") -> str:
 
 
 FAKE_ADB = """\
-import json, os, pathlib, sys
+import json, os, pathlib, sys, time
 state = pathlib.Path(os.environ["FAKE_GUEST_STATE"])
 scenario = json.loads((state / "scenario.json").read_text())
 arm = (state / "arm").read_text() if (state / "arm").exists() else "off"
@@ -130,6 +139,13 @@ elif verb == "shell" and "LD_PRELOAD" in arguments[1]:
     sys.stdout.write(texts[min(number, len(texts) - 1)])
     sys.exit(scenario.get("probe_status", 0))
 elif verb == "shell":
+    (state / "workload-ran").write_text("1")
+    # The work ends once the emulator's late line (a restart's start) is on
+    # the console, so the runner reads it deterministically.
+    wait_until = time.monotonic() + 10
+    while scenario.get("console_late", {}).get(arm) and not (state / "late-written").exists() \
+            and time.monotonic() < wait_until:
+        time.sleep(0.01)
     sys.stdout.write(scenario["workloads"][arm])
     sys.exit(scenario.get("workloads_status", 0))
 elif verb == "push":
@@ -281,17 +297,44 @@ class RunnerTest(unittest.TestCase):
                        "the launch states no release"):
             with self.subTest(reason=reason):
                 self.fails(self.console(f"Darwin AOT: not entered: {reason}\n"),
-                           f"the emulator did not enter the component the arm asked for: "
-                           f"not entered: {reason}")
+                           "DARWIN_UML_AOT=1 (the arm that asks for the component) asked for the "
+                           f"translated libraries, and the guest ran without them: {reason}")
 
     def test_an_arm_whose_log_says_nothing_of_the_component_fails(self):
-        self.fails(self.console(""), 'the launcher log has no "Darwin AOT:" line')
+        self.fails(self.console(""), 'the console has no "Darwin AOT:" line')
 
-    def test_the_last_word_of_the_log_decides(self):
-        # A restart decides again: the line that stands is the last one.
-        self.passes(self.console("Darwin AOT: not entered: the launch states no release\n" + ENTERED))
-        self.fails(self.console(ENTERED + "Darwin AOT: not entered: the launch states no release\n"),
-                   "not entered: the launch states no release")
+    def test_a_refusal_at_any_start_fails_the_arm(self):
+        # A restart is another start and has a line of its own: the arm that
+        # entered the component and then restarted without it measured the
+        # engine for the rest of its work.
+        refused = "Darwin AOT: not entered: the launch states no release\n"
+        self.fails(self.console(refused + ENTERED), "start 1 of 2 ran without them")
+        self.fails(self.console(ENTERED + refused), "start 2 of 2 ran without them")
+
+    def test_a_restart_after_the_boot_that_did_not_enter_it_fails_the_arm_at_the_end(self):
+        scenario = self.console(ENTERED)
+        scenario["console_late"] = {"on": "Darwin AOT: not entered: the launch states no release\n"}
+        self.fails(scenario, "start 2 of 2 ran without them: the launch states no release")
+
+    def test_a_restart_that_entered_it_again_passes_and_is_printed(self):
+        scenario = self.console(ENTERED)
+        scenario["console_late"] = {"on": ENTERED}
+        result = self.passes(scenario)
+        self.assertIn("the arm that asked for it: entered release r1 (blob 100 bytes, 3 libraries); "
+                      "entered release r1", result.stdout)
+
+    def test_the_arm_that_turned_it_off_is_not_judged_by_a_restart(self):
+        scenario = self.console(ENTERED)
+        scenario["console_late"] = {"off": "Darwin AOT: not entered: the launch states no release\n"}
+        self.passes(scenario)
+
+    def test_a_line_the_guest_prints_with_the_words_is_not_the_emulators(self):
+        guest = "[   12.345678][    T1] init: Darwin AOT: entered release r1 (blob 100 bytes, 3 libraries)\n"
+        self.fails(self.console(guest), 'the console has no "Darwin AOT:" line')
+        refused = "Darwin AOT: not entered: the launch states no release\n"
+        self.fails(self.console(refused + guest), "ran without them: the launch states no release")
+        trailing = "Darwin AOT: entered release r1 (blob 100 bytes, 3 libraries) and more\n"
+        self.fails(self.console(trailing), 'the console has no "Darwin AOT:" line')
 
     def test_the_arm_that_turned_it_off_is_not_judged_by_its_line(self):
         self.passes(self.console(ENTERED, off=""))

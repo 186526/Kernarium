@@ -28,6 +28,13 @@ Each record carries the guest's vCPU count (--cpus, default 4) and execution
 engine (--engine, default gadgets). Environment
 for one arm of an A/B goes in with --env, and --guest-samples profiles the
 whole boot with DARWIN_UML_GUEST_SAMPLES.
+
+A run that asks for the translated libraries (an explicit DARWIN_UML_AOT=1,
+here as --env or in the environment of the run) fails when any start of its
+guest did not enter them (the emulator's "Darwin AOT:" line, read from this
+run's own segment of --console), and records no launch from then on;
+DARWIN_UML_AOT=0 asks for none, and nothing stated only records the state.
+Every launch record carries it (`aot`).
 """
 
 from __future__ import annotations
@@ -51,6 +58,7 @@ import time
 REPOSITORY = pathlib.Path(__file__).resolve().parents[2]
 BOOT = REPOSITORY / "tools" / "boot_android.py"
 sys.path.insert(0, str(REPOSITORY / "tests" / "integration" / "support"))
+import aot_start  # noqa: E402
 import slot_ports  # noqa: E402
 
 DEFAULT_ADB_PORT = 5601
@@ -214,6 +222,10 @@ class Guest:
     def __init__(self, arguments: argparse.Namespace, environment: dict):
         self.arguments = arguments
         self.serial = f"127.0.0.1:{arguments.adb_port}"
+        # The console file is opened for append and may hold earlier runs: this
+        # run's lines begin where the file ended when it began.
+        self.console_offset = (os.path.getsize(arguments.console)
+                               if os.path.exists(arguments.console) else 0)
         self.console = open(arguments.console, "ab")
         command = [sys.executable, str(BOOT),
                    "--display", arguments.display,
@@ -231,6 +243,13 @@ class Guest:
         self.process = subprocess.Popen(
             command, cwd=REPOSITORY, env=environment, stdin=subprocess.DEVNULL,
             stdout=self.console, stderr=subprocess.STDOUT)
+
+    def console_text(self) -> str:
+        """What this run's launcher and emulator have written to the console so
+        far, and nothing an earlier run left in the file."""
+        with open(self.arguments.console, "rb") as handle:
+            handle.seek(self.console_offset)
+            return handle.read().decode("utf-8", errors="replace")
 
     def adb(self, *command: str, timeout: int = 60) -> str:
         result = subprocess.run(
@@ -444,6 +463,7 @@ def run(arguments: argparse.Namespace) -> int:
                     work / "instance.json")
 
     guest = Guest(arguments, environment)
+    asked = aot_start.asked(environment.get("DARWIN_UML_AOT"))
     boot_started = time.monotonic()
     booted = guest.wait_booted(boot_started + 1200)
     boot_seconds = round(time.monotonic() - boot_started, 1)
@@ -452,6 +472,12 @@ def run(arguments: argparse.Namespace) -> int:
     try:
         if not booted or emulator_pid is None:
             print(f"guest did not boot (pid {emulator_pid})", file=sys.stderr)
+            return 1
+        # A run that asked for the translated libraries and booted without them
+        # measures the engine: it ends here, with the reason.
+        failure = aot_failure(guest, asked)
+        if failure is not None:
+            print(failure, file=sys.stderr)
             return 1
         # The emulator's CPU seconds at boot completion measure the boot's
         # translation and execution work whatever the host load.
@@ -474,13 +500,34 @@ def run(arguments: argparse.Namespace) -> int:
                         guest, app, emulator_pid,
                         scenario if scenario and scenario.app == app.name
                         else None))
+                # No launch of a guest that restarted without the translated
+                # libraries is published as one that had them.
+                failure = aot_failure(guest, asked)
+                if failure is not None:
+                    print(failure, file=sys.stderr)
+                    return 1
+                # Whether they were entered at every start up to this launch.
+                record["aot"] = aot_start.record(asked, guest.console_text())
                 with arguments.output.open("a") as handle:
                     handle.write(json.dumps(record) + "\n")
                 print(json.dumps(record), flush=True)
     finally:
         status = guest.power_off()
         print(f"guest exit status {status}", flush=True)
+    # The whole run is judged once more now that it has ended: a restart of the
+    # guest inside it has a line of its own.
+    failure = aot_failure(guest, asked)
+    if failure is not None:
+        print(failure, file=sys.stderr)
+        return 1
     return 0 if status == 0 else 1
+
+
+def aot_failure(guest: Guest, asked: bool | None) -> str | None:
+    """The message of a run that asked for the translated libraries and had a
+    start that did not enter them; None otherwise."""
+    return aot_start.problem(aot_start.record(asked, guest.console_text()),
+                             "DARWIN_UML_AOT=1")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -507,7 +554,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--label", default="run")
     parser.add_argument("--output", type=pathlib.Path)
     parser.add_argument("--console", type=pathlib.Path)
-    parser.add_argument("--env", action="append", default=[])
+    parser.add_argument("--env", action="append", default=[], metavar="NAME=VALUE",
+                        help="an environment variable of the guest's launcher; "
+                             "DARWIN_UML_AOT=1 asks for the translated "
+                             "libraries and fails the run when any start of "
+                             "the guest did not enter them, =0 asks for none, "
+                             "and nothing stated only records the state in "
+                             "each launch record (`aot`)")
     parser.add_argument("--guest-samples")
     parser.add_argument("--cpus", type=int, default=4)
     parser.add_argument("--engine", choices=("gadgets", "jit"),

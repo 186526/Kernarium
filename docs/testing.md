@@ -316,8 +316,15 @@ refuses to start a stopped Andarium without it) and `ios_jit_debugger.py`,
 leaves the switch to the person. Kernarium plays no haptics. A device run
 that asks for the translated libraries (`--setting ANDARIUM_AOT=1`) fails as
 soon as the guest has booted when the emulator's line about the component
-(`Darwin AOT:`) says it was not entered, and every summary records whether it
-was (`aot`); `run_aot_guest.py` holds its component arm to the same line. A
+(`Darwin AOT:`) says it was not entered, and again at the end when any start
+of the run (a restart is another) says so or the last does not say it was
+entered; only a whole line counts, so a guest line that carries the words
+does not.
+Every summary records whether it was (`aot`); `run_aot_guest.py` holds its
+component arm to the same lines, and `tests/perf/android_launch_suite.py`
+(which reads only the console it wrote itself) records the state in its output
+and fails a run that asked (`--env DARWIN_UML_AOT=1`; nothing stated only
+records) and did not enter. A
 device run starts with at least five free slots of JetsamEvent reports and of each tested
 process's crash reports, since iOS drops the next report once a kind is full:
 otherwise the

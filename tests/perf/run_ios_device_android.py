@@ -18,7 +18,9 @@ kept in the artifact directory. Nothing is typed on the device.
 
 A run that asks for the translated libraries (``--setting ANDARIUM_AOT=1``)
 fails as soon as the guest is booted when the emulator's console line says it
-did not enter them, and every summary records whether it did (``aot``). The
+did not enter them, and fails when any start of the run, a restart inside the
+measured work included, did not (the console is judged again at the end of the
+run); every summary records whether it did (``aot``). The
 runner never uninstalls the application, never restarts the automation
 host and writes nothing into the container; it stops, recording no result,
 when adb is not ready. Andarium/README.md#automation owns the application's
@@ -695,6 +697,8 @@ class Run:
     artifact: Path
     summary: dict
     problems: list[str] = field(default_factory=list)
+    # Whether the run's problems already say the translated libraries were not entered.
+    aot_reported: bool = False
 
     @property
     def serves_jit(self) -> bool:
@@ -764,8 +768,14 @@ class Run:
                 log.read_text(errors="replace") if log.exists() else ""
             )
             self.summary["thermal"] = andarium.thermal_record(transcript)
-            # Whether the translated libraries were entered, for every run.
+            # Whether the translated libraries were entered, for every run, at
+            # every start of it: the run is judged again over its whole length
+            # (a restart inside the measured work is a start of its own).
             self.summary["aot"] = andarium.aot_record(self.settings, transcript)
+            final_aot = andarium.aot_problem(self.summary["aot"])
+            if final_aot is not None and not self.aot_reported:
+                self.problems.append(final_aot)
+                self.aot_reported = True
             if self.options.engine == "jit" or self.serves_jit:
                 self.summary["jit"] = jit_record(
                     transcript, self.artifact / "jit-debugger.log")
@@ -801,6 +811,7 @@ class Run:
                 self.settings, console.transcript()))
             if aot is not None:
                 self.problems.append(aot)
+                self.aot_reported = True
             else:
                 self.summary["waited_for_active_seconds"] = round(
                     wait_for_active(console, options.wait_active,

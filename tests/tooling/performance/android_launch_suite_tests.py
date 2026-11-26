@@ -11,14 +11,18 @@ must convert from every `ps` spelling, thread priorities must be read from
 the medians while still being counted. Checked-in scenarios must parse, and a
 scenario's values come only from its completion line after its steps ended.
 Powering off must kill a launcher that ignores SIGTERM and its emulator too.
-The guest defaults to 4 vCPUs.
+The guest defaults to 4 vCPUs. A run that asks for the translated libraries
+(DARWIN_UML_AOT=1) fails when a start of its guest did not enter them, judged
+by its own segment of the console and not an earlier run's.
 """
 
 from __future__ import annotations
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import pathlib
@@ -219,6 +223,182 @@ def test_guest_is_provisioned_unless_the_wizard_is_kept(suite) -> None:
                   f"{'present' if provisioned else 'absent'}")
 
 
+ENTERED = "Darwin AOT: entered release r1 (blob 100 bytes, 3 libraries)\n"
+REFUSED = "Darwin AOT: not entered: manifest digest differs (blob 0123456789ab, booted ba9876543210)\n"
+RESTARTED = "Darwin AOT: not entered: the launch states no release\n"
+LAUNCHED = {"seconds": 1.0, "displayed_ms": 1000, "emulator_cpu": 0.5,
+            "thread_priorities": {}, "load": 0.1}
+
+
+def test_the_console_is_read_from_where_this_run_began(suite) -> None:
+    """The console file is opened for append and holds the runs before: a refusal
+    an earlier run left there is not this run's."""
+    with tempfile.TemporaryDirectory() as directory:
+        console = pathlib.Path(directory) / "console.log"
+        console.write_text(REFUSED)
+        arguments = suite.build_parser().parse_args(["--console", str(console)])
+        with mock.patch.object(suite.subprocess, "Popen"):
+            guest = suite.Guest(arguments, {})
+        check(guest.console_text() == "", "an earlier run's line was read as this run's")
+        with open(console, "a") as handle:
+            handle.write(ENTERED)
+        check(guest.console_text() == ENTERED, "this run's own line was not read")
+
+
+def run_launch_suite(suite, directory: str, env: list[str], *, earlier: str = "",
+                     at_boot: str = "", after_launch: tuple[str, ...] = (),
+                     at_power_off: str = "", environ: dict | None = None):
+    """The suite's run() on a stand-in guest: the console already holds `earlier`,
+    the boot writes `at_boot`, launch number n writes `after_launch[n]` and the
+    power-off writes `at_power_off`.
+    Returns (status, the records written, stderr, the launches that ran)."""
+    root = pathlib.Path(directory)
+    release, source, work = root / "release", root / "source", root / "work"
+    for path in (release, source):
+        path.mkdir()
+    (release / "release-manifest.json").write_text(json.dumps({"release_id": "r1"}))
+    (source / "instance.json").write_text(json.dumps({"release_id": "r1", "pending_update": False}))
+    (source / "data.img").write_bytes(b"disk")
+    console, output = root / "console.log", root / "launches.jsonl"
+    console.write_text(earlier)
+    arguments = suite.build_parser().parse_args([
+        "--emulator", "emulator", "--release", str(release), "--source-instance", str(source),
+        "--work-instance", str(work), "--output", str(output), "--console", str(console),
+        "--apps", "settings", "--launches", "2", "--settle", "0", "--keep-setup-wizard",
+        *[item for value in env for item in ("--env", value)]])
+    ran: list[int] = []
+
+    def append(text: str) -> None:
+        with open(console, "a") as handle:
+            handle.write(text)
+
+    def boot(self, deadline):
+        append(at_boot)
+        return True
+
+    def launch(guest, app, emulator_pid, scenario):
+        number = len(ran)
+        ran.append(number)
+        if number < len(after_launch):
+            append(after_launch[number])
+        return dict(LAUNCHED)
+
+    def shell(self, command, timeout=60):
+        return "package:com.android.settings\n" if command == "pm list packages" else ""
+
+    def power_off(self):
+        append(at_power_off)
+        self.console.close()
+        return 0
+
+    real_init = suite.Guest.__init__
+
+    def init(self, arguments, environment):
+        # Only the launcher is a stand-in; the console it writes to is real.
+        with mock.patch.object(suite.subprocess, "Popen"):
+            real_init(self, arguments, environment)
+
+    errors = io.StringIO()
+    with mock.patch.object(suite.Guest, "__init__", init), \
+            mock.patch.object(suite.Guest, "wait_booted", boot), \
+            mock.patch.object(suite.Guest, "emulator_pid", lambda self: os.getpid()), \
+            mock.patch.object(suite.Guest, "shell", shell), \
+            mock.patch.object(suite.Guest, "power_off", power_off), \
+            mock.patch.object(suite, "launch", launch), \
+            mock.patch.dict(os.environ, environ or {}), \
+            contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(errors):
+        status = suite.run(arguments)
+    records = [json.loads(line) for line in output.read_text().splitlines()] if output.exists() else []
+    return status, records, errors.getvalue(), ran
+
+
+def test_a_run_that_asks_for_the_translated_libraries_and_enters_them_passes(suite) -> None:
+    with tempfile.TemporaryDirectory() as directory:
+        status, records, errors, ran = run_launch_suite(
+            suite, directory, ["DARWIN_UML_AOT=1"], at_boot=ENTERED)
+    check(status == 0, f"a run that entered the libraries failed: {errors}")
+    check(len(records) == 2 and all(record["aot"]["entered"] is True and record["aot"]["asked"] is True
+                                    for record in records), f"the records do not say it: {records}")
+
+
+def test_a_run_that_asks_and_boots_without_them_fails_before_any_launch(suite) -> None:
+    with tempfile.TemporaryDirectory() as directory:
+        status, records, errors, ran = run_launch_suite(
+            suite, directory, ["DARWIN_UML_AOT=1"], at_boot=REFUSED)
+    check(status == 1, "a run that asked for the libraries and had none passed")
+    check("DARWIN_UML_AOT=1 asked for the translated libraries, and the guest ran without them: "
+          "manifest digest differs (blob 0123456789ab, booted ba9876543210)" in errors, errors)
+    check(ran == [] and records == [], "a launch was measured on a guest that had no libraries")
+
+
+def test_a_run_that_asks_and_hears_nothing_fails(suite) -> None:
+    with tempfile.TemporaryDirectory() as directory:
+        status, records, errors, ran = run_launch_suite(suite, directory, ["DARWIN_UML_AOT=1"])
+    check(status == 1 and 'no "Darwin AOT:" line' in errors, errors)
+    check(ran == [] and records == [], "a launch was measured")
+
+
+def test_a_restart_that_does_not_enter_them_stops_the_records(suite) -> None:
+    with tempfile.TemporaryDirectory() as directory:
+        status, records, errors, ran = run_launch_suite(
+            suite, directory, ["DARWIN_UML_AOT=1"], at_boot=ENTERED, after_launch=(RESTARTED,))
+    check(status == 1, "a restart without the libraries passed")
+    check("start 2 of 2 ran without them: the launch states no release" in errors, errors)
+    check(records == [], "the launch that followed a refused start was recorded as having them")
+
+
+def test_a_restart_during_the_last_launch_fails_the_run(suite) -> None:
+    with tempfile.TemporaryDirectory() as directory:
+        status, records, errors, ran = run_launch_suite(
+            suite, directory, ["DARWIN_UML_AOT=1"], at_boot=ENTERED, after_launch=("", ""))
+        check(status == 0, errors)
+    with tempfile.TemporaryDirectory() as directory:
+        status, records, errors, ran = run_launch_suite(
+            suite, directory, ["DARWIN_UML_AOT=1"], at_boot=ENTERED, after_launch=("", RESTARTED))
+    check(status == 1 and "start 2 of 2" in errors, errors)
+    check(len(records) == 1, "the launch that ended on a refused start was recorded as having the libraries")
+
+
+def test_a_restart_after_the_last_launch_fails_the_run(suite) -> None:
+    with tempfile.TemporaryDirectory() as directory:
+        status, records, errors, ran = run_launch_suite(
+            suite, directory, ["DARWIN_UML_AOT=1"], at_boot=ENTERED, at_power_off=RESTARTED)
+    check(status == 1 and "start 2 of 2" in errors, errors)
+    check(len(records) == 2, "the launches before the restart were not kept")
+
+
+def test_a_run_that_asks_for_none_or_states_nothing_only_records_the_state(suite) -> None:
+    for env, environ, asked in (
+            (["DARWIN_UML_AOT=0"], None, False), ([], {"DARWIN_UML_AOT": "0"}, False), ([], {}, None)):
+        with tempfile.TemporaryDirectory() as directory, mock.patch.dict(os.environ):
+            os.environ.pop("DARWIN_UML_AOT", None)
+            status, records, errors, ran = run_launch_suite(
+                suite, directory, env, at_boot=REFUSED, after_launch=(RESTARTED,), environ=environ)
+        check(status == 0, f"{env} {environ}: a run that asked for none failed: {errors}")
+        check(len(records) == 2 and all(record["aot"]["asked"] is asked and record["aot"]["entered"] is False
+                                        for record in records), f"{records}")
+
+
+def test_an_explicit_setting_in_the_environment_asks_as_well(suite) -> None:
+    with tempfile.TemporaryDirectory() as directory, mock.patch.dict(os.environ):
+        status, records, errors, ran = run_launch_suite(
+            suite, directory, [], at_boot=REFUSED, environ={"DARWIN_UML_AOT": "1"})
+    check(status == 1 and ran == [], "a run that asked through the environment passed")
+
+
+def test_an_earlier_runs_refusal_does_not_fail_this_run(suite) -> None:
+    with tempfile.TemporaryDirectory() as directory:
+        status, records, errors, ran = run_launch_suite(
+            suite, directory, ["DARWIN_UML_AOT=1"], earlier=REFUSED + RESTARTED, at_boot=ENTERED)
+    check(status == 0, f"a line from before this run failed it: {errors}")
+    check(all(record["aot"]["starts"] == 1 for record in records), f"{records}")
+    with tempfile.TemporaryDirectory() as directory:
+        status, records, errors, ran = run_launch_suite(
+            suite, directory, ["DARWIN_UML_AOT=1"], earlier=ENTERED, at_boot=REFUSED)
+    check(status == 1 and ran == [], "an earlier run's line stood for this run's")
+
+
+
 # A launcher that ignores SIGTERM, with an emulator stand-in that leads its own
 # session, as boot_android.py starts the real one.
 STUBBORN_LAUNCHER = """
@@ -282,6 +462,16 @@ def main() -> int:
     test_default_cpus(suite)
     test_guest_is_provisioned_unless_the_wizard_is_kept(suite)
     test_power_off_kills_a_stubborn_launcher(suite)
+    test_the_console_is_read_from_where_this_run_began(suite)
+    test_a_run_that_asks_for_the_translated_libraries_and_enters_them_passes(suite)
+    test_a_run_that_asks_and_boots_without_them_fails_before_any_launch(suite)
+    test_a_run_that_asks_and_hears_nothing_fails(suite)
+    test_a_restart_that_does_not_enter_them_stops_the_records(suite)
+    test_a_restart_during_the_last_launch_fails_the_run(suite)
+    test_a_restart_after_the_last_launch_fails_the_run(suite)
+    test_a_run_that_asks_for_none_or_states_nothing_only_records_the_state(suite)
+    test_an_explicit_setting_in_the_environment_asks_as_well(suite)
+    test_an_earlier_runs_refusal_does_not_fail_this_run(suite)
     print("android launch suite contract: ok")
     return 0
 

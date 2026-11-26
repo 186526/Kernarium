@@ -211,18 +211,32 @@ def launch(arguments: list[str]) -> int:
         print("Kernarium: ADB authorization is off for this launch",
               flush=True)
     aot = os.environ.get("FAKE_AOT")
+    # A device console ends its lines with a carriage return and a line feed.
+    ending = "\r\n" if os.environ.get("FAKE_CONSOLE_EOL") == "crlf" else "\n"
+
+    def say(line: str) -> None:
+        sys.stdout.write(line + ending)
+        sys.stdout.flush()
+
     if aot != "silent":
         # The emulator's line about the component at its start: a launch that
         # asks for none states no release; FAKE_AOT=other-release is a blob the
-        # booted release does not fit.
+        # booted release does not fit; FAKE_AOT=restart-refused enters it at the
+        # start and has the guest restarted, with another start's line, once
+        # the workload has run.
         if environment.get("ANDARIUM_AOT") == "0":
-            print("Darwin AOT: not entered: the launch states no release", flush=True)
+            say("Darwin AOT: not entered: the launch states no release")
         elif aot == "other-release":
-            print("Darwin AOT: not entered: manifest digest differs "
-                  "(blob 0123456789ab, booted ba9876543210)", flush=True)
+            say("Darwin AOT: not entered: manifest digest differs "
+                "(blob 0123456789ab, booted ba9876543210)")
         else:
-            print("Darwin AOT: entered release 20261121-los24-r29 "
-                  "(blob 391176192 bytes, 60 libraries)", flush=True)
+            say("Darwin AOT: entered release 20261121-los24-r29 "
+                "(blob 391176192 bytes, 60 libraries)")
+    if os.environ.get("FAKE_GUEST_LINE"):
+        # The guest's own console is relayed into the same stream: a line that
+        # carries the emulator's words behind the kernel's timestamp is the guest's.
+        say("[   12.345678][    T1] init: Darwin AOT: entered release 20261121-los24-r29 "
+            "(blob 391176192 bytes, 60 libraries)")
     focus = os.environ.get("FAKE_FOCUS")
     if focus:
         print("Andarium: application inactive", flush=True)
@@ -232,7 +246,11 @@ def launch(arguments: list[str]) -> int:
     if os.environ.get("FAKE_GUEST") == "dies":
         print("Andarium: runtime returned 1", flush=True)
         return 0
+    restarted = False
     while not (STATE / "poweroff").exists():
+        if aot == "restart-refused" and not restarted and (STATE / "workload-ran").exists():
+            restarted = True
+            say("Darwin AOT: not entered: the launch states no release")
         time.sleep(0.02)
     if os.environ.get("FAKE_CONSOLE") == "silent":
         while True:
@@ -386,6 +404,8 @@ def shell(text: str) -> int:
     elif text in ("reboot -p", "svc power shutdown"):
         (STATE / "poweroff").write_text(text)
     elif text.startswith("sh /data/local/tmp/"):
+        (STATE / "workload-ran").write_text(text)
+        time.sleep(0.5)
         print("workload ran")
         print(f"ANDARIUM_SCRIPT_EXIT:{os.environ.get('FAKE_SCRIPT_EXIT', 0)}")
     elif text.startswith(("am start -W -n ", "am start -S -W -n ")):

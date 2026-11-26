@@ -32,10 +32,12 @@ Checked:
   shipped) adds the row that evicts the covered library and requires the
   pages read back to be verified by hash again;
 - every adb command and push reports success;
-- the AOT arm's launcher log says the emulator entered the component
-  ("Darwin AOT: entered release ..."): an arm asked for it and left without it
-  by the release the blob does not fit fails with the reason the line gives,
-  before any workload runs, and the line of each arm is printed;
+- the AOT arm's launcher log says the emulator entered the component at every
+  start of the arm ("Darwin AOT: entered release ...", a whole line of the
+  log): an arm asked for it and left without it by the release the blob does
+  not fit fails with the reason the line gives, before any workload runs, and
+  again when the work is done if a restart did not enter it; the lines of each
+  arm are printed;
 - without --diagnostics (the product emulator, which states nothing itself):
   residency evidence that the AOT arm touched the framework, judged from
   outside by the resident size of the framework's text in the emulator
@@ -82,6 +84,7 @@ REPOSITORY = pathlib.Path(__file__).resolve().parents[3]
 LAUNCHER = REPOSITORY / "tools" / "boot_android.py"
 sys.path.insert(0, str(REPOSITORY / "tests" / "integration" / "support"))
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import aot_start  # noqa: E402
 import debug_rows  # noqa: E402
 import share_rows  # noqa: E402
 import slot_ports  # noqa: E402
@@ -166,20 +169,13 @@ class Failure(RuntimeError):
     pass
 
 
-# What the emulator writes to stderr at each start about the component
-# (docs/architecture.md, "Ahead-of-time code"); the launcher's log holds it.
-AOT_START_LINE = re.compile(r"^Darwin AOT: (?:entered release \S+ \(blob [0-9]+ bytes, "
-                            r"[0-9]+ libraries\)|not entered: .+)$", re.MULTILINE)
-
-
-def aot_start_line(log: pathlib.Path) -> str | None:
-    """The last line the emulator wrote about the component, without the
-    "Darwin AOT: " that starts it; None when it wrote none."""
+def aot_log_text(log: pathlib.Path) -> str:
+    """The launcher's log (the emulator's stderr, and the guest's console), or
+    nothing when it cannot be read."""
     try:
-        lines = AOT_START_LINE.findall(log.read_text(errors="replace"))
+        return log.read_text(errors="replace")
     except OSError:
-        return None
-    return lines[-1][len("Darwin AOT: "):] if lines else None
+        return ""
 
 
 def ignore_termination() -> None:
@@ -574,8 +570,10 @@ class Arm:
         self.share_rounds: dict[str, list[dict[str, int]]] = {}
         self.report: dict[str, int] = {}
         self.resident: int | None = None
-        # What the emulator said about the component at the start.
+        # What the emulator said about the component at each start (the last
+        # one, and all of them in order).
         self.component: str | None = None
+        self.component_starts: list[str] = []
 
     def run(self) -> None:
         options = self.options
@@ -611,15 +609,7 @@ class Arm:
                      lambda: device.connect() and
                      device.getprop("sys.boot_completed") == "1",
                      options.boot_timeout, guest)
-            self.component = aot_start_line(log_path)
-            if self.aot and not (self.component or "").startswith("entered release "):
-                # An arm that was asked to measure the component and runs
-                # without it measures nothing: stop before the workloads.
-                raise Failure(
-                    "the emulator did not enter the component the arm asked for: " +
-                    (self.component if self.component is not None else
-                     "the launcher log has no \"Darwin AOT:\" line (an emulator of "
-                     "another build, or one without the component)"))
+            self.judge_component(log_path)
             time.sleep(SETTLE_SECONDS)
             result = device.run("-s", serial, "shell", WORKLOADS,
                                 timeout=WORKLOAD_SECONDS)
@@ -653,6 +643,9 @@ class Arm:
             if guest.poll() is not None:
                 raise Failure(f"the launcher exited ({guest.returncode}) "
                               "before the guest's work was done")
+            # The work is done: a start that came after the first (a restart)
+            # has its own line, and the arm is judged by all of them.
+            self.judge_component(log_path)
             if not options.diagnostics:
                 pid = emulator_pid(guest.pid)
                 if pid is None:
@@ -677,6 +670,19 @@ class Arm:
             for name in TERMINATION_SIGNALS:
                 signal.signal(name, terminate_on_signal)
 
+
+    def judge_component(self, log_path: pathlib.Path) -> None:
+        """What the emulator said about the component at each start of the arm.
+        An arm that was asked to measure the component and ran without it, at
+        any start, measured nothing of it: the arm fails, naming why."""
+        found = aot_start.starts(aot_log_text(log_path))
+        self.component_starts = [aot_start.describe(line) for line in found]
+        self.component = self.component_starts[-1] if found else None
+        if self.aot:
+            problem = aot_start.problem(aot_start.record(True, aot_log_text(log_path)),
+                                        "DARWIN_UML_AOT=1 (the arm that asks for the component)")
+            if problem is not None:
+                raise Failure(problem)
 
     def settled_report(self, report: pathlib.Path) -> dict[str, int]:
         """The report once the guest's work is done. In the diagnostics arm
@@ -994,8 +1000,8 @@ def main() -> int:
             on = Arm("on", True, options, scratch)
             off.run()
             on.run()
-            print(f"component: the arm that asked for it: {on.component}; "
-                  f"the arm that turned it off: {off.component or 'no line'}")
+            print(f"component: the arm that asked for it: {'; '.join(on.component_starts) or 'no line'}; "
+                  f"the arm that turned it off: {'; '.join(off.component_starts) or 'no line'}")
             check(off, on, options)
             print("PASS")
             return 0
