@@ -2172,75 +2172,6 @@
         }
       }
     },
-    "Android did not finish starting with root, so it starts without root until you choose. Start in safe mode to turn off Magisk modules, try root again, or turn it off." : {
-      "comment" : "Root card after a start with root failed, where the release can start in safe mode.",
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "rootでのAndroidの起動が完了しなかったため、選択するまでrootなしで起動します。セーフモードで起動してMagiskモジュールをオフにするか、もう一度rootを試すか、rootをオフにしてください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "使用Root启动Android未能完成，因此在你做出选择之前将不使用Root启动。你可以以安全模式启动以关闭Magisk模块、再次尝试Root，或将其关闭。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "使用Root啟動Android未能完成，因此在你做出選擇之前將不使用Root啟動。你可以以安全模式啟動以關閉Magisk模組、再次嘗試Root，或將其關閉。"
-          }
-        }
-      }
-    },
-    "Android did not finish starting with root, so it starts without root until you choose. Try root again, or turn it off." : {
-      "comment" : "Text of Home's card after a start with root ended before Android finished starting.",
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "rootでのAndroidの起動が完了しなかったため、選択するまでrootなしで起動します。もう一度rootを試すか、オフにしてください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "使用Root启动Android未能完成，因此在你做出选择之前将不使用Root启动。你可以再次尝试Root，或将其关闭。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "使用Root啟動Android未能完成，因此在你做出選擇之前將不使用Root啟動。你可以再次嘗試Root，或將其關閉。"
-          }
-        }
-      }
-    },
-    "Android did not finish starting with root, so root was turned off. You can turn it on again under Root." : {
-      "comment" : "Text of Home's card after a start with root failed and root was turned off with it.",
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "rootでのAndroidの起動が完了しなかったため、rootをオフにしました。「root」の項目からもう一度オンにできます。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "使用Root启动Android未能完成，因此已关闭Root。你可以在“Root”中重新开启。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "使用Root啟動Android未能完成，因此已關閉Root。你可以在「Root」中重新開啟。"
-          }
-        }
-      }
-    },
     "Android did not power off." : {
       "localizations" : {
         "ja" : {
@@ -3265,6 +3196,29 @@
         }
       }
     },
+    "Applies at the next start. Turn it off here, not with Magisk’s Uninstall." : {
+      "comment" : "Note under the Root section. Magisk's own button is Uninstall (アンインストール, 卸载, 解除安裝).",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "次回の起動から有効です。オフにするときはここを使い、Magiskの“アンインストール”は使わないでください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "下次启动时生效。请在此处关闭，不要使用Magisk中的“卸载”。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "下次啟動時生效。請在此處關閉，不要使用Magisk中的「解除安裝」。"
+          }
+        }
+      }
+    },
     "Approximate location" : {
       "localizations" : {
         "ja" : {
@@ -3332,48 +3286,25 @@
         }
       }
     },
-    "Apps you allow in Magisk can read and change everything in the virtual machine, including other apps’ data. Some apps don’t run on a rooted device. The official Magisk app is installed at the next start. You can turn root off whenever the virtual machine is stopped." : {
+    "Apps you allow in Magisk can read and change everything in the virtual machine, including other apps’ data. Some apps don’t run on a rooted device. You can turn root off whenever the virtual machine is stopped." : {
       "comment" : "Body of the alert that asks before root access is turned on.",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Magiskで許可したアプリは、ほかのアプリのデータを含め、仮想マシン内のすべてを読み取り、変更できます。root化された端末では動作しないアプリもあります。次回の起動時に公式のMagiskアプリがインストールされます。rootは仮想マシンの停止中にいつでもオフにできます。"
+            "value" : "Magiskで許可したアプリは、ほかのアプリのデータを含め、仮想マシン内のすべてを読み取り、変更できます。root化された端末では動作しないアプリもあります。rootは仮想マシンの停止中にいつでもオフにできます。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "你在Magisk中允许的应用可以读取和更改虚拟机中的所有内容，包括其他应用的数据。有些应用无法在已Root的设备上运行。下次启动时会安装官方Magisk应用。虚拟机停止时，你可以随时关闭Root。"
+            "value" : "你在Magisk中允许的应用可以读取和更改虚拟机中的所有内容，包括其他应用的数据。有些应用无法在已Root的设备上运行。虚拟机停止时，你可以随时关闭Root。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "你在Magisk中允許的應用程式可以讀取和更改虛擬機器中的所有內容，包括其他應用程式的資料。有些應用程式無法在已Root的裝置上執行。下次啟動時會安裝官方Magisk應用程式。虛擬機器停止時，你可以隨時關閉Root。"
-          }
-        }
-      }
-    },
-    "Apps you allow in Magisk can run as root. Takes effect at the next start. Turn root off here, not with Uninstall in the Magisk app." : {
-      "comment" : "Note under the Root section. Magisk's own button is Uninstall (アンインストール, 卸载, 解除安裝).",
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Magiskで許可したアプリがrootで動作できます。次回の起動から有効です。rootをオフにするにはここを使い、Magiskアプリの“アンインストール”は使わないでください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "你在Magisk中允许的应用可以以Root身份运行。下次启动时生效。请在此处关闭Root，不要使用Magisk应用中的“卸载”。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "你在Magisk中允許的應用程式可以以Root身分執行。下次啟動時生效。請在此處關閉Root，不要使用Magisk應用程式中的「解除安裝」。"
+            "value" : "你在Magisk中允許的應用程式可以讀取和更改虛擬機器中的所有內容，包括其他應用程式的資料。有些應用程式無法在已Root的裝置上執行。虛擬機器停止時，你可以隨時關閉Root。"
           }
         }
       }
@@ -6071,6 +6002,52 @@
         }
       }
     },
+    "If a Magisk module is the problem, start in safe mode; if root is, start once without it." : {
+      "comment" : "Root card after the person stopped a start with root, where the release can start in safe mode.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Magiskモジュールが原因ならセーフモードで、rootが原因なら一度rootなしで起動してください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "如果问题出在Magisk模块，请以安全模式启动；如果出在Root，请不使用Root启动一次。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "如果問題出在Magisk模組，請以安全模式啟動；如果出在Root，請不使用Root啟動一次。"
+          }
+        }
+      }
+    },
+    "If root is the problem, start once without it." : {
+      "comment" : "Text of Home's card after the person stopped a start with root before Android finished starting.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "rootが原因の場合は、一度rootなしで起動してください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "如果问题出在Root，可以不使用Root启动一次。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "如果問題出在Root，可以不使用Root啟動一次。"
+          }
+        }
+      }
+    },
     "If the app is still searching, try again in the app." : {
       "comment" : "Detail of the confirmation shown after Location was turned on from the notice. The app is the one in the virtual machine that asked.",
       "localizations" : {
@@ -7210,48 +7187,48 @@
         }
       }
     },
-    "Magisk modules can hide files the update changes, or keep Android from starting. Take a snapshot first so you can go back." : {
-      "comment" : "Text of the Root is on card: a snapshot before an update of a virtual machine that starts with root.",
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Magiskモジュールが、アップデートで変更されるファイルを隠したり、Androidの起動を妨げたりすることがあります。元に戻せるように、先にスナップショットを作成してください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Magisk模块可能会遮盖此次更新所更改的文件，或导致Android无法启动。请先创建快照，以便恢复。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Magisk模組可能會遮蓋此次更新所變更的檔案，或導致Android無法啟動。請先建立快照，以便回復。"
-          }
-        }
-      }
-    },
-    "Magisk turns off all its modules and Zygisk, and they stay off until you turn them on again in the Magisk app. Android also starts in its own safe mode, where apps you installed don’t open, until you restart it." : {
+    "Magisk modules and Zygisk stay off until you turn them on in the Magisk app. Apps you installed don’t open until Android restarts." : {
       "comment" : "Message of the safe-start alert: what persists.",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "MagiskはすべてのモジュールとZygiskをオフにし、Magiskアプリでもう一度オンにするまでオフのままになります。Androidもセーフモードで起動し、再起動するまで、インストールしたアプリは開きません。"
+            "value" : "MagiskモジュールとZygiskは、Magiskアプリでオンにするまでオフのままです。インストールしたアプリは、Androidを再起動するまで開きません。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Magisk会关闭其所有模块和Zygisk，在你于Magisk应用中重新开启之前会保持关闭。Android也会以安全模式启动，在你重启Android之前，你安装的应用无法打开。"
+            "value" : "Magisk模块和Zygisk会保持关闭，直到你在Magisk应用中重新开启。在Android重启之前，你安装的应用无法打开。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Magisk會關閉其所有模組和Zygisk，在你於Magisk應用程式中重新開啟之前會保持關閉。Android也會以安全模式啟動，在你重新啟動Android之前，你安裝的應用程式無法打開。"
+            "value" : "Magisk模組和Zygisk會保持關閉，直到你在Magisk應用程式中重新開啟。在Android重新啟動之前，你安裝的應用程式無法打開。"
+          }
+        }
+      }
+    },
+    "Magisk modules can break this update. Take a snapshot first so you can go back." : {
+      "comment" : "Text of the Root is on card: a snapshot before an update of a virtual machine that starts with root.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Magiskモジュールがこのアップデートを妨げることがあります。元に戻せるように、先にスナップショットを作成してください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Magisk模块可能会破坏此次更新。请先创建快照，以便恢复。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Magisk模組可能會破壞此次更新。請先建立快照，以便回復。"
           }
         }
       }
@@ -7834,6 +7811,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "未安裝為Android 4.0之前的版本開發的應用程式。"
+          }
+        }
+      }
+    },
+    "No app can get root until the Magisk app is installed. Andarium tries again at the next start." : {
+      "comment" : "Text of the alert after the official Magisk app could not be put into the virtual machine.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Magiskアプリがインストールされるまで、どのアプリにもrootを許可できません。次回の起動時に再試行します。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在安装Magisk应用之前，无法为任何应用授予Root。下次启动时会重试。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在安裝Magisk應用程式之前，無法為任何應用程式授予Root。下次啟動時會重試。"
           }
         }
       }
@@ -11255,6 +11255,75 @@
         }
       }
     },
+    "Starting with root didn’t finish. Turn it on again under Root." : {
+      "comment" : "Text of Home's card after a start with root failed and root was turned off with it.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "rootでの起動が完了しませんでした。“Root”でもう一度オンにできます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用Root启动未能完成。你可以在“Root”中重新开启。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用Root啟動未能完成。你可以在「Root」中重新開啟。"
+          }
+        }
+      }
+    },
+    "Starting with root didn’t finish. Until you choose, Android starts without root." : {
+      "comment" : "Text of Home's card after a start with root ended before Android finished starting.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "rootでの起動が完了しませんでした。選択するまで、Androidはrootなしで起動します。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用Root启动未能完成。在你做出选择之前，Android将不使用Root启动。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用Root啟動未能完成。在你做出選擇之前，Android將不使用Root啟動。"
+          }
+        }
+      }
+    },
+    "Starting with root didn’t finish. Until you choose, Android starts without root. Safe mode turns off Magisk modules." : {
+      "comment" : "Root card after a start with root failed, where the release can start in safe mode.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "rootでの起動が完了しませんでした。選択するまで、Androidはrootなしで起動します。セーフモードではMagiskモジュールがオフになります。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用Root启动未能完成。在你做出选择之前，Android将不使用Root启动。安全模式会关闭Magisk模块。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用Root啟動未能完成。在你做出選擇之前，Android將不使用Root啟動。安全模式會關閉Magisk模組。"
+          }
+        }
+      }
+    },
     "Starts Android and installs the official Magisk app" : {
       "comment" : "VoiceOver hint of the Reinstall button on the Magisk app row.",
       "localizations" : {
@@ -12302,29 +12371,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "此裝置上的位置受到限制。開啟此開關會說明原因。"
-          }
-        }
-      }
-    },
-    "The Magisk app couldn’t be installed. Root is on, but no app can be given root until it is. Andarium tries again at the next start." : {
-      "comment" : "Text of the alert after the official Magisk app could not be put into the virtual machine.",
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Magiskアプリをインストールできませんでした。rootはオンですが、インストールされるまでアプリにrootを許可できません。次回の起動時に再試行します。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "无法安装Magisk应用。Root已开启，但在安装之前无法为任何应用授予Root。下次启动时会重试。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "無法安裝Magisk應用程式。Root已開啟，但安裝完成前無法為任何應用程式授予Root。下次啟動時會重試。"
           }
         }
       }
@@ -15417,52 +15463,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "處理中"
-          }
-        }
-      }
-    },
-    "You stopped a start with root before Android finished starting. If a Magisk module is the problem, start in safe mode; if root itself is, start once without it." : {
-      "comment" : "Root card after the person stopped a start with root, where the release can start in safe mode.",
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Androidの起動が完了する前に、rootでの起動を停止しました。Magiskモジュールが原因の場合はセーフモードで、root自体が原因の場合は一度rootなしで起動してください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "在Android启动完成之前，你停止了使用Root的启动。如果问题出在Magisk模块，请以安全模式启动；如果问题出在Root本身，请不使用Root启动一次。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "在Android啟動完成之前，你停止了使用Root的啟動。如果問題出在Magisk模組，請以安全模式啟動；如果問題出在Root本身，請不使用Root啟動一次。"
-          }
-        }
-      }
-    },
-    "You stopped a start with root before Android finished starting. If root is the problem, start once without it." : {
-      "comment" : "Text of Home's card after the person stopped a start with root before Android finished starting.",
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Androidの起動が完了する前に、rootでの起動を停止しました。rootが原因の場合は、一度rootなしで起動してください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "在Android启动完成之前，你停止了使用Root的启动。如果问题出在Root，可以不使用Root启动一次。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "在Android啟動完成之前，你停止了使用Root的啟動。如果問題出在Root，可以不使用Root啟動一次。"
           }
         }
       }
