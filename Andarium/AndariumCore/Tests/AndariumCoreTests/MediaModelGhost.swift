@@ -81,6 +81,9 @@ struct Ghost {
     // What a person and an interruption owe.
     var personPaused = false
     var beganSinceStart = false
+    /// A call, Siri or another app's audio has interrupted the session and
+    /// has not ended: the machine does not keep a guest running into it.
+    var callStands = false
     var cancelSinceBegan = false
     var endedYes = false
     var endedAt = -1e9
@@ -227,6 +230,7 @@ extension Sim {
         case .some(.silence): ghost.silent = true
         case .some(.sound): ghost.silent = false
         case .some(.intBegan):
+            ghost.callStands = true
             ghost.beganSinceStart = true
             ghost.cancelSinceBegan = ghost.personPaused
             ghost.endedYes = false
@@ -267,6 +271,7 @@ extension Sim {
             }
             ghost.heldAtEnd = false
         case .some(.intEndedYes):
+            ghost.callStands = false
             if ghost.beganSinceStart {
                 ghost.endedYes = true
                 ghost.endedAt = now
@@ -278,6 +283,7 @@ extension Sim {
             // was sent paused nothing: what is still owed is not paid.
             ghost.debts.removeAll { $0.kind == .interruption }
         case .some(.intEndedNo):
+            ghost.callStands = false
             ghost.endedYes = false
             ghost.held = nil
             ghost.heldAtEnd = false
@@ -334,8 +340,11 @@ extension Sim {
             if before.front { ghost.endedYes = false }
         case .some(.restart), .some(.end), .some(.start), .some(.terminate):
             let alive = event == .restart ? wasLive : event == .start
+            // A restarted guest is still in the same call.
+            let stands = event == .restart && ghost.callStands
             ghostReset()
             ghost.live = alive
+            ghost.callStands = stands
         default:
             break
         }

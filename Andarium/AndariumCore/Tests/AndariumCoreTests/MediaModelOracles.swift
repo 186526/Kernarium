@@ -113,10 +113,11 @@ enum Oracles {
 
         // I10 at the edge, from the history alone: the guest is kept for
         // media that plays (sound reaches the output of a session that plays),
-        // unless something owed to the session or a pause for space ends it.
-        // The machine's phase after the edge is not consulted; its effects
-        // are: no quiesce asked, none owed.
+        // unless something owed to the session, a pause for space or a call
+        // that stands ends it. The machine's phase after the edge is not
+        // consulted; its effects are: no quiesce asked, none owed.
         if ev == .enterBackground, before.front, before.ghost.live, before.env.mode == .media, !before.world.spacePauser,
+           !before.ghost.callStands,
            before.ghost.keeps(at: before.now), let frame = before.ghost.frame, frame.playing, before.ghost.askedEnd != frame.package,
            !before.ghost.debts.contains(where: { $0.package == frame.package }) {
             let quiesced = effects.contains { if case .quiesce = $0 { true } else { false } }
