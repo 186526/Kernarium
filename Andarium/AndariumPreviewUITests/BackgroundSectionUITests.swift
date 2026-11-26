@@ -6,8 +6,9 @@ import XCTest
 /// (Pause Android, Keep media playing on an image that passes Android's media
 /// through, Picture in Picture and Keep running on an iPhone or an iPad) with
 /// the choice in force under the title and its note under the panel; a Time
-/// limit row while Keep running is chosen; and, in the session's Settings,
-/// the Keep Running button.
+/// limit row while Keep running is chosen; and, in the session's Settings, the
+/// same row, time limit and notes (the choice can change while Android runs)
+/// with the Keep Running button under them.
 final class BackgroundSectionUITests: XCTestCase {
     private static let identifier = "home-background-menu"
     private static let limitIdentifier = "home-background-time-limit"
@@ -199,6 +200,100 @@ final class BackgroundSectionUITests: XCTestCase {
         let above = app.staticTexts.matching(NSPredicate(format: "label ==[c] %@", "Accessibility")).firstMatch
         XCTAssertTrue(above.waitForExistence(timeout: 5), "no section above the Keep Running button")
         XCTAssertLessThan(above.frame.maxY, title.frame.minY, "Accessibility is not above the Background section")
+        // Home's row is under the title, with the button after it.
+        let row = settingsRow(app)
+        XCTAssertTrue(row.exists, "no Background row in Settings")
+        XCTAssertLessThan(title.frame.maxY, row.frame.minY, "the row is above the title")
+        XCTAssertLessThan(row.frame.maxY, button.frame.minY, "the button is above the row")
+    }
+
+    private func settingsRow(_ app: XCUIApplication) -> XCUIElement {
+        app.descendants(matching: .any)["settings-background-menu"]
+    }
+
+    private func settingsLimit(_ app: XCUIApplication) -> XCUIElement {
+        app.descendants(matching: .any)["settings-background-time-limit"]
+    }
+
+    /// The row is Home's: the same title, the same four choices and notes.
+    @MainActor
+    func testSettingsHasHomesRowWithTheSameChoicesAndNotes() {
+        let app = launch("settings-background-media")
+        let row = settingsRow(app)
+        XCTAssertTrue(row.waitForExistence(timeout: 20), "no Background row in Settings")
+        XCTAssertEqual(row.label, "When you leave")
+        XCTAssertEqual(value(row), "Keep media playing")
+        XCTAssertTrue(text(Self.mediaNote, in: app).waitForExistence(timeout: 5), "the note for Keep media playing")
+        XCTAssertFalse(app.buttons["settings-keep-running"].exists)
+        XCTAssertFalse(settingsLimit(app).exists)
+        row.tap()
+        XCTAssertTrue(choice("Pause Android", in: app).waitForExistence(timeout: 10), "the menu did not open")
+        XCTAssertTrue(choice("Keep media playing", in: app).exists)
+        XCTAssertTrue(choice("Picture in Picture", in: app).exists)
+        XCTAssertTrue(choice("Keep running", in: app).exists)
+        choice("Picture in Picture", in: app).tap()
+        XCTAssertTrue(waitForValue("Picture in Picture", of: row), "the row says \(value(row))")
+        XCTAssertTrue(text(Self.pictureNote, in: app).waitForExistence(timeout: 5), "the note for Picture in Picture")
+        XCTAssertFalse(app.buttons["settings-keep-running"].exists)
+        XCTAssertFalse(settingsLimit(app).exists)
+    }
+
+    /// Keep running chosen in Settings brings the time limit and, under it, the
+    /// button that starts the stay.
+    @MainActor
+    func testChoosingKeepRunningInSettingsShowsTheTimeLimitAndTheButtonUnderIt() {
+        let app = launch("settings-background-pause")
+        let row = settingsRow(app)
+        XCTAssertTrue(row.waitForExistence(timeout: 20))
+        XCTAssertEqual(value(row), "Pause Android")
+        XCTAssertFalse(app.buttons["settings-keep-running"].exists)
+        row.tap()
+        XCTAssertTrue(choice("Keep running", in: app).waitForExistence(timeout: 10), "the menu did not open")
+        choice("Keep running", in: app).tap()
+        XCTAssertTrue(waitForValue("Keep running", of: row), "the row says \(value(row))")
+        let limit = settingsLimit(app)
+        XCTAssertTrue(limit.waitForExistence(timeout: 5), "no Time limit row")
+        XCTAssertEqual(value(limit), "30 minutes")
+        let button = app.buttons["settings-keep-running"]
+        XCTAssertTrue(button.waitForExistence(timeout: 5), "no Keep Running button")
+        XCTAssertEqual(button.label, "Keep Running")
+        XCTAssertLessThanOrEqual(row.frame.maxY, limit.frame.minY, "the time limit is not under the row")
+        XCTAssertLessThanOrEqual(limit.frame.maxY, button.frame.minY, "the button is not under the time limit")
+        // The time limit's menu works here as on Home.
+        limit.tap()
+        XCTAssertTrue(choice("1 hour", in: app).waitForExistence(timeout: 10), "the time limit menu did not open")
+        choice("1 hour", in: app).tap()
+        XCTAssertTrue(waitForValue("1 hour", of: limit), "the limit says \(value(limit))")
+        // The note of the choice is the section's footer, under the button.
+        let note = text(Self.keepRunningNote, in: app)
+        var swipes = 0
+        while !note.exists, swipes < 4 {
+            app.swipeUp()
+            swipes += 1
+        }
+        XCTAssertTrue(note.waitForExistence(timeout: 5), "the note for Keep running")
+        XCTAssertLessThanOrEqual(button.frame.maxY, note.frame.minY, "the note is not under the button")
+    }
+
+    /// Another choice while the stay is on ends it, as the button's Stop does:
+    /// the button and the time limit are gone with Keep running. Meanwhile the
+    /// stay keeps the limit it was started with.
+    @MainActor
+    func testChoosingAnotherModeWhileTheStayIsOnEndsItAsStopDoes() {
+        let app = launch("settings-keep-running-on")
+        let button = app.buttons["settings-keep-running"]
+        XCTAssertTrue(button.waitForExistence(timeout: 20))
+        XCTAssertEqual(button.label, "Stop Keeping Running")
+        let limit = settingsLimit(app)
+        XCTAssertTrue(limit.exists)
+        XCTAssertFalse(limit.isEnabled, "the time limit can change under a stay that keeps its own")
+        let row = settingsRow(app)
+        row.tap()
+        XCTAssertTrue(choice("Picture in Picture", in: app).waitForExistence(timeout: 10), "the menu did not open")
+        choice("Picture in Picture", in: app).tap()
+        XCTAssertTrue(waitForValue("Picture in Picture", of: row), "the row says \(value(row))")
+        XCTAssertTrue(button.waitForNonExistence(timeout: 10), "the stay's button is still there")
+        XCTAssertFalse(limit.exists)
     }
 
     @MainActor

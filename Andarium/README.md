@@ -1342,15 +1342,24 @@ address space holds, so this is a fallback.
   the panel, and a Time limit row (`Guest.keepRunningMinutes`) while Keep running
   is chosen. It is drawn only where there is a choice, below Performance. The
   choice is the guest's own (`Guest.background`, Keep media playing by default)
-  and applies at the next edge; a stored mode that does not work on the device
-  or the image is kept and in force as Pause. In a normal session with Keep
-  running chosen, Settings has a Background section of its own, below the
-  others, with the Keep Running button, which starts and stops the stay. The
+  and applies at the next leave; a stored mode that does not work on the device
+  or the image is kept and in force as Pause. In a normal session Settings has a
+  Background section of its own, below the others and drawn where Home's is,
+  with Home's row (`BackgroundRows`: the same views and words over the same
+  stored choice, so the two agree) and, with Keep running chosen, its Time limit
+  row and the Keep Running button under it, which starts and stops the stay.
+  The choice can change while Android runs: the leave after reads it; a stay
+  that is waiting or running ends exactly as Stop ends it when the choice is
+  anything but Keep running (`KeepRunningState.endsWhenChoiceBecomes`); the
+  window is armed for Picture in Picture or let go of; and a call or a Pause
+  Android has not obeyed stand across the change. The Time limit row is dimmed
+  while a stay is under way, which keeps the limit it was started with. The
   Preview screens `home-background`, `home-background-pause`,
-  `home-background-picture`,
-  `home-background-keep-running`, `home-background-no-bridge`,
-  `home-background-mac`, `settings-keep-running` and `settings-keep-running-on`
-  show it.
+  `home-background-picture`, `home-background-keep-running`,
+  `home-background-no-bridge`, `home-background-mac`,
+  `home-background-mac-picture`, `settings-background-pause`,
+  `settings-background-media`, `settings-background-picture`,
+  `settings-keep-running` and `settings-keep-running-on` show it.
 - **JIT.** A build on a device has a JIT row in Home's Performance section,
   off until the person turns it on and kept for the install
   (`JitPreference`). An iOS

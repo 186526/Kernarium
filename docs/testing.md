@@ -396,7 +396,8 @@ Picture in Picture and Keep running edges there (the order of each edge, the
 window's 3 s start bound counted from the leave, the window's close, the task's
 end, a call, a route lost, a call or a Pause that stands across an edge, a Lock
 Screen Play that wakes only the media mode, a pause for space, a change of mode
-at the next edge, and a bounded walk of the GPU hold, the tasks and the
+while Android runs (read at the next edge; a window or a task the new mode does
+not name is let go of, a call and a Pause that stand are not), and a bounded walk of the GPU hold, the tasks and the
 return), `PauseShellTests`, which judge the
 controller's shell on a double that holds resumes and delivers a withdrawn timer
 late, and `MediaModelTests`, which runs every sequence of up to six lifecycle,
@@ -626,12 +627,16 @@ as Pause) with its note under the panel, a choice stored at once, the choices a
 device and an image offer (Keep running on a phone or a pad and never on a Mac;
 Picture in Picture wherever the system says it can show a window, so the
 Preview's two Macs give the system's answer each way), the Time limit row while
-Keep running is chosen, and Settings' Keep Running button in its Background
-section below the others. `BackgroundKeepRunningTests` (hosted) check the
-continued task of Keep running on a scheduler of their own: its card and
-identifier against the Info.plist, its end with the run, with iOS's expiry and
-with a guest the policy paused, the window's edges reaching the policy, and
-where the free space is watched. The window and the task are shared
+Keep running is chosen, and Settings' Background section below the others:
+Home's row with the same choices and notes, the Time limit row and the Keep
+Running button under it, and a choice that ends a stay as Stop does.
+`BackgroundKeepRunningTests` (hosted) check the continued task of Keep running
+on a scheduler of their own: its card and identifier against the Info.plist,
+its end with the run, with iOS's expiry and with a guest the policy paused, the
+window's edges reaching the policy, where the free space is watched, and, with
+the model and the policy of a run, a choice made while a stay waits or runs
+(`BackgroundKeepRunningChoiceTests`; the machine's side is
+`PauseKeptModeChangeTests`). The window and the task are shared
 (`GuestHost`), so Kernarium's suites check them: `GuestPictureInPictureCallbackTests`
 (a callback belongs to the run and the controller it was made for) and
 `BackgroundJobTests` (a request and its expiration have one owner, and the

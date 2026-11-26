@@ -174,7 +174,9 @@ struct AppEntry {
         "settings-performance": "stats", "settings-performance-menu": "stats", "settings-performance-off": "stats",
         "settings-performance-hot": "stats", "settings-performance-hot-off": "stats",
         "settings-performance-120": "stats",
-        "settings-keep-running": "keep-running", "settings-keep-running-on": "keep-running",
+        "settings-background-pause": "background", "settings-background-media": "background",
+        "settings-background-picture": "background", "settings-keep-running": "background",
+        "settings-keep-running-on": "background",
     ]
 
     /// The page of Info a screen opens on.
@@ -249,7 +251,8 @@ struct AppEntry {
         // (`home-background-no-bridge`).
         model.mediaPassthroughOffered = [
             "home-background", "home-background-pause", "home-background-picture", "home-background-keep-running",
-            "home-background-mac", "home-background-mac-picture", "settings-keep-running", "settings-keep-running-on",
+            "home-background-mac", "home-background-mac-picture", "settings-background-pause", "settings-background-media",
+            "settings-background-picture", "settings-keep-running", "settings-keep-running-on",
         ].contains(screen)
         // Only an iPhone has a Taptic Engine for the guest's haptics: an iPad's
         // preview, like the device, has no Haptics row.
@@ -517,6 +520,7 @@ struct AppEntry {
              "settings-text-message", "settings-accessibility", "settings-accessibility-left",
              "settings-performance", "settings-performance-menu", "settings-performance-off",
              "settings-performance-hot", "settings-performance-hot-off", "settings-performance-120",
+             "settings-background-pause", "settings-background-media", "settings-background-picture",
              "settings-keep-running", "settings-keep-running-on",
              "install-apk", "install-parts", "install-legacy", "install-done", "install-failed", "install-not-apk",
              "install-app-bundle", "bug-report", "install-data", "install-done-without-data", "install-done-data-not-placed", "install-done-container",
@@ -534,6 +538,12 @@ struct AppEntry {
                 session.adb = true
             case "settings-adb-off":
                 session.usbDebugging = false
+            case "settings-background-pause":
+                model.guest?.background = .pause
+            case "settings-background-media":
+                model.guest?.background = .media
+            case "settings-background-picture":
+                model.guest?.background = .pictureInPicture
             case "settings-keep-running":
                 model.guest?.background = .keepRunning
             case "settings-keep-running-on":

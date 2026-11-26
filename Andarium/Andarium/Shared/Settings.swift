@@ -51,7 +51,7 @@ struct SessionSettingsSheet: View {
                     }
                     if normalSession, model.capabilities.bugReport { diagnostics }
                     if normalSession, model.capabilities.screenReader { accessibility(session) }
-                    if model.offersKeepRunning { keepRunning }
+                    background
                 }
                 .task {
                     guard let target = model.sessionPreset.settingsScroll else { return }
@@ -181,29 +181,51 @@ struct SessionSettingsSheet: View {
         return model.capabilities.offersApkInstall(in: mode)
     }
 
-    // MARK: Keep running
+    // MARK: Background
 
-    /// Starts, or ends, the stay of Keep running: iOS runs its continued task
-    /// only for a person's own action, so it begins here and never by itself.
-    /// It is a section of its own, under the title Home's section has, below the
-    /// others: the person reaches it from Home's note, not as a first thing.
-    private var keepRunning: some View {
-        Section {
-            Button {
-                model.toggleKeepRunning()
-            } label: {
-                HStack(spacing: 12) {
-                    IconTile(symbol: model.keepRunning.isOn ? "stop.circle.fill" : "timer")
-                    Text(model.keepRunning.isOn ? BackgroundWords.stopKeepingRunning : BackgroundWords.startKeepingRunning)
-                        .foregroundStyle(Color.accentColor)
-                    Spacer()
+    /// Home's "When you leave", the same row with the same choices and notes,
+    /// so the choice can change while Android runs: the leave after reads it,
+    /// and a stay under way that the new choice has no use for ends as Stop
+    /// ends it (`AppModel.setBackgroundMode`). With Keep running chosen the
+    /// time limit follows and, under it, the button that starts and stops the
+    /// stay: iOS runs its continued task only for a person's own action, so it
+    /// begins here and never by itself. A section of its own, under the title
+    /// Home's has, below the others, drawn where Home's is (there is a choice).
+    @ViewBuilder
+    private var background: some View {
+        if normalSession, let guest = model.guest, model.backgroundOffer.isChoice {
+            let inForce = model.backgroundOffer.effective(guest.background)
+            Section {
+                BackgroundModeRow(inForce: inForce, padded: false, identifier: "settings-background-menu")
+                if inForce == .keepRunning {
+                    // A stay keeps the limit it was started with.
+                    BackgroundTimeLimitRow(
+                        minutes: guest.keepRunningMinutes, padded: false, identifier: "settings-background-time-limit"
+                    )
+                    .disabled(model.keepRunning.isOn)
+                    if model.offersKeepRunning { keepRunningButton }
                 }
+            } header: {
+                Text(BackgroundWords.sectionTitle)
+            } footer: {
+                Text(BackgroundWords.note(inForce))
             }
-            .accessibilityIdentifier("settings-keep-running")
-        } header: {
-            Text(BackgroundWords.sectionTitle)
+            .id("background")
         }
-        .id("keep-running")
+    }
+
+    private var keepRunningButton: some View {
+        Button {
+            model.toggleKeepRunning()
+        } label: {
+            HStack(spacing: 12) {
+                IconTile(symbol: model.keepRunning.isOn ? "stop.circle.fill" : "play.circle.fill")
+                Text(model.keepRunning.isOn ? BackgroundWords.stopKeepingRunning : BackgroundWords.startKeepingRunning)
+                    .foregroundStyle(Color.accentColor)
+                Spacer()
+            }
+        }
+        .accessibilityIdentifier("settings-keep-running")
     }
 
     // MARK: Accessibility
