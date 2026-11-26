@@ -132,7 +132,7 @@ nonisolated enum JitAnswer: Equatable, Sendable {
                 comment: "Shown after a start that asked for JIT and ran without it. JIT and StikDebug are names and stay as they are.")
         case .otherSettings:
             String(
-                localized: "Started without JIT: the CPU or memory changed after StikDebug prepared it. Open Andarium from StikDebug again.",
+                localized: "Started without JIT: the CPU or memory changed. Open Andarium from StikDebug again.",
                 table: "JIT",
                 comment: "Shown after a start that asked for JIT and ran without it because the virtual machine's CPU or memory was changed after StikDebug prepared the memory. JIT and StikDebug are names and stay as they are.")
         case .unsupported:
@@ -204,7 +204,7 @@ struct JitStatus: Equatable, Sendable {
         localized: "To use JIT, open Andarium from StikDebug.", table: "JIT",
         comment: "Under the JIT switch on Home: no debugger is attached. JIT and StikDebug are names and stay as they are.")
     static let changed = String(
-        localized: "The CPU or memory changed after JIT was prepared. Open Andarium from StikDebug again to use it.", table: "JIT",
+        localized: "The CPU or memory changed. Open Andarium from StikDebug again to use JIT.", table: "JIT",
         comment: "Under the JIT switch on Home: the virtual machine's CPU or memory no longer matches what StikDebug prepared. JIT and StikDebug are names and stay as they are.")
     /// "Preparing JIT" on the boot screen while the debugger works.
     static let preparing = String(

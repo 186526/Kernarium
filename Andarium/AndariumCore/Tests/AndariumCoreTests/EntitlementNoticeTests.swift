@@ -30,17 +30,17 @@ private enum Say {
         }
     }
 
-    static func text(_ notice: EntitlementNotice, device: String, in language: String) -> String {
+    static func text(_ notice: EntitlementNotice, in language: String) -> String {
         switch notice {
         case .increasedMemoryLimit:
-            resource("Android gets less memory on this \(device), and iOS is more likely to close Andarium while it runs.", in: language)
+            resource("Android gets less memory, and iOS may close Andarium more often.", in: language)
         case .extendedVirtualAddressing:
             resource(
-                "This \(device) limits the virtual machine to a small amount of memory and may stop it from starting. Enabling it needs a paid Apple Developer account or certificate.",
+                "The virtual machine gets little memory and may not start. Enabling it needs a paid Apple Developer account or certificate.",
                 in: language)
         case .both:
             resource(
-                "This \(device) limits the virtual machine to a small amount of memory, and iOS is more likely to close Andarium while it runs.",
+                "The virtual machine gets little memory, and iOS may close Andarium more often.",
                 in: language)
         }
     }
@@ -85,10 +85,9 @@ struct EntitlementNoticeTests {
     }
 
     @Test(arguments: Say.languages)
-    func theTextNamesTheDeviceAndNoFigureOfMemory(language: String) {
+    func theTextNamesNoFigureOfMemory(language: String) {
         for notice in [EntitlementNotice.increasedMemoryLimit, .extendedVirtualAddressing, .both] {
-            let text = Say.text(notice, device: "iPad", in: language)
-            #expect(text.contains("iPad"), "\(notice) does not name the device in \(language)")
+            let text = Say.text(notice, in: language)
             #expect(!text.contains("GiB") && !text.contains("MiB"), "\(notice) names a size in \(language)")
         }
     }
@@ -98,7 +97,7 @@ struct EntitlementNoticeTests {
         #expect(Say.title(.increasedMemoryLimit, in: "en") == "Installed without Increased Memory Limit")
         #expect(Say.title(.extendedVirtualAddressing, in: "en") == "Installed without Extended Virtual Addressing")
         for notice in [EntitlementNotice.increasedMemoryLimit, .extendedVirtualAddressing, .both] {
-            #expect(Say.text(notice, device: "iPhone", in: "en") == notice.text(deviceName: "iPhone"))
+            #expect(Say.text(notice, in: "en") == notice.text)
         }
         #expect(Say.label(in: "en") == EntitlementNotice.buttonLabel)
         #expect(Say.hint(in: "en") == EntitlementNotice.buttonHint)
@@ -106,7 +105,7 @@ struct EntitlementNoticeTests {
 
     @Test func theWordsSayVirtualMachineNeverGuestOrVM() {
         for notice in [EntitlementNotice.increasedMemoryLimit, .extendedVirtualAddressing, .both] {
-            let text = notice.text(deviceName: "iPhone")
+            let text = notice.text
             #expect(!text.localizedCaseInsensitiveContains("guest"))
             #expect(!text.contains("VM"))
         }
@@ -117,7 +116,7 @@ struct EntitlementNoticeTests {
         for notice in [EntitlementNotice.increasedMemoryLimit, .extendedVirtualAddressing, .both] {
             #expect(Say.title(notice, in: language) != Say.title(notice, in: "en"), "\(notice) title in \(language)")
             #expect(
-                Say.text(notice, device: "iPhone", in: language) != Say.text(notice, device: "iPhone", in: "en"),
+                Say.text(notice, in: language) != Say.text(notice, in: "en"),
                 "\(notice) text in \(language)")
         }
         #expect(Say.label(in: language) != Say.label(in: "en"))

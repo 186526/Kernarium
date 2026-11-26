@@ -221,8 +221,8 @@ private struct LegacyInstallAlert: ViewModifier {
                     Button("Cancel", role: .cancel) { model.answerLegacyInstall(installAnyway: false) }
                         .keyboardShortcut(.defaultAction)
                     Button(LegacyInstallWords.install) { model.answerLegacyInstall(installAnyway: true) }
-                } message: { question in
-                    Text(LegacyInstallWords.message(for: question.target).keepingTogether)
+                } message: { _ in
+                    Text(LegacyInstallWords.message.keepingTogether)
                 }
         }
     }

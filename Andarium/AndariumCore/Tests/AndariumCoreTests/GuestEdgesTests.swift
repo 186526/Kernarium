@@ -934,7 +934,7 @@ struct EdgesNeedTests {
     @Test func theNoticeForOptionTwoHasTheOwnersWords() {
         #expect(EdgesNotice.partlyCoveredTitle == "Android may be partly covered")
         #expect(EdgesNotice.partlyCoveredDetail
-            == "Parts of it may sit under the screen\u{2019}s corners or the bar at the bottom this time. Restart Android to try again.")
+            == "Parts may sit under the corners or the bottom bar. Restart Android to try again.")
         #expect(EdgesNotice.Kind.partlyCovered.title == EdgesNotice.partlyCoveredTitle)
         #expect(EdgesNotice.Kind.partlyCovered.detail == EdgesNotice.partlyCoveredDetail)
     }

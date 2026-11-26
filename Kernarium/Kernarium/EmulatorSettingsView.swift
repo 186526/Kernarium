@@ -82,11 +82,10 @@ struct EmulatorSettingsView: View {
                     .accessibilityIdentifier("autoResizeGuestToggle")
 
                     Text(
-                        "Controls whether settled view-size changes resize " +
-                            "the guest. When off, the guest keeps its " +
-                            "resolution and is fitted to the view. A " +
-                            "guest-selected resolution pauses automatic " +
-                            "resizing until the guest restarts."
+                        "When off, the guest keeps its resolution and is " +
+                            "fitted to the view. A resolution set in the " +
+                            "guest pauses automatic resizing until the " +
+                            "guest restarts."
                     )
                     .font(.footnote)
                     .foregroundStyle(.secondary)
@@ -117,10 +116,9 @@ struct EmulatorSettingsView: View {
                     if maximumGuestMemoryMiB > 0, maximumGuestMemoryMiB <
                         EmulatorConfiguration.guestMemoryCeilingMiB {
                         Text(
-                            "With \(configuration.vCPUCount) \(configuration.vCPUCount == 1 ? "vCPU" : "vCPUs") the " +
-                                "system leaves room for at most " +
-                                "\(maximumGuestMemoryMiB) MiB of guest RAM " +
-                                "beside graphics and the emulator. More " +
+                            "With \(configuration.vCPUCount) \(configuration.vCPUCount == 1 ? "vCPU" : "vCPUs"), " +
+                                "guest RAM can be at most " +
+                                "\(maximumGuestMemoryMiB) MiB. More " +
                                 "vCPUs lower it."
                         )
                         .font(.footnote)

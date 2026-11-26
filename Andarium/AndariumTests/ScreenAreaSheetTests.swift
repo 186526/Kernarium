@@ -259,7 +259,7 @@ struct ScreenAreaSheetTests {
             let extend = try #require(Self.choice(elements, "Extend to bottom"), "\(labels)")
             let whole = try #require(Self.choice(elements, "Whole screen"), "\(labels)")
             #expect(safe.label == "Safe area, Android stays clear of the camera and the bar at the bottom.")
-            #expect(extend.label == "Extend to bottom, Android reaches the bottom edge. Its status bar stays below the camera.")
+            #expect(extend.label == "Extend to bottom, Android\u{2019}s status bar stays below the camera.")
             #expect(extend.traits.contains(.selected) && !safe.traits.contains(.selected) && !whole.traits.contains(.selected))
             if edges >= 1 {
                 #expect(whole.label == "Whole screen, Android takes every edge and is told where the camera is.")

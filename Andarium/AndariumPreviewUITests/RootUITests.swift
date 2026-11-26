@@ -45,7 +45,7 @@ final class RootUITests: XCTestCase {
         XCTAssertEqual(toggle.value as? String, "0")
         // The whole sentence is past the 128 characters an identifier query may have.
         XCTAssertTrue(
-            app.staticTexts.matching(NSPredicate(format: "label ENDSWITH %@", "not with Uninstall in the Magisk app.")).firstMatch.exists,
+            app.staticTexts.matching(NSPredicate(format: "label ENDSWITH %@", "not with Magisk\u{2019}s Uninstall.")).firstMatch.exists,
             "the note does not say to turn root off here")
         XCTAssertFalse(app.buttons["home-root-reinstall"].exists, "a guest that found nothing absent has the Magisk app row")
         XCTAssertFalse(app.staticTexts["Paused after a failed start"].exists)
@@ -65,7 +65,7 @@ final class RootUITests: XCTestCase {
         XCTAssertTrue(toggle.waitForExistence(timeout: 20))
         flip(toggle)
         XCTAssertTrue(app.alerts["Turn on root access?"].waitForExistence(timeout: 10), "no warning")
-        XCTAssertTrue(app.alerts.staticTexts.containing(NSPredicate(format: "label CONTAINS 'The official Magisk app is installed at the next start'")).firstMatch.exists)
+        XCTAssertTrue(app.alerts.staticTexts.containing(NSPredicate(format: "label CONTAINS 'You can turn root off whenever the virtual machine is stopped'")).firstMatch.exists)
         app.alerts.buttons["Cancel"].tap()
         XCTAssertTrue(app.alerts.firstMatch.waitForNonExistence(timeout: 5))
         XCTAssertEqual(toggle.value as? String, "0", "Cancel turned root on")
@@ -184,7 +184,7 @@ final class RootUITests: XCTestCase {
         let app = launch("home-root-notice-turned-off")
         let title = app.staticTexts["Root turned off"].firstMatch
         XCTAssertTrue(title.waitForExistence(timeout: 20), "no card")
-        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'turn it on again under Root'")).firstMatch.exists)
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'Turn it on again under Root'")).firstMatch.exists)
         app.buttons["Dismiss"].firstMatch.tap()
         XCTAssertTrue(title.waitForNonExistence(timeout: 5))
     }

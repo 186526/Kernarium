@@ -142,7 +142,7 @@ final class AddToHomeUITests: XCTestCase {
         try requireShortcutTiles()
         let app = launch("add-home-page")
         let toggle = element(app, "android-apps-search-switch")
-        let note = app.staticTexts["Android apps appear in Search while this is on. They stay available in Shortcuts and Siri when it’s off."]
+        let note = app.staticTexts["When it’s off, Android apps stay available in Shortcuts and Siri."]
         // The note is the foot of the list, under the switch: a display shorter than the list shows the
         // switch first, and the list draws the note once it is scrolled to.
         var swipes = 0
@@ -163,7 +163,7 @@ final class AddToHomeUITests: XCTestCase {
         let toggle = element(app, "android-apps-search-switch")
         XCTAssertTrue(toggle.waitForExistence(timeout: 20))
         XCTAssertTrue(toggle.isHittable, "the switch for Search is in view without scrolling")
-        XCTAssertTrue(app.staticTexts["Android apps appear in Search while this is on. They stay available in Shortcuts and Siri when it’s off."].exists)
+        XCTAssertTrue(app.staticTexts["When it’s off, Android apps stay available in Shortcuts and Siri."].exists)
     }
 
     @MainActor
@@ -319,7 +319,7 @@ final class AddToHomeUITests: XCTestCase {
         // An Android without the tool: the short title, the approved text, no Try again.
         app = launch("add-home-banner-tool")
         XCTAssertTrue(app.staticTexts["Can\u{2019}t open \u{201C}Comet Hop\u{201D}"].waitForExistence(timeout: 20))
-        XCTAssertTrue(app.staticTexts["This version of Android is too old to open apps directly. Update Andarium, then open the app again."].exists)
+        XCTAssertTrue(app.staticTexts["This Android is too old to open apps directly. Update Andarium and try again."].exists)
         XCTAssertFalse(app.buttons["Try again"].exists, "an Android without the tool has no Try again")
     }
 
@@ -329,7 +329,7 @@ final class AddToHomeUITests: XCTestCase {
         let alert = app.alerts.firstMatch
         XCTAssertTrue(alert.waitForExistence(timeout: 20))
         XCTAssertTrue(alert.staticTexts["\u{201C}Comet Hop\u{201D} isn\u{2019}t in Android"].exists)
-        XCTAssertTrue(alert.staticTexts.matching(NSPredicate(format: "label CONTAINS 'There is no virtual machine'")).firstMatch.exists)
+        XCTAssertTrue(alert.staticTexts.matching(NSPredicate(format: "label CONTAINS 'There\u{2019}s no virtual machine'")).firstMatch.exists)
     }
 
     // MARK: Accessibility

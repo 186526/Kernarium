@@ -145,14 +145,14 @@ GOOGLE_NAMES = re.compile(
 GOOGLE_NOTICE_KEYS = {
     "Localizable": {
         "No Google apps",
-        "Google licenses its apps and Google Play services only to makers of certified devices. "
-        "Install apps from files you have; many work without them.",
+        "Google licenses them only to makers of certified devices. "
+        "Install apps from files; many work without them.",
     },
     "Feedback": {
         "Missing Google apps?",
         "Dismiss Google apps note",
-        "Google licenses its apps and Google Play services only to makers of certified devices. "
-        "Install apps from files you have; many work without them.",
+        "Google licenses them only to makers of certified devices. "
+        "Install apps from files; many work without them.",
     },
 }
 GOOGLE_NOTICE_NAMES = re.compile(r"Google Play(?: services|服务|服務|開発者サービス)|Google(?! ?[A-Z])")

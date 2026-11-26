@@ -62,7 +62,7 @@ final class LocationNoticeUITests: XCTestCase {
         XCTAssertTrue(element(app, "location-notice").waitForExistence(timeout: 20), "no notice")
         XCTAssertTrue(app.staticTexts["Andarium can\u{2019}t use the location"].exists)
         XCTAssertTrue(
-            app.staticTexts["Android asked for this device\u{2019}s location. Allow Location for Andarium in Settings."].exists)
+            app.staticTexts["Android asked for it. Allow Location for Andarium in Settings."].exists)
         XCTAssertTrue(app.buttons["Open Settings"].exists)
         XCTAssertTrue(app.buttons["Not now"].exists)
         XCTAssertFalse(app.buttons["Turn On"].exists, "a refusal cannot be turned on from here")
@@ -75,7 +75,7 @@ final class LocationNoticeUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Location Services are off"].exists)
         XCTAssertTrue(
             app.staticTexts[
-                "Android asked for this device\u{2019}s location. Turn on Location Services in Settings, under Privacy & Security."
+                "Android asked for your location. Turn them on in Settings, under Privacy & Security."
             ].exists)
         XCTAssertTrue(app.buttons["Open Settings"].exists)
         XCTAssertTrue(app.buttons["Not now"].exists)
