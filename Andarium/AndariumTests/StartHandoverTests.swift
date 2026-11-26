@@ -170,6 +170,59 @@ struct StartHandoverTests {
         #expect(!run.hasBegun)
     }
 
+    /// One decision for the engine: a launch that keeps the gadgets states them
+    /// to the runtime before the run, so that the emulator is never asked for a
+    /// JIT nothing prepared, and a launch that required the JIT says why it
+    /// ran without it.
+    @Test func aLaunchThatKeepsTheGadgetsStatesThemToTheRuntimeBeforeItRuns() async throws {
+        let rig = try rig()
+        defer { try? FileManager.default.removeItem(at: rig.directory) }
+        var stated: [String] = []
+        rig.runtime.statesEngine = { stated.append($0) }
+        rig.model.jitPolicy = .requireJitBeatenByGadgets
+        rig.model.jitAvailable = true
+        var lines: [String] = []
+        rig.model.jitLog = { lines.append($0) }
+        let hold = Hold()
+        hold.failing = false
+        rig.runtime.prepareFilesOverride = { _ in try await hold.prepare() }
+        let run = RunMark()
+        rig.runtime.guestRunOverride = {
+            run.mark()
+            return 0
+        }
+        rig.model.start(.normal)
+        layOut(rig.runtime)
+        try #require(await until { hold.entered == 1 })
+        hold.release()
+        #expect(await until { run.hasBegun }, "the run never began")
+        #expect(stated == ["gadgets"])
+        #expect(lines == ["Started without JIT: the launch keeps the gadget engine."])
+    }
+
+    /// A launch that leaves the engine open states nothing to the runtime.
+    @Test func aLaunchThatLeavesTheEngineOpenStatesNothingToTheRuntime() async throws {
+        let rig = try rig()
+        defer { try? FileManager.default.removeItem(at: rig.directory) }
+        var stated: [String] = []
+        rig.runtime.statesEngine = { stated.append($0) }
+        rig.model.jitAvailable = true
+        let hold = Hold()
+        hold.failing = false
+        rig.runtime.prepareFilesOverride = { _ in try await hold.prepare() }
+        let run = RunMark()
+        rig.runtime.guestRunOverride = {
+            run.mark()
+            return 0
+        }
+        rig.model.start(.normal)
+        layOut(rig.runtime)
+        try #require(await until { hold.entered == 1 })
+        hold.release()
+        #expect(await until { run.hasBegun }, "the run never began")
+        #expect(stated.isEmpty)
+    }
+
     /// A restart's replacement registers before its console answers: work
     /// queued for the old guest is not for it from the moment the restart
     /// begins.

@@ -6,18 +6,30 @@ import Foundation
 // The JIT's policy and words. They live in the application target, not in
 // AndariumCore.
 
-/// What a launch says about the JIT engine. A person's launch states nothing:
-/// the JIT follows the debugger they attached (`JitStatus`). A launch that
-/// automation measures states its engine, so that a run keeps the engine its
-/// harness chose whatever is attached.
-nonisolated enum JitLaunchPolicy: Equatable, Sendable {
-    /// The JIT is prepared when a compatible debugger is attached.
-    case automatic
-    /// The gadget engine, whatever is attached; an attached debugger is told
-    /// to leave.
-    case forceGadgets
+/// What a launch says about the JIT engine, resolved once from both settings
+/// that can state it. A person's launch states nothing: the JIT follows the
+/// debugger they attached (`JitStatus`). A launch that automation measures
+/// states its engine, so that a run keeps the engine its harness chose
+/// whatever is attached.
+///
+/// A gadgets statement by either setting wins over a JIT statement by the
+/// other: `ANDARIUM_JIT=0` or `KERNARIUM_EXECUTION_ENGINE=gadgets` keeps the
+/// gadgets, and `ANDARIUM_JIT=1` beside the second still logs that the JIT
+/// was required and not used.
+nonisolated struct JitLaunchPolicy: Equatable, Sendable {
+    /// The gadget engine, whatever is attached; an attached debugger is told to
+    /// leave, and the runtime is told the engine too (`engineOverride`).
+    var keepsGadgets: Bool
     /// The JIT is required: the run says so when it started without it.
-    case requireJit
+    var requiresJit: Bool
+
+    /// The JIT is prepared when a compatible debugger is attached.
+    static let automatic = JitLaunchPolicy(keepsGadgets: false, requiresJit: false)
+    static let forceGadgets = JitLaunchPolicy(keepsGadgets: true, requiresJit: false)
+    static let requireJit = JitLaunchPolicy(keepsGadgets: false, requiresJit: true)
+    /// The JIT was required and the engine setting asks for the gadgets: the
+    /// gadgets run, and the start logs why it ran without the JIT.
+    static let requireJitBeatenByGadgets = JitLaunchPolicy(keepsGadgets: true, requiresJit: true)
 
     /// The setting a harness launch states the JIT with: "1" requires the
     /// JIT and "0" asks for the gadgets.
@@ -35,13 +47,20 @@ nonisolated enum JitLaunchPolicy: Equatable, Sendable {
         }
     }
 
-    /// The policy of a launch. `ANDARIUM_JIT` decides when it is stated; else
-    /// an engine selection of gadgets does, which is how a harness that sets
-    /// the runtime's engine alone keeps its run off the JIT.
+    /// The policy of a launch: one decision from both settings. The gadgets win
+    /// when either states them; `ANDARIUM_JIT=1` is what requires the JIT.
     static func launch(in environment: [String: String]) -> JitLaunchPolicy {
-        if let stated = stated(in: environment) { return stated }
-        return environment[engineSetting] == "gadgets" ? .forceGadgets : .automatic
+        let jit = environment[jitSetting]
+        return JitLaunchPolicy(
+            keepsGadgets: jit == "0" || environment[engineSetting] == "gadgets",
+            requiresJit: jit == "1")
     }
+
+    /// The value the runtime's engine selection takes from this decision, or
+    /// nil when the launch leaves it as it is. The runtime reads the setting
+    /// for the engine it passes to the emulator, which refuses the JIT where
+    /// no memory was prepared, so a decision for the gadgets is stated to it.
+    var engineOverride: String? { keepsGadgets ? "gadgets" : nil }
 }
 
 /// The guest memory and vCPU count the JIT's executable memory is prepared
@@ -85,7 +104,8 @@ nonisolated enum JitAnswer: Equatable, Sendable {
     case failed
     /// The memory is prepared for another guest memory or vCPU count.
     case otherSettings
-    /// The JIT was not wanted; an attached debugger was told to leave.
+    /// The launch keeps the gadget engine; an attached debugger was told to
+    /// leave.
     case disabled
 
     /// The answer for a `KERNARIUM_RUNTIME_JIT_` value; one this version does
@@ -106,7 +126,8 @@ nonisolated enum JitAnswer: Equatable, Sendable {
     /// that is no such fall-back.
     var fallbackLog: String? {
         switch self {
-        case .ready, .disabled: nil
+        case .ready: nil
+        case .disabled: "Started without JIT: the launch keeps the gadget engine."
         case .noDebugger: "Started without JIT: StikDebug is not connected."
         case .failed: "Started without JIT: StikDebug could not prepare it."
         case .otherSettings:
@@ -165,14 +186,19 @@ nonisolated struct JitStatus: Equatable, Sendable {
     var policy: JitLaunchPolicy
     /// Where the process stands with the executable memory.
     var region = JitRegion.unprepared
-    /// A debugger that serves the request is attached now.
-    var debuggerAttached = false
+    /// A debugger that serves the request is attached now. One that leaves
+    /// ends the attachment the detach request was made for, so the next one
+    /// is told to leave too.
+    var debuggerAttached = false {
+        didSet { if !debuggerAttached { detachAsked = false } }
+    }
     /// The guest as it is now.
     var guest: JitShape?
     /// The prepared memory holds what the guest needs
     /// (`kernarium_runtime_loader_jit_matches_prepared`).
     var memoryFitsGuest = false
-    /// A debugger was already told to leave for a launch that keeps gadgets.
+    /// The debugger attached now was already told to leave, for a launch that
+    /// keeps gadgets.
     private(set) var detachAsked = false
 
     init(available: Bool, policy: JitLaunchPolicy = .automatic) {
@@ -190,7 +216,7 @@ nonisolated struct JitStatus: Equatable, Sendable {
 
     /// What Home shows.
     var state: State {
-        guard available, policy != .forceGadgets else { return .off }
+        guard available, !policy.keepsGadgets else { return .off }
         switch region {
         case .preparing: return .preparing
         case .failed: return .failed
@@ -202,7 +228,7 @@ nonisolated struct JitStatus: Equatable, Sendable {
     /// The next start boots on the JIT: the memory is prepared for the guest
     /// and the launch does not keep the gadgets.
     var nextStartUsesJit: Bool {
-        available && policy != .forceGadgets && region == .prepared && memoryFitsGuest
+        available && !policy.keepsGadgets && region == .prepared && memoryFitsGuest
     }
 
     /// Takes in what is read now: whether a compatible debugger is attached,
@@ -220,7 +246,7 @@ nonisolated struct JitStatus: Equatable, Sendable {
     /// that keeps the gadgets tells a debugger to leave once.
     func request(for shape: JitShape) -> JitRequest? {
         guard available, debuggerAttached else { return nil }
-        if policy == .forceGadgets { return detachAsked ? nil : .detach }
+        if policy.keepsGadgets { return detachAsked ? nil : .detach }
         return region == .unprepared ? .prepare(shape) : nil
     }
 
@@ -246,10 +272,11 @@ nonisolated struct JitStatus: Equatable, Sendable {
     }
 
     /// Why a start that did not use the JIT did not, for the line a launch
-    /// that required it logs; nil when it used it or the launch keeps the
-    /// gadgets.
+    /// that required it logs; nil when it used it.
     var fallbackWhenNotUsed: JitAnswer? {
-        guard available, policy != .forceGadgets, !nextStartUsesJit else { return nil }
+        guard !nextStartUsesJit else { return nil }
+        if !available { return .unsupported }
+        if policy.keepsGadgets { return .disabled }
         switch region {
         case .prepared: return .otherSettings
         case .failed: return .failed
@@ -261,7 +288,7 @@ nonisolated struct JitStatus: Equatable, Sendable {
     /// required it says why: an ordinary start without a debugger is no
     /// fall-back and logs nothing.
     var fallbackLogWhenNotUsed: String? {
-        guard policy == .requireJit else { return nil }
+        guard policy.requiresJit else { return nil }
         return fallbackWhenNotUsed?.fallbackLog
     }
 }

@@ -210,7 +210,7 @@ struct AppEntry {
         // (`JitLaunchPolicy`). The switch earlier versions kept means nothing
         // now: a person's launch removes what it stored.
         model.jitPolicy = JitLaunchPolicy.launch(in: environment)
-        if Self.isPersonsLaunch(overrides: launch, environment: environment) { RetiredJitSwitch().remove() }
+        if Self.removesRetiredJitSwitch(overrides: launch, environment: environment) { RetiredJitSwitch().remove() }
         // A harness launch can keep the device's haptics silent for its run
         // (`HapticsLaunch`); the person's switch stays as stored.
         model.hapticsSilencedByLaunch = HapticsLaunch.silences(in: environment)

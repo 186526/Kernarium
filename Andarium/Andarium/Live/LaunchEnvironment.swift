@@ -202,6 +202,21 @@ extension AppEntry {
             && environment["XCTestConfigurationFilePath"] == nil
     }
 
+    /// Whether the launch removes the value earlier versions stored for the
+    /// JIT switch (`RetiredJitSwitch`). Only a person's own launch does, and
+    /// one that says nothing of the engine, the JIT, the debugger that serves
+    /// it or the haptics: a harness launch, the standalone debugger helper's
+    /// included, leaves the value, so that a version run after it finds the
+    /// choice the person made.
+    static func removesRetiredJitSwitch(overrides: LaunchOverrides, environment: [String: String]) -> Bool {
+        let harnessSettings = [
+            JitLaunchPolicy.jitSetting, JitLaunchPolicy.engineSetting, JitDebugger.servesSetting,
+            HapticsLaunch.environmentName,
+        ]
+        return isPersonsLaunch(overrides: overrides, environment: environment)
+            && harnessSettings.allSatisfy { environment[$0] == nil }
+    }
+
     /// How Home's AOT row begins for a launch: the person's last choice for
     /// their own launch, as stated for a launch that states it
     /// (`ANDARIUM_AOT`), and on, keeping nothing, for every other launch

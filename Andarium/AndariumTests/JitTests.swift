@@ -45,12 +45,37 @@ struct JitLaunchPolicyTests {
         #expect(JitLaunchPolicy.launch(in: ["KERNARIUM_EXECUTION_ENGINE": "gadgets"]) == .forceGadgets)
     }
 
-    @Test func theJitSettingBeatsTheEngineSelection() {
-        // The JIT stated outright is the stronger statement, as it was.
+    /// A gadgets statement by either setting wins: the run keeps the gadgets,
+    /// and a launch that required the JIT still logs that it ran without it.
+    @Test func aGadgetsStatementByEitherSettingWins() {
         #expect(
-            JitLaunchPolicy.launch(in: ["ANDARIUM_JIT": "1", "KERNARIUM_EXECUTION_ENGINE": "gadgets"]) == .requireJit)
+            JitLaunchPolicy.launch(in: ["ANDARIUM_JIT": "1", "KERNARIUM_EXECUTION_ENGINE": "gadgets"])
+                == .requireJitBeatenByGadgets)
+        #expect(
+            JitLaunchPolicy.launch(in: ["ANDARIUM_JIT": "0", "KERNARIUM_EXECUTION_ENGINE": "jit"]) == .forceGadgets)
         #expect(
             JitLaunchPolicy.launch(in: ["ANDARIUM_JIT": "0", "KERNARIUM_EXECUTION_ENGINE": "auto"]) == .forceGadgets)
+        #expect(
+            JitLaunchPolicy.launch(in: ["ANDARIUM_JIT": "1", "KERNARIUM_EXECUTION_ENGINE": "jit"]) == .requireJit)
+        #expect(
+            JitLaunchPolicy.launch(in: ["ANDARIUM_JIT": "1", "KERNARIUM_EXECUTION_ENGINE": "auto"]) == .requireJit)
+    }
+
+    /// The runtime reads its own engine selection, so a decision for the
+    /// gadgets is stated to it: with the JIT stated beside it, and never when
+    /// the launch leaves the engine open.
+    @Test func aDecisionForTheGadgetsIsStatedToTheRuntime() {
+        for environment in [
+            ["ANDARIUM_JIT": "0", "KERNARIUM_EXECUTION_ENGINE": "jit"], ["ANDARIUM_JIT": "0"],
+            ["ANDARIUM_JIT": "1", "KERNARIUM_EXECUTION_ENGINE": "gadgets"], ["KERNARIUM_EXECUTION_ENGINE": "gadgets"],
+        ] {
+            #expect(JitLaunchPolicy.launch(in: environment).engineOverride == "gadgets", "\(environment)")
+        }
+        for environment in [
+            [:], ["ANDARIUM_JIT": "1"], ["KERNARIUM_EXECUTION_ENGINE": "jit"], ["KERNARIUM_EXECUTION_ENGINE": "auto"],
+        ] {
+            #expect(JitLaunchPolicy.launch(in: environment).engineOverride == nil, "\(environment)")
+        }
     }
 
     @Test func theEngineSelectionAloneIsNoStatementOfTheJit() {
@@ -76,7 +101,7 @@ struct JitAnswerTests {
     /// (`tests/perf/run_ios_device_android.py`).
     @Test func onlyAFallBackHasALogLine() {
         #expect(JitAnswer.ready.fallbackLog == nil)
-        #expect(JitAnswer.disabled.fallbackLog == nil)
+        #expect(JitAnswer.disabled.fallbackLog == "Started without JIT: the launch keeps the gadget engine.")
         #expect(JitAnswer.noDebugger.fallbackLog == "Started without JIT: StikDebug is not connected.")
         #expect(JitAnswer.failed.fallbackLog == "Started without JIT: StikDebug could not prepare it.")
         for answer in [JitAnswer.otherSettings, .unsupported] {
@@ -302,7 +327,9 @@ struct JitStatusTests {
         #expect(status.state == .off)
         #expect(!status.nextStartUsesJit)
         #expect(status.request(for: guest) == nil)
-        #expect(status.fallbackWhenNotUsed == nil)
+        // Where the JIT is not offered, that is the reason a start ran without it.
+        #expect(status.fallbackWhenNotUsed == .unsupported)
+        #expect(status.fallbackLogWhenNotUsed == nil)
     }
 
     @Test func aLaunchThatKeepsTheGadgetsIsOffWhateverIsAttachedOrPrepared() {
@@ -311,7 +338,37 @@ struct JitStatusTests {
         status.region = .prepared
         #expect(status.state == .off)
         #expect(!status.nextStartUsesJit)
-        #expect(status.fallbackWhenNotUsed == nil)
+        // The launch asked for the gadgets: that is the reason, and an ordinary
+        // launch that keeps them says nothing of it.
+        #expect(status.fallbackWhenNotUsed == .disabled)
+        #expect(status.fallbackLogWhenNotUsed == nil)
+    }
+
+    /// A debugger told to leave for a launch that keeps the gadgets is told
+    /// again when another one attaches later: the detach is per attachment.
+    @Test func aDebuggerThatAttachesLaterIsToldToLeaveToo() {
+        var status = status(.forceGadgets, attached: true)
+        #expect(status.request(for: guest) == .detach)
+        status.began(.detach)
+        #expect(status.request(for: guest) == nil)
+        // The first one left; a second attaches.
+        status.read(debuggerAttached: false, guest: guest, memoryFitsGuest: false)
+        #expect(status.request(for: guest) == nil)
+        status.read(debuggerAttached: true, guest: guest, memoryFitsGuest: false)
+        #expect(status.request(for: guest) == .detach)
+    }
+
+    /// A launch that required the JIT and keeps the gadgets for an engine
+    /// setting, or runs where the JIT is not offered, says why it ran without.
+    @Test func aRequiredJitThatCannotRunSaysWhy() {
+        #expect(
+            status(.requireJitBeatenByGadgets).fallbackLogWhenNotUsed
+                == "Started without JIT: the launch keeps the gadget engine.")
+        var unavailable = JitStatus(available: false, policy: .requireJit)
+        unavailable.read(debuggerAttached: false, guest: guest, memoryFitsGuest: false)
+        #expect(unavailable.fallbackLogWhenNotUsed == "Started without JIT: this copy of Andarium cannot use it.")
+        // An ordinary launch says nothing where the JIT is not offered.
+        #expect(JitStatus(available: false).fallbackLogWhenNotUsed == nil)
     }
 
     @Test func aLaunchThatKeepsTheGadgetsTellsADebuggerToLeaveOnce() {
@@ -644,6 +701,101 @@ struct JitModelTests {
         #expect(model.jitStatus.state == .off)
     }
 
+    // MARK: Start and the debugger that comes and goes
+
+    /// The debugger attached while Home was open without a sign is asked when
+    /// the start is accepted, before the layout and the disk work that come
+    /// ahead of the runtime's own check can outlast it.
+    @Test func aStartAsksTheAttachedDebuggerWhenItIsAccepted() async {
+        let (model, driver) = model(attached: false)
+        model.refreshPlan()
+        model.prepareJitIfAttached(standard: standard)
+        await model.waitForJit()
+        #expect(driver.jitAsked.isEmpty)
+        // The helper attaches with no change of foreground, and Start is tapped.
+        driver.debuggerAttached = true
+        model.start(.normal)
+        await model.waitForJit()
+        #expect(driver.jitAsked.count == 1, "the start did not ask the attached debugger")
+        // The runtime's check later finds the memory prepared and asks nothing more.
+        let onJit = await model.startOnJit(standard)
+        #expect(onJit)
+        #expect(driver.jitAsked.count == 1)
+    }
+
+    /// A start that joined a request which ended because its debugger had gone
+    /// asks once more when another has attached meanwhile.
+    @Test func aDebuggerThatAttachedWhileTheAnswerWasOnItsWayIsAskedOnce() async {
+        let (model, driver) = model()
+        driver.jitAnswersFirst = [.noDebugger]
+        let onJit = await model.startOnJit(standard)
+        #expect(driver.jitAsked.count == 2, "the second debugger was never asked")
+        #expect(onJit)
+        #expect(model.jitStatus.state == .active)
+    }
+
+    @Test func noOtherDebuggerMeansNoSecondRequest() async {
+        let (model, driver) = model()
+        driver.jitAnswersFirst = [.noDebugger]
+        driver.onPrepareJit = { driver.debuggerAttached = false }
+        let onJit = await model.startOnJit(standard)
+        #expect(!onJit)
+        #expect(driver.jitAsked.count == 1)
+        #expect(model.jitStatus.state == .off)
+    }
+
+    @Test func theRetryIsOnceWhateverTheAnswersAre() async {
+        let (model, driver) = model()
+        driver.jitAnswer = .noDebugger
+        let onJit = await model.startOnJit(standard)
+        #expect(!onJit)
+        #expect(driver.jitAsked.count == 2)
+    }
+
+    // MARK: Where the JIT is not offered
+
+    @Test func whereTheJitIsNotOfferedTheAttachmentIsNeverRead() async {
+        let (model, driver) = model(available: false)
+        model.prepareJitIfAttached(standard: standard)
+        model.applicationActive = false
+        model.applicationActive = true
+        model.refreshJit()
+        _ = await model.startOnJit(standard)
+        #expect(driver.attachmentReads == 0, "the process was probed where the JIT is not offered")
+        #expect(driver.jitAsked.isEmpty)
+        // The counter counts where it is offered.
+        let (offered, offeredDriver) = self.model()
+        offered.applicationActive = false
+        offered.applicationActive = true
+        #expect(offeredDriver.attachmentReads > 0)
+    }
+
+    @Test func aLaunchThatRequiresTheJitWhereItIsNotOfferedLogsTheFallBackOnce() async {
+        let (model, _) = model(policy: .requireJit, available: false)
+        var lines: [String] = []
+        model.jitLog = { lines.append($0) }
+        let onJit = await model.startOnJit(standard)
+        #expect(!onJit)
+        #expect(lines == ["Started without JIT: this copy of Andarium cannot use it."])
+        // An ordinary launch says nothing there.
+        let (ordinary, _) = self.model(available: false)
+        var ordinaryLines: [String] = []
+        ordinary.jitLog = { ordinaryLines.append($0) }
+        _ = await ordinary.startOnJit(standard)
+        #expect(ordinaryLines.isEmpty)
+    }
+
+    @Test func aRequiredJitBeatenByTheGadgetsRunsThemAndSaysWhy() async {
+        let (model, driver) = model(policy: .requireJitBeatenByGadgets)
+        var lines: [String] = []
+        model.jitLog = { lines.append($0) }
+        let onJit = await model.startOnJit(standard)
+        #expect(!onJit)
+        #expect(lines == ["Started without JIT: the launch keeps the gadget engine."])
+        // The attached helper was told to leave, and nothing was prepared.
+        #expect(driver.jitAsked.map(\.wanted) == [false])
+    }
+
     @Test func aGuestChangedAfterThePreparationBootsOnGadgetsAndSaysToReopen() async {
         let (model, driver) = model()
         model.prepareJitIfAttached(standard: standard)
@@ -744,14 +896,20 @@ struct JitModelTests {
         #expect(driver.jitAsked.map(\.wanted) == [false])
         #expect(!driver.debuggerAttached)
         #expect(model.jitStatus.state == .off)
-        // A later start and later returns ask nothing more.
+        // A debugger that attaches later is another attachment, told to leave as
+        // the first was; a start and later returns then ask nothing more.
         driver.debuggerAttached = true
         model.applicationActive = false
         model.applicationActive = true
         await model.waitForJit()
+        #expect(driver.jitAsked.map(\.wanted) == [false, false])
+        #expect(!driver.debuggerAttached)
         let onJit = await model.startOnJit(standard)
         #expect(!onJit)
-        #expect(driver.jitAsked.count == 1)
+        model.applicationActive = false
+        model.applicationActive = true
+        await model.waitForJit()
+        #expect(driver.jitAsked.count == 2)
         #expect(model.jitStatus.state == .off)
     }
 

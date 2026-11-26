@@ -289,6 +289,9 @@ final class LiveRuntime: RuntimeDriver {
     var console: ConsoleSink?
     /// The debugger side of the JIT, as the launch's environment sets it.
     private let jitDebugger: JitDebugger
+    /// States the engine the launch decided to the runtime, which reads its own
+    /// engine selection when it boots; a test records it.
+    var statesEngine: (String) -> Void = { _ = setenv(JitLaunchPolicy.engineSetting, $0, 1) }
 
     init(
         model: AppModel, storage: TwoDiskStorage, marker: PauseMarker, keyStore: AdbKeyStore = AdbKeyStore(),
@@ -628,7 +631,7 @@ final class LiveRuntime: RuntimeDriver {
 
     /// Whether the guest boots on the JIT (`AppModel.startOnJit`).
     private func prepareJit(for run: PendingRun) async -> Bool {
-        guard let model, model.jitAvailable else { return false }
+        guard let model else { return false }
         return await model.startOnJit(
             JitShape(memoryMiB: run.guest.memoryMiB, processorCount: run.guest.cores))
     }
@@ -802,6 +805,10 @@ final class LiveRuntime: RuntimeDriver {
                 .write(to: sessionRecord.deletingLastPathComponent().appendingPathComponent(BugReportAttachments.startRecord))
         }
         print("Andarium: AOT \(extras.translatedLibraries.word.rawValue)")
+        // One decision for the engine: a launch that keeps the gadgets states
+        // them to the runtime as well, whatever its own engine setting says, so
+        // that the emulator is never asked for a JIT nothing prepared.
+        if let engine = model?.jit.policy.engineOverride { statesEngine(engine) }
         // The run occupies its thread for the guest's whole life and the GPU
         // service reaches the main queue while it starts, so it must not be
         // the main thread. It owns a thread outright rather than a place on

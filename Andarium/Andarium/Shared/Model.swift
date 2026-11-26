@@ -558,6 +558,8 @@ final class AppModel {
     /// The guest Create offers, which the memory is prepared for while there
     /// is none.
     @ObservationIgnored private var jitStandard: JitShape?
+    /// Where a start's line about the JIT goes (the console); a test records it.
+    @ObservationIgnored var jitLog: (String) -> Void = { print("Andarium: \($0)") }
     /// Whether the preview, which has no runtime, plays prepared memory that
     /// holds the guest.
     var previewJitFits = true
@@ -582,7 +584,10 @@ final class AppModel {
     /// Reads whether a debugger that serves the request is attached now. The
     /// preview and a test without a driver play one through `jit` itself.
     func refreshJit() {
-        if let driver { jit.debuggerAttached = driver.jitDebuggerAttached() }
+        // Where the JIT is not offered the attachment is never read: no probe
+        // reaches the process there.
+        guard jit.available, let driver else { return }
+        jit.debuggerAttached = driver.jitDebuggerAttached()
     }
     /// Asks the debugger attached to Andarium for what the JIT needs, as often
     /// as it is called and once for each answer that a retry could change: the
@@ -646,10 +651,20 @@ final class AppModel {
     /// under it. A start that cannot have the JIT runs on gadgets and never
     /// fails; a launch that required the JIT logs why.
     func startOnJit(_ shape: JitShape) async -> Bool {
-        guard jit.available else { return false }
-        if let work = askDebugger(for: shape) {
+        guard jit.available else {
+            // A launch that required the JIT says so where it is not offered.
+            if let line = jit.fallbackLogWhenNotUsed { jitLog(line) }
+            return false
+        }
+        // A request that ended because its debugger had gone leaves the memory
+        // unprepared, and another debugger may have attached while the answer
+        // was on its way: it is asked once more.
+        var retried = false
+        while let work = askDebugger(for: shape) {
             if case .preparing = jit.region { preparingJit = true }
             await work.value
+            guard !retried, jit.region == .unprepared else { break }
+            retried = true
         }
         preparingJit = false
         refreshJit()
@@ -660,9 +675,7 @@ final class AppModel {
             print("Andarium: JIT ready")
             return true
         }
-        if let line = status.fallbackLogWhenNotUsed {
-            print("Andarium: \(line)")
-        }
+        if let line = status.fallbackLogWhenNotUsed { jitLog(line) }
         return false
     }
     /// How the last run ended, for the screen that says so.
@@ -2248,6 +2261,12 @@ final class AppModel {
                     safeBootRun = nil
                     lastStartWasSafe = false
                 }
+                // The debugger attached now is asked for the JIT as the start is
+                // accepted: the layout and the disk work that come before the
+                // runtime's own check can outlast a debugger that the system
+                // ends after about a minute. The start joins this request
+                // (`startOnJit`).
+                askDebugger(for: JitShape(memoryMiB: begun.memoryMiB, processorCount: begun.cores))
                 driver.begin(guest: begun, mode: mode, kind: kind)
             }
         case .lowSpace: startBlocked = true
