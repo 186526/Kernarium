@@ -404,11 +404,15 @@ final class BackgroundController: BackgroundJobEnding, PictureInPictureEvents {
         }
     }
 
-    /// The Picture in Picture window is on screen.
-    func pictureInPictureDidStart() {
-        guard phase == .awaitingPictureInPicture else { return }
+    /// The Picture in Picture window is on screen. A window iOS shows after the
+    /// policy gave up waiting for it (the guest is quiesced) is not taken, and
+    /// the window closes.
+    @discardableResult
+    func pictureInPictureDidStart() -> Bool {
+        guard phase == .awaitingPictureInPicture else { return phase != .quiesced }
         endWait()
         keepGuestRunning()
+        return true
     }
 
     /// iOS would not show the window.

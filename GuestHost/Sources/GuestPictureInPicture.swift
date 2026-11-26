@@ -228,7 +228,11 @@ final class FrameMirror {
 /// screen, iOS would not show it, or the user closed it.
 @MainActor
 protocol PictureInPictureEvents: AnyObject {
-    func pictureInPictureDidStart()
+    /// The window is on screen. Returns whether the policy takes it: false
+    /// when the stay it was for has ended (iOS showed it after the policy gave
+    /// up waiting), and the window is closed.
+    @discardableResult
+    func pictureInPictureDidStart() -> Bool
     func pictureInPictureDidFailToStart()
     func pictureInPictureDidStop()
 }
@@ -281,16 +285,42 @@ final class GuestPictureInPicture: NSObject, PictureInPictureWindow {
     let layer = AVSampleBufferDisplayLayer()
     private var feed: (any PictureInPictureFeed)?
     private var pictureInPicture: AVPictureInPictureController?
-    private lazy var mirror = FrameMirror { [weak self] buffer in self?.show(buffer) }
+    private let registerSink: FrameMirror.Register?
+    private lazy var mirror: FrameMirror = {
+        let deliver: @MainActor (CVPixelBuffer) -> Void = { [weak self] buffer in self?.show(buffer) }
+        if let registerSink { return FrameMirror(deliver: deliver, register: registerSink) }
+        return FrameMirror(deliver: deliver)
+    }()
+    private let supported: () -> Bool
+    private let closeWindow: (AVPictureInPictureController) -> Void
     private var guestRunning = false
     private var starting = false
     private var format: CMVideoFormatDescription?
     private var formatSize = CMVideoDimensions(width: 0, height: 0)
     private var resignObserver: NSObjectProtocol?
     private var framesShown = 0
+    /// Whose callbacks are heard. A callback of the controller reaches the main
+    /// actor after the work that made it: the guest may have ended, and a
+    /// controller may have been made for the next. The run counts each change
+    /// of the guest's running, and the controller's number is the one in use;
+    /// a callback carries both from the delegate made for its controller
+    /// (`ControllerCallbacks`), and what belongs to another run is dropped.
+    private(set) var run = 0
+    private var controllerNumber = 0
+    private(set) var currentController: Int?
+    private var callbacks: ControllerCallbacks?
 
-    init(configuration: Configuration) {
+    /// The unit tests give the window a system and a runtime of their own.
+    init(
+        configuration: Configuration,
+        supported: @escaping () -> Bool = { AVPictureInPictureController.isPictureInPictureSupported() },
+        register: FrameMirror.Register? = nil,
+        closeWindow: @escaping (AVPictureInPictureController) -> Void = { $0.stopPictureInPicture() }
+    ) {
         self.configuration = configuration
+        self.supported = supported
+        self.closeWindow = closeWindow
+        registerSink = register
         super.init()
         layer.videoGravity = .resizeAspect
         layer.backgroundColor = UIColor.black.cgColor
@@ -318,13 +348,14 @@ final class GuestPictureInPicture: NSObject, PictureInPictureWindow {
     /// The guest started or ended. The mirror exists only for a run.
     func guestRunningChanged(_ running: Bool) {
         guestRunning = running
+        run += 1
         refresh()
     }
 
     /// Re-evaluates whether the window is wanted: the guest's choice can change
     /// while it runs, and so can what the runtime is able to do.
     func refresh() {
-        if guestRunning, wanted(), Self.isSupported {
+        if guestRunning, wanted(), supported() {
             prepareController()
             arm(rate: isActive ? Self.showing : Self.standby)
         } else {
@@ -353,7 +384,11 @@ final class GuestPictureInPicture: NSObject, PictureInPictureWindow {
         let created = AVPictureInPictureController(contentSource: source)
         created.canStartPictureInPictureAutomaticallyFromInline = true
         created.requiresLinearPlayback = true
-        created.delegate = self
+        controllerNumber += 1
+        currentController = controllerNumber
+        let heard = ControllerCallbacks(window: self, run: run, controller: controllerNumber)
+        callbacks = heard
+        created.delegate = heard
         pictureInPicture = created
         resignObserver = NotificationCenter.default.addObserver(
             forName: UIApplication.willResignActiveNotification,
@@ -421,6 +456,7 @@ final class GuestPictureInPicture: NSObject, PictureInPictureWindow {
         }
         if isActive { stop() }
         pictureInPicture = nil
+        currentController = nil
         starting = false
     }
 
@@ -504,50 +540,64 @@ extension GuestPictureInPicture:
     }
 }
 
-extension GuestPictureInPicture: AVPictureInPictureControllerDelegate {
-    nonisolated func pictureInPictureControllerWillStartPictureInPicture(
+/// What one controller's delegate tells the window. It is made with the
+/// controller and carries the run and the controller it was made for, so that
+/// work that reaches the main actor after the controller was let go of, or
+/// after the guest it was made for ended, is told apart from the window that
+/// stands.
+private final class ControllerCallbacks: NSObject, AVPictureInPictureControllerDelegate {
+    private weak var window: GuestPictureInPicture?
+    private let run: Int
+    private let controller: Int
+    private let logPrefix: String
+
+    @MainActor
+    init(window: GuestPictureInPicture, run: Int, controller: Int) {
+        self.window = window
+        self.run = run
+        self.controller = controller
+        logPrefix = window.configuration.logPrefix
+    }
+
+    func pictureInPictureControllerWillStartPictureInPicture(
         _ pictureInPictureController: AVPictureInPictureController
     ) {
-        print("\(configuration.logPrefix)picture in picture will start")
-        Task { @MainActor [self] in
-            starting = true
+        print("\(logPrefix)picture in picture will start")
+        Task { @MainActor [window, run, controller] in
+            window?.willStart(run: run, controller: controller)
         }
     }
 
-    nonisolated func pictureInPictureControllerDidStartPictureInPicture(
+    func pictureInPictureControllerDidStartPictureInPicture(
         _ pictureInPictureController: AVPictureInPictureController
     ) {
-        print("\(configuration.logPrefix)picture in picture started")
-        Task { @MainActor [self] in
-            starting = false
-            arm(rate: Self.showing)
-            events?.pictureInPictureDidStart()
+        print("\(logPrefix)picture in picture started")
+        nonisolated(unsafe) let started = pictureInPictureController
+        Task { @MainActor [window, run, controller] in
+            window?.didStart(started, run: run, controller: controller)
         }
     }
 
-    nonisolated func pictureInPictureController(
+    func pictureInPictureController(
         _ pictureInPictureController: AVPictureInPictureController,
         failedToStartPictureInPictureWithError error: any Error
     ) {
-        print("\(configuration.logPrefix)picture in picture failed to start: \(error)")
-        Task { @MainActor [self] in
-            starting = false
-            events?.pictureInPictureDidFailToStart()
+        print("\(logPrefix)picture in picture failed to start: \(error)")
+        Task { @MainActor [window, run, controller] in
+            window?.didFailToStart(run: run, controller: controller)
         }
     }
 
-    nonisolated func pictureInPictureControllerDidStopPictureInPicture(
+    func pictureInPictureControllerDidStopPictureInPicture(
         _ pictureInPictureController: AVPictureInPictureController
     ) {
-        print("\(configuration.logPrefix)picture in picture stopped")
-        Task { @MainActor [self] in
-            starting = false
-            arm(rate: Self.standby)
-            events?.pictureInPictureDidStop()
+        print("\(logPrefix)picture in picture stopped")
+        Task { @MainActor [window, run, controller] in
+            window?.didStop(run: run, controller: controller)
         }
     }
 
-    nonisolated func pictureInPictureController(
+    func pictureInPictureController(
         _ pictureInPictureController: AVPictureInPictureController,
         restoreUserInterfaceForPictureInPictureStopWithCompletionHandler
             completionHandler: @escaping @Sendable (Bool) -> Void
@@ -555,6 +605,54 @@ extension GuestPictureInPicture: AVPictureInPictureControllerDelegate {
         // Tapping the window brings the app forward, which is all there is
         // to restore.
         completionHandler(true)
+    }
+}
+
+/// What a controller's callbacks do, once they are on the main actor. A
+/// callback of an earlier run is dropped whole: the guest it was for is gone,
+/// and the window of the guest that runs now is none of its business. A
+/// callback of a controller this run let go of changes nothing of the window
+/// that stands, but a stop is still the policy's to hear (the window it kept
+/// was closed under it), and a start is closed.
+extension GuestPictureInPicture {
+    func willStart(run: Int, controller: Int) {
+        guard run == self.run, controller == currentController else { return }
+        starting = true
+    }
+
+    func didStart(_ shown: AVPictureInPictureController, run: Int, controller: Int) {
+        // A window of a guest that is gone, or of a controller that was let go
+        // of, shows nothing that runs.
+        guard run == self.run, controller == currentController else {
+            closeWindow(shown)
+            return
+        }
+        starting = false
+        // iOS showed the window after the policy gave up waiting for it: the
+        // guest is paused, and the window would show a frozen picture.
+        guard events?.pictureInPictureDidStart() ?? true else {
+            closeWindow(shown)
+            return
+        }
+        arm(rate: Self.showing)
+    }
+
+    func didFailToStart(run: Int, controller: Int) {
+        guard run == self.run, controller == currentController else { return }
+        starting = false
+        events?.pictureInPictureDidFailToStart()
+    }
+
+    func didStop(run: Int, controller: Int) {
+        guard run == self.run else { return }
+        if controller == currentController {
+            starting = false
+            // The mirror goes back to the slow trickle only for a guest that
+            // still runs and still wants the window: after the run's end the
+            // sink is not registered again.
+            if guestRunning, wanted() { arm(rate: Self.standby) }
+        }
+        events?.pictureInPictureDidStop()
     }
 }
 

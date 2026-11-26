@@ -103,7 +103,13 @@ final class LiveBackground: BackgroundJobEnding, PictureInPictureEvents {
 
     // MARK: What the window and the task tell the policy
 
-    func pictureInPictureDidStart() { pause?.windowDidStart() }
+    /// A window iOS shows after the policy paused the guest behind the edge
+    /// (it did not show in time) is not taken, and the window closes.
+    @discardableResult
+    func pictureInPictureDidStart() -> Bool {
+        pause?.windowDidStart()
+        return pause?.phase != .paused
+    }
     func pictureInPictureDidFailToStart() { pause?.windowDidFailToStart() }
     func pictureInPictureDidStop() { pause?.windowDidStop() }
     func jobDidEnd() { pause?.jobDidEnd() }
