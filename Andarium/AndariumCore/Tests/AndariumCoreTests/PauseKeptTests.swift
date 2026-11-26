@@ -22,6 +22,8 @@ private final class KeptPauseFake: PauseEffects {
     var flushDeadlines: [DispatchTime?] = []
     var pendingResume: (@MainActor () -> Void)?
     var resumesAtOnce = false
+    /// What the write-back does to the clock while it waits.
+    var onFlush: (@MainActor () -> Void)?
 
     init(_ log: Log) { self.log = log }
 
@@ -30,6 +32,7 @@ private final class KeptPauseFake: PauseEffects {
     func flushGuest(until deadline: DispatchTime?) {
         log.calls.append(deadline == nil ? "flush" : "flush-wait")
         flushDeadlines.append(deadline)
+        onFlush?()
     }
     func quiesceGuest(reason: String, until deadline: DispatchTime?) {
         log.calls.append("quiesce(\(reason),\(deadline == nil ? "nowait" : "wait"))")
@@ -197,10 +200,11 @@ struct PauseKeptWindowTests {
     @Test func theEdgeHoldsTheGPUWritesBackAndWaitsForTheWindow() throws {
         let rig = try Rig.pictureInPicture()
         rig.controller.didEnterBackground()
-        // The microphone closes, the sink keeps the session, the GPU is held,
-        // the storage is written back inside the edge's budget, and iOS has
-        // the process held until it shows the window. Android's screen stays on.
-        #expect(rig.calls == ["mic(closed)", "audio(media)", "hold", "flush-wait", "task:picture-in-picture"])
+        // The microphone closes, the sink keeps the session, iOS has the
+        // process held until it shows the window (and the wait for the window
+        // starts), the GPU is held, and the storage is written back inside the
+        // edge's budget. Android's screen stays on.
+        #expect(rig.calls == ["mic(closed)", "audio(media)", "task:picture-in-picture", "hold", "flush-wait"])
         #expect(rig.controller.phase == .pictureInPicture)
         #expect(rig.controller.keepsGuestRunning)
         #expect(rig.markerArmed)
@@ -247,6 +251,20 @@ struct PauseKeptWindowTests {
         #expect(rig.controller.phase == .paused)
         #expect(rig.clock.isPaused)
         #expect(rig.timers.pending == 0)
+    }
+
+    @Test func theWaitForTheWindowCountsFromTheLeaveNotFromTheEndOfTheWriteBack() throws {
+        let rig = try Rig.pictureInPicture()
+        // The write-back takes two seconds of the edge's own budget.
+        rig.effects.onFlush = { [timers = rig.timers] in timers.advance(by: 2) }
+        rig.controller.didEnterBackground()
+        rig.clearCalls()
+        rig.timers.advance(by: BackgroundMediaMachine.windowStartBudget - 2 - 0.5)
+        #expect(rig.controller.phase == .pictureInPicture)
+        rig.timers.advance(by: 1)
+        // Three seconds after the leave, and not five.
+        #expect(rig.calls.contains("quiesce(picture in picture did not start,wait)"))
+        #expect(rig.controller.phase == .paused)
     }
 
     @Test func aWindowThatIosRefusesPausesTheGuestAtOnce() throws {

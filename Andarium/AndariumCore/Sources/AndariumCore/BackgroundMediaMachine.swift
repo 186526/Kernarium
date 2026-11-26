@@ -1109,17 +1109,23 @@ struct BackgroundMediaMachine {
     /// is up already. Android's screen stays on: it is what the window shows.
     private mutating func enterWindow(resuming: Int, gpuAlreadyHeld: Bool) {
         emitAudio(.media)
+        // The wait for the window counts from the leave: the hold and the
+        // write-back take their time inside it, and a window that iOS shows is
+        // shown whatever the edge's own work took.
+        let waits = env.window != .active
+        if waits {
+            beginAssertion(.window)
+            armTimer(.windowStart, after: Self.windowStartBudget)
+        }
         if !gpuAlreadyHeld { out.append(.holdGPU) }
         out.append(.flush(wait: true))
         setMarker(true)
-        if env.window == .active {
+        if waits {
+            run = .backgroundKept(.awaitingWindow, resuming: resuming)
+        } else {
             out.append(.releaseGPU)
             applyMeasures()
             run = .backgroundKept(.window, resuming: resuming)
-        } else {
-            beginAssertion(.window)
-            armTimer(.windowStart, after: Self.windowStartBudget)
-            run = .backgroundKept(.awaitingWindow, resuming: resuming)
         }
     }
 
