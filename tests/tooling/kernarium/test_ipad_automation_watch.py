@@ -4435,6 +4435,72 @@ class StartTests(unittest.TestCase):
         self.assertFalse(watching())
 
 
+class StartingWatchTests(unittest.TestCase):
+    """The processes that run `watch` for a device and hold no lock."""
+
+    def setUp(self) -> None:
+        self.options = automation.parse(
+            ["--device", "dev-1", "--state-dir", "/state", "watch", "--hours", "3"])
+        self.began = time.strftime("%a %b %d %H:%M:%S %Y", time.localtime(time.time() - 100))
+        self.holder: int | None = None
+        self.rows: list = []
+
+    def scan(self) -> list:
+        with mock.patch.object(automation, "watcher_pid", lambda options: self.holder), \
+                mock.patch.object(automation, "process_table", lambda: self.rows), \
+                mock.patch.object(automation, "process_instance",
+                                  lambda pid: (self.began, "")):
+            return automation.starting_watches(self.options)
+
+    @staticmethod
+    def row(pid: int, command: str, stat: str = "S") -> tuple:
+        return (pid, pid, stat, command)
+
+    def test_a_watch_process_for_this_device_and_state_directory_is_listed_with_its_age(self) -> None:
+        script = f"/x/{SCRIPT.name}"
+        self.rows = [
+            self.row(11, f"python3 {script} --device dev-1 --state-dir /state watch --hours 3"),
+            self.row(12, f"python3 {script} --device dev-1 --state-dir /state status"),
+            self.row(13, f"python3 {script} --device dev-2 --state-dir /state watch"),
+            self.row(14, f"python3 {script} --device dev-1 --state-dir /other watch"),
+            self.row(15, "python3 /x/other.py --device dev-1 --state-dir /state watch"),
+            self.row(16, f"python3 {script} --device dev-1 --state-dir /state watch", "Z"),
+            self.row(17, f"python3 {script} --device dev-1 watch"),
+        ]
+        found = self.scan()
+        self.assertEqual([item["pid"] for item in found], [11])
+        self.assertAlmostEqual(found[0]["age_s"], 100, delta=5)
+
+    def test_the_process_that_holds_the_lock_and_the_caller_are_not_starting(self) -> None:
+        script = f"/x/{SCRIPT.name}"
+        self.holder = 21
+        self.rows = [
+            self.row(21, f"python3 {script} --device dev-1 --state-dir /state watch"),
+            self.row(os.getpid(), f"python3 {script} --device dev-1 --state-dir /state watch"),
+        ]
+        self.assertEqual(self.scan(), [])
+
+    def test_a_start_is_called_late_after_a_minute_and_not_before(self) -> None:
+        script = f"/x/{SCRIPT.name}"
+        self.rows = [self.row(
+            31, f"python3 {script} --device dev-1 --state-dir /state watch")]
+        with tempfile.TemporaryDirectory() as state:
+            options = automation.parse(["--device", "dev-1", "--state-dir", state,
+                                        "watch", "--hours", "3"])
+            self.rows = [self.row(
+                31, f"python3 {script} --device dev-1 --state-dir {state} watch")]
+            for age, late in ((30, False), (61, True)):
+                self.began = time.strftime("%a %b %d %H:%M:%S %Y",
+                                           time.localtime(time.time() - age))
+                with mock.patch.object(automation, "process_table", lambda: self.rows), \
+                        mock.patch.object(automation, "process_instance",
+                                          lambda pid: (self.began, "")):
+                    summary = automation.watch_summary(options)
+                self.assertEqual("starting" in summary, late, summary)
+                self.assertEqual("not_started" in summary, late, summary)
+                self.assertFalse(summary["running"])
+
+
 class SafeOpenTests(unittest.TestCase):
     """An open that cannot wait for ever: a path another process replaced with
     a FIFO or a link is not opened."""

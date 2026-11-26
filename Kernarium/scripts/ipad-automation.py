@@ -169,6 +169,9 @@ that is bounded and long (the device's report preflight, ending a host) says in
 `quiet_until` how long it may be quiet. A running watch whose stamp is more than
 120 s older than that is stuck: `status` shows `stuck` with a sentence and the
 age, and a command goes to the host without waiting for it (one line says so).
+A `watch` process for the device that holds no lock a minute after it started
+is `starting` in `status` (its pid and age, and `not_started` says what it
+waits in); there is no watch then, and a command does not wait for one.
 The watch's own watchdog, a thread, works with the loop blocked in a system
 call, and starts before the watch opens its lock (a start that stalls there is
 as stuck as a loop): a loop that has not turned for 10 minutes dumps the stacks
@@ -327,6 +330,9 @@ SEND_LIVENESS_EVERY = 10
 # turn for WATCH_STOP_GRACE exits at once.
 WATCH_TURN_EVERY = 10
 WATCH_STUCK_AGE = 120
+# A watch process that holds no lock this long after it started is "not
+# started" in `status` (taking the lock is the first file it opens).
+WATCH_START_LATE = 60
 WATCH_LOOP_STUCK = 600
 WATCH_DOG_POLL = 5
 WATCH_MAX_REEXECS = 3
@@ -1192,6 +1198,17 @@ def watch_summary(options):
     summary = {"running": pid is not None}
     if pid:
         summary["pid"] = pid
+    else:
+        late = [item for item in starting_watches(options)
+                if item["age_s"] >= WATCH_START_LATE]
+        if late:
+            summary["starting"] = late
+            summary["not_started"] = (
+                f"a watch process (pid {late[0]['pid']}, started "
+                f"{late[0]['age_s']:.0f} s ago) holds no lock: it waits in a file "
+                "open that does not return (a permission prompt nobody answered "
+                "for a removable volume, or a stalled volume); there is no watch "
+                "and commands go to the host without one")
     state = record.get("state")
     if state:
         summary["state"] = state
@@ -1225,6 +1242,46 @@ def watch_summary(options):
             f"({latch.get('kind')}): no watch starts a host until `start` "
             "serves with the owner at the device")
     return summary
+
+
+def default_state_dir():
+    return os.environ.get("KERNARIUM_AUTOMATION_STATE_DIR",
+                          str(CHECKOUT / ".build/kernarium-automation"))
+
+
+def starting_watches(options):
+    """The processes running `watch` for this device and state directory that
+    hold no lock, as [{"pid", "age_s"}], oldest first: a watch that cannot
+    take its lock leaves no file anywhere, only a process. Best effort: the
+    process table's command line, split on blanks."""
+    holder = watcher_pid(options)
+    wanted = os.path.expanduser(str(options.state_dir))
+    found = []
+    for pid, _group, stat, command in process_table() or []:
+        words = command.split()
+        if (stat.startswith("Z") or pid in (os.getpid(), holder)
+                or "watch" not in words
+                or not any(word.endswith(SCRIPT.name) for word in words)):
+            continue
+        values = {words[i]: words[i + 1] for i in range(len(words) - 1)
+                  if words[i] in ("--device", "--state-dir")}
+        if (values.get("--device") != options.device
+                or os.path.expanduser(
+                    values.get("--state-dir", default_state_dir())) != wanted):
+            continue
+        instance = process_instance(pid)
+        try:
+            began = calendar_start(instance[0]) if instance else None
+        except ValueError:
+            began = None
+        if began is not None:
+            found.append({"pid": pid, "age_s": round(max(0.0, time.time() - began), 1)})
+    return sorted(found, key=lambda item: -item["age_s"])
+
+
+def calendar_start(lstart):
+    """The epoch time of a `ps` start time ("Fri Nov 27 04:55:15 2026")."""
+    return time.mktime(time.strptime(lstart.strip(), "%a %b %d %H:%M:%S %Y"))
 
 
 def watch_stuck(record, now):
@@ -3899,8 +3956,7 @@ def parse(argv):
     parser.add_argument("--runner", default=RUNNER, help=argparse.SUPPRESS)
     parser.add_argument("--bundle", default=KERNARIUM,
                         help=f"application a command acts on (default: {KERNARIUM})")
-    parser.add_argument("--state-dir", default=os.environ.get(
-        "KERNARIUM_AUTOMATION_STATE_DIR", str(CHECKOUT / ".build/kernarium-automation")),
+    parser.add_argument("--state-dir", default=default_state_dir(),
         help="where `start` keeps the host's xcodebuild log, result bundle "
                              "and supervisor pid")
     parser.add_argument("--derived-data", default=str(CHECKOUT / ".build/kernarium-automation/derived"),

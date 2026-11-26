@@ -808,6 +808,36 @@ class StuckWatchProcessTests(ProcessTestCase):
         self.assertEqual(child.wait(timeout=30), 0, self.text(child))
         self.assertTrue(self.device.serving(nonce))
 
+    def test_a_start_blocked_taking_the_lock_is_seen_in_status(self) -> None:
+        # Rule: a watch that cannot take its lock leaves no file, only a
+        # process: `status` names it, with its age, once it has held no lock
+        # for a minute, and says that commands go on without a watch.
+        started = self.run_script("start", "--hours", "3", "--wait", "60",
+                                  *self.reports())
+        self.assertEqual(started.returncode, 0, started.stderr)
+        flag = Path(self.helpers.name) / "startblock"
+        flag.write_text("")
+        child = self.spawn_wrapped(
+            {"WATCH_LOOP_STUCK": 600, "WATCH_DOG_POLL": 0.2}, "watch", "--hours", "3",
+            *self.reports(), WATCH_BLOCK_START=str(flag))
+        self.device.wait(lambda: Path(f"{flag}.reached").exists(), 30,
+                         "the start is blocked taking the lock")
+        _, plain = self.status()
+        self.assertFalse(plain["watch"]["running"])
+        self.assertNotIn("starting", plain["watch"])
+        done = self.run_wrapped({"WATCH_START_LATE": 0}, "status")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        summary = json.loads(done.stdout)["watch"]
+        self.assertFalse(summary["running"])
+        self.assertEqual([item["pid"] for item in summary["starting"]], [child.pid])
+        self.assertGreaterEqual(summary["starting"][0]["age_s"], 0)
+        self.assertIn(f"pid {child.pid}", summary["not_started"])
+        self.assertIn("commands go to the host without one", summary["not_started"])
+        child.kill()
+        child.wait(timeout=30)
+        gone = json.loads(self.run_wrapped({"WATCH_START_LATE": 0}, "status").stdout)
+        self.assertNotIn("starting", gone["watch"])
+
     def test_the_fourth_stuck_loop_in_an_hour_ends_the_watch(self) -> None:
         # Rule: after 3 starts again in an hour the watch exits instead, with
         # its own status, and leaves the host alone.
