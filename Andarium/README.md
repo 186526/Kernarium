@@ -788,7 +788,12 @@ address space holds, so this is a fallback.
   identifier, which `BGTaskSchedulerPermittedIdentifiers` in `Config/Info.plist`
   permits. In all three running modes the microphone stays closed in the
   background, a call pauses the guest, and the Now Playing passthrough stays;
-  the mode is read at each edge, so a change applies at the next. The `audio`
+  a call that has not ended, a Pause that Android has not obeyed and a route
+  lost that nothing could end at the edge pause the guest instead of keeping it
+  for a window or a task. A Play from the Lock Screen wakes a guest paused
+  behind the edge in the media mode only: in Picture in Picture and Keep
+  running a paused guest stays paused, and the commands reach Android while it
+  is kept. The mode is read at each edge, so a change applies at the next. The `audio`
   background mode of `Config/Info.plist` and the continued task are what keep the
   process running. The
   output's state comes from the runtime's audio-activity query, and iOS's

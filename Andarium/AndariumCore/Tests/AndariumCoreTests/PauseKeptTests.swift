@@ -814,6 +814,36 @@ struct PauseKeptStandingTests {
     }
 }
 
+/// Only the media mode wakes a guest paused behind the edge for a Play from the
+/// Lock Screen: the other two keep a guest for a window or a task of their own,
+/// and a guest they did not keep stays paused.
+@MainActor
+struct PauseKeptRemotePlayTests {
+    private static let modes: [BackgroundMode] = [.pictureInPicture, .keepRunning]
+
+    @Test func aLockScreenPlayDoesNotWakeAGuestPausedInPictureInPictureOrKeepRunning() throws {
+        for mode in Self.modes {
+            let rig = try Rig(mode: mode)
+            rig.play()
+            // No window and no task at the edge: the guest is paused, and the
+            // card of the session that played is still kept.
+            rig.settings.window = .none
+            rig.settings.jobActive = false
+            rig.controller.didEnterBackground()
+            #expect(rig.controller.phase == .paused)
+            #expect(rig.controller.mediaState.cardIsKept(at: rig.timers.now), "\(mode)")
+            rig.clearCalls()
+            rig.controller.remoteCommand(.play)
+            rig.controller.remoteCommand(.togglePlayPause)
+            // Only the media mode wakes a paused guest for a Play: here nothing
+            // is resumed, nothing is asked of Android, and the guest stays paused.
+            #expect(rig.calls.isEmpty, "\(mode): \(rig.calls)")
+            #expect(rig.controller.phase == .paused)
+            #expect(rig.effects.pendingResume == nil)
+        }
+    }
+}
+
 // MARK: A bounded walk
 
 /// A small generator with a fixed sequence for a seed.
