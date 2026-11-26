@@ -460,6 +460,80 @@ struct MediaBridgeAdbTests {
         #expect(try await client.read().outcome == .session(nil))
     }
 
+    // MARK: The time of a message is the time it was received
+
+    @Test func theTimeOfAMessageIsTakenBeforeItsAcknowledgementGoesOut() throws {
+        // The host's answer to each message (an acknowledgement, the reply to a close) takes 1.5 s
+        // of the dial's time. The time of the message is when it came, before that.
+        let dial = Dial()
+        let go = DispatchSemaphore(value: 0)
+        let close = DispatchSemaphore(value: 0)
+        let adbd = FakeAdbd(services: [Self.service: { stream in
+            _ = go.wait(timeout: .now() + 10)
+            try stream.send(ShellPacket(id: ShellPacket.stdout, data: MediaBridgeGuestFrames.hello()).encoded())
+            _ = close.wait(timeout: .now() + 10)
+            try stream.close()
+        }])
+        let transport = SendHook(adbd.client)
+        defer { transport.shutdown(); adbd.shutdown() }
+        let connection = AdbConnection(transport: transport)
+        try connection.handshake(signer: nil)
+        let shell = try AdbInteractiveShell(connection: connection, command: MediaBridgeProtocol.startCommand())
+        transport.onSend { command in
+            if command == AdbWire.okay || command == AdbWire.close { dial.advance(by: 1.5) }
+        }
+        dial.set(19)
+        go.signal()
+        let first = try shell.readStdout(stamp: { dial.value })
+        #expect(first.data == MediaBridgeGuestFrames.hello())
+        #expect(first.receivedAt == 19, "the message came at 19 s and was stamped \(first.receivedAt)")
+        dial.set(30)
+        close.signal()
+        let end = try shell.readStdout(stamp: { dial.value })
+        #expect(end.data == nil)
+        #expect(end.receivedAt == 30, "the close came at 30 s and was stamped \(end.receivedAt)")
+    }
+
+    @Test func aFramesTimeRunsFromTheMessageThatCarriedItsBytesWhateverTheHostDidFirst() async throws {
+        // One message carries a whole NOW and the first bytes of the next. The host's acknowledgement
+        // of it goes out slowly (20 s of the guest's time); the rest of the second NOW is received
+        // 55.5 s after its first bytes, with 50 s allowed.
+        let timers = ManualMediaTimers()
+        var second = MediaBridgeNowWire()
+        second.serial = 1
+        second.title = Array("Second".utf8)
+        let first = ShellPacket(id: ShellPacket.stdout, data: MediaBridgeNowWire().frame()).encoded()
+        let next = ShellPacket(id: ShellPacket.stdout, data: second.frame()).encoded()
+        let go = DispatchSemaphore(value: 0)
+        let adbd = FakeAdbd(services: [Self.service: { stream in
+            try stream.send(ShellPacket(id: ShellPacket.stdout, data: MediaBridgeGuestFrames.hello()).encoded())
+            try stream.send(first + next.prefix(5 + 9))
+            _ = go.wait(timeout: .now() + 10)
+            try stream.send(Data(next.dropFirst(5 + 9)))
+            _ = try? stream.receive()
+        }])
+        let transport = SendHook(adbd.client)
+        let acknowledgements = Counter()
+        transport.onSend { command in
+            if command == AdbWire.okay, acknowledgements.bump() == 2 { timers.advance(by: 20) }
+        }
+        var limits = MediaBridgeLimits()
+        limits.frameIdle = 50
+        limits.frameTotal = 100
+        let client = MediaBridgeClient(
+            link: AdbMediaBridgeLink(connector: ScriptedConnector(transport: { transport }), signer: nil, clock: GuestRunClock()),
+            timers: timers, limits: limits)
+        defer { client.reset(); transport.shutdown(); adbd.shutdown() }
+        let changes = Counter()
+        client.observe { changes.add() }
+        _ = try await client.read()
+        #expect(await waitUntil { changes.count >= 1 })
+        timers.advance(by: 35.5)
+        go.signal()
+        #expect(await waitUntil { client.lastViolationSeen != nil }, "the rest of the frame was taken")
+        #expect(client.lastViolationSeen == .stalled)
+    }
+
     @Test func tooMuchStandardErrorOverAdbIsAViolation() async throws {
         let (client, adbd) = client { stream in
             try stream.send(ShellPacket(id: ShellPacket.stdout, data: MediaBridgeGuestFrames.hello()).encoded())
@@ -650,6 +724,8 @@ struct MediaBridgeAdbTests {
         private var n = 0
         var count: Int { lock.withLock { n } }
         func add() { lock.withLock { n += 1 } }
+        /// Counts one and says which one it was.
+        func bump() -> Int { lock.withLock { n += 1; return n } }
     }
 
     @Test func aDeadlineHasOneOwnerAtTheBoundary() async throws {
@@ -894,6 +970,39 @@ private final class OkayWatcher: AdbTransport, @unchecked Sendable {
 
     func writeAll(_ data: Data) throws { try inner.writeAll(data) }
     func shutdown() { inner.shutdown() }
+}
+
+/// A transport that runs something when the host is about to send a message, with the message's
+/// command: the time the host's own answer takes.
+private final class SendHook: AdbTransport, @unchecked Sendable {
+    private let inner: any AdbTransport
+    private let lock = NSLock()
+    private var hook: (@Sendable (UInt32) -> Void)?
+
+    init(_ inner: any AdbTransport) { self.inner = inner }
+
+    func onSend(_ hook: @escaping @Sendable (UInt32) -> Void) { lock.withLock { self.hook = hook } }
+
+    func readExactly(_ count: Int) throws -> Data { try inner.readExactly(count) }
+
+    func writeAll(_ data: Data) throws {
+        if data.count >= AdbWire.headerSize, let header = try? AdbMessage.Header(Data(data.prefix(AdbWire.headerSize))) {
+            let run = lock.withLock { hook }
+            run?(header.command)
+        }
+        try inner.writeAll(data)
+    }
+
+    func shutdown() { inner.shutdown() }
+}
+
+/// A clock a test moves.
+private final class Dial: @unchecked Sendable {
+    private let lock = NSLock()
+    private var now = 0.0
+    var value: Double { lock.withLock { now } }
+    func set(_ time: Double) { lock.withLock { now = time } }
+    func advance(by seconds: Double) { lock.withLock { now += seconds } }
 }
 
 /// A clock that is a second later every time it is read.

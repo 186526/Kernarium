@@ -265,8 +265,9 @@ public enum MediaBridgeGolden {
 /// A tool's stream that a test writes into and reads from.
 public final class ScriptedMediaPipe: MediaBridgePipe, @unchecked Sendable {
     private let condition = NSCondition()
-    private var queue: [Data] = []
+    private var queue: [(data: Data, receivedAt: Double?)] = []
     private var outputEnded = false
+    private var endReceivedAt: Double?
     private var closed = false
     private var failure: Error?
     private var limitLog: [Duration?] = []
@@ -289,17 +290,23 @@ public final class ScriptedMediaPipe: MediaBridgePipe, @unchecked Sendable {
 
     public init() {}
 
-    public func feed(_ data: Data) {
+    /// Bytes the tool wrote. `receivedAt` is the time the pipe says it took them (on the client's
+    /// clock), which a test sets when the read that gives them is to come at another time, as a
+    /// real one does when the host is kept busy between taking a message and handing it on; with
+    /// none, they are stamped when they are read.
+    public func feed(_ data: Data, receivedAt: Double? = nil) {
         condition.withLock {
-            queue.append(data)
+            queue.append((data, receivedAt))
             condition.broadcast()
         }
     }
 
-    /// The tool ends its output: a read returns nil once what was fed is read.
-    public func endOutput() {
+    /// The tool ends its output: a read returns nil once what was fed is read. `receivedAt` is
+    /// the time of the end, as for `feed`.
+    public func endOutput(receivedAt: Double? = nil) {
         condition.withLock {
             outputEnded = true
+            endReceivedAt = receivedAt
             condition.broadcast()
         }
     }
@@ -325,7 +332,11 @@ public final class ScriptedMediaPipe: MediaBridgePipe, @unchecked Sendable {
     }
 
     public func read(limit: Duration?) throws -> Data? {
-        try condition.withLock {
+        try read(limit: limit, stamp: { 0 }).data
+    }
+
+    public func read(limit: Duration?, stamp: () -> Double) throws -> MediaBridgeChunk {
+        let taken: (data: Data?, receivedAt: Double?) = try condition.withLock {
             limitLog.append(limit)
             reads += 1
             // A bound of the test's own, so a client that waits for ever fails
@@ -334,12 +345,14 @@ public final class ScriptedMediaPipe: MediaBridgePipe, @unchecked Sendable {
             while queue.isEmpty {
                 if closed { throw AdbError.guestGone }
                 if let failure { throw failure }
-                if outputEnded { return nil }
+                if outputEnded { return (nil, endReceivedAt) }
                 if timeouts, limit != nil { throw MediaBridgePipeError.timedOut }
                 guard condition.wait(until: deadline) else { throw AdbError.timedOut }
             }
-            return queue.removeFirst()
+            let first = queue.removeFirst()
+            return (first.data, first.receivedAt)
         }
+        return MediaBridgeChunk(data: taken.data, receivedAt: taken.receivedAt ?? stamp())
     }
 
     /// The writes wait here, as a real shell's wait for the acknowledgement of

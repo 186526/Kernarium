@@ -1058,6 +1058,77 @@ struct MediaBridgeClientTests {
         client.reset()
     }
 
+    // MARK: The time of a message is the time it was received
+
+    // A message is received by the pipe, which then answers it (an acknowledgement is sent for
+    // every message) before it hands the bytes on. What the host did between taking the message and
+    // handing it on is the host's own time, and the peer's frames, its HELLO and the end of its
+    // stream are timed by when the peer's message came. `receivedAt` is the pipe's own stamp.
+
+    @Test func aFramesIdleTimeRunsFromTheMessageThatCarriedItsBytesWhateverTheHostDidBeforeHandingThemOn() async throws {
+        let rig = Rig()
+        _ = try await rig.client.read()
+        rig.pipe.feed(MediaBridgeGuestFrames.hello())
+        #expect(await waitFor { rig.client.isLive })
+        let second = MediaBridgeGuestFrames.now(playing(serial: 1, title: "Late"))
+        let start = rig.timers.now()
+        // The first bytes of a frame were received at `start`; the host held the message for 4 s
+        // (an acknowledgement that went out slowly) before the pipe handed them on.
+        rig.timers.advance(by: 4)
+        rig.pipe.feed(Data(second.prefix(4)), receivedAt: start)
+        #expect(await waitFor { rig.pipe.readCount >= 3 })
+        // The rest was received 5.5 s after those bytes, with 5 s allowed.
+        rig.timers.advance(by: 1.5)
+        rig.pipe.feed(Data(second.dropFirst(4)), receivedAt: start + 5.5)
+        #expect(await waitFor { rig.client.lastViolationSeen != nil })
+        #expect(rig.client.lastViolationSeen == .stalled)
+        rig.client.reset()
+    }
+
+    @Test func aHelloReceivedInTimeIsNotLateBecauseTheHostGotToItLater() async throws {
+        let rig = Rig()
+        _ = try await rig.client.read()
+        let start = rig.timers.now()
+        #expect(await waitFor { rig.pipe.readCount >= 1 })
+        // HELLO was received at 19 s, with 20 allowed; its acknowledgement was done at 20.5.
+        rig.timers.advance(by: 20.5)
+        rig.pipe.feed(MediaBridgeGuestFrames.hello(), receivedAt: start + 19)
+        #expect(await waitFor { rig.client.isLive || rig.client.lastViolationSeen != nil })
+        #expect(rig.client.lastViolationSeen == nil, "a HELLO received at 19 s was judged late")
+        #expect(rig.client.isLive)
+        rig.client.reset()
+    }
+
+    @Test func aStreamIsAsOldAsItsHelloWasWhenItCameAndNotWhenTheHostGotToIt() async throws {
+        let rig = Rig()
+        _ = try await rig.client.read()
+        let start = rig.timers.now()
+        // HELLO was received at 0 and its acknowledgement was done at 1.5; the stream is closed at 10.5.
+        rig.timers.advance(by: 1.5)
+        rig.pipe.feed(MediaBridgeGuestFrames.hello(), receivedAt: start)
+        #expect(await waitFor { rig.client.isLive })
+        rig.timers.advance(by: 9)
+        rig.pipe.endOutput(receivedAt: start + 10.5)
+        #expect(await waitFor { !rig.client.isLive && rig.client.streamsStarted == 1 })
+        // A healthy run that ended: no violation, and the tool is started again at once.
+        #expect(try await rig.outcome() == .unreadable, "a stream that ran 10.5 s was counted as 9")
+        rig.client.reset()
+    }
+
+    @Test func aStreamEndsWhenItsCloseCameAndNotWhenTheHostAnsweredIt() async throws {
+        let rig = Rig()
+        _ = try await rig.client.read()
+        let start = rig.timers.now()
+        rig.pipe.feed(MediaBridgeGuestFrames.hello(), receivedAt: start)
+        #expect(await waitFor { rig.client.isLive })
+        // The close was received at 9.5 s; the host's reply to it took 1.5 s.
+        rig.timers.advance(by: 11)
+        rig.pipe.endOutput(receivedAt: start + 9.5)
+        #expect(await waitFor { !rig.client.isLive && rig.client.streamsStarted == 1 })
+        #expect(try await rig.outcome() == .session(nil), "a stream that ended at 9.5 s was counted as 11 s old")
+        rig.client.reset()
+    }
+
     @Test func aTransportThatEndsBetweenFramesAfterAHealthyRunIsStillAHealthyEnd() async throws {
         let rig = Rig()
         try await rig.goLive()

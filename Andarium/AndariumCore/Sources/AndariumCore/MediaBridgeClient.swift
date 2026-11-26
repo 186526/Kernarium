@@ -12,6 +12,13 @@ public protocol MediaBridgePipe: AnyObject, Sendable {
     /// Waits at most `limit` of the guest's running time for them (nil: no
     /// limit) and throws `MediaBridgePipeError.timedOut` when none come.
     func read(limit: Duration?) throws -> Data?
+    /// As `read(limit:)`, with the time at which the bytes were received, taken
+    /// by calling `stamp` (the client's clock) when the pipe took the message
+    /// that carried them, before it did anything else for it: acknowledging it
+    /// is work of the host's, and a peer that keeps the host waiting must not
+    /// move a frame's time, or the end of a stream, by that wait. A pipe that
+    /// has no such moment of its own (a scripted one) stamps when it returns.
+    func read(limit: Duration?, stamp: () -> Double) throws -> MediaBridgeChunk
     /// Writes to the tool's input, within a bound.
     func write(_ data: Data) throws
     /// Writes to the tool's input unless `admit` says no at the moment the
@@ -24,7 +31,24 @@ public protocol MediaBridgePipe: AnyObject, Sendable {
     func close()
 }
 
+/// What a read of the pipe gives: the bytes, or nil where the tool ended its
+/// output, and the time at which they (or the end) were received.
+public struct MediaBridgeChunk: Sendable {
+    public var data: Data?
+    public var receivedAt: Double
+
+    public init(data: Data?, receivedAt: Double) {
+        self.data = data
+        self.receivedAt = receivedAt
+    }
+}
+
 extension MediaBridgePipe {
+    public func read(limit: Duration?, stamp: () -> Double) throws -> MediaBridgeChunk {
+        let data = try read(limit: limit)
+        return MediaBridgeChunk(data: data, receivedAt: stamp())
+    }
+
     public func write(_ data: Data, ifStillWanted admit: () -> Bool) throws -> Bool {
         guard admit() else { return false }
         try write(data)
@@ -537,7 +561,9 @@ public final class MediaBridgeClient: MediaSource, @unchecked Sendable {
                     pipe.close()
                     return
                 }
-                defer { endedAt = timers.now() }
+                // Left by a throw (the connection broke), the loop ended when it was seen; at the
+                // end of the tool's output it ended when that was received.
+                defer { if endedAt == nil { endedAt = timers.now() } }
                 while true {
                     let before = timers.now()
                     let deadline = readDeadline(decoder, began: began, lastArrival: lastArrival)
@@ -546,9 +572,9 @@ public final class MediaBridgeClient: MediaSource, @unchecked Sendable {
                         guard deadline > before else { throw MediaBridgeViolation.stalled }
                         limit = .milliseconds(Int64(((deadline - before) * 1000).rounded(.up)))
                     }
-                    let chunk: Data?
+                    let read: MediaBridgeChunk
                     do {
-                        chunk = try pipe.read(limit: limit)
+                        read = try pipe.read(limit: limit, stamp: { timers.now() })
                     } catch MediaBridgePipeError.timedOut {
                         // The tool did not finish what it began, or did not begin.
                         throw MediaBridgeViolation.stalled
@@ -561,7 +587,11 @@ public final class MediaBridgeClient: MediaSource, @unchecked Sendable {
                         if decoder.isMidFrame { throw MediaBridgeViolation.stalled }
                         throw error
                     }
-                    guard let chunk else {
+                    // What the stream did is dated by the message that carried it, which the pipe
+                    // stamped when it took it, and not by when this thread got to it.
+                    let arrived = read.receivedAt
+                    guard let chunk = read.data else {
+                        endedAt = arrived
                         // The tool ended its output inside a frame: that is a frame
                         // that did not complete, not a tool that finished.
                         if decoder.isMidFrame { throw MediaBridgeViolation.stalled }
@@ -569,11 +599,10 @@ public final class MediaBridgeClient: MediaSource, @unchecked Sendable {
                     }
                     // Bytes that come after the deadline are late, whatever they
                     // complete: the watchdog looks only every so often.
-                    let arrived = timers.now()
                     if let deadline, arrived > deadline { throw MediaBridgeViolation.stalled }
                     lastArrival = arrived
                     let events = try decoder.feed(chunk, at: arrived)
-                    guard handle(events, generation: mine) else { return }
+                    guard handle(events, receivedAt: arrived, generation: mine) else { return }
                 }
             }
         } catch let violation as MediaBridgeViolation {
@@ -599,9 +628,9 @@ public final class MediaBridgeClient: MediaSource, @unchecked Sendable {
         return deadline
     }
 
-    /// Takes the frames of a chunk; false when the stream is no longer the
-    /// client's.
-    private func handle(_ events: [MediaBridgeEvent], generation mine: Int) -> Bool {
+    /// Takes the frames of a chunk, which was received at `receivedAt`; false
+    /// when the stream is no longer the client's.
+    private func handle(_ events: [MediaBridgeEvent], receivedAt: Double, generation mine: Int) -> Bool {
         let now = timers.now()
         var changed = false
         var hold: Double?
@@ -611,7 +640,7 @@ public final class MediaBridgeClient: MediaSource, @unchecked Sendable {
             for event in events {
                 switch event {
                 case .hello:
-                    helloAt = now
+                    helloAt = receivedAt
                 case .result(let result):
                     // An answer to an id the host allocated and has not written is
                     // the tool's invention, and ends nothing.

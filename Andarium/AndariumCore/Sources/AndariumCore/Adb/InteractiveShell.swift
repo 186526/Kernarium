@@ -64,6 +64,10 @@ public final class AdbInteractiveShell: @unchecked Sendable {
     private var unproductive = 0
     private var decoder = ShellV2OutputDecoder()
     private var queued = PacketQueue()
+    /// When the message that carried what is queued was received, and when the one that closed
+    /// the stream was (the caller's clock).
+    private var queuedAt = 0.0
+    private var closedAt: Double?
     private var stderrSeen = 0
     private var exit: Int?
     /// Shell packets the reader has taken, for tests that bound its work.
@@ -95,9 +99,17 @@ public final class AdbInteractiveShell: @unchecked Sendable {
     /// soon as its first bytes are in, so that whoever reads frames out of the
     /// bytes counts a frame's time from its beginning.
     public func readStdout() throws -> Data? {
+        try readStdout(stamp: { 0 }).data
+    }
+
+    /// As `readStdout()`, with the time `stamp` gave when the message that
+    /// carried the output was received (or the one that closed the stream): at
+    /// the moment it was taken, before the reader did anything for it, an
+    /// acknowledgement included, which a peer that is slow to take it holds up.
+    public func readStdout(stamp: () -> Double) throws -> (data: Data?, receivedAt: Double) {
         while true {
-            if !queued.isEmpty { return queued.removeFirst() }
-            if flow.withLock({ ended }) { return nil }
+            if !queued.isEmpty { return (queued.removeFirst(), queuedAt) }
+            if flow.withLock({ ended }) { return (nil, closedAt ?? stamp()) }
             let message = try connection.receive()
             // Everything below that is not media is charged to the budget of
             // `AdbInteractiveShell.transportBudget`: the loop has no other limit,
@@ -108,6 +120,7 @@ public final class AdbInteractiveShell: @unchecked Sendable {
             }
             switch message.command {
             case AdbWire.write:
+                let receivedAt = stamp()
                 try chargeWork()
                 try send(AdbMessage(command: AdbWire.okay, arg0: localID, arg1: remoteID))
                 let pieces = try decoder.feed(message.payload)
@@ -155,7 +168,10 @@ public final class AdbInteractiveShell: @unchecked Sendable {
                 // What one message carried is given out together: it came at one moment, and
                 // whoever reads frames out of it counts each frame's time from that moment, not
                 // from the moment it gets to the part of the message the frame is in.
-                if !output.isEmpty { queued.append(output) }
+                if !output.isEmpty {
+                    queued.append(output)
+                    queuedAt = receivedAt
+                }
             case AdbWire.okay:
                 // The acknowledgement of a write is the one an awaiting writer expects.
                 let awaited = flow.withLock { () -> Bool in
@@ -165,6 +181,7 @@ public final class AdbInteractiveShell: @unchecked Sendable {
                 }
                 if !awaited { try charge() }
             case AdbWire.close:
+                closedAt = stamp()
                 flow.withLock {
                     ended = true
                     flow.broadcast()
@@ -490,10 +507,15 @@ public final class AdbShellPipe: MediaBridgePipe, @unchecked Sendable {
     }
 
     public func read(limit: Duration?) throws -> Data? {
+        try read(limit: limit, stamp: { 0 }).data
+    }
+
+    public func read(limit: Duration?, stamp: () -> Double) throws -> MediaBridgeChunk {
         if let limit { watchdog?.arm(idle: limit) } else { watchdog?.disarm() }
         defer { watchdog?.disarm() }
         do {
-            return try shell.readStdout()
+            let read = try shell.readStdout(stamp: stamp)
+            return MediaBridgeChunk(data: read.data, receivedAt: read.receivedAt)
         } catch let limit as AdbShellLimit {
             // What the peer did that the host does not take is a violation of
             // the stream, whatever the session makes of the connection.

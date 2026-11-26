@@ -797,7 +797,9 @@ address space holds, so this is a fallback.
   media, and the reader's own work in messages and packets); the host applies
   at most four state frames a second. A violation,
   a stall and an end inside a frame (whose time runs from its first byte,
-  whichever adb messages carry it) close the stream as violations, a stream
+  whichever adb messages carry it) close the stream as violations, and what
+  the stream does is timed by when the message that carried it was received,
+  before the host answers it, and not by when the host got to it; a stream
   that failed is shown as no media, and the tool is started again with a
   growing wait up to a count. Every deadline of the client (the hold of a state
   frame for its turn, a command's answer time, the wait before a restart) runs
