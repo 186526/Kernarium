@@ -34,20 +34,20 @@ enum PreviewData {
                 name: "iPhone", processorCount: 6, memory: iPhone18ProMaxMemory,
                 freeStorageBytes: gibibytes(lowSpace ? 1.2 : 41.6), supportsPointer: false,
                 idiom: .phone, hasHaptics: true, hasCompass: true, hasCamera: true,
-                memoryEntitlements: signing
+                memoryEntitlements: signing, backgroundSupport: .all
             )
         case "ipad-mini-6":
             return HostDevice(
                 name: "iPad", processorCount: 6, memory: iPadMini6Memory,
                 freeStorageBytes: gibibytes(lowSpace ? 1.2 : 118.3), idiom: .pad, hasHaptics: false,
-                hasCompass: true, hasCamera: true, memoryEntitlements: signing
+                hasCompass: true, hasCamera: true, memoryEntitlements: signing, backgroundSupport: .all
             )
         case "mac-64-gib":
             return HostDevice(
                 name: "Mac", processorCount: 8, memory: mac64GiBMemory,
                 freeStorageBytes: gibibytes(lowSpace ? 1.2 : 412.6), idiom: .mac, hasHaptics: false,
                 hasCompass: false, hasCamera: false,
-                memoryEntitlements: .notApplicable
+                memoryEntitlements: .notApplicable, backgroundSupport: .none
             )
         default:
             break
@@ -60,7 +60,7 @@ enum PreviewData {
                     graphicsMiB: { memory, count in budget(limitMiB: 6144, memoryMiB: memory, vCPUs: count) }
                 ),
                 freeStorageBytes: gibibytes(lowSpace ? 1.2 : 118.3), idiom: .pad, hasHaptics: false,
-                hasCompass: true, hasCamera: true, memoryEntitlements: signing
+                hasCompass: true, hasCamera: true, memoryEntitlements: signing, backgroundSupport: .all
             )
         }
         return HostDevice(
@@ -71,7 +71,7 @@ enum PreviewData {
             ),
             freeStorageBytes: gibibytes(lowSpace ? 1.2 : 41.6), supportsPointer: false,
             idiom: .phone, hasHaptics: true, hasCompass: true, hasCamera: true,
-            memoryEntitlements: signing
+            memoryEntitlements: signing, backgroundSupport: .all
         )
     }
 

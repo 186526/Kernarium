@@ -174,6 +174,12 @@ protocol RuntimeDriver: AnyObject, OldAppsSource, AndroidAppsSource {
     /// Settings' "When hot" changed (`AppModel.heatLimitOn`): Android is told
     /// how hot the device is, or nothing, at once.
     func setHeatLimit(_ on: Bool)
+    /// Asks iOS for the continued task of Keep running, for `limitMinutes`
+    /// (`AppModel.toggleKeepRunning`); the model's `keepRunning` follows what
+    /// iOS answers.
+    func startKeepRunning(limitMinutes: Int)
+    /// Ends the task, or withdraws the request iOS has not answered.
+    func stopKeepRunning()
     /// Settings' "Use the pointer as touch" changed: the guest has no mouse
     /// while it is on.
     func setPointerAsTouch(_ on: Bool)
@@ -332,6 +338,8 @@ extension RuntimeDriver {
     func setNetworkNotice(_ denial: NetworkDenial?) {}
     /// A driver with no thermal session tells Android nothing either way.
     func setHeatLimit(_ on: Bool) {}
+    func startKeepRunning(limitMinutes: Int) {}
+    func stopKeepRunning() {}
     /// A driver with no release to read has no root to offer.
     var rootRelease: RootRelease? { nil }
     var rootApkURL: URL? { nil }

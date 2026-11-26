@@ -84,8 +84,8 @@ extension LiveRuntime {
     /// The mode in force: the person's choice where it works on this image,
     /// Pause where it does not.
     var effectiveBackgroundMode: BackgroundMode {
-        let offer = BackgroundModeOffer(mediaPassthrough: model?.mediaPassthroughOffered == true)
-        return offer.effective(model?.guest?.background ?? .default)
+        guard let model else { return .pause }
+        return model.backgroundOffer.effective(model.guest?.background ?? .default)
     }
 
     /// What the run is doing, for the rule's first condition.
@@ -169,6 +169,7 @@ extension LiveRuntime {
         updateNowPlaying()
         updateMediaSync()
         updateSpaceWatch()
+        background.policyChanged()
     }
 
     /// Shows the card the plan decides, and looks at it again when it ages: a
@@ -198,9 +199,9 @@ extension LiveRuntime {
     private func updateMediaSync() {
         let owner = pauseEffects.owner
         media.minute.update(
-            kept: pause.phase == .media, run: owner.current, owns: { owner.owns($0) },
+            kept: pause.keepsGuestRunning, run: owner.current, owns: { owner.owns($0) },
             tick: { [weak self] in
-                guard let self, pause.phase == .media else { return }
+                guard let self, pause.keepsGuestRunning else { return }
                 pauseEffects.syncGuest(reason: "media")
             })
     }
@@ -208,7 +209,7 @@ extension LiveRuntime {
     /// iOS is short of memory: a guest kept behind its screen has what it
     /// wrote on disk before iOS ends the application.
     func memoryWarning() {
-        guard pause.phase == .media else { return }
+        guard pause.keepsGuestRunning else { return }
         pauseEffects.syncGuest(reason: "memory warning")
     }
 }

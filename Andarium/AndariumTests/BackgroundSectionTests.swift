@@ -21,9 +21,15 @@ struct BackgroundSectionTests {
         name: "iPhone", processorCount: 6, memory: MemoryPolicy(maximumsMiB: [4096]), freeStorageBytes: 40_000_000_000
     )
 
-    private func model(mediaBridge: Int? = nil, offered: Bool? = nil, background: BackgroundMode = .default) -> (AppModel, StubDriver) {
+    private func model(
+        mediaBridge: Int? = nil, offered: Bool? = nil, background: BackgroundMode = .default,
+        support: BackgroundSupport = .none, minutes: Int? = nil
+    ) -> (AppModel, StubDriver) {
+        var host = host
+        host.backgroundSupport = support
         var guest = Guest.fresh(on: host)
         guest.background = background
+        if let minutes { guest.keepRunningMinutes = minutes }
         let model = AppModel(
             guest: guest, host: host,
             system: SystemInfo(
@@ -145,5 +151,77 @@ struct BackgroundSectionTests {
         model.guest = nil
         model.setBackgroundMode(.pause)
         #expect(model.guest == nil)
+    }
+
+    // MARK: Picture in Picture and Keep running
+
+    @Test func aDeviceThatSupportsThemOffersAllFourChoices() {
+        let (model, _) = model(offered: true, support: .all)
+        #expect(model.backgroundOffer.modes == [.pause, .media, .pictureInPicture, .keepRunning])
+        #expect(model.backgroundModeInForce == .media)
+        // Without the media reader the choices are the three that need none.
+        let (bare, _) = self.model(mediaBridge: nil, support: .all)
+        #expect(bare.backgroundOffer.modes == [.pause, .pictureInPicture, .keepRunning])
+        #expect(bare.backgroundOffer.isChoice)
+    }
+
+    @Test func aMacWithoutThemShowsTheTwoThereWere() {
+        let mac = BackgroundSupport.of(pictureInPictureSupported: false, onMac: true)
+        let (model, _) = model(offered: true, support: mac)
+        #expect(model.backgroundOffer.modes == [.pause, .media])
+        // A stored choice the device cannot offer is in force as Pause and is kept.
+        model.guest?.background = .keepRunning
+        #expect(model.backgroundModeInForce == .pause)
+        #expect(model.guest?.background == .keepRunning)
+        #expect(!model.offersKeepRunning)
+    }
+
+    @Test func theTimeLimitRowShowsOnlyWhileKeepRunningIsChosen() async throws {
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        let (running, _) = model(offered: true, background: .keepRunning, support: .all, minutes: 60)
+        let section = try await read(running, expecting: "Time limit", in: lease)
+        #expect(section.values["When you leave"] == "Keep running", "\(section.values)")
+        #expect(section.values["Time limit"] == "1 hour", "\(section.values)")
+        #expect(section.labels.contains(BackgroundWords.note(.keepRunning)), "\(section.labels)")
+        let (media, _) = model(offered: true, background: .media, support: .all)
+        let other = try await read(media, expecting: "When you leave", in: lease)
+        #expect(!other.labels.contains("Time limit"), "\(other.labels)")
+    }
+
+    @Test func theTimeLimitIsStoredAtOnceAndOnlyAChoiceIsStored() {
+        let (model, driver) = model(offered: true, background: .keepRunning, support: .all)
+        #expect(model.guest?.keepRunningMinutes == KeepRunningLimit.defaultMinutes)
+        model.setKeepRunningMinutes(120)
+        #expect(model.guest?.keepRunningMinutes == 120)
+        #expect(driver.savedGuest?.keepRunningMinutes == 120)
+        driver.savedGuest = nil
+        model.setKeepRunningMinutes(45)
+        model.setKeepRunningMinutes(120)
+        #expect(model.guest?.keepRunningMinutes == 120)
+        #expect(driver.savedGuest == nil)
+    }
+
+    @Test func theButtonStartsTheStayWithTheGuestsLimitAndStopsIt() {
+        let (model, driver) = model(offered: true, background: .keepRunning, support: .all, minutes: 15)
+        model.phase = .running(.normal)
+        #expect(model.offersKeepRunning)
+        model.toggleKeepRunning()
+        #expect(driver.keepRunningAsks == [15])
+        // The runtime tells the model where iOS stands; the button then stops it.
+        model.keepRunning = .waiting
+        model.toggleKeepRunning()
+        #expect(driver.keepRunningAsks == [15, nil])
+    }
+
+    @Test func theButtonIsOnlyForAGuestThatChoseKeepRunningInANormalSession() {
+        let (other, driver) = model(offered: true, background: .pictureInPicture, support: .all)
+        other.phase = .running(.normal)
+        #expect(!other.offersKeepRunning)
+        other.toggleKeepRunning()
+        let (recovery, _) = model(offered: true, background: .keepRunning, support: .all)
+        recovery.phase = .running(.recovery)
+        #expect(!recovery.offersKeepRunning)
+        #expect(driver.keepRunningAsks.isEmpty)
     }
 }

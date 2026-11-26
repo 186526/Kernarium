@@ -1231,7 +1231,14 @@ final class AppModel {
 
     /// The background modes Home offers on this system, and the one in force
     /// for the guest's choice (`BackgroundModeOffer`).
-    var backgroundOffer: BackgroundModeOffer { BackgroundModeOffer(mediaPassthrough: mediaPassthroughOffered) }
+    var backgroundOffer: BackgroundModeOffer {
+        BackgroundModeOffer(mediaPassthrough: mediaPassthroughOffered, support: host.backgroundSupport)
+    }
+
+    /// The choice in force for the guest, or nil without one.
+    var backgroundModeInForce: BackgroundMode? {
+        guest.map { backgroundOffer.effective($0.background) }
+    }
 
     /// Home's "When you leave": the choice is the guest's own and applies at
     /// the next edge.
@@ -1239,6 +1246,40 @@ final class AppModel {
         guard guest != nil, guest?.background != mode else { return }
         guest?.background = mode
         persistNow()
+    }
+
+    /// Home's "Time limit": how long Keep running lasts once it is started. A
+    /// value that is not one of the choices is not stored.
+    func setKeepRunningMinutes(_ minutes: Int) {
+        guard KeepRunningLimit.choicesMinutes.contains(minutes), guest != nil, guest?.keepRunningMinutes != minutes
+        else { return }
+        guest?.keepRunningMinutes = minutes
+        persistNow()
+    }
+
+    /// Where Keep running's continued task stands. The runtime tells it; the
+    /// Settings button follows it.
+    var keepRunning = KeepRunningState.idle
+
+    /// Whether the session's Settings offers Keep Running: the guest chose the
+    /// mode and it works on this device.
+    var offersKeepRunning: Bool {
+        guard case .running(.normal) = phase else { return false }
+        return backgroundModeInForce == .keepRunning
+    }
+
+    /// The Keep Running button: starts the stay the guest chose the time of, or
+    /// ends the one that is under way. The Simulator preview has no runtime,
+    /// and plays the states against the model alone.
+    func toggleKeepRunning() {
+        guard offersKeepRunning, let guest else { return }
+        if keepRunning.isOn {
+            if let driver { driver.stopKeepRunning() } else { keepRunning = .idle }
+        } else if let driver {
+            driver.startKeepRunning(limitMinutes: guest.keepRunningMinutes)
+        } else {
+            keepRunning = .running
+        }
     }
 
     var phase: Phase {

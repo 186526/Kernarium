@@ -2,15 +2,22 @@
 import XCTest
 
 /// Home's Background section in the Simulator preview: one row, "When you
-/// leave", whose menu offers the choices that work on the image (Pause Android
-/// and Keep media playing, on an image that passes Android's media through)
-/// with the choice in force under the title and its note under the panel; and
-/// no section on an image that cannot pass the media through.
+/// leave", whose menu offers the choices that work on the device and the image
+/// (Pause Android, Keep media playing on an image that passes Android's media
+/// through, Picture in Picture and Keep running on an iPhone or an iPad) with
+/// the choice in force under the title and its note under the panel; a Time
+/// limit row while Keep running is chosen; and, in the session's Settings,
+/// the Keep Running button.
 final class BackgroundSectionUITests: XCTestCase {
     private static let identifier = "home-background-menu"
+    private static let limitIdentifier = "home-background-time-limit"
     private static let pauseNote = "Android pauses when you leave Andarium and carries on when you return."
     private static let mediaNote =
         "When an Android app is playing music, a podcast or other media, it keeps playing after you leave, with its controls on the Lock Screen and in Control Center. Games and other apps pause."
+    private static let pictureNote =
+        "Android keeps running in a small window over your other apps. It uses as much battery as it does in front. Close the window to pause it."
+    private static let keepRunningNote =
+        "Before you leave, tap Keep Running in Settings. Android keeps working with its screen off until the time is up; iOS shows how long is left and can stop it."
 
     override func setUp() {
         continueAfterFailure = false
@@ -76,10 +83,10 @@ final class BackgroundSectionUITests: XCTestCase {
         row.tap()
         let pause = choice("Pause Android", in: app)
         XCTAssertTrue(pause.waitForExistence(timeout: 10), "the menu did not open")
+        // All four choices, on a device that supports them and an image that has the reader.
         XCTAssertTrue(choice("Keep media playing", in: app).exists)
-        // Picture in Picture and Keep running come with their own steps.
-        XCTAssertFalse(choice("Picture in Picture", in: app).exists)
-        XCTAssertFalse(choice("Keep running", in: app).exists)
+        XCTAssertTrue(choice("Picture in Picture", in: app).exists)
+        XCTAssertTrue(choice("Keep running", in: app).exists)
         pause.tap()
         let paused = row.waitForExistence(timeout: 10) && waitForValue("Pause Android", of: row)
         XCTAssertTrue(paused, "the row says \(value(row))")
@@ -90,6 +97,96 @@ final class BackgroundSectionUITests: XCTestCase {
         media.tap()
         XCTAssertTrue(waitForValue("Keep media playing", of: row), "the row says \(value(row))")
         XCTAssertTrue(text(Self.mediaNote, in: app).waitForExistence(timeout: 5))
+        XCTAssertFalse(limitRow(app).exists, "a time limit with Keep media playing")
+    }
+
+    @MainActor
+    func testPictureInPictureAndKeepRunningChangeTheRowItsNoteAndTheTimeLimit() {
+        let app = launch("home-background")
+        let row = row(app)
+        reveal(row, in: app)
+        row.tap()
+        let picture = choice("Picture in Picture", in: app)
+        XCTAssertTrue(picture.waitForExistence(timeout: 10), "the menu did not open")
+        picture.tap()
+        XCTAssertTrue(waitForValue("Picture in Picture", of: row), "the row says \(value(row))")
+        XCTAssertTrue(text(Self.pictureNote, in: app).waitForExistence(timeout: 5), "the note for Picture in Picture")
+        XCTAssertFalse(limitRow(app).exists, "a time limit with Picture in Picture")
+
+        row.tap()
+        let keep = choice("Keep running", in: app)
+        XCTAssertTrue(keep.waitForExistence(timeout: 10))
+        keep.tap()
+        XCTAssertTrue(waitForValue("Keep running", of: row), "the row says \(value(row))")
+        XCTAssertTrue(text(Self.keepRunningNote, in: app).waitForExistence(timeout: 5), "the note for Keep running")
+        let limit = limitRow(app)
+        reveal(limit, in: app)
+        XCTAssertEqual(limit.label, "Time limit")
+        XCTAssertEqual(value(limit), "30 minutes")
+
+        // The time is one of four, and the row says the one chosen.
+        limit.tap()
+        for title in ["15 minutes", "30 minutes", "1 hour", "2 hours"] {
+            XCTAssertTrue(choice(title, in: app).waitForExistence(timeout: 10), "\(title) is not in the menu")
+        }
+        choice("2 hours", in: app).tap()
+        XCTAssertTrue(waitForValue("2 hours", of: limit), "the time limit says \(value(limit))")
+    }
+
+    @MainActor
+    func testTheKeepRunningChoiceShowsItsTimeLimitAndNote() {
+        let app = launch("home-background-keep-running")
+        let row = row(app)
+        reveal(row, in: app)
+        XCTAssertEqual(value(row), "Keep running")
+        let limit = limitRow(app)
+        reveal(limit, in: app)
+        XCTAssertEqual(value(limit), "30 minutes")
+        XCTAssertTrue(text(Self.keepRunningNote, in: app).waitForExistence(timeout: 5))
+    }
+
+    @MainActor
+    func testTheChoiceOfPictureInPictureShowsItsNoteAndNoTimeLimit() {
+        let app = launch("home-background-picture")
+        let row = row(app)
+        reveal(row, in: app)
+        XCTAssertEqual(value(row), "Picture in Picture")
+        XCTAssertTrue(text(Self.pictureNote, in: app).waitForExistence(timeout: 5))
+        XCTAssertFalse(limitRow(app).exists)
+    }
+
+    /// A Mac can show neither a window nor a continued task: it has the two
+    /// choices there were.
+    @MainActor
+    func testAMacOffersPauseAndKeepMediaPlayingOnly() {
+        let app = launch("home-background-mac")
+        let row = row(app)
+        reveal(row, in: app)
+        row.tap()
+        XCTAssertTrue(choice("Pause Android", in: app).waitForExistence(timeout: 10), "the menu did not open")
+        XCTAssertTrue(choice("Keep media playing", in: app).exists)
+        XCTAssertFalse(choice("Picture in Picture", in: app).exists)
+        XCTAssertFalse(choice("Keep running", in: app).exists)
+    }
+
+    @MainActor
+    func testSettingsKeepRunningButtonStartsAndStopsTheStay() {
+        let app = launch("settings-keep-running")
+        let button = app.buttons["settings-keep-running"]
+        XCTAssertTrue(button.waitForExistence(timeout: 20), "no Keep Running button in Settings")
+        XCTAssertEqual(button.label, "Keep Running")
+        button.tap()
+        XCTAssertTrue(waitForLabel("Stop Keeping Running", of: button), "the button says \(button.label)")
+        button.tap()
+        XCTAssertTrue(waitForLabel("Keep Running", of: button), "the button says \(button.label)")
+    }
+
+    @MainActor
+    func testSettingsShowsTheStayThatIsOn() {
+        let app = launch("settings-keep-running-on")
+        let button = app.buttons["settings-keep-running"]
+        XCTAssertTrue(button.waitForExistence(timeout: 20))
+        XCTAssertEqual(button.label, "Stop Keeping Running")
     }
 
     @MainActor
@@ -101,16 +198,34 @@ final class BackgroundSectionUITests: XCTestCase {
         XCTAssertTrue(text(Self.pauseNote, in: app).waitForExistence(timeout: 5))
     }
 
+    /// An image without the media reader has no Keep media playing, and a
+    /// guest that chose it is in force as Pause; the other two choices need no
+    /// image.
     @MainActor
-    func testAnImageThatCannotPassMediaThroughHasNoSection() {
+    func testAnImageThatCannotPassMediaThroughOffersNoMediaChoice() {
         let app = launch("home-background-no-bridge")
-        // Performance, which the section sits under, is there; the section is not.
-        XCTAssertTrue(app.staticTexts["Virtual machine"].waitForExistence(timeout: 20))
-        for _ in 0..<4 { app.swipeUp() }
-        XCTAssertFalse(row(app).exists)
-        XCTAssertFalse(text("Background", in: app).exists)
-        XCTAssertFalse(text(Self.pauseNote, in: app).exists)
-        XCTAssertFalse(text(Self.mediaNote, in: app).exists)
+        let row = row(app)
+        reveal(row, in: app)
+        XCTAssertEqual(value(row), "Pause Android")
+        XCTAssertTrue(text(Self.pauseNote, in: app).waitForExistence(timeout: 5))
+        row.tap()
+        XCTAssertTrue(choice("Pause Android", in: app).waitForExistence(timeout: 10), "the menu did not open")
+        XCTAssertFalse(choice("Keep media playing", in: app).exists)
+        XCTAssertTrue(choice("Picture in Picture", in: app).exists)
+        XCTAssertTrue(choice("Keep running", in: app).exists)
+    }
+
+    private func limitRow(_ app: XCUIApplication) -> XCUIElement {
+        app.descendants(matching: .any)[Self.limitIdentifier]
+    }
+
+    private func waitForLabel(_ expected: String, of element: XCUIElement, timeout: TimeInterval = 15) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if element.label == expected { return true }
+            usleep(200_000)
+        }
+        return element.label == expected
     }
 
     private func waitForValue(_ expected: String, of element: XCUIElement, timeout: TimeInterval = 15) -> Bool {

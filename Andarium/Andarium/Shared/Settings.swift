@@ -37,6 +37,7 @@ struct SessionSettingsSheet: View {
         NavigationStack(path: fileRoute) {
             ScrollViewReader { proxy in
                 List {
+                    if model.offersKeepRunning { keepRunning }
                     if offersInstall { apps }
                     if normalSession, model.capabilities.guestFiles, model.fileBrowser != nil { files }
                     if model.capabilities.statistics { stats(session) }
@@ -177,6 +178,27 @@ struct SessionSettingsSheet: View {
     private var offersInstall: Bool {
         guard case .running(let mode) = model.phase else { return false }
         return model.capabilities.offersApkInstall(in: mode)
+    }
+
+    // MARK: Keep running
+
+    /// Starts, or ends, the stay of Keep running: iOS runs its continued task
+    /// only for a person's own action, so it begins here and never by itself.
+    private var keepRunning: some View {
+        Section {
+            Button {
+                model.toggleKeepRunning()
+            } label: {
+                HStack(spacing: 12) {
+                    IconTile(symbol: model.keepRunning.isOn ? "stop.circle.fill" : "timer")
+                    Text(model.keepRunning.isOn ? BackgroundWords.stopKeepingRunning : BackgroundWords.startKeepingRunning)
+                        .foregroundStyle(Color.accentColor)
+                    Spacer()
+                }
+            }
+            .accessibilityIdentifier("settings-keep-running")
+        }
+        .id("keep-running")
     }
 
     // MARK: Accessibility

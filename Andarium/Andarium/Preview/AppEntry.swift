@@ -127,6 +127,12 @@ struct AppEntry {
         "home-entitlements": "both", "welcome-entitlements": "both",
     ]
 
+    /// The mock device a screen is about (`-device` states another): a Mac,
+    /// which can show neither Picture in Picture nor a continued task.
+    private static let screenDevices: [String: String] = [
+        "home-background-mac": "mac-64-gib",
+    ]
+
     /// Where Home scrolls to for a screen that shows a lower section.
     private static let scrollTargets: [String: String] = [
         "home-options": "erase", "home-erase": "erase", "erase": "erase",
@@ -147,7 +153,8 @@ struct AppEntry {
         "home-jit": "performance", "home-jit-no-debugger": "performance", "home-jit-fallback": "performance",
         "home-performance": "performance", "home-performance-on": "performance",
         "home-background": "background", "home-background-pause": "background",
-        "home-background-no-bridge": "performance",
+        "home-background-picture": "background", "home-background-keep-running": "background",
+        "home-background-mac": "background", "home-background-no-bridge": "background",
         "home-aot": "performance", "home-aot-off": "performance", "home-aot-jit": "performance",
         "home-aot-60hz": "performance",
     ]
@@ -206,7 +213,7 @@ struct AppEntry {
         let lowSpace = lowSpace || ["create-low-space", "start-low-space", "home-low-space", "add-home-wait-space"].contains(screen)
         let host = WhatsNewPreview.host(for: screen) ?? SnapshotPreview.host(for: screen)
             ?? PreviewData.host(
-                lowSpace: lowSpace, device: device,
+                lowSpace: lowSpace, device: device ?? Self.screenDevices[screen],
                 entitlements: entitlements ?? Self.screenEntitlements[screen])
         var guest: Guest? = PreviewData.sampleGuest(on: host)
         if let memoryMiB { guest?.memoryMiB = memoryMiB }
@@ -234,8 +241,12 @@ struct AppEntry {
         model.translatedLibrariesAvailable = screen.hasPrefix("home-aot")
         // The preview's image passes Android's media through only on the
         // screens of the Background section that say so: an image without the
-        // media reader tool has no such section (`home-background-no-bridge`).
-        model.mediaPassthroughOffered = ["home-background", "home-background-pause"].contains(screen)
+        // media reader tool offers no Keep media playing
+        // (`home-background-no-bridge`).
+        model.mediaPassthroughOffered = [
+            "home-background", "home-background-pause", "home-background-picture", "home-background-keep-running",
+            "home-background-mac", "settings-keep-running", "settings-keep-running-on",
+        ].contains(screen)
         // Only an iPhone has a Taptic Engine for the guest's haptics: an iPad's
         // preview, like the device, has no Haptics row.
         model.hapticsAvailable = host.hasHaptics
@@ -337,10 +348,14 @@ struct AppEntry {
             break
         case "home-aot", "home-aot-60hz":
             break
-        case "home-background", "home-background-no-bridge":
+        case "home-background", "home-background-no-bridge", "home-background-mac":
             break
         case "home-background-pause":
             model.guest?.background = .pause
+        case "home-background-picture":
+            model.guest?.background = .pictureInPicture
+        case "home-background-keep-running":
+            model.guest?.background = .keepRunning
         case "home-aot-off":
             model.translatedLibrariesOn = false
         case "home-aot-jit":
@@ -498,6 +513,7 @@ struct AppEntry {
              "settings-text-message", "settings-accessibility", "settings-accessibility-left",
              "settings-performance", "settings-performance-menu", "settings-performance-off",
              "settings-performance-hot", "settings-performance-hot-off", "settings-performance-120",
+             "settings-keep-running", "settings-keep-running-on",
              "install-apk", "install-parts", "install-legacy", "install-done", "install-failed", "install-not-apk",
              "install-app-bundle", "bug-report", "install-data", "install-done-without-data", "install-done-data-not-placed", "install-done-container",
              "install-encrypted", "install-damaged-or-encrypted", "install-no-app", "install-damaged", "install-missing-split",
@@ -514,6 +530,11 @@ struct AppEntry {
                 session.adb = true
             case "settings-adb-off":
                 session.usbDebugging = false
+            case "settings-keep-running":
+                model.guest?.background = .keepRunning
+            case "settings-keep-running-on":
+                model.guest?.background = .keepRunning
+                model.keepRunning = .running
             default:
                 break
             }

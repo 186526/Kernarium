@@ -106,6 +106,11 @@ final class StubDriver: RuntimeDriver {
     /// What Settings' "When hot" told the driver, in order.
     private(set) var heatLimits: [Bool] = []
     func setHeatLimit(_ on: Bool) { heatLimits.append(on) }
+    /// What Settings' Keep Running button asked of the driver: a start with its
+    /// limit in minutes, or a stop (nil), in order.
+    private(set) var keepRunningAsks: [Int?] = []
+    func startKeepRunning(limitMinutes: Int) { keepRunningAsks.append(limitMinutes) }
+    func stopKeepRunning() { keepRunningAsks.append(nil) }
     /// What the Haptics switch told the driver.
     var haptics = true
     func setHaptics(_ on: Bool) { haptics = on }
