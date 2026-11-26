@@ -9,8 +9,9 @@ import UniformTypeIdentifiers
 /// the guest, which keeps running behind it: install an app from Files and
 /// browse the guest's files (the first sections, where the side keys' tip
 /// points), watch the stats, set how far the closed side keys fade when left
-/// alone, connect a computer with adb, make a bug report
-/// and, last, turn Android's screen reader (TalkBack) on and off. An operation on the guest dismisses
+/// alone, connect a computer with adb, make a bug report,
+/// turn Android's screen reader (TalkBack) on and off and, last, start or stop
+/// a stay of Keep running (its own Background section). An operation on the guest dismisses
 /// Settings and shows the full-screen progress, and then how it ended.
 struct SessionSettingsSheet: View {
     @Environment(AppModel.self) private var model
@@ -37,7 +38,6 @@ struct SessionSettingsSheet: View {
         NavigationStack(path: fileRoute) {
             ScrollViewReader { proxy in
                 List {
-                    if model.offersKeepRunning { keepRunning }
                     if offersInstall { apps }
                     if normalSession, model.capabilities.guestFiles, model.fileBrowser != nil { files }
                     if model.capabilities.statistics { stats(session) }
@@ -51,6 +51,7 @@ struct SessionSettingsSheet: View {
                     }
                     if normalSession, model.capabilities.bugReport { diagnostics }
                     if normalSession, model.capabilities.screenReader { accessibility(session) }
+                    if model.offersKeepRunning { keepRunning }
                 }
                 .task {
                     guard let target = model.sessionPreset.settingsScroll else { return }
@@ -184,6 +185,8 @@ struct SessionSettingsSheet: View {
 
     /// Starts, or ends, the stay of Keep running: iOS runs its continued task
     /// only for a person's own action, so it begins here and never by itself.
+    /// It is a section of its own, under the title Home's section has, below the
+    /// others: the person reaches it from Home's note, not as a first thing.
     private var keepRunning: some View {
         Section {
             Button {
@@ -197,6 +200,8 @@ struct SessionSettingsSheet: View {
                 }
             }
             .accessibilityIdentifier("settings-keep-running")
+        } header: {
+            Text(BackgroundWords.sectionTitle)
         }
         .id("keep-running")
     }

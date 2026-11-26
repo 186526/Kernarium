@@ -1327,9 +1327,10 @@ address space holds, so this is a fallback.
   choice is the guest's own (`Guest.background`, Keep media playing by default)
   and applies at the next edge; a stored mode that does not work on the device
   or the image is kept and in force as Pause. In a normal session with Keep
-  running chosen, Settings' first section is the Keep Running button, which
-  starts and stops the stay. The Preview screens `home-background`,
-  `home-background-pause`, `home-background-picture`,
+  running chosen, Settings has a Background section of its own, below the
+  others, with the Keep Running button, which starts and stops the stay. The
+  Preview screens `home-background`, `home-background-pause`,
+  `home-background-picture`,
   `home-background-keep-running`, `home-background-no-bridge`,
   `home-background-mac`, `settings-keep-running` and `settings-keep-running-on`
   show it.

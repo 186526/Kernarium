@@ -171,6 +171,7 @@ struct AppEntry {
         "settings-performance": "stats", "settings-performance-menu": "stats", "settings-performance-off": "stats",
         "settings-performance-hot": "stats", "settings-performance-hot-off": "stats",
         "settings-performance-120": "stats",
+        "settings-keep-running": "keep-running", "settings-keep-running-on": "keep-running",
     ]
 
     /// The page of Info a screen opens on.

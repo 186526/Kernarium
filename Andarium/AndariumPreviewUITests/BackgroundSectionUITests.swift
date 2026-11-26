@@ -169,6 +169,22 @@ final class BackgroundSectionUITests: XCTestCase {
         XCTAssertFalse(choice("Keep running", in: app).exists)
     }
 
+    /// The button is not the first thing in Settings: it has a Background section
+    /// of its own, titled as Home's is, below the others.
+    @MainActor
+    func testSettingsKeepRunningButtonHasASectionOfItsOwnBelowTheOthers() {
+        let app = launch("settings-keep-running")
+        let button = app.buttons["settings-keep-running"]
+        XCTAssertTrue(button.waitForExistence(timeout: 20), "no Keep Running button in Settings")
+        let title = app.staticTexts.matching(NSPredicate(format: "label ==[c] %@", "Background")).firstMatch
+        XCTAssertTrue(title.waitForExistence(timeout: 5), "the section has no title")
+        XCTAssertLessThanOrEqual(title.frame.maxY, button.frame.minY, "the title is under the button")
+        // Android's Accessibility, the last of the others, is above it.
+        let above = app.staticTexts.matching(NSPredicate(format: "label ==[c] %@", "Accessibility")).firstMatch
+        XCTAssertTrue(above.waitForExistence(timeout: 5), "no section above the Keep Running button")
+        XCTAssertLessThan(above.frame.maxY, title.frame.minY, "Accessibility is not above the Background section")
+    }
+
     @MainActor
     func testSettingsKeepRunningButtonStartsAndStopsTheStay() {
         let app = launch("settings-keep-running")
