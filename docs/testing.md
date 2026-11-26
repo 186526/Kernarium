@@ -996,6 +996,16 @@ log, so both belong on a volume with ownership enabled, and `--launchd-log`
 names the log); `stop --force` ends the watch before the host. The printed job
 asks for interactive scheduling, and a running watch holds an idle-sleep
 assertion (never a display one) and logs any turn of its loop that starts late.
+The watch stamps its record every few seconds: `status` shows `stuck` for a
+running watch whose stamp is more than two minutes old, and a command then goes
+to the host without waiting for it. A watchdog thread of the watch dumps the
+stacks of all threads to its log and starts the same watch again (it adopts the
+host that serves) when the loop does not turn for ten minutes, and gives up
+with status 9 after three starts in an hour; SIGUSR1 dumps the stacks of a
+running watch. A host serves when it answers a command: every reply is
+recorded, the watch pings a host that beats and has answered nothing for ten
+minutes, two unanswered pings make it hung, and `status` calls a host that a
+running watch follows and that answered nothing for 21 minutes not serving.
 The `kernarium-ipad-automation-watch` and
 `kernarium-ipad-automation-watch-process` tooling tests, each registered as
 shards that run side by side (`-shard1` and on), run the real script against

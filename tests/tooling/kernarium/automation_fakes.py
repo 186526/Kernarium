@@ -29,8 +29,9 @@ Scenario kinds:
   was not given: XCTest's timeout line, or the authentication cancelled with
   an English or a localized description, `relaunch_after` seconds after the
   runner came up, 0.3 by default), `silent` (the runner stops
-  beating and xcodebuild stays) or `busy` (a command that never ends shows in
-  the heartbeat, which keeps beating).
+  beating and xcodebuild stays), `busy` (a command that never ends shows in
+  the heartbeat, which keeps beating) or `mute` (the heartbeat keeps beating
+  and the serve loop answers nothing: a host whose main thread hangs).
 - `serve` also takes the control `forged-diagnostic` (a command's failure text
   that carries the lost-connection lines of another process: a healthy host),
   `launch-failed` (xcodebuild reports a failed launch, CoreDevice error 10002,
@@ -159,6 +160,9 @@ if args[:3] == ["devicectl", "device", "copy"] and len(args) > 3:
         else:
             index += 1
     container = os.path.join(root, "container")
+    if args[3] == "to" and os.path.exists(os.path.join(root, "refuse-push")):
+        print("ERROR: the device did not take the copy")
+        sys.exit(1)
     if args[3] == "from":
         source = os.path.join(container, sources[0])
         if not os.path.isfile(source):
@@ -427,6 +431,10 @@ while True:
         time.sleep(3600)
     if now == "busy" and busy is None:
         busy = time.time()
+    if now == "mute":
+        write_state(started, served[0], command=busy)
+        time.sleep(0.1)
+        continue
     if answer(served):
         write_state(started, served[0], finished=True)
         sys.exit(0)
@@ -511,9 +519,18 @@ class FakeDevice:
         elif path.exists():
             path.unlink()
 
+    def refuse_pushes(self, flag: bool) -> None:
+        """The device takes no copy into the runner's container (reads still
+        work): a command cannot be sent."""
+        path = self.root / "refuse-push"
+        if flag:
+            path.write_text("")
+        elif path.exists():
+            path.unlink()
+
     def control(self, nonce: str, action: str) -> None:
         """Tells the fake host that has `nonce` to `go` (leave its hold) or to
-        `die`, `lifetime`, `relaunch`, `silent` or `busy`."""
+        `die`, `lifetime`, `relaunch`, `silent`, `busy` or `mute`."""
         directory = self.root / "control"
         directory.mkdir(exist_ok=True)
         (directory / nonce).write_text(action)
