@@ -21,7 +21,9 @@
 # automation runtime must. --android-automation likewise packages the
 # automation Android runtime, whose launch may turn ADB authorization off
 # and start the background job with the guest, and checks that the release
-# Android runtime carries neither setting.
+# Android runtime carries neither setting. Every packaged runtime is checked for
+# the Simulator's silent audio output setting: its Simulator slices carry it and
+# no device slice does.
 #
 # --runtimes android packages the Android runtime alone, for Andarium, whose
 # builds need not build the Linux runtime (--automation, which packages it,
@@ -577,6 +579,25 @@ for slice_platform in $PACKAGED_SLICES; do
 		[ "$ANDROID_AUTOMATION" -eq 0 ] ||
 			fail "$RUNTIME_ANDROID_4K is an automation runtime without the GPU hold delay setting; rebuild it"
 	fi
+done
+
+# The null audio output, which a test run asks for so that it makes no sound on
+# the Mac, is the Simulator runtimes' alone (Kernarium/README.md): no device
+# runtime, release or automation, carries the name of its setting, and every
+# Simulator runtime does, so that a package that lost it is caught before a
+# test run is heard.
+for slice_platform in $PACKAGED_SLICES; do
+	slice=${slice_platform%%:*}
+	for framework in $RUNTIME_FRAMEWORKS; do
+		binary="$STAGE/$framework.xcframework/$slice/$framework.framework/$framework"
+		if LC_ALL=C grep -a -q KERNARIUM_AUDIO_OUTPUT "$binary"; then
+			[ "$slice" = ios-arm64-simulator ] ||
+				fail "the $slice slice of $framework carries the silent audio output setting; only a Simulator runtime may"
+		else
+			[ "$slice" != ios-arm64-simulator ] ||
+				fail "the Simulator slice of $framework lacks the silent audio output setting; rebuild it"
+		fi
+	done
 done
 
 # The device slices are what an upload carries: each must declare the

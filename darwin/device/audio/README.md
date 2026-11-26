@@ -284,6 +284,14 @@ app that started it. Kernarium's Microphone setting is described in
 discarded and paced as above. A conformance campaign uses it so that tone-playing
 tests make no sound. `host` is the default.
 
+The iOS Simulator's runtimes, and no device runtime, give the same sink to a
+launch with `KERNARIUM_AUDIO_OUTPUT=null`, so that a test run makes no sound on
+the Mac; the schemes and the Simulator test entry points state it
+([`Kernarium/README.md`](../../../Kernarium/README.md#automation-runs)). The
+device's activity events and the host's hold are the same as with the host's
+output; only the claim on the audio session and its interruptions and route
+changes are absent, since nothing is played.
+
 ## Tests
 
 `virtio-sound-protocol` (with the activity events), `virtio-sound-microphone`
