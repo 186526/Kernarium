@@ -94,8 +94,8 @@ struct LiveMediaGateTests {
         #expect(rig.runtime.effectiveBackgroundMode == .pause)
     }
 
-    @Test func aModeThatDoesNotWorkYetIsInForceAsPause() throws {
-        let rig = try rig(background: .keepRunning)
+    @Test func aModeTheDeviceDoesNotOfferIsInForceAsPause() throws {
+        let rig = try rig(background: .pictureInPicture)
         rig.model.mediaPassthroughOffered = true
         #expect(rig.runtime.effectiveBackgroundMode == .pause)
     }

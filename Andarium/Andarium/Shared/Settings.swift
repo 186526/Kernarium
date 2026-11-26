@@ -10,9 +10,10 @@ import UniformTypeIdentifiers
 /// browse the guest's files (the first sections, where the side keys' tip
 /// points), watch the stats, set how far the closed side keys fade when left
 /// alone, connect a computer with adb, make a bug report,
-/// turn Android's screen reader (TalkBack) on and off and, last, start or stop
-/// a stay of Keep running (its own Background section). An operation on the guest dismisses
-/// Settings and shows the full-screen progress, and then how it ended.
+/// turn Android's screen reader (TalkBack) on and off and, last, choose what
+/// Android does when they leave (its own Background section). An operation on
+/// the guest dismisses Settings and shows the full-screen progress, and then how
+/// it ended.
 struct SessionSettingsSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
@@ -184,12 +185,8 @@ struct SessionSettingsSheet: View {
     // MARK: Background
 
     /// Home's "When you leave", the same row with the same choices and notes,
-    /// so the choice can change while Android runs: the leave after reads it,
-    /// and a stay under way that the new choice has no use for ends as Stop
-    /// ends it (`AppModel.setBackgroundMode`). With Keep running chosen the
-    /// time limit follows and, under it, the button that starts and stops the
-    /// stay: iOS runs its continued task only for a person's own action, so it
-    /// begins here and never by itself. A section of its own, under the title
+    /// so the choice can change while Android runs: the leave after reads it
+    /// (`AppModel.setBackgroundMode`). A section of its own, under the title
     /// Home's has, below the others, drawn where Home's is (there is a choice).
     @ViewBuilder
     private var background: some View {
@@ -197,14 +194,6 @@ struct SessionSettingsSheet: View {
             let inForce = model.backgroundOffer.effective(guest.background)
             Section {
                 BackgroundModeRow(inForce: inForce, padded: false, identifier: "settings-background-menu")
-                if inForce == .keepRunning {
-                    // A stay keeps the limit it was started with.
-                    BackgroundTimeLimitRow(
-                        minutes: guest.keepRunningMinutes, padded: false, identifier: "settings-background-time-limit"
-                    )
-                    .disabled(model.keepRunning.isOn)
-                    if model.offersKeepRunning { keepRunningButton }
-                }
             } header: {
                 Text(BackgroundWords.sectionTitle)
             } footer: {
@@ -212,20 +201,6 @@ struct SessionSettingsSheet: View {
             }
             .id("background")
         }
-    }
-
-    private var keepRunningButton: some View {
-        Button {
-            model.toggleKeepRunning()
-        } label: {
-            HStack(spacing: 12) {
-                IconTile(symbol: model.keepRunning.isOn ? "stop.circle.fill" : "play.circle.fill")
-                Text(model.keepRunning.isOn ? BackgroundWords.stopKeepingRunning : BackgroundWords.startKeepingRunning)
-                    .foregroundStyle(Color.accentColor)
-                Spacer()
-            }
-        }
-        .accessibilityIdentifier("settings-keep-running")
     }
 
     // MARK: Accessibility

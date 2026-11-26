@@ -34,25 +34,24 @@ enum PreviewData {
                 name: "iPhone", processorCount: 6, memory: iPhone18ProMaxMemory,
                 freeStorageBytes: gibibytes(lowSpace ? 1.2 : 41.6), supportsPointer: false,
                 idiom: .phone, hasHaptics: true, hasCompass: true, hasCamera: true,
-                memoryEntitlements: signing, backgroundSupport: .all
+                memoryEntitlements: signing, supportsPictureInPicture: true
             )
         case "ipad-mini-6":
             return HostDevice(
                 name: "iPad", processorCount: 6, memory: iPadMini6Memory,
                 freeStorageBytes: gibibytes(lowSpace ? 1.2 : 118.3), idiom: .pad, hasHaptics: false,
-                hasCompass: true, hasCamera: true, memoryEntitlements: signing, backgroundSupport: .all
+                hasCompass: true, hasCamera: true, memoryEntitlements: signing, supportsPictureInPicture: true
             )
         case "mac-64-gib", "mac-64-gib-picture":
             // What the system says of Picture in Picture on a Mac is the system's
-            // to say: the two mocks give each answer, and the rule does the rest
-            // (Keep running is not offered on a Mac either way). Neither is a
-            // measurement of a real Mac.
+            // to say: the two mocks give each answer. Neither is a measurement of
+            // a real Mac.
             return HostDevice(
                 name: "Mac", processorCount: 8, memory: mac64GiBMemory,
                 freeStorageBytes: gibibytes(lowSpace ? 1.2 : 412.6), idiom: .mac, hasHaptics: false,
                 hasCompass: false, hasCamera: false,
                 memoryEntitlements: .notApplicable,
-                backgroundSupport: .of(pictureInPictureSupported: device == "mac-64-gib-picture", onMac: true)
+                supportsPictureInPicture: device == "mac-64-gib-picture"
             )
         default:
             break
@@ -65,7 +64,7 @@ enum PreviewData {
                     graphicsMiB: { memory, count in budget(limitMiB: 6144, memoryMiB: memory, vCPUs: count) }
                 ),
                 freeStorageBytes: gibibytes(lowSpace ? 1.2 : 118.3), idiom: .pad, hasHaptics: false,
-                hasCompass: true, hasCamera: true, memoryEntitlements: signing, backgroundSupport: .all
+                hasCompass: true, hasCamera: true, memoryEntitlements: signing, supportsPictureInPicture: true
             )
         }
         return HostDevice(
@@ -76,7 +75,7 @@ enum PreviewData {
             ),
             freeStorageBytes: gibibytes(lowSpace ? 1.2 : 41.6), supportsPointer: false,
             idiom: .phone, hasHaptics: true, hasCompass: true, hasCamera: true,
-            memoryEntitlements: signing, backgroundSupport: .all
+            memoryEntitlements: signing, supportsPictureInPicture: true
         )
     }
 

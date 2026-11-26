@@ -100,7 +100,7 @@ extension LiveRuntime {
     /// A guest starts. On an image that passes media through, the output's
     /// events and the media channel begin with it; on every other image nothing
     /// of those exists, and the guest pauses at the edge as it always has
-    /// unless a window or a task keeps it. iOS's interruptions and route
+    /// unless a window keeps it. iOS's interruptions and route
     /// changes are observed on every image (`beginSessionObserver`).
     func beginMedia() {
         beginSessionObserver()
@@ -131,7 +131,7 @@ extension LiveRuntime {
 
     /// iOS's interruptions and route changes reach the policy on every image,
     /// whether or not it has a reader: a call pauses a guest kept for a window
-    /// or a task whatever the guest says of its media.
+    /// whatever the guest says of its media.
     private func beginSessionObserver() {
         guard media.session == nil else { return }
         let session = AudioSessionObserver { [weak self] event in self?.pause.audioEvent(event) }
@@ -178,7 +178,6 @@ extension LiveRuntime {
         updateNowPlaying()
         updateMediaSync()
         updateSpaceWatch()
-        background.policyChanged()
     }
 
     /// Shows the card the plan decides, and looks at it again when it ages: a

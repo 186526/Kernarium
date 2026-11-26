@@ -3,9 +3,9 @@
 import AndariumCore
 import SwiftUI
 
-/// Every word of Home's Background section, of the session Settings' Keep Running
-/// button and of iOS's progress card while Android keeps running, in one place.
-/// The words are the owner's to choose; these are the proposals.
+/// Every word of Home's Background section, which the session's Settings shows
+/// as well, in one place. The words are the owner's to choose; these are the
+/// proposals.
 enum BackgroundWords {
     static let sectionTitle: LocalizedStringKey = "Background"
     static let rowTitle = String(
@@ -28,10 +28,6 @@ enum BackgroundWords {
             return String(
                 localized: "Picture in Picture",
                 comment: "A choice of Home's \"When you leave\": Android keeps running in a small window over the person's other apps. iOS's own name for the feature.")
-        case .keepRunning:
-            return String(
-                localized: "Keep running",
-                comment: "A choice of Home's \"When you leave\": Android keeps running with its screen off for a time the person chooses.")
         }
     }
 
@@ -46,10 +42,6 @@ enum BackgroundWords {
             return String(
                 localized: "Android stays in a small window",
                 comment: "The line under \"Picture in Picture\" in the \"When you leave\" menu.")
-        case .keepRunning:
-            return String(
-                localized: "For a time you choose, screen off",
-                comment: "The line under \"Keep running\" in the \"When you leave\" menu.")
         }
     }
 
@@ -70,11 +62,6 @@ enum BackgroundWords {
                 localized:
                     "Android keeps running in a small window over your other apps. It uses as much battery as it does in front. Close the window to pause it.",
                 comment: "The note under Home's Background section while Picture in Picture is chosen.")
-        case .keepRunning:
-            return String(
-                localized:
-                    "Before you leave, tap Keep Running in Settings. Android keeps working with its screen off until the time is up. iOS shows how long is left; you can stop it there, and iOS may end it early.",
-                comment: "The note under Home's Background section while Keep running is chosen. Keep Running is the button in the session's Settings.")
         }
     }
 
@@ -83,41 +70,6 @@ enum BackgroundWords {
         case .pause: "pause.fill"
         case .media: "music.note"
         case .pictureInPicture: "pip.fill"
-        case .keepRunning: "timer"
         }
     }
-
-    // MARK: Keep running
-
-    static let timeLimitRow = String(
-        localized: "Time limit",
-        comment: "The row under \"When you leave\" while Keep running is chosen: how long Android keeps running once the person starts it. Its current value is the line under it.")
-
-    /// A time limit as the system writes a length of time in the person's
-    /// language: "15 minutes", "1 hour".
-    static func timeLimit(minutes: Int) -> String {
-        Duration.seconds(minutes * 60).formatted(.units(allowed: [.hours, .minutes], width: .wide))
-    }
-
-    static let startKeepingRunning = String(
-        localized: "Keep Running",
-        comment: "The button in the session's Settings, shown while Keep running is chosen, that starts the time during which Android keeps running after the person leaves.")
-    static let stopKeepingRunning = String(
-        localized: "Stop Keeping Running",
-        comment: "The button in the session's Settings that ends the time during which Android keeps running after the person leaves.")
-
-    /// What iOS's progress card says while Keep running is on: the title, the
-    /// time left (and, before iOS starts the task, the whole time) and the
-    /// end.
-    static let jobTitle = String(
-        localized: "Android keeps running",
-        comment: "The title of iOS's progress card while Android keeps running after the person left Andarium.")
-    static func jobMinutesLeft(_ minutes: Int) -> String {
-        String(
-            localized: "\(minutes) minutes left",
-            comment: "The line under the title of iOS's progress card while Android keeps running: the whole minutes until the time is up (at least one).")
-    }
-    static let jobFinishing = String(
-        localized: "Finishing",
-        comment: "The line under the title of iOS's progress card once the time is up.")
 }

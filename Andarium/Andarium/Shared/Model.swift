@@ -1232,7 +1232,7 @@ final class AppModel {
     /// The background modes Home offers on this system, and the one in force
     /// for the guest's choice (`BackgroundModeOffer`).
     var backgroundOffer: BackgroundModeOffer {
-        BackgroundModeOffer(mediaPassthrough: mediaPassthroughOffered, support: host.backgroundSupport)
+        BackgroundModeOffer(mediaPassthrough: mediaPassthroughOffered, pictureInPicture: host.supportsPictureInPicture)
     }
 
     /// The choice in force for the guest, or nil without one.
@@ -1242,10 +1242,8 @@ final class AppModel {
 
     /// "When you leave", on Home and in the session's Settings: the choice is
     /// the guest's own, one stored value, and the next leave reads it. While
-    /// Android runs, what stood on the old choice is let go of at once: a stay
-    /// that is waiting or running ends exactly as the button's Stop does, and
-    /// the runtime lets go of a window the new choice does not want
-    /// (`KeepRunningState.endsWhenChoiceBecomes`).
+    /// Android runs, the runtime lets go of what stood on the old choice at
+    /// once (a window the new choice does not want).
     func setBackgroundMode(_ mode: BackgroundMode) {
         guard guest != nil, guest?.background != mode else { return }
         let before = backgroundModeInForce
@@ -1253,44 +1251,7 @@ final class AppModel {
         persistNow()
         // A choice the image or the device does not offer changes nothing in force.
         guard let before, let after = backgroundModeInForce, before != after else { return }
-        if keepRunning.endsWhenChoiceBecomes(after) {
-            if let driver { driver.stopKeepRunning() } else { keepRunning = .idle }
-        }
         driver?.backgroundModeChanged()
-    }
-
-    /// Home's "Time limit": how long Keep running lasts once it is started. A
-    /// value that is not one of the choices is not stored.
-    func setKeepRunningMinutes(_ minutes: Int) {
-        guard KeepRunningLimit.choicesMinutes.contains(minutes), guest != nil, guest?.keepRunningMinutes != minutes
-        else { return }
-        guest?.keepRunningMinutes = minutes
-        persistNow()
-    }
-
-    /// Where Keep running's continued task stands. The runtime tells it; the
-    /// Settings button follows it.
-    var keepRunning = KeepRunningState.idle
-
-    /// Whether the session's Settings offers Keep Running: the guest chose the
-    /// mode and it works on this device.
-    var offersKeepRunning: Bool {
-        guard case .running(.normal) = phase else { return false }
-        return backgroundModeInForce == .keepRunning
-    }
-
-    /// The Keep Running button: starts the stay the guest chose the time of, or
-    /// ends the one that is under way. The Simulator preview has no runtime,
-    /// and plays the states against the model alone.
-    func toggleKeepRunning() {
-        guard offersKeepRunning, let guest else { return }
-        if keepRunning.isOn {
-            if let driver { driver.stopKeepRunning() } else { keepRunning = .idle }
-        } else if let driver {
-            driver.startKeepRunning(limitMinutes: guest.keepRunningMinutes)
-        } else {
-            keepRunning = .running
-        }
     }
 
     var phase: Phase {

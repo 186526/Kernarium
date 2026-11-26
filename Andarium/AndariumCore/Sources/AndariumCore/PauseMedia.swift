@@ -123,8 +123,6 @@ public struct MediaBackground {
     /// Whether the Picture in Picture window can show, read where it can decide
     /// something: at an edge, and where the application is active again.
     public var window: () -> BackgroundWindowState
-    /// Whether the continued task of Keep running is running, read at an edge.
-    public var jobActive: () -> Bool
     /// Whether the system says a call is connected, read where the application
     /// returns to the foreground; nil when it cannot say.
     public var callActive: () -> Bool?
@@ -134,7 +132,7 @@ public struct MediaBackground {
     public init(
         effects: any MediaBackgroundEffects, timers: any PauseTimers = SystemPauseTimers(),
         mode: @escaping () -> BackgroundMode, run: @escaping () -> MediaRunConditions,
-        window: @escaping () -> BackgroundWindowState = { .none }, jobActive: @escaping () -> Bool = { false },
+        window: @escaping () -> BackgroundWindowState = { .none },
         callActive: @escaping () -> Bool? = { nil },
         now: @escaping () -> Double = { MonotonicClock.continuousSeconds() }
     ) {
@@ -143,7 +141,6 @@ public struct MediaBackground {
         self.mode = mode
         self.run = run
         self.window = window
-        self.jobActive = jobActive
         self.callActive = callActive
         self.now = now
     }

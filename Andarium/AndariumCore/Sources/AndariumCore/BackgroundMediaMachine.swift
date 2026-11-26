@@ -16,12 +16,11 @@ import Foundation
 /// interruption's recovery is one case of `Interruption`, and an automatic
 /// Play exists only inside a case that can spend it. The rules, by owner:
 ///
-/// - Picture in Picture and Keep running keep the guest running behind the
-///   edge for a window or a task of their own (`Kept`), whether or not media
-///   plays: the media rule does not decide them, and no grace period ends
-///   them. What ends them is the window's close or failure to show, the task's
-///   end or expiry, a call, a route lost that nothing could end, a pause for
-///   space, or the return. The media inputs act on them as they do on a guest
+/// - Picture in Picture keeps the guest running behind the edge for a window
+///   of its own (`Kept`), whether or not media plays: the media rule does not
+///   decide it, and no grace period ends it. What ends it is the window's close
+///   or failure to show, a call, a route lost that nothing could end, a pause
+///   for space, or the return. The media inputs act on them as they do on a guest
 ///   kept for media: commands reach Android, and an interruption pauses it.
 /// - The media rule (`MediaRule`) keeps the guest running behind the edge
 ///   while Android's media plays, and its grace period (10 s, or 25 s while
@@ -302,9 +301,6 @@ struct BackgroundMediaMachine {
         /// the GPU is released, the guest runs at background priority with its
         /// cache trimmed, and Android's screen stays on in the window.
         case window
-        /// Keep running: the person started a continued task that iOS runs.
-        /// It has no GPU, so the GPU stays held and Android's screen is off.
-        case job
     }
 
     enum Resume: Equatable, Sendable {
@@ -376,8 +372,8 @@ struct BackgroundMediaMachine {
         case backgroundPaused(space: SpaceState, resuming: Int, owedQuiesce: OwedQuiesce?)
         /// Out of the foreground with the guest running behind its screen.
         case backgroundMedia(grace: Grace, resuming: Int)
-        /// Out of the foreground with the guest running for a window or a
-        /// task (`Kept`), whatever the media does.
+        /// Out of the foreground with the guest running for the Picture in
+        /// Picture window (`Kept`), whatever the media does.
         case backgroundKept(Kept, resuming: Int)
         /// Out of the foreground with the guest woken by a command.
         case backgroundWaking(stage: WakeStage, origin: WakeOrigin, generation: Int, resuming: Int)
@@ -394,8 +390,6 @@ struct BackgroundMediaMachine {
         var displayActive: Bool?
         /// Whether the Picture in Picture window can show.
         var window = BackgroundWindowState.none
-        /// Whether the continued task of Keep running is running.
-        var jobActive = false
         /// Whether the system says a call is connected, read where the
         /// application returns to the foreground; nil when it cannot say.
         var callActive: Bool?
@@ -419,9 +413,6 @@ struct BackgroundMediaMachine {
         /// The Picture in Picture window is on screen, iOS would not show it,
         /// or the person closed it.
         case windowStarted, windowFailed, windowStopped
-        /// The continued task ended: its time was up, the person stopped it,
-        /// iOS expired it, or the run ended.
-        case jobEnded
         /// The application is active again.
         case didBecomeActive
         /// The person chose another background mode while the guest runs. The
@@ -502,7 +493,6 @@ struct BackgroundMediaMachine {
         case .noGuest(let inForeground, _): inForeground ? .foreground : .paused
         case .foreground: .foreground
         case .backgroundMedia: .media
-        case .backgroundKept(.job, _): .job
         case .backgroundKept: .pictureInPicture
         case .backgroundPaused, .backgroundWaking, .terminated: .paused
         }
@@ -696,7 +686,6 @@ struct BackgroundMediaMachine {
         case .windowStarted: windowStarted()
         case .windowFailed: windowFailed()
         case .windowStopped: windowStopped()
-        case .jobEnded: jobEnded()
         case .didBecomeActive: didBecomeActive()
         case .modeChanged: modeChanged()
         }
@@ -811,13 +800,11 @@ struct BackgroundMediaMachine {
     }
 
     /// What a kept guest runs under goes with the keep: a guest in a window is
-    /// throttled and trimmed, one in a task is trimmed only (iOS runs the task at
-    /// background priority), and one still waiting for the window has neither.
+    /// throttled and trimmed, and one still waiting for the window has neither.
     private mutating func removeKeptMeasures(_ kept: Kept) {
         switch kept {
         case .awaitingWindow: break
         case .window: removeMeasures()
-        case .job: out.append(.setTrim(false))
         }
     }
 
@@ -985,7 +972,6 @@ struct BackgroundMediaMachine {
             switch kept {
             case .awaitingWindow: break
             case .window: applyMeasures()
-            case .job: out.append(.setTrim(true))
             }
             if microphoneClosed { out.append(.setMicClosed(true)) }
             run = .backgroundKept(kept, resuming: 0)
@@ -1047,8 +1033,8 @@ struct BackgroundMediaMachine {
     }
 
     /// The edge of a guest that runs in front: keep it running behind the
-    /// screen, pause it with its card kept, or pause it. The order is the
-    /// keep-running job's: the bound on the hold is armed before anything can
+    /// screen, pause it with its card kept, or pause it. The order of the first
+    /// is: the bound on the hold is armed before anything can
     /// wait, Android's screen goes off before the hold lands (a screen that is
     /// drawing when it does leaves its threads waiting on a GPU that does not
     /// answer), and the guest's storage is written back last, inside the
@@ -1105,18 +1091,14 @@ struct BackgroundMediaMachine {
                 return
             }
         }
-        // Picture in Picture and Keep running keep the guest for a window or a
-        // task, whether or not media plays. A guest paused for space has none,
-        // and neither has one that a call or a route lost has stood in the way
-        // of: the host asked Android to end what plays, and the guest is not
-        // kept for a window or a task while that stands.
+        // Picture in Picture keeps the guest for a window, whether or not
+        // media plays. A guest paused for space has none, and neither has one
+        // that a call or a route lost has stood in the way of: the host asked
+        // Android to end what plays, and the guest is not kept for a window
+        // while that stands.
         if space == .none, !keepIsRefusedByTheMedia {
             if env.mode == .pictureInPicture, env.window != .none {
                 enterWindow(resuming: resuming, gpuAlreadyHeld: gpuAlreadyHeld)
-                return
-            }
-            if env.mode == .keepRunning, env.jobActive {
-                enterJob(resuming: resuming, gpuAlreadyHeld: gpuAlreadyHeld)
                 return
             }
         }
@@ -1159,23 +1141,6 @@ struct BackgroundMediaMachine {
         }
     }
 
-    /// The edge of a guest kept for a continued task, in the keep-running job's
-    /// order: the bound on the hold is armed before anything can wait, Android's
-    /// screen goes off before the hold lands (a screen that is drawing when it
-    /// does leaves its threads waiting on a GPU that does not answer), and the
-    /// guest's storage is written back last, inside the edge's budget. iOS runs
-    /// the task at background priority, so the guest is only trimmed.
-    private mutating func enterJob(resuming: Int, gpuAlreadyHeld: Bool) {
-        emitAudio(.media)
-        if !gpuAlreadyHeld { out.append(.armGPUHold(after: Self.gpuHoldBound)) }
-        turnScreenOff()
-        if !gpuAlreadyHeld { out.append(.holdGPU) }
-        out.append(.flush(wait: true))
-        out.append(.setTrim(true))
-        run = .backgroundKept(.job, resuming: resuming)
-        setMarker(true)
-    }
-
     /// The window is on screen: the host GPU stays available for it, and the
     /// guest may use it again.
     private mutating func windowStarted() {
@@ -1206,31 +1171,19 @@ struct BackgroundMediaMachine {
         }
     }
 
-    /// The task ended. In front the guest carries on; behind the edge nothing
-    /// keeps the process running any more, so the guest is paused.
-    private mutating func jobEnded() {
-        guard case .backgroundKept(.job, _) = run else { return }
-        quiesceFromKept(reason: "job ended")
-    }
-
     /// Another mode was chosen while the guest runs. Settings shows the choice
     /// in front, so nothing is kept behind an edge when it is made, and the
     /// mode is read at the next leave. What the change touches at once is what
     /// stood on the old mode: a window that is up in front is not wanted by any
     /// mode but Picture in Picture and is closed, and a guest that still is kept
-    /// for a window or a task its mode no longer names (a change that reached
-    /// the machine behind the edge) is paused as when the window closes or the
-    /// task ends. A call, a route lost and what is owed to the media are not
-    /// the mode's: they stand across the change. A guest kept for media
-    /// follows the media rule, which no mode ends.
+    /// for a window its mode no longer names (a change that reached the machine
+    /// behind the edge) is paused as when the window closes. A call, a route
+    /// lost and what is owed to the media are not the mode's: they stand across
+    /// the change. A guest kept for media follows the media rule, which no mode
+    /// ends.
     private mutating func modeChanged() {
-        if case .backgroundKept(let kept, _) = run {
-            let named: Bool
-            switch kept {
-            case .awaitingWindow, .window: named = env.mode == .pictureInPicture
-            case .job: named = env.mode == .keepRunning
-            }
-            if !named { quiesceFromKept(reason: "background mode changed") }
+        if case .backgroundKept = run {
+            if env.mode != .pictureInPicture { quiesceFromKept(reason: "background mode changed") }
             return
         }
         guard inForeground, guestRunning, env.mode != .pictureInPicture, env.window == .active else { return }
@@ -2266,7 +2219,7 @@ struct BackgroundMediaMachine {
         endAssertion(.mediaGrace)
     }
 
-    /// Pauses a guest kept for a window or a task, with the whole of the edge's
+    /// Pauses a guest kept for a window, with the whole of the edge's
     /// budget from now. What ran it unseen goes first, so that the quiesce is not
     /// throttled; a window that released the GPU gets it held again, and the
     /// window itself is closed (unless it is the one that just closed), so that it

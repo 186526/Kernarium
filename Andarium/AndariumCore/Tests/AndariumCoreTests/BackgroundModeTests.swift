@@ -8,12 +8,12 @@ struct BackgroundModeTests {
     @Test func theDefaultKeepsMediaPlaying() {
         #expect(BackgroundMode.default == .media)
         #expect(Guest(cores: 2, memoryMiB: 1536, capacityGiB: 8).background == .media)
-        #expect(BackgroundMode.allCases == [.pause, .media, .pictureInPicture, .keepRunning])
+        #expect(BackgroundMode.allCases == [.pause, .media, .pictureInPicture])
     }
 
     @Test func onlyPauseShowsNoMedia() {
         #expect(!BackgroundMode.pause.passesMediaThrough)
-        #expect(BackgroundMode.allCases.filter(\.passesMediaThrough) == [.media, .pictureInPicture, .keepRunning])
+        #expect(BackgroundMode.allCases.filter(\.passesMediaThrough) == [.media, .pictureInPicture])
     }
 
     @Test func eachModeRoundTripsThroughAGuest() throws {
@@ -48,8 +48,15 @@ struct BackgroundModeTests {
 
     @Test func aStoredModeIsRead() throws {
         #expect(try guest(withBackground: "\"pause\"").background == .pause)
-        #expect(try guest(withBackground: "\"keepRunning\"").background == .keepRunning)
         #expect(try guest(withBackground: "\"pictureInPicture\"").background == .pictureInPicture)
+    }
+
+    /// A stored Keep running is a value this build does not know: the guest
+    /// takes the default, whatever else it stored.
+    @Test func aStoredKeepRunningTakesTheDefault() throws {
+        #expect(try guest(withBackground: "\"keepRunning\"").background == .media)
+        let kept = try guest(withBackground: "\"keepRunning\"")
+        #expect(kept.cores == 2 && kept.memoryMiB == 1536 && kept.capacityGiB == 8)
     }
 
     @Test func aWrongValueDoesNotSpoilTheRestOfTheGuest() throws {

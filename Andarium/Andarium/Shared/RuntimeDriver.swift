@@ -174,12 +174,6 @@ protocol RuntimeDriver: AnyObject, OldAppsSource, AndroidAppsSource {
     /// Settings' "When hot" changed (`AppModel.heatLimitOn`): Android is told
     /// how hot the device is, or nothing, at once.
     func setHeatLimit(_ on: Bool)
-    /// Asks iOS for the continued task of Keep running, for `limitMinutes`
-    /// (`AppModel.toggleKeepRunning`); the model's `keepRunning` follows what
-    /// iOS answers.
-    func startKeepRunning(limitMinutes: Int)
-    /// Ends the task, or withdraws the request iOS has not answered.
-    func stopKeepRunning()
     /// The choice in force changed while the guest runs (Settings has Home's
     /// row): what stood on the old one is let go of, and the next leave reads
     /// the new one (`PauseController.backgroundModeChanged`).
@@ -342,8 +336,6 @@ extension RuntimeDriver {
     func setNetworkNotice(_ denial: NetworkDenial?) {}
     /// A driver with no thermal session tells Android nothing either way.
     func setHeatLimit(_ on: Bool) {}
-    func startKeepRunning(limitMinutes: Int) {}
-    func stopKeepRunning() {}
     func backgroundModeChanged() {}
     /// A driver with no release to read has no root to offer.
     var rootRelease: RootRelease? { nil }

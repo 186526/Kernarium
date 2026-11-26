@@ -490,8 +490,7 @@ struct AppEntry {
             idiom: idiom, hasHaptics: DeviceHaptics.isAvailable,
             hasCompass: MotionSensors().compassAvailable, hasCamera: (camera ?? .system).hasCamera,
             memoryEntitlements: entitlements,
-            backgroundSupport: BackgroundSupport.of(
-                pictureInPictureSupported: GuestPictureInPicture.isSupported, onMac: info.isiOSAppOnMac)
+            supportsPictureInPicture: GuestPictureInPicture.isSupported
         )
     }
 

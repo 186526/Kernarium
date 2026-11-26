@@ -4,10 +4,10 @@ import Foundation
 import Testing
 @testable import AndariumCore
 
-// The edges of the two modes that keep a guest running for something of their
-// own: Picture in Picture (a window iOS shows) and Keep running (a continued
-// task iOS runs). The order of every edge, the bound of the window's start, and
-// what ends each are checked against the controller with an injected clock.
+// The edges of the mode that keeps a guest running for something of its own:
+// Picture in Picture (a window iOS shows). The order of every edge, the bound of
+// the window's start, and what ends it are checked against the controller with
+// an injected clock.
 
 // MARK: Fakes
 
@@ -142,7 +142,6 @@ private final class KeptTimers: PauseTimers {
 private final class KeptSettings {
     var mode = BackgroundMode.pictureInPicture
     var window = BackgroundWindowState.possible
-    var jobActive = false
     /// What the system says of a call where the application returns: none
     /// connected unless a test says one is, or that it cannot say (nil).
     var callActive: Bool? = false
@@ -166,7 +165,6 @@ private struct Rig {
         timers = KeptTimers(log)
         settings = KeptSettings()
         settings.mode = mode
-        settings.jobActive = mode == .keepRunning
         clock = GuestRunClock()
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("andarium-pause-kept-\(UUID().uuidString)")
@@ -178,7 +176,7 @@ private struct Rig {
             effects: effects, marker: marker, runClock: clock, spaceWait: { _ in },
             media: MediaBackground(
                 effects: media, timers: timers, mode: { settings.mode }, run: { MediaRunConditions() },
-                window: { settings.window }, jobActive: { settings.jobActive },
+                window: { settings.window },
                 callActive: { settings.callActive }, now: { timers.now }))
         controller.guestDidStart()
     }
@@ -194,7 +192,6 @@ private struct Rig {
     }
 
     static func pictureInPicture() throws -> Rig { try Rig(mode: .pictureInPicture) }
-    static func keepRunning() throws -> Rig { try Rig(mode: .keepRunning) }
 }
 
 // MARK: Picture in Picture
@@ -517,194 +514,12 @@ struct PauseKeptWindowTests {
     }
 }
 
-// MARK: Keep running
-
-@MainActor
-struct PauseKeptJobTests {
-    @Test func theEdgeTurnsTheScreenOffBeforeTheHoldAndBoundsBoth() throws {
-        let rig = try Rig.keepRunning()
-        let began = DispatchTime.now()
-        rig.controller.didEnterBackground()
-        // The hold's bound is armed before anything can wait, Android's screen
-        // goes off before the hold lands, the storage is written back, and the
-        // guest's cache is trimmed. iOS runs the task: nothing is kept here.
-        #expect(rig.calls == [
-            "mic(closed)", "audio(media)", "arm-hold(1.5)", "power-key", "wait-display-off", "hold", "flush-wait",
-            "trim(true)",
-        ])
-        #expect(rig.controller.phase == .job)
-        #expect(rig.controller.keepsGuestRunning)
-        #expect(rig.markerArmed)
-        #expect(!rig.clock.isPaused)
-        #expect(rig.media.display == false)
-        #expect(rig.media.armed == [1.5])
-        let wait = try #require(rig.media.waitDeadlines.first)
-        #expect(wait <= began + .milliseconds(1_650))
-        let flush = try #require(rig.effects.flushDeadlines.first ?? nil)
-        #expect(flush >= began + PauseController.edgeBudget)
-        #expect(flush <= began + PauseController.edgeBudget + .milliseconds(150))
-        #expect(rig.timers.pending == 0)
-    }
-
-    @Test func aScreenThatIsOffAlreadyIsNotPressedAgain() throws {
-        let rig = try Rig.keepRunning()
-        rig.media.display = false
-        rig.controller.didEnterBackground()
-        #expect(!rig.calls.contains("power-key"))
-        #expect(rig.calls.contains("hold"))
-        #expect(rig.controller.phase == .job)
-        #expect(rig.media.display == false)
-    }
-
-    @Test func noTaskAtTheEdgePausesTheGuest() throws {
-        let rig = try Rig.keepRunning()
-        rig.settings.jobActive = false
-        rig.controller.didEnterBackground()
-        #expect(rig.controller.phase == .paused)
-        #expect(rig.calls.contains("hold"))
-        #expect(rig.calls.contains { $0.hasPrefix("quiesce") })
-        #expect(!rig.calls.contains("power-key"))
-    }
-
-    @Test func theEndOfTheTaskPausesTheGuestAndTheGPUStaysHeld() throws {
-        let rig = try Rig.keepRunning()
-        rig.controller.didEnterBackground()
-        rig.clearCalls()
-        rig.controller.jobDidEnd()
-        // Expiry, the limit and the person's stop are the same input.
-        #expect(rig.calls == ["trim(false)", "audio(paused)", "quiesce(job ended,wait)"])
-        #expect(rig.controller.phase == .paused)
-        #expect(rig.clock.isPaused)
-        rig.timers.advance(by: 600)
-        #expect(rig.controller.phase == .paused)
-    }
-
-    @Test func theEndOfTheTaskInTheForegroundChangesNothing() throws {
-        let rig = try Rig.keepRunning()
-        rig.clearCalls()
-        rig.controller.jobDidEnd()
-        #expect(rig.calls.isEmpty)
-        #expect(rig.controller.phase == .foreground)
-    }
-
-    @Test func theReturnWhileTheTaskRunsReleasesTheGPUAndOpensTheScreen() throws {
-        let rig = try Rig.keepRunning()
-        rig.controller.didEnterBackground()
-        rig.clearCalls()
-        rig.controller.willEnterForeground()
-        #expect(rig.calls.prefix(3) == ["trim(false)", "audio(front)", "release"])
-        rig.effects.pendingResume?()
-        #expect(rig.calls.suffix(2) == ["power-key", "mic(open)"])
-        #expect(rig.media.display == true)
-        #expect(rig.controller.phase == .foreground)
-    }
-
-    @Test func mediaThatPlaysIsKeptThroughTheTaskAndEndsNothing() throws {
-        let rig = try Rig.keepRunning()
-        rig.play()
-        rig.controller.didEnterBackground()
-        #expect(rig.controller.phase == .job)
-        #expect(!rig.calls.contains("task:media-grace"))
-        rig.controller.mediaSessionDidChange(musicSession(state: 2))
-        rig.controller.audioEvent(.outputStopped)
-        rig.timers.advance(by: 600)
-        #expect(rig.controller.phase == .job)
-        #expect(!rig.calls.contains { $0.hasPrefix("quiesce") })
-    }
-
-    @Test func aCommandReachesAndroidWhileTheTaskRuns() throws {
-        let rig = try Rig.keepRunning()
-        rig.play()
-        rig.controller.didEnterBackground()
-        rig.clearCalls()
-        rig.controller.remoteCommand(.pause)
-        #expect(rig.calls == ["dispatch(pause)"])
-        #expect(rig.controller.phase == .job)
-    }
-
-    @Test func aCallPausesTheGuestKeptForTheTask() throws {
-        let rig = try Rig.keepRunning()
-        rig.play()
-        rig.controller.didEnterBackground()
-        rig.clearCalls()
-        rig.controller.audioEvent(.interruptionBegan)
-        #expect(rig.calls.first == "dispatch(pause)")
-        #expect(rig.calls.contains("quiesce(interruption,wait)"))
-        #expect(rig.controller.phase == .paused)
-        // The call's end plays again only where the host paused it for the call
-        // and the guest is awake; behind the edge it stays paused.
-        rig.controller.jobDidEnd()
-        #expect(rig.controller.phase == .paused)
-    }
-
-    @Test func aSpacePauseEndsTheTask() async throws {
-        let rig = try Rig.keepRunning()
-        rig.controller.didEnterBackground()
-        rig.clearCalls()
-        #expect(rig.controller.beginSpacePause())
-        #expect(rig.calls == ["trim(false)", "audio(paused)"])
-        #expect(rig.controller.phase == .paused)
-        let outcome = await rig.controller.settleSpacePause()
-        #expect(outcome == .held)
-        rig.clearCalls()
-        rig.controller.jobDidEnd()
-        #expect(rig.calls.isEmpty)
-    }
-
-    @Test func terminationWritesTheKeptGuestBackUntrimmed() throws {
-        let rig = try Rig.keepRunning()
-        rig.controller.didEnterBackground()
-        rig.clearCalls()
-        rig.controller.willTerminate()
-        #expect(rig.calls == ["trim(false)", "quiesce(terminating,wait)"])
-    }
-
-    @Test func aChangeOfModeAppliesAtTheNextEdgeAndNotBefore() throws {
-        let rig = try Rig.keepRunning()
-        rig.controller.didEnterBackground()
-        rig.clearCalls()
-        rig.settings.mode = .pause
-        rig.timers.advance(by: 120)
-        #expect(rig.calls.isEmpty)
-        #expect(rig.controller.phase == .job)
-        // The task that ends after the choice still pauses the guest.
-        rig.controller.jobDidEnd()
-        #expect(rig.controller.phase == .paused)
-        rig.controller.willEnterForeground()
-        rig.effects.pendingResume?()
-        rig.controller.didEnterBackground()
-        #expect(rig.controller.phase == .paused)
-        #expect(!rig.calls.suffix(4).contains("power-key"))
-    }
-
-    @Test func aGuestThatRestartsInTheTaskKeepsItsTrimAndItsMicrophoneClosed() throws {
-        let rig = try Rig.keepRunning()
-        rig.controller.didEnterBackground()
-        rig.clearCalls()
-        rig.controller.guestDidRestart()
-        #expect(rig.calls.contains("trim(true)"))
-        #expect(rig.calls.contains("mic(closed)"))
-        #expect(rig.controller.phase == .job)
-    }
-
-    @Test func aModeThatKeepsRunningDoesNotKeepForTheWindow() throws {
-        // The window is not read in this mode, whatever it says.
-        let rig = try Rig.keepRunning()
-        rig.settings.window = .active
-        rig.settings.jobActive = false
-        rig.controller.didEnterBackground()
-        #expect(rig.controller.phase == .paused)
-    }
-}
-
 // MARK: What stands across an edge
 
 /// A call that has not ended, and a Pause that Android has not obeyed, stand
-/// at the next edge: the guest is not kept for a window or a task into them.
+/// at the next edge: the guest is not kept for a window into them.
 @MainActor
 struct PauseKeptStandingTests {
-    private static let modes: [BackgroundMode] = [.pictureInPicture, .keepRunning]
-
     private func assertPausedAtTheEdge(_ rig: Rig, _ comment: Comment? = nil) {
         #expect(rig.controller.phase == .paused, comment)
         #expect(!rig.controller.keepsGuestRunning, comment)
@@ -715,193 +530,169 @@ struct PauseKeptStandingTests {
     }
 
     @Test func aCallThatBeganInFrontStandsAtTheNextEdgeWhetherOrNotAndroidObeyedThePause() throws {
-        for mode in Self.modes {
-            // Android obeys the Pause the host asks when the call begins.
-            let obeyed = try Rig(mode: mode)
-            obeyed.play()
-            obeyed.controller.audioEvent(.interruptionBegan)
-            #expect(obeyed.calls.contains("dispatch(pause)"))
-            obeyed.controller.mediaSessionDidChange(musicSession(state: 2))
-            obeyed.controller.audioEvent(.outputStopped)
-            obeyed.clearCalls()
-            obeyed.controller.didEnterBackground()
-            assertPausedAtTheEdge(obeyed, "\(mode) after the Pause was obeyed")
+        // Android obeys the Pause the host asks when the call begins.
+        let obeyed = try Rig.pictureInPicture()
+        obeyed.play()
+        obeyed.controller.audioEvent(.interruptionBegan)
+        #expect(obeyed.calls.contains("dispatch(pause)"))
+        obeyed.controller.mediaSessionDidChange(musicSession(state: 2))
+        obeyed.controller.audioEvent(.outputStopped)
+        obeyed.clearCalls()
+        obeyed.controller.didEnterBackground()
+        assertPausedAtTheEdge(obeyed, "after the Pause was obeyed")
 
-            // Nothing plays: the call is all there is.
-            let silent = try Rig(mode: mode)
-            silent.controller.audioEvent(.interruptionBegan)
-            silent.clearCalls()
-            silent.controller.didEnterBackground()
-            assertPausedAtTheEdge(silent, "\(mode) with nothing playing")
-        }
+        // Nothing plays: the call is all there is.
+        let silent = try Rig.pictureInPicture()
+        silent.controller.audioEvent(.interruptionBegan)
+        silent.clearCalls()
+        silent.controller.didEnterBackground()
+        assertPausedAtTheEdge(silent, "with nothing playing")
     }
 
     @Test func aCallThatEndedBeforeTheEdgeKeepsNothingFromIt() throws {
-        for mode in Self.modes {
-            let rig = try Rig(mode: mode)
-            rig.controller.audioEvent(.interruptionBegan)
-            rig.controller.audioEvent(.interruptionEnded(shouldResume: false))
-            rig.clearCalls()
-            rig.controller.didEnterBackground()
-            #expect(rig.controller.keepsGuestRunning, "\(mode)")
-        }
+        let rig = try Rig.pictureInPicture()
+        rig.controller.audioEvent(.interruptionBegan)
+        rig.controller.audioEvent(.interruptionEnded(shouldResume: false))
+        rig.clearCalls()
+        rig.controller.didEnterBackground()
+        #expect(rig.controller.keepsGuestRunning)
     }
 
     @Test func aCallThatBeganBeforeTheReturnIsNotHeldAgainstALaterLeave() throws {
         // iOS tells a suspended application nothing of the call's end: what
         // stood before the return does not stand after it.
-        for mode in Self.modes {
-            let rig = try Rig(mode: mode)
-            rig.controller.didEnterBackground()
-            if mode == .pictureInPicture { rig.controller.windowDidStart() }
-            rig.controller.audioEvent(.interruptionBegan)
-            #expect(rig.controller.phase == .paused)
-            rig.controller.willEnterForeground()
-            rig.effects.pendingResume?()
-            rig.clearCalls()
-            rig.controller.didEnterBackground()
-            #expect(rig.controller.keepsGuestRunning, "\(mode)")
-        }
+        let rig = try Rig.pictureInPicture()
+        rig.controller.didEnterBackground()
+        rig.controller.windowDidStart()
+        rig.controller.audioEvent(.interruptionBegan)
+        #expect(rig.controller.phase == .paused)
+        rig.controller.willEnterForeground()
+        rig.effects.pendingResume?()
+        rig.clearCalls()
+        rig.controller.didEnterBackground()
+        #expect(rig.controller.keepsGuestRunning)
     }
 
     @Test func aCallThatIsStillConnectedAtTheReturnStandsAtTheNextLeaveWithNothingPlaying() throws {
         // The call began in front, the person left (blocked, as it must be) and
         // returned while it was still connected; nothing of Android's plays.
-        // Another window or task is asked for, and the person leaves again.
-        for mode in Self.modes {
-            let rig = try Rig(mode: mode)
-            rig.controller.audioEvent(.interruptionBegan)
-            rig.controller.didEnterBackground()
-            #expect(rig.controller.phase == .paused, "\(mode) at the first leave")
-            rig.settings.callActive = true
-            rig.controller.willEnterForeground()
-            rig.effects.pendingResume?()
-            rig.settings.window = .possible
-            rig.settings.jobActive = mode == .keepRunning
-            rig.clearCalls()
-            rig.controller.didEnterBackground()
-            assertPausedAtTheEdge(rig, "\(mode) at the second leave, the call still connected")
-            // The interruption's own end is what ends it.
-            rig.controller.willEnterForeground()
-            rig.effects.pendingResume?()
-            rig.controller.audioEvent(.interruptionEnded(shouldResume: false))
-            rig.clearCalls()
-            rig.controller.didEnterBackground()
-            #expect(rig.controller.keepsGuestRunning, "\(mode) after the call ended")
-        }
+        // Another window is asked for, and the person leaves again.
+        let rig = try Rig.pictureInPicture()
+        rig.controller.audioEvent(.interruptionBegan)
+        rig.controller.didEnterBackground()
+        #expect(rig.controller.phase == .paused, "at the first leave")
+        rig.settings.callActive = true
+        rig.controller.willEnterForeground()
+        rig.effects.pendingResume?()
+        rig.settings.window = .possible
+        rig.clearCalls()
+        rig.controller.didEnterBackground()
+        assertPausedAtTheEdge(rig, "at the second leave, the call still connected")
+        // The interruption's own end is what ends it.
+        rig.controller.willEnterForeground()
+        rig.effects.pendingResume?()
+        rig.controller.audioEvent(.interruptionEnded(shouldResume: false))
+        rig.clearCalls()
+        rig.controller.didEnterBackground()
+        #expect(rig.controller.keepsGuestRunning, "after the call ended")
     }
 
     @Test func aCallTheSystemSaysIsOverAtTheReturnStandsNoLonger() throws {
         // iOS told a suspended application nothing of the call's end: the
         // system's own answer, where the application returns, ends it.
-        for mode in Self.modes {
-            let rig = try Rig(mode: mode)
-            rig.controller.audioEvent(.interruptionBegan)
-            rig.controller.didEnterBackground()
-            rig.settings.callActive = false
-            rig.controller.willEnterForeground()
-            rig.effects.pendingResume?()
-            rig.clearCalls()
-            rig.controller.didEnterBackground()
-            #expect(rig.controller.keepsGuestRunning, "\(mode)")
-        }
+        let rig = try Rig.pictureInPicture()
+        rig.controller.audioEvent(.interruptionBegan)
+        rig.controller.didEnterBackground()
+        rig.settings.callActive = false
+        rig.controller.willEnterForeground()
+        rig.effects.pendingResume?()
+        rig.clearCalls()
+        rig.controller.didEnterBackground()
+        #expect(rig.controller.keepsGuestRunning)
     }
 
     @Test func aCallTheSystemCannotBeAskedAboutIsNotEndedByTheReturn() throws {
-        for mode in Self.modes {
-            let rig = try Rig(mode: mode)
-            rig.controller.audioEvent(.interruptionBegan)
-            rig.controller.didEnterBackground()
-            rig.settings.callActive = nil
-            rig.controller.willEnterForeground()
-            rig.effects.pendingResume?()
-            rig.clearCalls()
-            rig.controller.didEnterBackground()
-            assertPausedAtTheEdge(rig, "\(mode)")
-        }
+        let rig = try Rig.pictureInPicture()
+        rig.controller.audioEvent(.interruptionBegan)
+        rig.controller.didEnterBackground()
+        rig.settings.callActive = nil
+        rig.controller.willEnterForeground()
+        rig.effects.pendingResume?()
+        rig.clearCalls()
+        rig.controller.didEnterBackground()
+        assertPausedAtTheEdge(rig)
     }
 
     @Test func aPauseThatAndroidIgnoredStandsAcrossAReturnAndASecondLeaveWithinTheDeadline() throws {
-        for mode in Self.modes {
-            let rig = try Rig(mode: mode)
-            rig.play()
-            rig.controller.didEnterBackground()
-            if mode == .pictureInPicture { rig.controller.windowDidStart() }
-            // Headphones come out: the host asks, and Android has eight seconds.
-            rig.controller.audioEvent(.routeLost)
-            #expect(rig.calls.contains("dispatch(pause)"))
-            #expect(rig.controller.keepsGuestRunning)
-            rig.timers.advance(by: 2)
-            // The person returns, and leaves again before they are up. The
-            // session still plays: the keep is not admitted.
-            rig.controller.willEnterForeground()
-            rig.effects.pendingResume?()
-            rig.timers.advance(by: 1)
-            rig.clearCalls()
-            rig.controller.didEnterBackground()
-            assertPausedAtTheEdge(rig, "\(mode)")
-            rig.timers.advance(by: 600)
-            #expect(rig.controller.phase == .paused)
-        }
+        let rig = try Rig.pictureInPicture()
+        rig.play()
+        rig.controller.didEnterBackground()
+        rig.controller.windowDidStart()
+        // Headphones come out: the host asks, and Android has eight seconds.
+        rig.controller.audioEvent(.routeLost)
+        #expect(rig.calls.contains("dispatch(pause)"))
+        #expect(rig.controller.keepsGuestRunning)
+        rig.timers.advance(by: 2)
+        // The person returns, and leaves again before they are up. The
+        // session still plays: the keep is not admitted.
+        rig.controller.willEnterForeground()
+        rig.effects.pendingResume?()
+        rig.timers.advance(by: 1)
+        rig.clearCalls()
+        rig.controller.didEnterBackground()
+        assertPausedAtTheEdge(rig)
+        rig.timers.advance(by: 600)
+        #expect(rig.controller.phase == .paused)
     }
 
     @Test func aPauseThatAndroidObeyedIsNotHeldAgainstTheSecondLeave() throws {
-        for mode in Self.modes {
-            let rig = try Rig(mode: mode)
-            rig.play()
-            rig.controller.didEnterBackground()
-            if mode == .pictureInPicture { rig.controller.windowDidStart() }
-            rig.controller.audioEvent(.routeLost)
-            rig.controller.mediaSessionDidChange(musicSession(state: 2))
-            rig.controller.audioEvent(.outputStopped)
-            rig.controller.willEnterForeground()
-            rig.effects.pendingResume?()
-            rig.clearCalls()
-            rig.controller.didEnterBackground()
-            #expect(rig.controller.keepsGuestRunning, "\(mode)")
-        }
+        let rig = try Rig.pictureInPicture()
+        rig.play()
+        rig.controller.didEnterBackground()
+        rig.controller.windowDidStart()
+        rig.controller.audioEvent(.routeLost)
+        rig.controller.mediaSessionDidChange(musicSession(state: 2))
+        rig.controller.audioEvent(.outputStopped)
+        rig.controller.willEnterForeground()
+        rig.effects.pendingResume?()
+        rig.clearCalls()
+        rig.controller.didEnterBackground()
+        #expect(rig.controller.keepsGuestRunning)
     }
 
     @Test func aRouteLostThatNothingCouldEndStandsAtTheNextEdge() throws {
         // A session that offers neither a Pause nor a Stop: the loss is carried.
-        for mode in Self.modes {
-            let rig = try Rig(mode: mode)
-            rig.play(musicSession(actions: []))
-            rig.controller.audioEvent(.routeLost)
-            rig.clearCalls()
-            rig.controller.didEnterBackground()
-            assertPausedAtTheEdge(rig, "\(mode)")
-        }
+        let rig = try Rig.pictureInPicture()
+        rig.play(musicSession(actions: []))
+        rig.controller.audioEvent(.routeLost)
+        rig.clearCalls()
+        rig.controller.didEnterBackground()
+        assertPausedAtTheEdge(rig)
     }
 }
 
 /// Only the media mode wakes a guest paused behind the edge for a Play from the
-/// Lock Screen: the other two keep a guest for a window or a task of their own,
-/// and a guest they did not keep stays paused.
+/// Lock Screen: Picture in Picture keeps a guest for a window of its own, and a
+/// guest it did not keep stays paused.
 @MainActor
 struct PauseKeptRemotePlayTests {
-    private static let modes: [BackgroundMode] = [.pictureInPicture, .keepRunning]
-
-    @Test func aLockScreenPlayDoesNotWakeAGuestPausedInPictureInPictureOrKeepRunning() throws {
-        for mode in Self.modes {
-            let rig = try Rig(mode: mode)
-            rig.play()
-            // No window and no task at the edge: the guest is paused, and the
-            // card of the session that played is still kept.
-            rig.settings.window = .none
-            rig.settings.jobActive = false
-            rig.controller.didEnterBackground()
-            #expect(rig.controller.phase == .paused)
-            #expect(rig.controller.mediaState.cardIsKept(at: rig.timers.now), "\(mode)")
-            rig.clearCalls()
-            rig.controller.remoteCommand(.play)
-            rig.controller.remoteCommand(.togglePlayPause)
-            // Only the media mode wakes a paused guest for a Play: here nothing
-            // is resumed, nothing is asked of Android, and the guest stays paused.
-            #expect(rig.calls.isEmpty, "\(mode): \(rig.calls)")
-            #expect(rig.controller.phase == .paused)
-            #expect(rig.effects.pendingResume == nil)
-        }
+    @Test func aLockScreenPlayDoesNotWakeAGuestPausedInPictureInPicture() throws {
+        let rig = try Rig.pictureInPicture()
+        rig.play()
+        // No window at the edge: the guest is paused, and the
+        // card of the session that played is still kept.
+        rig.settings.window = .none
+        rig.controller.didEnterBackground()
+        #expect(rig.controller.phase == .paused)
+        #expect(rig.controller.mediaState.cardIsKept(at: rig.timers.now))
+        rig.clearCalls()
+        rig.controller.remoteCommand(.play)
+        rig.controller.remoteCommand(.togglePlayPause)
+        // Only the media mode wakes a paused guest for a Play: here nothing
+        // is resumed, nothing is asked of Android, and the guest stays paused.
+        #expect(rig.calls.isEmpty, "\(rig.calls)")
+        #expect(rig.controller.phase == .paused)
+        #expect(rig.effects.pendingResume == nil)
     }
 }
 
@@ -924,9 +715,9 @@ private struct Walker {
 @MainActor
 struct PauseKeptWalkTests {
     private enum Step: String, CaseIterable {
-        case leave, back, resumeReturns, windowStart, windowFail, windowStop, jobEnd, becomeActive
+        case leave, back, resumeReturns, windowStart, windowFail, windowStop, becomeActive
         case wait1, wait4, wait15, play, stopPlaying, callBegins, callEnds, routeLost, restart
-        case modePause, modeWindow, modeJob, windowAppears, windowGoes, jobStarts, jobStops
+        case modePause, modeWindow, windowAppears, windowGoes
     }
 
     private static func apply(_ step: Step, _ rig: Rig) {
@@ -942,7 +733,6 @@ struct PauseKeptWalkTests {
         case .windowStart: controller.windowDidStart()
         case .windowFail: controller.windowDidFailToStart()
         case .windowStop: controller.windowDidStop()
-        case .jobEnd: controller.jobDidEnd()
         case .becomeActive: controller.didBecomeActive()
         case .wait1: rig.timers.advance(by: 1)
         case .wait4: rig.timers.advance(by: 4)
@@ -955,11 +745,8 @@ struct PauseKeptWalkTests {
         case .restart: controller.guestDidRestart()
         case .modePause: rig.settings.mode = .pause
         case .modeWindow: rig.settings.mode = .pictureInPicture
-        case .modeJob: rig.settings.mode = .keepRunning
         case .windowAppears: rig.settings.window = .possible
         case .windowGoes: rig.settings.window = .none
-        case .jobStarts: rig.settings.jobActive = true
-        case .jobStops: rig.settings.jobActive = false
         }
     }
 
@@ -978,7 +765,7 @@ struct PauseKeptWalkTests {
 
     private static func run(seed: UInt64, kept: inout Int) throws -> String? {
         var walker = Walker(seed: seed)
-        let rig = try Rig(mode: walker.below(2) == 0 ? .pictureInPicture : .keepRunning)
+        let rig = try Rig.pictureInPicture()
         let steps = Step.allCases
         var trace: [Step] = []
         func fail(_ message: String) -> String { "seed \(seed): \(message) after \(trace.map(\.rawValue))" }
@@ -1026,63 +813,14 @@ struct PauseKeptWalkTests {
 // MARK: The rule that offers the modes
 
 struct BackgroundKeptOfferTests {
-    @Test func theLimitIsOneOfTheChoicesAndAnythingElseIsTheDefault() {
-        #expect(KeepRunningLimit.choicesMinutes == [15, 30, 60, 120])
-        #expect(KeepRunningLimit.defaultMinutes == 30)
-        for minutes in KeepRunningLimit.choicesMinutes {
-            #expect(KeepRunningLimit.resolved(minutes) == minutes)
-        }
-        #expect(KeepRunningLimit.resolved(nil) == 30)
-        #expect(KeepRunningLimit.resolved(0) == 30)
-        #expect(KeepRunningLimit.resolved(45) == 30)
-        #expect(KeepRunningLimit.resolved(-60) == 30)
-    }
-
-    @Test func aPhoneOrPadOffersBothAndAMacOffersWhatItCanShow() {
-        #expect(BackgroundSupport.of(pictureInPictureSupported: true, onMac: false) == .all)
-        #expect(BackgroundSupport.of(pictureInPictureSupported: false, onMac: false)
-            == BackgroundSupport(pictureInPicture: false, keepRunning: true))
-        // A Mac never offers the continued task; the window follows the system.
-        #expect(BackgroundSupport.of(pictureInPictureSupported: true, onMac: true)
-            == BackgroundSupport(pictureInPicture: true, keepRunning: false))
-        #expect(BackgroundSupport.of(pictureInPictureSupported: false, onMac: true) == .none)
-    }
-
     @Test func theMenuListsTheModesTheDeviceSupportsInOrder() {
-        #expect(BackgroundModeOffer(mediaPassthrough: true, support: .all).modes
-            == [.pause, .media, .pictureInPicture, .keepRunning])
-        #expect(BackgroundModeOffer(mediaPassthrough: false, support: .all).modes
-            == [.pause, .pictureInPicture, .keepRunning])
-        #expect(BackgroundModeOffer(mediaPassthrough: true, support: .none).modes == [.pause, .media])
+        #expect(BackgroundModeOffer(mediaPassthrough: true, pictureInPicture: true).modes
+            == [.pause, .media, .pictureInPicture])
+        #expect(BackgroundModeOffer(mediaPassthrough: false, pictureInPicture: true).modes
+            == [.pause, .pictureInPicture])
+        #expect(BackgroundModeOffer(mediaPassthrough: true, pictureInPicture: false).modes == [.pause, .media])
         #expect(BackgroundModeOffer(mediaPassthrough: true).modes == [.pause, .media])
         #expect(BackgroundModeOffer(mediaPassthrough: false).modes == [.pause])
-        let mac = BackgroundSupport.of(pictureInPictureSupported: false, onMac: true)
-        #expect(BackgroundModeOffer(mediaPassthrough: true, support: mac).modes == [.pause, .media])
-    }
-
-    @Test func aStoredLimitSurvivesAndOneThatIsNotAChoiceBecomesTheDefault() throws {
-        let guest = Guest(cores: 2, memoryMiB: 1536, capacityGiB: 8, keepRunningMinutes: 60)
-        let data = try JSONEncoder().encode(guest)
-        #expect(try JSONDecoder().decode(Guest.self, from: data).keepRunningMinutes == 60)
-        var object = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
-        object["keepRunningMinutes"] = 45
-        let odd = try JSONSerialization.data(withJSONObject: object)
-        #expect(try JSONDecoder().decode(Guest.self, from: odd).keepRunningMinutes == KeepRunningLimit.defaultMinutes)
-        object["keepRunningMinutes"] = "an hour"
-        let wrong = try JSONSerialization.data(withJSONObject: object)
-        #expect(try JSONDecoder().decode(Guest.self, from: wrong).keepRunningMinutes == KeepRunningLimit.defaultMinutes)
-        // A guest stored before the choice existed.
-        object["keepRunningMinutes"] = nil
-        let old = try JSONSerialization.data(withJSONObject: object)
-        #expect(try JSONDecoder().decode(Guest.self, from: old).keepRunningMinutes == KeepRunningLimit.defaultMinutes)
-        #expect(Guest(cores: 2, memoryMiB: 1536, capacityGiB: 8, keepRunningMinutes: 45).keepRunningMinutes == 30)
-        #expect(Guest(cores: 2, memoryMiB: 1536, capacityGiB: 8).keepRunningMinutes == 30)
-    }
-
-    @Test func theButtonStopsAStayThatIsAskedOrRunning() {
-        #expect(!KeepRunningState.idle.isOn)
-        #expect(KeepRunningState.waiting.isOn)
-        #expect(KeepRunningState.running.isOn)
     }
 }
 
@@ -1091,25 +829,19 @@ struct BackgroundKeptOfferTests {
 /// The session's Settings has the row of Home: the person may choose another
 /// mode while Android runs. The choice is the guest's own, so it is read at the
 /// next leave, and what it touches at once is what stood on the old mode (a
-/// window, a task). A call and an outstanding Pause are not the mode's.
+/// window). A call and an outstanding Pause are not the mode's.
 @MainActor
 struct PauseKeptModeChangeTests {
-    private static let all: [BackgroundMode] = [.pause, .media, .pictureInPicture, .keepRunning]
+    private static let all: [BackgroundMode] = [.pause, .media, .pictureInPicture]
 
-    /// What Settings does: stores the choice, ends the task that any mode but
-    /// Keep running has no use for (the model's Stop), and tells the controller.
+    /// What Settings does: stores the choice and tells the controller.
     private func choose(_ mode: BackgroundMode, in rig: Rig) {
         rig.settings.mode = mode
-        if mode != .keepRunning { rig.settings.jobActive = false }
         rig.controller.backgroundModeChanged()
     }
 
-    private func phaseAtTheLeave(under mode: BackgroundMode, task: Bool) -> PauseController.Phase {
-        switch mode {
-        case .pictureInPicture: .pictureInPicture
-        case .keepRunning: task ? .job : .paused
-        case .pause, .media: .paused
-        }
+    private func phaseAtTheLeave(under mode: BackgroundMode) -> PauseController.Phase {
+        mode == .pictureInPicture ? .pictureInPicture : .paused
     }
 
     @Test func aChangeInFrontTouchesNothingAndTheNextLeaveReadsTheNewMode() throws {
@@ -1121,12 +853,8 @@ struct PauseKeptModeChangeTests {
                 #expect(rig.calls.isEmpty, "\(from) to \(to)")
                 #expect(rig.controller.phase == .foreground, "\(from) to \(to)")
                 #expect(!rig.markerArmed, "\(from) to \(to)")
-                // The person starts the task after choosing Keep running.
-                if to == .keepRunning { rig.settings.jobActive = true }
                 rig.controller.didEnterBackground()
-                #expect(
-                    rig.controller.phase == phaseAtTheLeave(under: to, task: to == .keepRunning),
-                    "\(from) to \(to)")
+                #expect(rig.controller.phase == phaseAtTheLeave(under: to), "\(from) to \(to)")
             }
         }
     }
@@ -1180,82 +908,54 @@ struct PauseKeptModeChangeTests {
         #expect(rig.controller.phase == .pictureInPicture)
     }
 
-    @Test func aGuestKeptForTheTaskIsPausedByAnotherModeAndNotByTheSameOne() throws {
-        for to in Self.all where to != .keepRunning {
-            let rig = try Rig(mode: .keepRunning)
-            rig.controller.didEnterBackground()
-            #expect(rig.controller.phase == .job)
-            rig.clearCalls()
-            choose(to, in: rig)
-            #expect(rig.controller.phase == .paused, "\(to)")
-            #expect(rig.calls.contains { $0.hasPrefix("quiesce(background mode changed") }, "\(to)")
-            // The end of the task that follows is news to nobody.
-            rig.controller.jobDidEnd()
-            #expect(rig.controller.phase == .paused, "\(to)")
-        }
-        let rig = try Rig(mode: .keepRunning)
-        rig.controller.didEnterBackground()
-        rig.clearCalls()
-        choose(.keepRunning, in: rig)
-        #expect(rig.calls.isEmpty)
-        #expect(rig.controller.phase == .job)
-    }
-
     @Test func aCallThatStandsIsNotEndedByTheChangeAndTheNewModeIsReadOnceItHasEnded() throws {
-        for from in [BackgroundMode.pictureInPicture, .keepRunning] {
-            for to in [BackgroundMode.pictureInPicture, .keepRunning, .pause, .media] where to != from {
-                let rig = try Rig(mode: from)
-                rig.play()
-                rig.controller.audioEvent(.interruptionBegan)
-                #expect(rig.calls.contains("dispatch(pause)"), "\(from) to \(to)")
-                choose(to, in: rig)
-                if to == .keepRunning { rig.settings.jobActive = true }
-                rig.controller.mediaSessionDidChange(musicSession(state: 2))
-                rig.controller.audioEvent(.outputStopped)
-                rig.clearCalls()
-                // The call is still going: whatever the new mode, nothing is kept.
-                rig.controller.didEnterBackground()
-                #expect(rig.controller.phase == .paused, "\(from) to \(to) during the call")
-                #expect(!rig.controller.keepsGuestRunning, "\(from) to \(to)")
-                #expect(!rig.calls.contains("task:picture-in-picture"), "\(from) to \(to)")
-                // Media's own pause turns Android's screen off; a window or a task keeps it for neither.
-                #expect(!rig.calls.contains("power-key") || to == .media, "\(from) to \(to)")
+        let from = BackgroundMode.pictureInPicture
+        for to in [BackgroundMode.pause, .media] {
+            let rig = try Rig(mode: from)
+            rig.play()
+            rig.controller.audioEvent(.interruptionBegan)
+            #expect(rig.calls.contains("dispatch(pause)"), "\(from) to \(to)")
+            choose(to, in: rig)
+            rig.controller.mediaSessionDidChange(musicSession(state: 2))
+            rig.controller.audioEvent(.outputStopped)
+            rig.clearCalls()
+            // The call is still going: whatever the new mode, nothing is kept.
+            rig.controller.didEnterBackground()
+            #expect(rig.controller.phase == .paused, "\(from) to \(to) during the call")
+            #expect(!rig.controller.keepsGuestRunning, "\(from) to \(to)")
+            #expect(!rig.calls.contains("task:picture-in-picture"), "\(from) to \(to)")
+            // Media's own pause turns Android's screen off; a window keeps it on.
+            #expect(!rig.calls.contains("power-key") || to == .media, "\(from) to \(to)")
 
-                // The call ended in front: the next leave reads the new mode.
-                let ended = try Rig(mode: from)
-                ended.controller.audioEvent(.interruptionBegan)
-                choose(to, in: ended)
-                ended.controller.audioEvent(.interruptionEnded(shouldResume: false))
-                if to == .keepRunning { ended.settings.jobActive = true }
-                ended.controller.didEnterBackground()
-                #expect(
-                    ended.controller.phase == phaseAtTheLeave(under: to, task: to == .keepRunning),
-                    "\(from) to \(to) after the call")
-            }
+            // The call ended in front: the next leave reads the new mode.
+            let ended = try Rig(mode: from)
+            ended.controller.audioEvent(.interruptionBegan)
+            choose(to, in: ended)
+            ended.controller.audioEvent(.interruptionEnded(shouldResume: false))
+            ended.controller.didEnterBackground()
+            #expect(ended.controller.phase == phaseAtTheLeave(under: to), "\(from) to \(to) after the call")
         }
     }
 
     @Test func aPauseThatAndroidIgnoredStandsAcrossTheChangeAndTheNextLeave() throws {
-        for from in [BackgroundMode.pictureInPicture, .keepRunning] {
-            for to in [BackgroundMode.pictureInPicture, .keepRunning] where to != from {
-                let rig = try Rig(mode: from)
-                rig.play()
-                rig.controller.didEnterBackground()
-                if from == .pictureInPicture { rig.controller.windowDidStart() }
-                rig.controller.audioEvent(.routeLost)
-                #expect(rig.calls.contains("dispatch(pause)"), "\(from) to \(to)")
-                rig.timers.advance(by: 2)
-                rig.controller.willEnterForeground()
-                rig.effects.pendingResume?()
-                choose(to, in: rig)
-                if to == .keepRunning { rig.settings.jobActive = true }
-                rig.timers.advance(by: 1)
-                rig.clearCalls()
-                // The session still plays: the new mode's keep is not admitted.
-                rig.controller.didEnterBackground()
-                #expect(rig.controller.phase == .paused, "\(from) to \(to)")
-                #expect(!rig.controller.keepsGuestRunning, "\(from) to \(to)")
-            }
+        let from = BackgroundMode.pictureInPicture
+        for to in [BackgroundMode.pause, .media] {
+            let rig = try Rig(mode: from)
+            rig.play()
+            rig.controller.didEnterBackground()
+            rig.controller.windowDidStart()
+            rig.controller.audioEvent(.routeLost)
+            #expect(rig.calls.contains("dispatch(pause)"), "\(from) to \(to)")
+            rig.timers.advance(by: 2)
+            rig.controller.willEnterForeground()
+            rig.effects.pendingResume?()
+            choose(to, in: rig)
+            rig.timers.advance(by: 1)
+            rig.clearCalls()
+            // The session still plays: the new mode's keep is not admitted.
+            rig.controller.didEnterBackground()
+            #expect(rig.controller.phase == .paused, "\(from) to \(to)")
+            #expect(!rig.controller.keepsGuestRunning, "\(from) to \(to)")
         }
     }
 
@@ -1263,26 +963,11 @@ struct PauseKeptModeChangeTests {
         let rig = try Rig(mode: .pictureInPicture)
         rig.controller.guestDidEnd()
         rig.clearCalls()
-        choose(.keepRunning, in: rig)
+        choose(.pause, in: rig)
         #expect(rig.calls.isEmpty)
         rig.controller.willTerminate()
         rig.clearCalls()
         choose(.pause, in: rig)
         #expect(rig.calls.isEmpty)
-    }
-}
-
-/// The stay that a choice ends.
-struct KeepRunningChoiceTests {
-    @Test func aStayEndsWhenTheChoiceInForceBecomesAnythingButKeepRunning() {
-        for state in [KeepRunningState.waiting, .running] {
-            for mode in [BackgroundMode.pause, .media, .pictureInPicture] {
-                #expect(state.endsWhenChoiceBecomes(mode), "\(state) to \(mode)")
-            }
-            #expect(!state.endsWhenChoiceBecomes(.keepRunning), "\(state) stays under Keep running")
-        }
-        for mode in [BackgroundMode.pause, .media, .pictureInPicture, .keepRunning] {
-            #expect(!KeepRunningState.idle.endsWhenChoiceBecomes(mode), "no stay to end under \(mode)")
-        }
     }
 }

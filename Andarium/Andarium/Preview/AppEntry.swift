@@ -155,7 +155,7 @@ struct AppEntry {
         "home-jit": "performance", "home-jit-no-debugger": "performance", "home-jit-fallback": "performance",
         "home-performance": "performance", "home-performance-on": "performance",
         "home-background": "background", "home-background-pause": "background",
-        "home-background-picture": "background", "home-background-keep-running": "background",
+        "home-background-picture": "background",
         "home-background-mac": "background", "home-background-mac-picture": "background",
         "home-background-no-bridge": "background",
         "home-aot": "performance", "home-aot-off": "performance", "home-aot-jit": "performance",
@@ -175,8 +175,7 @@ struct AppEntry {
         "settings-performance-hot": "stats", "settings-performance-hot-off": "stats",
         "settings-performance-120": "stats",
         "settings-background-pause": "background", "settings-background-media": "background",
-        "settings-background-picture": "background", "settings-keep-running": "background",
-        "settings-keep-running-on": "background",
+        "settings-background-picture": "background",
     ]
 
     /// The page of Info a screen opens on.
@@ -250,9 +249,9 @@ struct AppEntry {
         // media reader tool offers no Keep media playing
         // (`home-background-no-bridge`).
         model.mediaPassthroughOffered = [
-            "home-background", "home-background-pause", "home-background-picture", "home-background-keep-running",
+            "home-background", "home-background-pause", "home-background-picture",
             "home-background-mac", "home-background-mac-picture", "settings-background-pause", "settings-background-media",
-            "settings-background-picture", "settings-keep-running", "settings-keep-running-on",
+            "settings-background-picture",
         ].contains(screen)
         // Only an iPhone has a Taptic Engine for the guest's haptics: an iPad's
         // preview, like the device, has no Haptics row.
@@ -361,8 +360,6 @@ struct AppEntry {
             model.guest?.background = .pause
         case "home-background-picture":
             model.guest?.background = .pictureInPicture
-        case "home-background-keep-running":
-            model.guest?.background = .keepRunning
         case "home-aot-off":
             model.translatedLibrariesOn = false
         case "home-aot-jit":
@@ -521,7 +518,6 @@ struct AppEntry {
              "settings-performance", "settings-performance-menu", "settings-performance-off",
              "settings-performance-hot", "settings-performance-hot-off", "settings-performance-120",
              "settings-background-pause", "settings-background-media", "settings-background-picture",
-             "settings-keep-running", "settings-keep-running-on",
              "install-apk", "install-parts", "install-legacy", "install-done", "install-failed", "install-not-apk",
              "install-app-bundle", "bug-report", "install-data", "install-done-without-data", "install-done-data-not-placed", "install-done-container",
              "install-encrypted", "install-damaged-or-encrypted", "install-no-app", "install-damaged", "install-missing-split",
@@ -544,11 +540,6 @@ struct AppEntry {
                 model.guest?.background = .media
             case "settings-background-picture":
                 model.guest?.background = .pictureInPicture
-            case "settings-keep-running":
-                model.guest?.background = .keepRunning
-            case "settings-keep-running-on":
-                model.guest?.background = .keepRunning
-                model.keepRunning = .running
             default:
                 break
             }

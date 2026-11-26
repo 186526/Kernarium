@@ -80,6 +80,5 @@ struct BackgroundOfferTests {
         #expect(with.effective(.pause) == .pause)
         // Not offered yet: in force as Pause until their step lands.
         #expect(with.effective(.pictureInPicture) == .pause)
-        #expect(with.effective(.keepRunning) == .pause)
     }
 }

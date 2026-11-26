@@ -28,7 +28,7 @@ struct NowPlayingPlanTests {
 
     @Test func thePauseModeShowsNothing() {
         #expect(plan(musicSession(), mode: .pause) == nil)
-        for mode in [BackgroundMode.media, .pictureInPicture, .keepRunning] {
+        for mode in [BackgroundMode.media, .pictureInPicture] {
             #expect(plan(musicSession(), mode: mode) != nil)
         }
     }

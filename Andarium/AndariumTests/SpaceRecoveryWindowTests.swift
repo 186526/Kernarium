@@ -44,7 +44,7 @@ struct SpaceRecoveryWindowTests {
             locations: GuestLocations(directory: directory), release: release.identity, releaseDirectory: systemDirectory)
         var host = HostDevice(
             name: "iPhone", processorCount: 6, memory: MemoryPolicy(maximumsMiB: [4096]), freeStorageBytes: 41_000_000_000)
-        host.backgroundSupport = .all
+        host.supportsPictureInPicture = true
         var guest = Guest.fresh(on: host)
         guest.background = .pictureInPicture
         let model = AppModel(

@@ -34,10 +34,10 @@ public struct HostDevice: Equatable, Sendable {
     /// Whether this installation was signed with Increased Memory Limit and
     /// Extended Virtual Addressing, as the loader read them once at launch.
     public var memoryEntitlements: MemoryEntitlements
-    /// What the device lets Android keep running when the person leaves
-    /// Andarium (`BackgroundSupport`). A host that does not say offers neither
-    /// choice, which Home leaves out.
-    public var backgroundSupport: BackgroundSupport
+    /// Whether the system can show the Picture in Picture window that keeps
+    /// Android running when the person leaves Andarium. A host that does not say
+    /// offers no such choice, which Home leaves out.
+    public var supportsPictureInPicture: Bool
 
     public enum Idiom: Equatable, Sendable { case phone, pad, mac }
 
@@ -50,7 +50,7 @@ public struct HostDevice: Equatable, Sendable {
         name: String, processorCount: Int, memory: MemoryPolicy, freeStorageBytes: UInt64,
         runsGuestGraphics: Bool = true, supportsPointer: Bool = true, idiom: Idiom, hasHaptics: Bool,
         hasCompass: Bool, hasCamera: Bool, memoryEntitlements: MemoryEntitlements,
-        backgroundSupport: BackgroundSupport = .none
+        supportsPictureInPicture: Bool = false
     ) {
         self.name = name
         self.processorCount = max(1, processorCount)
@@ -63,7 +63,7 @@ public struct HostDevice: Equatable, Sendable {
         self.hasCompass = hasCompass
         self.hasCamera = hasCamera
         self.memoryEntitlements = memoryEntitlements
-        self.backgroundSupport = backgroundSupport
+        self.supportsPictureInPicture = supportsPictureInPicture
     }
 
     public func hasRoom(for bytes: UInt64) -> Bool { freeStorageBytes >= bytes }

@@ -78,12 +78,11 @@ public protocol PauseEffects: SpacePauseEffects {
 /// the foreground only, except in the media mode (`BackgroundMode.media`)
 /// while Android's own media plays (`MediaRule`): then it keeps running with
 /// its screen off, and pauses when the media stops; in Picture in Picture
-/// while iOS shows the window, which it keeps until the person closes it; and
-/// in Keep running while the continued task the person started runs, with the
-/// screen off, until it ends. Every other edge pauses the guest. The edge holds
-/// the GPU first and releases it only once the guest is running again (for a
-/// window, once iOS has shown it), which keeps the GPU safe. The edge's budget starts with the edge: the hold is part of it, and
-/// the write-back gets what the hold leaves.
+/// while iOS shows the window, which it keeps until the person closes it. Every
+/// other edge pauses the guest. The edge holds the GPU first and releases it
+/// only once the guest is running again (for a window, once iOS has shown it),
+/// which keeps the GPU safe. The edge's budget starts with the edge: the hold is
+/// part of it, and the write-back gets what the hold leaves.
 ///
 /// A guest can also be paused in the foreground, for want of space on the
 /// device (`RunSpace`). It stays paused until the person resumes it: a
@@ -108,10 +107,6 @@ public final class PauseController {
         /// `.paused` when the window closes or does not show, and in
         /// `.foreground` at the return.
         case pictureInPicture
-        /// Out of the foreground with the guest running for the continued task
-        /// of Keep running, with its screen off. It ends in `.paused` when the
-        /// task ends, and in `.foreground` at the return.
-        case job
     }
 
     /// What an edge's own work may take: the watchdog answers to the edge
@@ -120,10 +115,10 @@ public final class PauseController {
 
     public var phase: Phase { machine.phase }
     /// The guest runs behind the edge: for Android's media, or for the window
-    /// or the task of Picture in Picture and Keep running.
+    /// of Picture in Picture.
     public var keepsGuestRunning: Bool {
         switch phase {
-        case .media, .pictureInPicture, .job: true
+        case .media, .pictureInPicture: true
         case .foreground, .paused: false
         }
     }
@@ -262,13 +257,6 @@ public final class PauseController {
     public func windowDidStop() {
         guard media != nil else { return }
         feed(.windowStopped)
-    }
-
-    /// The continued task of Keep running ended: its time was up, the person
-    /// stopped it, iOS expired it, or the guest's run ended.
-    public func jobDidEnd() {
-        guard media != nil else { return }
-        feed(.jobEnded)
     }
 
     /// The person chose another background mode while the guest runs
@@ -428,7 +416,7 @@ public final class PauseController {
         // The display is read where it can decide something: at an edge that
         // may keep the guest, and where the screen is given back.
         var reads = machine.screenTurnedOff
-        // The window and the task are read where they decide the edge.
+        // The window is read where it decides the edge.
         var edge = false
         switch input {
         case .didEnterBackground, .guestDidStart: edge = true
@@ -437,9 +425,8 @@ public final class PauseController {
         default: break
         }
         if edge {
-            reads = reads || environment.mode == .media || environment.mode == .keepRunning
+            reads = reads || environment.mode == .media
             environment.window = media.window()
-            environment.jobActive = media.jobActive()
         }
         if reads { environment.displayActive = media.effects.guestDisplayActive }
         return environment
