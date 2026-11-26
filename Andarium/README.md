@@ -790,7 +790,9 @@ address space holds, so this is a fallback.
   background, a call pauses the guest, and the Now Playing passthrough stays;
   a call that has not ended, a Pause that Android has not obeyed and a route
   lost that nothing could end at the edge pause the guest instead of keeping it
-  for a window or a task. A Play from the Lock Screen wakes a guest paused
+  for a window or a task. A call ends at the interruption's own end, or at the
+  return when CallKit's observer (`LiveCallProbe`) says none is connected: iOS
+  tells an application suspended through a call nothing of its end. A Play from the Lock Screen wakes a guest paused
   behind the edge in the media mode only: in Picture in Picture and Keep
   running a paused guest stays paused, and the commands reach Android while it
   is kept. The mode is read at each edge, so a change applies at the next. The `audio`
