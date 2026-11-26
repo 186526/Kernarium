@@ -462,6 +462,9 @@ class FakePeers:
         self.sent.append(command)
 
 
+LOG_HEADER = "--------- beginning of main\n"
+
+
 class FakeGuest:
     def __init__(self, features: str = "", states: list[dict] | None = None, debuggable: bool = False) -> None:
         self.features = features
@@ -473,18 +476,20 @@ class FakeGuest:
         self.services = "Service bluetooth_manager: not found"
         self.pids: dict[str, int] = {}
         self.processes = "  PID ARGS\n    1 init\n  500 system_server\n"
-        self.log = ""
+        self.log = LOG_HEADER
 
     def shell(self, command: str, timeout: float = 0) -> str:
         if command == "ps -A -o PID,ARGS":
             return self.processes
+        if command.startswith("logcat"):
+            if self.log is None:
+                raise runner.Failure(f"'{command}' exited 1: adb: device offline")
+            return self.log
         return self.features if command == "pm list features" else ""
 
     def try_shell(self, command: str, timeout: float = 0) -> str:
         if command.startswith("service check"):
             return self.services
-        if command.startswith("logcat"):
-            return self.log
         return ""
 
     def pid_of(self, name: str):
@@ -592,7 +597,7 @@ class RowTests(unittest.TestCase):
 
     def test_b2_fails_on_a_fatal_the_boot_logged_before_the_adapter_came_on(self) -> None:
         guest = FakeGuest(states=[app_state()])
-        guest.log = "\n".join([
+        guest.log = LOG_HEADER + "\n".join([
             "11-26 00:00:01 100 100 I Bluetooth: starting",
             "11-26 00:00:02 100 100 E AndroidRuntime: FATAL EXCEPTION: main",
             "11-26 00:00:02 100 100 E AndroidRuntime: Process: com.android.bluetooth, PID: 100",
@@ -606,9 +611,40 @@ class RowTests(unittest.TestCase):
         self.assertEqual(session.new_fatals(), [])
         with self.assertRaisesRegex(runner.Failure, "fatal"):
             runner.row_b2(session)
-        guest.log = "11-26 00:00:09 100 100 I Bluetooth: STATE_ON"
+        guest.log = LOG_HEADER + "11-26 00:00:09 100 100 I Bluetooth: STATE_ON"
         session.take_baseline()
         self.assertIn("adapter ON", runner.row_b2(session))
+
+    def test_a_log_that_was_not_read_is_never_a_clean_one(self) -> None:
+        guest = FakeGuest(states=[app_state()])
+        session = make_session(guest, FakePeers())
+        # A dump that prints its buffer header and nothing else is a log with nothing fatal in it.
+        self.assertEqual(session.fatals(), [])
+        # An empty result, or text with no buffer header, is a log nobody read: it is not judged clean.
+        for unread in ("", "\n", "adb: device offline\n", "11-26 00:00:09 100 100 I Bluetooth: STATE_ON\n"):
+            guest.log = unread
+            with self.assertRaisesRegex(runner.Failure, "buffer header"):
+                session.fatals()
+            with self.assertRaisesRegex(runner.Failure, "buffer header"):
+                session.take_baseline()
+            with self.assertRaisesRegex(runner.Failure, "buffer header"):
+                session.new_fatals()
+        # A command that fails is a failure too, and so is one that prints a header only after the first line.
+        guest.log = None  # type: ignore[assignment]
+        with self.assertRaisesRegex(runner.Failure, "device offline"):
+            session.fatals()
+        guest.log = "--------- beginning of system\n--------- beginning of main\n"
+        self.assertEqual(session.fatals(), [])
+        guest.log = "11-26 00:00:09 100 100 I x: y\n--------- beginning of crash\n"
+        self.assertEqual(session.fatals(), [])
+
+    def test_b2_does_not_pass_on_a_log_that_was_not_read(self) -> None:
+        guest = FakeGuest(states=[app_state()])
+        session = make_session(guest, FakePeers())
+        session.adapter_on_seconds = 12.0
+        guest.log = ""
+        with self.assertRaisesRegex(runner.Failure, "buffer header"):
+            runner.row_b2(session)
 
     def test_b9_is_not_run_on_a_user_build(self) -> None:
         with self.assertRaises(runner.NotRun):

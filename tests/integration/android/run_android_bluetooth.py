@@ -482,6 +482,17 @@ def bluetooth_fatals(log: str) -> list[str]:
     return found
 
 
+LOG_BUFFER_HEADER = re.compile(r"^-+ beginning of \w+", re.MULTILINE)
+
+
+def require_log_buffers(log: str) -> str:
+    """`logcat -d` prints a `--------- beginning of ...` line for each buffer it dumps, so a log without one was not read
+    (an adb error, an unready logd): its having no fatal line says nothing."""
+    if not LOG_BUFFER_HEADER.search(log):
+        raise Failure(f"logcat printed no buffer header, so the log was not read: {log.strip()[-300:] or 'no output'}")
+    return log
+
+
 def parse_focus(text: str) -> str | None:
     found = re.search(r"mCurrentFocus=Window\{\S+ \S+ ([^\s}]+)\}", text)
     return found[1] if found else None
@@ -1151,7 +1162,9 @@ class Session:
         return parse_manager_state(self.g.try_shell("dumpsys bluetooth_manager | head -8"))
 
     def logcat(self) -> str:
-        return self.g.try_shell("logcat -d -v threadtime", timeout=COMMAND_SECONDS)
+        """The log as the guest has it. A command that fails, or a dump with no buffer header, read nothing: it raises,
+        so an empty result is never taken for a clean log."""
+        return require_log_buffers(self.g.shell("logcat -d -v threadtime", timeout=COMMAND_SECONDS))
 
     def fatals(self) -> list[str]:
         return bluetooth_fatals(self.logcat())
