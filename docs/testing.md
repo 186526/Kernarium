@@ -527,7 +527,19 @@ Camera is off, drawn in a window) play iOS's
 permission with a fake and open no camera;
 the Simulator has no camera and `simctl privacy` cannot grant or revoke one, so
 the denied, restricted and absent states are shown by the preview
-(`-systemCamera` asks the Simulator's own permission).
+(`-systemCamera` asks the Simulator's own permission). The Bluetooth setting's
+hosted tests (`BluetoothFlowTests`, `BluetoothWordsTests` and
+`BluetoothOfferTests` of `AndariumTests`, `BluetoothRowAccessibilityTests` for
+the row's order, label and hints in the accessibility tree, and in Debug
+`BluetoothSystemSourceTests`) play iOS's permission with a fake, check each
+word in every language (`LocalizationTests`, which also holds the prompt's
+text), and never make a Bluetooth manager: the
+Simulator's source answers `unavailable` for the access and for a question, so
+iOS's own prompt is seen on a device. `BluetoothSwitchTests` and
+`SendFeedbackBluetoothTests` (`andarium-core`) hold the saved choice, the
+access and the feedback line; `BluetoothRowUITests` of `AndariumPreviewUITests`
+show each state of the row and its alerts, and the accessibility audit covers the
+`home-bluetooth-*` screens.
 
 The notice that Android asked for the location while Location is off is held
 by `LocationNoticeTests` and `LocationReportTests` (`AndariumCoreTests`: when
