@@ -271,6 +271,7 @@ public final class ScriptedMediaPipe: MediaBridgePipe, @unchecked Sendable {
     private var closed = false
     private var failure: Error?
     private var limitLog: [Duration?] = []
+    private var parkedReads = 0
     private var writeLog: [Data] = []
     private var onWrite: (@Sendable (Data) -> Void)?
     private var writeError: Error?
@@ -322,6 +323,11 @@ public final class ScriptedMediaPipe: MediaBridgePipe, @unchecked Sendable {
     public var limits: [Duration?] { condition.withLock { limitLog } }
     public var written: [Data] { condition.withLock { writeLog } }
     public var readCount: Int { condition.withLock { reads } }
+    /// A read is waiting for bytes and none are queued: the reader has taken everything that was
+    /// fed, and what it did with the last of it is done. This is the event a test waits for to know
+    /// that the client has dealt with its bytes (a count of reads cannot say it: a read is counted
+    /// when it begins, which may be the one that takes the bytes).
+    public var isIdle: Bool { condition.withLock { parkedReads > 0 && queue.isEmpty } }
 
     public func onWrite(_ handler: @escaping @Sendable (Data) -> Void) {
         condition.withLock { onWrite = handler }
@@ -347,7 +353,10 @@ public final class ScriptedMediaPipe: MediaBridgePipe, @unchecked Sendable {
                 if let failure { throw failure }
                 if outputEnded { return (nil, endReceivedAt) }
                 if timeouts, limit != nil { throw MediaBridgePipeError.timedOut }
-                guard condition.wait(until: deadline) else { throw AdbError.timedOut }
+                parkedReads += 1
+                let woken = condition.wait(until: deadline)
+                parkedReads -= 1
+                guard woken else { throw AdbError.timedOut }
             }
             let first = queue.removeFirst()
             return (first.data, first.receivedAt)
