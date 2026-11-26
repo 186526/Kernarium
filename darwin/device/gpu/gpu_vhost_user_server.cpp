@@ -222,8 +222,8 @@ public:
         /* Holding the command once the device has run it must not fail. */
         if (mayDefer)
             fences_.reserveDefer();
-        if (mayDefer && fences_.empty())
-            armFenceTimer(eventQueue_.get());
+        /* Fences held already have the poll timer running. */
+        const bool pollRunning = !fences_.empty();
 
         auto result = gpu_.processWithDeferredFence(
             request, cursorQueue, requestId, responseCapacity);
@@ -245,6 +245,14 @@ public:
                 std::move(result.response),
                 *result.fence,
                 DeferredFences::Clock::now());
+            /* The poll starts once the fence is held: a timer armed before
+             * the device ran the command would spend its first interval on the
+             * host's own encoding of that command, which the fence is not
+             * waiting for yet. */
+            if (!pollRunning) {
+                armFenceTimer(
+                    eventQueue_.get(), fences_.nextPollMicroseconds());
+            }
             armIdleTrimTimer();
             return {.action = uml::virtio::VhostUserQueueAction::defer};
         }
@@ -396,8 +404,14 @@ public:
         /* A Virgl context retires through the renderer-wide fence scan, so
          * one poll drains every Virgl context. A Venus context owns its own
          * render-server timeline and retires only when it is polled itself,
-         * so each distinct pending context needs its own poll. */
-        fences_.forEachContext([this](std::uint32_t contextId) {
+         * so each distinct pending Venus context needs its own poll. */
+        bool polledVirgl = false;
+        fences_.forEachContext([this, &polledVirgl](std::uint32_t contextId) {
+            if (!gpu_.isVenusContext(contextId)) {
+                if (polledVirgl)
+                    return;
+                polledVirgl = true;
+            }
             if (gpu_.pollContextFences(contextId) != 0)
                 throw std::runtime_error("polling GPU fences failed");
         });
@@ -406,8 +420,12 @@ public:
             [this](const DeferredFence& fence) {
                 return gpu_.contextFenceStatus(fence);
             });
-        if (!fences_.empty() || gpu_.rendererHasPendingWork())
+        if (!fences_.empty()) {
+            armFenceTimer(
+                eventQueue_.get(), fences_.nextPollMicroseconds());
+        } else if (gpu_.rendererHasPendingWork()) {
             armFenceTimer(eventQueue_.get());
+        }
     }
 
     [[nodiscard]] bool takeQueueCompletion(

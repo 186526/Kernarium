@@ -3,6 +3,7 @@
 
 #include "protocol.hpp"
 
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -17,6 +18,12 @@ struct DeferredFence {
     std::uint32_t ringIndex {};
     std::uint64_t cookie {};
 };
+
+/* The intervals of the device's poll, in microseconds: the first, and what
+ * each poll that finds the held fences busy waits next. The last is the
+ * longest a retired fence waits for the poll that completes it. */
+inline constexpr std::array<std::intptr_t, 5> fencePollSchedule {
+    100, 200, 400, 800, 1000};
 
 /* One connection's control commands that wait on a renderer fence, and what
  * the connection has learned about each ring's retirement.
@@ -99,16 +106,35 @@ public:
     /* Completes each held command whose fence the renderer has retired, or
      * that has spent both of its windows. status(fence) answers 0 for a
      * retired fence and EBUSY for a busy one; any other answer is a renderer
-     * failure and throws. */
+     * failure and throws. A poll that retires nothing backs the next one off;
+     * see nextPollMicroseconds(). */
     template <typename Status>
     void retire(Clock::time_point now, Status&& status)
     {
+        bool retiredAny = false;
         for (std::size_t index = 0; index < pending_.size();) {
-            if (!settle(index, status(pending_[index].fence), now))
+            if (settle(index, status(pending_[index].fence), now))
+                retiredAny = true;
+            else
                 ++index;
         }
         if (pending_.empty())
             orderingRelaxed_ = false;
+        if (pending_.empty() || retiredAny)
+            busyPolls_ = 0;
+        else if (busyPolls_ + 1U < fencePollSchedule.size())
+            ++busyPolls_;
+    }
+
+    /* How long the poll timer waits before the next look at the held fences.
+     * A fence usually retires within a fraction of a millisecond, so a poll
+     * starts at 100 us, and each poll that finds every fence still busy
+     * doubles the wait up to a millisecond, which is the most any retirement
+     * is delayed. A new held command, a retirement and a forgotten context
+     * start over at 100 us. */
+    [[nodiscard]] std::intptr_t nextPollMicroseconds() const noexcept
+    {
+        return fencePollSchedule[busyPolls_];
     }
 
     [[nodiscard]] bool takeCompletion(Completion& completion);
@@ -155,20 +181,25 @@ private:
     /* Set when an overdue fence releases queue ordering, and cleared once
      * every held command has completed. */
     bool orderingRelaxed_ {};
+    /* The polls in a row that found every held fence busy, from the last
+     * time the interval started over; an index into fencePollSchedule. */
+    std::size_t busyPolls_ {};
 };
 
 /* The device's poll for held fences and renderer work: a timer on the
- * device's kqueue that fires once, shortly after it is armed.
+ * device's kqueue that fires once, an interval after it is armed.
  *
  * The server arms it after the device has run a command, when a failure
  * would leave the command committed and fail the connection. So the timer's
  * knote is added once, disabled, with the queue, and arming, firing and
  * cancelling only modify it, which allocates nothing in the kernel: a
  * dispatched timer is disabled rather than deleted when it fires. Once the
- * knote is added, only a broken queue fails to arm it. */
+ * knote is added, only a broken queue fails to arm it. Arming a timer that
+ * is already armed restarts its interval. */
 inline constexpr std::uintptr_t fenceTimerIdentifier = 1;
 void addFenceTimer(int queue);
-void armFenceTimer(int queue);
+void armFenceTimer(
+    int queue, std::intptr_t microseconds = fencePollSchedule.front());
 void cancelFenceTimer(int queue) noexcept;
 
 } // namespace uml::gpu

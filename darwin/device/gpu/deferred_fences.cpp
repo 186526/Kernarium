@@ -13,9 +13,10 @@
 namespace uml::gpu {
 namespace {
 
-constexpr std::intptr_t fencePollMicroseconds = 100;
-
-[[nodiscard]] bool changeFenceTimer(int queue, std::uint16_t flags)
+[[nodiscard]] bool changeFenceTimer(
+    int queue,
+    std::uint16_t flags,
+    std::intptr_t microseconds)
 {
     struct kevent change {};
     EV_SET(
@@ -24,7 +25,7 @@ constexpr std::intptr_t fencePollMicroseconds = 100;
         EVFILT_TIMER,
         flags,
         NOTE_USECONDS,
-        fencePollMicroseconds,
+        microseconds,
         nullptr);
     int result;
     do {
@@ -77,6 +78,7 @@ void DeferredFences::defer(
         .commandType = requestHeader.type,
         .orderingReleased = deadRing,
     });
+    busyPolls_ = 0;
 }
 
 void DeferredFences::forgetContext(std::uint32_t contextId)
@@ -96,6 +98,7 @@ void DeferredFences::forgetContext(std::uint32_t contextId)
     if (pending_.empty())
         orderingRelaxed_ = false;
     if (completed != 0) {
+        busyPolls_ = 0;
         std::fprintf(
             stderr,
             "GPU context %u destroyed with %zu fences pending: completing "
@@ -176,6 +179,7 @@ void DeferredFences::clear() noexcept
     completions_.clear();
     ringEscapes_.clear();
     orderingRelaxed_ = false;
+    busyPolls_ = 0;
 }
 
 DeferredFences::RingEscapes& DeferredFences::escapesForRing(
@@ -233,20 +237,26 @@ void DeferredFences::reportRingStoppedRetiring(
 
 void addFenceTimer(int queue)
 {
-    if (!changeFenceTimer(queue, EV_ADD | EV_DISABLE | EV_DISPATCH))
+    if (!changeFenceTimer(
+            queue,
+            EV_ADD | EV_DISABLE | EV_DISPATCH,
+            fencePollSchedule.front())) {
         throw std::runtime_error("adding GPU fence timer failed");
+    }
 }
 
-void armFenceTimer(int queue)
+void armFenceTimer(int queue, std::intptr_t microseconds)
 {
     /* Adding an existing knote modifies it and restarts its interval. */
-    if (!changeFenceTimer(queue, EV_ADD | EV_ENABLE | EV_DISPATCH))
+    if (!changeFenceTimer(
+            queue, EV_ADD | EV_ENABLE | EV_DISPATCH, microseconds)) {
         throw std::runtime_error("arming GPU fence timer failed");
+    }
 }
 
 void cancelFenceTimer(int queue) noexcept
 {
-    (void)changeFenceTimer(queue, EV_DISABLE);
+    (void)changeFenceTimer(queue, EV_DISABLE, fencePollSchedule.front());
 }
 
 } // namespace uml::gpu

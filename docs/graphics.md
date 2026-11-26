@@ -45,7 +45,11 @@ Presentation:
   teardown. Fenced Virgl submissions retire only after the renderer reports
   the host-owned timeline cookie, and commands that mutate or tear down
   renderer state wait for deferred fences. A refused command buffer or
-  transfer fails alone.
+  transfer fails alone. A timer polls the held fences from the moment the
+  first is held: 100 us after it, and each poll that retires nothing waits
+  twice as long as the one before, to 1 ms at most; a new held command or a
+  retirement starts over at 100 us. One poll serves every Virgl context; each
+  Venus context is polled itself.
 - AppKit and UIKit share the Metal presentation layer. A Virgl scanout reaches
   the native display as the Metal texture Zink exported, when that texture
   holds exactly the scanout's source image; anything else takes the CPU
