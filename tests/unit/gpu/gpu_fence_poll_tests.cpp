@@ -116,7 +116,98 @@ void theIntervalBacksOffWhileTheFenceStaysBusy()
         awaitCondition([&] { return renderer.polls().size() >= 8; });
         const auto polls = renderer.polls();
         for (std::size_t index = 1; index < polls.size(); ++index) {
-            /* The next arm is the command's, which started the intervals over
+            const auto gap = std::chrono::duration_cast<Microseconds>(
+                polls[index].when - polls[index - 1].when);
+            const auto interval =
+                fencePollSchedule[std::min(index, fencePollSchedule.size() - 1)];
+            require(gap.count() >= interval * timerTolerance,
+                    "a poll came sooner than the interval that follows the "
+                    "polls before it");
+        }
+        /* The window is counted from the first poll: every poll after it
+         * waited at least as long as the schedule says, so at most this many
+         * fit, whatever the host does meanwhile. */
+        const auto window = std::chrono::milliseconds {30};
+        std::this_thread::sleep_for(window);
+        const auto first = renderer.polls().front().when;
+        std::size_t inWindow = 0;
+        for (const auto& poll : renderer.polls()) {
+            if (poll.when - first <= window)
+                ++inWindow;
+        }
+        require(inWindow <= 36,
+                "a busy fence was polled as often as a fixed 100 us interval "
+                "would");
+        renderer.retireFences();
+        awaitCondition([&] { return guest.controlUsed() == created + 1; });
+    });
+}
+
+/* Two Virgl contexts and a Venus one hold a fence each. A Virgl poll retires
+ * the fences of every Virgl context, so the tick polls one of them, and the
+ * Venus context, whose fences retire only when it is polled, as well. */
+void aVirglPollServesEveryVirglContext()
+{
+    const std::array<std::uint32_t, 2> virgl {3, 4};
+    const std::array<std::uint32_t, 1> venus {5};
+    withContexts(virgl, venus, [](auto& renderer, auto& guest, auto created) {
+        (void)guest.post(fencedSubmit(3, 7));
+        (void)guest.post(fencedSubmit(4, 8));
+        (void)guest.post(fencedSubmit(5, 9));
+        guest.kickControl();
+        awaitCondition([&] { return renderer.fencesCreated() == 3; });
+        /* The timer's ticks run on the thread that holds the commands, so a
+         * tick is wholly before the last fence is held or wholly after. */
+        const auto lastHeld = renderer.lastFenceCreated();
+        awaitCondition([&] {
+            std::size_t after = 0;
+            for (const auto& poll : renderer.polls()) {
+                if (poll.when > lastHeld)
+                    ++after;
+            }
+            return after >= 6;
+        });
+        const auto polls = renderer.polls();
+        std::size_t ticks = 0;
+        for (const auto& poll : polls) {
+            if (poll.when <= lastHeld)
+                continue;
+            require(poll.contextId == (ticks % 2 == 0 ? 3U : 5U),
+                    "a tick did not poll one Virgl context and the Venus "
+                    "context, in that order");
+            ++ticks;
+        }
+        renderer.retireFences();
+        awaitCondition([&] { return guest.controlUsed() == created + 3; });
+    });
+}
+
+/* The schedule's step after the cap's: the fence poll has backed off to the
+ * longest interval after this many arms (the first, and one per busy poll). */
+constexpr std::size_t armsAtTheCap = fencePollSchedule.size();
+
+/* How many arms of the first fence's poll have run, and a command arrives
+ * while it waits at the longest interval: `command` is posted on the device's
+ * thread, right after the arm that is the cap's. */
+template <typename Command>
+void aCommandArrivesWhileThePollIsAtTheCap(Command command)
+{
+    const std::array<std::uint32_t, 2> virgl {3, 4};
+    withContexts(virgl, {}, [&](auto& renderer, auto& guest, auto created) {
+        std::atomic_bool posted {};
+        renderer.onArm([&](std::size_t armed) {
+            if (armed != armsAtTheCap || posted.exchange(true))
+                return;
+            (void)guest.post(command());
+            guest.kickControl();
+        });
+        (void)guest.post(fencedSubmit(3, 7));
+        guest.kickControl();
+        awaitCondition([&] { return renderer.arms().size() > armsAtTheCap + 2; });
+        const auto arms = renderer.arms();
+        require(arms[armsAtTheCap - 1].microseconds == fencePollSchedule.back(),
+                "the poll was not at its longest interval");
+        /* The next arm is the command's, which started the intervals over
          * and brought the tick forward to the first of them; the one after,
          * the first poll's, backs off from there. A host that stalled until
          * the tick was due before it ran the command left nothing to bring
