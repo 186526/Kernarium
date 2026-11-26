@@ -747,6 +747,48 @@ struct PauseKeptStandingTests {
         #expect(rig.calls.isEmpty)
     }
 
+    @Test func aStreamStartedAfterACallThatEndedInFrontIsKeptWhateverTheAudioSessionSaid() throws {
+        // The call interrupts the application while nothing plays; the first
+        // leave pauses the guest, and the person returns during the call. The
+        // call ends in front, and the audio session never says so (iOS does
+        // not promise the end). A fresh stream starts and the person leaves.
+        let rig = try Rig(mode: .media)
+        rig.settings.callActive = true
+        rig.controller.audioEvent(.interruptionBegan)
+        rig.controller.didEnterBackground()
+        #expect(rig.controller.phase == .paused, "at the first leave")
+        rig.controller.willEnterForeground()
+        rig.effects.pendingResume?()
+        rig.settings.callActive = false
+        rig.play()
+        rig.clearCalls()
+        rig.controller.didEnterBackground()
+        #expect(rig.controller.keepsGuestRunning, "the system says no call is connected")
+    }
+
+    @Test func aStreamStartedAfterACallTheSystemCannotBeAskedAboutWaitsForTheInterruptionsEnd() throws {
+        // Where the system cannot be asked (the Simulator, an iPad application
+        // on a Mac) the interruption stands until its own end: a guest is not
+        // kept while the audio session says a call may be going on.
+        let rig = try Rig(mode: .media)
+        rig.settings.callActive = nil
+        rig.controller.audioEvent(.interruptionBegan)
+        rig.controller.didEnterBackground()
+        rig.controller.willEnterForeground()
+        rig.effects.pendingResume?()
+        rig.play()
+        rig.clearCalls()
+        rig.controller.didEnterBackground()
+        #expect(rig.controller.phase == .paused, "the end was never delivered")
+        rig.controller.willEnterForeground()
+        rig.effects.pendingResume?()
+        rig.controller.audioEvent(.interruptionEnded(shouldResume: false))
+        rig.play()
+        rig.clearCalls()
+        rig.controller.didEnterBackground()
+        #expect(rig.controller.keepsGuestRunning, "after the interruption's own end")
+    }
+
     @Test func aSystemThatCannotBeAskedAboutCallsChangesNothing() throws {
         let rig = try Rig.pictureInPicture()
         rig.settings.callActive = nil

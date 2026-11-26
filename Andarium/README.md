@@ -793,7 +793,10 @@ address space holds, so this is a fallback.
   begins or ends. No guest is kept running while it says a call is connected,
   whatever the audio session reported: not at an edge, not for a stream that
   starts, not by a change of mode, and one already kept is paused when a call
-  begins. A call that ends away starts nothing. A Play from the Lock Screen wakes a guest paused
+  begins. A call that ends away starts nothing. Where it says no call, an
+  interruption whose end the audio session never delivered does not stand;
+  where it cannot be asked (the Simulator, an iPad application on a Mac), the
+  interruption stands until its own end. A Play from the Lock Screen wakes a guest paused
   behind the edge in the media mode only: in Picture in Picture a paused guest
   stays paused, and the commands reach Android while it is kept. The mode is
   read at each edge, so a change applies at the next. The `audio` background mode

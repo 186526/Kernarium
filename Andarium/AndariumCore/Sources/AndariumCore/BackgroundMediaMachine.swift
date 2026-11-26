@@ -793,13 +793,15 @@ struct BackgroundMediaMachine {
         return true
     }
 
-    /// Whether a call stands now: one the audio session reported and nothing
-    /// has ended, or one the system says is connected as this input is read.
-    /// The audio session tells an application nothing of a call it was
-    /// suspended through, or that it was not interrupted by, so the system's
-    /// own answer is asked again at every input and never remembered.
+    /// Whether a call stands now. The system's answer, asked again at every
+    /// input and never remembered, is the call's own where it gives one: the
+    /// audio session tells an application nothing of a call it was suspended
+    /// through or that took no audio session, and may never deliver the end of
+    /// an interruption the system says is over. Where the system cannot be
+    /// asked (nil), the interruption the audio session reported stands until
+    /// its own end.
     private var callStands: Bool {
-        callInProgress || env.callActive == true
+        env.callActive ?? callInProgress
     }
 
     /// Whether what the host asked of the media stands at an edge: a call that
