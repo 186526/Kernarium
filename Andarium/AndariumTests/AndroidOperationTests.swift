@@ -244,15 +244,15 @@ struct AndroidOperationTests {
         #expect(AdbFailure(.notAnswering, activity: .installApp).message
             == "The virtual machine isn\u{2019}t answering yet. Try again once it has started.")
         #expect(AdbFailure(.keyRejected, activity: .bugReport).message
-            == "The virtual machine didn\u{2019}t accept Andarium\u{2019}s key. Restart the virtual machine and try again.")
+            == "Android didn\u{2019}t accept Andarium\u{2019}s key. Restart Android and try again.")
         #expect(AdbFailure(.guestGone, activity: .installApp).message
-            == "The virtual machine\u{2019}s debugging service restarted before the app was installed. Try again.")
+            == "The connection to Android was reset. Try again.")
         #expect(AdbFailure(.streamClosed, activity: .bugReport).message
-            == "The virtual machine\u{2019}s debugging service restarted before the bug report was finished. Try again.")
+            == "The connection to Android was reset. Try again.")
         // Turning USB debugging off restarts adbd under a transfer; the browser
         // works either way, so it is not told to check the setting.
         #expect(AdbFailure(.guestGone, activity: .files).message
-            == "The virtual machine\u{2019}s debugging service restarted before the transfer finished. Try again.")
+            == "The connection to Android was reset. Try again.")
         #expect(BugReportStaging.NoRoom(bytes: 300 << 20, device: "iPad").errorDescription
             == "There isn\u{2019}t enough free space on this iPad for the report (300 MiB).")
     }
