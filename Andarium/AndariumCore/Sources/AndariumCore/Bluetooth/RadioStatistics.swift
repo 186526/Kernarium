@@ -68,6 +68,7 @@ public protocol BluetoothSessionRadio: BluetoothRadio {
     func tick()
     /// Stops the scan, ends every connection and pending connect the radio made, drops its delegates and its
     /// manager. Nothing is reported after it.
-    func release()
+    /// (Not `release`: a Core Bluetooth radio is an `NSObject`, whose own `release` is that name.)
+    func releaseRadio()
     var statistics: RadioStatistics { get }
 }

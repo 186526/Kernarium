@@ -57,7 +57,7 @@ final class SessionTestRadio: BluetoothSessionRadio {
     var nextDeadline: UInt64? { inner.nextDeadline }
     func tick() { inner.run() }
 
-    func release() {
+    func releaseRadio() {
         releases += 1
         // What a real radio does: nothing it said before reaches the bridge now.
         inner.events = nil

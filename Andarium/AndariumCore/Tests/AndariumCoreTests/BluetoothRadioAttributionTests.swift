@@ -98,6 +98,22 @@ struct BluetoothRadioAttributionTests {
 
     // MARK: Attribution
 
+    @Test func aPeripheralIsBusyWhileTheAttributionHoldsSomethingForIt() {
+        var rig = Rig()
+        #expect(!rig.attribution.isBusy(peer(1)))
+        _ = rig.attribution.connect(peer(1), op(1), state: .disconnected)
+        #expect(rig.attribution.isBusy(peer(1)))
+        #expect(!rig.attribution.isBusy(peer(2)))
+        _ = rig.attribution.didConnect(peer(1))
+        #expect(rig.attribution.isBusy(peer(1)))
+        _ = rig.attribution.cancelConnect(peer(1), op(1))
+        // An end in progress holds it until Core Bluetooth says it is over.
+        #expect(rig.attribution.isBusy(peer(1)))
+        _ = rig.attribution.didDisconnect(peer(1), nil, state: .disconnected)
+        _ = rig.wait(5)
+        #expect(!rig.attribution.isBusy(peer(1)))
+    }
+
     @Test func aCancelOfAHeldConnectMakesNoCoreBluetoothCall() {
         var rig = Rig()
         _ = rig.attribution.connect(peer(1), op(1), state: .disconnected)

@@ -295,7 +295,7 @@ public final class BluetoothSession: @unchecked Sendable {
             released = true
             radio.activity = nil
             controller.onClose = nil
-            radio.release()
+            radio.releaseRadio()
             radio.events = nil
             gate.events = nil
             bridge.events = nil

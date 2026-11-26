@@ -162,6 +162,10 @@ public struct RadioAttribution {
     /// What the type holds, for the test that shows it returns to empty.
     public var stateCount: Int { peripherals.count + lastCall.count + connectTimes.count + reports.count }
 
+    /// Whether the attribution holds something for the peripheral (a live operation, a hold, a connection, one being
+    /// ended): the radio keeps its peripheral object while it does.
+    public func isBusy(_ peer: PeerKey) -> Bool { peripherals[peer] != nil }
+
     // MARK: What the radio says to the bridge
 
     public var hasReports: Bool { !reports.isEmpty }
