@@ -78,6 +78,34 @@ struct BackgroundKeepRunningSupportTests {
     }
 }
 
+/// The free space is read while the guest runs in front, behind the screen for
+/// its media, for the window and for the task; a paused guest needs none.
+struct BackgroundKeepRunningSpaceWatchTests {
+    private func watches(
+        _ phase: PauseController.Phase, runActive: Bool = true, normalRun: Bool = true, booted: Bool = true,
+        holdsStill: Bool = false
+    ) -> Bool {
+        LiveRuntime.watchesSpace(
+            runActive: runActive, normalRun: normalRun, booted: booted, holdsStill: holdsStill, phase: phase)
+    }
+
+    @Test func everyPhaseThatRunsTheGuestIsWatched() {
+        for phase in [PauseController.Phase.foreground, .media, .pictureInPicture, .job] {
+            #expect(watches(phase), "\(phase)")
+        }
+        #expect(!watches(.paused))
+    }
+
+    @Test func nothingIsWatchedBeforeTheBootOutsideANormalRunOrOverAGuestThatHoldsStill() {
+        for phase in [PauseController.Phase.foreground, .media, .pictureInPicture, .job] {
+            #expect(!watches(phase, runActive: false), "\(phase)")
+            #expect(!watches(phase, normalRun: false), "\(phase)")
+            #expect(!watches(phase, booted: false), "\(phase)")
+            #expect(!watches(phase, holdsStill: true), "\(phase)")
+        }
+    }
+}
+
 // MARK: Fakes
 
 /// A task scheduler that iOS does not answer until the test says so.

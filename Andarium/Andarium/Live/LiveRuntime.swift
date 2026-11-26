@@ -1761,12 +1761,25 @@ final class LiveRuntime: RuntimeDriver {
     private var holdsGuestStill: Bool { pause.isPausedForSpace || shuttingDown || spaceAlertOpen }
 
     /// The space is watched while Android runs a normal start it has booted
-    /// and the application holds it in the foreground: before it has booted
-    /// the start check stands for the space, and a guest the application
-    /// paused for the background or for space needs no watching.
+    /// and the guest runs: in front, and behind the screen for its media, for
+    /// the Picture in Picture window or for the continued task, where it writes
+    /// all the same. Before it has booted the start check stands for the
+    /// space, and a guest the application paused for the background or for
+    /// space needs no watching.
+    nonisolated static func watchesSpace(
+        runActive: Bool, normalRun: Bool, booted: Bool, holdsStill: Bool, phase: PauseController.Phase
+    ) -> Bool {
+        guard runActive, normalRun, booted, !holdsStill else { return false }
+        switch phase {
+        case .foreground, .media, .pictureInPicture, .job: return true
+        case .paused: return false
+        }
+    }
+
     private var wantsSpaceWatch: Bool {
-        runActive && normalRun && reachedBootCompleted && !holdsGuestStill
-            && (pause.phase == .foreground || pause.phase == .media)
+        Self.watchesSpace(
+            runActive: runActive, normalRun: normalRun, booted: reachedBootCompleted, holdsStill: holdsGuestStill,
+            phase: pause.phase)
     }
 
     func updateSpaceWatch() {
