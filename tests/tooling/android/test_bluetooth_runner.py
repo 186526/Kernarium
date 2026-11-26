@@ -921,6 +921,9 @@ class B13Tests(unittest.TestCase):
             with self.assertRaises(runner.NotRun) as raised:
                 self.run_row(guest)
             self.assertIn("suspend", str(raised.exception))
+            # The reason says why the guest cannot suspend in this run, and what else was seen.
+            self.assertIn("cannot autosuspend while an adb host is attached", str(raised.exception))
+            self.assertIn("sys.kernarium.adb.host_connected=1", str(raised.exception))
             self.assertIn("notifications after the screen came back", str(raised.exception))
 
     def test_a_suspend_and_values_after_the_resume_pass(self) -> None:

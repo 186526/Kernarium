@@ -616,6 +616,10 @@ def parse_suspend_view(power: str, stats: str, uptime: str) -> SuspendView:
                        words[0] if words else None)
 
 
+NO_AUTOSUSPEND = ("the guest cannot autosuspend while an adb host is attached (init holds a wakelock while "
+                  "sys.kernarium.adb.host_connected=1), and this run reaches the guest through adb")
+
+
 def suspend_unmet(awake: SuspendView, asleep: SuspendView) -> str | None:
     """Why the guest did not suspend in the time its screen was off, or None when it did: its wakefulness fell to Asleep
     and the kernel counted a suspend more than before. Wakefulness alone is the screen, not the guest."""
@@ -1689,7 +1693,8 @@ def heart_values(state: dict, since: int = 0) -> list[str]:
 
 def row_b13(session: Session) -> str:
     """The guest's screen goes off for 45 s with a subscription held, and comes back. A guest that does not suspend in
-    that time is not what the row names: it is reported not run, never passed, once everything else was judged."""
+    that time is not what the row names: it is reported not run, never passed, once everything else was judged. The
+    guest this row reaches through adb cannot autosuspend, so the row is not run until a guest is measured without one."""
     guest = session.g
     notes: list[str] = []
     step("connect to Heart", lambda: session.connect("Heart"))
@@ -1749,7 +1754,7 @@ def row_b13(session: Session) -> str:
     guest.broadcast("close")
     unmet = suspend_unmet(awake, asleep)
     if unmet:
-        raise NotRun(f"{unmet}; seen: " + "; ".join(notes))
+        raise NotRun(f"{unmet}; {NO_AUTOSUSPEND}; seen: " + "; ".join(notes))
     return "; ".join(notes)
 
 
