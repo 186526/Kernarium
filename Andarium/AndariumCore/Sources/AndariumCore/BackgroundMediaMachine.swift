@@ -421,6 +421,10 @@ struct BackgroundMediaMachine {
         case jobEnded
         /// The application is active again.
         case didBecomeActive
+        /// The person chose another background mode while the guest runs. The
+        /// mode is read where it decides (the next leave); what stands on the
+        /// old one is let go of.
+        case modeChanged
     }
 
     enum Effect: Equatable {
@@ -691,6 +695,7 @@ struct BackgroundMediaMachine {
         case .windowStopped: windowStopped()
         case .jobEnded: jobEnded()
         case .didBecomeActive: didBecomeActive()
+        case .modeChanged: modeChanged()
         }
         payLedger()
         media.held = heldPackage
@@ -1203,6 +1208,30 @@ struct BackgroundMediaMachine {
     private mutating func jobEnded() {
         guard case .backgroundKept(.job, _) = run else { return }
         quiesceFromKept(reason: "job ended")
+    }
+
+    /// Another mode was chosen while the guest runs. Settings shows the choice
+    /// in front, so nothing is kept behind an edge when it is made, and the
+    /// mode is read at the next leave. What the change touches at once is what
+    /// stood on the old mode: a window that is up in front is not wanted by any
+    /// mode but Picture in Picture and is closed, and a guest that still is kept
+    /// for a window or a task its mode no longer names (a change that reached
+    /// the machine behind the edge) is paused as when the window closes or the
+    /// task ends. A call, a route lost and what is owed to the media are not
+    /// the mode's: they stand across the change. A guest kept for media
+    /// follows the media rule, which no mode ends.
+    private mutating func modeChanged() {
+        if case .backgroundKept(let kept, _) = run {
+            let named: Bool
+            switch kept {
+            case .awaitingWindow, .window: named = env.mode == .pictureInPicture
+            case .job: named = env.mode == .keepRunning
+            }
+            if !named { quiesceFromKept(reason: "background mode changed") }
+            return
+        }
+        guard inForeground, guestRunning, env.mode != .pictureInPicture, env.window == .active else { return }
+        out.append(.stopWindow)
     }
 
     /// The application is active: a window that is still up has done its work.

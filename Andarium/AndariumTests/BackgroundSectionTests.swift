@@ -214,6 +214,55 @@ struct BackgroundSectionTests {
         #expect(driver.keepRunningAsks == [15, nil])
     }
 
+    // MARK: A change of the choice while Android runs (Settings has Home's row)
+
+    @Test func aChoiceWhileAStayWaitsOrRunsEndsItAsStopDoesAndOnlyThen() {
+        for stay in [KeepRunningState.waiting, .running] {
+            for mode in [BackgroundMode.pause, .media, .pictureInPicture] {
+                let (model, driver) = model(offered: true, background: .keepRunning, support: .all)
+                model.phase = .running(.normal)
+                model.keepRunning = stay
+                model.setBackgroundMode(mode)
+                #expect(driver.keepRunningAsks == [nil], "\(stay) to \(mode)")
+                #expect(driver.backgroundModeChanges == 1, "\(stay) to \(mode)")
+            }
+            // The same choice again changes nothing, and neither does a stay that is not under way.
+            let (same, sameDriver) = model(offered: true, background: .keepRunning, support: .all)
+            same.phase = .running(.normal)
+            same.keepRunning = stay
+            same.setBackgroundMode(.keepRunning)
+            #expect(sameDriver.keepRunningAsks.isEmpty && sameDriver.backgroundModeChanges == 0, "\(stay)")
+        }
+        let (idle, idleDriver) = model(offered: true, background: .keepRunning, support: .all)
+        idle.phase = .running(.normal)
+        idle.setBackgroundMode(.pictureInPicture)
+        #expect(idleDriver.keepRunningAsks.isEmpty, "there is no stay to stop")
+        #expect(idleDriver.backgroundModeChanges == 1)
+    }
+
+    @Test func aChoiceWhileAStayIsUnderWayEndsItInThePreviewToo() {
+        // The Simulator preview has no runtime: the model plays the states alone.
+        let (model, _) = model(offered: true, background: .keepRunning, support: .all)
+        model.driver = nil
+        model.phase = .running(.normal)
+        model.toggleKeepRunning()
+        #expect(model.keepRunning == .running)
+        model.setBackgroundMode(.pause)
+        #expect(model.keepRunning == .idle)
+    }
+
+    @Test func aChoiceTheDeviceOrTheImageDoesNotOfferChangesNothingInForce() {
+        // A Mac that offers neither: Keep running is stored and Pause is in force.
+        let mac = BackgroundSupport.of(pictureInPictureSupported: false, onMac: true)
+        let (model, driver) = model(offered: true, background: .keepRunning, support: mac)
+        model.phase = .running(.normal)
+        #expect(model.backgroundModeInForce == .pause)
+        model.setBackgroundMode(.pictureInPicture)
+        #expect(model.guest?.background == .pictureInPicture, "the choice is stored all the same")
+        #expect(driver.keepRunningAsks.isEmpty)
+        #expect(driver.backgroundModeChanges == 0)
+    }
+
     @Test func theButtonIsOnlyForAGuestThatChoseKeepRunningInANormalSession() {
         let (other, driver) = model(offered: true, background: .pictureInPicture, support: .all)
         other.phase = .running(.normal)

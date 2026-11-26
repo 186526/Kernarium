@@ -85,6 +85,11 @@ final class LiveBackground: BackgroundJobEnding, PictureInPictureEvents {
         pause = policy
     }
 
+    /// The mode in force changed: the window is wanted, or not, from now on.
+    func modeChanged() {
+        window.refresh()
+    }
+
     /// A guest paused for space is shown in no window and kept by no task.
     func spacePauseChanged(begun: Bool) {
         if begun { job.cancel() }
@@ -138,4 +143,15 @@ extension LiveRuntime {
         background.stopKeepRunning()
     }
 
+    /// The person chose another mode while the guest runs (Settings has Home's
+    /// row). The window is armed for Picture in Picture or let go of, the
+    /// policy lets go of a keep the new mode does not name, and the Now Playing
+    /// card follows the mode; the leave after reads the new one. The task of
+    /// Keep running was ended by the model first, as Stop does.
+    func backgroundModeChanged() {
+        guard runActive else { return }
+        background.modeChanged()
+        pause.backgroundModeChanged()
+        updateNowPlaying()
+    }
 }

@@ -271,6 +271,14 @@ public final class PauseController {
         feed(.jobEnded)
     }
 
+    /// The person chose another background mode while the guest runs
+    /// (`BackgroundModeChange` says what else the change does). The next leave
+    /// reads the new mode; a window that the new mode does not want is closed.
+    public func backgroundModeChanged() {
+        guard media != nil else { return }
+        feed(.modeChanged)
+    }
+
     /// Returns to the foreground. The marker stays while the resume is under
     /// way: a guest whose hibernated RAM cannot be restored ends the process
     /// inside it, and the next launch should still say the guest restarted.
@@ -424,7 +432,7 @@ public final class PauseController {
         var edge = false
         switch input {
         case .didEnterBackground, .guestDidStart: edge = true
-        case .didBecomeActive: environment.window = media.window()
+        case .didBecomeActive, .modeChanged: environment.window = media.window()
         default: break
         }
         if edge {

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 import AndariumCore
+import AndariumCoreTestSupport
 import Foundation
 import Testing
 @testable import Andarium
@@ -413,5 +414,136 @@ struct BackgroundKeepRunningTests {
         background.pictureInPictureDidStop()
         background.pictureInPictureDidFailToStart()
         #expect(calls.entries.isEmpty)
+    }
+}
+
+// MARK: Choosing another mode while a stay is under way
+
+/// The session's Settings has Home's row, so the choice can change while Android
+/// runs: through the model, the task and the policy of the live runtime. A stay
+/// that waits or runs belongs to Keep running and ends exactly as Stop ends it
+/// (the request is withdrawn, the task is completed as stopped); the next leave
+/// reads the new choice.
+@MainActor
+struct BackgroundKeepRunningChoiceTests {
+    private let scheduler = FakeJobScheduler()
+    private let task = FakeJobTask()
+    private let calls = Calls()
+    private let background: LiveBackground
+    private let controller: PauseController
+    private let model: AppModel
+    private let driver = StubDriver(plan: .normal)
+
+    init() throws {
+        var host = HostDevice(
+            name: "iPhone", processorCount: 6, memory: MemoryPolicy(maximumsMiB: [4096]), freeStorageBytes: 40_000_000_000)
+        host.backgroundSupport = .all
+        var guest = Guest.fresh(on: host)
+        guest.background = .keepRunning
+        let model = AppModel(
+            guest: guest, host: host,
+            system: SystemInfo(
+                version: "17", release: "r2", kernel: "Linux 6.18", architecture: "arm64, 4 KiB pages",
+                mediaBridge: nil, appVersion: "1"),
+            capabilities: .device, createRequirementBytes: 1)
+        model.driver = driver
+        model.launchApplied = true
+        model.mediaPassthroughOffered = true
+        model.phase = .running(.normal)
+        self.model = model
+
+        let background = LiveBackground(scheduler: scheduler)
+        self.background = background
+        let effects = PolicyEffects(calls)
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("andarium-keep-running-choice-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let marker = PauseMarker(url: directory.appendingPathComponent("pause.json"))
+        let controller = PauseController(
+            effects: effects, marker: marker, spaceWait: { _ in },
+            media: MediaBackground(
+                effects: effects, mode: { model.backgroundModeInForce ?? .pause }, run: { MediaRunConditions() },
+                window: { background.windowState }, jobActive: { background.job.isRunning }))
+        controller.guestDidStart()
+        self.controller = controller
+        background.pause = controller
+        controller.onMediaChanged = { background.policyChanged() }
+        // What the live runtime does with the driver's three calls.
+        background.keepRunningChanged = { model.keepRunning = $0 }
+        driver.onStartKeepRunning = { background.startKeepRunning(limitMinutes: $0) }
+        driver.onStopKeepRunning = { background.stopKeepRunning() }
+        driver.onBackgroundModeChanged = { controller.backgroundModeChanged() }
+    }
+
+    private static let others: [BackgroundMode] = [.pause, .media, .pictureInPicture]
+
+    private func startRunningStay() {
+        model.toggleKeepRunning()
+        scheduler.start(task)
+    }
+
+    @Test func aStayThatWaitsIsWithdrawnByEveryOtherChoice() throws {
+        for mode in Self.others {
+            let rig = try Self()
+            rig.model.toggleKeepRunning()
+            #expect(rig.background.job.state == .submitted, "\(mode)")
+            #expect(rig.model.keepRunning == .waiting, "\(mode)")
+            rig.model.setBackgroundMode(mode)
+            #expect(rig.background.job.state == .idle, "\(mode)")
+            #expect(rig.scheduler.withdrawn == [BackgroundJob.Configuration.andarium.identifier], "\(mode)")
+            #expect(rig.model.keepRunning == .idle, "\(mode)")
+            // iOS answers the withdrawn request late: its task is finished, not adopted.
+            rig.scheduler.start(rig.task)
+            #expect(rig.task.completions == [false], "\(mode)")
+            #expect(rig.background.job.state == .idle, "\(mode)")
+            rig.controller.didEnterBackground()
+            #expect(rig.controller.phase == .paused, "\(mode)")
+        }
+    }
+
+    @Test func aStayThatRunsIsEndedByEveryOtherChoiceAsStopEndsIt() throws {
+        for mode in Self.others {
+            let rig = try Self()
+            rig.startRunningStay()
+            #expect(rig.model.keepRunning == .running, "\(mode)")
+            rig.model.setBackgroundMode(mode)
+            #expect(rig.task.completions == [false], "\(mode)")
+            #expect(rig.background.job.state == .idle, "\(mode)")
+            #expect(rig.model.keepRunning == .idle, "\(mode)")
+            #expect(rig.driver.keepRunningAsks == [30, nil], "\(mode)")
+            // The next leave reads the new choice: no task keeps the guest.
+            rig.controller.didEnterBackground()
+            #expect(rig.controller.phase == .paused, "\(mode)")
+            #expect(!rig.controller.keepsGuestRunning, "\(mode)")
+        }
+    }
+
+    @Test func theSameChoiceKeepsTheStayAndTheNextLeaveKeepsTheGuest() throws {
+        let rig = try Self()
+        rig.startRunningStay()
+        rig.model.setBackgroundMode(.keepRunning)
+        #expect(rig.model.keepRunning == .running)
+        #expect(rig.task.completions.isEmpty)
+        rig.controller.didEnterBackground()
+        #expect(rig.controller.phase == .job)
+    }
+
+    @Test func aCallThatStandsIsNotEndedByTheChoiceAndAStayStartedAfterItIsKept() throws {
+        let rig = try Self()
+        rig.startRunningStay()
+        rig.controller.audioEvent(.interruptionBegan)
+        rig.model.setBackgroundMode(.pictureInPicture)
+        #expect(rig.task.completions == [false])
+        // The call goes on across the leave: nothing is kept for the window.
+        rig.controller.didEnterBackground()
+        #expect(rig.controller.phase == .paused)
+        rig.controller.willEnterForeground()
+        // The call ended in front, and the person chooses Keep running again
+        // and starts a new stay: the next leave keeps the guest for it.
+        rig.controller.audioEvent(.interruptionEnded(shouldResume: false))
+        rig.model.setBackgroundMode(.keepRunning)
+        #expect(rig.driver.backgroundModeChanges == 2)
+        rig.model.toggleKeepRunning()
+        #expect(rig.model.keepRunning == .waiting)
     }
 }

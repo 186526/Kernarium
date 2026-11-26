@@ -190,6 +190,26 @@ struct GuestPictureInPictureCallbackTests {
     }
 
     @Test
+    func aChoiceThatComesWhileTheGuestRunsArmsTheWindowAndOneThatGoesLetsGoOfIt() throws {
+        // Settings has the row of Home: the choice of the window can change
+        // within a run, and the window follows at once.
+        var wanted = false
+        let rig = rig()
+        rig.window.wanted = { wanted }
+        rig.window.guestRunningChanged(true)
+        #expect(rig.window.currentController == nil)
+        #expect(rig.sinks.rate == nil)
+        wanted = true
+        rig.window.refresh()
+        #expect(rig.window.currentController != nil)
+        #expect(rig.sinks.rate == 2)
+        wanted = false
+        rig.window.refresh()
+        #expect(rig.window.currentController == nil)
+        #expect(!rig.sinks.registered)
+    }
+
+    @Test
     func theStopOfAWindowTheRunClosedUnderItsPolicyIsHeardButArmsNothing() throws {
         let rig = rig()
         rig.window.guestRunningChanged(true)

@@ -72,4 +72,12 @@ public enum KeepRunningState: Equatable, Sendable {
 
     /// Whether the button stops the stay rather than starts one.
     public var isOn: Bool { self != .idle }
+
+    /// Whether the stay ends when the choice in force becomes `mode`: a stay
+    /// that is waiting or running belongs to Keep running, and any other choice
+    /// ends it exactly as the button's Stop does (a request iOS has not started
+    /// is withdrawn, a task that runs is ended).
+    public func endsWhenChoiceBecomes(_ mode: BackgroundMode) -> Bool {
+        isOn && mode != .keepRunning
+    }
 }

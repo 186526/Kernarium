@@ -109,8 +109,24 @@ final class StubDriver: RuntimeDriver {
     /// What Settings' Keep Running button asked of the driver: a start with its
     /// limit in minutes, or a stop (nil), in order.
     private(set) var keepRunningAsks: [Int?] = []
-    func startKeepRunning(limitMinutes: Int) { keepRunningAsks.append(limitMinutes) }
-    func stopKeepRunning() { keepRunningAsks.append(nil) }
+    /// What a test that plays the live background wants done as well.
+    var onStartKeepRunning: ((Int) -> Void)?
+    var onStopKeepRunning: (() -> Void)?
+    var onBackgroundModeChanged: (() -> Void)?
+    func startKeepRunning(limitMinutes: Int) {
+        keepRunningAsks.append(limitMinutes)
+        onStartKeepRunning?(limitMinutes)
+    }
+    func stopKeepRunning() {
+        keepRunningAsks.append(nil)
+        onStopKeepRunning?()
+    }
+    /// How often the choice in force changed while a guest could be running.
+    private(set) var backgroundModeChanges = 0
+    func backgroundModeChanged() {
+        backgroundModeChanges += 1
+        onBackgroundModeChanged?()
+    }
     /// What the Haptics switch told the driver.
     var haptics = true
     func setHaptics(_ on: Bool) { haptics = on }

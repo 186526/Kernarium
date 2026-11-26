@@ -1240,12 +1240,23 @@ final class AppModel {
         guest.map { backgroundOffer.effective($0.background) }
     }
 
-    /// Home's "When you leave": the choice is the guest's own and applies at
-    /// the next edge.
+    /// "When you leave", on Home and in the session's Settings: the choice is
+    /// the guest's own, one stored value, and the next leave reads it. While
+    /// Android runs, what stood on the old choice is let go of at once: a stay
+    /// that is waiting or running ends exactly as the button's Stop does, and
+    /// the runtime lets go of a window the new choice does not want
+    /// (`KeepRunningState.endsWhenChoiceBecomes`).
     func setBackgroundMode(_ mode: BackgroundMode) {
         guard guest != nil, guest?.background != mode else { return }
+        let before = backgroundModeInForce
         guest?.background = mode
         persistNow()
+        // A choice the image or the device does not offer changes nothing in force.
+        guard let before, let after = backgroundModeInForce, before != after else { return }
+        if keepRunning.endsWhenChoiceBecomes(after) {
+            if let driver { driver.stopKeepRunning() } else { keepRunning = .idle }
+        }
+        driver?.backgroundModeChanged()
     }
 
     /// Home's "Time limit": how long Keep running lasts once it is started. A

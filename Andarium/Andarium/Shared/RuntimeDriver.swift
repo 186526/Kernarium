@@ -180,6 +180,10 @@ protocol RuntimeDriver: AnyObject, OldAppsSource, AndroidAppsSource {
     func startKeepRunning(limitMinutes: Int)
     /// Ends the task, or withdraws the request iOS has not answered.
     func stopKeepRunning()
+    /// The choice in force changed while the guest runs (Settings has Home's
+    /// row): what stood on the old one is let go of, and the next leave reads
+    /// the new one (`PauseController.backgroundModeChanged`).
+    func backgroundModeChanged()
     /// Settings' "Use the pointer as touch" changed: the guest has no mouse
     /// while it is on.
     func setPointerAsTouch(_ on: Bool)
@@ -340,6 +344,7 @@ extension RuntimeDriver {
     func setHeatLimit(_ on: Bool) {}
     func startKeepRunning(limitMinutes: Int) {}
     func stopKeepRunning() {}
+    func backgroundModeChanged() {}
     /// A driver with no release to read has no root to offer.
     var rootRelease: RootRelease? { nil }
     var rootApkURL: URL? { nil }
