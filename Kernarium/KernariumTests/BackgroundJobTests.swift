@@ -6,7 +6,7 @@ import Testing
 /// The progress a continued task reports is the time it has used, and the
 /// system must never see it complete before the time is up.
 struct BackgroundJobTests {
-    private let start = Date(timeIntervalSinceReferenceDate: 1_000_000)
+    private let start: TimeInterval = 1_000
 
     private func timeline(minutes: Int) -> BackgroundJobTimeline {
         BackgroundJobTimeline(started: start, limit: TimeInterval(minutes * 60))
@@ -17,29 +17,29 @@ struct BackgroundJobTests {
         let job = timeline(minutes: 30)
         #expect(job.totalUnits == 1800)
         #expect(job.completedUnits(at: start) == 0)
-        #expect(job.completedUnits(at: start.addingTimeInterval(600)) == 600)
+        #expect(job.completedUnits(at: start + 600) == 600)
         // Held below the total until the time is up.
-        #expect(job.completedUnits(at: start.addingTimeInterval(1799.5)) == 1799)
-        #expect(!job.isOver(at: start.addingTimeInterval(1799.5)))
-        #expect(job.isOver(at: start.addingTimeInterval(1800)))
-        #expect(job.completedUnits(at: start.addingTimeInterval(1800)) == 1800)
-        #expect(job.completedUnits(at: start.addingTimeInterval(9000)) == 1800)
+        #expect(job.completedUnits(at: start + 1799.5) == 1799)
+        #expect(!job.isOver(at: start + 1799.5))
+        #expect(job.isOver(at: start + 1800))
+        #expect(job.completedUnits(at: start + 1800) == 1800)
+        #expect(job.completedUnits(at: start + 9000) == 1800)
     }
 
     @Test
     func aClockBeforeTheStartCountsAsNothingUsed() {
         let job = timeline(minutes: 15)
-        #expect(job.elapsed(at: start.addingTimeInterval(-30)) == 0)
-        #expect(job.remaining(at: start.addingTimeInterval(-30)) == 900)
+        #expect(job.elapsed(at: start - 30) == 0)
+        #expect(job.remaining(at: start - 30) == 900)
     }
 
     @Test
     func theCardSaysHowMuchTimeIsLeftInWholeMinutes() {
         let job = timeline(minutes: 30)
         #expect(job.subtitle(at: start) == "30 minutes left")
-        #expect(job.subtitle(at: start.addingTimeInterval(61)) == "29 minutes left")
-        #expect(job.subtitle(at: start.addingTimeInterval(1750)) == "1 minute left")
-        #expect(job.subtitle(at: start.addingTimeInterval(1800)) == "Finishing")
+        #expect(job.subtitle(at: start + 61) == "29 minutes left")
+        #expect(job.subtitle(at: start + 1750) == "1 minute left")
+        #expect(job.subtitle(at: start + 1800) == "Finishing")
     }
 }
 
@@ -47,10 +47,7 @@ struct BackgroundJobTests {
 /// else does: the release app starts a job only on the user's tap.
 @MainActor
 struct BackgroundJobAtStartTests {
-    private let timeline = BackgroundJobTimeline(
-        started: Date(timeIntervalSinceReferenceDate: 1_000_000),
-        limit: 900
-    )
+    private let timeline = BackgroundJobTimeline(started: 1_000, limit: 900)
 
     @Test
     func aGuestThatKeepsRunningStartsItsJobWhenAutomationAsks() {
@@ -361,5 +358,37 @@ struct BackgroundJobRunEndTests {
         let ended = try await eventually { job.state == .idle }
         #expect(ended)
         #expect(task.completions == [false])
+    }
+}
+
+/// The limit counts the time the job has run on the monotonic clock: setting
+/// the device's clock back or forward moves nothing of it.
+@MainActor
+struct BackgroundJobLimitTests {
+    private final class Clock {
+        var now: TimeInterval = 5_000
+    }
+
+    @Test
+    func theLimitCountsElapsedMonotonicTimeAndEndsTheJobWhenItIsUp() {
+        let scheduler = FakeJobScheduler()
+        let task = FakeJobTask()
+        let clock = Clock()
+        let job = BackgroundJob(scheduler: scheduler, clock: { clock.now })
+        job.start(limitMinutes: 15, guestName: "Android")
+        scheduler.start(task)
+        #expect(job.timeline?.started == 5_000)
+
+        clock.now += 10 * 60
+        job.tick()
+        #expect(job.isRunning)
+        #expect(task.progress.completedUnitCount == 600)
+
+        // Five minutes more on the clock the job counts by is the limit,
+        // whatever the device's own clock says (the job never reads it).
+        clock.now += 5 * 60
+        job.tick()
+        #expect(job.state == .idle)
+        #expect(task.completions == [true])
     }
 }

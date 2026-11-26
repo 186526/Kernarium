@@ -24,9 +24,12 @@ extension BackgroundJob {
     static let identifier = Configuration.kernarium.identifier
     static let shared = BackgroundJob()
 
-    /// The unit tests give a job a scheduler of their own.
-    convenience init(scheduler: (any BackgroundJobScheduling)? = nil) {
-        self.init(scheduler: scheduler, configuration: .kernarium)
+    /// The unit tests give a job a scheduler and a clock of their own.
+    convenience init(
+        scheduler: (any BackgroundJobScheduling)? = nil,
+        clock: (() -> TimeInterval)? = nil
+    ) {
+        self.init(scheduler: scheduler, configuration: .kernarium, clock: clock)
     }
 
     /// The policy told when the job ends.
@@ -54,7 +57,7 @@ extension BackgroundJob {
 
 extension BackgroundJobTimeline {
     /// What the system's progress card says about the time left.
-    func subtitle(at date: Date) -> String {
-        subtitle(at: date, words: BackgroundJob.Configuration.kernarium.words)
+    func subtitle(at now: TimeInterval) -> String {
+        subtitle(at: now, words: BackgroundJob.Configuration.kernarium.words)
     }
 }

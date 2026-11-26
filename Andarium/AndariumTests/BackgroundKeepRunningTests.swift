@@ -9,7 +9,7 @@ import Testing
 /// system must never see it complete before the time is up; the card says the
 /// time left in the application's words.
 struct BackgroundKeepRunningTimelineTests {
-    private let start = Date(timeIntervalSinceReferenceDate: 1_000_000)
+    private let start: TimeInterval = 1_000
     private let words = BackgroundJob.Configuration.andarium.words
 
     private func timeline(minutes: Int) -> BackgroundJobTimeline {
@@ -20,27 +20,27 @@ struct BackgroundKeepRunningTimelineTests {
         let job = timeline(minutes: 30)
         #expect(job.totalUnits == 1800)
         #expect(job.completedUnits(at: start) == 0)
-        #expect(job.completedUnits(at: start.addingTimeInterval(600)) == 600)
+        #expect(job.completedUnits(at: start + 600) == 600)
         // Held below the total until the time is up.
-        #expect(job.completedUnits(at: start.addingTimeInterval(1799.5)) == 1799)
-        #expect(!job.isOver(at: start.addingTimeInterval(1799.5)))
-        #expect(job.isOver(at: start.addingTimeInterval(1800)))
-        #expect(job.completedUnits(at: start.addingTimeInterval(1800)) == 1800)
-        #expect(job.completedUnits(at: start.addingTimeInterval(9000)) == 1800)
+        #expect(job.completedUnits(at: start + 1799.5) == 1799)
+        #expect(!job.isOver(at: start + 1799.5))
+        #expect(job.isOver(at: start + 1800))
+        #expect(job.completedUnits(at: start + 1800) == 1800)
+        #expect(job.completedUnits(at: start + 9000) == 1800)
     }
 
     @Test func aClockBeforeTheStartCountsAsNothingUsed() {
         let job = timeline(minutes: 15)
-        #expect(job.elapsed(at: start.addingTimeInterval(-30)) == 0)
-        #expect(job.remaining(at: start.addingTimeInterval(-30)) == 900)
+        #expect(job.elapsed(at: start - 30) == 0)
+        #expect(job.remaining(at: start - 30) == 900)
     }
 
     @Test func theCardSaysHowMuchTimeIsLeftInWholeMinutes() {
         let job = timeline(minutes: 30)
         #expect(job.subtitle(at: start, words: words) == "30 minutes left")
-        #expect(job.subtitle(at: start.addingTimeInterval(61), words: words) == "29 minutes left")
-        #expect(job.subtitle(at: start.addingTimeInterval(1750), words: words) == "1 minute left")
-        #expect(job.subtitle(at: start.addingTimeInterval(1800), words: words) == "Finishing")
+        #expect(job.subtitle(at: start + 61, words: words) == "29 minutes left")
+        #expect(job.subtitle(at: start + 1750, words: words) == "1 minute left")
+        #expect(job.subtitle(at: start + 1800, words: words) == "Finishing")
     }
 
     @Test func theLimitsAreWrittenAsTheSystemWritesALengthOfTime() {

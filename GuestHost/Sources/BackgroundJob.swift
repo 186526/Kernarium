@@ -3,39 +3,42 @@
 import BackgroundTasks
 import Combine
 import Foundation
+import GuestHostCore
 
 /// Where a kept-running job stands against its time limit. The system wants
 /// progress from a continued task, and the job's only measurable progress is
-/// the time it has used.
+/// the time it has used. The time is a reading of the monotonic clock
+/// (`MonotonicClock.continuousSeconds`, in seconds), so that a change of the
+/// device's clock changes neither the time used nor the limit.
 struct BackgroundJobTimeline: Equatable {
-    let started: Date
+    let started: TimeInterval
     let limit: TimeInterval
 
-    var end: Date { started.addingTimeInterval(limit) }
+    var end: TimeInterval { started + limit }
 
-    func elapsed(at date: Date) -> TimeInterval {
-        min(max(date.timeIntervalSince(started), 0), limit)
+    func elapsed(at now: TimeInterval) -> TimeInterval {
+        min(max(now - started, 0), limit)
     }
 
-    func remaining(at date: Date) -> TimeInterval {
-        limit - elapsed(at: date)
+    func remaining(at now: TimeInterval) -> TimeInterval {
+        limit - elapsed(at: now)
     }
 
-    func isOver(at date: Date) -> Bool { remaining(at: date) <= 0 }
+    func isOver(at now: TimeInterval) -> Bool { remaining(at: now) <= 0 }
 
     /// Whole seconds used, held below the total until the job is over so the
     /// system never sees it finished before it is.
-    func completedUnits(at date: Date) -> Int64 {
-        let seconds = Int64(elapsed(at: date))
-        return isOver(at: date) ? Int64(limit) : min(seconds, Int64(limit) - 1)
+    func completedUnits(at now: TimeInterval) -> Int64 {
+        let seconds = Int64(elapsed(at: now))
+        return isOver(at: now) ? Int64(limit) : min(seconds, Int64(limit) - 1)
     }
 
     var totalUnits: Int64 { Int64(limit) }
 
     /// What the system's progress card says about the time left, in the
     /// application's words.
-    func subtitle(at date: Date, words: BackgroundJobWords) -> String {
-        let minutes = Int((remaining(at: date) / 60).rounded(.up))
+    func subtitle(at now: TimeInterval, words: BackgroundJobWords) -> String {
+        let minutes = Int((remaining(at: now) / 60).rounded(.up))
         return minutes <= 0 ? words.finishing : words.minutesLeft(minutes)
     }
 }
@@ -199,6 +202,7 @@ final class BackgroundJob: ObservableObject {
 
     let configuration: Configuration
     private let scheduler: any BackgroundJobScheduling
+    private let clock: () -> TimeInterval
     private var registered = false
     private var submissions = 0
     private var task: (any BackgroundJobTask)?
@@ -206,13 +210,16 @@ final class BackgroundJob: ObservableObject {
     private var lastSubtitleMinutes = Int.max
     private var pendingLimitMinutes: Int
 
-    /// The unit tests give a job a scheduler of their own.
+    /// The unit tests give a job a scheduler and a clock of their own.
     init(
         scheduler: (any BackgroundJobScheduling)? = nil,
-        configuration: Configuration
+        configuration: Configuration,
+        clock: (() -> TimeInterval)? = nil
     ) {
         self.scheduler = scheduler ?? SystemBackgroundJobScheduler()
         self.configuration = configuration
+        // The monotonic clock the time limit counts by.
+        self.clock = clock ?? { MonotonicClock.continuousSeconds() }
         pendingLimitMinutes = configuration.defaultLimitMinutes
     }
 
@@ -302,7 +309,7 @@ final class BackgroundJob: ObservableObject {
         }
         let limitMinutes = pendingLimitMinutes
         let timeline = BackgroundJobTimeline(
-            started: Date(),
+            started: clock(),
             limit: TimeInterval(limitMinutes * 60)
         )
         self.task = task
@@ -324,9 +331,9 @@ final class BackgroundJob: ObservableObject {
         print("\(configuration.logPrefix)background job running for \(limitMinutes) min")
     }
 
-    private func tick() {
+    func tick() {
         guard case let .running(timeline) = state else { return }
-        let now = Date()
+        let now = clock()
         if timeline.isOver(at: now) {
             finish(success: true, reason: "time is up")
             return
