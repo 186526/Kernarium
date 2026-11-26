@@ -309,6 +309,28 @@
         }
       }
     },
+    "Android needs %@ free and has %@. Free some up in Android, or add storage with Resize." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidには%1$@の空き容量が必要ですが、%2$@しかありません。Android内で容量を空けるか、“サイズを変更”でストレージを増やしてください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android需要%1$@可用空间，但仅有%2$@。请在Android中释放空间，或使用“调整大小”增加存储空间。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android需要%1$@可用空間，但僅有%2$@。請在Android中釋出空間，或使用「調整大小」增加儲存空間。"
+          }
+        }
+      }
+    },
     "Android ran out of graphics memory" : {
       "localizations" : {
         "ja" : {
@@ -1139,28 +1161,6 @@
         }
       }
     },
-    "The virtual machine doesn’t have enough free space to install this app (%@ needed, %@ available). Free some up in the virtual machine, or give it more storage with Resize." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "仮想マシンの空き容量が足りないため、このアプリをインストールできません（必要：%@、空き：%@）。仮想マシン内で容量を空けるか、“サイズを変更”でストレージを増やしてください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "虚拟机的可用空间不足，无法安装此应用（需要%@，可用%@）。请在虚拟机中释放一些空间，或使用“调整大小”为其增加存储空间。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "虛擬機器的可用空間不足，無法安裝此應用程式（需要%@，可用%@）。請在虛擬機器中釋出一些空間，或使用「調整大小」為其增加儲存空間。"
-          }
-        }
-      }
-    },
     "The virtual machine gets little memory and may not start. Enabling it needs a paid Apple Developer account or certificate." : {
       "comment" : "The text of Home's notice that this copy of Andarium was installed without Extended Virtual Addressing. \"it\" is the capability named in the title.",
       "localizations" : {
@@ -1276,67 +1276,96 @@
       }
     },
     "There isn’t enough free space on this %@ to install this app (%@ needed, %@ available). Free up space in Settings › General › %@ Storage and try again." : {
+      "comment" : "The first argument is the device name, the second the size the install needs, the third the size available and the fourth the device name again; the English reads them in another order.",
       "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Installing needs %2$@ free, and this %1$@ has %3$@. Free up space in Settings › General › %4$@ Storage."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "この%@の空き容量が足りないため、このアプリをインストールできません（必要：%@、空き：%@）。“設定”＞“一般”＞“%@ストレージ”で容量を空けてから、もう一度お試しください。"
+            "value" : "インストールには%2$@の空き容量が必要ですが、この%1$@には%3$@しかありません。“設定”＞“一般”＞“%4$@ストレージ”で容量を空けてください。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此%@的可用空间不足，无法安装此应用（需要%@，可用%@）。请在“设置”>“通用”>“%@储存空间”中释放空间，然后重试。"
+            "value" : "安装需要%2$@可用空间，此%1$@仅有%3$@。请在“设置”>“通用”>“%4$@储存空间”中释放空间。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此%@的可用空間不足，無法安裝此應用程式（需要%@，可用%@）。請在「設定」>「一般」>「%@儲存空間」中釋出空間，然後再試一次。"
+            "value" : "安裝需要%2$@可用空間，此%1$@僅有%3$@。請在「設定」>「一般」>「%4$@儲存空間」中釋出空間。"
           }
         }
       }
     },
-    "There’s no app in this file. Choose an .apk, .apks, .xapk or .apkm file that holds an app." : {
+    "There’s no app in this file. Choose an .apk, .apks, .xapk or .apkm file." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "このファイルにはアプリが含まれていません。アプリを含む.apk、.apks、.xapk、.apkmのいずれかのファイルを選択してください。"
+            "value" : "このファイルにはアプリが含まれていません。.apk、.apks、.xapk、.apkmのいずれかのファイルを選択してください。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此文件中没有应用。请选择包含应用的.apk、.apks、.xapk或.apkm文件。"
+            "value" : "此文件中没有应用。请选择.apk、.apks、.xapk或.apkm文件。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此檔案中沒有應用程式。請選擇包含應用程式的.apk、.apks、.xapk或.apkm檔案。"
+            "value" : "此檔案中沒有應用程式。請選擇.apk、.apks、.xapk或.apkm檔案。"
           }
         }
       }
     },
-    "This app has no code for this device’s processor. Choose a version of the app made for ARM processors." : {
+    "This app isn’t made for ARM processors. Choose an ARM version of it." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "このアプリには、このデバイスのプロセッサ用のコードがありません。ARMプロセッサ用のバージョンのアプリを選択してください。"
+            "value" : "このアプリはARMプロセッサ向けではありません。ARM向けのバージョンを選択してください。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此应用没有适用于此设备处理器的代码。请选择适用于ARM处理器的应用版本。"
+            "value" : "此应用不适用于ARM处理器。请选择适用于ARM的版本。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此應用程式沒有適用於此裝置處理器的程式碼。請選擇適用於ARM處理器的應用程式版本。"
+            "value" : "此應用程式不適用於ARM處理器。請選擇適用於ARM的版本。"
+          }
+        }
+      }
+    },
+    "This bundle is only for publishing. Choose an .apk, .apks, .xapk or .apkm file." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "これは公開用のバンドルです。.apk、.apks、.xapk、.apkmのいずれかのファイルを選択してください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这是仅用于发布的应用包。请选择.apk、.apks、.xapk或.apkm文件。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "這是僅用於發布的應用程式套件。請選擇.apk、.apks、.xapk或.apkm檔案。"
           }
         }
       }
@@ -1363,90 +1392,68 @@
         }
       }
     },
-    "This file is damaged or encrypted, so it can’t be installed. Download it again, or choose another file." : {
+    "This file is damaged or encrypted. Download it again or choose another." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "このファイルは破損しているか暗号化されているため、インストールできません。もう一度ダウンロードするか、別のファイルを選択してください。"
+            "value" : "このファイルは破損しているか、暗号化されています。もう一度ダウンロードするか、別のファイルを選択してください。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此文件已损坏或已加密，因此无法安装。请重新下载，或选择其他文件。"
+            "value" : "此文件已损坏或已加密。请重新下载，或选择其他文件。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此檔案已損毀或已加密，因此無法安裝。請重新下載，或選擇其他檔案。"
+            "value" : "此檔案已損毀或已加密。請重新下載，或選擇其他檔案。"
           }
         }
       }
     },
-    "This file is damaged, or the parts of the app don’t fit together. Download it again, or choose another file." : {
+    "This file is damaged or its parts don’t match. Download it again or choose another." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "このファイルが破損しているか、アプリの各パーツが一致していません。もう一度ダウンロードするか、別のファイルを選択してください。"
+            "value" : "このファイルは破損しているか、パーツが一致しません。もう一度ダウンロードするか、別のファイルを選択してください。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此文件已损坏，或应用的各个部分不匹配。请重新下载，或选择其他文件。"
+            "value" : "此文件已损坏或各部分不匹配。请重新下载，或选择其他文件。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此檔案已損毀，或應用程式的各個部分不相符。請重新下載，或選擇其他檔案。"
+            "value" : "此檔案已損毀或各部分不相符。請重新下載，或選擇其他檔案。"
           }
         }
       }
     },
-    "This file is encrypted, so it can’t be installed. Choose an app file that isn’t encrypted." : {
+    "This file is encrypted. Choose one that isn’t." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "このファイルは暗号化されているため、インストールできません。暗号化されていないアプリのファイルを選択してください。"
+            "value" : "このファイルは暗号化されています。暗号化されていないファイルを選択してください。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此文件已加密，因此无法安装。请选择未加密的应用文件。"
+            "value" : "此文件已加密。请选择未加密的文件。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此檔案已加密，因此無法安裝。請選擇未加密的應用程式檔案。"
-          }
-        }
-      }
-    },
-    "This is an app bundle for publishing apps, which can’t be installed. Choose an .apk, .apks, .xapk or .apkm file." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "これはアプリを公開するためのアプリバンドルで、インストールできません。.apk、.apks、.xapk、.apkmのいずれかのファイルを選択してください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "这是用于发布应用的应用包，无法安装。请选择.apk、.apks、.xapk或.apkm文件。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "這是用於發布應用程式的應用程式套件，無法安裝。請選擇.apk、.apks、.xapk或.apkm檔案。"
+            "value" : "此檔案已加密。請選擇未加密的檔案。"
           }
         }
       }

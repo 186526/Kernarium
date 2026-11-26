@@ -135,50 +135,6 @@
         }
       }
     },
-    "%@ is installed in the virtual machine, but not all of its data files were copied. The app may not work without them." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@を仮想マシンにインストールしましたが、一部のデータファイルはコピーされていません。データファイルがないと、アプリが動作しない場合があります。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@已安装到虚拟机中，但并非所有数据文件都已拷贝。没有这些文件，应用可能无法运行。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@已安裝到虛擬機器中，但並非所有資料檔案都已拷貝。沒有這些檔案，應用程式可能無法運作。"
-          }
-        }
-      }
-    },
-    "%@ is installed in the virtual machine, but not all of its data files were copied. The app may not work without them. Install the file again to copy them." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@を仮想マシンにインストールしましたが、一部のデータファイルはコピーされていません。データファイルがないと、アプリが動作しない場合があります。コピーするには、このファイルをもう一度インストールしてください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@已安装到虚拟机中，但并非所有数据文件都已拷贝。没有这些文件，应用可能无法运行。请再次安装此文件以拷贝这些文件。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@已安裝到虛擬機器中，但並非所有資料檔案都已拷貝。沒有這些檔案，應用程式可能無法運作。請再次安裝此檔案以拷貝這些檔案。"
-          }
-        }
-      }
-    },
     "%@ is installed in the virtual machine." : {
       "localizations" : {
         "ja" : {
@@ -1131,6 +1087,28 @@
         }
       }
     },
+    "A copy signed by someone else is installed. Uninstall it in Android first." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "別の署名者によるバージョンがインストールされています。先にAndroidでアンインストールしてください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已安装由他人签名的版本。请先在Android中将其卸载。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已安裝由他人簽署的版本。請先在Android中將其解除安裝。"
+          }
+        }
+      }
+    },
     "A file with that name is already there." : {
       "localizations" : {
         "ja" : {
@@ -1391,50 +1369,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "快照回復未完成，且其快照已遺失或損毀。"
-          }
-        }
-      }
-    },
-    "A tap on the icon opens “%@” in Android, and starts Android first if it isn’t running." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "アイコンをタップするとAndroidで“%@”が開きます。Androidが実行中でなければ先に起動します。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "轻点图标会在Android中打开“%@”；如果Android未运行，会先启动它。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "點一下圖像會在Android中打開「%@」；如果Android未執行，會先啟動它。"
-          }
-        }
-      }
-    },
-    "A version of this app signed by someone else is installed. Uninstall it in the virtual machine first." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "他の署名者によるこのアプリのバージョンがインストールされています。先に仮想マシンでアンインストールしてください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "已安装由他人签名的此应用版本。请先在虚拟机中将其卸载。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "已安裝由他人簽署的此應用程式版本。請先在虛擬機器中將其解除安裝。"
           }
         }
       }
@@ -2037,28 +1971,6 @@
         }
       }
     },
-    "Android apps appear in Search while this is on. They stay available in Shortcuts and Siri when it’s off." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "オンの間は、Androidアプリが検索に表示されます。オフにしても、“ショートカット”とSiriでは引き続き使えます。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "开启时，Android应用会出现在搜索中。关闭后，仍可在“快捷指令”和Siri中使用。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "開啟時，Android應用程式會出現在「搜尋」中。關閉後，仍可在「捷徑」和Siri中使用。"
-          }
-        }
-      }
-    },
     "Android asked for it. Allow Location for Andarium in Settings." : {
       "comment" : "Detail of the notice shown when iOS does not allow Andarium the location. Settings is the iOS Settings app; Location is the name of the setting under Andarium there.",
       "localizations" : {
@@ -2368,6 +2280,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Android無法連線。請在「設定」中為Andarium開啟「行動數據」。"
+          }
+        }
+      }
+    },
+    "Android is out of space. Free some up in Android, or add storage with Resize." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidの空き容量が足りません。Android内で容量を空けるか、“サイズを変更”でストレージを増やしてください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android的可用空间不足。请在Android中释放空间，或使用“调整大小”增加存储空间。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android的可用空間不足。請在Android中釋出空間，或使用「調整大小」增加儲存空間。"
           }
         }
       }
@@ -2793,29 +2727,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Android上次未正常關機。請先啟動它，然後從Android中關機。"
-          }
-        }
-      }
-    },
-    "Android will run this app more like older versions did. This may help an app that crashes, but it can also make the app behave differently. You can turn it off again here." : {
-      "comment" : "The message of the alert that asks before Old app compatibility is turned on for an app.",
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Androidがこのアプリを以前のバージョンに近い方法で実行します。クラッシュの解消に役立つことがありますが、アプリの動作が変わることもあります。ここでいつでもオフに戻せます。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Android会以更接近旧版本的方式运行此应用。这可能有助于解决闪退问题，但也可能让此应用表现不同。你可以随时在此处将其关闭。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Android會以更接近舊版本的方式執行此應用程式。這可能有助於解決閃退問題，但也可能讓此應用程式表現不同。你可以隨時在這裡將其關閉。"
           }
         }
       }
@@ -3960,24 +3871,24 @@
         }
       }
     },
-    "Choose what to do with the unfinished update below. The app opens once Android has started." : {
+    "Choose what to do with the update below. The app opens once Android starts." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "下で未完了のアップデートへの対応を選んでください。Androidの起動後にアプリが開きます。"
+            "value" : "下のアップデートへの対応を選んでください。Androidの起動後にアプリが開きます。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "请在下方选择如何处理未完成的更新。Android启动后会打开该应用。"
+            "value" : "请在下方选择如何处理该更新。Android启动后会打开该应用。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "請在下方選擇如何處理未完成的更新。Android啟動後會打開該應用程式。"
+            "value" : "請在下方選擇如何處理該更新。Android啟動後會打開該應用程式。"
           }
         }
       }
@@ -5466,6 +5377,29 @@
         }
       }
     },
+    "For old apps that crash: Android runs the app more like older versions did." : {
+      "comment" : "The first paragraph of the Old app compatibility page's footer: what the feature is for.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "クラッシュする古いアプリ向けです。Androidがそのアプリを以前のバージョンに近い方法で実行します。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "适用于会闪退的旧应用：Android会以更接近旧版本的方式运行它。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "適用於會閃退的舊應用程式：Android會以更接近舊版本的方式執行它。"
+          }
+        }
+      }
+    },
     "Frame rate" : {
       "localizations" : {
         "ja" : {
@@ -5533,24 +5467,24 @@
         }
       }
     },
-    "Free up space on this %@, then tap Start. The app opens once Android has started." : {
+    "Free up space on this %@, then tap Start." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "この%@の空き容量を増やしてから“起動”をタップしてください。Androidの起動後にアプリが開きます。"
+            "value" : "この%@の空き容量を増やしてから“起動”をタップしてください。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "请释放此%@上的空间，然后轻点“启动”。Android启动后会打开该应用。"
+            "value" : "请释放此%@上的空间，然后轻点“启动”。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "請釋出此%@上的空間，然後點一下「啟動」。Android啟動後會打開該應用程式。"
+            "value" : "請釋出此%@上的空間，然後點一下「啟動」。"
           }
         }
       }
@@ -6043,6 +5977,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "如果問題出在Magisk模組，請以安全模式啟動；如果出在Root，請不使用Root啟動一次。"
+          }
+        }
+      }
+    },
+    "If it crashes, try Old app compatibility in Settings." : {
+      "comment" : "Two sentences added to the install card after Install anyway installed an app built for an Android before 4.0 that Old app compatibility lists. They follow the sentence that the app is installed and send the reader to Andarium's Settings through the side keys; it is not Android's Settings app.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "クラッシュする場合は、“設定”の“古いアプリの互換性”を試してください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "如果它闪退，请尝试“设置”中的“旧版应用兼容”。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "若它閃退，請嘗試「設定」中的「舊版應用程式相容性」。"
           }
         }
       }
@@ -6560,24 +6517,25 @@
         }
       }
     },
-    "It may have been removed from Android. You can remove its icon from the Home Screen." : {
+    "It may help an app that crashes, but can change how it behaves. You can turn it off here." : {
+      "comment" : "The message of the alert that asks before Old app compatibility is turned on for an app.",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Androidから削除された可能性があります。ホーム画面からアイコンを削除できます。"
+            "value" : "クラッシュの解消に役立つことがありますが、アプリの動作が変わることもあります。ここでオフに戻せます。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "它可能已从Android中移除。你可以将它的图标从主屏幕移除。"
+            "value" : "这可能有助于解决闪退，但也可能改变应用的表现。你可以在此处将其关闭。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "它可能已從Android中移除。你可以將它的圖像從主畫面移除。"
+            "value" : "這可能有助於解決閃退，但也可能改變應用程式的表現。你可以在這裡將其關閉。"
           }
         }
       }
@@ -6644,29 +6602,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "快照起初不佔用空間，會隨著虛擬機器的變化而增加。"
-          }
-        }
-      }
-    },
-    "It was built for an Android version before 4.0. If it crashes, open Settings from the side keys and choose Old app compatibility." : {
-      "comment" : "Two sentences added to the install card after Install anyway installed an app built for an Android before 4.0 that Old app compatibility lists. They follow the sentence that the app is installed and send the reader to Andarium's Settings through the side keys; it is not Android's Settings app.",
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "このアプリはAndroid 4.0より前のバージョン向けに作られています。クラッシュする場合は、サイドキーから“設定”を開き、“古いアプリの互換性”を選択してください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "它是为Android 4.0之前的版本开发的。如果它闪退，请从侧边按键打开“设置”，然后选择“旧版应用兼容”。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "它是為Android 4.0之前的版本開發的。若它閃退，請從側邊按鍵打開「設定」，然後選擇「舊版應用程式相容性」。"
           }
         }
       }
@@ -10799,25 +10734,46 @@
         }
       }
     },
-    "Some apps this old crash because they rely on how Android used to work. Old app compatibility makes Android run an app more like older versions did." : {
-      "comment" : "The first paragraph of the Old app compatibility page's footer: what the feature is for.",
+    "Some of %@’s data files weren’t copied, so it may not work." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "古いアプリの中には、Androidの以前の動作に依存しているため、クラッシュするものがあります。古いアプリの互換性をオンにすると、Androidがそのアプリを以前のバージョンに近い方法で実行します。"
+            "value" : "%@の一部のデータファイルがコピーされていないため、動作しない場合があります。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "一些这么旧的应用会闪退，因为它们依赖Android以前的运作方式。旧版应用兼容会让Android以更接近旧版本的方式运行所选应用。"
+            "value" : "%@的部分数据文件未拷贝，可能无法运行。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "有些這麼舊的應用程式會閃退，因為它們依賴Android以前的運作方式。舊版應用程式相容性會讓Android以更接近舊版本的方式執行所選應用程式。"
+            "value" : "%@的部分資料檔案未拷貝，可能無法運作。"
+          }
+        }
+      }
+    },
+    "Some of %@’s data files weren’t copied, so it may not work. Install the file again to copy them." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@の一部のデータファイルがコピーされていないため、動作しない場合があります。コピーするには、このファイルをもう一度インストールしてください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@的部分数据文件未拷贝，可能无法运行。请再次安装此文件以拷贝这些文件。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@的部分資料檔案未拷貝，可能無法運作。請再次安裝此檔案以拷貝這些檔案。"
           }
         }
       }
@@ -12354,6 +12310,28 @@
         }
       }
     },
+    "The icon opens “%@”, and starts Android first if needed." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "アイコンで“%@”が開きます。必要ならAndroidを先に起動します。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "轻点图标即可打开“%@”，必要时会先启动Android。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "點一下圖像即可打開「%@」，必要時會先啟動Android。"
+          }
+        }
+      }
+    },
     "The last attempt stopped: %@" : {
       "localizations" : {
         "ja" : {
@@ -12930,28 +12908,6 @@
         }
       }
     },
-    "The virtual machine doesn’t have enough free space. Free some up in the virtual machine, or give it more storage with Resize." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "仮想マシンの空き容量が足りません。仮想マシン内で容量を空けるか、“サイズを変更”でストレージを増やしてください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "虚拟机的可用空间不足。请在虚拟机中释放一些空间，或使用“调整大小”为其增加存储空间。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "虛擬機器的可用空間不足。請在虛擬機器中釋出一些空間，或使用「調整大小」為其增加儲存空間。"
-          }
-        }
-      }
-    },
     "The virtual machine is already making a bug report." : {
       "localizations" : {
         "ja" : {
@@ -13480,24 +13436,24 @@
         }
       }
     },
-    "There is no virtual machine. The icon works again once the app is installed in a new virtual machine." : {
+    "There’s no virtual machine. Install the app in a new one to use this icon." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "仮想マシンがありません。新しい仮想マシンにアプリをインストールすると、アイコンが再び使えるようになります。"
+            "value" : "仮想マシンがありません。新しい仮想マシンにアプリをインストールすると、このアイコンを使えます。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "没有虚拟机。在新虚拟机中安装该应用后，图标即可再次使用。"
+            "value" : "没有虚拟机。在新虚拟机中安装该应用后即可使用此图标。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "沒有虛擬機器。在新虛擬機器中安裝該應用程式後，圖像即可再次使用。"
+            "value" : "沒有虛擬機器。在新虛擬機器中安裝該應用程式後即可使用此圖像。"
           }
         }
       }
@@ -13546,24 +13502,68 @@
         }
       }
     },
-    "This app has no code for this device’s processor. Choose a version of the app made for ARM processors." : {
+    "This Android is too old to open apps directly. Update Andarium and try again." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "このアプリには、このデバイスのプロセッサ用のコードがありません。ARMプロセッサ用のバージョンのアプリを選択してください。"
+            "value" : "このAndroidは古いため、アプリを直接開けません。Andariumをアップデートしてからお試しください。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此应用没有适用于此设备处理器的代码。请选择适用于ARM处理器的应用版本。"
+            "value" : "此Android版本太旧，无法直接打开应用。请更新Andarium后重试。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此應用程式沒有適用於此裝置處理器的程式碼。請選擇適用於ARM處理器的應用程式版本。"
+            "value" : "此Android版本太舊，無法直接打開應用程式。請更新Andarium後再試一次。"
+          }
+        }
+      }
+    },
+    "This app is for an Android version too old to install here." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このアプリは、ここではインストールできない古いAndroid向けです。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此应用面向的Android版本过旧，无法在此安装。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此應用程式所面向的Android版本過舊，無法在此安裝。"
+          }
+        }
+      }
+    },
+    "This app isn’t made for ARM processors. Choose an ARM version of it." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このアプリはARMプロセッサ向けではありません。ARM向けのバージョンを選択してください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此应用不适用于ARM处理器。请选择适用于ARM的版本。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此應用程式不適用於ARM處理器。請選擇適用於ARM的版本。"
           }
         }
       }
@@ -13656,69 +13656,24 @@
         }
       }
     },
-    "This app was built for a much older version of Android. Android blocks apps like this because they predate its newer privacy and security protections. If you install it anyway, it may not work properly." : {
+    "This app was built for a much older Android. Android blocks such apps for privacy and security, and the app may not work properly." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "このアプリは、はるかに古いバージョンのAndroid向けに作られています。Androidは、新しいプライバシー保護やセキュリティ保護より前に作られたこのようなアプリのインストールをブロックします。それでもインストールすると、正しく動作しない場合があります。"
+            "value" : "このアプリは、はるかに古いAndroid向けに作られています。Androidはプライバシーとセキュリティのためにこのようなアプリをブロックしており、アプリが正しく動作しない場合もあります。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此应用是为非常旧的Android版本开发的。Android会阻止安装这类应用，因为它们是在Android推出较新的隐私和安全保护之前开发的。如果仍要安装，此应用可能无法正常运行。"
+            "value" : "此应用是为非常旧的Android开发的。出于隐私和安全考虑，Android会阻止这类应用，此应用也可能无法正常运行。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此應用程式是為非常舊的Android版本所開發。Android會阻擋安裝這類應用程式，因為它們是在Android推出較新的隱私權與安全性保護之前開發的。若仍要安裝，此應用程式可能無法正常運作。"
-          }
-        }
-      }
-    },
-    "This app was built for API level %lld. Android in this virtual machine normally installs only apps built for API level %lld or later." : {
-      "comment" : "API level is Android's number for a version; both are plain numbers (7, 24).",
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "このアプリはAPIレベル%1$lld向けに作られています。この仮想マシンのAndroidは、通常、APIレベル%2$lld以降向けに作られたアプリのみをインストールします。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此应用是为API级别%1$lld开发的。此虚拟机中的Android通常只安装为API级别%2$lld或更高级别开发的应用。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此應用程式是為API級別%1$lld所開發。此虛擬機器中的Android通常只會安裝為API級別%2$lld或更高級別所開發的應用程式。"
-          }
-        }
-      }
-    },
-    "This app was made for a system version that this virtual machine no longer installs." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "このアプリは、この仮想マシンがもうインストールに対応していないシステムバージョン向けに作られています。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此应用是为此虚拟机已不再支持安装的系统版本制作的。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此應用程式是為此虛擬機器已不再支援安裝的系統版本製作的。"
+            "value" : "此應用程式是為非常舊的Android所開發。基於隱私權與安全性考量，Android會阻擋這類應用程式，此應用程式也可能無法正常運作。"
           }
         }
       }
@@ -14079,28 +14034,6 @@
         }
       }
     },
-    "This version of Android is too old to open apps directly. Update Andarium, then open the app again." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "このバージョンのAndroidは古いため、アプリを直接開けません。Andariumをアップデートしてから、もう一度開いてください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此版本的Android太旧，无法直接打开应用。请更新Andarium，然后再打开该应用。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此版本的Android太舊，無法直接打開應用程式。請更新Andarium，然後再打開該應用程式。"
-          }
-        }
-      }
-    },
     "This works only while the virtual machine is stopped." : {
       "localizations" : {
         "ja" : {
@@ -14414,25 +14347,25 @@
         }
       }
     },
-    "Turn it on only for an app that crashes: it can make an app that works today behave differently. Turning it on or off closes the app if it’s open. Only apps it can apply to are listed." : {
+    "Turn it on only for an app that crashes, since it can change how an app behaves. Changing it closes the app if it’s open." : {
       "comment" : "The second paragraph of the Old app compatibility page's footer: when to use the switch and what it does.",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "クラッシュするアプリでのみオンにしてください。現在問題なく動いているアプリの動作が変わることがあります。オンまたはオフにすると、そのアプリが開いている場合は終了します。ここには、適用できるアプリだけが表示されます。"
+            "value" : "アプリの動作が変わることがあるため、クラッシュするアプリでのみオンにしてください。切り替えると、開いているアプリは終了します。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "仅对闪退的应用开启此功能：它可能会让目前正常运行的应用表现不同。开启或关闭此功能时，如果该应用正在运行，它会被关闭。此处只列出可以使用此功能的应用。"
+            "value" : "此功能可能改变应用的表现，因此仅对闪退的应用开启。切换时，如果该应用已打开，它会被关闭。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "只對閃退的應用程式開啟此功能：它可能讓目前正常運作的應用程式表現不同。開啟或關閉此功能時，若該應用程式正在執行，它會被關閉。這裡只列出可使用此功能的應用程式。"
+            "value" : "此功能可能改變應用程式的表現，因此只對閃退的應用程式開啟。切換時，若該應用程式已打開，它會被關閉。"
           }
         }
       }
@@ -15352,6 +15285,28 @@
         }
       }
     },
+    "When it’s off, Android apps stay available in Shortcuts and Siri." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "オフにしても、Androidアプリは“ショートカット”とSiriで引き続き使えます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "关闭后，Android应用仍可在“快捷指令”和Siri中使用。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "關閉後，Android應用程式仍可在「捷徑」和Siri中使用。"
+          }
+        }
+      }
+    },
     "When you leave" : {
       "comment" : "The row of Home's Background section whose menu says what Android does when the person leaves Andarium. Its current choice is the line under it.",
       "localizations" : {
@@ -15463,6 +15418,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "你可以繼續等待，也可以停止。停止後若要重新啟動，請關閉Andarium後重新打開。"
+          }
+        }
+      }
+    },
+    "You can remove its icon from the Home Screen." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ホーム画面からアイコンを削除できます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你可以将它的图标从主屏幕移除。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你可以將它的圖像從主畫面移除。"
           }
         }
       }

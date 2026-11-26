@@ -385,7 +385,7 @@ struct AndroidOperationTests {
         #expect(await eventually { model.busy?.result != nil })
         let busy = try #require(model.busy)
         #expect(busy.title == "App installed, some data missing" && busy.result?.style == .warning)
-        #expect(busy.detail.hasSuffix("is installed in the virtual machine, but not all of its data files were copied. The app may not work without them. Install the file again to copy them."))
+        #expect(busy.detail.hasSuffix("\u{2019}s data files weren\u{2019}t copied, so it may not work. Install the file again to copy them."))
         #expect(model.alert == nil)
     }
 
@@ -398,7 +398,7 @@ struct AndroidOperationTests {
         #expect(await eventually { model.busy?.result != nil })
         let busy = try #require(model.busy)
         #expect(busy.title == "App installed, some data missing")
-        #expect(busy.detail.hasSuffix("is installed in the virtual machine, but not all of its data files were copied. The app may not work without them. Install the file again to copy them."))
+        #expect(busy.detail.hasSuffix("\u{2019}s data files weren\u{2019}t copied, so it may not work. Install the file again to copy them."))
         #expect(busy.result?.style == .warning && busy.result?.failed == false)
         busy.result?.dismiss.action()
         #expect(model.busy == nil)
@@ -413,7 +413,7 @@ struct AndroidOperationTests {
         #expect(await eventually { model.busy?.result != nil })
         let busy = try #require(model.busy)
         #expect(busy.title == "App installed, some data missing")
-        #expect(busy.detail.hasSuffix("is installed in the virtual machine, but not all of its data files were copied. The app may not work without them."))
+        #expect(busy.detail.hasSuffix("\u{2019}s data files weren\u{2019}t copied, so it may not work."))
         #expect(busy.result?.style == .warning && busy.result?.failed == false)
         busy.result?.dismiss.action()
         #expect(model.busy == nil)
@@ -829,13 +829,13 @@ struct PackageInstallMessagesTests {
             "PARSE_FAILED_NO_CERTIFICATES": "The app isn\u{2019}t signed correctly.",
             "PARSE_FAILED_INCONSISTENT_CERTIFICATES": "The app isn\u{2019}t signed correctly.",
             "PARSE_FAILED_CERTIFICATE_ENCODING": "The app isn\u{2019}t signed correctly.",
-            "FAILED_UPDATE_INCOMPATIBLE": "A version of this app signed by someone else is installed. Uninstall it in the virtual machine first.",
-            "FAILED_SHARED_USER_INCOMPATIBLE": "A version of this app signed by someone else is installed. Uninstall it in the virtual machine first.",
+            "FAILED_UPDATE_INCOMPATIBLE": "A copy signed by someone else is installed. Uninstall it in Android first.",
+            "FAILED_SHARED_USER_INCOMPATIBLE": "A copy signed by someone else is installed. Uninstall it in Android first.",
             "FAILED_VERSION_DOWNGRADE": "A newer version of this app is already installed.",
             "FAILED_OLDER_SDK": "This app needs a newer system than this virtual machine runs.",
-            "FAILED_DEPRECATED_SDK_VERSION": "This app was made for a system version that this virtual machine no longer installs.",
-            "FAILED_NO_MATCHING_ABIS": "This app has no code for this device\u{2019}s processor. Choose a version of the app made for ARM processors.",
-            "FAILED_INSUFFICIENT_STORAGE": "The virtual machine doesn\u{2019}t have enough free space. Free some up in the virtual machine, or give it more storage with Resize.",
+            "FAILED_DEPRECATED_SDK_VERSION": "This app is for an Android version too old to install here.",
+            "FAILED_NO_MATCHING_ABIS": "This app isn\u{2019}t made for ARM processors. Choose an ARM version of it.",
+            "FAILED_INSUFFICIENT_STORAGE": "Android is out of space. Free some up in Android, or add storage with Resize.",
             "FAILED_MISSING_SPLIT": "Some parts of this app are missing. Choose an .apks, .xapk or .apkm file that holds all of them.",
             "FAILED_MISSING_SHARED_LIBRARY": "The app needs a system library this virtual machine doesn\u{2019}t have.",
             "FAILED_DUPLICATE_PERMISSION": "The app conflicts with an app that\u{2019}s already installed.",
