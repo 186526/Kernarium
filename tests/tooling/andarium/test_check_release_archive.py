@@ -9,7 +9,8 @@ handle stays usable everywhere else. The rows for the executable and the
 frameworks link small libraries with the iPhone SDK's compiler: what the build
 host leaves in them (a linker debug map, a home, volume or temporary path), a
 guest section that carries such paths on purpose, the test bundles and
-frameworks that run tests, and a linked test-support library.
+frameworks that run tests, a linked test-support library, and the name of a
+setting that only the Simulator's runtimes read.
 """
 
 from __future__ import annotations
