@@ -91,9 +91,14 @@ public final class SystemPauseTimers: PauseTimers {
     public func schedule(
         after seconds: TimeInterval, _ action: @escaping @MainActor () -> Void
     ) -> any PauseTimerHandle {
+        // The deadline is read here, where the timer is asked for: the task
+        // below starts after whatever the main actor is busy with (an edge's
+        // write-back waits on it), and a sleep that began there would count
+        // its seconds from the end of that wait.
+        let deadline = ContinuousClock.now + .seconds(max(seconds, 0))
         let handle = Handle()
         handle.task = Task { @MainActor in
-            try? await Task.sleep(for: .seconds(max(seconds, 0)))
+            try? await Task.sleep(until: deadline, clock: .continuous)
             guard !Task.isCancelled else { return }
             action()
         }
