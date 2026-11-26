@@ -1629,7 +1629,7 @@ struct TextMessageTests {
         let ys = try await draw(SessionSettingsSheet(large: true).environment(offered.model), height: 2600).frames
         let toggleY = try #require(ys.first { $0.label.contains("ADB over network") }?.y, "\(ys)")
         let footerY = try #require(
-            ys.first { $0.label.contains("USB debugging") || $0.label.contains("same network") }?.y, "\(ys)")
+            ys.first { $0.label.contains("USB debugging") || $0.label.contains("connect with adb") }?.y, "\(ys)")
         let rowY = try #require(ys.first { $0.label.contains(SmsMessages.row) }?.y)
         #expect(toggleY < footerY && footerY < rowY, "\(ys)")
     }

@@ -97,7 +97,7 @@ final class FeedbackAskUITests: XCTestCase {
         XCTAssertTrue(alert.buttons["Create bug report"].exists, "the question has no Create bug report")
         XCTAssertTrue(alert.buttons["Send without bug report"].exists, "the question has no Send without bug report")
         XCTAssertTrue(
-            labelled("Without a bug report, a problem will most likely not get fixed.", in: app).exists,
+            labelled("Without one, a problem will most likely not get fixed.", in: app).exists,
             "the question does not say that a problem will most likely not get fixed")
         XCTAssertFalse(any("feedback-probe-composer", in: app).exists, "the mail opened before the question was answered")
 

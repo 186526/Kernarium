@@ -18,7 +18,7 @@ struct EntitlementNoticeCard: View {
         if let notice = model.entitlementNoticeShowing {
             NoticeCard(
                 symbol: "memorychip", color: .orange,
-                title: notice.title, text: notice.text(deviceName: model.host.name),
+                title: notice.title, text: notice.text,
                 action: NoticeAction(
                     label: EntitlementNotice.buttonLabel, hint: EntitlementNotice.buttonHint,
                     identifier: "entitlement-notice-fix", perform: { model.openSideloadingGuide() })

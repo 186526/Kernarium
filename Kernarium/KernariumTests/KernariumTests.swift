@@ -1490,7 +1490,7 @@ struct KernariumTests {
         #expect(warning?.floorMiB == 352)
         #expect(warning?.message.contains("2867 MiB") == true)
         #expect(warning?.message.contains("273 MiB") == true)
-        #expect(warning?.message.contains("likely") == true)
+        #expect(warning?.message.contains("may end") == true)
     }
 
     @Test

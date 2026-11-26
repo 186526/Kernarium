@@ -37,6 +37,6 @@ public enum EdgesNotice {
         localized: "It couldn\u{2019}t take the whole screen this time. Restart Android to try again.", bundle: .module)
     public static let partlyCoveredTitle = String(localized: "Android may be partly covered", bundle: .module)
     public static let partlyCoveredDetail = String(
-        localized: "Parts of it may sit under the screen\u{2019}s corners or the bar at the bottom this time. Restart Android to try again.",
+        localized: "Parts may sit under the corners or the bottom bar. Restart Android to try again.",
         bundle: .module)
 }

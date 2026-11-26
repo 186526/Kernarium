@@ -185,7 +185,7 @@ final class LiveRuntime: RuntimeDriver {
             let result = try await operations.shell(policy.command, limit: .seconds(15))
             guard result.exitCode == 0 else {
                 print("Andarium: display rotation command failed: \(result.text)")
-                throw AdbFailure(message: String(localized: "The virtual machine’s screen could not follow this window. Close and reopen Andarium to try again."))
+                throw AdbFailure(message: String(localized: "Close and reopen Andarium to try again."))
             }
         }, changed: { [weak self] in
             self?.updateMotionSensors()
@@ -194,7 +194,7 @@ final class LiveRuntime: RuntimeDriver {
             guard let model = self?.model, model.alert == nil else { return }
             model.alert = AppAlert(
                 title: String(localized: "Display rotation unavailable"),
-                message: String(localized: "The virtual machine’s screen could not follow this window. Close and reopen Andarium to try again."))
+                message: String(localized: "Close and reopen Andarium to try again."))
         })
     var normalRun = false
     /// The device body's turn last given to the camera in this run

@@ -370,7 +370,7 @@ struct SessionSettingsSheet: View {
                         "adb connect \(address):\(AdbNetworkBridge.defaultPort)",
                         heading: "On a computer on the same network, run:")
                 } else {
-                    Text("This device has no Wi-Fi address, so only apps on this device can connect. Connect to Wi-Fi to let a computer on the network connect.")
+                    Text("Only apps on this device can connect until this device joins Wi-Fi.")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                         .padding(.vertical, 4)
@@ -386,11 +386,11 @@ struct SessionSettingsSheet: View {
             if let problem = session.adbProblem {
                 Text(problem).foregroundStyle(.red)
             } else if session.adb {
-                Text("The virtual machine asks to allow the computer or app the first time it connects. ADB turns off when the virtual machine stops or USB debugging is turned off.")
+                Text("Android asks before a new computer or app connects. This turns off when Android stops or USB debugging goes off.")
             } else if !model.adbOverNetworkAvailable {
-                Text("Turn on USB debugging in the virtual machine\u{2019}s Developer options to use ADB over network.")
+                Text("Turn on USB debugging in Android\u{2019}s Developer options first.")
             } else {
-                Text("Lets a computer on the same network, or an app on this device, connect to the virtual machine with adb.")
+                Text("Lets a computer on your network, or an app on this device, connect with adb.")
             }
         }
         .id("developer")

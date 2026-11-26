@@ -651,7 +651,7 @@ nonisolated struct SideKeysTip: Tip {
             "Tap for Back, Home and Settings. Hold Power for the power menu. Drag to move.", locale: locale))
         guard offersInstall else { return keys }
         return keys + "\n" + String(localized: LocalizedStringResource(
-            "To install an app, open Settings here and choose Install APK.", locale: locale))
+            "Install apps from Settings › Install APK.", locale: locale))
     }
 
     var image: Image? { Image(systemName: "hand.tap") }

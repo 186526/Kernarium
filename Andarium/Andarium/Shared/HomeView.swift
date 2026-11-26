@@ -285,11 +285,7 @@ struct HomeView: View {
             NoticeCard(
                 symbol: "exclamationmark.triangle.fill", color: .orange,
                 title: MemoryWarning.title,
-                text: MemoryWarning.explanation(
-                    memoryMiB: guest.memoryMiB,
-                    safeMiB: model.host.memory.safeMemoryMiB(vCPUs: guest.cores),
-                    deviceName: model.host.name
-                )
+                text: MemoryWarning.explanation(safeMiB: model.host.memory.safeMemoryMiB(vCPUs: guest.cores))
             )
         }
         if let denial = model.networkDenialShowing {
@@ -311,7 +307,7 @@ struct HomeView: View {
             NoticeCard(
                 symbol: "arrow.down.circle.fill", color: .accentColor,
                 title: String(localized: "System image updated"),
-                text: String(localized: "Andarium system image is updated to \(ReleaseLabel.revision(of: release)). The next start finishes the update and takes a little longer.")
+                text: String(localized: "Updated to \(ReleaseLabel.revision(of: release)). The next start takes a little longer to finish it.")
             )
             // A guest that boots Magisk is told once to take a snapshot first.
             if model.rootUpdateNoticeIsShown(to: release) {
@@ -325,8 +321,8 @@ struct HomeView: View {
                 )
                 .accessibilityIdentifier("home-root-update-notice")
             }
-        case .unfinishedUpdate(let release, let canRetry, let canRestore):
-            UnfinishedUpdateCard(release: release, canRetry: canRetry, canRestore: canRestore)
+        case .unfinishedUpdate(_, let canRetry, let canRestore):
+            UnfinishedUpdateCard(canRetry: canRetry, canRestore: canRestore)
         case .blocked(let reason):
             NoticeCard(
                 symbol: "exclamationmark.triangle.fill", color: .orange,
@@ -646,7 +642,6 @@ struct NoticeCard: View {
 /// button, Restore, puts the data back to what the update started from.
 struct UnfinishedUpdateCard: View {
     @Environment(AppModel.self) private var model
-    let release: String
     let canRetry: Bool
     let canRestore: Bool
 
@@ -711,16 +706,15 @@ struct UnfinishedUpdateCard: View {
     }
 
     private var text: String {
-        let revision = ReleaseLabel.revision(of: release)
-        return switch (canRetry, canRestore) {
+        switch (canRetry, canRestore) {
         case (true, true):
-            String(localized: "The update to \(revision) did not finish. Update and start tries it again, or Restore puts back your data from before the update.")
+            String(localized: "Restore puts back your data from before the update.")
         case (true, false):
-            String(localized: "The update to \(revision) did not finish. Update and start tries it again, or erase the virtual machine to start over.")
+            String(localized: "Update and start tries again, or erase the virtual machine to start over.")
         case (false, true):
-            String(localized: "This app version carries a different release than the update that did not finish. Restore puts back your data from before it, or erase the virtual machine to start over.")
+            String(localized: "This app version can’t finish it. Restore puts back your data from before the update, or erase the virtual machine to start over.")
         case (false, false):
-            String(localized: "The update to \(revision) did not finish, and nothing from before it is left to put back. Erase the virtual machine to start over.")
+            String(localized: "No data from before the update is left to restore. Erase the virtual machine to start over.")
         }
     }
 }

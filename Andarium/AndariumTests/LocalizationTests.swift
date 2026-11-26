@@ -47,9 +47,9 @@ struct LocalizationTests {
             "Camera", "Not allowed in Settings", "Restricted on this device",
             "This device has no camera to share.",
             "Camera paused while other apps are on screen", "Allow camera access",
-            "iOS is not allowing Andarium to use the camera. Turn on Camera for Andarium in Settings, then come back to use it.",
+            "Turn on Camera for Andarium in Settings.",
             "Camera is restricted",
-            "This device\u{2019}s settings, such as Screen Time or a profile, do not let apps use the camera, so Andarium cannot share it.",
+            "Screen Time or a profile on this device doesn\u{2019}t allow it.",
             "Andarium is not allowed to use the camera. Turning this on offers to open Settings.",
             "The camera is restricted on this device. Turning this on explains why.",
         ]
