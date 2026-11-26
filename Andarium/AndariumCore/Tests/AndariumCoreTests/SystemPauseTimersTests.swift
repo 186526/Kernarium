@@ -11,19 +11,22 @@ import Testing
 @MainActor
 struct SystemPauseTimersTests {
     @Test func aWaitOnTheMainActorAfterSchedulingDoesNotMoveTheDeadline() async throws {
+        // A timer asked for before a synchronous wait on the main actor (the
+        // edge's write-back is one) has its deadline in the wait: it fires as
+        // soon as the actor is free, before a timer asked for after the wait
+        // with a shorter time. Counted from where its task starts, it would
+        // fire after that one. The order is what the test judges, so that a
+        // loaded host moves both and none.
         let timers = SystemPauseTimers()
-        let asked = ContinuousClock.now
-        var firedAt: ContinuousClock.Instant?
-        let handle = timers.schedule(after: 0.6) { firedAt = ContinuousClock.now }
-        // A synchronous wait on the main actor, as the edge's write-back is.
-        usleep(600_000)
-        let deadline = ContinuousClock.now + .seconds(5)
-        while firedAt == nil, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
-        handle.cancel()
-        let fired = try #require(firedAt, "the timer never fired")
-        let elapsed = (fired - asked) / .seconds(1)
-        #expect(elapsed >= 0.59, "fired early: \(elapsed) s")
-        #expect(elapsed < 0.95, "the wait moved the deadline: \(elapsed) s")
+        var order: [String] = []
+        let before = timers.schedule(after: 0.8) { order.append("asked before the wait") }
+        usleep(800_000)
+        let after = timers.schedule(after: 0.4) { order.append("asked after the wait") }
+        let deadline = ContinuousClock.now + .seconds(30)
+        while order.count < 2, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        before.cancel()
+        after.cancel()
+        #expect(order == ["asked before the wait", "asked after the wait"], "\(order)")
     }
 
     @Test func aCancelledTimerNeverFires() async throws {
