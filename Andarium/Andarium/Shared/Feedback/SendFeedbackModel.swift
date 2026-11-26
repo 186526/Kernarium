@@ -27,7 +27,7 @@ extension SendFeedbackMissing {
             String(localized: "Describe what you did and what happened, then send again.", table: "Feedback")
         case .both:
             String(
-                localized: "Write what went wrong in the Problem line, and describe what you did and what happened, then send again.",
+                localized: "Fill in the Problem line and describe what happened, then send again.",
                 table: "Feedback")
         }
     }
@@ -201,7 +201,7 @@ final class SendFeedbackModel {
         }
         guard !packages.isEmpty else { return }
         packages.forEach(remove)
-        failure = Self.packageFailure(count: packages.count)
+        failure = Self.packageFailure()
     }
 
     // MARK: Bug report
@@ -536,7 +536,7 @@ final class SendFeedbackModel {
         BusyState(
             title: String(localized: "Copying file", table: "Feedback"),
             detail: String(
-                localized: "Andarium makes its own copy of this file before attaching it. Large files take a while.",
+                localized: "Large files take a while.",
                 table: "Feedback"),
             progress: progress, cancel: cancel)
     }
@@ -557,27 +557,23 @@ final class SendFeedbackModel {
     /// refusals they are one line among the others. Either way the details are ready to type in afterwards.
     static func fileFailure(_ refusals: [SendFeedbackFileRefusal], device: String) -> SendFeedbackFailure {
         let packages = refusals.filter { $0 == .androidPackage }.count
-        if packages > 0, packages == refusals.count { return packageFailure(count: packages) }
+        if packages > 0, packages == refusals.count { return packageFailure() }
         return SendFeedbackFailure(
             title: fileFailureTitle(count: refusals.count), message: fileFailureMessage(refusals, device: device),
             focusesDetails: packages > 0)
     }
 
-    /// The alert for `count` Android packages that were not attached.
-    static func packageFailure(count: Int) -> SendFeedbackFailure {
+    /// The alert for Android packages that were not attached.
+    static func packageFailure() -> SendFeedbackFailure {
         SendFeedbackFailure(
             title: String(localized: "APK files can\u{2019}t be sent by mail", table: "Feedback"),
-            message: packageLine(count: count), focusesDetails: true)
+            message: packageLine(), focusesDetails: true)
     }
 
-    private static func packageLine(count: Int) -> String {
-        count == 1
-            ? String(
-                localized: "Mail services reject messages that carry an APK, so this file was not attached. Paste a download link for the app in the details instead.",
-                table: "Feedback")
-            : String(
-                localized: "Mail services reject messages that carry an APK, so these files were not attached. Paste a download link for the app in the details instead.",
-                table: "Feedback")
+    private static func packageLine() -> String {
+        String(
+            localized: "Mail services reject APK files. Paste a download link in the details instead.",
+            table: "Feedback")
     }
 
     /// One line for each reason a file was refused, in a fixed order.
@@ -601,8 +597,7 @@ final class SendFeedbackModel {
                 localized: "A file couldn\u{2019}t be read. Check that it is still in Files and downloaded, then try again.",
                 table: "Feedback"))
         }
-        let packages = refusals.filter { $0 == .androidPackage }.count
-        if packages > 0 { lines.append(packageLine(count: packages)) }
+        if refusals.contains(.androidPackage) { lines.append(packageLine()) }
         return lines.joined(separator: "\n")
     }
 
@@ -758,13 +753,13 @@ final class SendFeedbackModel {
             fail(
                 String(localized: "Attachment not available", table: "Feedback"),
                 String(
-                    localized: "An attachment is no longer available, so it was taken out of the list. Check the list, then send again.",
+                    localized: "It was taken out of the list. Check the list, then send again.",
                     table: "Feedback"))
         } else {
             fail(
                 String(localized: "Attachments not available", table: "Feedback"),
                 String(
-                    localized: "\(gone.count) attachments are no longer available, so they were taken out of the list. Check the list, then send again.",
+                    localized: "\(gone.count) were taken out of the list. Check the list, then send again.",
                     table: "Feedback"))
         }
     }

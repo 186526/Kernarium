@@ -389,7 +389,7 @@ struct SendFeedbackAskScreenTests {
         }
         let strings = [
             text("Send without a bug report?"),
-            text("Without a bug report, a problem will most likely not get fixed. Send without one only if your message reports no problem, such as a suggestion or a question, or if you don\u{2019}t want to attach it."),
+            text("Without one, a problem will most likely not get fixed. Skip it for a suggestion or a question, or if you\u{2019}d rather not share it."),
             text("Create bug report"), text("Send without bug report"),
             text("Without a bug report, a problem will most likely not get fixed."),
             text("Start the virtual machine."), text("Make the problem happen again."),
@@ -411,7 +411,7 @@ struct SendFeedbackAskScreenTests {
         }
         if language == "en" {
             #expect(strings[0] == "Send without a bug report?" && strings[3] == "Send without bug report")
-            #expect(strings[1].hasPrefix("Without a bug report, a problem will most likely not get fixed."))
+            #expect(strings[1].hasPrefix("Without one, a problem will most likely not get fixed."))
             #expect(strings[4] == "Without a bug report, a problem will most likely not get fixed.")
         } else {
             for index in [0, 1, 3, 4, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23] {

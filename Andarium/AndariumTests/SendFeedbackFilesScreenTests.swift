@@ -602,7 +602,7 @@ struct SendFeedbackFilesScreenTests {
         #expect(fixture.composer.request == nil, "a mail never goes without a file the person added, unseen")
         #expect(sheet.form.attachments.items.map(\.fileName) == ["keep.zip"])
         #expect(sheet.failure?.title == "Attachment not available")
-        #expect(sheet.failure?.message == "An attachment is no longer available, so it was taken out of the list. Check the list, then send again.")
+        #expect(sheet.failure?.message == "It was taken out of the list. Check the list, then send again.")
         #expect(fixture.access.stops == ["lose.zip"] && sheet.form.problem == "x")
         sheet.failure = nil
         sheet.sendAnyway()
@@ -857,7 +857,7 @@ struct SendFeedbackFilesScreenTests {
         sheet.sendAnyway()
         #expect(fixture.composer.request == nil && sheet.form.attachments.items.map(\.fileName) == ["keep.zip"])
         #expect(sheet.failure?.title == "Attachments not available")
-        #expect(sheet.failure?.message == "2 attachments are no longer available, so they were taken out of the list. Check the list, then send again.")
+        #expect(sheet.failure?.message == "2 were taken out of the list. Check the list, then send again.")
         #expect(fixture.access.stops.sorted() == ["one.zip", "two.zip"])
         sheet.close()
     }
@@ -956,10 +956,7 @@ struct SendFeedbackFilesScreenTests {
     // MARK: Android packages
 
     private static let packageTitle = "APK files can\u{2019}t be sent by mail"
-    private static let packageOne = "Mail services reject messages that carry an APK, so this file was not attached. "
-        + "Paste a download link for the app in the details instead."
-    private static let packageMany = "Mail services reject messages that carry an APK, so these files were not attached. "
-        + "Paste a download link for the app in the details instead."
+    private static let packageLine = "Mail services reject APK files. Paste a download link in the details instead."
 
     @Test(arguments: ["app.apk", "App.APK", "bundle.apks", "bundle.XAPK", "bundle.apkm", "my.app.release.v2.apk"])
     func anAndroidPackageIsNeverAttachedAndTheAlertSaysWhyAndAsksForALink(name: String) async throws {
@@ -969,7 +966,7 @@ struct SendFeedbackFilesScreenTests {
         let sheet = fixture.sheet()
         await sheet.addFiles([file])
         #expect(sheet.form.attachments.isEmpty && !sheet.form.addingFiles)
-        #expect(sheet.failure?.title == Self.packageTitle && sheet.failure?.message == Self.packageOne)
+        #expect(sheet.failure?.title == Self.packageTitle && sheet.failure?.message == Self.packageLine)
         #expect(sheet.failure?.focusesDetails == true, "the details are ready for the link once the alert closes")
         // The person's file is left alone, the access the pick carried is let go, and nothing was copied.
         #expect(FileManager.default.fileExists(atPath: file.path))
@@ -1008,7 +1005,7 @@ struct SendFeedbackFilesScreenTests {
             try fixture.original("trace.zip"), try fixture.original("app.apk"), try fixture.original("notes.txt"),
         ])
         #expect(sheet.form.attachments.items.map(\.fileName) == ["trace.zip", "notes.txt"])
-        #expect(sheet.failure?.title == Self.packageTitle && sheet.failure?.message == Self.packageOne)
+        #expect(sheet.failure?.title == Self.packageTitle && sheet.failure?.message == Self.packageLine)
         // The mail carries what was attached and never a package.
         sheet.form.problem = "x"
         sheet.form.details = "y"
@@ -1026,7 +1023,7 @@ struct SendFeedbackFilesScreenTests {
             try fixture.original("d.apkm"),
         ])
         #expect(sheet.form.attachments.isEmpty)
-        #expect(sheet.failure?.title == Self.packageTitle && sheet.failure?.message == Self.packageMany)
+        #expect(sheet.failure?.title == Self.packageTitle && sheet.failure?.message == Self.packageLine)
         #expect(sheet.failure?.focusesDetails == true)
         sheet.close()
     }
@@ -1041,7 +1038,7 @@ struct SendFeedbackFilesScreenTests {
         #expect(sheet.failure?.title == "3 items weren\u{2019}t added")
         #expect(sheet.failure?.message == [
             "A folder or a package can\u{2019}t be attached. Compress it in Files first.",
-            "An empty file can\u{2019}t be attached.", Self.packageOne,
+            "An empty file can\u{2019}t be attached.", Self.packageLine,
         ].joined(separator: "\n"))
         #expect(sheet.failure?.focusesDetails == true)
         // Without a package the alert asks for nothing more.
@@ -1067,7 +1064,7 @@ struct SendFeedbackFilesScreenTests {
         #expect(sheet.form.attachments.items.map(\.displayName) == ["trace.zip"])
         #expect(!FileManager.default.fileExists(atPath: staged.path), "the staged copy goes")
         #expect(FileManager.default.fileExists(atPath: kept.path), "the person's own file stays")
-        #expect(sheet.failure?.title == Self.packageTitle && sheet.failure?.message == Self.packageMany)
+        #expect(sheet.failure?.title == Self.packageTitle && sheet.failure?.message == Self.packageLine)
         // A draft without one is left alone, and so is the second look.
         sheet.failure = nil
         sheet.refuseAndroidPackagesInDraft()
@@ -1096,7 +1093,7 @@ struct SendFeedbackFilesScreenTests {
         }
         try #require(shown, "the alert was not presented; is ApplicationAccessibilityEnabled on?")
         #expect(alert?.title == Self.packageTitle)
-        #expect(alert?.message == Self.packageMany)
+        #expect(alert?.message == Self.packageLine)
         #expect(alert?.actions.map(\.title) == ["OK"])
         // OK closes it, nothing else comes up, and the focus goes to the details.
         let action = try #require(alert?.actions.first)
@@ -1273,7 +1270,7 @@ struct SendFeedbackFilesScreenTests {
     /// Send with the problem or the details empty: no composer, and the system's alert over the sheet says
     /// which. A file or the start log in the draft is neither.
     @Test(arguments: [
-        ("", "", "Write what went wrong in the Problem line, and describe what you did and what happened, then send again."),
+        ("", "", "Fill in the Problem line and describe what happened, then send again."),
         ("", "It stops.", "Write what went wrong in the Problem line, then send again."),
         ("Game freezes", " \n ", "Describe what you did and what happened, then send again."),
     ])

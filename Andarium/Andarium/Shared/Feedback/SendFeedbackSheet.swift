@@ -178,7 +178,7 @@ struct SendFeedbackSheet: View {
             Button(Words.sendWithoutBugReport) { model.sendWithoutBugReport() }
         } message: {
             Text(String(
-                localized: "Without a bug report, a problem will most likely not get fixed. Send without one only if your message reports no problem, such as a suggestion or a question, or if you don\u{2019}t want to attach it.",
+                localized: "Without one, a problem will most likely not get fixed. Skip it for a suggestion or a question, or if you\u{2019}d rather not share it.",
                 table: "Feedback").keepingTogether)
         }
         .photosPicker(
@@ -251,7 +251,7 @@ struct SendFeedbackSheet: View {
                 Text("Mail can\u{2019}t send from this \(model.app.host.name)", tableName: "Feedback")
                     .font(.subheadline.weight(.semibold))
                 Text(String(
-                    localized: "Feedback is sent with the Mail app. Add a mail account in Settings \u{203A} Apps \u{203A} Mail \u{203A} Mail Accounts, then come back.",
+                    localized: "Add a mail account in Settings \u{203A} Apps \u{203A} Mail \u{203A} Mail Accounts, then come back.",
                     table: "Feedback").keepingTogether)
                     .font(.footnote)
                     .foregroundStyle(.secondary)
@@ -729,7 +729,7 @@ struct SendFeedbackSheet: View {
                 switch state.tip {
                 case .running:
                     Text(
-                        "For any bug, attach a bug report. It tells us what the virtual machine and the app were doing.",
+                        "For any bug, attach a bug report. It shows us what was going on.",
                         tableName: "Feedback")
                         .font(.footnote)
                         .fixedSize(horizontal: false, vertical: true)
@@ -745,7 +745,7 @@ struct SendFeedbackSheet: View {
                         Text("Reporting a slow start?", tableName: "Feedback")
                             .font(.subheadline.weight(.semibold))
                         Text(String(
-                            localized: "A bug report and a screenshot need the virtual machine to finish starting. The start log is attached.",
+                            localized: "The start log is attached. A bug report and a screenshot need Android to finish starting.",
                             table: "Feedback").keepingTogether)
                             .font(.footnote)
                             .foregroundStyle(.secondary)
