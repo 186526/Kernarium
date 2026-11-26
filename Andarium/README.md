@@ -302,6 +302,10 @@ xcodebuild test -project Andarium/Andarium.xcodeproj -scheme Andarium \
     -only-testing:AndariumTests
 ```
 
+The scheme's test action asks the Simulator's runtime for its null audio
+output, so the run makes no sound on the Mac
+([`docs/testing.md`](../docs/testing.md#apple-builds-and-kernarium)).
+
 The `Andarium` scheme also builds for the Simulator with the software
 renderer: build the `kernarium-ios-simulator-android` runtime preset, package
 it with `package-ios-frameworks.sh --sdk simulator --runtimes android` and
@@ -382,9 +386,10 @@ the iPad harness reads, as Debug does. A launch that sets no `ANDARIUM_` or
   executable or of an embedded framework (the guest's sections are not host
   code); the linker's debug map in an embedded framework; a test bundle or the
   frameworks that run tests (XCTest, XCUIAutomation, Swift Testing and the
-  SDK's other test frameworks), embedded or only named by a load command; and a
-  linked test-support library (`AndariumCoreTestSupport`). It refuses an update
-  address the notice cannot read and the example host of
+  SDK's other test frameworks), embedded or only named by a load command; a
+  linked test-support library (`AndariumCoreTestSupport`); and the name of a
+  setting that only the Simulator's runtimes read (`KERNARIUM_AUDIO_OUTPUT`). It
+  refuses an update address the notice cannot read and the example host of
   `Update.local.xcconfig.example` (see [Update notice](#update-notice)).
 - [Send feedback](#send-feedback) is carried by Release and Debug alike when
   the receiver is in the ignored `Config/Feedback.local.xcconfig`; an archive

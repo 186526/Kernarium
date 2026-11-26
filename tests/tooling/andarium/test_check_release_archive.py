@@ -9,7 +9,8 @@ handle stays usable everywhere else. The rows for the executable and the
 frameworks link small libraries with the iPhone SDK's compiler: what the build
 host leaves in them (a linker debug map, a home, volume or temporary path), a
 guest section that carries such paths on purpose, the test bundles and
-frameworks that run tests, and a linked test-support library.
+frameworks that run tests, a linked test-support library, and the name of a
+setting that only the Simulator's runtimes read.
 """
 
 from __future__ import annotations
@@ -229,6 +230,9 @@ HARMLESS_PATHS = (
 )
 # A symbol of the test-support library, as Swift mangles a type of its module.
 TEST_SUPPORT_SYMBOL = "int _s23AndariumCoreTestSupport13GamepadScriptV7controllerSayAA0A10ControllerVGvgZ(void) { return 1; }\n"
+# The name of the setting that asks a Simulator runtime for the silent audio output, as that runtime
+# keeps it.
+SIMULATOR_SETTING = 'const char *fixture(void) { return "KERNARIUM_AUDIO_OUTPUT"; }\n'
 SDK = ["xcrun", "--sdk", "iphoneos", "clang", "-target", "arm64-apple-ios27.0"]
 
 
@@ -510,6 +514,28 @@ class LinkedTestSupport(Libraries):
         mapped = self.build_with_debug_map(
             "mapped-symbol", None, "derived/Other-build", source=TEST_SUPPORT_SYMBOL)
         self.refuses(self.bundle(mapped), "Andarium: links AndariumCoreTestSupport")
+
+
+class SimulatorOnlySettings(Libraries):
+    """An archive holds the device's runtimes, which read no setting of the Simulator's."""
+
+    def test_the_name_of_the_silent_audio_output_is_refused_in_the_executable_and_in_a_framework(self) -> None:
+        named, clean = self.build("simulator-setting", SIMULATOR_SETTING), self.build("clean", CLEAN)
+        self.assertIn(b"KERNARIUM_AUDIO_OUTPUT", named.read_bytes())
+        self.refuses(self.bundle(named), "Andarium: carries KERNARIUM_AUDIO_OUTPUT")
+        self.refuses(self.bundle(clean, framework=named), "Runtime.framework/Runtime: carries KERNARIUM_AUDIO_OUTPUT")
+
+    def test_code_without_the_name_passes(self) -> None:
+        clean = self.build("clean", CLEAN)
+        self.passes(self.bundle(clean, framework=clean))
+
+    def test_the_name_in_a_guest_section_is_not_the_hosts(self) -> None:
+        # The guest's own sections carry what was built elsewhere.
+        guest = self.libraries / "guest-setting.bin"
+        guest.write_bytes(b"\0UML_ROOTFS\0KERNARIUM_AUDIO_OUTPUT\0")
+        carrier = self.build("carrier-setting", CLEAN, "-Wl,-sectcreate,__TEXT,__uml_elf," + str(guest))
+        self.assertIn(b"KERNARIUM_AUDIO_OUTPUT", carrier.read_bytes())
+        self.passes(self.bundle(self.build("clean", CLEAN), framework=carrier))
 
 
 if __name__ == "__main__":

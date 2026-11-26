@@ -30,6 +30,9 @@
 #if KERNARIUM_AUTOMATION_ADB_AUTH
 #include "KernariumAdbAuthorization.hpp"
 #endif
+#if KERNARIUM_SIMULATOR_AUDIO_OUTPUT
+#include "KernariumAudioOutput.hpp"
+#endif
 
 #include "audio/audio_background.hpp"
 #include "audio/in_process_service.hpp"
@@ -1279,6 +1282,38 @@ const char* selectedGuestHibernation()
     return "auto";
 }
 
+#if KERNARIUM_SIMULATOR_AUDIO_OUTPUT
+/* The guest's audio output on the iOS Simulator: the null output when the
+ * launch asks for it (KernariumAudioOutput.hpp), so that a test run makes no
+ * sound on the Mac. The line it prints is how a run shows which output it
+ * got. */
+uml::audio::OutputMode selectedAudioOutput()
+{
+    using kernarium::audiooutput::OutputRequest;
+    const char* requested =
+        std::getenv(kernarium::audiooutput::outputVariable);
+    switch (kernarium::audiooutput::parseOutput(requested)) {
+    case OutputRequest::null:
+        std::fputs(
+            "Kernarium: the guest's audio output is the null output for this "
+            "launch\n",
+            stderr);
+        return uml::audio::OutputMode::null;
+    case OutputRequest::invalid:
+        std::fprintf(
+            stderr,
+            "Kernarium: %s must be null or host, not '%s'; the host's output "
+            "is used\n",
+            kernarium::audiooutput::outputVariable,
+            requested);
+        break;
+    case OutputRequest::host:
+        break;
+    }
+    return uml::audio::OutputMode::host;
+}
+#endif
+
 #if KERNARIUM_RUNTIME_ANDROID_GUEST
 void appendKernelCommandLine(
     std::vector<std::string>& arguments,
@@ -1893,9 +1928,13 @@ private:
         boot->keyboard =
             std::make_unique<uml::input::virtio::InProcessInputService>(
                 uml::input::virtio::DeviceKind::keyboard);
-        boot->audio = uml::audio::makeInProcessService(
-            {.microphone = microphoneSwitch(),
-             .background = audioBackground()});
+        uml::audio::ServiceOptions audioOptions {
+            .microphone = microphoneSwitch(),
+            .background = audioBackground()};
+#if KERNARIUM_SIMULATOR_AUDIO_OUTPUT
+        audioOptions.output = selectedAudioOutput();
+#endif
+        boot->audio = uml::audio::makeInProcessService(audioOptions);
         if (!uml::platform::videoDecodeCapabilities().empty())
             boot->video = uml::video::makeInProcessService(
                 sharedMemoryRegions_);
