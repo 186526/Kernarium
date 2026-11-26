@@ -33,6 +33,8 @@ final class NoGoogleNoticeUITests: XCTestCase {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchEnvironment["ANDARIUM_GUEST_INSTANCE"] = "no-google-notice-\(UUID().uuidString.prefix(8))"
+        // The guest's sound would play on the Mac that hosts the Simulator.
+        app.launchEnvironment["KERNARIUM_AUDIO_OUTPUT"] = "null"
         app.launch()
 
         // No virtual machine yet: set one up, and start it.

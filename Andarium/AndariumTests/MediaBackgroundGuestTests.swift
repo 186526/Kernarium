@@ -26,8 +26,9 @@ import UIKit
 /// time goes on while the application is away; what proves one is held is that
 /// nothing answers and the CPU time stands still.
 ///
-/// The Simulator's audio output needs the Mac's display awake: a run that
-/// finds no sound reach the output says so.
+/// A Simulator run is silent: the scheme asks the runtime for its null audio
+/// output, whose activity events, which are what these tests read, are the real
+/// output's. A run on a device plays on the device.
 @Suite(.serialized)
 @MainActor
 struct MediaBackgroundGuestTests {
@@ -380,7 +381,7 @@ struct MediaBackgroundGuestTests {
                 && state?.silence == Int32(KERNARIUM_RUNTIME_AUDIO_EVENT_SOUND)
         }
         print("MEDIA_BG: output \(soundState()), the policy's \(runtime.pause.mediaState.output)")
-        try #require(heard, "no sound reached the host's output \(soundState()): is the Mac's display asleep?")
+        try #require(heard, "no sound reached the output \(soundState())")
     }
 
     private static func soundState() -> String {

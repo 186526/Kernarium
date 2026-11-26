@@ -289,6 +289,18 @@ the run never starts, so the first build phase of each application's target
 one. The shared schemes gather no code coverage; a coverage run passes
 `-enableCodeCoverage YES`.
 
+The Simulator plays on the Mac that hosts it, so a Simulator run asks the
+runtime for its null audio output: the test action of the Andarium and Kernarium
+schemes, `Kernarium/scripts/run-ios-simulator-tests.sh` and the UI tests that
+can boot a guest state `KERNARIUM_AUDIO_OUTPUT=null`
+([Kernarium](../Kernarium/README.md#automation-runs)). The guest's activity
+events, the host's hold, the media bridge and Now Playing are the real
+output's; nothing takes the audio session for playback, so a Simulator run sees
+no interruption or route change from the output. A test whose subject is the
+real output route states `host` for its guest (none of these does) or, like
+`apple-audio-playback`, plays through the sink itself. A device or a Mac run
+plays on its own output.
+
 A change to the guest memory the applications offer is proven by a start through
 the applications' runtime (`kernarium_runtime_loader_run`) at the largest offered
 size, in the Simulator or on a Mac, not by a command-line launcher.
@@ -898,8 +910,8 @@ kernel that follows configuration changes and its Android release) and Android's
 media behind the screen (`MediaBackgroundGuestTests`, with
 `TEST_RUNNER_ANDARIUM_MEDIA_BACKGROUND_TESTS=1`: the image's music player plays a
 tone the test writes, and the guest is kept, held or shown nothing at the
-lifecycle edges the test posts; the Simulator's audio output needs the Mac's
-display awake; with `TEST_RUNNER_ANDARIUM_MEDIA_BRIDGE_TESTS=1`, on an image
+lifecycle edges the test posts; the run is silent, and what proves the media
+plays is the guest's activity events, not the Mac's output; with `TEST_RUNNER_ANDARIUM_MEDIA_BRIDGE_TESTS=1`, on an image
 whose release carries the media reader tool, the application's own client reads
 the session, its duration and seeking from that tool). The
 storage test signs its helper APK with the AOSP test key, never a release
