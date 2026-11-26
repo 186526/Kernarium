@@ -73,7 +73,7 @@ enum BackgroundWords {
         case .keepRunning:
             return String(
                 localized:
-                    "Before you leave, tap Keep Running in Settings. Android keeps working with its screen off until the time is up; iOS shows how long is left and can stop it.",
+                    "Before you leave, tap Keep Running in Settings. Android keeps working with its screen off until the time is up. iOS shows how long is left; you can stop it there, and iOS may end it early.",
                 comment: "The note under Home's Background section while Keep running is chosen. Keep Running is the button in the session's Settings.")
         }
     }

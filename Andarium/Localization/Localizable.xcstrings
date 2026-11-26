@@ -3670,25 +3670,25 @@
         }
       }
     },
-    "Before you leave, tap Keep Running in Settings. Android keeps working with its screen off until the time is up; iOS shows how long is left and can stop it." : {
+    "Before you leave, tap Keep Running in Settings. Android keeps working with its screen off until the time is up. iOS shows how long is left; you can stop it there, and iOS may end it early." : {
       "comment" : "The note under Home's Background section while Keep running is chosen. Keep Running is the button in the session's Settings.",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "離れる前に、設定の“実行を続ける”をタップしてください。選んだ時間が終わるまで、Androidは画面をオフにしたまま動作を続けます。残り時間はiOSに表示され、iOSが止めることもあります。"
+            "value" : "離れる前に、“設定”の“実行を続ける”をタップしてください。選んだ時間が終わるまで、Androidは画面をオフにしたまま動作を続けます。残り時間はiOSに表示され、そこで止めることもできます。iOSが途中で止めることもあります。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "离开前，请在设置中点按“保持运行”。Android会在屏幕关闭的状态下持续工作，直到时间结束；iOS会显示剩余时间，也可能提前停止。"
+            "value" : "离开前，请在“设置”中轻点“保持运行”。Android会在屏幕关闭的状态下持续工作，直到时间结束。iOS会显示剩余时间，你可以在那里停止；iOS也可能提前结束。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "離開前，請在設定中點一下「保持執行」。Android會在螢幕關閉的狀態下持續運作，直到時間結束；iOS會顯示剩餘時間，也可能提前停止。"
+            "value" : "離開前，請在「設定」中點一下「保持執行」。Android會在螢幕關閉的狀態下持續運作，直到時間結束。iOS會顯示剩餘時間，你可以在那裡停止；iOS也可能提前結束。"
           }
         }
       }

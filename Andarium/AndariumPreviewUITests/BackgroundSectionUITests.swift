@@ -17,7 +17,7 @@ final class BackgroundSectionUITests: XCTestCase {
     private static let pictureNote =
         "Android keeps running in a small window over your other apps. It uses as much battery as it does in front. Close the window to pause it."
     private static let keepRunningNote =
-        "Before you leave, tap Keep Running in Settings. Android keeps working with its screen off until the time is up; iOS shows how long is left and can stop it."
+        "Before you leave, tap Keep Running in Settings. Android keeps working with its screen off until the time is up. iOS shows how long is left; you can stop it there, and iOS may end it early."
 
     override func setUp() {
         continueAfterFailure = false
