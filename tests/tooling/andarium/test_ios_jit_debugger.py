@@ -202,12 +202,24 @@ class LaunchSettingsTests(unittest.TestCase):
     def test_an_andarium_launch_keeps_the_phone_silent_by_default(self) -> None:
         self.assertEqual(
             debugger.launch_settings(andarium.BUNDLE_ID, ["ANDARIUM_JIT=1"]),
-            {"ANDARIUM_JIT": "1", "ANDARIUM_HAPTICS": "0"})
+            {"ANDARIUM_JIT": "1", "ANDARIUM_HAPTICS": "0",
+             "ANDARIUM_JIT_DEBUGGER": "1"})
 
     def test_a_run_that_tests_haptics_states_no_haptics_setting(self) -> None:
         self.assertEqual(
             debugger.launch_settings(andarium.BUNDLE_ID, ["ANDARIUM_JIT=1"], haptics=True),
-            {"ANDARIUM_JIT": "1"})
+            {"ANDARIUM_JIT": "1", "ANDARIUM_JIT_DEBUGGER": "1"})
+
+    def test_the_helper_tells_a_debug_build_that_it_serves_unless_told_otherwise(
+            self) -> None:
+        self.assertEqual(
+            debugger.launch_settings(andarium.BUNDLE_ID, [])["ANDARIUM_JIT_DEBUGGER"], "1")
+        self.assertEqual(
+            debugger.launch_settings(
+                andarium.BUNDLE_ID, ["ANDARIUM_JIT_DEBUGGER=0"])["ANDARIUM_JIT_DEBUGGER"], "0")
+        # Another application is told nothing about Andarium's setting.
+        self.assertNotIn(
+            "ANDARIUM_JIT_DEBUGGER", debugger.launch_settings("com.example.Orchid", []))
 
     def test_another_application_is_launched_as_asked(self) -> None:
         self.assertEqual(

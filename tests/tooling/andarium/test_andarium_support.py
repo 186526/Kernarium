@@ -59,6 +59,17 @@ class SettingsTests(unittest.TestCase):
             settings(haptics=True))
         self.assertEqual(andarium.HAPTICS_SETTING, "ANDARIUM_HAPTICS")
 
+    def test_the_stand_in_debugger_is_told_to_a_debug_build_unless_told_otherwise(
+        self
+    ) -> None:
+        self.assertNotIn("ANDARIUM_JIT_DEBUGGER", settings())
+        self.assertEqual(
+            settings(jit_debugger=True)["ANDARIUM_JIT_DEBUGGER"], "1")
+        self.assertEqual(
+            settings(jit_debugger=True,
+                     extra={"ANDARIUM_JIT_DEBUGGER": "0"}
+                     )["ANDARIUM_JIT_DEBUGGER"], "0")
+
     def test_the_haptics_setting_belongs_to_the_runner_s_own_option(
         self
     ) -> None:

@@ -679,6 +679,23 @@ def wait_for_runtime_return(console: ios_device.Console, timeout: int,
             )
         time.sleep(interval)
 
+def run_settings(options: argparse.Namespace, host_port: int) -> dict[str, str]:
+    """The application's launch settings for one run. With the stand-in
+    debugger a Debug build is told that the debugger serves the JIT's request
+    (a setting of the caller's own wins)."""
+    return andarium.settings_for(
+        start=options.start,
+        erase=options.erase,
+        cpus=options.cpus,
+        memory_mib=options.memory_mib,
+        engine=options.engine,
+        host_port=host_port,
+        disk_size_gib=options.disk_size_gib,
+        haptics=options.haptics,
+        jit_debugger=options.jit_debugger == "stand-in",
+        extra=parse_settings(options.setting),
+    )
+
 
 @dataclass
 class Run:
@@ -853,17 +870,7 @@ def main(argv: list[str] | None = None) -> int:
             options.host_port if options.host_port is not None
             else andarium.host_port_from_slot(os.environ)
         )
-        settings = andarium.settings_for(
-            start=options.start,
-            erase=options.erase,
-            cpus=options.cpus,
-            memory_mib=options.memory_mib,
-            engine=options.engine,
-            host_port=host_port,
-            disk_size_gib=options.disk_size_gib,
-            haptics=options.haptics,
-            extra=parse_settings(options.setting),
-        )
+        settings = run_settings(options, host_port)
         artifact.mkdir(parents=True, exist_ok=False)
     except (andarium.AndariumError, OSError, ValueError, KeyError) as error:
         print(f"run_ios_device_android.py: {error}", file=sys.stderr)
