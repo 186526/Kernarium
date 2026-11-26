@@ -47,9 +47,12 @@ Presentation:
   renderer state wait for deferred fences. A refused command buffer or
   transfer fails alone. A timer polls the held fences from the moment the
   first is held: 100 us after it, and each poll that retires nothing waits
-  twice as long as the one before, to 1 ms at most; a new held command or a
-  retirement starts over at 100 us. One poll serves every Virgl context; each
-  Venus context is polled itself.
+  twice as long as the one before, to 1 ms at most; any command that hands the
+  host work, a held command and a retirement start over at 100 us, a later tick
+  coming forward to that and an earlier one staying. Before the device runs a
+  command it looks at the held fences if 100 us have passed since the last
+  look, so a fence that is ready is answered ahead of a long command. One poll
+  serves every Virgl context; each Venus context is polled itself.
 - AppKit and UIKit share the Metal presentation layer. A Virgl scanout reaches
   the native display as the Metal texture Zink exported, when that texture
   holds exactly the scanout's source image; anything else takes the CPU

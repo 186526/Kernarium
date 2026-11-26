@@ -70,6 +70,8 @@ void DeferredFences::defer(
      * buying it windows it has never used. */
     const bool deadRing =
         ringHasStoppedRetiring(escapesForRing(fence).consecutive);
+    if (pending_.empty())
+        lastLook_ = now;
     pending_.push_back(Pending {
         .requestId = requestId,
         .response = std::move(response),
@@ -180,6 +182,7 @@ void DeferredFences::clear() noexcept
     ringEscapes_.clear();
     orderingRelaxed_ = false;
     busyPolls_ = 0;
+    lastLook_ = {};
 }
 
 DeferredFences::RingEscapes& DeferredFences::escapesForRing(

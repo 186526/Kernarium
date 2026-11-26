@@ -8,12 +8,15 @@
 #include "gpu_vhost_user_server_testing.hpp"
 #include "virtio_gpu_device_testing.hpp"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <cstdint>
 #include <cstring>
+#include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -63,9 +66,17 @@ class FenceHoldingRenderer final : public VirtioGpuDeviceDependencies {
 public:
     using Clock = std::chrono::steady_clock;
 
-    /* One call of the device's poll for a context's fences. */
+    /* One call of the device's poll for a context's fences, and how many
+     * times the device had armed its poll timer before it. */
     struct Poll {
         std::uint32_t contextId {};
+        Clock::time_point when;
+        std::size_t armsBefore {};
+    };
+
+    /* One arming of the device's poll timer. */
+    struct Arm {
+        std::intptr_t microseconds {};
         Clock::time_point when;
     };
 
@@ -95,8 +106,38 @@ public:
         return polls_;
     }
 
+    [[nodiscard]] std::vector<Arm> arms() const
+    {
+        const std::lock_guard lock {logMutex_};
+        return arms_;
+    }
+
     /* The fences retire, once, from now on. */
     void retireFences() { retired_.store(true, std::memory_order_release); }
+
+    /* The fences of one context retire, from now on. */
+    void retireContext(std::uint32_t contextId)
+    {
+        const std::lock_guard lock {logMutex_};
+        retiredContexts_.push_back(contextId);
+    }
+
+    /* `hook(arms)` runs on the device's thread each time it arms its poll
+     * timer, with how many times it has by then. */
+    void onArm(std::function<void(std::size_t)> hook)
+    {
+        const std::lock_guard lock {logMutex_};
+        armHook_ = std::move(hook);
+    }
+
+    /* `hook(contextId, reads)` runs on the device's thread each time a
+     * context's fence reads as busy, with how many times that context's
+     * fences have by then, before the device goes on. */
+    void onBusyRead(std::function<void(std::uint32_t, unsigned)> hook)
+    {
+        const std::lock_guard lock {logMutex_};
+        busyHook_ = std::move(hook);
+    }
 
     [[nodiscard]] unsigned contextsDestroyed() const
     {
@@ -246,7 +287,7 @@ public:
     [[nodiscard]] int pollContextFences(std::uint32_t contextId) noexcept override
     {
         const std::lock_guard lock {logMutex_};
-        polls_.push_back({contextId, Clock::now()});
+        polls_.push_back({contextId, Clock::now(), arms_.size()});
         return 0;
     }
     [[nodiscard]] int pollRenderer() noexcept override { return 0; }
@@ -258,12 +299,27 @@ public:
     }
     void trimIdleContexts() noexcept override {}
     [[nodiscard]] int contextFenceStatus(
-        std::uint32_t, std::uint32_t, std::uint64_t) noexcept override
+        std::uint32_t contextId, std::uint32_t, std::uint64_t) noexcept override
     {
-        if (!retired_.load(std::memory_order_acquire))
-            return EBUSY;
-        retirementsRead_.fetch_add(1, std::memory_order_acq_rel);
-        return 0;
+        std::function<void(std::uint32_t, unsigned)> hook;
+        unsigned reads = 0;
+        {
+            const std::lock_guard lock {logMutex_};
+            const bool retired = retired_.load(std::memory_order_acquire) ||
+                std::find(
+                    retiredContexts_.begin(),
+                    retiredContexts_.end(),
+                    contextId) != retiredContexts_.end();
+            if (retired) {
+                retirementsRead_.fetch_add(1, std::memory_order_acq_rel);
+                return 0;
+            }
+            reads = ++busyReads_[contextId];
+            hook = busyHook_;
+        }
+        if (hook)
+            hook(contextId, reads);
+        return EBUSY;
     }
     void unrefResource(std::uint32_t) noexcept override {}
     [[nodiscard]] int attachBacking(std::uint32_t, std::span<iovec>) noexcept override
@@ -283,6 +339,19 @@ public:
     {
         fenceResets_.fetch_add(1, std::memory_order_acq_rel);
     }
+    void fenceTimerArmed(std::intptr_t microseconds) noexcept override
+    {
+        std::function<void(std::size_t)> hook;
+        std::size_t armed = 0;
+        {
+            const std::lock_guard lock {logMutex_};
+            arms_.push_back({microseconds, Clock::now()});
+            armed = arms_.size();
+            hook = armHook_;
+        }
+        if (hook)
+            hook(armed);
+    }
 
 private:
     std::atomic_bool retired_ {};
@@ -295,6 +364,11 @@ private:
     std::size_t fencesCreated_ {};
     Clock::time_point lastFenceCreated_;
     std::vector<Poll> polls_;
+    std::vector<Arm> arms_;
+    std::vector<std::uint32_t> retiredContexts_;
+    std::map<std::uint32_t, unsigned> busyReads_;
+    std::function<void(std::size_t)> armHook_;
+    std::function<void(std::uint32_t, unsigned)> busyHook_;
 };
 
 /* Where the two queues' rings lie in the ring's one page, and the guest's
@@ -322,6 +396,8 @@ public:
         start(controlQueue, controlLayout, enable);
         start(cursorQueue, cursorLayout, enable);
     }
+
+    [[nodiscard]] int socket() const noexcept { return socket_; }
 
     /* The guest suspends, or resumes: both rings, in order. */
     void enableRings(bool on) const
@@ -487,6 +563,19 @@ private:
     submit.header.type = static_cast<std::uint32_t>(GpuCommand::submit3d);
     submit.header.flags = protocol::gpuFlagFence;
     submit.header.fenceId = fenceId;
+    submit.header.contextId = contextId;
+    submit.size = sizeof(std::uint32_t);
+    std::vector<std::uint8_t> bytes(sizeof(submit) + submit.size);
+    std::memcpy(bytes.data(), &submit, sizeof(submit));
+    return bytes;
+}
+
+/* A submission of one command word, with no fence. */
+[[nodiscard]] inline std::vector<std::uint8_t> unfencedSubmit(
+    std::uint32_t contextId)
+{
+    protocol::GpuSubmit3d submit {};
+    submit.header.type = static_cast<std::uint32_t>(GpuCommand::submit3d);
     submit.header.contextId = contextId;
     submit.size = sizeof(std::uint32_t);
     std::vector<std::uint8_t> bytes(sizeof(submit) + submit.size);

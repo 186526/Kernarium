@@ -206,6 +206,13 @@ public:
     // timer. A device with no such work returns -1.
     [[nodiscard]] virtual int eventDescriptor() const noexcept { return -1; }
     virtual void drainEventSource() {}
+    /* Called before each request the device is about to run. A device whose
+     * answers wait on work that finishes by itself can look at that work
+     * here and offer what finished through takeQueueCompletion(); the
+     * transport publishes it before the request runs, so a request that takes
+     * long does not hold back the answers that were ready before it began.
+     * Whether a completion is waiting. */
+    [[nodiscard]] virtual bool retireDueWork() { return false; }
     [[nodiscard]] virtual bool takeQueueCompletion(
         VhostUserQueueCompletion&)
     {

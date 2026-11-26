@@ -7,6 +7,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <vector>
 
 namespace uml::gpu {
@@ -24,6 +25,43 @@ struct DeferredFence {
  * longest a retired fence waits for the poll that completes it. */
 inline constexpr std::array<std::intptr_t, 5> fencePollSchedule {
     100, 200, 400, 800, 1000};
+
+/* When the poll timer is due, as the device last programmed it. The kernel
+ * restarts a timer that is armed again, so asking for a look sooner must not
+ * arm one that is already due sooner: that would push its tick back. The
+ * device keeps the deadline itself, since the kernel does not report it. */
+class FencePollDeadline {
+public:
+    using Clock = std::chrono::steady_clock;
+
+    /* The timer was armed to fire `microseconds` after `now`. The caller
+     * reads `now` after arming, so the deadline is never earlier than the
+     * kernel's. */
+    void armed(Clock::time_point now, std::intptr_t microseconds) noexcept
+    {
+        deadline_ = now + std::chrono::microseconds(microseconds);
+    }
+
+    /* A tick was delivered, or the timer was cancelled. */
+    void disarmed() noexcept { deadline_.reset(); }
+
+    /* Whether the timer must be armed again for the held fences to be looked
+     * at within the first interval of `now`: it is not armed, or it is due
+     * later than that. A tick that is due sooner, or already due, stays. */
+    [[nodiscard]] bool needsBringingForward(Clock::time_point now) const noexcept
+    {
+        return !deadline_ ||
+            *deadline_ > now + std::chrono::microseconds(fencePollSchedule.front());
+    }
+
+    [[nodiscard]] std::optional<Clock::time_point> deadline() const noexcept
+    {
+        return deadline_;
+    }
+
+private:
+    std::optional<Clock::time_point> deadline_;
+};
 
 /* One connection's control commands that wait on a renderer fence, and what
  * the connection has learned about each ring's retirement.
@@ -103,14 +141,34 @@ public:
         }
     }
 
+    /* A look at the held fences, which is `retire()`, is due when the first
+     * interval has passed since the last one, or since the first fence was
+     * held. The device looks before it runs a command if one is due, so a
+     * fence that is ready does not wait behind the command's encoding for a
+     * tick that the command delays. */
+    [[nodiscard]] bool lookDue(Clock::time_point now) const noexcept
+    {
+        return !pending_.empty() &&
+            now - lastLook_ >=
+            std::chrono::microseconds(fencePollSchedule.front());
+    }
+
+    /* A completion is waiting for the transport to take it. */
+    [[nodiscard]] bool hasCompletion() const noexcept
+    {
+        return !completions_.empty();
+    }
+
     /* Completes each held command whose fence the renderer has retired, or
      * that has spent both of its windows. status(fence) answers 0 for a
      * retired fence and EBUSY for a busy one; any other answer is a renderer
-     * failure and throws. A poll that retires nothing backs the next one off;
-     * see nextPollMicroseconds(). */
+     * failure and throws. A tick of the timer that retires nothing backs the
+     * next one off, which `backOff` asks for; see nextPollMicroseconds().
+     * Whether any command left the queue. */
     template <typename Status>
-    void retire(Clock::time_point now, Status&& status)
+    bool retire(Clock::time_point now, Status&& status, bool backOff = true)
     {
+        lastLook_ = now;
         bool retiredAny = false;
         for (std::size_t index = 0; index < pending_.size();) {
             if (settle(index, status(pending_[index].fence), now))
@@ -122,16 +180,21 @@ public:
             orderingRelaxed_ = false;
         if (pending_.empty() || retiredAny)
             busyPolls_ = 0;
-        else if (busyPolls_ + 1U < fencePollSchedule.size())
+        else if (backOff && busyPolls_ + 1U < fencePollSchedule.size())
             ++busyPolls_;
+        return retiredAny;
     }
+
+    /* Starts the poll's intervals over from the first: the guest handed the
+     * host more work, which a fence may be waiting for. */
+    void restartBackoff() noexcept { busyPolls_ = 0; }
 
     /* How long the poll timer waits before the next look at the held fences.
      * A fence usually retires within a fraction of a millisecond, so a poll
      * starts at 100 us, and each poll that finds every fence still busy
      * doubles the wait up to a millisecond, which is the most any retirement
-     * is delayed. A new held command, a retirement and a forgotten context
-     * start over at 100 us. */
+     * is delayed. A new held command, any command that hands the host work,
+     * a retirement and a forgotten context start over at 100 us. */
     [[nodiscard]] std::intptr_t nextPollMicroseconds() const noexcept
     {
         return fencePollSchedule[busyPolls_];
@@ -184,6 +247,9 @@ private:
     /* The polls in a row that found every held fence busy, from the last
      * time the interval started over; an index into fencePollSchedule. */
     std::size_t busyPolls_ {};
+    /* When the held fences were last looked at, or the first of them was
+     * held. */
+    Clock::time_point lastLook_ {};
 };
 
 /* The device's poll for held fences and renderer work: a timer on the

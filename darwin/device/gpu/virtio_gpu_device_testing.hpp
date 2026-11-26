@@ -194,6 +194,9 @@ public:
         std::uint32_t contextId,
         std::uint32_t resourceId) noexcept = 0;
     virtual void resetFenceState() noexcept = 0;
+    /* The server armed its fence poll timer to fire after `microseconds`:
+     * what a test counts to know the arms, which the kernel does not show. */
+    virtual void fenceTimerArmed(std::intptr_t) noexcept {}
 
 private:
     ContextMemoryLedger graphicsLedger_;

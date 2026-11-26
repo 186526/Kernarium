@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstdio>
 #include <functional>
 #include <memory>
@@ -79,8 +80,27 @@ void thePollStartsOnceTheFenceIsHeld()
                 "the first poll came before the fence's first interval had "
                 "passed: the timer ran while the host was still encoding "
                 "the command");
+        /* The one arm is the one the held fence made: an arm before the
+         * command would have been the second. */
+        require(renderer.polls().front().armsBefore == 1,
+                "the timer was armed other than once for the first fence");
         renderer.retireFences();
         awaitCondition([&] { return guest.controlUsed() == created + 1; });
+    });
+}
+
+/* A submission that holds nothing and leaves the renderer no work has no
+ * poll to start. */
+void anIdleSubmitArmsNothing()
+{
+    const std::array<std::uint32_t, 1> virgl {3};
+    withContexts(virgl, {}, [](auto& renderer, auto& guest, auto created) {
+        (void)guest.post(unfencedSubmit(3));
+        guest.kickControl();
+        awaitCondition([&] { return guest.controlUsed() == created + 1; });
+        settle(guest.socket());
+        require(renderer.arms().empty(),
+                "a submission that held nothing armed the fence timer");
     });
 }
 
@@ -162,6 +182,106 @@ void aVirglPollServesEveryVirglContext()
     });
 }
 
+/* The schedule's step after the cap's: the fence poll has backed off to the
+ * longest interval after this many arms (the first, and one per busy poll). */
+constexpr std::size_t armsAtTheCap = fencePollSchedule.size();
+
+/* How many arms of the first fence's poll have run, and a command arrives
+ * while it waits at the longest interval: `command` is posted on the device's
+ * thread, right after the arm that is the cap's. */
+template <typename Command>
+void aCommandArrivesWhileThePollIsAtTheCap(Command command)
+{
+    const std::array<std::uint32_t, 2> virgl {3, 4};
+    withContexts(virgl, {}, [&](auto& renderer, auto& guest, auto created) {
+        std::atomic_bool posted {};
+        renderer.onArm([&](std::size_t armed) {
+            if (armed != armsAtTheCap || posted.exchange(true))
+                return;
+            (void)guest.post(command());
+            guest.kickControl();
+        });
+        (void)guest.post(fencedSubmit(3, 7));
+        guest.kickControl();
+        awaitCondition([&] { return renderer.arms().size() > armsAtTheCap + 2; });
+        const auto arms = renderer.arms();
+        require(arms[armsAtTheCap - 1].microseconds == fencePollSchedule.back(),
+                "the poll was not at its longest interval");
+        const auto gap = std::chrono::duration_cast<Microseconds>(
+            arms[armsAtTheCap].when - arms[armsAtTheCap - 1].when);
+        /* The next arm is the command's, which started the intervals over
+         * and brought the tick forward to the first of them; the one after,
+         * the first poll's, backs off from there. A command that waited for
+         * a tick already due, which only a stalled host brings about, left
+         * nothing to bring forward. */
+        require(arms[armsAtTheCap].microseconds < fencePollSchedule.back(),
+                "a command that handed the host work left the poll at its "
+                "longest interval");
+        if (gap.count() < fencePollSchedule.back() * 0.8) {
+            require(arms[armsAtTheCap].microseconds ==
+                        fencePollSchedule.front(),
+                    "the tick was not brought forward to the first interval");
+            require(arms[armsAtTheCap + 1].microseconds ==
+                        fencePollSchedule[1],
+                    "the intervals did not start over from the first");
+        }
+        renderer.retireFences();
+        awaitCondition([&] { return guest.controlUsed() == created + 2; });
+    });
+}
+
+/* A submission that carries no fence still hands the host work, and the held
+ * fence may be waiting for it. */
+void anUnfencedSubmitStartsThePollOver()
+{
+    aCommandArrivesWhileThePollIsAtTheCap(
+        [] { return unfencedSubmit(4); });
+}
+
+/* A fence held while another waits reuses the timer that is running, which
+ * is brought forward to the first interval, not left to its own. */
+void aFenceHeldWhileAnotherWaitsStartsThePollOver()
+{
+    aCommandArrivesWhileThePollIsAtTheCap(
+        [] { return fencedSubmit(4, 8); });
+}
+
+/* Fence B becomes ready just after a look at it, while the poll is at its
+ * longest interval, and about a third of a millisecond later a command of
+ * another context arrives that takes five milliseconds of host time. B was
+ * ready first, so it is on the used ring first: the device looks at B before
+ * it runs the command, as the tick that the command delays would have. */
+void aReadyFenceIsPublishedBeforeALongCommand()
+{
+    const std::array<std::uint32_t, 2> virgl {3, 4};
+    withContexts(virgl, {}, [](auto& renderer, auto& guest, auto created) {
+        std::atomic<std::size_t> commandNumber {~std::size_t {}};
+        std::atomic_bool posted {};
+        renderer.onBusyRead([&](std::uint32_t contextId, unsigned reads) {
+            if (contextId != 3 || reads != armsAtTheCap - 1 ||
+                posted.exchange(true)) {
+                return;
+            }
+            /* B is ready from the next look, and the next tick is a
+             * millisecond away. The look the command finds due is the one
+             * the first interval after this one allows. */
+            renderer.retireContext(3);
+            std::this_thread::sleep_for(std::chrono::microseconds {300});
+            renderer.setSubmitDelay(std::chrono::milliseconds {5});
+            commandNumber = guest.post(unfencedSubmit(4));
+            guest.kickControl();
+        });
+        const auto fenced = guest.post(fencedSubmit(3, 7));
+        guest.kickControl();
+        awaitCondition([&] { return guest.controlUsed() == created + 2; });
+        require(guest.controlUsedHead(created) == 2U * fenced,
+                "the fence that was ready came after the long command");
+        require(guest.controlUsedHead(created + 1U) ==
+                    2U * commandNumber.load(),
+                "the long command did not complete second");
+    });
+}
+
 } // namespace
 } // namespace uml::gpu::testing
 
@@ -176,6 +296,10 @@ int main(int argc, char** argv)
         {"first-poll-after-the-fence-is-held", thePollStartsOnceTheFenceIsHeld},
         {"backoff-while-busy", theIntervalBacksOffWhileTheFenceStaysBusy},
         {"one-virgl-poll-per-tick", aVirglPollServesEveryVirglContext},
+        {"idle-submit-arms-nothing", anIdleSubmitArmsNothing},
+        {"unfenced-submit-starts-over", anUnfencedSubmitStartsThePollOver},
+        {"held-fence-starts-over", aFenceHeldWhileAnotherWaitsStartsThePollOver},
+        {"ready-fence-before-long-command", aReadyFenceIsPublishedBeforeALongCommand},
     };
     try {
         for (const auto& test : cases) {
