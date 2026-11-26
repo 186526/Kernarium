@@ -100,14 +100,33 @@ struct BackgroundSectionTests {
     @Test func anImageWithoutTheMediaReaderHasNoSection() async throws {
         let lease = try await HostWindow.take()
         defer { lease.give() }
-        // The release's own manifest says the image carries the media bridge,
-        // and the section is still not there until the host has a client for
-        // it: nothing is offered that does not work.
-        let (model, _) = model(mediaBridge: 1)
+        let (model, _) = model(mediaBridge: nil)
         #expect(!model.mediaPassthroughOffered)
         let section = try await read(model, expecting: nil, in: lease)
         #expect(!section.labels.contains("Background"), "\(section.labels)")
         #expect(!section.labels.contains("When you leave"), "\(section.labels)")
+    }
+
+    @Test func aReaderOfAProtocolVersionTheClientDoesNotSpeakHasNoSection() async throws {
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        // The release's own manifest says the image carries a reader of a later
+        // version, and nothing is offered that this client cannot speak to.
+        let (model, _) = model(mediaBridge: MediaBridgeProtocol.version + 1)
+        #expect(!model.mediaPassthroughOffered)
+        let section = try await read(model, expecting: nil, in: lease)
+        #expect(!section.labels.contains("Background"), "\(section.labels)")
+        #expect(!section.labels.contains("When you leave"), "\(section.labels)")
+    }
+
+    @Test func aReaderOfTheVersionTheClientSpeaksHasTheSection() async throws {
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        let (model, _) = model(mediaBridge: MediaBridgeProtocol.version)
+        #expect(model.mediaPassthroughOffered)
+        let section = try await read(model, expecting: "When you leave", in: lease)
+        #expect(section.labels.contains("Background"), "\(section.labels)")
+        #expect(section.values["When you leave"] == "Keep media playing", "\(section.values)")
     }
 
     @Test func aChoiceIsStoredAtOnceAndKeptForTheNextEdge() {

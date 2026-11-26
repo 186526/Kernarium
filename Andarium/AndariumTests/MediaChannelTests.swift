@@ -111,6 +111,35 @@ private final class GatedSource: MediaSource, @unchecked Sendable {
         lock.withLock { sentCommands.append((op, package)) }
         return .sent
     }
+
+    private var changed: (@Sendable () -> Void)?
+    private var resetCount = 0
+
+    func observe(_ changed: @escaping @Sendable () -> Void) {
+        lock.withLock { self.changed = changed }
+    }
+
+    private var changeOnReset = false
+
+    /// The source reports a change in the middle of its own reset, as a stream
+    /// of the run that ends does while it is torn down.
+    func reportChangeWhenReset() { lock.withLock { changeOnReset = true } }
+
+    func reset() {
+        let handler = lock.withLock { () -> (@Sendable () -> Void)? in
+            resetCount += 1
+            return changeOnReset ? changed : nil
+        }
+        handler?()
+    }
+
+    var resets: Int { lock.withLock { resetCount } }
+
+    /// The source tells the channel that it has something new.
+    func fireChange() {
+        let handler = lock.withLock { changed }
+        handler?()
+    }
 }
 
 /// A source whose own queue is busy: each call waits for the test before it is
@@ -284,6 +313,81 @@ struct MediaChannelTests {
         rig.source.answerAlways(Rig.reading("New"))
         rig.channel.audio(.outputStarted)
         #expect(await rig.until { rig.controller.mediaState.session?.title == "New" })
+    }
+
+    @Test func aSourceThatSaysItChangedIsReadWithoutTheOutputSayingAnything() async throws {
+        let rig = try Rig()
+        rig.source.answerAlways(Rig.reading("Pushed"))
+        rig.source.fireChange()
+        #expect(await rig.until { rig.source.reads == 1 })
+        #expect(await rig.until { rig.controller.mediaState.session?.title == "Pushed" })
+        // No stream plays, so no timer follows.
+        #expect(await rig.until { rig.timers.pending == 0 })
+    }
+
+    @Test func aChangeWhileAReadIsOutMakesOneMoreReadAndNoMore() async throws {
+        let rig = try Rig()
+        rig.source.fireChange()
+        #expect(await rig.until { rig.source.pendingReads == 1 })
+        for _ in 0..<10 { rig.source.fireChange() }
+        await rig.settle()
+        #expect(rig.source.reads == 1)
+        rig.source.answerAlways(Rig.reading("Latest"))
+        // The one more read waits for the least gap between two reads.
+        await rig.settle()
+        rig.timers.advance(by: MediaReadScheduler.minimumGap + 0.5)
+        #expect(await rig.until { rig.source.reads == 2 })
+        #expect(await rig.until { rig.controller.mediaState.session?.title == "Latest" })
+    }
+
+    @Test func aChangeReportedBeforeAResetDoesNotReadInTheNewRun() async throws {
+        let rig = try Rig()
+        rig.source.answerAlways(Rig.reading())
+        // The source reports a change and the run ends before the main actor gets to it.
+        rig.source.fireChange()
+        rig.channel.reset()
+        await rig.settle()
+        #expect(rig.source.reads == 0, "a notice of the run that ended read the source of the next one")
+        // A change of the new run is read.
+        rig.source.fireChange()
+        #expect(await rig.until { rig.source.reads == 1 })
+    }
+
+    @Test func aChangeTheSourceReportsWhileItIsResetBelongsToTheRunThatEnded() async throws {
+        let rig = try Rig()
+        rig.source.answerAlways(Rig.reading())
+        rig.source.reportChangeWhenReset()
+        rig.channel.reset()
+        await rig.settle()
+        #expect(rig.source.reads == 0, "a change of the run that ended read the source in the next")
+        // A change of the new run is read.
+        rig.source.fireChange()
+        #expect(await rig.until { rig.source.reads == 1 })
+    }
+
+    @Test func aBurstOfChangesWhileTheActorIsBusyIsOneRead() async throws {
+        let rig = try Rig()
+        rig.source.answerAlways(Rig.reading())
+        for _ in 0..<5_000 { rig.source.fireChange() }
+        await rig.settle()
+        #expect(await rig.until { rig.source.reads >= 1 })
+        await rig.settle()
+        #expect(rig.source.reads == 1, "\(rig.source.reads) reads for one burst")
+    }
+
+    @Test func resetAndTheEndOfTheChannelLetTheSourceGo() async throws {
+        let rig = try Rig()
+        rig.channel.reset()
+        #expect(rig.source.resets == 1)
+        let source = rig.source
+        do {
+            let controller = rig.controller
+            var channel: MediaChannel? = MediaChannel(source: source, pause: controller, timers: rig.timers)
+            channel = nil
+            _ = channel
+        }
+        await rig.settle()
+        #expect(source.resets == 2)
     }
 
     @Test func aCommandIsSentToTheSessionAndTheSessionIsReadOnceAndroidSettles() async throws {

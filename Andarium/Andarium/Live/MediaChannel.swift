@@ -31,6 +31,8 @@ final class MediaChannel {
     private var readTimer: (any PauseTimerHandle)?
     /// Tells a read that ended from the one that replaced it.
     private var generation = 0
+    /// The source's changes on their way to the actor.
+    private let notices = MediaChangeNotices()
     private var readID = 0
     /// The reads given up on whose source has not returned yet.
     private var abandoned: Set<Int> = []
@@ -46,6 +48,18 @@ final class MediaChannel {
         self.pause = pause
         self.timers = timers
         self.now = now
+        // A source that is told of a change by the guest (the bridge's stream)
+        // says so, from any thread, and the channel reads it again at once.
+        // One notice waits for the actor at a time, however many changes come
+        // meanwhile, and a notice of a run that ended meanwhile is void.
+        let notices = notices
+        source.observe { [weak self] in
+            guard let run = notices.admit() else { return }
+            Task { @MainActor [weak self] in
+                guard notices.deliver(run) else { return }
+                self?.sourceChanged()
+            }
+        }
     }
 
     isolated deinit {
@@ -53,6 +67,13 @@ final class MediaChannel {
         readTimer?.cancel()
         reads?.cancel()
         for task in sends.values { task.cancel() }
+        source.observe {}
+        source.reset()
+    }
+
+    /// The source has something new to read.
+    private func sourceChanged() {
+        perform(scheduler.sourceChanged(now: now()))
     }
 
     /// The output reported something (the policy was told too).
@@ -78,9 +99,13 @@ final class MediaChannel {
         }
     }
 
-    /// A guest run began or ended: nothing of the last one carries over.
+    /// A guest run began or ended: nothing of the last one carries over, and a
+    /// stream the source holds ends.
     func reset() {
         generation += 1
+        // The calls of the run that ended are cancelled before the source is
+        // reset (`MediaSource`): a read that has not yet taken the source's lock
+        // sees it, and starts nothing.
         for task in sends.values { task.cancel() }
         sends = [:]
         reads?.cancel()
@@ -89,6 +114,12 @@ final class MediaChannel {
         readTimer = nil
         abandoned = []
         perform(scheduler.reset())
+        // The source ends its stream, and with it every notice of the run that
+        // ended, even one that is raised in the middle of the reset; the
+        // notices that are on their way are void only then. The other way
+        // round, a notice of the old stream would be counted in the new run.
+        source.reset()
+        notices.invalidate()
     }
 
     private func perform(_ action: MediaReadScheduler.Action) {

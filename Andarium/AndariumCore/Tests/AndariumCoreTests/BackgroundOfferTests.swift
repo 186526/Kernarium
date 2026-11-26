@@ -49,12 +49,13 @@ struct BackgroundOfferTests {
         #expect(MediaPassthrough.isOffered(imageBridge: 2, clientVersions: 1...3))
     }
 
-    @Test func thisBuildHasNoClientYetSoNothingIsOfferedAnywhere() throws {
-        // The client for the tool's protocol adds its version to
-        // `MediaPassthrough.clientVersions`; until it does, an image that has
-        // the tool is no different from one that has not.
-        #expect(MediaPassthrough.clientVersions == nil)
-        #expect(!MediaPassthrough.isOffered(system: try info(bridge: "1")))
+    @Test func thisBuildSpeaksTheToolsProtocolSoAnImageThatHasItIsPassedThrough() throws {
+        #expect(MediaPassthrough.clientVersions == MediaBridgeProtocol.versions)
+        #expect(MediaPassthrough.clientVersions == 1...1)
+        #expect(MediaPassthrough.isOffered(system: try info(bridge: "1")))
+        // The image of today, and one whose tool speaks a version this build does not.
+        #expect(!MediaPassthrough.isOffered(system: try info(bridge: nil)))
+        #expect(!MediaPassthrough.isOffered(system: try info(bridge: "2")))
     }
 
     @Test func pauseIsOfferedEverywhereAndMediaWhereItIsPassedThrough() {

@@ -46,6 +46,13 @@ protocol MediaAppLookup: AnyObject {
     func resolver() -> @Sendable (String) -> MediaAppInfo
 }
 
+/// The album art the media bridge's client holds, by the id a NOW named. The
+/// picture is the one the tool sent, as an image built from its RGBA bytes
+/// (`AlbumArtImage`): no decoder ever runs on what the guest wrote.
+protocol AlbumArtLookup: AnyObject {
+    func albumArt(id: UInt32) -> UIImage?
+}
+
 /// The Now Playing card and the remote commands for Android's media. It shows
 /// what `NowPlayingPlan` decided from the host's cached state, and hands what
 /// iOS asks for (Play, Pause, Next and the rest) to `deliver`, which answers
@@ -68,6 +75,9 @@ final class NowPlayingCenter {
 
     private var publication = NowPlayingPublication()
     private var shown: NowPlayingPlan?
+    /// The album art of the run's media bridge, which exists only on an image
+    /// that carries the tool. The card falls back to the app's icon without it.
+    var albumArt: (any AlbumArtLookup)?
     /// The guest run the card on the display is of. A card that waits to be
     /// taken away or replaced stays the old run's: a command given for it must
     /// not be for whatever the new run shows.
@@ -241,10 +251,10 @@ final class NowPlayingCenter {
     /// where the host has no icon for it, and iOS then draws Andarium's own.
     private func artwork(for plan: NowPlayingPlan) -> UIImage? {
         switch plan.artwork {
-        case .albumArt:
-            // Album art arrives with the media bridge's client, which gives
-            // the plan its pictures; the app's icon stands in meanwhile.
-            return appIcon(plan.package)
+        case .albumArt(let id):
+            // The picture the tool sent, while the client still holds it; the
+            // app's icon stands in where it does not.
+            return albumArt?.albumArt(id: id) ?? appIcon(plan.package)
         case .appIcon(let package):
             return appIcon(package)
         }

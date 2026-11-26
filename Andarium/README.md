@@ -781,10 +781,41 @@ address space holds, so this is a fallback.
   The passthrough is offered only where the image carries the media reader tool
   (`android.media_bridge` of the release manifest, `SystemInfo.mediaBridge`) and
   the application has a client that speaks its protocol
-  (`MediaPassthrough.clientVersions`): `LiveRuntime.makeMediaSource` makes the
-  reader (a `MediaSource`) of such an image and nothing exists on any other
-  image. No client exists yet, so no image is offered it: every guest pauses at
-  the edge and Home has no Background section. `DumpMediaSource` (a
+  (`MediaPassthrough.clientVersions`, the versions of `MediaBridgeProtocol`):
+  `LiveRuntime.makeMediaSource` makes the reader (a `MediaSource`) of such an
+  image, `MediaBridgeChannel`, and nothing exists on any other image or on a
+  boot without the adb key. The reader is `MediaBridgeClient` of
+  `AndariumCore`: it runs the image's `kernarium_media serve` over an
+  interactive adb stream and treats the guest as hostile. The decoder
+  (`MediaBridgeDecoder`) enforces every bound of the golden frames again
+  (frame and payload lengths before any allocation, exact layouts, strict
+  UTF-8, ranges, picture sizes with overflow-checked arithmetic, the hello
+  first and once) and the host's own limits, which count frames and bytes in
+  windows and never require a gap between two arrivals (frames, bytes and
+  state frames per second with a burst allowance, unknown frames, pictures and
+  their bytes per minute, a stalled frame, the shell traffic that carries no
+  media, and the reader's own work in messages and packets); the host applies
+  at most four state frames a second. A violation,
+  a stall, an end inside a frame (whose time runs from its first byte,
+  whichever adb messages carry it) and an end after HELLO was due, with none
+  said, close the stream as violations, and what the stream does is timed by
+  when the message that carried it was received, before the host answers it,
+  and not by when the host got to it; an answer that came before a protocol
+  error is delivered to its caller, whether or not the same message carried
+  both, and the stream then ends in the violation; a stream that failed is
+  shown as no media, and the tool is started again with a growing wait up to
+  a count. Every deadline of the client (the hold of a state
+  frame for its turn, a command's answer time, the wait before a restart) runs
+  on the guest run clock, which stands still while the guest is paused, so a
+  paused guest costs no wake-up. A read or a command belongs to its run: the
+  channel cancels it with the run, and the client touches no guest for a
+  cancelled call and gives it no result. A command is owed to the tool from
+  the moment its bytes are handed to the transport, after adb's wait for the
+  write before: one given up on or overtaken meanwhile is not sent. A picture belongs to the session whose
+  state frame names it and is keyed on the host's token of the frame it
+  received, never on the tool's id; the tokens stay distinct across the
+  streams of a run. It is built from the guest's RGBA bytes at their exact
+  size, with no image decoder (`AlbumArtImage`). `DumpMediaSource` (a
   `dumpsys media_session` reader that reaches only the media button session) is
   for tests. The opt-in `MediaBackgroundGuestTests` run a real guest through the
   edges ([`docs/testing.md`](../docs/testing.md)).

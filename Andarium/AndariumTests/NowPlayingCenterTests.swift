@@ -104,6 +104,16 @@ private final class FakeApps: MediaAppLookup {
 }
 
 @MainActor
+private final class FakeAlbumArt: AlbumArtLookup {
+    var images: [UInt32: UIImage] = [:]
+    private(set) var lookups: [UInt32] = []
+    func albumArt(id: UInt32) -> UIImage? {
+        lookups.append(id)
+        return images[id]
+    }
+}
+
+@MainActor
 private struct Rig {
     let info = FakeInfo()
     let surface = FakeSurface()
@@ -296,6 +306,39 @@ struct NowPlayingCenterTests {
         now += NowPlayingCenter.retryAfter + 1
         _ = rig.center.appLabel(for: Rig.package)
         #expect(await until { rig.center.appLabel(for: Rig.package) == "Example Music" })
+    }
+
+    @Test func theAlbumArtTheToolSentIsTheCardsPictureAndTheIconStandsInWhereItIsGone() async throws {
+        let rig = Rig()
+        let albumArt = FakeAlbumArt()
+        let picture = try #require(UIImage(systemName: "photo"))
+        albumArt.images[7] = picture
+        rig.center.albumArt = albumArt
+        rig.apps.icons[Rig.package] = Self.iconData
+        var session = Rig.session(title: "One")
+        session.artworkID = 7
+        session.source = .bridge
+        rig.center.show(Rig.plan(session), now: 100, run: 1)
+        #expect(albumArt.lookups == [7])
+        // The icon is not looked up for a card that has its picture.
+        #expect(rig.apps.log.count == 0)
+        let artwork = rig.info.info?[MPMediaItemPropertyArtwork] as? MPMediaItemArtwork
+        #expect(artwork?.bounds.size == picture.size)
+        // The picture is no longer held (the stream ended): the app's icon, once it is looked up.
+        albumArt.images[7] = nil
+        let center = rig.center
+        session.title = "Two"
+        center.refresh = { center.show(Rig.plan(session), now: 103, run: 1) }
+        center.show(Rig.plan(session), now: 101, run: 1)
+        #expect(await until { rig.apps.log.count == 1 })
+        #expect(await until { rig.info.info?[MPMediaItemPropertyArtwork] is MPMediaItemArtwork })
+        center.refresh = nil
+        // Without a bridge at all, an id names nothing.
+        rig.center.albumArt = nil
+        let before = albumArt.lookups.count
+        session.title = "Three"
+        rig.center.show(Rig.plan(session), now: 110, run: 1)
+        #expect(albumArt.lookups.count == before)
     }
 
     @Test func anAppWithoutAnIconGivesNoArtworkAndiOSDrawsItsOwn() {
