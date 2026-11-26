@@ -24,12 +24,13 @@ extension BackgroundJob {
     static let identifier = Configuration.kernarium.identifier
     static let shared = BackgroundJob()
 
-    /// The unit tests give a job a scheduler and a clock of their own.
+    /// The unit tests give a job a scheduler, a clock and a timer of their own.
     convenience init(
         scheduler: (any BackgroundJobScheduling)? = nil,
-        clock: (() -> TimeInterval)? = nil
+        clock: (() -> TimeInterval)? = nil,
+        later: Later? = nil
     ) {
-        self.init(scheduler: scheduler, configuration: .kernarium, clock: clock)
+        self.init(scheduler: scheduler, configuration: .kernarium, clock: clock, later: later)
     }
 
     /// The policy told when the job ends.

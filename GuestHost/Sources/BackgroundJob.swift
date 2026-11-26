@@ -200,26 +200,49 @@ final class BackgroundJob: ObservableObject {
     /// Told when the job ends.
     weak var delegate: (any BackgroundJobEnding)?
 
+    /// Runs `action` on the main actor once `seconds` have passed.
+    typealias Later = (_ seconds: TimeInterval, _ action: @escaping @MainActor () -> Void) -> Void
+
+    /// How long iOS has to deliver the launch of a request the job withdrew
+    /// while it waited. The launch comes within moments of a request that
+    /// iOS starts at all, and one that is not here by then never will be.
+    static let handoffGrace: TimeInterval = 3
+
     let configuration: Configuration
     private let scheduler: any BackgroundJobScheduling
     private let clock: () -> TimeInterval
+    private let later: Later
     private var registered = false
     private var submissions = 0
     private var task: (any BackgroundJobTask)?
     private var ticker: Timer?
     private var lastSubtitleMinutes = Int.max
     private var pendingLimitMinutes: Int
+    /// The request the job withdrew while it waited for iOS: its launch may
+    /// still arrive, and the one launch handler cannot tell it from the launch
+    /// of a request made after it. Until it arrives, or the grace has passed,
+    /// or iOS refuses the request, no other request is submitted.
+    private var withdrawnSubmission: Int?
+    private var handoffToken = 0
+    /// The start the person asked for while a withdrawn request was settling.
+    private var deferred: (submission: Int, limitMinutes: Int, guestName: String)?
 
-    /// The unit tests give a job a scheduler and a clock of their own.
+    /// The unit tests give a job a scheduler, a clock and a timer of their own.
     init(
         scheduler: (any BackgroundJobScheduling)? = nil,
         configuration: Configuration,
-        clock: (() -> TimeInterval)? = nil
+        clock: (() -> TimeInterval)? = nil,
+        later: Later? = nil
     ) {
         self.scheduler = scheduler ?? SystemBackgroundJobScheduler()
         self.configuration = configuration
-        // The monotonic clock the time limit counts by.
+        // The monotonic clock the time limit counts by, and the main queue.
         self.clock = clock ?? { MonotonicClock.continuousSeconds() }
+        self.later = later ?? { seconds, action in
+            DispatchQueue.main.asyncAfter(deadline: .now() + seconds) {
+                MainActor.assumeIsolated { action() }
+            }
+        }
         pendingLimitMinutes = configuration.defaultLimitMinutes
     }
 
@@ -248,6 +271,18 @@ final class BackgroundJob: ObservableObject {
         state = .submitted
         submissions += 1
         let submission = submissions
+        // A request the job withdrew while it waited may still be launched,
+        // and its launch is not this request's: this one waits for it to be
+        // settled (`settleWithdrawn`).
+        guard withdrawnSubmission == nil else {
+            deferred = (submission, limitMinutes, guestName)
+            print("\(configuration.logPrefix)background job waits for a withdrawn request")
+            return
+        }
+        submit(submission, limitMinutes: limitMinutes, guestName: guestName)
+    }
+
+    private func submit(_ submission: Int, limitMinutes: Int, guestName: String) {
         scheduler.submit(
             identifier: identifier,
             title: configuration.words.title(guestName),
@@ -262,6 +297,8 @@ final class BackgroundJob: ObservableObject {
     /// is undone: the user may have stopped it, and started another, since.
     private func refuse(_ submission: Int, error: Error) {
         print("\(configuration.logPrefix)background job refused: \(error)")
+        // A withdrawn request that iOS refused will never launch.
+        if submission == withdrawnSubmission { settleWithdrawn() }
         guard state == .submitted, submission == submissions else { return }
         state = .idle
     }
@@ -269,9 +306,7 @@ final class BackgroundJob: ObservableObject {
     /// The user stopped the job, or the guest or its mode went away.
     func cancel() {
         guard state != .idle else { return }
-        if state == .submitted {
-            scheduler.cancelRequest(identifier: identifier)
-        }
+        if state == .submitted { withdrawRequest() }
         finish(success: false, reason: "stopped")
     }
 
@@ -282,10 +317,37 @@ final class BackgroundJob: ObservableObject {
     /// started yet is withdrawn, and one it starts anyway is completed at once.
     func guestRunEnded(result: Int32) {
         guard state != .idle else { return }
-        if state == .submitted {
-            scheduler.cancelRequest(identifier: identifier)
-        }
+        if state == .submitted { withdrawRequest() }
         finish(success: result == 0, reason: "guest ended")
+    }
+
+    /// Takes back the request that waits for iOS. A request that was never
+    /// submitted (the start waited for an earlier one) has nothing to take
+    /// back. One that was may still be launched, and is settled when its
+    /// launch arrives, iOS refuses it, or the grace has passed.
+    private func withdrawRequest() {
+        if deferred != nil {
+            deferred = nil
+            return
+        }
+        scheduler.cancelRequest(identifier: identifier)
+        withdrawnSubmission = submissions
+        handoffToken += 1
+        let token = handoffToken
+        later(Self.handoffGrace) { [weak self] in
+            guard let self, token == self.handoffToken else { return }
+            self.settleWithdrawn()
+        }
+    }
+
+    /// The withdrawn request's launch has come, or never will: the start that
+    /// waited for it is submitted.
+    private func settleWithdrawn() {
+        withdrawnSubmission = nil
+        handoffToken += 1
+        guard let waiting = deferred, state == .submitted, waiting.submission == submissions else { return }
+        deferred = nil
+        submit(waiting.submission, limitMinutes: waiting.limitMinutes, guestName: waiting.guestName)
     }
 
     private func registerHandler() {
@@ -302,6 +364,14 @@ final class BackgroundJob: ObservableObject {
     }
 
     private func begin(task: any BackgroundJobTask) {
+        // The launch of a request the job withdrew, whatever has been asked
+        // since: the request that was made after it is not yet submitted, or
+        // is being submitted behind it.
+        if withdrawnSubmission != nil {
+            task.setTaskCompleted(success: false)
+            settleWithdrawn()
+            return
+        }
         guard state == .submitted else {
             // The user stopped it, or the guest ended, before iOS started it.
             task.setTaskCompleted(success: false)
@@ -315,10 +385,14 @@ final class BackgroundJob: ObservableObject {
         self.task = task
         task.progress.totalUnitCount = timeline.totalUnits
         task.progress.completedUnitCount = 0
+        // The expiration belongs to this task: one that arrives after the job
+        // let go of it, and began another, ends nothing of the other.
+        let owner = ObjectIdentifier(task)
         task.onExpiration { [weak self] in
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
-                    self?.finish(success: false, reason: "expired")
+                    guard let self, let current = self.task, ObjectIdentifier(current) == owner else { return }
+                    self.finish(success: false, reason: "expired")
                 }
             }
         }

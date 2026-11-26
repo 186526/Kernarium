@@ -117,6 +117,7 @@ final class FakeJobScheduler: BackgroundJobScheduling {
     private(set) var submissions: [(title: String, subtitle: String)] = []
     private(set) var withdrawn: [String] = []
     private var started: (@MainActor (any BackgroundJobTask) -> Void)?
+    private var refusals: [@MainActor (Error) -> Void] = []
 
     func register(
         identifier: String,
@@ -134,6 +135,13 @@ final class FakeJobScheduler: BackgroundJobScheduling {
         refused: @escaping @MainActor (Error) -> Void
     ) {
         submissions.append((title, subtitle))
+        refusals.append(refused)
+    }
+
+    /// iOS answers the request submitted `index`th (from 0) with a refusal.
+    func refuse(_ index: Int) {
+        struct Refused: Error {}
+        refusals[index](Refused())
     }
 
     func cancelRequest(identifier: String) {
@@ -358,6 +366,140 @@ struct BackgroundJobRunEndTests {
         let ended = try await eventually { job.state == .idle }
         #expect(ended)
         #expect(task.completions == [false])
+    }
+}
+
+/// A request and its task have one owner. The launch handler is one, whatever
+/// was asked of iOS before it, so the job never takes the launch of a request
+/// it withdrew for the one that came after, and the expiration of a task ends
+/// only that task's job.
+@MainActor
+struct BackgroundJobOwnershipTests {
+    private let scheduler = FakeJobScheduler()
+    private let job: BackgroundJob
+    private let graces: GraceTimers
+
+    /// What the job asks to be told after a grace: the test says when.
+    @MainActor
+    final class GraceTimers {
+        private(set) var waiting: [(seconds: TimeInterval, action: @MainActor () -> Void)] = []
+        func later(_ seconds: TimeInterval, _ action: @escaping @MainActor () -> Void) {
+            waiting.append((seconds, action))
+        }
+        /// The grace of the `index`th withdrawn request passes.
+        func pass(_ index: Int) { waiting[index].action() }
+    }
+
+    init() {
+        let graces = GraceTimers()
+        self.graces = graces
+        job = BackgroundJob(scheduler: scheduler, later: { graces.later($0, $1) })
+    }
+
+    @Test
+    func aLaunchOfAWithdrawnRequestIsNotTakenForTheRequestAfterIt() {
+        let first = FakeJobTask()
+        let second = FakeJobTask()
+        job.start(limitMinutes: 15, guestName: "Android")
+        job.cancel()
+        #expect(scheduler.withdrawn == [BackgroundJob.identifier])
+        job.start(limitMinutes: 30, guestName: "Android")
+        // The second request waits for the first to be settled.
+        #expect(job.state == .submitted)
+        #expect(scheduler.submissions.count == 1)
+
+        // iOS launches the first before it has heard of the second.
+        scheduler.start(first)
+        #expect(first.completions == [false])
+        #expect(job.state == .submitted)
+        #expect(scheduler.submissions.count == 2)
+        #expect(scheduler.submissions.last?.subtitle.contains("30") == true)
+
+        scheduler.start(second)
+        #expect(job.isRunning)
+        #expect(second.completions.isEmpty)
+        #expect(job.timeline?.limit == TimeInterval(1_800))
+    }
+
+    @Test
+    func aWithdrawnRequestThatIosNeverLaunchesIsSettledByTheGrace() {
+        let second = FakeJobTask()
+        job.start(limitMinutes: 15, guestName: "Android")
+        job.cancel()
+        job.start(limitMinutes: 15, guestName: "Android")
+        #expect(scheduler.submissions.count == 1)
+        #expect(graces.waiting.count == 1)
+        #expect(graces.waiting.first?.seconds == BackgroundJob.handoffGrace)
+
+        graces.pass(0)
+        #expect(scheduler.submissions.count == 2)
+        scheduler.start(second)
+        #expect(job.isRunning)
+        #expect(second.completions.isEmpty)
+    }
+
+    @Test
+    func aGraceThatPassesAfterTheLaunchSettledItChangesNothing() {
+        let first = FakeJobTask()
+        let second = FakeJobTask()
+        job.start(limitMinutes: 15, guestName: "Android")
+        job.cancel()
+        scheduler.start(first)
+        #expect(first.completions == [false])
+        job.start(limitMinutes: 15, guestName: "Android")
+        #expect(scheduler.submissions.count == 2)
+        graces.pass(0)
+        #expect(scheduler.submissions.count == 2)
+        scheduler.start(second)
+        #expect(job.isRunning)
+    }
+
+    @Test
+    func theRefusalOfAWithdrawnRequestSettlesItAtOnce() {
+        job.start(limitMinutes: 15, guestName: "Android")
+        job.cancel()
+        job.start(limitMinutes: 15, guestName: "Android")
+        #expect(scheduler.submissions.count == 1)
+        scheduler.refuse(0)
+        // The refused request never launches, and does not undo the one waiting.
+        #expect(scheduler.submissions.count == 2)
+        #expect(job.state == .submitted)
+    }
+
+    @Test
+    func aStartThatWaitedAndWasStoppedSubmitsNothing() {
+        job.start(limitMinutes: 15, guestName: "Android")
+        job.cancel()
+        job.start(limitMinutes: 15, guestName: "Android")
+        job.cancel()
+        #expect(job.state == .idle)
+        graces.pass(0)
+        #expect(scheduler.submissions.count == 1)
+        #expect(job.state == .idle)
+    }
+
+    @Test
+    func theExpirationOfATaskTheJobLetGoOfEndsNothingOfTheNext() async throws {
+        let first = FakeJobTask()
+        let second = FakeJobTask()
+        job.start(limitMinutes: 15, guestName: "Android")
+        scheduler.start(first)
+        job.cancel()
+        #expect(first.completions == [false])
+        job.start(limitMinutes: 15, guestName: "Android")
+        scheduler.start(second)
+        #expect(job.isRunning)
+
+        // iOS reports the first task's expiration once the second runs.
+        first.expire()
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(job.isRunning)
+        #expect(second.completions.isEmpty)
+
+        // The second's own expiration still ends it.
+        second.expire()
+        #expect(try await eventually { job.state == .idle })
+        #expect(second.completions == [false])
     }
 }
 
