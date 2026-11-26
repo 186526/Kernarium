@@ -98,10 +98,12 @@ extension LiveRuntime {
     // MARK: A run
 
     /// A guest starts. On an image that passes media through, the output's
-    /// events, iOS's interruptions and the media channel begin with it; on
-    /// every other image nothing of this exists, and the guest pauses at the
-    /// edge as it always has.
+    /// events and the media channel begin with it; on every other image nothing
+    /// of those exists, and the guest pauses at the edge as it always has
+    /// unless a window or a task keeps it. iOS's interruptions and route
+    /// changes are observed on every image (`beginSessionObserver`).
     func beginMedia() {
+        beginSessionObserver()
         guard let model, model.mediaPassthroughOffered, !media.active,
               let source = makeMediaSource(operations)
         else { return }
@@ -125,6 +127,13 @@ extension LiveRuntime {
         let audio = AudioActivityBridge(tell: heard)
         media.audio = audio
         audio.install()
+    }
+
+    /// iOS's interruptions and route changes reach the policy on every image,
+    /// whether or not it has a reader: a call pauses a guest kept for a window
+    /// or a task whatever the guest says of its media.
+    private func beginSessionObserver() {
+        guard media.session == nil else { return }
         let session = AudioSessionObserver { [weak self] event in self?.pause.audioEvent(event) }
         media.session = session
         session.start()
@@ -132,14 +141,14 @@ extension LiveRuntime {
 
     /// The run ended: what it showed goes, and what it held.
     func endMedia() {
+        media.session?.stop()
+        media.session = nil
         guard media.active else { return }
         media.active = false
         // Work still waiting on the runtime's queue was asked for this run.
         pauseEffects.owner.advance()
         media.audio?.uninstall()
         media.audio = nil
-        media.session?.stop()
-        media.session = nil
         media.channel?.reset()
         media.channel = nil
         media.effects?.dispatch = { _, _ in }
