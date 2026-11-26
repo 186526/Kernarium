@@ -37,12 +37,12 @@ enum NetworkWords {
         switch denial {
         case .cellular:
             String(
-                localized: "Android can\u{2019}t reach the internet over cellular data. Turn on Cellular Data for Andarium in Settings.",
+                localized: "Android is offline. Turn on Cellular Data for Andarium in Settings.",
                 comment: "Text of the notice shown when iOS blocks Andarium's cellular data. Cellular Data is the name of the switch under Andarium in the iOS Settings app.")
         case .wifi:
             String(
-                localized: "Android can\u{2019}t reach the internet over \(wifiName). Allow wireless data for Andarium in Settings.",
-                comment: "Text of the notice shown when iOS blocks Andarium's Wi-Fi. The argument is the name Wi-Fi. Wireless Data is the name of the setting under Andarium in the iOS Settings app.")
+                localized: "Android is offline. Allow wireless data for Andarium in Settings.",
+                comment: "Text of the notice shown when iOS blocks Andarium's Wi-Fi. Wireless Data is the name of the setting under Andarium in the iOS Settings app.")
         }
     }
 

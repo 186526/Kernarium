@@ -22,7 +22,7 @@ import XCTest
 /// docs/testing.md makes (`FEEDBACK_ADDRESS=feedback@example.com`).
 @MainActor
 final class NoGoogleNoticeUITests: XCTestCase {
-    private let reason = "Google licenses its apps and Google Play services only to makers of certified devices."
+    private let reason = "Google licenses them only to makers of certified devices."
 
     /// The elements whose label holds `text`, of any kind: SwiftUI combines a panel into one.
     private func labelled(_ text: String, in app: XCUIApplication) -> XCUIElement {

@@ -672,10 +672,10 @@ struct LegacyApkInstallAlertTests {
         #expect(shown.title == LegacyInstallWords.title)
         #expect(shown.title == "Install this app anyway?")
         let message = try #require(shown.message)
-        #expect(message.hasPrefix("This app was built for a much older version of Android. Android blocks apps like this"))
-        #expect(message.contains("privacy and security protections"))
+        #expect(message.hasPrefix("This app was built for a much older Android. Android blocks such apps"))
+        #expect(message.contains("privacy and security"))
         #expect(message.contains("may not work properly"))
-        #expect(message.contains("API level 7") && message.contains("API level 24"))
+        #expect(!message.contains("API level"))
         #expect(!message.contains("INSTALL_") && !message.contains("FAILED") && !message.contains("VM"))
         // Two actions: Cancel, which has the cancel style (the bold default of an alert), and
         // Install anyway, which is a plain action and not a destructive one.
@@ -825,18 +825,17 @@ struct LegacyApkInstallAlertTests {
         #expect(driver.installAttempts == [false])
     }
 
-    @Test func theNumbersAreLeftOutWhenTheAnswerNamesNone() {
-        let plain = LegacyInstallWords.message(for: LegacyTarget())
-        #expect(!plain.contains("API level"))
-        #expect(LegacyInstallWords.message(for: LegacyTarget(appLevel: 7)) == plain)
-        #expect(LegacyInstallWords.message(for: LegacyTarget(appLevel: 7, requiredLevel: 24)).hasPrefix(plain))
+    @Test func theMessageNamesNoApiLevelWhateverTheAnswerSaid() {
+        #expect(!LegacyInstallWords.message.contains("API level"))
+        let hasNumber = LegacyInstallWords.message.contains { $0.isNumber }
+        #expect(!hasNumber)
     }
 
     @Test(arguments: ["ja", "zh-Hans", "zh-Hant"])
     func theWordsAreInEveryLanguageTheApplicationShips(language: String) {
         for key in [
             "Install this app anyway?", "Install anyway", "Cancel",
-            "This app was built for a much older version of Android. Android blocks apps like this because they predate its newer privacy and security protections. If you install it anyway, it may not work properly.",
+            "This app was built for a much older Android. Android blocks such apps for privacy and security, and the app may not work properly.",
         ] {
             let translated = String(
                 localized: LocalizedStringResource(String.LocalizationValue(key), locale: Locale(identifier: language), bundle: .main))

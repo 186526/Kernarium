@@ -1559,7 +1559,7 @@ final class AppModel {
                 self.spacePause = nil
                 self.alert = AppAlert(
                     title: String(localized: "Android could not be shut down"),
-                    message: String(localized: "It could not be asked to power off. Try again, or close Andarium and open it again."))
+                    message: String(localized: "Try again, or close and reopen Andarium."))
             }
         }
     }
@@ -1856,7 +1856,7 @@ final class AppModel {
     /// The overlay of a bug report under way, the same wherever it is asked for.
     static let bugReportState = BusyState(
         title: String(localized: "Creating bug report"),
-        detail: String(localized: "The virtual machine is collecting its logs and state. This can take several minutes."), progress: 0
+        detail: String(localized: "This can take several minutes."), progress: 0
     )
     static let bugReportFailure = String(localized: "Bug report not created")
 

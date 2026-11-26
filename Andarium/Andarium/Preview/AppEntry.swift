@@ -675,7 +675,7 @@ struct AppEntry {
         case "bug-report":
             return BusyState(
                 title: String(localized: "Creating bug report"),
-                detail: String(localized: "The virtual machine is collecting its logs and state. This can take several minutes."),
+                detail: String(localized: "This can take several minutes."),
                 progress: 0.6, cancel: cancel
             )
         case "install-parts":

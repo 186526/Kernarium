@@ -76,7 +76,7 @@ public enum DeviceRequirement {
 
     public static func explanation(deviceName: String) -> String {
         String(
-            localized: "Andarium draws the virtual machine with Metal 4, which this \(deviceName) does not have, so the virtual machine cannot start here.",
+            localized: "The virtual machine needs Metal 4, which this \(deviceName) doesn’t have.",
             bundle: .module)
     }
 }
