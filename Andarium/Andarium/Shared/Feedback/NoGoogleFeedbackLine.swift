@@ -19,7 +19,7 @@ struct NoGoogleFeedbackLine: View {
         static let question = String(localized: "Missing Google apps?", table: "Feedback")
         static let short = String(localized: "That\u{2019}s on purpose.", table: "Feedback")
         static let answer = String(
-            localized: "Google licenses its apps and Google Play services only to makers of certified devices. Install apps from files you have; many work without them.",
+            localized: "Google licenses them only to makers of certified devices. Install apps from files; many work without them.",
             table: "Feedback")
     }
 

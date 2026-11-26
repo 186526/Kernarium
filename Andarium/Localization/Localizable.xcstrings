@@ -2059,6 +2059,29 @@
         }
       }
     },
+    "Android asked for it. Allow Location for Andarium in Settings." : {
+      "comment" : "Detail of the notice shown when iOS does not allow Andarium the location. Settings is the iOS Settings app; Location is the name of the setting under Andarium there.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidが位置情報を要求しました。“設定”でAndariumの“位置情報”を許可してください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android请求了位置。请在“设置”中允许Andarium使用“位置”。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android要求取得位置。請在「設定」中允許Andarium使用「位置」。"
+          }
+        }
+      }
+    },
     "Android asked for this device’s location." : {
       "comment" : "Detail of the notice shown when Android asks for the location while Location is off. It has a Turn On button.",
       "localizations" : {
@@ -2082,48 +2105,25 @@
         }
       }
     },
-    "Android asked for this device’s location. Allow Location for Andarium in Settings." : {
-      "comment" : "Detail of the notice shown when iOS does not allow Andarium the location. Settings is the iOS Settings app; Location is the name of the setting under Andarium there.",
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Androidがこのデバイスの位置情報を要求しました。“設定”でAndariumの“位置情報”を許可してください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Android请求获取此设备的位置。请在“设置”中允许Andarium使用“位置”。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Android要求取得此裝置的位置。請在「設定」中允許Andarium使用「位置」。"
-          }
-        }
-      }
-    },
-    "Android asked for this device’s location. Turn on Location Services in Settings, under Privacy & Security." : {
+    "Android asked for your location. Turn them on in Settings, under Privacy & Security." : {
       "comment" : "Detail of the notice shown when Android asks for the location and Location Services are off on the device. Settings is the iOS Settings app; Privacy & Security is its page.",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Androidがこのデバイスの位置情報を要求しました。“設定”の“プライバシーとセキュリティ”で位置情報サービスをオンにしてください。"
+            "value" : "Androidが位置情報を要求しました。“設定”の“プライバシーとセキュリティ”で位置情報サービスをオンにしてください。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Android请求获取此设备的位置。请在“设置”的“隐私与安全性”中打开定位服务。"
+            "value" : "Android请求了位置。请在“设置”的“隐私与安全性”中打开定位服务。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Android要求取得此裝置的位置。請在「設定」的「隱私權與安全性」中開啟定位服務。"
+            "value" : "Android要求取得位置。請在「設定」的「隱私權與安全性」中開啟定位服務。"
           }
         }
       }
@@ -2864,24 +2864,24 @@
         }
       }
     },
-    "Android’s screen reader can: it speaks in its own voice, and your touches on Android’s screen go to it." : {
+    "Android’s screen reader can." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Androidのスクリーンリーダーなら読み上げられます。独自の音声で話し、Androidの画面へのタッチを受け取ります。"
+            "value" : "Androidのスクリーンリーダーなら読み上げられます。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Android的屏幕阅读器可以：它会用自己的声音朗读，你在Android屏幕上的触摸也会交给它。"
+            "value" : "Android的屏幕阅读器可以读取。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Android的螢幕閱讀器可以：它會用自己的聲音朗讀，你在Android畫面上的觸碰也會交給它。"
+            "value" : "Android的螢幕閱讀器可以讀取。"
           }
         }
       }
@@ -4066,6 +4066,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "關閉"
+          }
+        }
+      }
+    },
+    "Close and reopen Andarium to try again." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "もう一度試すには、Andariumを閉じてから開き直してください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请关闭并重新打开Andarium后重试。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請關閉並重新打開Andarium後再試一次。"
           }
         }
       }
@@ -5733,25 +5755,25 @@
         }
       }
     },
-    "Google licenses its apps and Google Play services only to makers of certified devices. Install apps from files you have; many work without them." : {
-      "comment" : "The text of that panel: why (Google licenses its apps and Google Play services only to makers of certified devices) and what to do (install apps from files; many work without these services). The first sentence is the owner's wording; Google stays in Latin letters in every language.",
+    "Google licenses them only to makers of certified devices. Install apps from files; many work without them." : {
+      "comment" : "The text of that panel: why (Google licenses them only to makers of certified devices) and what to do (install apps from files; many work without them). The first sentence is the owner's wording; Google stays in Latin letters in every language.",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Googleは、自社のアプリとGoogle Play開発者サービスを、認定済みデバイスのメーカーにのみライセンス供与しています。お持ちのファイルからアプリを追加でき、多くはこれらなしで動作します。"
+            "value" : "Googleは認定済みデバイスのメーカーにのみライセンスしています。アプリはファイルからインストールでき、多くはGoogleのアプリなしで動作します。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Google仅向认证设备的制造商授权其应用和Google Play服务。你可以用已有的文件安装应用，许多应用不需要这些服务也能使用。"
+            "value" : "Google仅向认证设备的制造商授权其应用。你可以用文件安装应用，许多应用无需Google应用也能使用。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Google只向認證裝置的製造商授權其應用程式和Google Play服務。你可以用手邊的檔案安裝應用程式，許多應用程式不需要這些服務也能使用。"
+            "value" : "Google只向認證裝置的製造商授權其應用程式。你可以用檔案安裝應用程式，許多應用程式不需要Google應用程式也能使用。"
           }
         }
       }
@@ -6293,6 +6315,29 @@
         }
       }
     },
+    "Install apps from Settings › Install APK." : {
+      "comment" : "Second line of the side keys' tip, shown where Settings has Install APK.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "アプリは“設定”＞“APKをインストール”からインストールできます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "可在“设置”>“安装APK”中安装应用。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "可在「設定」>「安裝APK」中安裝應用程式。"
+          }
+        }
+      }
+    },
     "Install apps, ADB, stats and options" : {
       "localizations" : {
         "ja" : {
@@ -6467,28 +6512,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "iOS僅提供大約位置。啟用標題下方的這一行即可了解原因。"
-          }
-        }
-      }
-    },
-    "It could not be asked to power off. Try again, or close Andarium and open it again." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "電源をオフにするよう要求できませんでした。もう一度お試しいただくか、Andariumを閉じてからもう一度開いてください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "无法请求其关机。请重试，或关闭Andarium后重新打开。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "無法要求其關機。請再試一次，或關閉Andarium後重新打開。"
           }
         }
       }
@@ -12995,29 +13018,6 @@
         }
       }
     },
-    "The virtual machine is still starting. You can keep waiting, or stop it. To start it again after stopping, close Andarium in the App Switcher and open it again." : {
-      "comment" : "Text of the slow-start notice on the boot screen: the virtual machine goes on starting behind it, and a stop ends the virtual machine for this launch of the app.",
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "仮想マシンはまだ起動中です。このまま待つことも、停止することもできます。停止した後にもう一度起動するには、AppスイッチャーでAndariumを終了してからもう一度開いてください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "虚拟机仍在启动。你可以继续等待，也可以将其停止。停止后若要重新启动，请在App切换器中关闭Andarium后重新打开。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "虛擬機器仍在啟動。你可以繼續等待，也可以將其停止。停止後若要重新啟動，請在App切換器中關閉Andarium後重新打開。"
-          }
-        }
-      }
-    },
     "The virtual machine isn’t answering yet. Try again once it has started." : {
       "localizations" : {
         "ja" : {
@@ -13458,28 +13458,6 @@
         }
       }
     },
-    "The virtual machine’s screen could not follow this window. Close and reopen Andarium to try again." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "仮想マシンの画面がこのウインドウに追従できませんでした。Andariumを閉じてもう一度開き、再度お試しください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "虚拟机的屏幕无法跟随此窗口。请关闭并重新打开Andarium后重试。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "虛擬機器的螢幕無法跟隨此視窗。請關閉並重新打開Andarium後再試一次。"
-          }
-        }
-      }
-    },
     "The virtual machine’s settings could not be read: %@" : {
       "localizations" : {
         "ja" : {
@@ -13811,24 +13789,24 @@
         }
       }
     },
-    "This device could not give it %@ of memory. Close Andarium in the App Switcher and open it again, then lower the memory with Edit under Virtual machine." : {
+    "This device couldn’t give it %@ of memory. Close Andarium in the App Switcher and reopen it, then lower the memory with Edit under Virtual machine." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "このデバイスは仮想マシンに%@のメモリを割り当てられませんでした。AppスイッチャーでAndariumを終了してからもう一度開き、“仮想マシン”の“編集”でメモリを下げてください。"
+            "value" : "このデバイスは%@のメモリを割り当てられませんでした。AppスイッチャーでAndariumを終了してから開き直し、“仮想マシン”の“編集”でメモリを下げてください。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此设备无法为虚拟机提供%@内存。请在App切换器中关闭Andarium后重新打开，然后使用“虚拟机”下的“编辑”降低内存。"
+            "value" : "此设备无法提供%@内存。请在App切换器中关闭Andarium后重新打开，然后使用“虚拟机”下的“编辑”降低内存。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此裝置無法為虛擬機器提供%@記憶體。請在App切換器中關閉Andarium後重新打開，然後使用「虛擬機器」下的「編輯」降低記憶體。"
+            "value" : "此裝置無法提供%@記憶體。請在App切換器中關閉Andarium後重新打開，然後使用「虛擬機器」下的「編輯」降低記憶體。"
           }
         }
       }
@@ -13856,25 +13834,25 @@
         }
       }
     },
-    "This device gets hotter and the battery drains faster. iOS may dim the screen, slow everything down or close Andarium. You can turn it back on in Settings, under Performance." : {
+    "This device gets hotter, the battery drains faster, and iOS may close Andarium. You can turn it back on in Settings › Performance." : {
       "comment" : "The message of that alert: the warning, then where to turn the limit back on (Settings, Performance, as the names read in the interface).",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "デバイスがさらに熱くなり、バッテリーの消耗も早くなります。iOSによって画面が暗くなったり、動作全体が遅くなったり、Andariumが終了したりすることがあります。“設定”の“パフォーマンス”でオンに戻せます。"
+            "value" : "デバイスが熱くなり、バッテリーの消耗が早まり、iOSがAndariumを終了することがあります。“設定”の“パフォーマンス”でオンに戻せます。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "设备会更热，电池耗电也会更快。iOS可能会调暗屏幕、让一切变慢或关闭Andarium。你可以在“设置”的“性能”中重新打开。"
+            "value" : "设备会更热，耗电更快，iOS还可能关闭Andarium。你可以在“设置”的“性能”中重新打开。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "裝置會變得更熱，電池耗電也會更快。iOS可能會調暗螢幕、讓一切變慢或關閉Andarium。你可以在「設定」的「效能」中重新開啟。"
+            "value" : "裝置會更熱，耗電更快，iOS還可能關閉Andarium。你可以在「設定」的「效能」中重新開啟。"
           }
         }
       }
@@ -14211,29 +14189,6 @@
         }
       }
     },
-    "To install an app, open Settings here and choose Install APK." : {
-      "comment" : "Second line of the side keys' tip, shown where Settings has Install APK.",
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "アプリをインストールするには、ここで“設定”を開き、“APKをインストール”を選択します。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "要安装应用，请在此打开“设置”，然后选择“安装APK”。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "要安裝應用程式，請在此打開「設定」，然後選擇「安裝APK」。"
-          }
-        }
-      }
-    },
     "To start it again, close Andarium in the App Switcher and open it again." : {
       "comment" : "Under the title of the screen that follows an unexpected end of the virtual machine or the person's Stop on the boot screen, and in Stop's confirmation. The App Switcher is iOS's own; the app has to be closed there, not sent to the Home Screen.",
       "localizations" : {
@@ -14410,6 +14365,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "再試一次"
+          }
+        }
+      }
+    },
+    "Try again, or close and reopen Andarium." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "もう一度試すか、Andariumを閉じてから開き直してください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请重试，或关闭Andarium后重新打开。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請再試一次，或關閉Andarium後重新打開。"
           }
         }
       }
@@ -15463,6 +15440,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "處理中"
+          }
+        }
+      }
+    },
+    "You can keep waiting, or stop it. To start again after a stop, close and reopen Andarium." : {
+      "comment" : "Text of the slow-start notice on the boot screen: the virtual machine goes on starting behind it, and a stop ends the virtual machine for this launch of the app.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このまま待つか、停止できます。停止後にもう一度起動するには、Andariumを終了してから開き直してください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你可以继续等待，也可以停止。停止后若要重新启动，请关闭Andarium后重新打开。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你可以繼續等待，也可以停止。停止後若要重新啟動，請關閉Andarium後重新打開。"
           }
         }
       }

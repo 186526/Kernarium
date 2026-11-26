@@ -23,7 +23,7 @@ import UIKit
 @MainActor
 struct NoGoogleNoticeScreenTests {
     private static let title = "No Google apps"
-    private static let reason = "Google licenses its apps and Google Play services only to makers of certified devices."
+    private static let reason = "Google licenses them only to makers of certified devices."
 
     private let host = HostDevice(
         name: "iPhone", processorCount: 6, memory: MemoryPolicy(maximumsMiB: [4096]), freeStorageBytes: 41_000_000_000
@@ -215,7 +215,7 @@ struct NoGoogleNoticeScreenTests {
 
     // MARK: The words in each language
 
-    private static let body = "Google licenses its apps and Google Play services only to makers of certified devices. Install apps from files you have; many work without them."
+    private static let body = "Google licenses them only to makers of certified devices. Install apps from files; many work without them."
 
     /// The notice names Google in Latin letters and in no other way, in every language, and says why in the
     /// owner's words.
@@ -225,7 +225,7 @@ struct NoGoogleNoticeScreenTests {
             String(localized: LocalizedStringResource(key, table: table, locale: Locale(identifier: language), bundle: .main))
         }
         let title = text("No Google apps")
-        let body = text("Google licenses its apps and Google Play services only to makers of certified devices. Install apps from files you have; many work without them.")
+        let body = text("Google licenses them only to makers of certified devices. Install apps from files; many work without them.")
         func inLatinLetters(_ words: [String]) {
             for word in words {
                 #expect(!word.isEmpty)
@@ -239,7 +239,7 @@ struct NoGoogleNoticeScreenTests {
         } else {
             #expect(title != "No Google apps" && body != Self.body, "\(language) says it in English")
             #expect(title.contains("Google"), "\(language): the title does not name Google")
-            #expect(body.hasPrefix("Google") && body.contains("Google Play"), "\(language): the text does not name Google and Google Play")
+            #expect(body.hasPrefix("Google"), "\(language): the text does not name Google")
         }
         #if FEEDBACK_MAIL
         let question = text("Missing Google apps?", table: "Feedback")
@@ -249,7 +249,7 @@ struct NoGoogleNoticeScreenTests {
         let hint = text("Shows the answer", table: "Feedback")
         let dismiss = text("Dismiss Google apps note", table: "Feedback")
         let answer = text(
-            "Google licenses its apps and Google Play services only to makers of certified devices. Install apps from files you have; many work without them.",
+            "Google licenses them only to makers of certified devices. Install apps from files; many work without them.",
             table: "Feedback")
         inLatinLetters([question, short, line, why, hint, answer, dismiss])
         // The collapsed line is the first words and then the word that opens the answer, which the line colours.

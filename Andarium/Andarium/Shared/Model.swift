@@ -1563,7 +1563,7 @@ final class AppModel {
                 self.spacePause = nil
                 self.alert = AppAlert(
                     title: String(localized: "Android could not be shut down"),
-                    message: String(localized: "It could not be asked to power off. Try again, or close Andarium and open it again."))
+                    message: String(localized: "Try again, or close and reopen Andarium."))
             }
         }
     }

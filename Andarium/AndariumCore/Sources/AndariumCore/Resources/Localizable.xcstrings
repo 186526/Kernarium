@@ -1042,25 +1042,25 @@
         }
       }
     },
-    "Parts of it may sit under the screen’s corners or the bar at the bottom this time. Restart Android to try again." : {
+    "Parts may sit under the corners or the bottom bar. Restart Android to try again." : {
       "comment" : "The sentence of the session notice that Android may be partly covered: Android could not be told the screen's corners and the bar at the bottom in this run.",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "今回は一部が画面の角や下部のバーに隠れることがあります。もう一度試すには、Androidを再起動してください。"
+            "value" : "画面の角や下部のバーに一部が隠れることがあります。もう一度試すには、Androidを再起動してください。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "这次部分内容可能被屏幕圆角或底部横条遮住。请重新启动Android后再试。"
+            "value" : "部分内容可能被屏幕圆角或底部横条遮住。请重新启动Android后再试。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "這次部分內容可能被螢幕圓角或底部橫條遮住。請重新啟動Android後再試一次。"
+            "value" : "部分內容可能被螢幕圓角或底部橫條遮住。請重新啟動Android後再試一次。"
           }
         }
       }
