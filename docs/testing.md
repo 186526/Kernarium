@@ -379,8 +379,12 @@ reassembly and its drops, the refusal of pairing, the attribute table and every
 ATT request against it, the notification, indication and write queues and their
 bounds, a radio that answers late, twice, never or from inside a call, a peer
 that vanishes or changes its services, the memory ceiling with every bound full,
-and seeded runs of a hostile guest against misbehaving peripherals; the session
-record's stall, network, storage and camera slots (a camera's mounting and
+and seeded runs of a hostile guest against misbehaving peripherals; the bridge's
+trap paths, which run as exit tests (`BluetoothBridgeTrapTests`) under a guard
+(`ExitTestGuardTests`: an exit-test child that fell through to a normal run
+ends, and the suite refuses to run while an environment variable named `S`,
+`SW`, `SWT` or `SWT_...` is set, which this Xcode's Swift Testing takes for
+its own); the session record's stall, network, storage and camera slots (a camera's mounting and
 connection lines and its failed stills) against the golden slots there, which
 `runtime-stall-record` and `runtime-session-record` check the runtime's writers
 against, and that the record quotes no identity value (`runtime-session-record`);
