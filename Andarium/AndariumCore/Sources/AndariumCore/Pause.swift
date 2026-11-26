@@ -433,6 +433,7 @@ public final class PauseController {
         switch input {
         case .didEnterBackground, .guestDidStart: edge = true
         case .didBecomeActive, .modeChanged: environment.window = media.window()
+        case .willEnterForeground: environment.callActive = media.callActive()
         default: break
         }
         if edge {

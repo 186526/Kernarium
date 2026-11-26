@@ -314,6 +314,7 @@ final class LiveRuntime: RuntimeDriver {
         mediaSettings = settings
         let background = LiveBackground()
         self.background = background
+        let calls = LiveCallProbe()
         let mediaEffects = LiveMediaEffects(
             queue: effects.queue, bound: bound, owner: effects.owner,
             microphone: { [weak model] closed in model?.microphone?.setClosedInBackground(closed) })
@@ -321,7 +322,8 @@ final class LiveRuntime: RuntimeDriver {
             effects: effects, marker: marker, runClock: clock,
             media: MediaBackground(
                 effects: mediaEffects, timers: LivePauseTimers(), mode: { settings.mode() }, run: { settings.run() },
-                window: { [background] in background.windowState }, jobActive: { [background] in background.job.isRunning }))
+                window: { [background] in background.windowState }, jobActive: { [background] in background.job.isRunning },
+                callActive: { calls.isCallConnected }))
         background.pause = pause
         background.keepRunningChanged = { [weak self] state in self?.model?.keepRunning = state }
         background.window.wanted = { [weak self] in self?.windowWanted ?? false }

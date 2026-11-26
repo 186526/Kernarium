@@ -143,6 +143,9 @@ private final class KeptSettings {
     var mode = BackgroundMode.pictureInPicture
     var window = BackgroundWindowState.possible
     var jobActive = false
+    /// What the system says of a call where the application returns: none
+    /// connected unless a test says one is, or that it cannot say (nil).
+    var callActive: Bool? = false
 }
 
 @MainActor
@@ -175,7 +178,8 @@ private struct Rig {
             effects: effects, marker: marker, runClock: clock, spaceWait: { _ in },
             media: MediaBackground(
                 effects: media, timers: timers, mode: { settings.mode }, run: { MediaRunConditions() },
-                window: { settings.window }, jobActive: { settings.jobActive }, now: { timers.now }))
+                window: { settings.window }, jobActive: { settings.jobActive },
+                callActive: { settings.callActive }, now: { timers.now }))
         controller.guestDidStart()
     }
 
@@ -757,6 +761,63 @@ struct PauseKeptStandingTests {
             rig.clearCalls()
             rig.controller.didEnterBackground()
             #expect(rig.controller.keepsGuestRunning, "\(mode)")
+        }
+    }
+
+    @Test func aCallThatIsStillConnectedAtTheReturnStandsAtTheNextLeaveWithNothingPlaying() throws {
+        // The call began in front, the person left (blocked, as it must be) and
+        // returned while it was still connected; nothing of Android's plays.
+        // Another window or task is asked for, and the person leaves again.
+        for mode in Self.modes {
+            let rig = try Rig(mode: mode)
+            rig.controller.audioEvent(.interruptionBegan)
+            rig.controller.didEnterBackground()
+            #expect(rig.controller.phase == .paused, "\(mode) at the first leave")
+            rig.settings.callActive = true
+            rig.controller.willEnterForeground()
+            rig.effects.pendingResume?()
+            rig.settings.window = .possible
+            rig.settings.jobActive = mode == .keepRunning
+            rig.clearCalls()
+            rig.controller.didEnterBackground()
+            assertPausedAtTheEdge(rig, "\(mode) at the second leave, the call still connected")
+            // The interruption's own end is what ends it.
+            rig.controller.willEnterForeground()
+            rig.effects.pendingResume?()
+            rig.controller.audioEvent(.interruptionEnded(shouldResume: false))
+            rig.clearCalls()
+            rig.controller.didEnterBackground()
+            #expect(rig.controller.keepsGuestRunning, "\(mode) after the call ended")
+        }
+    }
+
+    @Test func aCallTheSystemSaysIsOverAtTheReturnStandsNoLonger() throws {
+        // iOS told a suspended application nothing of the call's end: the
+        // system's own answer, where the application returns, ends it.
+        for mode in Self.modes {
+            let rig = try Rig(mode: mode)
+            rig.controller.audioEvent(.interruptionBegan)
+            rig.controller.didEnterBackground()
+            rig.settings.callActive = false
+            rig.controller.willEnterForeground()
+            rig.effects.pendingResume?()
+            rig.clearCalls()
+            rig.controller.didEnterBackground()
+            #expect(rig.controller.keepsGuestRunning, "\(mode)")
+        }
+    }
+
+    @Test func aCallTheSystemCannotBeAskedAboutIsNotEndedByTheReturn() throws {
+        for mode in Self.modes {
+            let rig = try Rig(mode: mode)
+            rig.controller.audioEvent(.interruptionBegan)
+            rig.controller.didEnterBackground()
+            rig.settings.callActive = nil
+            rig.controller.willEnterForeground()
+            rig.effects.pendingResume?()
+            rig.clearCalls()
+            rig.controller.didEnterBackground()
+            assertPausedAtTheEdge(rig, "\(mode)")
         }
     }
 

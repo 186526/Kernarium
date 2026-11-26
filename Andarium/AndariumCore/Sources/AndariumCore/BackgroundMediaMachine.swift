@@ -396,6 +396,9 @@ struct BackgroundMediaMachine {
         var window = BackgroundWindowState.none
         /// Whether the continued task of Keep running is running.
         var jobActive = false
+        /// Whether the system says a call is connected, read where the
+        /// application returns to the foreground; nil when it cannot say.
+        var callActive: Bool?
     }
 
     enum Input {
@@ -1265,9 +1268,12 @@ struct BackgroundMediaMachine {
     /// returns.
     private mutating func willEnterForeground() {
         // iOS reports no end of a call to an application that was suspended
-        // through it: what is known of it ends here, and the next leave stands
-        // on what is heard from then on.
-        callInProgress = false
+        // through it, so a call this application heard begin may be over
+        // without a word. The return ends what is known of it only when the
+        // system says no call is connected; one that is still connected stands
+        // across the return, and so does one the system cannot be asked about
+        // (the call's end is then the interruption's own).
+        if env.callActive == false { callInProgress = false }
         switch run {
         case .noGuest(false, let held):
             if held { out.append(.releaseGPU) }

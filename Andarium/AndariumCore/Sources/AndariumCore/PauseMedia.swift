@@ -125,6 +125,9 @@ public struct MediaBackground {
     public var window: () -> BackgroundWindowState
     /// Whether the continued task of Keep running is running, read at an edge.
     public var jobActive: () -> Bool
+    /// Whether the system says a call is connected, read where the application
+    /// returns to the foreground; nil when it cannot say.
+    public var callActive: () -> Bool?
     /// Seconds on a monotonic clock, the one `MediaState` is given.
     public var now: () -> Double
 
@@ -132,6 +135,7 @@ public struct MediaBackground {
         effects: any MediaBackgroundEffects, timers: any PauseTimers = SystemPauseTimers(),
         mode: @escaping () -> BackgroundMode, run: @escaping () -> MediaRunConditions,
         window: @escaping () -> BackgroundWindowState = { .none }, jobActive: @escaping () -> Bool = { false },
+        callActive: @escaping () -> Bool? = { nil },
         now: @escaping () -> Double = { MonotonicClock.continuousSeconds() }
     ) {
         self.effects = effects
@@ -140,6 +144,7 @@ public struct MediaBackground {
         self.run = run
         self.window = window
         self.jobActive = jobActive
+        self.callActive = callActive
         self.now = now
     }
 }
