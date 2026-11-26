@@ -385,9 +385,11 @@ media_session` against the golden inputs in `tests/unit/andarium/fixtures`
 and against broken, truncated and oversized text, the pause controller's
 media phase on fake effects and timers, `PauseKeptTests`, which judge the
 Picture in Picture and Keep running edges there (the order of each edge, the
-window's 3 s start bound, the window's close, the task's end, a call, a route
-lost, a pause for space, a change of mode at the next edge, and a bounded walk
-of the GPU hold, the tasks and the return), `PauseShellTests`, which judge the
+window's 3 s start bound counted from the leave, the window's close, the task's
+end, a call, a route lost, a call or a Pause that stands across an edge, a Lock
+Screen Play that wakes only the media mode, a pause for space, a change of mode
+at the next edge, and a bounded walk of the GPU hold, the tasks and the
+return), `PauseShellTests`, which judge the
 controller's shell on a double that holds resumes and delivers a withdrawn timer
 late, and `MediaModelTests`, which runs every sequence of up to six lifecycle,
 media, audio and time events through the pure state machine behind that
@@ -613,12 +615,19 @@ states the row for a run.
 `AndariumPreviewUITests`) check Home's Background section: one row, "When you
 leave", whose value is the choice in force (a mode that does not work is shown
 as Pause) with its note under the panel, a choice stored at once, the choices a
-device and an image offer (Picture in Picture and Keep running on a phone or a
-pad, neither on a Mac), the Time limit row while Keep running is chosen, and
-Settings' Keep Running button. `BackgroundKeepRunningTests` (hosted) check the
+device and an image offer (Keep running on a phone or a pad and never on a Mac;
+Picture in Picture wherever the system says it can show a window, so the
+Preview's two Macs give the system's answer each way), the Time limit row while
+Keep running is chosen, and Settings' Keep Running button in its Background
+section below the others. `BackgroundKeepRunningTests` (hosted) check the
 continued task of Keep running on a scheduler of their own: its card and
 identifier against the Info.plist, its end with the run, with iOS's expiry and
-with a guest the policy paused, and the window's edges reaching the policy.
+with a guest the policy paused, the window's edges reaching the policy, and
+where the free space is watched. The window and the task are shared
+(`GuestHost`), so Kernarium's suites check them: `GuestPictureInPictureCallbackTests`
+(a callback belongs to the run and the controller it was made for) and
+`BackgroundJobTests` (a request and its expiration have one owner, and the
+limit counts the monotonic clock).
 `NowPlayingCenterTests`,
 `MediaChannelTests`, `AudioActivityBridgeTests`, `MicrophoneBackgroundTests` and
 `LiveMediaGateTests` (hosted) play the Now Playing card and its commands, the

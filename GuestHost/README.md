@@ -188,6 +188,10 @@ Kernarium passes none.
   the Picture in Picture window (`GuestPictureInPicture`) are here; each
   application gives them its task identifier, the task card's words, its log
   prefix, whether the window's audio session mixes, and the policy they report
-  to. The background policy and the console are Kernarium's, and stay in
+  to. The window hears a controller's callbacks only for the run and the
+  controller they were made for, and closes a window its policy does not take;
+  the job settles a request it withdrew before it submits another, ends only
+  for the task that expired, and counts its limit on the monotonic clock. The
+  background policy and the console are Kernarium's, and stay in
   `Kernarium/Kernarium/`.
 - A change here is a change to both applications: build and test both.
