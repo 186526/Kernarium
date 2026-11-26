@@ -270,6 +270,51 @@ struct BluetoothBridgeDatabaseChangeTests {
         #expect(rig.bridge.linkCount == 1)
     }
 
+    @Test func aGuestRequestARebuildRetiredKeepsItsPlaceUntilTheRadioAnswersIt() {
+        let rig = BridgeRig()
+        let peripheral = ScriptedPeripheral(
+            key: BridgeRig.key(25), name: "Held",
+            services: [.init(uuid: BluetoothUUID(short: 0x1234), characteristics: characteristics(40, base: 0x3000, properties: 0x12))])
+        let link = rig.link(peripheral)
+        _ = rig.request(link.handle, [0x04, 0x01, 0x00, 0x01, 0x00])
+        for index in 0..<40 { subscribe(rig, link, cccd: UInt16(0x0d + 3 * index)) }
+        let half = 500 * BluetoothLimits.nanosecondsPerMillisecond
+        let tenth = 100 * BluetoothLimits.nanosecondsPerMillisecond
+        let retired: [UInt8] = [0x01, 0x0a, 0x0c, 0x00, 0x0e]
+        // The guest reads and the peer holds the answer for a minute; the database changes, and the restores answer.
+        rig.radio.latency = 60 * second
+        rig.sendPDU(link.handle, channel: L2capChannel.att, [0x0a, 0x0c, 0x00])
+        rig.radio.latency = half
+        rig.radio.changeDatabase(peripheral.key) { _ in }
+        rig.radio.latency = tenth
+        rig.advance(milliseconds: 600)
+        #expect(rig.take(link.handle) == [retired])
+        // The clock jumps, so each step lets one round of answers through: the rest of the restores follow.
+        for _ in 0..<5 { rig.advance(milliseconds: 150) }
+        #expect(rig.radio.operationsOut == 1)
+        // A second read is held the same way and retired by a second change: the restores that follow are out for ten
+        // seconds, with the places of the two held reads taken.
+        rig.radio.latency = 60 * second
+        rig.sendPDU(link.handle, channel: L2capChannel.att, [0x0a, 0x0c, 0x00])
+        rig.radio.latency = half
+        rig.radio.changeDatabase(peripheral.key) { _ in }
+        rig.radio.latency = 10 * second
+        rig.advance(milliseconds: 600)
+        #expect(rig.take(link.handle) == [retired])
+        #expect(rig.radio.operationsOut == BluetoothLimits.notifyOperationsPerLink)
+        // A third change while all that is out: its discovery is asked at once, in the place that was kept for it.
+        rig.radio.latency = half
+        rig.radio.changeDatabase(peripheral.key) { _ in }
+        #expect(rig.radio.operationsOut == BluetoothLimits.radioOperationsPerLink)
+        // The answers come, the held reads' late answers among them: each frees its place, and what waited goes on.
+        rig.radio.latency = 0
+        rig.advance(milliseconds: 120_000)
+        #expect(rig.radio.peakOperationsOut <= BluetoothLimits.radioOperationsPerLink)
+        #expect(rig.radio.operationsOut == 0)
+        #expect(rig.bridge.linkCount == 1)
+        for index in [0, 29, 30, 39] { #expect(cccd(rig, link, UInt16(0x0d + 3 * index)) == [0x0b, 1, 0]) }
+    }
+
     @Test func theLateErrorOfARetiredRestoreDoesNotEndTheLinkOfTheTableThatStands() {
         let rig = BridgeRig()
         let peripheral = ScriptedPeripheral(

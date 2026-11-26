@@ -267,6 +267,20 @@ public final class ScriptedRadio: BluetoothRadio {
 
     // MARK: Time
 
+    /// The operations the bridge asked (a discovery, a read, a write with response, a change of notifications) whose
+    /// answer has not been given, and the most there ever were: what a link has out at the radio.
+    public private(set) var operationsOut = 0
+    public private(set) var peakOperationsOut = 0
+
+    private func scheduleOperation(_ action: @escaping () -> Void) {
+        operationsOut += 1
+        peakOperationsOut = max(peakOperationsOut, operationsOut)
+        schedule { [self] in
+            operationsOut -= 1
+            action()
+        }
+    }
+
     private func schedule(after delay: UInt64? = nil, tag: RadioOperation? = nil, _ action: @escaping () -> Void) {
         if deliverInline { return action() }
         order += 1
@@ -482,7 +496,7 @@ public final class ScriptedRadio: BluetoothRadio {
         discoveryOperations[peer, default: []].append(operation)
         ScriptedRadio.trim(&discoveryOperations[peer])
         guard let peripheral = peripherals[peer], peripheral.connected else {
-            return schedule { [self] in events?.radioDiscovered(peer, operation, .failure(.peripheralDisconnected)) }
+            return scheduleOperation { [self] in events?.radioDiscovered(peer, operation, .failure(.peripheralDisconnected)) }
         }
         var map: [AttributeID: Location] = [:]
         var services: [AttributeTree.Service] = []
@@ -507,13 +521,13 @@ public final class ScriptedRadio: BluetoothRadio {
         }
         locations[peer] = map
         let tree = AttributeTree(peerName: peripheral.name, services: services)
-        schedule { [self] in events?.radioDiscovered(peer, operation, .success(tree)) }
+        scheduleOperation { [self] in events?.radioDiscovered(peer, operation, .success(tree)) }
     }
 
     public func read(_ peer: PeerKey, _ attribute: AttributeID) {
         calls.append(.read(peer, attribute))
         guard let peripheral = peripherals[peer], let location = locations[peer]?[attribute] else {
-            return schedule { [self] in events?.radioValue(peer, attribute, .failure(.other)) }
+            return scheduleOperation { [self] in events?.radioValue(peer, attribute, .failure(.other)) }
         }
         let characteristic = peripheral.services[location.service].characteristics[location.characteristic]
         let result: Result<[UInt8], RadioError>
@@ -524,13 +538,13 @@ public final class ScriptedRadio: BluetoothRadio {
         } else {
             result = .success(characteristic.value)
         }
-        schedule { [self] in events?.radioValue(peer, attribute, result) }
+        scheduleOperation { [self] in events?.radioValue(peer, attribute, result) }
     }
 
     public func write(_ peer: PeerKey, _ attribute: AttributeID, _ value: [UInt8], withResponse: Bool) {
         calls.append(.write(peer, attribute, value, withResponse: withResponse))
         guard let peripheral = peripherals[peer], let location = locations[peer]?[attribute] else {
-            if withResponse { schedule { [self] in events?.radioWrote(peer, attribute, .other) } }
+            if withResponse { scheduleOperation { [self] in events?.radioWrote(peer, attribute, .other) } }
             return
         }
         let characteristic = peripheral.services[location.service].characteristics[location.characteristic]
@@ -555,7 +569,7 @@ public final class ScriptedRadio: BluetoothRadio {
                 peripheral.services[location.service].characteristics[location.characteristic].value = value
             }
         }
-        schedule { [self] in events?.radioWrote(peer, attribute, error) }
+        scheduleOperation { [self] in events?.radioWrote(peer, attribute, error) }
     }
 
     public func setNotify(_ peer: PeerKey, _ characteristic: AttributeID, _ on: Bool) {
@@ -568,7 +582,7 @@ public final class ScriptedRadio: BluetoothRadio {
         } else {
             notifying[peer]?.remove(characteristic)
         }
-        schedule { [self] in events?.radioNotifyState(peer, characteristic, failure) }
+        scheduleOperation { [self] in events?.radioNotifyState(peer, characteristic, failure) }
     }
 
     public func readRSSI(_ peer: PeerKey) {

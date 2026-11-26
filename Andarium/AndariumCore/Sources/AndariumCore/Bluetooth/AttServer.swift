@@ -192,6 +192,11 @@ final class AttServer {
 
     private var notifyQueue: [NotifyOperation] = []
     private var notifyOut: [AttributeID: NotifyOperation] = [:]
+    /// The attributes of a guest read, write or Execute Write that a rebuild retired: the radio still has the
+    /// operation, and it holds its place among the link's radio operations until the radio answers under that id.
+    private var retiredOut: Set<AttributeID> = []
+    /// The rediscovery waits for a place at the radio; it is asked when one is free (its deadline runs meanwhile).
+    private var discoveryDeferred = false
     private var current: Current?
     /// The requests that wait for the one in service, with the time each was received: its 30 seconds run from there.
     private var queue: [(pdu: [UInt8], received: UInt64)] = []
@@ -220,7 +225,8 @@ final class AttServer {
     var memoryUse: Int {
         (table?.memoryUse ?? 0) + cache.bytes + preparedBytes + prepared.count * 48 + writeBytes + writes.count * 48
             + queue.reduce(0) { $0 + $1.pdu.count + 32 } + queuedIndications.reduce(0) { $0 + $1.count + 24 } + cccd.count * 48
-            + notifying.count * 96 + carried.count * 96 + (notifyQueue.count + notifyOut.count) * 96 + (current?.request.count ?? 0)
+            + notifying.count * 96 + carried.count * 96 + (notifyQueue.count + notifyOut.count + retiredOut.count) * 96
+            + (current?.request.count ?? 0)
             + 512
     }
 
@@ -678,8 +684,9 @@ final class AttServer {
             }
             return
         }
+        if releaseRetired(id) { return }
         guard case .success(let value) = result, let table, let valueHandle = table.valueHandle(of: id) else {
-            // A value of no characteristic of this table, or the answer to a read that was retired.
+            // A value of no characteristic of this table.
             stats.value.radioStale += 1
             return
         }
@@ -706,6 +713,7 @@ final class AttServer {
 
     /// Whether the radio's answer to a write of this attribute is waited for: the write in service is for it.
     func awaitsWrite(_ id: AttributeID) -> Bool {
+        if retiredOut.contains(id) { return true }
         guard let step = current?.step else { return false }
         switch step {
         case .writing(let writing, _): return writing == id
@@ -725,7 +733,7 @@ final class AttServer {
     func radioWrote(_ id: AttributeID, _ error: RadioError?) {
         if expire() { return }
         guard let step = current?.step else {
-            stats.value.radioStale += 1
+            if !releaseRetired(id) { stats.value.radioStale += 1 }
             return
         }
         switch step {
@@ -735,8 +743,17 @@ final class AttServer {
             if let error { return fail(0x18, writes[index].handle, radio: error) }
             if index + 1 < writes.count { startExecuting(writes, index: index + 1) } else { respond([0x19]) }
         default:
-            stats.value.radioStale += 1
+            if !releaseRetired(id) { stats.value.radioStale += 1 }
         }
+    }
+
+    /// The radio answered an operation of a request that a rebuild retired: the answer is stale, and its place is free.
+    /// True when `id` was one of those.
+    private func releaseRetired(_ id: AttributeID) -> Bool {
+        guard retiredOut.remove(id) != nil else { return false }
+        stats.value.radioStale += 1
+        placeFreed()
+        return true
     }
 
     func radioNotifyState(_ id: AttributeID, _ error: RadioError?) {
@@ -749,7 +766,7 @@ final class AttServer {
                 if let error, error.endsLink { return host.attLinkEnds(error) }
                 if error == nil { notifying[id] = operation.key } else { cccd[operation.handle] = 0 }
             }
-            issueNotifyOperations()
+            placeFreed()
             releaseWaiting()
             return
         }
@@ -813,6 +830,7 @@ final class AttServer {
     /// The open discovery is over: its operation is no longer waited for, here or at the link.
     private func endDiscovery() {
         discoveryOperation = nil
+        discoveryDeferred = false
         discoverAgain = false
         host.attDiscoveryOver()
     }
@@ -824,6 +842,23 @@ final class AttServer {
 
     private func startDiscovery() {
         discoveryDeadline = clock() &+ BluetoothLimits.discoveryTimeout
+        discoveryDeferred = true
+        askForDiscovery()
+    }
+
+    /// Asks the radio for the discovery that is due once the link has a place for it among its radio operations: the
+    /// guest's request in service with the radio holds one, and so does everything `placesTaken` counts.
+    private func askForDiscovery() {
+        guard discoveryDeferred, discoveryDeadline != nil else { return }
+        var inService = 0
+        if let step = current?.step {
+            switch step {
+            case .reading, .writing, .executing, .subscribing: inService = 1
+            case .waitingForTable, .responding: break
+            }
+        }
+        guard placesTaken + inService < BluetoothLimits.radioOperationsPerLink else { return }
+        discoveryDeferred = false
         discoveryOperation = host.attDiscover()
     }
 
@@ -870,7 +905,9 @@ final class AttServer {
             if discoverAgain {
                 // What changed again while this ran: it is read again, within the same deadline.
                 discoverAgain = false
-                discoveryOperation = host.attDiscover()
+                discoveryOperation = nil
+                discoveryDeferred = true
+                askForDiscovery()
                 return
             }
             discoveryDeadline = nil
@@ -915,14 +952,17 @@ final class AttServer {
         if let step = current?.step {
             let opcode = current?.request.first ?? 0
             switch step {
-            case .reading(_, let handle, _), .writing(_, let handle):
+            case .reading(let id, let handle, _), .writing(let id, let handle):
                 fail(opcode, handle, 0x0e)
+                // The radio has the operation under way: it holds its place until it answers.
+                retiredOut.insert(id)
             case .subscribing(let id, let handle, let mode):
                 fail(opcode, handle, 0x0e)
                 // The radio has the guest's subscription under way: it holds its place until it answers.
                 if notifyOut[id] == nil { notifyOut[id] = NotifyOperation(id: id, on: mode != 0, key: nil, handle: 0, live: false) }
             case .executing(let writes, let index):
                 fail(opcode, writes[index].handle, 0x0e)
+                retiredOut.insert(writes[index].id)
             case .waitingForTable, .responding:
                 break
             }
@@ -941,11 +981,21 @@ final class AttServer {
         for id in Array(notifyOut.keys) { notifyOut[id]?.live = false }
     }
 
-    /// At most `notifyOperationsPerLink` of the bridge's own subscription operations are out at once: the place that is
-    /// left of the link's `radioOperationsPerLink` is the discovery's.
+    /// The radio operations of the link that the bridge counts: its own subscription changes, and the requests of the
+    /// guest that a rebuild retired. Each holds its place until the radio answers.
+    private var placesTaken: Int { notifyOut.count + retiredOut.count }
+
+    /// A place is free: the subscription changes that wait go on, and so does a rediscovery that waited for one.
+    private func placeFreed() {
+        issueNotifyOperations()
+        askForDiscovery()
+    }
+
+    /// At most `notifyOperationsPerLink` of the bridge's own subscription operations, with the places the retired
+    /// requests hold, are out at once: the place that is left of the link's `radioOperationsPerLink` is the discovery's.
     private func issueNotifyOperations() {
         var index = 0
-        while notifyOut.count < BluetoothLimits.notifyOperationsPerLink, index < notifyQueue.count {
+        while placesTaken < BluetoothLimits.notifyOperationsPerLink, index < notifyQueue.count {
             // One operation at a time for a characteristic: a later one waits for the answer to the earlier.
             guard notifyOut[notifyQueue[index].id] == nil else {
                 index += 1

@@ -180,11 +180,12 @@ public enum BluetoothLimits {
     public static let notificationBytes = 32 * 1024
     /// Indications waiting behind the one outstanding: the newest is dropped.
     public static let queuedIndications = 32
-    /// Radio operations a link has out at a time when the bridge itself asks them (the subscriptions it restores
-    /// and ends after the peer's database changed): the next ones wait for an answer.
+    /// Radio operations a link has out at a time across the peer's database changes: the subscriptions the bridge
+    /// restores and ends, the guest's request that a change retired (it holds its place until the radio answers), and
+    /// the discovery. What would be the next waits for an answer.
     public static let radioOperationsPerLink = 32
-    /// Of those, the subscriptions: one place is kept for the discovery that a database change starts, so that a
-    /// link never has more than `radioOperationsPerLink` operations out at the radio.
+    /// Of those, the subscriptions and the retired requests: one place is kept for the discovery that a database
+    /// change starts, so that a link never has more than `radioOperationsPerLink` operations out at the radio.
     public static let notifyOperationsPerLink = radioOperationsPerLink - 1
     /// The guest confirms an indication within this time, or its link ends.
     public static let indicationConfirmation: UInt64 = 30 * nanosecondsPerSecond
