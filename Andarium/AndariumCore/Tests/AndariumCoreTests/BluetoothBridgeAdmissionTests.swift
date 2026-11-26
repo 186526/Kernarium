@@ -423,6 +423,36 @@ struct BluetoothBridgeAdmissionTests {
         #expect(bridge.linkCount == 1)
     }
 
+    @Test func aDiscoveryResultAfterItsTimeoutIsDroppedBeforeATableIsBuiltFromIt() {
+        var now: UInt64 = 0
+        let (bridge, radio, _, run, peer) = linked(clock: { now })
+        var first: RadioOperation?
+        radio.insideDiscover = { _, operation in first = operation }
+        attRequest(bridge, [0x04, 1, 0, 1, 0])
+        radio.insideDiscover = nil
+        // The discovery is given up after its 20 seconds.
+        now = BluetoothLimits.discoveryTimeout + 1
+        bridge.tick()
+        run()
+        let huge = AttributeTree.Characteristic(
+            id: AttributeID(raw: 2), uuid: BluetoothUUID(short: 0x2a00), properties: 0x02,
+            descriptors: [AttributeTree.Descriptor](repeating: .init(id: AttributeID(raw: 1), uuid: BluetoothUUID(short: 0x2901)), count: 100))
+        let big = AttributeTree(
+            peerName: "Late",
+            services: [AttributeTree.Service](
+                repeating: AttributeTree.Service(uuid: BluetoothUUID(short: 0x1234), characteristics: [AttributeTree.Characteristic](repeating: huge, count: 2000)),
+                count: 60))
+        var inside = 0
+        // Its result arrives before anything asks again, from inside some call of the radio.
+        radio.insideScan = { _ in
+            bridge.radioDiscovered(peer, first!, .success(big))
+            inside = bridge.memoryUse
+        }
+        bridge.setScanning(true)
+        #expect(inside > 0 && inside < 64 * 1024)
+        run()
+    }
+
     // MARK: What is copied of a large tree or value
 
     @Test func aHugeTreeGivesATableOfTheFirstSixtyFourServicesAndCountsTheRest() {

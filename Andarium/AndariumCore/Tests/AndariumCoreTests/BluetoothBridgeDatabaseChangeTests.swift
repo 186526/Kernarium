@@ -142,12 +142,13 @@ struct BluetoothBridgeDatabaseChangeTests {
         _ = rig.request(link.handle, [0x04, 0x01, 0x00, 0x01, 0x00])
         for index in 0..<40 { subscribe(rig, link, cccd: UInt16(0x0d + 3 * index)) }
         #expect(BluetoothLimits.radioOperationsPerLink == 32)
+        #expect(BluetoothLimits.notifyOperationsPerLink == BluetoothLimits.radioOperationsPerLink - 1)
         rig.radio.clearCalls()
         rig.radio.latency = second
         rig.radio.changeDatabase(peripheral.key) { _ in }
         // The rediscovery answers after a second; the restores it starts answer a second after each is asked.
         rig.advance(milliseconds: 1_001)
-        #expect(setNotifies(rig, on: true).count == BluetoothLimits.radioOperationsPerLink)
+        #expect(setNotifies(rig, on: true).count == BluetoothLimits.notifyOperationsPerLink)
         rig.advance(milliseconds: 1_000)
         #expect(setNotifies(rig, on: true).count == 40)
         rig.advance(milliseconds: 1_000)
@@ -194,19 +195,23 @@ struct BluetoothBridgeDatabaseChangeTests {
         rig.radio.latency = second
         rig.radio.changeDatabase(peripheral.key) { _ in }
         rig.advance(milliseconds: 1_001)
-        #expect(setNotifies(rig, on: true).count == 32)
-        // It changes again while the first thirty-two are out: they are retired, and their slots stay taken.
+        let places = BluetoothLimits.notifyOperationsPerLink
+        #expect(setNotifies(rig, on: true).count == places)
+        // It changes again while the first ones are out: they are retired, and their slots stay taken. Every operation
+        // the link has out counts, the discovery that this change starts among them.
         rig.radio.latency = 500 * BluetoothLimits.nanosecondsPerMillisecond
         rig.radio.changeDatabase(peripheral.key) { _ in }
+        #expect(discoveries(rig, peripheral.key) == 2)
+        #expect(setNotifies(rig, on: true).count + 1 <= BluetoothLimits.radioOperationsPerLink)
         rig.advance(milliseconds: 600)
-        #expect(setNotifies(rig, on: true).count == 32)
-        // Each answer frees its slot, and the table that stands now is restored, thirty-two at a time.
+        #expect(setNotifies(rig, on: true).count == places)
+        // Each answer frees its slot, and the table that stands now is restored, a few at a time.
         rig.advance(milliseconds: 500)
-        #expect(setNotifies(rig, on: true).count == 64)
+        #expect(setNotifies(rig, on: true).count == 2 * places)
         rig.radio.latency = 0
         rig.advance(milliseconds: 3_000)
         for index in [0, 31, 32, 39] { #expect(cccd(rig, link, UInt16(0x0d + 3 * index)) == [0x0b, 1, 0]) }
-        #expect(setNotifies(rig, on: true).count == 72)
+        #expect(setNotifies(rig, on: true).count == places + 40)
         #expect(setNotifies(rig, on: false).isEmpty)
     }
 
@@ -220,19 +225,77 @@ struct BluetoothBridgeDatabaseChangeTests {
         for index in 0..<33 { subscribe(rig, link, cccd: UInt16(0x0d + 3 * index)) }
         rig.radio.clearCalls()
         rig.radio.latency = second
-        // The peer drops every characteristic: thirty-three subscriptions to end, thirty-two at a time.
+        // The peer drops every characteristic: thirty-three subscriptions to end, a few at a time.
         rig.radio.changeDatabase(peripheral.key) { $0[0].characteristics.removeAll() }
         rig.advance(milliseconds: 1_001)
-        #expect(setNotifies(rig, on: false).count == 32)
+        #expect(setNotifies(rig, on: false).count == BluetoothLimits.notifyOperationsPerLink)
         // The database changes again, and is read again, before the first thirty-two have answered: the one
         // waiting is not forgotten.
         rig.radio.latency = 400 * BluetoothLimits.nanosecondsPerMillisecond
         rig.radio.changeDatabase(peripheral.key) { _ in }
         rig.advance(milliseconds: 500)
-        #expect(setNotifies(rig, on: false).count == 32)
+        #expect(setNotifies(rig, on: false).count == BluetoothLimits.notifyOperationsPerLink)
         rig.advance(milliseconds: 5_000)
         #expect(setNotifies(rig, on: false).count == 33)
         #expect(setNotifies(rig, on: true).isEmpty)
+    }
+
+    @Test func anEnableStillOutAtTwoRebuildsIsEndedWhenItsCharacteristicsAreGone() {
+        let rig = BridgeRig()
+        let peripheral = ScriptedPeripheral(
+            key: BridgeRig.key(22), name: "Leak",
+            services: [.init(uuid: BluetoothUUID(short: 0x1234), characteristics: characteristics(40, base: 0x3000))])
+        let link = rig.link(peripheral)
+        _ = rig.request(link.handle, [0x04, 0x01, 0x00, 0x01, 0x00])
+        for index in 0..<40 { subscribe(rig, link, cccd: UInt16(0x0d + 3 * index)) }
+        rig.radio.clearCalls()
+        // The rediscovery answers after half a second; the restores it starts answer after ten.
+        let half = 500 * BluetoothLimits.nanosecondsPerMillisecond
+        rig.radio.latency = half
+        rig.radio.changeDatabase(peripheral.key) { _ in }
+        rig.radio.latency = 10 * second
+        rig.advance(milliseconds: 600)
+        let enabled = setNotifies(rig, on: true)
+        #expect(enabled.count == BluetoothLimits.notifyOperationsPerLink)
+        // The database changes again with the same characteristics, and then they go, before any answer.
+        rig.radio.latency = half
+        rig.radio.changeDatabase(peripheral.key) { _ in }
+        rig.advance(milliseconds: 600)
+        rig.radio.changeDatabase(peripheral.key) { $0[0].characteristics.removeAll() }
+        rig.advance(milliseconds: 600)
+        rig.radio.latency = 0
+        rig.advance(milliseconds: 30_000)
+        // Every enable that was out has its disable, once it has answered.
+        #expect(Set(enabled).isSubset(of: Set(setNotifies(rig, on: false))))
+        #expect(rig.bridge.linkCount == 1)
+    }
+
+    @Test func theLateErrorOfARetiredRestoreDoesNotEndTheLinkOfTheTableThatStands() {
+        let rig = BridgeRig()
+        let peripheral = ScriptedPeripheral(
+            key: BridgeRig.key(23), name: "Late",
+            services: [.init(uuid: BluetoothUUID(short: 0x1111), characteristics: characteristics(1, base: 0x3001))])
+        let link = rig.link(peripheral)
+        _ = rig.request(link.handle, [0x04, 0x01, 0x00, 0x01, 0x00])
+        subscribe(rig, link, cccd: 0x0d)
+        rig.radio.clearCalls()
+        // The first restore is out for ten seconds, and fails with a timeout.
+        rig.radio.latency = 500 * BluetoothLimits.nanosecondsPerMillisecond
+        rig.radio.changeDatabase(peripheral.key) { _ in }
+        rig.radio.latency = 10 * second
+        rig.radio.notifyFailure = .connectionTimeout
+        rig.advance(milliseconds: 600)
+        #expect(setNotifies(rig, on: true).count == 1)
+        // The database changes again: the restore of the table that stands succeeds at once.
+        rig.radio.notifyFailure = nil
+        rig.radio.latency = 0
+        rig.radio.changeDatabase(peripheral.key) { _ in }
+        rig.settle()
+        #expect(setNotifies(rig, on: true).count == 2)
+        // The retired restore answers, with its error: its place is free, and the link stands.
+        rig.advance(milliseconds: 15_000)
+        #expect(rig.bridge.linkCount == 1)
+        #expect(cccd(rig, link, 0x0d) == [0x0b, 1, 0])
     }
 
     @Test func aValueForACharacteristicWhoseRestoreHasNotSucceededIsNotDelivered() {
@@ -379,6 +442,24 @@ struct BluetoothBridgeDatabaseChangeTests {
         #expect(discoveries(rig, link.key) == BluetoothLimits.discoveryFailuresBeforeDisconnect)
         #expect(rig.bridge.linkCount == 0)
         #expect(BridgeRig.disconnections(rig.takeEvents()).map(\.1) == [0x08])
+    }
+
+    @Test func aFailedRediscoveryOfALinkThatOwesNothingWaitsForARequestAndKeepsTheLink() {
+        let rig = BridgeRig()
+        let peripheral = ScriptedPeripheral.box(key: BridgeRig.key(24))
+        let link = rig.link(peripheral)
+        _ = rig.request(link.handle, [0x04, 0x01, 0x00, 0x01, 0x00])
+        rig.radio.clearCalls()
+        rig.radio.latency = 3600 * second
+        rig.radio.changeDatabase(peripheral.key) { _ in }
+        rig.radio.deliverDiscovered(link.key, .failure(.other), operation: rig.radio.lastDiscoveryOperation(link.key)!)
+        rig.settle()
+        // No Service Changed is owed and nothing is subscribed: nothing asks again until the guest does.
+        #expect(discoveries(rig, link.key) == 1)
+        #expect(rig.bridge.linkCount == 1)
+        rig.radio.latency = 0
+        #expect(rig.request(link.handle, [0x04, 0x01, 0x00, 0x01, 0x00])?.first == 0x05)
+        #expect(discoveries(rig, link.key) == 2)
     }
 
     @Test func aFailedFirstDiscoveryOfALinkTheGuestOnlyListensOnWaitsForARequest() {

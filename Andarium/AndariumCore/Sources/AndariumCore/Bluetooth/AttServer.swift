@@ -88,6 +88,8 @@ protocol AttServerHost: AnyObject {
     func attSetNotify(_ id: AttributeID, _ on: Bool)
     /// Asks the radio to discover the peer; the operation it was asked under.
     func attDiscover() -> RadioOperation
+    /// The discovery is over, answered or given up: what the radio says of it later is stale.
+    func attDiscoveryOver()
     var attCanWriteWithoutResponse: Bool { get }
     func attMaximumWriteLength(withResponse: Bool) -> Int
     /// Queues an ATT PDU toward the guest.
@@ -252,8 +254,7 @@ final class AttServer {
         }
         if let deadline = discoveryDeadline, now >= deadline {
             discoveryDeadline = nil
-            discoveryOperation = nil
-            discoverAgain = false
+            endDiscovery()
             discoveryFailed(.other)
         }
         return false
@@ -742,9 +743,10 @@ final class AttServer {
         if expire() { return }
         if let operation = notifyOut.removeValue(forKey: id) {
             // A subscription the bridge made again or ended after a database change: a restore of the table that
-            // stands counts on its own answer, any other only frees its place.
-            if let error, error.endsLink { return host.attLinkEnds(error) }
-            if operation.on, operation.live {
+            // stands counts on its own answer, any other (a restore that was retired, an end) only frees its place and
+            // is no news of the link: whatever it was ending is queued as an end already.
+            if operation.live {
+                if let error, error.endsLink { return host.attLinkEnds(error) }
                 if error == nil { notifying[id] = operation.key } else { cccd[operation.handle] = 0 }
             }
             issueNotifyOperations()
@@ -808,6 +810,13 @@ final class AttServer {
 
     // MARK: Discovery
 
+    /// The open discovery is over: its operation is no longer waited for, here or at the link.
+    private func endDiscovery() {
+        discoveryOperation = nil
+        discoverAgain = false
+        host.attDiscoveryOver()
+    }
+
     private func waitForTable() {
         current?.step = .waitingForTable
         if table == nil, discoveryDeadline == nil { startDiscovery() }
@@ -833,7 +842,8 @@ final class AttServer {
     /// The peer's services changed: the table is built again, and requests wait for it. A discovery that is open (the
     /// first one, or a rediscovery) is read again when it answers, since what it saw may be what was there before.
     func servicesChanged() {
-        if table != nil { announcePending = true }  // the guest holds a table that is now stale
+        // The guest holds a table that is now stale, and it is owed the Service Changed indication if it asked for it.
+        if table != nil, (cccd[AttTable.serviceChangedCCCDHandle] ?? 0) & 2 != 0 { announcePending = true }
         if discoveryDeadline != nil {
             discoverAgain = true
         } else if table != nil {
@@ -853,8 +863,7 @@ final class AttServer {
         switch result {
         case .failure(let error):
             discoveryDeadline = nil
-            discoveryOperation = nil
-            discoverAgain = false
+            endDiscovery()
             if error.endsLink { return host.attLinkEnds(error) }
             discoveryFailed(error)
         case .success(let built):
@@ -865,7 +874,7 @@ final class AttServer {
                 return
             }
             discoveryDeadline = nil
-            discoveryOperation = nil
+            endDiscovery()
             discoveryFailures = 0
             let announce = announcePending
             announcePending = false
@@ -927,15 +936,16 @@ final class AttServer {
         prepared.removeAll()
         preparedBytes = 0
         // What the bridge had still to restore is for a table that is gone; what it had to end it still has to. What
-        // is out at the radio holds its place until the radio answers: no more than `radioOperationsPerLink` at any time.
+        // is out at the radio holds its place until the radio answers: no more than `notifyOperationsPerLink` at any time.
         notifyQueue.removeAll { $0.on }
         for id in Array(notifyOut.keys) { notifyOut[id]?.live = false }
     }
 
-    /// At most `radioOperationsPerLink` of the bridge's own subscription operations are out at once.
+    /// At most `notifyOperationsPerLink` of the bridge's own subscription operations are out at once: the place that is
+    /// left of the link's `radioOperationsPerLink` is the discovery's.
     private func issueNotifyOperations() {
         var index = 0
-        while notifyOut.count < BluetoothLimits.radioOperationsPerLink, index < notifyQueue.count {
+        while notifyOut.count < BluetoothLimits.notifyOperationsPerLink, index < notifyQueue.count {
             // One operation at a time for a characteristic: a later one waits for the answer to the earlier.
             guard notifyOut[notifyQueue[index].id] == nil else {
                 index += 1
@@ -953,7 +963,9 @@ final class AttServer {
         // The radio subscriptions of the old table, and the ones it has under way (the bridge's own restores, the
         // guest's own subscribe): each is ended at the radio unless the new table restores it for the guest.
         var ending: [(id: AttributeID, key: CharacteristicKey?)] = notifying.map { ($0.key, $0.value) }
-        for operation in notifyOut.values where operation.on && operation.live { ending.append((operation.id, operation.key)) }
+        // An enable that is out is ended whether or not it still counts for a table: it may succeed at the radio, and
+        // nothing else knows it is there.
+        for operation in notifyOut.values where operation.on { ending.append((operation.id, operation.key)) }
         if let step = current?.step, case .subscribing(let id, _, let mode) = step, mode != 0 { ending.append((id, table?.key(of: id))) }
         retireWork()
         let serviceChangedMode = cccd[AttTable.serviceChangedCCCDHandle] ?? 0
