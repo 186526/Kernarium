@@ -201,7 +201,7 @@ final class SessionRig: @unchecked Sendable {
     /// What each new radio is given before the controller uses it.
     var configure: (ScriptedRadio) -> Void = { _ in }
 
-    init(listening: Bool = false) {
+    init(listening: Bool = false, flushRounds: Int = 256, flushChunk: Int = 16 * 1024) {
         self.listening.value = listening
         let clockValue = self.clockValue
         let clock: @Sendable () -> UInt64 = { clockValue.value }
@@ -223,7 +223,8 @@ final class SessionRig: @unchecked Sendable {
                     completion(openAttempt())
                 }
             },
-            snapshots: { [snapshots] snapshot in snapshots.modify { $0.append(snapshot) } })
+            snapshots: { [snapshots] snapshot in snapshots.modify { $0.append(snapshot) } },
+            flushRounds: flushRounds, flushChunk: flushChunk)
     }
 
     var now: UInt64 {

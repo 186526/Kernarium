@@ -26,27 +26,46 @@ final class BluetoothRun {
     private var session: BluetoothSession?
     private var identity: ControllerIdentity?
     private var snapshot: BluetoothSessionSnapshot?
-    /// Whether this run asked the runtime for the Bluetooth host feature: fixed at the start.
+    /// The session's snapshots on their way to the main queue: one replaceable value and one scheduled delivery, tagged
+    /// with the run, so that the last snapshot of a run that ended can neither pile up while the main queue is busy
+    /// nor overwrite the next run's.
+    private let mailbox = SnapshotMailbox<BluetoothSessionSnapshot>()
+    /// Whether this run asked the runtime for the Bluetooth host feature: fixed at the start, and still its fact after
+    /// the run ended (the bug report of a run that has ended says what the run asked).
     private(set) var requested = false
+    private let authorization: () -> BluetoothAuthorization
+    private let simulator: Bool
 
     /// `identityFile` is where the runtime keeps the installation's identity, whose sibling holds its Bluetooth address
-    /// and salt.
-    init(identityFile: @escaping () -> URL) {
+    /// and salt. `authorization` and `simulator` are iOS's and the device's own, and a test's to set.
+    init(
+        identityFile: @escaping () -> URL,
+        authorization: @escaping () -> BluetoothAuthorization = { RadioMapping.currentAuthorization },
+        simulator: Bool = BluetoothRun.inSimulator
+    ) {
         self.identityFile = identityFile
+        self.authorization = authorization
+        self.simulator = simulator
+    }
+
+    static var inSimulator: Bool {
+        #if targetEnvironment(simulator)
+        true
+        #else
+        false
+        #endif
     }
 
     /// The run begins: does it ask for Bluetooth. True only when the person's switch is on, iOS allows it, the Android
     /// release offers it, and the device is not the Simulator.
     func begin(switchOn: Bool, releaseOffers: Bool) -> Bool {
         endSession()
-        #if targetEnvironment(simulator)
-        let simulator = true
-        #else
-        let simulator = false
-        #endif
+        // What the run before it said is no more: its late snapshot is refused, and the report has none until this
+        // run's first arrives.
+        _ = mailbox.beginRun()
         requested = BluetoothStart.requested(
-            switchOn: switchOn, authorization: RadioMapping.currentAuthorization, releaseOffers: releaseOffers,
-            compiledIn: true, simulator: simulator)
+            switchOn: switchOn, authorization: authorization(), releaseOffers: releaseOffers, compiledIn: true,
+            simulator: simulator)
         identity = nil
         snapshot = nil
         return requested
@@ -59,12 +78,20 @@ final class BluetoothRun {
         let identity = ControllerIdentity.reading(identityFile: identityFile()) ?? ControllerIdentity.runOnly()
         self.identity = identity
         let queue = self.queue
+        let mailbox = self.mailbox
+        let run = mailbox.run
         session = BluetoothSession(
             opener: BluetoothConnector(), identity: identity, queue: queue, log: { BluetoothLog.write($0) },
             makeRadio: { CoreBluetoothRadio(queue: queue, clock: BluetoothSession.monotonicNanoseconds) },
             snapshots: { [weak self] snapshot in
-                DispatchQueue.main.async { MainActor.assumeIsolated { self?.snapshot = snapshot } }
+                guard mailbox.post(snapshot, run: run) else { return }
+                DispatchQueue.main.async { MainActor.assumeIsolated { self?.deliverSnapshot() } }
             })
+    }
+
+    /// The scheduled delivery: the latest snapshot of the current run.
+    private func deliverSnapshot() {
+        if let latest = mailbox.take() { snapshot = latest }
     }
 
     func update(running: Bool, booted: Bool, foreground: Bool) {
@@ -78,7 +105,6 @@ final class BluetoothRun {
     /// The run is over: the session releases the radio and the stream, and is let go.
     func end() {
         endSession()
-        requested = false
     }
 
     private func endSession() {
@@ -96,7 +122,7 @@ final class BluetoothRun {
     func reportEntry(switchOn: Bool, releaseOffers: Bool) -> BugReportArchive.Entry {
         BluetoothReport.entry(
             .init(
-                switchOn: switchOn, authorization: RadioMapping.currentAuthorization, releaseOffers: releaseOffers,
+                switchOn: switchOn, authorization: authorization(), releaseOffers: releaseOffers,
                 requested: requested, session: snapshot))
     }
 }

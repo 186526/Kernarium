@@ -243,14 +243,30 @@ struct BluetoothSessionTests {
         #expect(violent.attempts.count == attempts)
         #expect(violent.snapshot().reconnectsStopped)
         #expect(violent.lines.filter { $0.contains("no more connections") }.count == 1)
-        // A guest that restarts is no more welcome: the run is over for Bluetooth.
+        // A guest that restarts begins a boot of its own, with its radio and its counters; only the reopening of the
+        // stream is refused for the rest of the run.
         let radios = violent.allRadios.count
         violent.session.guestRestarted()
         violent.settle()
         violent.run(seconds: 5, step: 250)
         #expect(violent.attempts.count == attempts)
-        #expect(violent.allRadios.count == radios)
+        #expect(violent.allRadios.count == radios + 1)
+        let second = violent.snapshot()
+        #expect(second.boot == 2)
+        #expect(second.controller.streamOpens == 0)
+        #expect(second.violationCloses[.badHello] == 3)
+        #expect(second.reconnectsStopped && !second.gaveUp && !second.streamOpen)
+        #expect(violent.timer.deadline == nil)
+        // Another restart, a minute after the boot completed: still no attempt, no give-up, a boot each time.
+        violent.update(booted: true)
+        violent.run(seconds: 70, step: 1000)
+        violent.session.guestRestarted()
+        violent.settle()
+        #expect(violent.attempts.count == attempts)
+        #expect(violent.snapshot().boot == 3)
         violent.end()
+        #expect(violent.allRadios.map(\.releases) == Array(repeating: 1, count: violent.allRadios.count))
+        #expect(violent.lines.filter { $0.contains("no more connections") }.count == 1)
     }
 
     @Test func aStreamEndedByTheGuestResetsTheControllerAndTheBridge() throws {
@@ -436,6 +452,15 @@ struct BluetoothSessionTests {
         rig.end()
     }
 
+    @Test func aFlushThatLeftOutputBehindArmsTheWriteSourceAndTheRestIsSent() throws {
+        // One send of four bytes per flush: the hello alone needs more than one.
+        let rig = SessionRig(listening: true, flushRounds: 1, flushChunk: 4)
+        rig.update()
+        #expect(rig.pump(seconds: 10) { rig.guest?.helloReceived == true })
+        #expect(rig.snapshot().streamOpen)
+        rig.end()
+    }
+
     // MARK: A guest that stops reading
 
     /// Four links whose peripherals notify at 100 Hz, a guest that reads no more, and ten minutes.
@@ -521,6 +546,50 @@ struct BluetoothSessionTests {
         #expect(ends.allSatisfy { $0.1 == 0x08 })
         #expect(!guest.endOfStream)
         rig.end()
+    }
+
+    // MARK: What the last snapshot of a run says
+
+    @Test func theTerminalSnapshotKeepsTheLastBootsCountersAndTheRunsFacts() throws {
+        let rig = SessionRig(listening: true)
+        rig.update()
+        rig.startGuest()
+        rig.command(0x1009)
+        #expect(rig.snapshot().controller.streamOpens == 1)
+        // A manager was made in this boot, with the authorization that was in force.
+        let radio = try #require(rig.allRadios.first)
+        radio.statistics.facts.managerCreated = true
+        radio.statistics.facts.authorizationAtCreation = .allowedAlways
+        radio.statistics.facts.advertisementsMapped = 7
+        rig.end()
+        let last = try #require(rig.latest)
+        #expect(!last.active)
+        #expect(last.boot == 1)
+        #expect(last.controller.streamOpens == 1)
+        #expect(last.radio.facts.managerCreated && last.radio.facts.authorizationAtCreation == .allowedAlways)
+        #expect(last.radio.facts.advertisementsMapped == 7)
+        #expect(last.streamsOpened == 1)
+    }
+
+    @Test func aManagerMadeInAnEarlierBootIsStillTheRunsFactAfterTheNextBootBegan() throws {
+        let rig = SessionRig(listening: true)
+        rig.update()
+        rig.startGuest()
+        let first = try #require(rig.allRadios.first)
+        first.statistics.facts.managerCreated = true
+        first.statistics.facts.authorizationAtCreation = .allowedAlways
+        _ = rig.snapshot()
+        rig.listening.value = false
+        rig.session.guestRestarted()
+        rig.settle()
+        #expect(rig.allRadios.count == 2)
+        // The new boot's radio made none, and its counters are its own: the run's fact stays.
+        let second = rig.snapshot()
+        #expect(second.boot == 2)
+        #expect(second.controller.streamOpens == 0)
+        #expect(second.radio.facts.managerCreated && second.radio.facts.authorizationAtCreation == .allowedAlways)
+        rig.end()
+        #expect(rig.latest?.radio.facts.managerCreated == true)
     }
 
     // MARK: The application away

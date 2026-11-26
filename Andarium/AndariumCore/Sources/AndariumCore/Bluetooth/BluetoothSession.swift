@@ -121,6 +121,10 @@ public final class BluetoothSession: @unchecked Sendable {
     private let timer: BluetoothSessionTimer
     private let attempt: Attempt
     private let publish: @Sendable (BluetoothSessionSnapshot) -> Void
+    /// The most sends one flush makes, and the most bytes of one (a flush that leaves output behind arms the write
+    /// source).
+    private let flushRounds: Int
+    private let flushChunk: Int
 
     // Touched only on `queue`.
     private var enabled = false
@@ -137,6 +141,10 @@ public final class BluetoothSession: @unchecked Sendable {
     private var bootNumber = 0
     private var attemptCount: UInt64 = 0
     private var totals = BluetoothSessionSnapshot()
+    /// What the boot that ended last counted (its counters outlive it until the next boot's replace them), and what
+    /// the run learned about Core Bluetooth in any boot.
+    private var lastBoot: BootFacts?
+    private var runFacts = RadioFacts()
     private var armedFor: UInt64?
     private var lastFire: UInt64 = 0
     private var firesAtLastTime = 0
@@ -153,17 +161,22 @@ public final class BluetoothSession: @unchecked Sendable {
         snapshots: @escaping @Sendable (BluetoothSessionSnapshot) -> Void
     ) {
         let utility = DispatchQueue(label: "andarium-bluetooth-connect", qos: .utility)
+        // One open at a time, whatever the restarts ask: an attempt a later one superseded queues nothing behind it.
+        let single = SingleFlightOpener(post: { utility.async(execute: $0) }, open: { try? opener.openStream() })
         self.init(
             identity: identity, queue: queue, clock: clock, log: log, makeRadio: makeRadio,
             timer: BluetoothSessionLiveTimer(queue: queue, clock: clock),
-            attempt: { completion in utility.async { completion(try? opener.openStream()) } }, snapshots: snapshots)
+            attempt: { completion in single.request(completion) }, snapshots: snapshots)
     }
 
     init(
         identity: ControllerIdentity, queue: DispatchQueue, clock: @escaping @Sendable () -> UInt64, log: @escaping Log,
         makeRadio: @escaping @Sendable () -> any BluetoothSessionRadio, timer: BluetoothSessionTimer,
-        attempt: @escaping Attempt, snapshots: @escaping @Sendable (BluetoothSessionSnapshot) -> Void
+        attempt: @escaping Attempt, snapshots: @escaping @Sendable (BluetoothSessionSnapshot) -> Void,
+        flushRounds: Int = 256, flushChunk: Int = 16 * 1024
     ) {
+        self.flushRounds = flushRounds
+        self.flushChunk = flushChunk
         self.identity = identity
         self.queue = queue
         self.clock = clock
@@ -202,7 +215,7 @@ public final class BluetoothSession: @unchecked Sendable {
             self.foreground = foreground
             if enabled && running {
                 if !runActive { beginRun() }
-                if boot == nil, canBeginBoot() { beginBoot() }
+                if boot == nil { beginBoot() }
                 if let boot {
                     markBooted(boot)
                     boot.gate.update(front: foreground, at: time)
@@ -219,7 +232,7 @@ public final class BluetoothSession: @unchecked Sendable {
         queue.async { [self] in
             booted = false
             if let boot { endBoot(boot) }
-            if runActive, canBeginBoot() { beginBoot() }
+            if runActive { beginBoot() }
             afterEntry()
         }
     }
@@ -237,6 +250,8 @@ public final class BluetoothSession: @unchecked Sendable {
         bootNumber = 0
         totals = BluetoothSessionSnapshot()
         totals.active = true
+        lastBoot = nil
+        runFacts = RadioFacts()
         lastPublish = nil
         publishDirty = true
     }
@@ -250,9 +265,10 @@ public final class BluetoothSession: @unchecked Sendable {
         armedFor = nil
     }
 
-    private func canBeginBoot() -> Bool {
-        guard totals.violationCloses.values.reduce(0, +) < BluetoothLimits.violationClosesPerRun else { return false }
-        return true
+    /// The third stream the controller closed for a violation ends the attempts for the run; a boot still begins (its
+    /// radio and its counters are its own) and only the reopening of the stream is refused.
+    private var attemptsAllowed: Bool {
+        totals.violationCloses.values.reduce(0, +) < BluetoothLimits.violationClosesPerRun
     }
 
     // MARK: A boot
@@ -348,6 +364,7 @@ public final class BluetoothSession: @unchecked Sendable {
             guard let self, let boot, self.boot === boot else { return }
             self.afterEntry()
         }
+        if !attemptsAllowed { boot.nextAttemptAt = nil }
         self.boot = boot
         totals.boot = bootNumber
         publishDirty = true
@@ -368,6 +385,13 @@ public final class BluetoothSession: @unchecked Sendable {
     }
 
     private func endBoot(_ boot: Boot) {
+        // The counters of the boot are the run's last word on it (the terminal snapshot is made after the boot is gone).
+        var facts = BootFacts(boot)
+        facts.linkCount = 0
+        facts.peerCount = 0
+        facts.memoryUse = 0
+        lastBoot = facts
+        learn(boot.radio.statistics.facts)
         boot.teardown()
         if self.boot === boot { self.boot = nil }
         totals.streamOpen = false
@@ -378,17 +402,19 @@ public final class BluetoothSession: @unchecked Sendable {
         guard booted, boot.bootedAt == nil else { return }
         let now = clock()
         boot.bootedAt = now
-        if boot.firstRound, boot.stream == nil { boot.giveUpAt = now &+ BluetoothLimits.connectGiveUp }
+        if boot.firstRound, boot.stream == nil, boot.nextAttemptAt != nil {
+            boot.giveUpAt = now &+ BluetoothLimits.connectGiveUp
+        }
     }
 
     // MARK: Reaching the guest's HAL
 
     private func startAttemptIfDue(_ boot: Boot) {
-        guard boot.stream == nil, !boot.gaveUp, let due = boot.nextAttemptAt else { return }
+        guard boot.stream == nil, !boot.gaveUp else { return }
         let now = clock()
         // The time to give up is the boot's, whether or not an attempt is out: its answer after it is not used.
         if let giveUpAt = boot.giveUpAt, now >= giveUpAt { return giveUp(boot) }
-        guard !boot.attemptInFlight, now >= due else { return }
+        guard let due = boot.nextAttemptAt, !boot.attemptInFlight, now >= due else { return }
         boot.attemptInFlight = true
         boot.attemptStartedAt = now
         attemptCount &+= 1
@@ -551,10 +577,10 @@ public final class BluetoothSession: @unchecked Sendable {
     private func flush(_ boot: Boot) {
         guard let stream = boot.stream else { return }
         var rounds = 0
-        while boot.controller.outputByteCount > 0, rounds < 256 {
+        while boot.controller.outputByteCount > 0, rounds < flushRounds {
             rounds += 1
             if stream.waitingToWrite { return }
-            let bytes = boot.controller.peekOutput(maxBytes: 16 * 1024)
+            let bytes = boot.controller.peekOutput(maxBytes: flushChunk)
             switch stream.send(bytes) {
             case .sent(let count): boot.controller.consumeOutput(count)
             case .wouldBlock:
@@ -566,6 +592,9 @@ public final class BluetoothSession: @unchecked Sendable {
             }
             if boot.endRequest != nil { return }
         }
+        // Sends that were all partial leave output behind: nothing else would flush it before the next entry, so the
+        // write source is armed and calls back when the socket takes more.
+        if boot.controller.outputByteCount > 0, boot.endRequest == nil, !stream.waitingToWrite { stream.waitToWrite() }
     }
 
     private func timerFired() {
@@ -639,22 +668,70 @@ public final class BluetoothSession: @unchecked Sendable {
     /// The snapshot as it is now (for the tests: the owner reads what `snapshots` pushed).
     func currentSnapshot() -> BluetoothSessionSnapshot { makeSnapshot() }
 
+    /// What a boot counts and holds, as the snapshot shows it.
+    private struct BootFacts {
+        var number: Int
+        var gaveUp: Bool
+        var iosPower: RadioPower
+        var gatePower: RadioPower
+        var linksEnded: Bool
+        var linkCount: Int
+        var peerCount: Int
+        var memoryUse: Int
+        var controller: BluetoothCounters
+        var bridge: BluetoothBridgeCounters
+        var gate: BluetoothGateCounters
+        var radio: RadioStatistics
+
+        init(_ boot: Boot) {
+            number = boot.number
+            gaveUp = boot.gaveUp
+            iosPower = boot.gate.iosPower
+            gatePower = boot.gate.reportedPower
+            linksEnded = boot.gate.ended
+            linkCount = boot.bridge.linkCount
+            peerCount = boot.bridge.peerCount
+            memoryUse = boot.controller.memoryUse + boot.bridge.memoryUse
+            controller = boot.controller.counters
+            bridge = boot.bridge.counters
+            gate = boot.gate.counters
+            radio = boot.radio.statistics
+        }
+    }
+
+    /// The run's facts about Core Bluetooth: that a manager was made in a boot of it, and what the authorization said
+    /// then (the first time), however many boots came after.
+    private func learn(_ facts: RadioFacts) {
+        guard facts.managerCreated, !runFacts.managerCreated else { return }
+        runFacts.managerCreated = true
+        runFacts.authorizationAtCreation = facts.authorizationAtCreation
+    }
+
     private func makeSnapshot() -> BluetoothSessionSnapshot {
         var snapshot = totals
         snapshot.active = runActive
+        var facts = lastBoot
         if let boot {
-            snapshot.boot = boot.number
-            snapshot.gaveUp = boot.gaveUp
-            snapshot.iosPower = boot.gate.iosPower
-            snapshot.gatePower = boot.gate.reportedPower
-            snapshot.linksEnded = boot.gate.ended
-            snapshot.linkCount = boot.bridge.linkCount
-            snapshot.peerCount = boot.bridge.peerCount
-            snapshot.memoryUse = boot.controller.memoryUse + boot.bridge.memoryUse
-            snapshot.controller = boot.controller.counters
-            snapshot.bridge = boot.bridge.counters
-            snapshot.gate = boot.gate.counters
-            snapshot.radio = boot.radio.statistics
+            facts = BootFacts(boot)
+            learn(facts?.radio.facts ?? RadioFacts())
+        }
+        if let facts {
+            snapshot.boot = facts.number
+            snapshot.gaveUp = facts.gaveUp
+            snapshot.iosPower = facts.iosPower
+            snapshot.gatePower = facts.gatePower
+            snapshot.linksEnded = facts.linksEnded
+            snapshot.linkCount = facts.linkCount
+            snapshot.peerCount = facts.peerCount
+            snapshot.memoryUse = facts.memoryUse
+            snapshot.controller = facts.controller
+            snapshot.bridge = facts.bridge
+            snapshot.gate = facts.gate
+            snapshot.radio = facts.radio
+        }
+        if runFacts.managerCreated, !snapshot.radio.facts.managerCreated {
+            snapshot.radio.facts.managerCreated = true
+            snapshot.radio.facts.authorizationAtCreation = runFacts.authorizationAtCreation
         }
         return snapshot
     }
