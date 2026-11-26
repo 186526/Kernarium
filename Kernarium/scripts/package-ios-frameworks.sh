@@ -583,20 +583,18 @@ done
 
 # The null audio output, which a test run asks for so that it makes no sound on
 # the Mac, is the Simulator runtimes' alone (Kernarium/README.md): no device
-# runtime, release or automation, carries the name of its setting, and every
-# Simulator runtime does, so that a package that lost it is caught before a
-# test run is heard.
+# runtime, release or automation, carries the name of its setting in its host
+# code, and every Simulator runtime does, so that a package that lost it is
+# caught before a test run is heard. The guest's own sections are not host code,
+# and a binary that cannot be read fails the check.
 for slice_platform in $PACKAGED_SLICES; do
 	slice=${slice_platform%%:*}
+	mode=--absent
+	[ "$slice" != ios-arm64-simulator ] || mode=--present
 	for framework in $RUNTIME_FRAMEWORKS; do
 		binary="$STAGE/$framework.xcframework/$slice/$framework.framework/$framework"
-		if LC_ALL=C grep -a -q KERNARIUM_AUDIO_OUTPUT "$binary"; then
-			[ "$slice" = ios-arm64-simulator ] ||
-				fail "the $slice slice of $framework carries the silent audio output setting; only a Simulator runtime may"
-		else
-			[ "$slice" != ios-arm64-simulator ] ||
-				fail "the Simulator slice of $framework lacks the silent audio output setting; rebuild it"
-		fi
+		"$PYTHON" -B "$ROOT_DIR/scripts/check-host-name.py" "$mode" KERNARIUM_AUDIO_OUTPUT "$binary" ||
+			fail "the $slice slice of $framework fails the silent audio output setting check; only a Simulator runtime may carry it, and each must"
 	done
 done
 

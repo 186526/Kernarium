@@ -56,6 +56,11 @@ archive, and no other build is checked. The application must:
     is in the code of no executable or embedded framework of an archive, which
     holds the device's slices alone.
 
+Every slice of a universal binary (either layout) is read with its own guest
+sections. A binary this check does not read is refused by name: a static
+archive, a 32-bit or byte-swapped Mach-O, and a universal binary with a slice
+that is not a 64-bit Mach-O or with no arm64 slice.
+
 An archive and an explicit install of Release both run the build phase (Xcode
 gives both the action install), and both produce what is handed out, so both
 are checked.
@@ -177,7 +182,20 @@ SIMULATOR_ONLY_SETTINGS = (b"KERNARIUM_AUDIO_OUTPUT",)
 
 MACHO_64 = 0xFEEDFACF
 FAT_MAGIC = 0xCAFEBABE
+FAT_MAGIC_64 = 0xCAFEBABF
 CPU_TYPE_ARM64 = 0x0100000C
+# The most architectures of a universal binary this check reads.
+MAX_ARCHITECTURES = 16
+# What else begins like a Mach-O container and is not one this check reads, by
+# the first four bytes of the file. A file that is one of these is refused by
+# name: a name or path in a part of it that was never scanned would pass.
+UNREAD_CONTAINERS = {
+    bytes.fromhex("cefaedfe"): "a 32-bit Mach-O",
+    bytes.fromhex("feedface"): "a 32-bit Mach-O of the other byte order",
+    bytes.fromhex("feedfacf"): "a 64-bit Mach-O of the other byte order",
+    bytes.fromhex("bebafeca"): "a universal binary of the other byte order",
+    bytes.fromhex("bfbafeca"): "a 64-bit universal binary of the other byte order",
+}
 LC_SEGMENT_64 = 0x19
 LC_SYMTAB = 0x2
 # The load commands that name a library the code needs: load, weak, re-export,
@@ -303,18 +321,52 @@ def update_problems(info: dict) -> list[str]:
     return problems
 
 
-def thin_offset(data: bytes) -> int | None:
-    """The offset of the arm64 slice of a Mach-O file; None for any other file."""
+class UnsupportedContainer(Exception):
+    """A binary this check cannot read as a whole, with what it is."""
+
+
+def mach_o_slices(data: bytes) -> tuple[int, list[int]] | None:
+    """The offset of the slice that is checked as the code (the only one of a
+    thin file, the first arm64 one of a universal file) and the offset of every
+    slice, for a file that is a Mach-O; None for any other file. A universal
+    file in either of its two layouts is read one architecture at a time. A
+    container this check does not read, or a slice that is not a 64-bit
+    little-endian Mach-O, is an UnsupportedContainer."""
     if len(data) < 8:
         return None
-    if struct.unpack_from(">I", data, 0)[0] == FAT_MAGIC:
-        count = struct.unpack_from(">I", data, 4)[0]
-        for index in range(min(count, 16)):
-            cpu, _sub, offset, _size, _align = struct.unpack_from(">IIIII", data, 8 + 20 * index)
-            if cpu == CPU_TYPE_ARM64:
-                return offset
+    head = data[:4]
+    if struct.unpack_from("<I", data, 0)[0] == MACHO_64:
+        return 0, [0]
+    if struct.unpack_from(">I", data, 0)[0] not in (FAT_MAGIC, FAT_MAGIC_64):
+        if data[:8] == b"!<arch>\n":
+            raise UnsupportedContainer("a static library archive")
+        if head in UNREAD_CONTAINERS:
+            raise UnsupportedContainer(UNREAD_CONTAINERS[head])
         return None
-    return 0 if struct.unpack_from("<I", data, 0)[0] == MACHO_64 else None
+    wide = struct.unpack_from(">I", data, 0)[0] == FAT_MAGIC_64
+    count = struct.unpack_from(">I", data, 4)[0]
+    if not 1 <= count <= MAX_ARCHITECTURES:
+        raise UnsupportedContainer(f"a universal binary of {count} architectures")
+    entry = 32 if wide else 20
+    if 8 + entry * count > len(data):
+        raise UnsupportedContainer("a universal binary whose architecture table is cut short")
+    offsets = []
+    code = None
+    for index in range(count):
+        if wide:
+            cpu, _sub, offset, size, _align, _reserved = struct.unpack_from(">IIQQII", data, 8 + entry * index)
+        else:
+            cpu, _sub, offset, size, _align = struct.unpack_from(">IIIII", data, 8 + entry * index)
+        if size < 32 or offset + size > len(data):
+            raise UnsupportedContainer(f"a universal binary whose architecture {index} lies outside the file")
+        if struct.unpack_from("<I", data, offset)[0] != MACHO_64:
+            raise UnsupportedContainer(f"a universal binary whose architecture {index} is not a 64-bit Mach-O")
+        offsets.append(offset)
+        if code is None and cpu == CPU_TYPE_ARM64:
+            code = offset
+    if code is None:
+        raise UnsupportedContainer("a universal binary with no arm64 architecture")
+    return code, offsets
 
 
 def guest_ranges(data: bytes, base: int) -> list[tuple[int, int]]:
@@ -339,15 +391,23 @@ def guest_ranges(data: bytes, base: int) -> list[tuple[int, int]]:
 
 
 def host_code(path: Path) -> tuple[bytes, int] | None:
-    """The bytes of one Mach-O file with the guest's sections blanked, and the
-    offset of its arm64 slice; None for a file that is not an arm64 Mach-O."""
+    """The bytes of one Mach-O file with the guest's sections of every slice
+    blanked, and the offset of the slice that is checked as the code; None for
+    a file that is not a Mach-O. Raises UnsupportedContainer for a file this
+    check cannot read as a whole."""
     data = path.read_bytes()
-    base = thin_offset(data[:4096])
-    if base is None:
+    found = mach_o_slices(data)
+    if found is None:
         return None
+    base, offsets = found
     buffer = bytearray(data)
-    for start, end in guest_ranges(data, base):
-        buffer[start:end] = bytes(end - start)
+    for offset in offsets:
+        try:
+            ranges = guest_ranges(data, offset)
+        except (struct.error, UnicodeDecodeError) as error:
+            raise UnsupportedContainer(f"a Mach-O whose load commands at {offset} cannot be read ({error})") from error
+        for start, end in ranges:
+            buffer[start:end] = bytes(end - start)
     return bytes(buffer), base
 
 
@@ -464,15 +524,25 @@ def test_support_links(path: Path) -> list[str]:
     return found
 
 
+def names_in_host_code(path: Path, names: tuple[bytes, ...]) -> list[bytes] | None:
+    """Which of `names` the host code of one Mach-O file carries (the guest's
+    sections of every slice, and a debug map's paths, are not host code); None
+    for a file that is no Mach-O. scripts/check-host-name.py asks this of the
+    packaged frameworks."""
+    code = host_code(path)
+    if code is None:
+        return None
+    data, base = code
+    data = without_debug_map(data, base, keep=SYMBOL_STABS)
+    return [name for name in names if name in data]
+
+
 def simulator_only_settings(path: Path) -> list[str]:
     """The settings of the Simulator's runtimes whose names the code of one
     Mach-O file carries."""
-    code = host_code(path)
-    if code is None:
-        return []
-    data, base = code
-    data = without_debug_map(data, base, keep=SYMBOL_STABS)
-    return [f"carries {name.decode()}, which only a Simulator runtime reads" for name in SIMULATOR_ONLY_SETTINGS if name in data]
+    return [
+        f"carries {name.decode()}, which only a Simulator runtime reads"
+        for name in names_in_host_code(path, SIMULATOR_ONLY_SETTINGS) or []]
 
 
 def executables_of(bundle: Path) -> list[Path]:
@@ -528,11 +598,16 @@ def main() -> int:
     problems = [f"{app.name}: {problem}" for problem in follow_x_problems(info) + feedback_problems(info) + update_problems(info)]
     for binary in executables(app):
         name = binary.relative_to(app)
-        # The application's own executable is stripped when Xcode archives it.
-        problems.extend(
-            f"{name}: {trace}" for trace in build_host_traces(binary, debug_map=binary.parent != app))
-        problems.extend(f"{name}: {link}" for link in test_support_links(binary))
-        problems.extend(f"{name}: {setting}" for setting in simulator_only_settings(binary))
+        try:
+            # The application's own executable is stripped when Xcode archives it.
+            problems.extend(
+                f"{name}: {trace}" for trace in build_host_traces(binary, debug_map=binary.parent != app))
+            problems.extend(f"{name}: {link}" for link in test_support_links(binary))
+            problems.extend(f"{name}: {setting}" for setting in simulator_only_settings(binary))
+        except UnsupportedContainer as error:
+            problems.append(f"{name}: is {error}, which this check does not read")
+        except (OSError, struct.error) as error:
+            problems.append(f"{name}: cannot be read ({getattr(error, 'strerror', None) or error})")
     problems.extend(
         f"{path}: a test bundle or test framework; archive the application without its tests"
         for path in test_support(app))
