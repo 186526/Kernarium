@@ -166,7 +166,12 @@ alone (SIGTERM, or the job manager's stop) leaves a serving host running.
 A watch that stops turning is no watch. Its loop stamps `turn_at` in
 watch.json at least every 10 s, also through the waits of a replacement; a step
 that is bounded and long (the device's report preflight, ending a host) says in
-`quiet_until` how long it may be quiet. A running watch whose stamp is more than
+`quiet_until` how long it may be quiet. Each of these times has a monotonic
+companion (`turn_mono`, `quiet_mono`, `host_mono`) that a command and `status`
+judge by whenever it is not later than the monotonic clock now (the clock is
+shared by the processes of a boot and stops in sleep; a larger stamp is of
+another boot and wall time judges): a sleep of the Mac or a step of its clock is
+not a stuck watch or a silent host. A running watch whose stamp is more than
 120 s older than that is stuck: `status` shows `stuck` with a sentence and the
 age, and a command goes to the host without waiting for it (one line says so).
 A `watch` process for the device that holds no lock a minute after it started
@@ -183,8 +188,13 @@ that serves and starts and stops nothing); the fourth stuck loop within an hour
 ends it with status 9. SIGTERM, SIGINT and SIGHUP set the watch's stop from a
 thread that reads them from a pipe, never inside a handler (a handler that sets
 the Event can deadlock on the lock `Event.wait` holds), and a watch told to end
-whose loop does not turn for 60 s exits. SIGUSR1 writes the stacks of a
-running watch to its log. What the watch opens in its state directory it opens
+whose loop does not turn for 60 s from the request (a quiet step does not hold
+it off) exits. The watchdog's own steps (the log, the stacks, the record, what
+is released before a start) each run in a helper left behind after 10 s, and a
+request to end that arrives before the start ends the watch instead; a watch
+told to end is gone within WATCH_STOP_BOUND, which is what the job's ExitTimeOut
+and `stop --force` wait for. SIGUSR1 writes the stacks of a running watch to
+its log. What the watch opens in its state directory it opens
 without waiting for a FIFO or following a link; a volume that stalls is the
 watchdog's.
 
@@ -194,8 +204,10 @@ serves. Every reply a command gets is recorded (answered.json: the time and the
 host). The watch sends `ping` to the host it follows when no command was
 answered for 10 minutes, nothing is in flight, no command runs on the host and
 its heartbeat can be read; the ping does not go through the watch's gate, waits
-60 s, and asks the host to do nothing (no application and no UI is touched; the
-cost is two copies through devicectl). Two pings in a row that a beating host
+60 s from when it is in the host's inbox, and asks the host to do nothing (no
+application and no UI is touched; the cost is two copies through devicectl). It
+must be on its way within 30 s (the read of the host's state and the copy
+together): a ping that is not is not sent, and says nothing of the host. Two pings in a row that a beating host
 did not answer, while no other command was, make it hung, which is replaced as
 a host that ran one command too long is; a ping that could not be copied into
 the container says nothing of the host. `status` has `last_answer_age_s`, and a
@@ -218,6 +230,7 @@ import contextlib
 import errno
 import faulthandler
 import fcntl
+import io
 import json
 import os
 import pathlib
@@ -345,6 +358,12 @@ WATCH_END_QUIET = 300
 # How long the watchdog waits for its own write of the watch's record: one that
 # does not return in this time is left behind.
 WATCH_DOG_WRITE_WAIT = 10
+# What a watch told to end may take from the signal to its exit when its loop
+# does not end it: the grace, the watchdog's poll, and its two bounded steps
+# (the report and the record). The job's ExitTimeOut and the wait of
+# `stop --force` (WATCH_END_WAIT) are at least this, so that launchd does not
+# kill a watch that is leaving.
+WATCH_STOP_BOUND = WATCH_STOP_GRACE + WATCH_DOG_POLL + 2 * WATCH_DOG_WRITE_WAIT
 # A host that beats is asked `ping` when no command was answered for
 # WATCH_PING_EVERY, nothing is in flight, and no command runs on it: the ping
 # waits WATCH_PING_WAIT for its answer, its reads included. A ping
@@ -354,6 +373,10 @@ WATCH_DOG_WRITE_WAIT = 10
 # answered for two asks and a wait: see answer_window().
 WATCH_PING_EVERY = 600
 WATCH_PING_WAIT = 60
+# The ping's own preparation (the read of the heartbeat, its file in the
+# container, the copy) takes at most this together; a ping not on its way by
+# then is not sent, and says nothing of the host.
+WATCH_PING_SETUP = 30
 WATCH_PING_RETRY = 30
 WATCH_PING_FAILURES = 2
 # Set in the environment of a watch that started itself again: the times of the
@@ -576,11 +599,24 @@ _opening = {}
 def opening(path):
     """Says, while it lasts, which file this thread is opening or reading."""
     ident = threading.get_ident()
+    before = _opening.get(ident)
     _opening[ident] = (os.fspath(path), time.monotonic())
     try:
         yield
     finally:
-        _opening.pop(ident, None)
+        if before is None:
+            _opening.pop(ident, None)
+        else:
+            _opening[ident] = before
+
+
+@contextlib.contextmanager
+def open_logged(path, mode):
+    """`open(path, mode)` as a context, naming the path while it opens."""
+    with opening(path):
+        handle = open(path, mode)
+    with handle:
+        yield handle
 
 
 def opening_text(now=None):
@@ -596,8 +632,9 @@ def open_regular(path, flags=os.O_RDONLY, mode=0o666):
     without end, and a link could lead to one: the open is non-blocking and
     follows no link, and what it opened must be a regular file. A volume that
     stalls blocks any open; that is the watchdog's."""
-    descriptor = os.open(
-        path, flags | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC, mode)
+    with opening(path):
+        descriptor = os.open(
+            path, flags | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC, mode)
     try:
         if not stat.S_ISREG(os.fstat(descriptor).st_mode):
             raise OSError(errno.EINVAL, "not a regular file", os.fspath(path))
@@ -743,11 +780,13 @@ def local_record(options):
     return read_json(state_dir(options) / "host.json")
 
 
-def process_table():
-    """Every process as (pid, pgid, stat, command); None when `ps` fails."""
+def process_table(own_user=False):
+    """Every process (only this user's with `own_user`) as (pid, pgid, stat,
+    command); None when `ps` fails."""
     try:
         done = subprocess.run(
-            ["ps", "-ax", "-o", "pid=,pgid=,stat=,command="],
+            ["ps", *(["-U", str(os.getuid())] if own_user else ["-ax"]),
+             "-o", "pid=,pgid=,stat=,command="],
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL, text=True, errors="replace", timeout=30)
     except (OSError, subprocess.TimeoutExpired):
@@ -1139,11 +1178,26 @@ class WatchRecord:
     """`watch.json` in the state directory: what `status` and a later `watch`
     read."""
 
-    def __init__(self, options):
+    def __init__(self, options, clock=None):
         self.path = state_dir(options) / "watch.json"
         self.data = read_watch_record(options)
+        self.clock = clock or CLOCK
 
     def update(self, **fields):
+        """Writes the fields. Each of the times a command or `status` judges
+        a watch by is written with its monotonic companion (`turn_mono`,
+        `quiet_mono`, `host_mono`): wall time steps and jumps over a sleep of
+        the Mac, and the monotonic clock, which every process of a boot
+        shares, does neither."""
+        mono = self.clock.monotonic()
+        if "turn_at" in fields:
+            fields.setdefault("turn_mono", mono)
+        if "quiet_until" in fields:
+            until = fields["quiet_until"]
+            fields.setdefault("quiet_mono", mono + until - fields.get(
+                "turn_at", self.clock.time()) if until else 0)
+        if "host_at" in fields:
+            fields.setdefault("host_mono", mono)
         if fields.get("state", self.data.get("state")) != self.data.get("state"):
             fields["since"] = time.time()
         self.data.update(fields, updated=time.time())
@@ -1196,7 +1250,7 @@ def watch_summary(options):
     pid = watcher_pid(options)
     record = read_watch_record(options)
     summary = {"running": pid is not None}
-    if pid:
+    if pid is not None:
         summary["pid"] = pid
     else:
         late = [item for item in starting_watches(options)
@@ -1224,11 +1278,12 @@ def watch_summary(options):
         if record.get("since"):
             summary["since"] = time.strftime(
                 "%Y-%m-%d %H:%M:%S", time.localtime(record["since"]))
-    if pid and state in ACTIVE_STATES:
-        now = time.time()
-        if isinstance(record.get("turn_at"), (int, float)):
-            summary["turn_age_s"] = round(now - record["turn_at"], 1)
-        stuck = watch_stuck(record, now)
+    if pid is not None and state in ACTIVE_STATES:
+        now, mono = time.time(), time.monotonic()
+        turned = stamp_age(record, "turn_at", "turn_mono", now, mono)
+        if turned is not None:
+            summary["turn_age_s"] = round(turned, 1)
+        stuck = watch_stuck(record, now, mono)
         if stuck is not None:
             summary["stuck"] = (
                 f"the watch's loop has not turned for {stuck:.0f} s (it turns "
@@ -1249,25 +1304,47 @@ def default_state_dir():
                           str(CHECKOUT / ".build/kernarium-automation"))
 
 
+def state_key(path):
+    """A state directory as a path that two spellings of it share."""
+    return os.path.realpath(os.path.expanduser(str(path)))
+
+
+def process_options(command):
+    """The options of a process that runs this script, read from its command
+    line as `ps` lists it (split on blanks: a path with a blank is not
+    found), or None when it is not one. The interpreter is the first word
+    (python, then its flags or a wrapper script, then this script), so a shell
+    that holds the command line as an argument is not one either."""
+    words = command.split()
+    names = [os.path.basename(word) for word in words]
+    if SCRIPT.name not in names or not names[0].startswith("python"):
+        return None
+    at = names.index(SCRIPT.name)
+    if any(not (word.startswith("-") or word.endswith(".py")) for word in words[1:at]):
+        return None
+    try:
+        with contextlib.redirect_stderr(io.StringIO()):
+            return parse(words[at + 1:])
+    except SystemExit:
+        return None
+
+
 def starting_watches(options):
-    """The processes running `watch` for this device and state directory that
-    hold no lock, as [{"pid", "age_s"}], oldest first: a watch that cannot
-    take its lock leaves no file anywhere, only a process. Best effort: the
-    process table's command line, split on blanks."""
+    """The processes of this user running `watch` for this device and state
+    directory that hold no lock, as [{"pid", "age_s"}], oldest first: a watch
+    that cannot take its lock leaves no file anywhere, only a process. The
+    command line is parsed with this script's own parser, so `--flag=value`
+    and the other spellings of a path are the same watch."""
     holder = watcher_pid(options)
-    wanted = os.path.expanduser(str(options.state_dir))
+    wanted = state_key(options.state_dir)
     found = []
-    for pid, _group, stat, command in process_table() or []:
-        words = command.split()
-        if (stat.startswith("Z") or pid in (os.getpid(), holder)
-                or "watch" not in words
-                or not any(word.endswith(SCRIPT.name) for word in words)):
+    for pid, _group, stat, command in process_table(own_user=True) or []:
+        if stat.startswith("Z") or pid in (os.getpid(), holder):
             continue
-        values = {words[i]: words[i + 1] for i in range(len(words) - 1)
-                  if words[i] in ("--device", "--state-dir")}
-        if (values.get("--device") != options.device
-                or os.path.expanduser(
-                    values.get("--state-dir", default_state_dir())) != wanted):
+        theirs = process_options(command)
+        if (theirs is None or theirs.command != "watch"
+                or theirs.device != options.device
+                or state_key(theirs.state_dir) != wanted):
             continue
         instance = process_instance(pid)
         try:
@@ -1284,16 +1361,39 @@ def calendar_start(lstart):
     return time.mktime(time.strptime(lstart.strip(), "%a %b %d %H:%M:%S %Y"))
 
 
-def watch_stuck(record, now):
+def number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def stamp_age(record, wall_key, mono_key, now, mono=None):
+    """Seconds since a time the watch stamped in its record, or None when it
+    did not. Judged on the monotonic stamp whenever that is usable (given,
+    and not later than the monotonic clock now: after a reboot the stamp of
+    an earlier boot is larger than the clock, and cannot belong to a watch
+    that runs), else on wall time."""
+    stamped = record.get(mono_key)
+    if mono is not None and number(stamped) and stamped <= mono:
+        return mono - stamped
+    when = record.get(wall_key)
+    return now - when if number(when) else None
+
+
+def watch_stuck(record, now, mono=None):
     """For how long a running watch's loop has been quiet beyond what it said
-    it would be, when that is more than WATCH_STUCK_AGE; else None. A record
-    with no stamp is a watch of an older script, which is not judged."""
+    it would be, when that is more than WATCH_STUCK_AGE; else None. Judged on
+    the monotonic stamps (see `stamp_age`): a sleep of the Mac or a step of
+    its clock is not a stuck watch. A record with no stamp is a watch of an
+    older script, which is not judged."""
+    turn_m = record.get("turn_mono")
+    if mono is not None and number(turn_m) and turn_m <= mono:
+        quiet = record.get("quiet_mono")
+        age = mono - max(turn_m, quiet if number(quiet) else 0)
+        return age if age > WATCH_STUCK_AGE else None
     turn = record.get("turn_at")
-    if not isinstance(turn, (int, float)):
+    if not number(turn):
         return None
     quiet = record.get("quiet_until")
-    quiet = quiet if isinstance(quiet, (int, float)) else 0
-    age = now - max(turn, quiet)
+    age = now - max(turn, quiet if number(quiet) else 0)
     return age if age > WATCH_STUCK_AGE else None
 
 
@@ -1301,27 +1401,39 @@ def answered_path(options):
     return state_path(options) / "answered.json"
 
 
-def record_answer(options, nonce, now=None):
+def record_answer(options, nonce, now=None, mono=None):
     """A host answered a command: the one proof that it serves, which its
-    heartbeat (written from a queue of its own) is not. The time and the host
-    the command was sent to; a command never fails for want of the record."""
+    heartbeat (written from a queue of its own) is not. The time (wall and
+    monotonic) and the host the command was sent to; a command never fails
+    for want of the record, and an answer of a host not known is not one."""
+    if not nonce:
+        return
     try:
-        write_json(state_dir(options) / "answered.json",
-                   {"time": time.time() if now is None else now, "nonce": nonce})
+        write_json(state_dir(options) / "answered.json", {
+            "time": time.time() if now is None else now,
+            "mono": time.monotonic() if mono is None else mono,
+            "nonce": nonce})
     except OSError:
         pass
 
 
-def answer_age(options, nonce, now):
-    """Seconds since the host `nonce` last answered a command, or None when
-    none is on record (the answer of another host says nothing of this
-    one)."""
+def answer_time(options, nonce):
+    """The wall time at which the host `nonce` last answered a command, or
+    None when none is on record (the answer of another host says nothing of
+    this one)."""
     answer = read_json(answered_path(options))
     when = answer.get("time")
-    if (not nonce or answer.get("nonce") != nonce
-            or not isinstance(when, (int, float))):
+    if not nonce or answer.get("nonce") != nonce or not number(when):
         return None
-    return now - when
+    return when
+
+
+def answer_age(options, nonce, now, mono=None):
+    """Seconds since the host `nonce` last answered a command (monotonic when
+    that is usable: see `stamp_age`), or None when none is on record."""
+    if answer_time(options, nonce) is None:
+        return None
+    return stamp_age(read_json(answered_path(options)), "time", "mono", now, mono)
 
 
 def live_senders(options):
@@ -1341,19 +1453,24 @@ def answer_window():
     return 2 * WATCH_PING_EVERY + 60
 
 
-def unanswered_reason(options, state, answered, now):
+def unanswered_reason(options, state, answered, now, mono=None):
     """Why a host whose heartbeat is fresh does not serve, when a watch that
     asks it follows it and no command was answered in the answer window and
-    none is in flight; else None. The window runs from the later of the last
-    answer and the time the watch began to follow the host."""
+    none is in flight and none runs on the host (a command that runs long is
+    the busy limit's to judge, and the watch asks nothing then); else None.
+    The window runs from the later of the last answer and the time the watch
+    began to follow the host, on the monotonic clock (see `stamp_age`): the
+    watch counts its own wait that way, and a sleep of the Mac is no
+    silence."""
     record = read_watch_record(options)
     nonce = state.get("nonce")
     if (watcher_pid(options) is None or record.get("state") not in ACTIVE_STATES
-            or not nonce or record.get("host") != nonce
-            or not isinstance(record.get("host_at"), (int, float))):
+            or not nonce or record.get("host") != nonce or state.get("command")):
         return None
-    silent = now - record["host_at"] if answered is None else min(
-        answered, now - record["host_at"])
+    followed = stamp_age(record, "host_at", "host_mono", now, mono)
+    if followed is None:
+        return None
+    silent = followed if answered is None else min(answered, followed)
     if silent <= answer_window() or live_senders(options):
         return None
     return (f"the host's heartbeat advances, but no command was answered for "
@@ -1384,7 +1501,7 @@ def wait_for_replacement(options, clock=None):
             if clock.monotonic() >= deadline:
                 raise NoHost(f"the host was still being replaced after "
                              f"{WATCH_COMMAND_WAIT} s")
-            stuck = watch_stuck(record, clock.time())
+            stuck = watch_stuck(record, clock.time(), clock.monotonic())
             if stuck is not None:
                 # A watch that stopped turning is no watch: nothing is
                 # replacing a host while the command waits for it.
@@ -1448,29 +1565,44 @@ def inflight_limit(options, command):
 
 
 def send(options, command, timeout, clock=None, *, gate=True, cancelled=None,
-         tick=None, slack=30):
+         tick=None, slack=30, setup=None):
     """Sends one command and waits at most `timeout` s for its result.
 
     A command already sent to a host that ends is not repeated for the
     replacement: it may have run, and the replacement clears its inbox, so
     the sender is told the host is gone (status 3), as for any dead host.
 
-    Every reply is recorded as the host's answer (see `record_answer`). The
-    whole call, its reads included, ends `slack` s after the wait. The
-    watch's own ping is not gated by the watch (`gate=False`, `slack=0`); it
-    ends when `cancelled()` says so and calls `tick()` as it waits."""
+    The wait starts when the command is in the host's inbox, not before: what
+    it takes to get it there (the read of the host's state, the copy) is not
+    the host's time. Every reply is recorded as the host's answer (see
+    `record_answer`). The whole call, its reads included, ends `slack` s
+    after the wait. The watch's own ping is not gated by the watch
+    (`gate=False`, `slack=0`); it ends when `cancelled()` says so, calls
+    `tick()` as it waits, and must be on its way within `setup` s, its calls
+    to the device included, and the host's state readable: otherwise it is
+    not sent (PushFailed, which says nothing of the host)."""
     clock = clock or CLOCK
     if gate:
         wait_for_replacement(options, clock)
     ident = f"{time.time_ns():020d}-{uuid.uuid4().hex[:8]}"
     command = dict(command, bundle=command.get("bundle") or options.bundle)
-    deadline = clock.monotonic() + timeout + slack
+    began = clock.monotonic()
 
-    def remaining():
-        return max(1, min(60, deadline - clock.monotonic()))
+    def prepared():
+        """The time left to get the command to the host, one call's worth at
+        most: what remains of `setup` for the watch's ping, of the command's
+        own wait and slack for any other (never less than a second, so a
+        call is always made)."""
+        spent = clock.monotonic() - began
+        if setup is None:
+            return max(1, min(60, timeout + slack - spent))
+        return min(60, setup - spent)
 
-    sent_to = host_state(options, remaining())
+    sent_to = host_state(options, max(1, prepared()))
     host = sent_to.get("nonce") if sent_to else None
+    if setup is not None and not host:
+        raise PushFailed(f"{command['op']} was not sent: the host's state "
+                         "cannot be read")
     with Inflight(options, ident, timeout + slack), \
             tempfile.TemporaryDirectory() as scratch:
         scratch = pathlib.Path(scratch)
@@ -1478,7 +1610,17 @@ def send(options, command, timeout, clock=None, *, gate=True, cancelled=None,
         marker = scratch / f"{ident}.ready"
         body.write_text(json.dumps(command))
         marker.write_text("")
-        push(options, [body, marker], f"{CHANNEL}/inbox")
+        left = prepared()
+        if left <= 0 or (cancelled is not None and cancelled()):
+            raise PushFailed(f"{command['op']} was not sent: " + (
+                "it was cancelled" if left > 0 else
+                f"it was not on its way within {setup} s"))
+        push(options, [body, marker], f"{CHANNEL}/inbox", left)
+        deadline = clock.monotonic() + timeout + slack
+
+        def remaining():
+            return max(1, min(60, deadline - clock.monotonic()))
+
         result = scratch / "result.json"
         next_check = clock.monotonic() + SEND_LIVENESS_EVERY
         while clock.monotonic() < deadline:
@@ -1488,7 +1630,7 @@ def send(options, command, timeout, clock=None, *, gate=True, cancelled=None,
                 tick()
             if pull(options, f"{CHANNEL}/outbox/{ident}.json", result, remaining()):
                 reply = json.loads(read_file(result))
-                record_answer(options, host, clock.time())
+                record_answer(options, host, clock.time(), clock.monotonic())
                 if "file" in reply:
                     attachment = scratch / reply["file"]
                     if not pull(options, f"{CHANNEL}/outbox/{reply['file']}", attachment, 120):
@@ -1517,12 +1659,12 @@ def command_status(options):
     state = host_state(options)
     reason = liveness(state)
     record = local_record(options)
-    now = time.time()
-    answered = answer_age(options, state.get("nonce") if state else None, now)
+    now, mono = time.time(), time.monotonic()
+    answered = answer_age(options, state.get("nonce") if state else None, now, mono)
     if reason is None:
         # A heartbeat is written from a queue of the host's own: only a
         # command it answered shows that it serves.
-        reason = unanswered_reason(options, state, answered, now)
+        reason = unanswered_reason(options, state, answered, now, mono)
     summary = {"serving": reason is None}
     if reason is not None:
         summary["reason"] = reason
@@ -1914,7 +2056,7 @@ def launch_host(options, cancelled=None, guard=None, record=None, locked=False,
                 except OSError:
                     pass
         write_json(directory / "host.json", host)
-        with open(log_path, "w") as output:
+        with open_logged(log_path, "w") as output:
             supervisor = subprocess.Popen(
                 [sys.executable, str(SCRIPT), "--device", options.device,
                  "--runner", options.runner, "--state-dir", options.state_dir,
@@ -2559,12 +2701,17 @@ class Pinger:
         # the Mac does not make a ping due.
         self.base = None
 
-    def reset(self):
-        """The host answered, or the verdict about it did not stand: the
-        wait for the next ping starts again."""
+    def clear(self):
+        """What was held against the host is not: a command was answered
+        since."""
         self.failures = 0
         self.first_asked = None
         self.pending = None
+
+    def reset(self):
+        """The host answered, or the verdict about it did not stand: the
+        wait for the next ping starts again."""
+        self.clear()
         self.base = self.watch.clock.monotonic()
 
     def step(self):
@@ -2598,20 +2745,22 @@ class Pinger:
             return False
         if self.asked is not None and now - self.asked < WATCH_PING_RETRY:
             return False
-        age = answer_age(watch.options, observer.nonce, clock.time())
+        age = answer_age(watch.options, observer.nonce, clock.time(), clock.monotonic())
         if age is not None and age < WATCH_PING_EVERY:
+            # Any command answered since a failed ping shows that the host
+            # serves: one missed ping hours ago is not half a verdict.
+            self.clear()
             return False
         return not live_senders(watch.options)
 
     def ask(self, observer):
         watch = self.watch
         clock = watch.clock
-        self.asked = clock.monotonic()
         asked, nonce, beat = clock.time(), observer.nonce, observer.beat
         try:
             send(watch.options, {"op": "ping"}, WATCH_PING_WAIT, clock,
                  gate=False, cancelled=watch.stop.is_set, tick=watch.turn,
-                 slack=0)
+                 slack=0, setup=WATCH_PING_SETUP)
         except NoAnswer as error:
             watch.say(f"the host did not answer a ping: {error}")
             self.pending = (nonce, beat, asked, clock.monotonic())
@@ -2619,6 +2768,10 @@ class Pinger:
             watch.say(f"a ping says nothing of the host: {error}")
         else:
             self.reset()
+        finally:
+            # The wait for the retry runs from the end of this ping, not from
+            # its start: a slow one is not a reason to ask again at once.
+            self.asked = clock.monotonic()
         # A long turn is no late one.
         watch.cadence.reset()
 
@@ -2636,8 +2789,8 @@ class Pinger:
                 or observer.beat is None or observer.beat == beat
                 or state.get("command") or live_senders(watch.options)):
             return None
-        age = answer_age(watch.options, nonce, watch.clock.time())
-        if age is not None and watch.clock.time() - age >= asked:
+        answered = answer_time(watch.options, nonce)
+        if answered is not None and answered >= asked:
             # Some command was answered since: the host serves.
             self.reset()
             return None
@@ -2668,7 +2821,7 @@ class Watch:
         self.options = options
         self.stop = stop or threading.Event()
         self.clock = clock
-        self.record = WatchRecord(options)
+        self.record = WatchRecord(options, clock)
         self.latch = ApprovalLatch(options)
         self.observer = None
         self.adopted = False
@@ -2746,8 +2899,12 @@ class Watch:
         self.reconcile_last_launch()
         self.observer = HostObserver(self.options, None, None, clock=self.clock,
                                      on_progress=self.progress)
+        # A start again keeps the pid and the start time: what an earlier
+        # image's senders left would look alive for ever.
+        forget_own_senders(self.options)
         while not self.stop.is_set():
             self.turn()
+            self.settle_record()
             late = self.cadence.turn()
             if late:
                 self.say(late)
@@ -2775,6 +2932,14 @@ class Watch:
             elif code is not None:
                 return code
         return self.stopped()
+
+    def settle_record(self):
+        """At the top of a turn no replacement is running: a record that still
+        says `restarting` (one whose verdict did not stand, so that the watch
+        looked again) is a host the watch follows. Whatever else is wrong with
+        it, a command waits for a replacement only while one runs."""
+        if self.adopted and self.record.data.get("state") == RESTARTING:
+            self.record.update(state=WATCHING, detail="")
 
     def watch_blind(self):
         """Says so when the heartbeat cannot be read, and ends the watch, with
@@ -2900,8 +3065,8 @@ class Watch:
                 return "a command runs on the host now"
             if live_senders(options):
                 return "a command is in flight to the host"
-            age = answer_age(options, verdict["nonce"], self.clock.time())
-            if age is not None and self.clock.time() - age >= verdict["asked"]:
+            answered = answer_time(options, verdict["nonce"])
+            if answered is not None and answered >= verdict["asked"]:
                 return "the host answered a command since"
         elif verdict.get("hung"):
             if state.get("command") != verdict["command"]:
@@ -3459,6 +3624,10 @@ def launchd_job(options, label):
         "LimitLoadToSessionType": "Aqua",
         "ProcessType": "Interactive",
         "LegacyTimers": True,
+        # A watch that is told to end and cannot end by itself leaves within
+        # WATCH_STOP_BOUND (which `stop --force` also waits for): launchd
+        # must not kill it before that.
+        "ExitTimeOut": WATCH_END_WAIT,
         "StandardOutPath": log_path,
         "StandardErrorPath": log_path,
     }
@@ -3473,7 +3642,7 @@ def detach_watch(options):
     arguments = [word for word in options.argv if word != "--detach"]
     directory = state_dir(options)
     log_path = directory / f"watch-{time.strftime('%Y%m%d-%H%M%S')}.log"
-    with open(log_path, "ab") as output:
+    with open_logged(log_path, "ab") as output:
         child = subprocess.Popen(
             [sys.executable, str(SCRIPT), *arguments], stdin=subprocess.DEVNULL,
             stdout=output, stderr=subprocess.STDOUT, start_new_session=True)
@@ -3526,6 +3695,23 @@ def release_awake(holder):
         pass
 
 
+def forget_own_senders(options):
+    """Removes what senders of this very process (pid and start time) left in
+    inflight/: the files of a watch that started itself again, whose pid and
+    start time did not change."""
+    directory = inflight_directory(options)
+    try:
+        names = os.listdir(directory)
+    except OSError:
+        return
+    for name in names:
+        if read_json(directory / name).get("pid") == os.getpid():
+            try:
+                (directory / name).unlink()
+            except OSError:
+                pass
+
+
 def recent_reexecs(now):
     """The times at which this watch, or the watches it was started again
     from, started themselves again in the last WATCH_REEXEC_WINDOW (the
@@ -3559,8 +3745,8 @@ class Watchdog(threading.Thread):
     works with the loop blocked in a system call, which no handler in the loop
     can. Every `poll` s it asks the loop's stamp how long the loop has been
     idle: `limit` s idle is `fire("stuck", idle)`; once the watch was told to
-    end, `grace` s idle is `fire("stop", idle)`. What `fire` does is the
-    watch's to say."""
+    end, `grace` s from the request is `fire("stop", waited)`. What `fire`
+    does is the watch's to say."""
 
     def __init__(self, stamp, stop, fire, poll=None, limit=None, grace=None):
         super().__init__(name="watch-watchdog", daemon=True)
@@ -3571,13 +3757,22 @@ class Watchdog(threading.Thread):
         self.limit = WATCH_LOOP_STUCK if limit is None else limit
         self.grace = WATCH_STOP_GRACE if grace is None else grace
         self.done = threading.Event()
+        self.stop_seen = None
 
     def verdict(self):
-        """("stuck" or "stop", idle) when the loop must be acted on, else
-        None."""
-        idle = self.stamp.idle()
+        """("stuck" or "stop", seconds) when the loop must be acted on, else
+        None. A watch told to end has the grace from the first poll that saw
+        the request, or from the loop's last turn if that is later, however
+        long the loop said it would be quiet: a step that takes an hour does
+        not hold off an end that launchd gives a minute."""
+        clock = self.stamp.clock
         if self.stop.is_set():
-            return ("stop", idle) if idle >= self.grace else None
+            now = clock.monotonic()
+            if self.stop_seen is None:
+                self.stop_seen = now
+            waited = now - max(self.stop_seen, self.stamp.at)
+            return ("stop", waited) if waited >= self.grace else None
+        idle = self.stamp.idle()
         return ("stuck", idle) if idle >= self.limit else None
 
     def run(self):
@@ -3600,24 +3795,31 @@ class Restarter:
     as any watch does, starting and stopping nothing), or, after
     WATCH_MAX_REEXECS starts in WATCH_REEXEC_WINDOW, or when it was told to
     end, ends instead. Nothing it does waits on the state directory, whose
-    files may be what the loop is stuck on: the record is written by a helper
-    that is left behind when it does not return. A start that stalled before
-    the watch exists (taking the lock is the first file it opens) has no
-    `watch` and no record: the lock is what makes a record the watch's."""
+    files (the log among them) may be what the loop is stuck on: the report,
+    the record, the senders' files and what is released before the start each
+    run in a helper that is left behind when it does not return in
+    WATCH_DOG_WRITE_WAIT, and the log is not tried again after one that did
+    not. A request to end that arrives meanwhile ends the watch instead of
+    starting it again. A start that stalled before the watch exists (taking
+    the lock is the first file it opens) has no `watch` and no record: the
+    lock is what makes a record the watch's."""
 
     def __init__(self, options, watch, before_exec=None, execute=None,
-                 leave=None, clock=CLOCK):
+                 leave=None, clock=CLOCK, stop=None):
         self.options = options
         self.watch = watch
         self.before_exec = before_exec
         self.execute = os.execve if execute is None else execute
         self.leave = os._exit if leave is None else leave
         self.clock = clock
+        self.stop = stop
+        self.silent = False
 
     @staticmethod
-    def bounded(work):
+    def bounded(work, wait=None):
         """Runs `work` in a helper that is left behind when it does not return
-        within WATCH_DOG_WRITE_WAIT: what it touches may be what is stuck."""
+        within `wait` (WATCH_DOG_WRITE_WAIT): what it touches may be what is
+        stuck. True when it returned."""
         def guarded():
             try:
                 work()
@@ -3625,7 +3827,14 @@ class Restarter:
                 pass
         helper = threading.Thread(target=guarded, daemon=True)
         helper.start()
-        helper.join(WATCH_DOG_WRITE_WAIT)
+        helper.join(WATCH_DOG_WRITE_WAIT if wait is None else wait)
+        return not helper.is_alive()
+
+    def stopping(self):
+        event = self.stop
+        if event is None and self.watch is not None:
+            event = self.watch.stop
+        return event is not None and event.is_set()
 
     def write(self, **fields):
         if self.watch is not None:
@@ -3634,37 +3843,46 @@ class Restarter:
     def forget_senders(self):
         """A start again keeps the pid and the start time of this process, so
         what its senders left in inflight/ would look alive for ever."""
-        if self.watch is None:  # it has sent nothing yet
-            return
-
-        def work():
-            directory = inflight_directory(self.options)
-            for name in os.listdir(directory):
-                if read_json(directory / name).get("pid") == os.getpid():
-                    (directory / name).unlink()
-        self.bounded(work)
+        if self.watch is not None:  # a start that stalled has sent nothing
+            self.bounded(lambda: forget_own_senders(self.options))
 
     def say(self, message):
-        log(f"watch {time.strftime('%H:%M:%S')}: {message}")
+        if self.silent:
+            return
+        if not self.bounded(
+                lambda: log(f"watch {time.strftime('%H:%M:%S')}: {message}")):
+            self.silent = True
+
+    def report(self, idle, kind):
+        """The notice, the file being opened and the stacks, to the log, in
+        one bounded step."""
+        opened = opening_text()
+        where = ("the loop has not turned" if self.watch is not None
+                 else "the start of the watch has not finished")
+
+        def work():
+            log(f"watch {time.strftime('%H:%M:%S')}: {where} for {idle:.0f} s"
+                + (" and the watch was told to end" if kind == "stop" else "")
+                + "; the stacks of all threads follow")
+            if opened:
+                log(f"watch {time.strftime('%H:%M:%S')}: files being opened or "
+                    f"read: {opened}")
+            dump_stacks()
+            sys.stderr.flush()
+        if not self.bounded(work):
+            self.silent = True
+
+    def end(self, now, idle, detail):
+        self.say("ending now")
+        self.write(state=STOPPED, last_stuck={
+            "time": now, "idle_s": round(idle), "action": "ended"}, detail=detail)
+        self.leave(0)
 
     def __call__(self, kind, idle):
         now = self.clock.time()
-        self.say(("the loop has not turned" if self.watch is not None
-                  else "the start of the watch has not finished")
-                 + f" for {idle:.0f} s"
-                 + (" and the watch was told to end" if kind == "stop" else "")
-                 + "; the stacks of all threads follow")
-        opened = opening_text()
-        if opened:
-            self.say(f"files being opened or read: {opened}")
-        dump_stacks()
-        sys.stderr.flush()
+        self.report(idle, kind)
         if kind == "stop":
-            self.say("ending now")
-            self.write(state=STOPPED, last_stuck={
-                "time": now, "idle_s": round(idle), "action": "ended"},
-                detail="ended on request, and its loop did not end it")
-            self.leave(0)
+            self.end(now, idle, "ended on request, and its loop did not end it")
             return
         recent = recent_reexecs(now)
         detail = (f"stuck: the loop did not turn for {idle:.0f} s; its stacks "
@@ -3687,12 +3905,12 @@ class Restarter:
             f"{when:.3f}" for when in [*recent, now])
         self.forget_senders()
         if self.before_exec is not None:
-            try:
-                self.before_exec()
-            except Exception:  # what it holds ends with the process anyway
-                pass
-        sys.stdout.flush()
-        sys.stderr.flush()
+            self.bounded(self.before_exec)
+        if self.stopping():
+            self.end(now, idle, "told to end while its loop did not turn, "
+                                "so it did not start again")
+            return
+        self.bounded(lambda: (sys.stdout.flush(), sys.stderr.flush()), 2)
         try:
             self.execute(sys.executable,
                          [sys.executable, str(SCRIPT), *self.options.argv],
@@ -3728,9 +3946,11 @@ class Interrupts:
         self.thread = threading.Thread(target=self.pump, name="watch-signals",
                                        daemon=True)
         self.thread.start()
+        # The descriptor first: a signal that arrives once the handler is
+        # the empty one must find the descriptor to write to.
+        self.wakeup = signal.set_wakeup_fd(self.write, warn_on_full_buffer=False)
         for number in self.SIGNALS:
             self.saved[number] = signal.signal(number, lambda *_: None)
-        self.wakeup = signal.set_wakeup_fd(self.write, warn_on_full_buffer=False)
 
     def pump(self):
         numbers = {int(number) for number in self.SIGNALS}
@@ -3745,9 +3965,9 @@ class Interrupts:
                 self.stop.set()
 
     def close(self):
-        signal.set_wakeup_fd(self.wakeup)
         for number, handler in self.saved.items():
             signal.signal(number, handler)
+        signal.set_wakeup_fd(self.wakeup)
         os.close(self.write)
         self.thread.join(5)
         os.close(self.read)
@@ -3786,7 +4006,7 @@ def command_watch(options, stop=None):
         interrupts.install()
         dumping = enable_stack_dump()
     alive = LoopStamp(CLOCK)
-    restarter = Restarter(options, None)
+    restarter = Restarter(options, None, stop=stop)
     watchdog = Watchdog(alive, stop, restarter)
     watchdog.start()
     lock = None
