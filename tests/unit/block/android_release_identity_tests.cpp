@@ -2,8 +2,12 @@
 
 /* What a release says it is, as a launch states it to the emulator: the
  * manifest's ID (the top-level one, whatever the nested objects hold), the
- * SHA-256 of the manifest's bytes and the layout's digest of the system
- * partition. Every value here is synthetic. */
+ * SHA-256 of the manifest's bytes, the layout's digest of the system
+ * partition and, for a staged unsigned proof, the digest of the manifest it
+ * was staged from. The shared table of manifests that the tools' reader of the
+ * same identity is tested against (tests/support/android/
+ * release_identity_cases.txt) is read here too. Every value here is
+ * synthetic. */
 
 #include "android_boot.hpp"
 #include "android_release_identity.hpp"
@@ -13,11 +17,15 @@
 #include <CommonCrypto/CommonDigest.h>
 
 #include <cstdio>
+#include <exception>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
+#include <vector>
 
 namespace {
 
@@ -56,6 +64,12 @@ void testTopLevelString()
 		"a string with an escape was read");
 	require(member("{\"k\": \"a\", \"k\": \"a\"}", "k") == std::nullopt,
 		"a repeated member was read");
+	require(member("{\"k\": 7, \"k\": \"a\"}", "k") == std::nullopt,
+		"a member repeated with a number first was read");
+	require(member("{\"k\": \"a\", \"k\": null}", "k") == std::nullopt,
+		"a member repeated with a null last was read");
+	require(member("{\"k\": \"a\", \"j\": 1, \"j\": 2}", "k") == "a",
+		"a repeated member that is not the wanted one was refused");
 	require(member("{\"k\": \"a\"} x", "k") == std::nullopt,
 		"text after the document was read past");
 	require(member("{\"k\": \"a\"", "k") == std::nullopt,
@@ -113,83 +127,186 @@ void testTopLevelObject()
 	require(object("{}", "o") == std::nullopt, "an empty object had a member");
 }
 
-/* An unsigned proof that staging completed names the manifest it was staged
- * from, which is the file an artifact is made from; no other manifest can
- * state one. */
+/* An unsigned proof that staging completed states the manifest it was staged
+ * from, which is the file an artifact of the proof as built is made from, and
+ * is also named by the staged file's own bytes; no other manifest can state
+ * one. (The table below has every manifest that says otherwise.) */
 void testStagedProofIdentity(const fs::path &directory, const android::Layout &layout)
 {
 	const std::string original = sha256Hex("the proof as built");
-	const auto staged = [&](std::string_view acceptance, std::string_view id,
-				std::string_view staging) {
-		return std::string{"{\"acceptance\": \""} + std::string{acceptance} +
-			"\", \"release_id\": \"" + std::string{id} +
-			"\", \"proof_staging\": " + std::string{staging} + "}\n";
-	};
-	const auto identity = [&](const std::string &manifest) {
-		write(directory / "release-manifest.json", manifest);
-		return android::readReleaseIdentity(directory, layout);
-	};
-	const std::string stating =
-		"{\"derived\": [], \"original_manifest_sha256\": \"" + original +
-		"\"}";
-
-	/* A staged proof is the manifest it was staged from. */
-	const auto proof = staged("unsigned-proof", "unsigned-proof-x1", stating);
-	auto result = identity(proof);
+	const std::string proof =
+		"{\"acceptance\": \"unsigned-proof\", \"release_id\": "
+		"\"unsigned-proof-x1\", \"proof_staging\": {\"derived\": [], "
+		"\"original_manifest_sha256\": \"" + original + "\"}}\n";
+	write(directory / "release-manifest.json", proof);
+	auto result = android::readReleaseIdentity(directory, layout);
 	require(result.has_value(), "a staged proof gave no identity");
 	require(result->id == "unsigned-proof-x1", "the proof's ID was not read");
-	require(result->manifestSha256 == original,
-		"a staged proof was not named by the manifest it was staged from");
-	require(result->manifestSha256 != sha256Hex(proof),
-		"a staged proof was named by its own bytes");
+	require(result->manifestSha256 == sha256Hex(proof),
+		"a staged proof was not named by its own bytes");
+	require(result->asBuiltManifestSha256 == original,
+		"a staged proof did not state the manifest it was staged from");
 
-	/* A proof as built, with no staging, is its own bytes. */
+	/* A proof as built, with no staging, is its own bytes alone. */
 	const std::string built =
 		"{\"acceptance\": \"unsigned-proof\", \"release_id\": "
 		"\"unsigned-proof-x1\"}\n";
-	result = identity(built);
-	require(result && result->manifestSha256 == sha256Hex(built),
-		"a proof as built was not named by its own bytes");
-
-	/* Nothing but a proof under a proof's ID can state another manifest. */
-	for (const auto &manifest : {
-		     staged("accepted", "unsigned-proof-x1", stating),
-		     staged("unsigned-proof", "r-test.1", stating),
-		     staged("unsigned-proof", "unsigned-proof", stating),
-		     staged("candidate", "r-test.2", stating)}) {
-		result = identity(manifest);
-		require(result && result->manifestSha256 == sha256Hex(manifest),
-			"a manifest that is not a proof's stated another manifest");
-	}
-
-	/* A statement that is not a digest is no identity, and one that is not
-	 * there is not read. */
-	for (const std::string_view bad : {
-		     "{\"original_manifest_sha256\": \"" "ABCDEF" "\"}",
-		     "{\"original_manifest_sha256\": \"\"}",
-		     "{\"original_manifest_sha256\": 7}"}) {
-		const auto manifest = staged("unsigned-proof", "unsigned-proof-x1", bad);
-		const auto got = identity(manifest);
-		/* A number or string that is no digest: a string is refused, a
-		 * number states nothing and the bytes name the proof. */
-		if (bad.find(": 7") != std::string_view::npos)
-			require(got && got->manifestSha256 == sha256Hex(manifest),
-				"a number was read as a digest");
-		else
-			require(!got, "a statement that is no digest gave an identity");
-	}
-	const auto upper = staged("unsigned-proof", "unsigned-proof-x1",
-		"{\"original_manifest_sha256\": \"" +
-			std::string(64, 'A') + "\"}");
-	require(!identity(upper), "an upper case digest was read");
-	const auto not_object = staged(
-		"unsigned-proof", "unsigned-proof-x1", "\"" + original + "\"");
-	result = identity(not_object);
-	require(result && result->manifestSha256 == sha256Hex(not_object),
-		"a statement that is not an object was read");
+	write(directory / "release-manifest.json", built);
+	result = android::readReleaseIdentity(directory, layout);
+	require(result && result->manifestSha256 == sha256Hex(built) &&
+			result->asBuiltManifestSha256.empty(),
+		"a proof as built was not named by its own bytes alone");
 }
 
-void testIdentity(const fs::path &directory, const fs::path &fixtureRoot)
+struct SharedCase {
+	std::string name;
+	bool identity{true};
+	std::string id;
+	std::string asBuilt;
+	std::vector<std::pair<std::string, std::string>> replaces;
+	std::string manifest;
+};
+
+std::string readText(const fs::path &path)
+{
+	std::ifstream file(path, std::ios::binary);
+	return {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+}
+
+std::string fromHex(std::string_view hex)
+{
+	std::string bytes;
+	for (std::size_t index = 0; index + 1 < hex.size(); index += 2)
+		bytes.push_back(static_cast<char>(
+			std::stoi(std::string{hex.substr(index, 2)}, nullptr, 16)));
+	return bytes;
+}
+
+/* The table both readers of an identity are tested against, in the form its
+ * own header describes. */
+std::vector<SharedCase> readSharedCases(const fs::path &path)
+{
+	std::vector<std::string> lines;
+	const auto text = readText(path);
+	for (std::size_t begin = 0; begin <= text.size();) {
+		auto end = text.find('\n', begin);
+		if (end == std::string::npos)
+			end = text.size();
+		lines.push_back(text.substr(begin, end - begin));
+		begin = end + 1;
+	}
+	std::vector<SharedCase> cases;
+	for (std::size_t index = 0; index < lines.size(); ++index) {
+		const auto &line = lines[index];
+		if (line.starts_with("case ")) {
+			cases.emplace_back().name = line.substr(5);
+		} else if (line.starts_with("expect ")) {
+			const auto words = line.substr(7);
+			if (words == "none") {
+				cases.back().identity = false;
+			} else {
+				const auto space = words.find(' ');
+				cases.back().id = words.substr(0, space);
+				const auto asBuilt = words.substr(space + 1);
+				cases.back().asBuilt = asBuilt == "-" ? "" : asBuilt;
+			}
+		} else if (line.starts_with("replace ")) {
+			const auto both = line.substr(8);
+			const auto arrow = both.find(" ==> ");
+			cases.back().replaces.emplace_back(
+				both.substr(0, arrow), both.substr(arrow + 5));
+		} else if (line.starts_with("manifest-hex ")) {
+			cases.back().manifest = fromHex(line.substr(13));
+		} else if (line == "manifest") {
+			std::string body;
+			bool first = true;
+			for (++index; lines[index] != "end"; ++index) {
+				if (!first)
+					body += '\n';
+				body += lines[index];
+				first = false;
+			}
+			cases.back().manifest = body;
+		}
+	}
+	return cases;
+}
+
+std::string replaceFirst(std::string text, std::string_view old,
+			 std::string_view replacement)
+{
+	const auto at = text.find(old);
+	require(at != std::string::npos, "a case edits text the layout does not have");
+	return text.replace(at, old.size(), replacement);
+}
+
+void upper(std::string &text)
+{
+	for (auto &character : text)
+		if (character >= 'a' && character <= 'f')
+			character = static_cast<char>(character - 'a' + 'A');
+}
+
+/* Every manifest of the shared table has the identity it expects here, as the
+ * tools' reader gives the same one (tests/tooling/andarium/
+ * test_release_identity_readers.py). */
+void testSharedCases(const fs::path &directory, const fs::path &fixtureRoot,
+		     const fs::path &table)
+{
+	const auto layoutPath = fixtureRoot / "release" / android::releaseLayout;
+	const auto layoutText = readText(layoutPath);
+	const auto system = android::readLayout(layoutPath).systemPartition("system").sha256;
+	auto systemUpper = system;
+	upper(systemUpper);
+
+	const auto cases = readSharedCases(table);
+	require(cases.size() > 50, "the shared table has too few cases");
+	for (const auto &item : cases) {
+		auto edited = layoutText;
+		for (const auto &[old, replacement] : item.replaces) {
+			auto from = old;
+			auto to = replacement;
+			for (auto *text : {&from, &to}) {
+				for (const auto &[mark, value] : {
+					     std::pair<std::string_view, std::string_view>{
+						     "@SYSTEM_UPPER@", systemUpper},
+					     std::pair<std::string_view, std::string_view>{
+						     "@SYSTEM@", system}}) {
+					for (auto at = text->find(mark); at != std::string::npos;
+					     at = text->find(mark))
+						text->replace(at, mark.size(), value);
+				}
+			}
+			edited = replaceFirst(edited, from, to);
+		}
+		write(directory / "edited-layout.json", edited);
+		write(directory / "release-manifest.json", item.manifest);
+		std::optional<android::Layout> layout;
+		try {
+			layout = android::readLayout(directory / "edited-layout.json");
+		} catch (const std::exception &) {
+		}
+		const auto identity = layout
+			? android::readReleaseIdentity(directory, *layout)
+			: std::nullopt;
+		const auto where = std::string{"shared case "} + item.name + ": ";
+		if (!item.identity) {
+			require(!identity, where + "an identity was read");
+			continue;
+		}
+		require(identity.has_value(), where + "no identity was read");
+		require(identity->id == item.id, where + "the ID differs");
+		require(identity->manifestSha256 == sha256Hex(item.manifest),
+			where + "the manifest digest is not that of its bytes");
+		require(identity->systemSha256 == system,
+			where + "the system digest is not the layout's");
+		require(identity->asBuiltManifestSha256 == item.asBuilt,
+			where + "the staged-from digest differs");
+	}
+}
+
+void testIdentity(const fs::path &directory, const fs::path &fixtureRoot,
+		  const fs::path &table)
 {
 	const auto layout = android::readLayout(
 		fixtureRoot / "release" / android::releaseLayout);
@@ -205,6 +322,8 @@ void testIdentity(const fs::path &directory, const fs::path &fixtureRoot)
 		"the system partition's digest was not the layout's");
 
 	testStagedProofIdentity(directory, layout);
+	write(directory / "release-manifest.json", manifestText);
+	testSharedCases(directory, fixtureRoot, table);
 	write(directory / "release-manifest.json", manifestText);
 
 	/* A manifest with no valid ID states no identity. */
@@ -236,14 +355,14 @@ void testIdentity(const fs::path &directory, const fs::path &fixtureRoot)
 
 int main(int argc, char *argv[])
 {
-	if (argc != 2) {
-		std::fprintf(stderr, "usage: %s FIXTURE_DIRECTORY\n", argv[0]);
+	if (argc != 3) {
+		std::fprintf(stderr, "usage: %s FIXTURE_DIRECTORY CASES\n", argv[0]);
 		return 2;
 	}
 	const uml::testing::ScratchSubdirectory scratch{
 		"uml-android-release-identity.XXXXXX"};
 	testTopLevelString();
 	testTopLevelObject();
-	testIdentity(scratch.path(), fs::path{argv[1]});
+	testIdentity(scratch.path(), fs::path{argv[1]}, fs::path{argv[2]});
 	return 0;
 }

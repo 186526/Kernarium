@@ -32,9 +32,13 @@ public:
 		if (!take('{'))
 			return std::nullopt;
 		std::optional<std::string> found;
+		/* A member that repeats, or whose string has an escape, is no
+		 * member, whatever the values are. */
+		bool seen = false;
+		bool unusable = false;
 		skipSpace();
 		if (take('}'))
-			return finish(found);
+			return finish(found, unusable);
 		for (;;) {
 			skipSpace();
 			std::string_view name;
@@ -44,13 +48,17 @@ public:
 			if (!take(':'))
 				return std::nullopt;
 			skipSpace();
+			if (name == key) {
+				unusable = unusable || seen;
+				seen = true;
+			}
 			if (position_ < text_.size() && text_[position_] == '"') {
 				std::string_view value;
 				if (!string(value))
 					return std::nullopt;
 				if (name == key) {
-					if (found || value.find('\\') != std::string_view::npos)
-						return std::nullopt;
+					if (value.find('\\') != std::string_view::npos)
+						unusable = true;
 					found = std::string{value};
 				}
 			} else if (!skipValue(0)) {
@@ -61,7 +69,7 @@ public:
 				continue;
 			if (!take('}'))
 				return std::nullopt;
-			return finish(found);
+			return finish(found, unusable);
 		}
 	}
 
@@ -115,10 +123,11 @@ private:
 		return found;
 	}
 
-	std::optional<std::string> finish(std::optional<std::string> found)
+	std::optional<std::string> finish(std::optional<std::string> found,
+					  bool unusable)
 	{
 		skipSpace();
-		if (position_ != text_.size())
+		if (position_ != text_.size() || unusable)
 			return std::nullopt;
 		return found;
 	}
@@ -322,20 +331,19 @@ std::optional<ReleaseIdentity> readReleaseIdentity(
 		auto manifestDigest = hex(digest, sizeof(digest));
 		/* An unsigned proof staged for the application is not the file the
 		 * proof was built as (staging completes the manifest), and an
-		 * artifact is made from the proof as built: staging records that
-		 * file's digest, which names the proof here. */
+		 * artifact of the proof is made from the file as built: staging
+		 * records that file's digest, and the proof is then named by it as
+		 * well as by the staged file. */
 		const auto stated = stagedProofDigest(
 			std::string_view{bytes.data(), bytes.size()}, *id);
-		if (stated.present) {
-			if (!validDigest(stated.digest))
-				return std::nullopt;
-			manifestDigest = stated.digest;
-		}
+		if (stated.present && !validDigest(stated.digest))
+			return std::nullopt;
 		const auto &system = layout.systemPartition("system");
 		if (!validDigest(system.sha256))
 			return std::nullopt;
 		return ReleaseIdentity{std::move(*id), std::move(manifestDigest),
-				       system.sha256};
+				       system.sha256,
+				       stated.present ? stated.digest : std::string{}};
 	} catch (...) {
 		return std::nullopt;
 	}

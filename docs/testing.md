@@ -1113,7 +1113,10 @@ blocker in every one of them.
   component) boots the test kernel, powers it off, releases its guest, and
   checks that the next session can take the component;
   `emulator-options` holds the `--aot=` and `--aot-release=` parsing and
-  `android-release-identity` the launcher's reading of the release identity.
+  `android-release-identity` the launcher's reading of the release identity,
+  which `andarium-release-identity-readers` holds to the Python reader of
+  the staging tools on one table of manifests
+  (`tests/support/android/release_identity_cases.txt`).
   The same differential binary runs against the JIT executor
   (`--executor jit`): `arm64-aot-differential-jit` runs the fixture library
   with every row, `arm64-aot-jit-boundary` the rows of the JIT host (the entry

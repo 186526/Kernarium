@@ -19,10 +19,12 @@ from unsigned target files. It is staged with a manifest that still says it is
 an unsigned proof, and an archive of the Release configuration refuses it
 (`scripts/check-embedded-artifacts.py`). Staging completes the proof's
 manifest, so the manifest records the digest of the one it was staged from
-(`proof_staging.original_manifest_sha256`): the AOT artifact made from the
-proof as built (`tools/aot/release_artifact.py build --release DIR`) is the
-one the staged proof boots with, and `--aot-artifact DIR` refuses an artifact
-that was made from another release before anything is staged.
+(`proof_staging.original_manifest_sha256`), when the proof commits to its system
+disk (`producer.system_disk_sha256`) and staging verified the disk against it:
+the AOT artifact made from the proof as built (`tools/aot/release_artifact.py
+build --release DIR`) is then one the staged proof boots with, beside one made
+from the staged directory, and `--aot-artifact DIR` refuses an artifact that
+was made from another release before anything is staged.
 """
 
 from __future__ import annotations
@@ -53,7 +55,8 @@ IMAGE_METADATA = ROOT / IMAGE_METADATA_RELATIVE
 KERNEL_DESCRIPTOR = ROOT / KERNEL_DESCRIPTOR_RELATIVE
 DISK_TOOL = ROOT / "android/lineage-24/tools/ubd-disk.py"
 ROOT_VERIFIER = ROOT / "android/lineage-24/tools/verify-magisk-boot.py"
-for _tools in (ROOT / "kernel/common/artifacts", ROOT / "android/lineage-24/tools", Path(__file__).resolve().parent):
+for _tools in (ROOT / "kernel/common/artifacts", ROOT / "android/lineage-24/tools", ROOT / "tools/aot",
+               Path(__file__).resolve().parent):
     if str(_tools) not in sys.path:
         sys.path.insert(0, str(_tools))
 import contract_checks  # noqa: E402
@@ -269,8 +272,10 @@ def tracked_line(acceptance: Path, image_metadata: Path, kernel_descriptor: Path
     return line
 
 
-def check_proof(release: Path, manifest: dict, line: dict) -> dict:
-    """Checks an unsigned proof image; returns the manifest to stage.
+def check_proof(release: Path, manifest: dict, line: dict, original_sha256: str) -> dict:
+    """Checks an unsigned proof image; returns the manifest to stage. `original_sha256`
+    is the digest of the manifest's own bytes, which the staged manifest states
+    only when the proof commits to its disk (below).
 
     A proof is checked for what it can be checked for. What a signed release is
     checked for (check_release, and install-release.py when it is installed)
@@ -395,6 +400,16 @@ def check_proof(release: Path, manifest: dict, line: dict) -> dict:
             staged[section][key] = value
             derived.append(f"{section}.{key}")
     staged["proof_staging"] = {"derived": derived, "from": line["sources"]}
+    # An AOT artifact is made from the proof as built and records its manifest's
+    # digest. The staged manifest names that digest only where the proof as
+    # built commits to the whole system disk and the run just verified the disk
+    # against it: the producer's digest equals the layout's (above), and `verify
+    # --hash` hashed the disk and every partition against the layout. Without
+    # the commitment, nothing ties the staged disk to the proof as built, so the
+    # proof is named by its own bytes and an artifact made from the staged
+    # directory is the one it boots with.
+    if recorded is not None:
+        staged["proof_staging"]["original_manifest_sha256"] = original_sha256
     return staged
 
 
@@ -438,10 +453,17 @@ def proof_notes(manifest: dict, staged: dict) -> list[str]:
         "(ANDARIUM_GUEST_INSTANCE=<name>): a guest with data of another system cannot start "
         "until Erase virtual machine, and a guest made from this proof cannot start another system",
     ]
-    notes.append(
-        "named, for an AOT artifact, by the manifest it was staged from "
-        f"(sha256 {staged['proof_staging']['original_manifest_sha256'][:12]}): the artifact made from "
-        "the proof as built is the one it boots with")
+    original = staged["proof_staging"].get("original_manifest_sha256")
+    if original is not None:
+        notes.append(
+            "named, for an AOT artifact, by the manifest it was staged from "
+            f"(sha256 {original[:12]}) and by the staged one: it boots with the artifact made from "
+            "the proof as built, or from this staged directory")
+    else:
+        notes.append(
+            "named, for an AOT artifact, by its staged manifest only: the proof records no digest of its "
+            "system disk, so nothing ties this disk to the proof as built; it boots with the artifact "
+            "made from this staged directory")
     if derived:
         notes.append("taken from this checkout's tracked metadata, not from the proof: " + ", ".join(derived))
     notes.append("not checked: " + ", ".join(unchecked))
@@ -504,24 +526,34 @@ def check_aot_artifact(artifact: Path, staged: Path) -> None:
     """The AOT artifact at `artifact` was made from the release staged at `staged`, by
     the three values the launch compares with the blob's header (the ID, the
     manifest's digest and the system partition's), the way the launcher reads
-    them from the staged files. An artifact made from another release would be
-    left out of the launch without a word of the application's."""
+    them from the staged files: the blob's own header, through the artifact
+    tool's reader, after the artifact has verified as a whole (its files, their
+    digests and the blob's layout; not the generator inputs of this tree, which
+    the binding does not depend on). A staged proof has two acceptable manifest
+    digests (its own bytes and the proof as built). An artifact made from another
+    release would be left out of the launch without a word of the application's."""
     try:
-        bound = read_json(artifact / "artifact.json").get("release")
-        booted = runtime_release_identity.read_identity(staged)
-    except (StageError, runtime_release_identity.IdentityError) as error:
+        import release_artifact
+    except ImportError as error:
         raise StageError(f"cannot compare the AOT artifact with the staged system: {error}") from error
-    if not isinstance(bound, dict) or any(not isinstance(bound.get(key), str)
-                                           for key in runtime_release_identity.RELEASE_KEYS):
-        raise StageError(f"{artifact / 'artifact.json'} names no release")
-    differing = runtime_release_identity.differing(booted, bound)
+    try:
+        release_artifact.verify(artifact, generator=False)
+        _, _, header = release_artifact.read_blob_header(artifact / "blob.bin")
+        booted = runtime_release_identity.read_identity(staged)
+    except (release_artifact.ArtifactError, runtime_release_identity.IdentityError, OSError) as error:
+        raise StageError(f"cannot compare the AOT artifact with the staged system: {error}") from error
+    differing = runtime_release_identity.differing(booted, header)
     if differing:
+        def staged_digests(key: str) -> str:
+            if key == "release_manifest_sha256":
+                return " or ".join(digest[:12] for digest in runtime_release_identity.manifest_digests(booted))
+            return booted[key][:12]
         shown = ", ".join(
-            f"{key} (artifact {bound[key][:12]}, staged {booted[key][:12]})" for key in differing)
+            f"{key} (artifact {header[key][:12]}, staged {staged_digests(key)})" for key in differing)
         raise StageError(
             "the AOT artifact was not made from the system being staged, so the launch would "
             f"run without it: {shown}; for an unsigned proof, the artifact is made from the "
-            "proof as built (tools/aot/release_artifact.py build --release DIR)")
+            "proof as built (tools/aot/release_artifact.py build --release DIR) or from this staged directory")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -567,8 +599,7 @@ def main(argv: list[str] | None = None) -> int:
                     f"{manifest.get('acceptance')!r}: stage an accepted release without it")
             line = tracked_line(arguments.acceptance, IMAGE_METADATA, KERNEL_DESCRIPTOR)
             manifest = parse_object(manifest_bytes, MANIFEST, strict=True)
-            staged = check_proof(release, manifest, line)
-            staged["proof_staging"]["original_manifest_sha256"] = hashlib.sha256(manifest_bytes).hexdigest()
+            staged = check_proof(release, manifest, line, hashlib.sha256(manifest_bytes).hexdigest())
             staged_manifest = (json.dumps(staged, indent=2, sort_keys=True) + "\n").encode("utf-8")
             notes = proof_notes(manifest, staged)
         elif is_proof:

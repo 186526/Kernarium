@@ -80,6 +80,37 @@ AotRelease other_manifest()
 	return release;
 }
 
+/* A staged unsigned proof states two manifest digests: the staged file's own
+ * and the file it was staged from, the one an artifact of the proof as built
+ * names. The blob here names this program's own manifest digest. */
+AotRelease staged_as_built_names_the_blob()
+{
+	auto release = same_release();
+	release.manifest_sha256[0] ^= 1U;
+	release.has_as_built = true;
+	release.as_built_manifest_sha256 = same_release().manifest_sha256;
+	return release;
+}
+
+AotRelease staged_file_names_the_blob()
+{
+	auto release = same_release();
+	release.has_as_built = true;
+	release.as_built_manifest_sha256 = same_release().manifest_sha256;
+	release.as_built_manifest_sha256[1] ^= 1U;
+	return release;
+}
+
+AotRelease staged_names_neither()
+{
+	auto release = same_release();
+	release.manifest_sha256[0] ^= 1U;
+	release.has_as_built = true;
+	release.as_built_manifest_sha256 = same_release().manifest_sha256;
+	release.as_built_manifest_sha256[0] ^= 2U;
+	return release;
+}
+
 /* Whatever the process writes to stderr between construction and finish():
  * a case runs in a process of its own, so the descriptor is the case's. */
 class StderrCapture final {
@@ -311,6 +342,57 @@ int every_part_that_differs_is_named()
 
 /* A session that ran without the component keeps doing so, and the line of
  * the start that meets it says so. */
+/* A staged proof is made from by a blob that names either of its manifest
+ * digests, and by no third: the line of a refusal names the blob's digest and
+ * both the booted ones. */
+template<AotRelease (*Release)()>
+int a_staged_proof_enters_a_blob_that_names_either_digest()
+{
+	const auto booted = Release();
+	StderrCapture capture;
+	require(aot::select(AotSelection::automatic, &booted));
+	const auto text = capture.finish();
+	require(aot::enabled());
+	require(lines_in(text) == 1);
+	require(text.starts_with("Darwin AOT: entered release " + id_of(booted) +
+		" (blob "));
+	return 0;
+}
+
+std::string staged_neither_line(const AotRelease &booted)
+{
+	const auto blob = same_release();
+	return "Darwin AOT: not entered: manifest digest differs (blob " +
+		hex12(blob.manifest_sha256) + ", booted " +
+		hex12(booted.manifest_sha256) + " or " +
+		hex12(booted.as_built_manifest_sha256) + ")";
+}
+
+int a_staged_proof_that_names_neither_digest_says_both()
+{
+	const auto booted = staged_names_neither();
+	StderrCapture capture;
+	require(aot::select(AotSelection::automatic, &booted));
+	const auto text = capture.finish();
+	require(!aot::enabled());
+	require(text == staged_neither_line(booted) + "\n");
+	return 0;
+}
+
+int a_launch_that_insists_on_a_staged_proof_that_names_neither_says_both()
+{
+	const auto booted = staged_names_neither();
+	StderrCapture capture;
+	require(!aot::select(AotSelection::on, &booted));
+	const auto text = capture.finish();
+	require(text == staged_neither_line(booted) + refusal_tail);
+	/* The refusal decided nothing: the launch that follows is its own. */
+	const auto same = same_release();
+	require(aot::select(AotSelection::automatic, &same));
+	require(aot::enabled());
+	return 0;
+}
+
 int a_session_that_runs_without_it_says_so()
 {
 	const auto release = same_release();
@@ -978,6 +1060,16 @@ const Case cases[]{
 	{"line_other_system_on", nullptr,
 		a_launch_that_insists_on_another_release_says_so<other_system, 2>},
 	{"line_every_part", nullptr, every_part_that_differs_is_named},
+	{"staged_as_built_enters", nullptr,
+		a_staged_proof_enters_a_blob_that_names_either_digest<
+			staged_as_built_names_the_blob>},
+	{"staged_file_enters", nullptr,
+		a_staged_proof_enters_a_blob_that_names_either_digest<
+			staged_file_names_the_blob>},
+	{"staged_neither_says_both", nullptr,
+		a_staged_proof_that_names_neither_digest_says_both},
+	{"staged_neither_on_says_both", nullptr,
+		a_launch_that_insists_on_a_staged_proof_that_names_neither_says_both},
 	{"line_session_off", nullptr, a_session_that_runs_without_it_says_so},
 	{"line_session_off_on", nullptr,
 		a_session_that_runs_without_it_refuses_a_launch_that_insists_and_says_so},

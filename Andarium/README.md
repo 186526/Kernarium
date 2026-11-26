@@ -288,10 +288,13 @@ A developer build can stage an unsigned proof image instead
 a proof's, completed from the tracked image line and the accepted Android
 kernel, and which a Release archive refuses. A proof image runs with its own
 private AOT artifact, the one `tools/aot/release_artifact.py build --release
-DIR` makes from the proof as built: the staged manifest records that file's
-digest, `--aot-artifact DIR` refuses an artifact made from another release
-before anything is staged, and an artifact that does not match is reported at
-the start (`Darwin AOT: not entered:`). The
+DIR` makes from the proof as built, or from the staged directory: a proof
+that commits to its disk (`producer.system_disk_sha256`) is staged with the
+digest of the proof as built, and its launch accepts either manifest digest.
+`--aot-artifact DIR` compares the artifact, its blob's own header included,
+with the staged release before anything is staged and refuses another's, and
+an artifact that does not match is reported at the start (`Darwin AOT: not
+entered:`). The
 application starts it only on a fresh or isolated guest instance
 (`ANDARIUM_GUEST_INSTANCE`): a guest with data of another system cannot start
 until it is erased, and nor can a guest made from a proof start another system.

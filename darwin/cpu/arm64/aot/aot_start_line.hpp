@@ -17,13 +17,24 @@
  * argument, so a test states each reason without a blob that has it. */
 namespace uml::cpu::arm64::aot::start_line {
 
+/* Whether the manifest digest a blob names is one the booted release has: its
+ * own, or, for a staged proof, the one it was staged from. */
+[[nodiscard]] inline bool manifest_matches(const ::uml::cpu::AotRelease &blob,
+	const ::uml::cpu::AotRelease &booted) noexcept
+{
+	return blob.manifest_sha256 == booted.manifest_sha256 ||
+		(booted.has_as_built &&
+		 blob.manifest_sha256 == booted.as_built_manifest_sha256);
+}
+
 /* Whether a blob that names `blob` was made from the release `booted` names:
- * the ID and both digests are the same, and the blob names an ID at all. */
+ * the ID and the system digest are the same, the manifest digest is one the
+ * release has, and the blob names an ID at all. */
 [[nodiscard]] inline bool made_from(const ::uml::cpu::AotRelease &blob,
 	const ::uml::cpu::AotRelease &booted) noexcept
 {
 	return !blob.id.empty() && blob.id == booted.id &&
-		blob.manifest_sha256 == booted.manifest_sha256 &&
+		manifest_matches(blob, booted) &&
 		blob.system_sha256 == booted.system_sha256;
 }
 
@@ -208,11 +219,15 @@ inline void say_not_entered(Line &line, const Facts &facts,
 			line.id(booted.id);
 			line.text(")");
 		}
-		if (own.manifest_sha256 != booted.manifest_sha256) {
+		if (!manifest_matches(own, booted)) {
 			part("manifest digest differs (blob ");
 			line.digest(own.manifest_sha256);
 			line.text(", booted ");
 			line.digest(booted.manifest_sha256);
+			if (booted.has_as_built) {
+				line.text(" or ");
+				line.digest(booted.as_built_manifest_sha256);
+			}
 			line.text(")");
 		}
 		if (own.system_sha256 != booted.system_sha256) {

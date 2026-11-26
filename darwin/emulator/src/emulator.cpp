@@ -725,7 +725,10 @@ public:
 			::uml::runtime::AotRelease release{
 				.id = prepared.aot_release_id,
 				.manifest_sha256 = prepared.aot_manifest_sha256,
-				.system_sha256 = prepared.aot_system_sha256};
+				.system_sha256 = prepared.aot_system_sha256,
+				.has_as_built = prepared.aot_as_built_stated,
+				.as_built_manifest_sha256 =
+					prepared.aot_as_built_manifest_sha256};
 			/* A JIT run's cache budget must fund the component's tables as
 			 * well as the JIT's caches (the geometry takes them out of the
 			 * budget, and the memory a device prepared for it fits): where

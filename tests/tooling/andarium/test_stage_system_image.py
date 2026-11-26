@@ -31,11 +31,14 @@ from unittest import mock
 
 REPOSITORY = pathlib.Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPOSITORY / "tests/tooling/android"))
+sys.path.insert(0, str(REPOSITORY / "tests/tooling/arm64"))
 sys.path.insert(0, str(REPOSITORY / "tools/aot"))
 sys.path.insert(0, str(REPOSITORY / "Andarium/scripts"))
 import magisk_fixture  # noqa: E402
 import release_artifact  # noqa: E402
 import runtime_release_identity  # noqa: E402
+# The scripted artifacts of the artifact tool's own tests: a blob of the layout the tool verifies.
+import test_aot_release_artifact as artifact_fixtures  # noqa: E402
 
 SCRIPT = REPOSITORY / "Andarium/scripts/stage-system-image.py"
 PACKAGER = REPOSITORY / "Kernarium/scripts/package-ios-frameworks.sh"
@@ -174,6 +177,7 @@ def make_checkout(
 ) -> Checkout:
     for relative in (
         "Andarium/scripts/stage-system-image.py", "Andarium/scripts/runtime_release_identity.py",
+        "tools/aot/release_artifact.py",
         "kernel/common/artifacts/contract_checks.py",
         "android/lineage-24/tools/ubd-disk.py", "android/lineage-24/tools/verify-magisk-boot.py",
         "android/lineage-24/tools/magisk_image.py", "android/lineage-24/tools/android_image.py",
@@ -591,26 +595,32 @@ def sha256_of_file(path: pathlib.Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def release_values(identity: dict) -> dict:
-    """The three values an artifact binds, from what the artifact tool reads of a release."""
-    return {key: value for key, value in identity.items() if key in runtime_release_identity.RELEASE_KEYS}
-
-
 def write_artifact(directory: pathlib.Path, identity: dict) -> pathlib.Path:
-    """The part of an artifact that names its release: what `release_artifact.py build`
-    records of the release it is made from. The check reads nothing else."""
+    """A directory with the part of an artifact that names its release and nothing
+    else: what `release_artifact.py build` records of the release it is made from."""
     directory.mkdir(parents=True)
     (directory / "artifact.json").write_text(json.dumps({"release": identity}))
     return directory
 
 
-class ProofKeepsItsArtifactTests(unittest.TestCase):
-    """A staged unsigned proof is the release the artifact made from the proof as built is bound to.
+def real_artifact(directory: pathlib.Path, release: pathlib.Path) -> pathlib.Path:
+    """An artifact of the artifact tool's layout made from `release` (a scripted
+    blob; the tool's own verification accepts it), as `build --release` makes one."""
+    tree = artifact_fixtures.make_tree(directory.parent / f"{directory.name}-tree")
+    release_id = json.loads((release / "release-manifest.json").read_text())["release_id"]
+    artifact_fixtures.make_artifact(directory, tree, release, release_id=release_id)
+    return directory
 
-    The artifact tool binds an artifact to the proof directory's own manifest. Staging rewrites
-    that manifest, so the staged file's digest is not the artifact's; the staged manifest
-    records the digest of the manifest it was staged from, and the launcher names the proof by it.
-    The binding itself stays: nothing but the proof the artifact was made from has its identity."""
+
+class ProofKeepsItsArtifactTests(unittest.TestCase):
+    """A staged unsigned proof is the release the artifact made from the proof is bound to.
+
+    The artifact tool binds an artifact to the digest of the proof directory's own manifest.
+    Staging rewrites that manifest, so the staged file's digest is not the artifact's. When the
+    proof as built commits to its system disk and staging verified the disk against it, the
+    staged manifest records the digest of the manifest it was staged from, and the launcher
+    accepts a blob that names either that digest or the staged file's own. The binding itself
+    stays: nothing but the proof (as built, or as staged) has its identity."""
 
     def setUp(self):
         self._scratch = tempfile.TemporaryDirectory()
@@ -621,49 +631,88 @@ class ProofKeepsItsArtifactTests(unittest.TestCase):
     def stage(self, proof, output=None, *extra):
         return run("--release", str(proof), "--unsigned-proof", "--output", str(output or self.output), *extra)
 
-    def test_the_staged_proof_has_the_identity_the_artifact_of_the_proof_binds(self):
-        proof = make_proof(self.root / "proofs")
-        built = release_artifact.release_identity(proof)
-        self.assertEqual(self.stage(proof).returncode, 0)
-        staged = runtime_release_identity.read_identity(self.output)
-        for key in runtime_release_identity.RELEASE_KEYS:
-            self.assertEqual(staged[key], built[key], key)
-        self.assertEqual(staged["release_manifest_sha256"], sha256_of_file(proof / "release-manifest.json"))
+    def staged_proof(self, **keywords):
+        proof = make_proof(self.root / "proofs", **keywords)
+        result = self.stage(proof)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return proof, result
 
-    def test_the_staged_file_alone_is_not_what_the_artifact_binds(self):
+    def test_the_staged_proof_has_both_identities_an_artifact_of_it_can_bind(self):
+        proof, _ = self.staged_proof()
+        built = release_artifact.release_identity(proof)
+        staged = runtime_release_identity.read_identity(self.output)
+        for key in runtime_release_identity.RELEASE_KEYS[::2]:
+            self.assertEqual(staged[key], built[key], key)
+        self.assertEqual(staged[runtime_release_identity.AS_BUILT_KEY], built["release_manifest_sha256"])
+        self.assertEqual(staged["release_manifest_sha256"], sha256_of_file(self.output / "release-manifest.json"))
+        self.assertNotEqual(staged["release_manifest_sha256"], built["release_manifest_sha256"])
+        self.assertEqual(runtime_release_identity.differing(staged, built), [])
+
+    def test_the_artifact_of_the_staged_bytes_matches_as_it_did_before(self):
+        _, _ = self.staged_proof()
+        staged = runtime_release_identity.read_identity(self.output)
+        by_its_bytes = release_artifact.release_identity(self.output)
+        self.assertEqual(runtime_release_identity.differing(staged, by_its_bytes), [])
+
+    def test_an_artifact_of_a_third_manifest_does_not_match(self):
+        proof, _ = self.staged_proof()
+        other = make_proof(self.root / "others", set_path("android", "build_number", value=30))
+        staged = runtime_release_identity.read_identity(self.output)
+        built = release_artifact.release_identity(other)
+        self.assertNotIn(built["release_manifest_sha256"], runtime_release_identity.manifest_digests(staged))
+        self.assertEqual(runtime_release_identity.differing(staged, built), ["release_manifest_sha256"])
+
+    def test_the_staged_file_is_not_what_the_artifact_of_the_proof_binds(self):
         # Why the manifest records the digest: the staged file is another file.
-        proof = make_proof(self.root / "proofs")
-        self.assertEqual(self.stage(proof).returncode, 0)
+        proof, _ = self.staged_proof()
         built = release_artifact.release_identity(proof)
         by_its_bytes = release_artifact.release_identity(self.output)
         self.assertNotEqual(by_its_bytes["release_manifest_sha256"], built["release_manifest_sha256"])
         recorded = json.loads((self.output / "release-manifest.json").read_text())["proof_staging"]
         self.assertEqual(recorded["original_manifest_sha256"], built["release_manifest_sha256"])
 
-    def test_an_artifact_of_another_proof_does_not_match(self):
-        proof = make_proof(self.root / "proofs")
-        other = make_proof(self.root / "others", set_path("android", "build_number", value=30))
-        self.assertEqual(self.stage(proof).returncode, 0)
-        staged = runtime_release_identity.read_identity(self.output)
-        built = release_artifact.release_identity(other)
-        self.assertEqual(runtime_release_identity.differing(staged, built), ["release_manifest_sha256"])
-
-    def test_an_artifact_of_the_staged_bytes_does_not_match_either(self):
-        # The staged file's own digest names nothing now: only the proof as built does.
-        proof = make_proof(self.root / "proofs")
-        self.assertEqual(self.stage(proof).returncode, 0)
-        staged = runtime_release_identity.read_identity(self.output)
-        by_its_bytes = release_artifact.release_identity(self.output)
-        self.assertEqual(runtime_release_identity.differing(staged, by_its_bytes), ["release_manifest_sha256"])
-
     def test_an_artifact_of_another_system_or_id_does_not_match(self):
-        proof = make_proof(self.root / "proofs")
-        self.assertEqual(self.stage(proof).returncode, 0)
+        self.staged_proof()
         staged = runtime_release_identity.read_identity(self.output)
         for key, other in (("system_partition_sha256", "e" * 64), ("release_id", "unsigned-proof-ff2")):
             with self.subTest(key=key):
                 bound = {**staged, key: other}
                 self.assertEqual(runtime_release_identity.differing(staged, bound), [key])
+
+    def test_a_proof_that_does_not_commit_to_its_disk_is_named_by_its_own_bytes_alone(self):
+        # Nothing ties its staged disk to the proof as built: a statement of the as-built
+        # digest would name an artifact for an image the proof never committed to.
+        proof, result = self.staged_proof(digest=False)
+        staged = json.loads((self.output / "release-manifest.json").read_text())
+        self.assertNotIn("original_manifest_sha256", staged["proof_staging"])
+        identity = runtime_release_identity.read_identity(self.output)
+        self.assertIsNone(identity[runtime_release_identity.AS_BUILT_KEY])
+        built = release_artifact.release_identity(proof)
+        self.assertEqual(runtime_release_identity.differing(identity, built), ["release_manifest_sha256"])
+        self.assertEqual(runtime_release_identity.differing(identity, release_artifact.release_identity(self.output)), [])
+        self.assertIn("records no digest of its system disk", result.stdout)
+
+    def test_a_proof_whose_disk_is_not_the_one_it_committed_to_is_not_staged(self):
+        # The manifest as built, the layout and the producer's digest all stand; the vendor image changed.
+        def alter_vendor(directory, _manifest):
+            layout = json.loads((directory / "guest/partition-layout.json").read_text())
+            vendor = next(item for item in layout["system_disk"]["partitions"] if item["name"] == "vendor")
+            disk = directory / "guest/system.img"
+            data = bytearray(disk.read_bytes())
+            data[vendor["start_bytes"] + 11] ^= 0x5A
+            disk.write_bytes(bytes(data))
+        proof = make_proof(self.root / "altered", alter_vendor)
+        result = self.stage(proof)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("does not match", result.stderr)
+        self.assertFalse(self.output.exists())
+
+    def test_the_commitment_is_the_producers_and_it_must_be_the_layouts(self):
+        proof = make_proof(self.root / "wrong", set_path("producer", "system_disk_sha256", value="1" * 64))
+        result = self.stage(proof)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("producer recorded", result.stderr)
+        self.assertFalse(self.output.exists())
 
     def test_an_accepted_release_stages_byte_identically_and_is_named_by_its_own_bytes(self):
         release = make_release(self.root / "releases")
@@ -672,90 +721,90 @@ class ProofKeepsItsArtifactTests(unittest.TestCase):
         self.assertEqual((self.output / "release-manifest.json").read_bytes(), (release / "release-manifest.json").read_bytes())
         # The release fixture's layout carries no partition list; give it the template's.
         shutil.copy(proof_template() / "guest/partition-layout.json", self.output / "guest/partition-layout.json")
-        self.assertEqual(runtime_release_identity.read_identity(self.output)["release_manifest_sha256"],
-                         sha256_of_file(release / "release-manifest.json"))
-
-    def test_only_a_proof_under_a_proof_id_can_state_another_manifests_digest(self):
-        # darwin/device/block/android_release_identity.cpp reads the same rule.
-        def named_by(edit):
-            directory = self.root / "named"
-            shutil.rmtree(directory, ignore_errors=True)
-            shutil.copytree(proof_template(), directory)
-            manifest = proof_manifest(None)
-            manifest["proof_staging"] = {"derived": [], "from": [], "original_manifest_sha256": "a" * 64}
-            edit(manifest)
-            (directory / "release-manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
-            return runtime_release_identity.read_identity(directory), sha256_of_file(directory / "release-manifest.json")
-
-        identity, _ = named_by(lambda manifest: None)
-        self.assertEqual(identity["release_manifest_sha256"], "a" * 64)
-        for label, edit in (
-            ("accepted", lambda manifest: manifest.update(acceptance="accepted")),
-            ("another id", lambda manifest: manifest.update(release_id="20261031-los24-r4")),
-            ("no staging", lambda manifest: manifest.pop("proof_staging")),
-            ("staging not an object", lambda manifest: manifest.update(proof_staging="a" * 64)),
-            ("digest not a string", lambda manifest: manifest["proof_staging"].update(original_manifest_sha256=7)),
-        ):
-            with self.subTest(label):
-                identity, own = named_by(edit)
-                self.assertEqual(identity["release_manifest_sha256"], own)
-
-    def test_a_statement_that_is_no_digest_is_no_identity(self):
-        directory = self.root / "bad"
-        shutil.copytree(proof_template(), directory)
-        manifest = proof_manifest(None)
-        manifest["proof_staging"] = {"original_manifest_sha256": "A" * 64}
-        (directory / "release-manifest.json").write_text(json.dumps(manifest))
-        with self.assertRaises(runtime_release_identity.IdentityError):
-            runtime_release_identity.read_identity(directory)
+        identity = runtime_release_identity.read_identity(self.output)
+        self.assertEqual(identity["release_manifest_sha256"], sha256_of_file(release / "release-manifest.json"))
+        self.assertIsNone(identity[runtime_release_identity.AS_BUILT_KEY])
 
     def test_a_proof_that_staging_already_completed_is_not_staged_again(self):
         # Its manifest is not the one an artifact is made from; the digest recorded would be a lie.
-        proof = make_proof(self.root / "proofs")
-        self.assertEqual(self.stage(proof).returncode, 0)
+        self.staged_proof()
         again = self.stage(self.root / "out/andarium-system", self.root / "out/again")
         self.assertNotEqual(again.returncode, 0)
         self.assertIn("staging already completed", again.stderr)
         self.assertFalse((self.root / "out/again").exists())
 
-    def test_the_output_names_the_manifest_the_proof_is_named_by(self):
-        proof = make_proof(self.root / "proofs")
-        result = self.stage(proof)
-        self.assertEqual(result.returncode, 0, result.stderr)
+    def test_the_output_names_both_digests_the_proof_is_named_by(self):
+        proof, result = self.staged_proof()
         self.assertIn(f"sha256 {sha256_of_file(proof / 'release-manifest.json')[:12]}", result.stdout)
+        self.assertIn("or from this staged directory", result.stdout)
 
     def test_an_artifact_made_from_the_proof_as_built_is_accepted_at_staging(self):
         proof = make_proof(self.root / "proofs")
-        artifact = write_artifact(self.root / "artifact", release_values(release_artifact.release_identity(proof)))
+        artifact = real_artifact(self.root / "artifact", proof)
         result = self.stage(proof, None, "--aot-artifact", str(artifact))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue((self.output / "release-manifest.json").is_file())
 
+    def test_an_artifact_made_from_the_staged_directory_is_accepted_at_staging(self):
+        proof, _ = self.staged_proof()
+        artifact = real_artifact(self.root / "artifact", self.output)
+        result = self.stage(proof, self.root / "out2", "--aot-artifact", str(artifact))
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_an_artifact_made_from_another_release_stops_the_staging(self):
         proof = make_proof(self.root / "proofs")
-        built = release_values(release_artifact.release_identity(proof))
-        for key, other in (("release_manifest_sha256", "b" * 64), ("system_partition_sha256", "c" * 64),
-                           ("release_id", "unsigned-proof-ff2")):
+        other = make_proof(self.root / "others", set_path("android", "build_number", value=30))
+        artifact = real_artifact(self.root / "artifact-other", other)
+        output = self.root / "out-other"
+        result = self.stage(proof, output, "--aot-artifact", str(artifact))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("was not made from the system being staged", result.stderr)
+        self.assertIn(f"release_manifest_sha256 (artifact {sha256_of_file(other / 'release-manifest.json')[:12]}, staged ",
+                      result.stderr)
+        self.assertIn(" or ", result.stderr.split("staged ", 1)[1])
+        self.assertFalse(output.exists(), "a refused staging left a staged system")
+
+    def test_an_artifact_of_another_system_or_id_stops_the_staging(self):
+        proof = make_proof(self.root / "proofs")
+        for key, edit in (
+            ("release_id", lambda directory, manifest: manifest.update(release_id="unsigned-proof-ff2",
+                                                                      producer={**manifest["producer"],
+                                                                                "proof_for_release_id": "ff2"})),
+            ("system_partition_sha256", lambda directory, manifest: rewrite_layout(
+                directory, lambda layout: layout["system_disk"]["partitions"][2].update(sha256="c" * 64))),
+        ):
             with self.subTest(key=key):
-                artifact = write_artifact(self.root / f"artifact-{key}", {**built, key: other})
+                other = make_proof(self.root / f"other-{key}", edit)
+                artifact = real_artifact(self.root / f"artifact-{key}", other)
                 output = self.root / f"out-{key}"
                 result = self.stage(proof, output, "--aot-artifact", str(artifact))
                 self.assertNotEqual(result.returncode, 0)
-                self.assertIn("was not made from the system being staged", result.stderr)
-                self.assertIn(f"{key} (artifact {other[:12]}, staged ", result.stderr)
-                self.assertFalse(output.exists(), "a refused staging left a staged system")
+                self.assertIn(key, result.stderr)
+                self.assertFalse(output.exists())
 
-    def test_the_artifact_of_the_staged_bytes_is_refused_and_the_remedy_is_named(self):
-        # An artifact made from the staged directory binds the staged file's own digest,
-        # which is not the identity the launcher states for a proof.
+    def test_a_folder_that_holds_only_artifact_json_is_refused(self):
         proof = make_proof(self.root / "proofs")
-        self.assertEqual(self.stage(proof).returncode, 0)
-        built = release_values(release_artifact.release_identity(self.output))
-        artifact = write_artifact(self.root / "artifact", built)
-        result = self.stage(proof, self.root / "out2", "--aot-artifact", str(artifact))
+        bound = release_artifact.release_identity(proof)
+        artifact = write_artifact(self.root / "artifact", {key: bound[key] for key in runtime_release_identity.RELEASE_KEYS})
+        result = self.stage(proof, None, "--aot-artifact", str(artifact))
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("release_manifest_sha256", result.stderr)
-        self.assertIn("made from the proof as built", result.stderr)
+        self.assertIn("cannot compare the AOT artifact", result.stderr)
+        self.assertFalse(self.output.exists())
+
+    def test_a_blob_that_names_another_release_than_its_description_is_refused(self):
+        proof = make_proof(self.root / "proofs")
+        artifact = real_artifact(self.root / "artifact", proof)
+        blob = bytearray((artifact / "blob.bin").read_bytes())
+        at = release_artifact.BLOB_MANIFEST_SHA256_OFFSET
+        blob[at] ^= 0xFF
+        (artifact / "blob.bin").write_bytes(bytes(blob))
+        description = json.loads((artifact / "artifact.json").read_text())
+        description["blob"]["sha256"] = hashlib.sha256(bytes(blob)).hexdigest()
+        (artifact / "artifact.json").write_text(json.dumps(description))
+        result = self.stage(proof, None, "--aot-artifact", str(artifact))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("cannot compare the AOT artifact", result.stderr)
+        self.assertFalse(self.output.exists())
 
     def test_a_missing_or_unreadable_artifact_stops_the_staging(self):
         proof = make_proof(self.root / "proofs")
@@ -768,9 +817,7 @@ class ProofKeepsItsArtifactTests(unittest.TestCase):
         good = make_proof(self.root / "good")
         self.assertEqual(self.stage(good).returncode, 0)
         before = (self.output / "release-manifest.json").read_bytes()
-        other = write_artifact(self.root / "artifact", {
-            "release_id": "unsigned-proof-ff1", "release_manifest_sha256": "d" * 64,
-            "system_partition_sha256": "e" * 64})
+        other = real_artifact(self.root / "artifact", make_proof(self.root / "others", set_path("android", "build_number", value=30)))
         self.assertNotEqual(self.stage(good, None, "--aot-artifact", str(other)).returncode, 0)
         self.assertEqual((self.output / "release-manifest.json").read_bytes(), before)
 

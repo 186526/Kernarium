@@ -10,6 +10,15 @@ uml_add_tooling_test(
     LABELS andarium
     TIMEOUT 120)
 
+# The tools' reading of a release's identity (staging, the archive check) agrees
+# with the launcher's on every manifest of the shared table.
+uml_add_tooling_test(
+    NAME andarium-release-identity-readers
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/andarium/test_release_identity_readers.py
+    LABELS andarium;android
+    TIMEOUT 60)
+
 uml_add_tooling_test(
     NAME andarium-device-support
     COMMAND ${Python3_EXECUTABLE} -B
