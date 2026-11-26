@@ -4484,6 +4484,7 @@ class StartingWatchTests(unittest.TestCase):
             self.row(18, f"sh -c python3 {script} --device dev-1 --state-dir /state watch"),
             self.row(19, f"python3 {script} --device dev-1 --state-dir /state wait --label watch"),
             self.row(20, f"python3 {script} --device=dev-1 --state-dir=/state/ watch"),
+            self.row(21, f"/bin/sh {script} --device dev-1 --state-dir /state watch"),
         ]
         found = self.scan()
         # `--flag=value` and a trailing slash are the same watch; a shell that
@@ -4812,6 +4813,14 @@ class MonotonicStampTests(unittest.TestCase):
                 options, state, None, now, mono))
             self.assertIsNone(automation.unanswered_reason(
                 options, dict(state, command="long-op"), None, now, mono))
+            # A stamp larger than the clock is of another boot (the Mac was
+            # restarted): wall time judges, and the host is as silent as it
+            # was.
+            self.record(state=automation.WATCHING, host="h", host_at=now - 1500,
+                        host_mono=mono + 100000)
+            reason = automation.unanswered_reason(options, state, None, now, mono)
+            self.assertIsNotNone(reason)
+            self.assertIn("no command was answered", reason)
 
 
 class StopBoundTests(unittest.TestCase):
@@ -4841,7 +4850,9 @@ class StopBoundTests(unittest.TestCase):
         clock.advance(59)
         self.assertIsNone(dog.verdict())
         clock.advance(2)
-        self.assertEqual(dog.verdict()[0], "stop")
+        verdict = dog.verdict()
+        self.assertIsNotNone(verdict)
+        self.assertEqual(verdict[0], "stop")
         stamp.touch()
         self.assertIsNone(dog.verdict())
 
