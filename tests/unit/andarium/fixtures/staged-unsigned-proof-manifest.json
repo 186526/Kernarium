@@ -34,7 +34,8 @@
     "from": [
       "android/lineage-24/metadata/lineage.env",
       "kernel/mainline-6.18/artifacts/accepted-android-4k.env"
-    ]
+    ],
+    "original_manifest_sha256": "e63f65935b131714cf7b7c9d2050ebfda8eb4e30d886541d0adf3ce4fedb2b2d"
   },
   "published_at_utc": "2026-11-18T00:00:00Z",
   "release_id": "unsigned-proof-ff1",

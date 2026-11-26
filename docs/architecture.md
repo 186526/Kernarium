@@ -740,9 +740,12 @@ TLB and `StaticGuestMemory::fetch`.
   of the system partition; the launcher (macOS and iOS) reads the same three
   values from the verified release it boots (`Storage::releaseIdentity()`) and
   states them to the emulator (`--aot-release=`). Selection compares them
-  before anything else: another release, a proof or test image, an updated
-  image whose blob is stale, or a launch that states none (a Linux guest, a
-  release with no identity, or a boot request with `android_aot_disabled`) runs
+  before anything else: another release, a proof or test image that is not
+  the one the blob was made from (a staged unsigned proof is named by the
+  digest of the manifest it was staged from, which its own artifact binds), an
+  updated image whose blob is stale, or a launch that states none (a Linux
+  guest, a release with no identity, or a boot request with
+  `android_aot_disabled`) runs
   without the component under `auto` and fails
   UNSUPPORTED under `on`, and allocates no AOT state. Each start writes one
   line to stderr that says which it was: `Darwin AOT: entered release <ID>

@@ -17,7 +17,12 @@ A developer build can stage an unsigned proof image instead (`--release DIR
 --unsigned-proof`): the proof of a change before a release carries it, built
 from unsigned target files. It is staged with a manifest that still says it is
 an unsigned proof, and an archive of the Release configuration refuses it
-(`scripts/check-embedded-artifacts.py`).
+(`scripts/check-embedded-artifacts.py`). Staging completes the proof's
+manifest, so the manifest records the digest of the one it was staged from
+(`proof_staging.original_manifest_sha256`): the AOT artifact made from the
+proof as built (`tools/aot/release_artifact.py build --release DIR`) is the
+one the staged proof boots with, and `--aot-artifact DIR` refuses an artifact
+that was made from another release before anything is staged.
 """
 
 from __future__ import annotations
@@ -48,11 +53,12 @@ IMAGE_METADATA = ROOT / IMAGE_METADATA_RELATIVE
 KERNEL_DESCRIPTOR = ROOT / KERNEL_DESCRIPTOR_RELATIVE
 DISK_TOOL = ROOT / "android/lineage-24/tools/ubd-disk.py"
 ROOT_VERIFIER = ROOT / "android/lineage-24/tools/verify-magisk-boot.py"
-for _tools in (ROOT / "kernel/common/artifacts", ROOT / "android/lineage-24/tools"):
+for _tools in (ROOT / "kernel/common/artifacts", ROOT / "android/lineage-24/tools", Path(__file__).resolve().parent):
     if str(_tools) not in sys.path:
         sys.path.insert(0, str(_tools))
 import contract_checks  # noqa: E402
 import magisk_image  # noqa: E402
+import runtime_release_identity  # noqa: E402
 
 MANIFEST = "release-manifest.json"
 COMMAND_LINE = "boot/kernel-command-line.txt"
@@ -276,6 +282,10 @@ def check_proof(release: Path, manifest: dict, line: dict) -> dict:
     # Signed release: the release ID is the accepted one (with the default
     # path). A proof has an ID of its own, "unsigned-proof-" and the ID of the
     # release it is the proof of, so it can never stand for an accepted release.
+    if "proof_staging" in manifest:
+        raise StageError(
+            "the proof's manifest is one staging already completed: stage the proof as built, "
+            "which is the directory its artifact is made from")
     release_id = manifest.get("release_id")
     if not isinstance(release_id, str) or not release_id.startswith(PROOF_ID_PREFIX) \
             or release_id == PROOF_ID_PREFIX:
@@ -428,6 +438,10 @@ def proof_notes(manifest: dict, staged: dict) -> list[str]:
         "(ANDARIUM_GUEST_INSTANCE=<name>): a guest with data of another system cannot start "
         "until Erase virtual machine, and a guest made from this proof cannot start another system",
     ]
+    notes.append(
+        "named, for an AOT artifact, by the manifest it was staged from "
+        f"(sha256 {staged['proof_staging']['original_manifest_sha256'][:12]}): the artifact made from "
+        "the proof as built is the one it boots with")
     if derived:
         notes.append("taken from this checkout's tracked metadata, not from the proof: " + ", ".join(derived))
     notes.append("not checked: " + ", ".join(unchecked))
@@ -443,10 +457,12 @@ def copy(source: Path, destination: Path) -> None:
         shutil.copyfile(source, destination)
 
 
-def stage(release: Path, output: Path, manifest: bytes | None = None, extra: list[str] = ()) -> None:
+def stage(release: Path, output: Path, manifest: bytes | None = None, extra: list[str] = (),
+          check=None) -> None:
     """Stages the release's files and the `extra` ones (its root files, only at their
     two canonical paths); `manifest` stands for the manifest's bytes. The staged
-    copy is checked before it replaces the output."""
+    copy is checked before it replaces the output: its root files verify, and
+    `check`, given the staged directory, does not raise."""
     for relative in extra:
         if not is_root_destination(relative):
             raise StageError(f"{relative} is not a root file destination")
@@ -465,6 +481,8 @@ def stage(release: Path, output: Path, manifest: bytes | None = None, extra: lis
                 verify_root_files(scratch)
             except StageError as error:
                 raise StageError(f"the staged root files do not verify: {error}") from error
+        if check is not None:
+            check(scratch)
         previous = None
         if output.exists():
             previous = Path(tempfile.mkdtemp(prefix=f".{output.name}.old.", dir=output.parent))
@@ -482,6 +500,30 @@ def stage(release: Path, output: Path, manifest: bytes | None = None, extra: lis
         shutil.rmtree(scratch, ignore_errors=True)
 
 
+def check_aot_artifact(artifact: Path, staged: Path) -> None:
+    """The AOT artifact at `artifact` was made from the release staged at `staged`, by
+    the three values the launch compares with the blob's header (the ID, the
+    manifest's digest and the system partition's), the way the launcher reads
+    them from the staged files. An artifact made from another release would be
+    left out of the launch without a word of the application's."""
+    try:
+        bound = read_json(artifact / "artifact.json").get("release")
+        booted = runtime_release_identity.read_identity(staged)
+    except (StageError, runtime_release_identity.IdentityError) as error:
+        raise StageError(f"cannot compare the AOT artifact with the staged system: {error}") from error
+    if not isinstance(bound, dict) or any(not isinstance(bound.get(key), str)
+                                           for key in runtime_release_identity.RELEASE_KEYS):
+        raise StageError(f"{artifact / 'artifact.json'} names no release")
+    differing = runtime_release_identity.differing(booted, bound)
+    if differing:
+        shown = ", ".join(
+            f"{key} (artifact {bound[key][:12]}, staged {booted[key][:12]})" for key in differing)
+        raise StageError(
+            "the AOT artifact was not made from the system being staged, so the launch would "
+            f"run without it: {shown}; for an unsigned proof, the artifact is made from the "
+            "proof as built (tools/aot/release_artifact.py build --release DIR)")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--release", type=Path, help="a release directory (default: the accepted release)")
@@ -489,6 +531,11 @@ def main(argv: list[str] | None = None) -> int:
         "--unsigned-proof", action="store_true",
         help="stage the unsigned proof image --release names, for a developer build only: "
              "a Release archive refuses it",
+    )
+    parser.add_argument(
+        "--aot-artifact", type=Path, metavar="DIR",
+        help="refuse unless this AOT artifact (tools/aot/release_artifact.py) was made from the "
+             "system being staged, as the launch compares them",
     )
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
     parser.add_argument("--acceptance", type=Path, default=DEFAULT_ACCEPTANCE, help=argparse.SUPPRESS)
@@ -521,6 +568,7 @@ def main(argv: list[str] | None = None) -> int:
             line = tracked_line(arguments.acceptance, IMAGE_METADATA, KERNEL_DESCRIPTOR)
             manifest = parse_object(manifest_bytes, MANIFEST, strict=True)
             staged = check_proof(release, manifest, line)
+            staged["proof_staging"]["original_manifest_sha256"] = hashlib.sha256(manifest_bytes).hexdigest()
             staged_manifest = (json.dumps(staged, indent=2, sort_keys=True) + "\n").encode("utf-8")
             notes = proof_notes(manifest, staged)
         elif is_proof:
@@ -532,7 +580,11 @@ def main(argv: list[str] | None = None) -> int:
         root_files = check_root(release, manifest)
         if notes and root_files:
             notes.append("root files: checked against the proof's own init_boot and the APK, as a release's are")
-        stage(release, arguments.output, staged_manifest, root_files)
+        check = None
+        if arguments.aot_artifact is not None:
+            def check(staged_directory: Path, artifact: Path = arguments.aot_artifact) -> None:
+                check_aot_artifact(artifact, staged_directory)
+        stage(release, arguments.output, staged_manifest, root_files, check)
     except StageError as error:
         fail(str(error))
     with_root = " with Magisk root files" if root_files else ""

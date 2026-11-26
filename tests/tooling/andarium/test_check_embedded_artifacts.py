@@ -1091,6 +1091,27 @@ class AotTests(unittest.TestCase):
         self.passes(result)
         self.assertIn("the packaged AOT blob is made from the packaged system", result.stdout)
 
+    def test_a_staged_proof_is_compared_by_the_manifest_it_was_staged_from(self) -> None:
+        # A proof is refused in an archive in any case; the blob comparison is the
+        # launcher's, so a proof is named as the launcher names it: by the manifest
+        # staging completed, whose digest the staged manifest records. Here only the
+        # ID differs from the blob, so only the ID is named; the staged file's own
+        # digest, another one, is not compared.
+        self.accept("yes")
+        self.package_aot()
+        manifest = self.fixture.proof_manifest()
+        manifest["proof_staging"] = {
+            "derived": [], "from": [], "original_manifest_sha256": self.identity["release_manifest_sha256"]}
+        write(self.fixture.app / "andarium-system", "release-manifest.json", json.dumps(manifest))
+        result = self.run_check()
+        self.fails(result, "was not made from the packaged system", "release_id differ",
+                   "an unsigned proof image")
+        self.assertNotIn("release_manifest_sha256", result.stderr)
+        # The same manifest that does not state it is named by its own bytes.
+        del manifest["proof_staging"]
+        write(self.fixture.app / "andarium-system", "release-manifest.json", json.dumps(manifest))
+        self.fails(self.run_check(), "release_id, release_manifest_sha256 differ")
+
     def test_a_packaged_system_that_is_a_link_is_not_read_for_the_blob(self) -> None:
         # The Android check reports the link, and the blob's release is not then read
         # through it: the packaged system is what the blob would be compared with.

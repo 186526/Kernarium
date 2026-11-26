@@ -286,7 +286,12 @@ with no record is refused.
 A developer build can stage an unsigned proof image instead
 (`stage-system-image.py --release DIR --unsigned-proof`), whose manifest stays
 a proof's, completed from the tracked image line and the accepted Android
-kernel, and which a Release archive refuses. The
+kernel, and which a Release archive refuses. A proof image runs with its own
+private AOT artifact, the one `tools/aot/release_artifact.py build --release
+DIR` makes from the proof as built: the staged manifest records that file's
+digest, `--aot-artifact DIR` refuses an artifact made from another release
+before anything is staged, and an artifact that does not match is reported at
+the start (`Darwin AOT: not entered:`). The
 application starts it only on a fresh or isolated guest instance
 (`ANDARIUM_GUEST_INSTANCE`): a guest with data of another system cannot start
 until it is erased, and nor can a guest made from a proof start another system.

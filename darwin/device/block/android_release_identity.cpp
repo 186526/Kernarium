@@ -65,7 +65,56 @@ public:
 		}
 	}
 
+	/* The raw text of the top-level member `key` when it is an object, braces
+	 * included: empty when there is none, it is not an object, it repeats or
+	 * the document is malformed. */
+	std::optional<std::string_view> object(std::string_view key)
+	{
+		skipSpace();
+		if (!take('{'))
+			return std::nullopt;
+		std::optional<std::string_view> found;
+		bool repeated = false;
+		skipSpace();
+		if (take('}'))
+			return finishObject(found, repeated);
+		for (;;) {
+			skipSpace();
+			std::string_view name;
+			if (!string(name))
+				return std::nullopt;
+			skipSpace();
+			if (!take(':'))
+				return std::nullopt;
+			skipSpace();
+			const auto begin = position_;
+			if (!skipValue(0))
+				return std::nullopt;
+			if (name == key) {
+				if (found || text_[begin] != '{')
+					repeated = true;
+				else
+					found = text_.substr(begin, position_ - begin);
+			}
+			skipSpace();
+			if (take(','))
+				continue;
+			if (!take('}'))
+				return std::nullopt;
+			return finishObject(found, repeated);
+		}
+	}
+
 private:
+	std::optional<std::string_view> finishObject(
+		std::optional<std::string_view> found, bool repeated)
+	{
+		skipSpace();
+		if (position_ != text_.size() || repeated)
+			return std::nullopt;
+		return found;
+	}
+
 	std::optional<std::string> finish(std::optional<std::string> found)
 	{
 		skipSpace();
@@ -199,6 +248,31 @@ bool validDigest(std::string_view digest)
 	return true;
 }
 
+/* What a staged unsigned proof's manifest says of the manifest it was staged
+ * from (Andarium/scripts/stage-system-image.py: proof_staging). Only a
+ * manifest that says it is an unsigned proof, under an ID that is a proof's,
+ * can state one; any other manifest's own bytes are its identity. */
+struct StagedProofDigest {
+	bool present{};
+	std::string digest;
+};
+
+StagedProofDigest stagedProofDigest(std::string_view text, std::string_view id)
+{
+	constexpr std::string_view proofIdPrefix{"unsigned-proof-"};
+	const auto acceptance = Scanner{text}.member("acceptance");
+	if (!acceptance || *acceptance != "unsigned-proof" ||
+	    !id.starts_with(proofIdPrefix))
+		return {};
+	const auto staging = Scanner{text}.object("proof_staging");
+	if (!staging)
+		return {};
+	auto digest = Scanner{*staging}.member("original_manifest_sha256");
+	if (!digest)
+		return {};
+	return {true, std::move(*digest)};
+}
+
 } // namespace
 
 std::optional<std::string> topLevelString(std::string_view text,
@@ -206,6 +280,16 @@ std::optional<std::string> topLevelString(std::string_view text,
 {
 	try {
 		return Scanner{text}.member(key);
+	} catch (...) {
+		return std::nullopt;
+	}
+}
+
+std::optional<std::string_view> topLevelObject(std::string_view text,
+					       std::string_view key) noexcept
+{
+	try {
+		return Scanner{text}.object(key);
 	} catch (...) {
 		return std::nullopt;
 	}
@@ -235,11 +319,22 @@ std::optional<ReleaseIdentity> readReleaseIdentity(
 			return std::nullopt;
 		unsigned char digest[CC_SHA256_DIGEST_LENGTH];
 		CC_SHA256(bytes.data(), static_cast<CC_LONG>(bytes.size()), digest);
+		auto manifestDigest = hex(digest, sizeof(digest));
+		/* An unsigned proof staged for the application is not the file the
+		 * proof was built as (staging completes the manifest), and an
+		 * artifact is made from the proof as built: staging records that
+		 * file's digest, which names the proof here. */
+		const auto stated = stagedProofDigest(
+			std::string_view{bytes.data(), bytes.size()}, *id);
+		if (stated.present) {
+			if (!validDigest(stated.digest))
+				return std::nullopt;
+			manifestDigest = stated.digest;
+		}
 		const auto &system = layout.systemPartition("system");
 		if (!validDigest(system.sha256))
 			return std::nullopt;
-		return ReleaseIdentity{std::move(*id),
-				       hex(digest, sizeof(digest)),
+		return ReleaseIdentity{std::move(*id), std::move(manifestDigest),
 				       system.sha256};
 	} catch (...) {
 		return std::nullopt;

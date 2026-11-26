@@ -120,6 +120,7 @@ import contract_checks  # noqa: E402
 import magisk_image  # noqa: E402
 import release_artifact  # noqa: E402
 import release_inputs  # noqa: E402
+import runtime_release_identity  # noqa: E402
 
 DECISION_ENV = "PENDING_INPUTS_DECISION"
 ANDROID_DESCRIPTOR = "android/lineage-24/metadata/accepted-release.env"
@@ -729,11 +730,13 @@ def check_blob_release(report, app, blob):
         return
     try:
         _, _, named = release_artifact.parse_blob_header(blob[:release_artifact.BLOB_HEADER_BYTES])
-        booted = release_artifact.release_identity(app / PACKAGED_SYSTEM)
-    except release_artifact.ArtifactError as error:
+        # The identity the launcher states, which is the manifest's own digest
+        # for a release and the staged-from manifest's for a staged proof.
+        booted = runtime_release_identity.read_identity(app / PACKAGED_SYSTEM)
+    except (release_artifact.ArtifactError, runtime_release_identity.IdentityError) as error:
         report.error("the packaged AOT blob cannot be compared with the packaged system", str(error))
         return
-    differing = [key for key in release_artifact.RELEASE_KEYS if named[key] != booted[key]]
+    differing = runtime_release_identity.differing(named, booted)
     if differing:
         report.error(
             "the packaged AOT blob was not made from the packaged system, so the application would run without it",
