@@ -165,7 +165,7 @@ private struct SlowTeardownLink: MediaBridgeLink {
     func makeAttempt() -> any MediaBridgeAttempt { SlowTeardownAttempt(pipe: pipe, timers: timers, teardown: teardown) }
 }
 
-@Suite(.timeLimit(.minutes(2)), .aheadOfTheBurst)
+@Suite(.timeLimit(.minutes(2)))
 struct MediaBridgeClientTests {
     // MARK: The stream's life
 
