@@ -5,7 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define KERNARIUM_RUNTIME_API_VERSION 48U
+#define KERNARIUM_RUNTIME_API_VERSION 49U
 
 #if defined(__OBJC__)
 @class MTKView;
@@ -375,6 +375,19 @@ enum {
  * ends, and a run that does not use it carries it beside its own cache. */
 typedef int (*kernarium_runtime_prepare_jit_function)(
     int enable,
+    uint32_t guest_memory_mib,
+    uint32_t guest_processor_count);
+
+/* Whether prepare_jit with these arguments and a nonzero `enable` would answer
+ * KERNARIUM_RUNTIME_JIT_READY without asking a debugger (runtime API 49): the
+ * executable memory this process prepared holds what a guest of
+ * `guest_memory_mib` and `guest_processor_count` needs, and the budget is the
+ * one already published or none is. Returns 1 for yes and 0 for no, which is
+ * also the answer before any preparation, for a build that cannot make
+ * executable memory, and for a zero memory or vCPU count. It reads and changes
+ * nothing, so any thread may call it at any time, and it never blocks: an
+ * application asks it where it shows whether the next start can use the JIT. */
+typedef int (*kernarium_runtime_jit_matches_prepared_function)(
     uint32_t guest_memory_mib,
     uint32_t guest_processor_count);
 
@@ -1313,6 +1326,7 @@ typedef struct kernarium_runtime_api {
         set_audio_activity_callback;
     kernarium_runtime_set_audio_background_function set_audio_background;
     kernarium_runtime_get_audio_activity_function get_audio_activity;
+    kernarium_runtime_jit_matches_prepared_function jit_matches_prepared;
 } kernarium_runtime_api;
 
 #if defined(__GNUC__)

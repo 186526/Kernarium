@@ -79,6 +79,13 @@ void release_translation_cache_run_session() noexcept;
 [[nodiscard]] JitMemoryStatus prepare_jit_memory(std::size_t total_bytes,
 	unsigned executors, std::size_t per_executor_bytes) noexcept;
 
+/* Whether prepare_jit_memory with the same arguments would answer ready
+ * without asking a debugger: the region that preparation left holds what the
+ * budget needs, and the budget is the one published or none is. It reads and
+ * changes nothing. */
+[[nodiscard]] bool jit_memory_prepared_for(std::size_t total_bytes,
+	unsigned executors, std::size_t per_executor_bytes) noexcept;
+
 /* Whether a debugger is attached to this process, and tells it to detach so a
  * process that will not use JIT does not stay under it. */
 [[nodiscard]] bool jit_debugger_attached() noexcept;

@@ -597,6 +597,14 @@ JitMemoryStatus prepare_jit_memory(std::size_t guest_memory_bytes,
 		per_executor_bytes);
 }
 
+bool jit_memory_prepared_for(std::size_t guest_memory_bytes,
+	unsigned executors, std::size_t per_executor_bytes) noexcept
+{
+	return ::uml::cpu::jit_memory_prepared_for(
+		jit_cache_budget_for(guest_memory_bytes, executors), executors,
+		per_executor_bytes);
+}
+
 bool jit_debugger_attached() noexcept
 {
 	return ::uml::cpu::jit_debugger_attached();

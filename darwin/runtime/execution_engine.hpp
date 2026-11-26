@@ -109,6 +109,13 @@ using JitMemoryStatus = ::uml::cpu::JitMemoryStatus;
 	std::size_t guest_memory_bytes, unsigned executors,
 	std::size_t per_executor_bytes) noexcept;
 
+/* Whether prepare_jit_memory with the same arguments would answer ready
+ * without asking a debugger: the executable memory the process prepared holds
+ * what that budget needs, and the budget is the one published or none is. It
+ * reads and changes nothing, so any thread may ask it at any time. */
+[[nodiscard]] bool jit_memory_prepared_for(std::size_t guest_memory_bytes,
+	unsigned executors, std::size_t per_executor_bytes) noexcept;
+
 /* Whether a debugger is attached to the process, and tells it to detach, for a
  * process that will not use JIT. */
 [[nodiscard]] bool jit_debugger_attached() noexcept;

@@ -3626,6 +3626,20 @@ int runtimePrepareJit(
     return KERNARIUM_RUNTIME_JIT_FAILED;
 }
 
+int runtimeJitMatchesPrepared(
+    std::uint32_t guestMemoryMiB,
+    std::uint32_t guestProcessorCount)
+{
+    if (guestMemoryMiB == 0 || guestProcessorCount == 0)
+        return 0;
+    return uml::runtime::jit_memory_prepared_for(
+               static_cast<std::size_t>(guestMemoryMiB) * mebibyte,
+               guestProcessorCount,
+               uml::emulator::default_jit_executor_cache_budget)
+        ? 1
+        : 0;
+}
+
 const kernarium_runtime_api runtimeApi {
     .abi_version = KERNARIUM_RUNTIME_API_VERSION,
     .struct_size = sizeof(kernarium_runtime_api),
@@ -3671,6 +3685,7 @@ const kernarium_runtime_api runtimeApi {
     .set_audio_activity_callback = runtimeSetAudioActivityCallback,
     .set_audio_background = runtimeSetAudioBackground,
     .get_audio_activity = runtimeGetAudioActivity,
+    .jit_matches_prepared = runtimeJitMatchesPrepared,
 };
 
 } // namespace

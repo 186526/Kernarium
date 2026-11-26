@@ -22,6 +22,27 @@ using ::uml::cpu::JitMemoryStatus;
 	std::size_t per_executor_bytes =
 		default_jit_cache_budget_per_executor) noexcept;
 
+/* The decision behind jit_memory_prepared_for, apart from where its three
+ * inputs come from: a region of `prepared_bytes` serves a budget whose region
+ * needs `needed_bytes` (zero for an invalid budget) when it holds them and
+ * the budget may be published. */
+[[nodiscard]] constexpr bool jit_prepared_region_serves(
+	std::size_t prepared_bytes, std::size_t needed_bytes,
+	bool publishable) noexcept
+{
+	return prepared_bytes != 0 && needed_bytes != 0 &&
+		needed_bytes <= prepared_bytes && publishable;
+}
+
+/* Whether prepare_jit_memory with the same arguments would answer ready
+ * without asking a debugger: the region the process prepared holds the bytes
+ * the budget needs, and the budget is the one published or none is. It reads
+ * and changes nothing, so a caller may ask as often as it likes. */
+[[nodiscard]] bool jit_memory_prepared_for(std::size_t total_bytes,
+	unsigned executors,
+	std::size_t per_executor_bytes =
+		default_jit_cache_budget_per_executor) noexcept;
+
 /* The region's bytes a budget needs, zero for an invalid pair. */
 [[nodiscard]] std::size_t jit_memory_region_bytes(std::size_t total_bytes,
 	unsigned executors,

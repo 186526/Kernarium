@@ -50,6 +50,18 @@ JitMemoryStatus prepare_jit_memory(std::size_t total_bytes,
 	return JitMemoryStatus::failed;
 }
 
+bool jit_memory_prepared_for(std::size_t total_bytes,
+	unsigned executors, std::size_t per_executor_bytes) noexcept
+{
+	const auto prepared = jit_memory::prepared_region_bytes();
+	if (prepared == 0)
+		return false;
+	return jit_prepared_region_serves(prepared,
+		jit_memory_region_bytes(total_bytes, executors, per_executor_bytes),
+		jit_cache_budget_publishable(
+			total_bytes, executors, per_executor_bytes));
+}
+
 bool jit_debugger_attached() noexcept
 {
 	return jit_memory::debugger_attached();

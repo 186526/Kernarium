@@ -316,6 +316,14 @@ int kernarium_runtime_loader_prepare_jit(
     int enable,
     uint32_t guest_memory_mib,
     uint32_t guest_processor_count);
+/* Whether a start of a guest of `guest_memory_mib` and `guest_processor_count`
+ * vCPUs finds the JIT's executable memory prepared, as
+ * kernarium_runtime_jit_matches_prepared_function says: 1 for yes. It is 0
+ * when no runtime is loaded, and it neither loads one nor blocks, so the
+ * application may ask it from the main thread wherever it shows the answer. */
+int kernarium_runtime_loader_jit_matches_prepared(
+    uint32_t guest_memory_mib,
+    uint32_t guest_processor_count);
 /* Whether a debugger is attached to this process, which the application knows
  * before any runtime is loaded. */
 int kernarium_runtime_loader_debugger_attached(void);

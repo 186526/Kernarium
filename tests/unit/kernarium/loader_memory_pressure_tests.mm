@@ -158,6 +158,48 @@ kernarium_runtime_api fullTable(uint32_t version)
     return api;
 }
 
+/* What the fake runtime was asked by the JIT query, and what it answers. */
+struct FakeJitQuery {
+    std::uint32_t memory = 0;
+    std::uint32_t processors = 0;
+    int calls = 0;
+    int answer = 0;
+} fakeJit;
+
+int fakeJitMatchesPrepared(std::uint32_t memory, std::uint32_t processors)
+{
+    fakeJit.memory = memory;
+    fakeJit.processors = processors;
+    ++fakeJit.calls;
+    return fakeJit.answer;
+}
+
+/* The loader's JIT query answers no with no runtime, and with one hands the
+ * runtime's answer back for the memory and vCPU count it was asked about. */
+void jitQueryTests()
+{
+    selectedApi.store(nullptr);
+    check(kernarium_runtime_loader_jit_matches_prepared(2048U, 6U) == 0,
+        "the JIT query said yes with no runtime");
+    check(fakeJit.calls == 0, "the JIT query reached a runtime with none loaded");
+
+    static kernarium_runtime_api table;
+    table = fullTable(KERNARIUM_RUNTIME_API_VERSION);
+    table.jit_matches_prepared = fakeJitMatchesPrepared;
+    selectedApi.store(&table);
+    fakeJit.answer = 1;
+    check(kernarium_runtime_loader_jit_matches_prepared(2048U, 6U) == 1,
+        "the runtime's yes did not reach the caller");
+    check(fakeJit.calls == 1 && fakeJit.memory == 2048U && fakeJit.processors == 6U,
+        "the runtime was not asked about the caller's guest");
+    fakeJit.answer = 0;
+    check(kernarium_runtime_loader_jit_matches_prepared(1024U, 2U) == 0,
+        "the runtime's no did not reach the caller");
+    check(fakeJit.calls == 2 && fakeJit.memory == 1024U && fakeJit.processors == 2U,
+        "the second question was not forwarded as asked");
+    selectedApi.store(nullptr);
+}
+
 /* The loader takes the table of its own version and refuses one of any other,
  * a table too short for the entries it reads, and one that lacks an entry
  * added since version 39. */
@@ -168,14 +210,18 @@ void tableTests()
     check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_ANDROID), "a table of another guest flavor was taken");
     check(!validApi(nullptr, KERNARIUM_RUNTIME_GUEST_LINUX), "a null table was taken");
 
-    for (const uint32_t version : {39U, 40U, 41U, 42U, 43U, 44U, 45U, 46U, KERNARIUM_RUNTIME_API_VERSION + 1U}) {
+    for (const uint32_t version : {39U, 40U, 41U, 42U, 43U, 44U, 45U, 46U, 47U, 48U, KERNARIUM_RUNTIME_API_VERSION + 1U}) {
         api = fullTable(version);
         check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX), "a table of another version was taken");
     }
 
     api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
-    api.struct_size = offsetof(kernarium_runtime_api, get_audio_activity);
+    api.struct_size = offsetof(kernarium_runtime_api, jit_matches_prepared);
     check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX), "a table without the last entry was taken");
+
+    api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
+    api.struct_size = offsetof(kernarium_runtime_api, get_audio_activity);
+    check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX), "a table without the last two entries was taken");
 
     api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
     api.struct_size = offsetof(kernarium_runtime_api, set_audio_activity_callback);
@@ -204,7 +250,13 @@ void tableTests()
     check(api.struct_size == sizeof(api), "the table with no query is not of full size");
     check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX), "a full-size table without get_audio_activity was taken");
     api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
+    api.jit_matches_prepared = nullptr;
+    check(api.struct_size == sizeof(api), "the table with no JIT query is not of full size");
+    check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX), "a full-size table without jit_matches_prepared was taken");
+    api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
     check(validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX), "the table with every entry was refused");
+
+    jitQueryTests();
 
     std::puts("loader table: ok");
     std::fflush(stdout);
