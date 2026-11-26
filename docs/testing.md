@@ -1009,9 +1009,10 @@ watch or a silent host), the watchdog's own steps cannot be held by a stalled
 log, and a watch told to end leaves within a bound that the job's `ExitTimeOut`
 and `stop --force` wait for. A host serves when it answers a command: every
 reply is recorded, the watch pings a host that beats and has answered nothing
-for ten minutes, two unanswered pings make it hung, and `status` calls a host
-that a running watch follows and that answered nothing for 21 minutes not
-serving.
+for ten minutes, two unanswered pings make it hung (a device that fails to
+say whether the answer is there, as against saying it is not, gives no verdict),
+and `status` calls a host that a running watch follows and that answered
+nothing for 21 minutes not serving.
 The `kernarium-ipad-automation-watch` and
 `kernarium-ipad-automation-watch-process` tooling tests, each registered as
 shards that run side by side (`-shard1` and on), run the real script against

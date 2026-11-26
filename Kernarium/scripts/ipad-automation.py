@@ -188,12 +188,13 @@ that serves and starts and stops nothing); the fourth stuck loop within an hour
 ends it with status 9. SIGTERM, SIGINT and SIGHUP set the watch's stop from a
 thread that reads them from a pipe, never inside a handler (a handler that sets
 the Event can deadlock on the lock `Event.wait` holds), and a watch told to end
-whose loop does not turn for 60 s from the request (a quiet step does not hold
-it off) exits. The watchdog's own steps (the log, the stacks, the record, what
-is released before a start) each run in a helper left behind after 10 s, and a
-request to end that arrives before the start ends the watch instead; a watch
-told to end is gone within WATCH_STOP_BOUND, which is what the job's ExitTimeOut
-and `stop --force` wait for. SIGUSR1 writes the stacks of a running watch to
+is ended by its watchdog WATCH_STOP_GRACE (45 s) after the poll that saw the
+request, whatever its loop does meanwhile. The watchdog's own steps (the log,
+the stacks, the record, what is released before a start) each run in a helper
+left behind after 10 s, and a request to end that arrives before the start,
+flush included, ends the watch instead; a watch told to end is gone within
+WATCH_STOP_BOUND, which is what the job's ExitTimeOut and `stop --force` wait
+for. SIGUSR1 writes the stacks of a running watch to
 its log. What the watch opens in its state directory it opens
 without waiting for a FIFO or following a link; a volume that stalls is the
 watchdog's.
@@ -339,8 +340,9 @@ SEND_LIVENESS_EVERY = 10
 # WATCH_DOG_POLL: a loop that has not turned for WATCH_LOOP_STUCK dumps the
 # stacks of all its threads, records the state `error`, and starts the same
 # watch again (exec; the same pid), at most WATCH_MAX_REEXECS times in
-# WATCH_REEXEC_WINDOW, and then exits. A watch told to end whose loop does not
-# turn for WATCH_STOP_GRACE exits at once.
+# WATCH_REEXEC_WINDOW, and then exits. A watch told to end that is still there
+# WATCH_STOP_GRACE after the poll that saw the request exits at once, whether
+# its loop turns or not.
 WATCH_TURN_EVERY = 10
 WATCH_STUCK_AGE = 120
 # A watch process that holds no lock this long after it started is "not
@@ -350,7 +352,7 @@ WATCH_LOOP_STUCK = 600
 WATCH_DOG_POLL = 5
 WATCH_MAX_REEXECS = 3
 WATCH_REEXEC_WINDOW = 3600
-WATCH_STOP_GRACE = 60
+WATCH_STOP_GRACE = 45
 # How long the report preflight of a replacement and the end of a host may keep
 # the loop quiet before that is a stuck watch.
 WATCH_PREFLIGHT_QUIET = 3600
@@ -359,11 +361,14 @@ WATCH_END_QUIET = 300
 # does not return in this time is left behind.
 WATCH_DOG_WRITE_WAIT = 10
 # What a watch told to end may take from the signal to its exit when its loop
-# does not end it: the grace, the watchdog's poll, and its two bounded steps
-# (the report and the record). The job's ExitTimeOut and the wait of
-# `stop --force` (WATCH_END_WAIT) are at least this, so that launchd does not
-# kill a watch that is leaving.
-WATCH_STOP_BOUND = WATCH_STOP_GRACE + WATCH_DOG_POLL + 2 * WATCH_DOG_WRITE_WAIT
+# does not end it, with the log and every write stalled for ever: two polls of
+# the watchdog (the one that first sees the request, and one more that the
+# grace's edge can slip to), the grace from the first, and the three bounded
+# steps of the end (the report, the notice, the record): 10 + 45 + 30 = 85 s.
+# The job's ExitTimeOut and the wait of `stop --force` (WATCH_END_WAIT, 90 s)
+# are above it, so that launchd does not kill a watch that is leaving.
+WATCH_STOP_BOUND = (2 * WATCH_DOG_POLL + WATCH_STOP_GRACE
+                    + 3 * WATCH_DOG_WRITE_WAIT)
 # A host that beats is asked `ping` when no command was answered for
 # WATCH_PING_EVERY, nothing is in flight, and no command runs on it: the ping
 # waits WATCH_PING_WAIT for its answer, its reads included. A ping
@@ -528,6 +533,12 @@ class NoAnswer(NoHost):
     within the sender's wait."""
 
 
+class PullUnknown(Exception):
+    """A copy from the runner's container failed in a way that does not say
+    whether the file is there: the device tool timed out, the device is not
+    connected, or the tool said anything but "no such file"."""
+
+
 def log(message):
     print(f"ipad-automation: {message}", file=sys.stderr, flush=True)
 
@@ -552,10 +563,17 @@ def container_args(options):
 
 
 def pull(options, source, destination, timeout=60):
-    status, _ = devicectl(
+    """True when the file was copied; False when the device answered that it
+    has no such file; PullUnknown when the copy failed any other way (the
+    device tool timing out is not the device saying there is none)."""
+    status, output = devicectl(
         ["copy", "from", "--source", source, "--destination", str(destination),
          *container_args(options)], options.device, timeout)
-    return status == 0 and pathlib.Path(destination).exists()
+    if status == 0 and pathlib.Path(destination).exists():
+        return True
+    if status != 0 and MISSING_FILE.search(output):
+        return False
+    raise PullUnknown(output.strip()[-400:] or "the copy gave no file")
 
 
 def push(options, sources, destination, timeout=60):
@@ -693,7 +711,10 @@ def host_state(options, timeout=60):
     read: the two are not told apart)."""
     with tempfile.TemporaryDirectory() as scratch:
         local = pathlib.Path(scratch) / "state.json"
-        if not pull(options, f"{CHANNEL}/state.json", local, timeout):
+        try:
+            if not pull(options, f"{CHANNEL}/state.json", local, timeout):
+                return None
+        except PullUnknown:
             return None
         try:
             state = json.loads(read_file(local))
@@ -1314,10 +1335,12 @@ def process_options(command):
     line as `ps` lists it (split on blanks: a path with a blank is not
     found), or None when it is not one. The interpreter is the first word
     (python, then its flags or a wrapper script, then this script), so a shell
-    that holds the command line as an argument is not one either."""
+    that holds the command line as an argument is not one either. `ps` prints
+    a framework build as `.../Python.app/Contents/MacOS/Python`: the name is
+    compared without its case."""
     words = command.split()
     names = [os.path.basename(word) for word in words]
-    if SCRIPT.name not in names or not names[0].startswith("python"):
+    if SCRIPT.name not in names or not names[0].lower().startswith("python"):
         return None
     at = names.index(SCRIPT.name)
     if any(not (word.startswith("-") or word.endswith(".py")) for word in words[1:at]):
@@ -1334,7 +1357,9 @@ def starting_watches(options):
     directory that hold no lock, as [{"pid", "age_s"}], oldest first: a watch
     that cannot take its lock leaves no file anywhere, only a process. The
     command line is parsed with this script's own parser, so `--flag=value`
-    and the other spellings of a path are the same watch."""
+    and the other spellings of a path are the same watch. `watch --detach` (it
+    starts the watch and ends) and `--print-launchd-job` (it prints a job) take
+    no lock and are not watches."""
     holder = watcher_pid(options)
     wanted = state_key(options.state_dir)
     found = []
@@ -1343,6 +1368,7 @@ def starting_watches(options):
             continue
         theirs = process_options(command)
         if (theirs is None or theirs.command != "watch"
+                or theirs.detach or theirs.print_launchd_job
                 or theirs.device != options.device
                 or state_key(theirs.state_dir) != wanted):
             continue
@@ -1434,6 +1460,23 @@ def answer_age(options, nonce, now, mono=None):
     if answer_time(options, nonce) is None:
         return None
     return stamp_age(read_json(answered_path(options)), "time", "mono", now, mono)
+
+
+def answered_since(options, nonce, asked, asked_mono, mono):
+    """Whether the host `nonce` answered a command at or after the moment
+    given as `asked` (wall time) and `asked_mono`: compared on the monotonic
+    stamps when both have one and the answer's is not later than `mono`, the
+    monotonic clock now (a later one is of another boot), else on wall time.
+    A step of the wall clock is neither an answer that did not happen nor one
+    that did."""
+    answer = read_json(answered_path(options))
+    when = answer.get("time")
+    if not nonce or answer.get("nonce") != nonce or not number(when):
+        return False
+    stamp = answer.get("mono")
+    if number(asked_mono) and number(stamp) and mono is not None and stamp <= mono:
+        return stamp >= asked_mono
+    return number(asked) and when >= asked
 
 
 def live_senders(options):
@@ -1580,7 +1623,10 @@ def send(options, command, timeout, clock=None, *, gate=True, cancelled=None,
     (`gate=False`, `slack=0`); it ends when `cancelled()` says so, calls
     `tick()` as it waits, and must be on its way within `setup` s, its calls
     to the device included, and the host's state readable: otherwise it is
-    not sent (PushFailed, which says nothing of the host)."""
+    not sent (PushFailed, which says nothing of the host). The ping is
+    answered "no" only by a device that said, every time it was asked, that
+    the result is not there: a read of it that timed out or failed otherwise
+    ends the ping as PushFailed too. Any other command goes on waiting."""
     clock = clock or CLOCK
     if gate:
         wait_for_replacement(options, clock)
@@ -1628,15 +1674,35 @@ def send(options, command, timeout, clock=None, *, gate=True, cancelled=None,
                 raise NoHost(f"{command['op']} was cancelled")
             if tick is not None:
                 tick()
-            if pull(options, f"{CHANNEL}/outbox/{ident}.json", result, remaining()):
+            try:
+                got = pull(options, f"{CHANNEL}/outbox/{ident}.json", result,
+                           remaining())
+            except PullUnknown as error:
+                if setup is not None:
+                    # Only the device saying "no such file" is "no answer
+                    # yet": a timeout or any other failure of the copy says
+                    # nothing of the host, as a failed push does not.
+                    raise PushFailed(
+                        f"{command['op']} has no verdict: the device did not "
+                        f"say whether the host answered ({error})") from None
+                got = False
+            if got:
                 reply = json.loads(read_file(result))
                 record_answer(options, host, clock.time(), clock.monotonic())
                 if "file" in reply:
                     attachment = scratch / reply["file"]
-                    if not pull(options, f"{CHANNEL}/outbox/{reply['file']}", attachment, 120):
+                    try:
+                        copied = pull(options, f"{CHANNEL}/outbox/{reply['file']}",
+                                      attachment, 120)
+                    except PullUnknown:
+                        copied = False
+                    if not copied:
                         raise NoHost("the host wrote an attachment that cannot be copied")
                     reply["data"] = read_file(attachment)
                 return reply
+            if cancelled is not None and cancelled():
+                # Told to end during the read: that is not a wait that ran out.
+                raise NoHost(f"{command['op']} was cancelled")
             if clock.monotonic() >= next_check:
                 state = host_state(options, remaining())
                 reason = liveness(state)
@@ -2590,14 +2656,15 @@ class HostObserver:
                 record_nonce=local_record(self.options).get("nonce"))
         return reason
 
-    def unanswered(self, reason, asked):
-        """The verdict of a host that beats and does not answer: `asked` is
-        the time its first unanswered ping went out. It is a hung host, as
-        one that has run a command too long is."""
+    def unanswered(self, reason, asked, asked_mono=None):
+        """The verdict of a host that beats and does not answer: `asked` (wall
+        time) and `asked_mono` are the time its first unanswered ping went
+        out. It is a hung host, as one that has run a command too long is."""
         self.verdict = {
             "nonce": self.nonce, "beat": self.beat, "relaunched": False,
             "reason": reason, "hung": True, "unanswered": True, "command": None,
-            "asked": asked, "record_nonce": local_record(self.options).get("nonce")}
+            "asked": asked, "asked_mono": asked_mono,
+            "record_nonce": local_record(self.options).get("nonce")}
         return reason
 
     def blind_for(self):
@@ -2692,8 +2759,10 @@ class Pinger:
         self.nonce = None
         self.failures = 0
         self.first_asked = None
-        # (nonce, beat, wall time, monotonic end) of a ping that was sent and
-        # not answered, judged once the heartbeat was read again after it.
+        self.first_asked_mono = None
+        # (nonce, beat, wall time, monotonic end, monotonic time asked) of a
+        # ping that was sent and not answered, judged once the heartbeat was
+        # read again after it.
         self.pending = None
         self.asked = None
         # The (monotonic) time the wait for the next ping runs from: when the
@@ -2706,6 +2775,7 @@ class Pinger:
         since."""
         self.failures = 0
         self.first_asked = None
+        self.first_asked_mono = None
         self.pending = None
 
     def reset(self):
@@ -2757,13 +2827,14 @@ class Pinger:
         watch = self.watch
         clock = watch.clock
         asked, nonce, beat = clock.time(), observer.nonce, observer.beat
+        asked_mono = clock.monotonic()
         try:
             send(watch.options, {"op": "ping"}, WATCH_PING_WAIT, clock,
                  gate=False, cancelled=watch.stop.is_set, tick=watch.turn,
                  slack=0, setup=WATCH_PING_SETUP)
         except NoAnswer as error:
             watch.say(f"the host did not answer a ping: {error}")
-            self.pending = (nonce, beat, asked, clock.monotonic())
+            self.pending = (nonce, beat, asked, clock.monotonic(), asked_mono)
         except NoHost as error:
             watch.say(f"a ping says nothing of the host: {error}")
         else:
@@ -2778,7 +2849,7 @@ class Pinger:
     def judge(self, observer):
         """The reason the host is hung when the unanswered ping is the second
         in a row, else None."""
-        nonce, beat, asked, ended = self.pending
+        nonce, beat, asked, ended, asked_mono = self.pending
         if observer.last_pull <= ended and observer.nonce == nonce:
             # The heartbeat was not read since the ping: wait for the read.
             return None
@@ -2789,20 +2860,21 @@ class Pinger:
                 or observer.beat is None or observer.beat == beat
                 or state.get("command") or live_senders(watch.options)):
             return None
-        answered = answer_time(watch.options, nonce)
-        if answered is not None and answered >= asked:
+        if answered_since(watch.options, nonce, asked, asked_mono,
+                          watch.clock.monotonic()):
             # Some command was answered since: the host serves.
             self.reset()
             return None
         self.failures += 1
         if self.first_asked is None:
             self.first_asked = asked
+            self.first_asked_mono = asked_mono
         if self.failures < WATCH_PING_FAILURES:
             return None
         return observer.unanswered(
             f"the host's heartbeat advances, but it answered none of "
             f"{self.failures} pings in a row (each waited {WATCH_PING_WAIT} "
-            "s): its serve loop is hung", self.first_asked)
+            "s): its serve loop is hung", self.first_asked, self.first_asked_mono)
 
 
 # What Watch.replace returns when the verdict it was given did not stand and
@@ -3065,8 +3137,8 @@ class Watch:
                 return "a command runs on the host now"
             if live_senders(options):
                 return "a command is in flight to the host"
-            answered = answer_time(options, verdict["nonce"])
-            if answered is not None and answered >= verdict["asked"]:
+            if answered_since(options, verdict["nonce"], verdict["asked"],
+                              verdict.get("asked_mono"), self.clock.monotonic()):
                 return "the host answered a command since"
         elif verdict.get("hung"):
             if state.get("command") != verdict["command"]:
@@ -3745,7 +3817,8 @@ class Watchdog(threading.Thread):
     works with the loop blocked in a system call, which no handler in the loop
     can. Every `poll` s it asks the loop's stamp how long the loop has been
     idle: `limit` s idle is `fire("stuck", idle)`; once the watch was told to
-    end, `grace` s from the request is `fire("stop", waited)`. What `fire`
+    end, `grace` s from the first poll that saw the request is
+    `fire("stop", waited)`, whatever the loop does meanwhile. What `fire`
     does is the watch's to say."""
 
     def __init__(self, stamp, stop, fire, poll=None, limit=None, grace=None):
@@ -3762,15 +3835,15 @@ class Watchdog(threading.Thread):
     def verdict(self):
         """("stuck" or "stop", seconds) when the loop must be acted on, else
         None. A watch told to end has the grace from the first poll that saw
-        the request, or from the loop's last turn if that is later, however
-        long the loop said it would be quiet: a step that takes an hour does
-        not hold off an end that launchd gives a minute."""
+        the request, and from nothing else: neither a quiet period the loop
+        announced nor a turn it makes meanwhile extends it, because the end
+        has a bound that launchd keeps (see WATCH_STOP_BOUND)."""
         clock = self.stamp.clock
         if self.stop.is_set():
             now = clock.monotonic()
             if self.stop_seen is None:
                 self.stop_seen = now
-            waited = now - max(self.stop_seen, self.stamp.at)
+            waited = now - self.stop_seen
             return ("stop", waited) if waited >= self.grace else None
         idle = self.stamp.idle()
         return ("stuck", idle) if idle >= self.limit else None
@@ -3835,6 +3908,15 @@ class Restarter:
         if event is None and self.watch is not None:
             event = self.watch.stop
         return event is not None and event.is_set()
+
+    def end_instead(self, now, idle):
+        """Ends the watch, and says so, when it was told to end: it does not
+        start again."""
+        if not self.stopping():
+            return False
+        self.end(now, idle, "told to end while its loop did not turn, so it "
+                            "did not start again")
+        return True
 
     def write(self, **fields):
         if self.watch is not None:
@@ -3906,11 +3988,14 @@ class Restarter:
         self.forget_senders()
         if self.before_exec is not None:
             self.bounded(self.before_exec)
-        if self.stopping():
-            self.end(now, idle, "told to end while its loop did not turn, "
-                                "so it did not start again")
+        if self.end_instead(now, idle):
             return
-        self.bounded(lambda: (sys.stdout.flush(), sys.stderr.flush()), 2)
+        if not self.silent:  # a log that stalled is not flushed
+            self.bounded(lambda: (sys.stdout.flush(), sys.stderr.flush()), 2)
+            # A request that came during the flush ends the watch as well:
+            # a start again would swallow it.
+            if self.end_instead(now, idle):
+                return
         try:
             self.execute(sys.executable,
                          [sys.executable, str(SCRIPT), *self.options.argv],

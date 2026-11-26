@@ -4485,11 +4485,21 @@ class StartingWatchTests(unittest.TestCase):
             self.row(19, f"python3 {script} --device dev-1 --state-dir /state wait --label watch"),
             self.row(20, f"python3 {script} --device=dev-1 --state-dir=/state/ watch"),
             self.row(21, f"/bin/sh {script} --device dev-1 --state-dir /state watch"),
+            # macOS `ps` prints a framework interpreter as Python.app's Python.
+            self.row(22, "/x/Python.framework/Versions/3.9/Resources/Python.app/"
+                         f"Contents/MacOS/Python {script} --device dev-1 "
+                         "--state-dir /state watch"),
+            self.row(23, f"python3 {script} --device dev-1 --state-dir /state "
+                         "watch --detach"),
+            self.row(24, f"python3 {script} --device dev-1 --state-dir /state "
+                         "watch --print-launchd-job org.example.watch"),
         ]
         found = self.scan()
-        # `--flag=value` and a trailing slash are the same watch; a shell that
-        # holds the command line, and `wait --label watch`, are not one.
-        self.assertEqual([item["pid"] for item in found], [11, 20])
+        # `--flag=value` and a trailing slash are the same watch, and so is one
+        # that `ps` prints as a framework `Python`; a shell that holds the
+        # command line, `wait --label watch`, and the commands that start a
+        # watch or print its job and take no lock, are not one.
+        self.assertEqual(sorted(item["pid"] for item in found), [11, 20, 22])
         self.assertAlmostEqual(found[0]["age_s"], 100, delta=5)
 
     def test_the_process_that_holds_the_lock_and_the_caller_are_not_starting(self) -> None:
@@ -4538,6 +4548,11 @@ class PingerTests(unittest.TestCase):
         self.answers_after: float | None = None
         self.pulls = 0
         self.unreadable = False
+        # What the next reads of the result do, in order: ("missing",) is the
+        # device saying there is none; ("unknown", seconds) is a read that
+        # takes that long and then fails without saying; ("cancel", seconds)
+        # is a slow read during which the watch is told to end.
+        self.outcomes: list[tuple] = []
 
         def host_state(options, timeout=60):
             self.clock.advance(self.read_cost)
@@ -4555,6 +4570,15 @@ class PingerTests(unittest.TestCase):
             if "outbox/" not in source:
                 return False
             self.pulls += 1
+            if self.outcomes:
+                outcome = self.outcomes.pop(0)
+                if outcome[0] != "missing":
+                    self.clock.advance(outcome[1])
+                if outcome[0] == "unknown":
+                    raise automation.PullUnknown("devicectl timed out after 60 s")
+                if outcome[0] == "cancel":
+                    self.watch.stop.set()
+                return False
             if (self.answers_after is not None and self.pushed_at is not None
                     and self.clock.monotonic() - self.pushed_at >= self.answers_after):
                 Path(destination).write_text(json.dumps({"ok": True}))
@@ -4669,6 +4693,52 @@ class PingerTests(unittest.TestCase):
         self.assertEqual(self.pinger.asked, self.clock.monotonic())
         self.assertEqual(automation.read_json(
             automation.answered_path(self.options))["nonce"], "host-a")
+
+    def test_a_read_that_timed_out_is_not_a_missing_answer(self) -> None:
+        # Rule: the reviewer's sequence, twice. The first read of the result
+        # is "no such file" and the second times out while the heartbeat still
+        # reads: the device did not say there is no answer, so the ping is
+        # unknown, no failure is counted, and nothing is replaced. Only a
+        # device that says "no such file" for the whole wait is a miss.
+        for _ in range(2):
+            self.outcomes = [("missing",), ("unknown", 59.5)]
+            self.assertIsNone(self.turn(601 if self.pinger.asked is None else 31))
+            self.assertEqual(self.outcomes, [])
+            self.assertIsNone(self.pinger.pending)
+            self.assertEqual(self.pinger.failures, 0)
+            self.assertIsNone(self.turn(5))
+        self.assertIsNone(self.watch.observer.verdict)
+        # The wait of a device that answers "no such file" each time ends as
+        # before: a miss, and the second in a row is the verdict.
+        self.assertIsNone(self.turn(31))
+        self.assertIsNotNone(self.pinger.pending)
+        self.assertIsNone(self.turn(5))
+        self.assertEqual(self.pinger.failures, 1)
+
+    def test_a_watch_told_to_end_during_the_read_of_an_answer_is_not_a_miss(self) -> None:
+        # Rule: the read that outlasts the wait while the watch is told to end
+        # ends the ping as cancelled (it says nothing of the host), not as a
+        # wait that ran out.
+        self.outcomes = [("cancel", 59.5)]
+        self.assertIsNone(self.turn(601))
+        self.assertTrue(self.watch.stop.is_set())
+        self.assertEqual(self.outcomes, [])
+        self.assertIsNone(self.pinger.pending)
+        self.assertEqual(self.pinger.failures, 0)
+
+    def test_an_answer_recorded_while_the_wall_clock_stepped_back_still_counts(self) -> None:
+        # Rule: the ping missed, the wall clock was set back 10 minutes, and a
+        # command was answered meanwhile (its wall stamp is earlier than the
+        # ping's, its monotonic one later): the host serves, and the miss is
+        # not held against it.
+        self.assertIsNone(self.turn(601))
+        self.assertIsNotNone(self.pinger.pending)
+        self.clock.wall -= 600
+        self.answered()
+        self.assertIsNone(self.turn(5))
+        self.assertIsNone(self.pinger.pending)
+        self.assertEqual(self.pinger.failures, 0)
+        self.assertIsNone(self.pinger.first_asked)
 
     def test_a_ping_is_not_sent_when_the_host_cannot_be_read_or_the_watch_ends(self) -> None:
         # Rule: a ping that cannot say which host it asks, or that was
@@ -4785,6 +4855,43 @@ class MonotonicStampTests(unittest.TestCase):
         self.assertEqual(self.waited(), 0)
         self.assertEqual(len([m for m in self.messages if "without it" in m]), 1)
 
+    def test_a_recheck_finds_an_answer_recorded_while_the_wall_clock_stepped_back(self) -> None:
+        # Rule: the verdict says when the first ping went out on both clocks.
+        # The wall clock was set back 10 minutes and a command was answered
+        # meanwhile: its wall stamp is earlier than the ping's, its monotonic
+        # one later, and the host did answer since.
+        options = self.options("watch")
+        watch = automation.Watch(options, threading.Event(), self.clock)
+        verdict = {"nonce": "h", "record_nonce": None, "hung": True,
+                   "unanswered": True, "beat": 1, "asked": self.clock.time(),
+                   "asked_mono": self.clock.monotonic()}
+        self.clock.advance(60)
+        self.clock.wall -= 600
+        automation.record_answer(options, "h", self.clock.time(),
+                                 self.clock.monotonic())
+        with mock.patch.object(automation, "host_state", lambda options, timeout=60: {
+                "nonce": "h", "time": 1}):
+            self.assertEqual(watch.recheck(verdict), "the host answered a command since")
+            # A verdict with no monotonic stamp is judged on wall time.
+            self.assertIsNone(watch.recheck(dict(verdict, asked_mono=None)))
+
+    def test_an_answer_stamped_by_another_boot_is_compared_on_wall_time(self) -> None:
+        # Rule: a monotonic stamp larger than the clock now was written before
+        # the Mac restarted; it says nothing of the order, and wall time does.
+        options = self.options("watch")
+        now, mono = self.clock.time(), self.clock.monotonic()
+        directory = Path(self.scratch.name) / "00000000-0000000000000000"
+        directory.mkdir(parents=True, exist_ok=True)
+        answered = directory / "answered.json"
+        answered.write_text(json.dumps({"time": now - 100, "mono": mono + 100000,
+                                        "nonce": "h"}))
+        self.assertFalse(automation.answered_since(options, "h", now, mono, mono))
+        answered.write_text(json.dumps({"time": now + 100, "mono": mono + 100000,
+                                        "nonce": "h"}))
+        self.assertTrue(automation.answered_since(options, "h", now, mono, mono))
+        # Another host's answer is no answer of this one.
+        self.assertFalse(automation.answered_since(options, "other", now, mono, mono))
+
     def test_a_quiet_time_is_kept_on_the_monotonic_clock_too(self) -> None:
         now = self.clock.time()
         mono = self.clock.monotonic()
@@ -4823,6 +4930,69 @@ class MonotonicStampTests(unittest.TestCase):
             self.assertIn("no command was answered", reason)
 
 
+class PullAnswerTests(unittest.TestCase):
+    """What a copy from the runner's container says: the file, that there is
+    none, or nothing that can be told."""
+
+    def setUp(self) -> None:
+        self.scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(self.scratch.cleanup)
+        self.options = automation.parse(
+            ["--device", "synthetic", "--state-dir", self.scratch.name, "ping"])
+        self.target = Path(self.scratch.name) / "copy.json"
+
+    def pulled(self, status: int, output: str, write: bool = False):
+        def devicectl(args, device, timeout):
+            if write:
+                self.target.write_text("{}")
+            return status, output
+        with mock.patch.object(automation, "devicectl", devicectl):
+            return automation.pull(self.options, "automation/outbox/a.json",
+                                   self.target, 5)
+
+    def test_a_copy_that_worked_is_the_file(self) -> None:
+        self.assertTrue(self.pulled(0, "", write=True))
+
+    def test_only_the_device_saying_there_is_no_such_file_is_a_miss(self) -> None:
+        self.assertFalse(self.pulled(1, "ERROR: no such file"))
+        self.assertFalse(self.pulled(1, "NSCocoaErrorDomain Code=260 ..."))
+
+    def test_a_timeout_or_any_other_failure_does_not_say_whether_the_file_is_there(self) -> None:
+        for status, output in ((124, "devicectl timed out after 5 s"),
+                               (127, "devicectl cannot run: no such xcrun"),
+                               (1, "ERROR: the device is not connected"),
+                               (0, "")):
+            with self.subTest(status=status), self.assertRaises(automation.PullUnknown):
+                self.pulled(status, output)
+
+    def test_a_heartbeat_that_cannot_be_read_is_none_whatever_the_reason(self) -> None:
+        for status, output in ((124, "devicectl timed out"), (1, "ERROR: no such file")):
+            with mock.patch.object(automation, "devicectl",
+                                   lambda args, device, timeout: (status, output)):
+                self.assertIsNone(automation.host_state(self.options, 5))
+
+    def test_a_command_goes_on_waiting_after_a_read_that_did_not_answer(self) -> None:
+        # Rule: any command but the watch's ping keeps its behaviour: a read
+        # that fails is "not there yet", and the result is taken when it comes.
+        clock = ManualClock()
+        reads: list[int] = []
+
+        def pull(options, source, destination, timeout=60):
+            reads.append(1)
+            if len(reads) == 1:
+                raise automation.PullUnknown("devicectl timed out")
+            Path(destination).write_text(json.dumps({"ok": True}))
+            return True
+        with mock.patch.object(automation, "wait_for_replacement", lambda options, clock=None: None), \
+                mock.patch.object(automation, "host_state", lambda options, timeout=60: {
+                    "nonce": "h", "time": clock.time()}), \
+                mock.patch.object(automation, "push", lambda *a, **k: None), \
+                mock.patch.object(automation, "pull", pull):
+            reply = automation.send(self.options, {"op": "status"}, 20, clock)
+        self.assertEqual(reply, {"ok": True})
+        self.assertEqual(len(reads), 2)
+
+
 class StopBoundTests(unittest.TestCase):
     """How long a watch told to end may take, and what is told launchd."""
 
@@ -4832,9 +5002,10 @@ class StopBoundTests(unittest.TestCase):
         job = automation.launchd_job(options, "label")
         self.assertEqual(job["ExitTimeOut"], automation.WATCH_END_WAIT)
         self.assertGreaterEqual(job["ExitTimeOut"], automation.WATCH_STOP_BOUND)
-        self.assertEqual(automation.WATCH_STOP_BOUND, automation.WATCH_STOP_GRACE
-                         + automation.WATCH_DOG_POLL
-                         + 2 * automation.WATCH_DOG_WRITE_WAIT)
+        self.assertEqual(automation.WATCH_STOP_BOUND,
+                         2 * automation.WATCH_DOG_POLL + automation.WATCH_STOP_GRACE
+                         + 3 * automation.WATCH_DOG_WRITE_WAIT)
+        self.assertLess(automation.WATCH_STOP_BOUND, automation.WATCH_END_WAIT)
 
     def test_a_quiet_step_does_not_hold_off_the_end(self) -> None:
         # Rule: told to end during a step that said it would be quiet for an
@@ -4853,8 +5024,146 @@ class StopBoundTests(unittest.TestCase):
         verdict = dog.verdict()
         self.assertIsNotNone(verdict)
         self.assertEqual(verdict[0], "stop")
+
+    def test_a_turn_after_the_request_does_not_extend_the_grace(self) -> None:
+        # Rule: the grace runs from the first poll that saw the request and
+        # from nothing else. The loop was stuck in a 50 s read when the
+        # request came; it returns, stamps its progress, and stalls again:
+        # the stamp is not a new start of the grace.
+        clock = ManualClock()
+        stamp = automation.LoopStamp(clock)
+        stop = threading.Event()
+        dog = automation.Watchdog(stamp, stop, lambda *what: None, grace=60)
+        stop.set()
+        self.assertIsNone(dog.verdict())
+        clock.advance(50)
         stamp.touch()
         self.assertIsNone(dog.verdict())
+        clock.advance(9)
+        self.assertIsNone(dog.verdict())
+        clock.advance(2)
+        verdict = dog.verdict()
+        self.assertIsNotNone(verdict)
+        self.assertEqual(verdict[0], "stop")
+        self.assertEqual(verdict[1], 61)
+
+
+class StopRaceTests(unittest.TestCase):
+    """A stop that arrives while the watchdog restarts the watch, and the time
+    a stop takes when nothing it touches returns."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.options = automation.parse(
+            ["--device", "synthetic", "--state-dir", self.tmp.name, "watch",
+             "--hours", "3"])
+        self.calls: list = []
+        environment = mock.patch.dict(os.environ)
+        environment.start()
+        self.addCleanup(environment.stop)
+        os.environ.pop(automation.REEXEC_VARIABLE, None)
+        for name, value in (("log", lambda message: None),
+                            ("dump_stacks", lambda: None)):
+            patcher = mock.patch.object(automation, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.stop = threading.Event()
+        self.watch = automation.Watch(self.options, self.stop)
+
+    def test_a_request_during_the_flush_ends_the_watch_instead_of_the_start(self) -> None:
+        # Rule: the request comes in the 2 s the flush may take, after the
+        # check that follows the steps before it; the new image would never
+        # see it, so the watch ends and does not exec.
+        steps: list = []
+
+        class Flushing(automation.Restarter):
+            def bounded(inner, work, wait=None):
+                steps.append(wait)
+                if wait == 2:
+                    self.stop.set()
+                    return True
+                return super().bounded(work, wait)
+        restarter = Flushing(
+            self.options, self.watch,
+            execute=lambda *what: self.calls.append(("exec", *what)),
+            leave=lambda code: self.calls.append(("leave", code)), stop=self.stop)
+        restarter("stuck", 700)
+        self.assertIn(2, steps)
+        self.assertEqual(self.calls, [("leave", 0)])
+        record = automation.read_watch_record(self.options)
+        self.assertEqual(record["state"], automation.STOPPED)
+        self.assertEqual(record["last_stuck"]["action"], "ended")
+
+    def test_a_log_that_stalled_is_not_flushed_before_the_start(self) -> None:
+        # Rule: the report did not return, so the log is silent: the flush
+        # that follows would wait on the same file for its 2 s, and is not made.
+        steps: list = []
+
+        class Stalled(automation.Restarter):
+            def bounded(inner, work, wait=None):
+                steps.append(wait)
+                if len(steps) == 1:  # the report
+                    return False
+                return super().bounded(work, wait)
+        restarter = Stalled(
+            self.options, self.watch,
+            execute=lambda *what: self.calls.append(("exec", *what)),
+            leave=lambda code: self.calls.append(("leave", code)))
+        restarter("stuck", 700)
+        self.assertTrue(restarter.silent)
+        self.assertNotIn(2, steps)
+        self.assertEqual([call[0] for call in self.calls], ["exec"])
+
+    def end_time(self, report_takes: float, stalled: bool) -> float:
+        """Seconds from a request to end to the exit of a watch whose loop
+        never turns again, whose log and record never answer, on a watchdog
+        that polls a hair early (so that its second edge is the one the grace
+        falls on); the report takes `report_takes` and does return when
+        `stalled` is not set."""
+        clock = ManualClock()
+        stamp = automation.LoopStamp(clock)
+        left: list[float] = []
+
+        class Stalling(automation.Restarter):
+            def bounded(inner, work, wait=None):
+                budget = automation.WATCH_DOG_WRITE_WAIT if wait is None else wait
+                if inner.steps == 0 and not stalled:
+                    inner.steps += 1
+                    clock.advance(report_takes)
+                    return True
+                inner.steps += 1
+                clock.advance(budget)
+                return False
+        restarter = Stalling(
+            self.options, self.watch, clock=clock, stop=self.stop,
+            execute=lambda *what: self.calls.append(("exec", *what)),
+            leave=lambda code: left.append(clock.monotonic()))
+        restarter.steps = 0
+        dog = automation.Watchdog(stamp, self.stop, restarter)
+        began = clock.monotonic()
+        self.stop.set()
+        while True:
+            clock.advance(automation.WATCH_DOG_POLL - 0.001)
+            verdict = dog.verdict()
+            if verdict is not None:
+                break
+            self.assertLess(clock.monotonic() - began, 1000)
+        restarter(*verdict)
+        self.assertEqual(self.calls, [])
+        self.assertEqual(len(left), 1)
+        return left[0] - began
+
+    def test_the_end_of_a_watch_whose_writes_all_stall_stays_under_the_job_bound(self) -> None:
+        # Rule: from the request to the exit, with the log and the record
+        # stalled for ever (and with a report that just returns and a notice
+        # and a record that stall), the watch is gone before launchd's
+        # ExitTimeOut and the wait of `stop --force`.
+        for report_takes, stalled in ((0, True), (automation.WATCH_DOG_WRITE_WAIT - 0.01, False)):
+            with self.subTest(stalled=stalled):
+                taken = self.end_time(report_takes, stalled)
+                self.assertLessEqual(taken, automation.WATCH_STOP_BOUND)
+                self.assertLess(taken, automation.WATCH_END_WAIT)
 
 
 class PromptSignalTests(unittest.TestCase):
@@ -5349,6 +5658,20 @@ class PingTests(WatchTestCase):
         self.invoked(1)
         self.assertEqual(self.record()["host"], first)
         self.device.refuse_pushes(False)
+        self.device.wait(lambda: self.served() >= 1, 30, "the host answers")
+        self.invoked(1)
+
+    def test_a_ping_whose_answer_cannot_be_read_gives_no_verdict(self) -> None:
+        # Rule: a device service that fails the read of the result, without
+        # saying there is none, is unknown, as a failed push is: the heartbeat
+        # still reads, the host answers in time, and it is not replaced.
+        first = self.watch_over_host()
+        self.device.refuse_outbox_reads(True)
+        self.device.wait(lambda: len(self.asks) >= 4, 30, "pings are tried")
+        self.assertEqual(self.record()["state"], automation.WATCHING)
+        self.invoked(1)
+        self.assertEqual(self.record()["host"], first)
+        self.device.refuse_outbox_reads(False)
         self.device.wait(lambda: self.served() >= 1, 30, "the host answers")
         self.invoked(1)
 
