@@ -380,11 +380,17 @@ do not move; a process prepares it once, for the guest memory and vCPU count of
 its first run. Only the iOS device product compiles it
 (`UML_IOS_DEBUGGER_JIT`). A start that cannot have the JIT runs on gadgets and
 says why; it never fails. Andarium asks for the preparation through
-runtime API 30 (`prepare_jit`, `use_jit`) as it opens, because StikDebug spins
-until it is served and is ended by the system within a minute; the region then
-sits wired until the process ends, and a run that does not use it (the JIT is
-off, or the guest changed after it was prepared) carries it beside its own
-cache, which the run's GPU budget plan counts as engine memory.
+runtime API 30 (`prepare_jit`, `use_jit`) as soon as a debugger is attached
+(when it opens, when it becomes active with Home showing, and at a start),
+because StikDebug spins until it is served and is ended by the system within a
+minute; there is no switch, and the status Home shows is read from the process.
+The region then sits wired until the process ends, and a run that does not use
+it (the guest changed after it was prepared) carries it beside its own cache,
+which the run's GPU budget plan counts as engine memory. Whether the region
+holds the guest as it is is a query that changes nothing and never blocks
+(`jit_matches_prepared`, runtime API 49): the gadget cache's budget stops
+growing with the guest's memory, so a change of memory alone keeps the region
+valid and a change of vCPU count does not.
 
 The owner reads `P_TRACED` right before every request and sends the `brk` from a
 thread that has `SIGTRAP` unblocked, under a process-wide `SIGTRAP` handler that
