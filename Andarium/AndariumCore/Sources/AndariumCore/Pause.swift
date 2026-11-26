@@ -413,6 +413,9 @@ public final class PauseController {
     private func environment(for input: BackgroundMediaMachine.Input) -> BackgroundMediaMachine.Environment {
         guard let media else { return .init() }
         var environment = BackgroundMediaMachine.Environment(mode: media.mode(), run: media.run())
+        // A call is asked of the system at every input: the audio session
+        // reports one only while the application runs through it.
+        environment.callActive = media.callActive()
         // The display is read where it can decide something: at an edge that
         // may keep the guest, and where the screen is given back.
         var reads = machine.screenTurnedOff
@@ -421,7 +424,6 @@ public final class PauseController {
         switch input {
         case .didEnterBackground, .guestDidStart: edge = true
         case .didBecomeActive, .modeChanged: environment.window = media.window()
-        case .willEnterForeground: environment.callActive = media.callActive()
         default: break
         }
         if edge {

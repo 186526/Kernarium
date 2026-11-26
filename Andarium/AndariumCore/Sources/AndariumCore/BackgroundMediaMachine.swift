@@ -390,8 +390,8 @@ struct BackgroundMediaMachine {
         var displayActive: Bool?
         /// Whether the Picture in Picture window can show.
         var window = BackgroundWindowState.none
-        /// Whether the system says a call is connected, read where the
-        /// application returns to the foreground; nil when it cannot say.
+        /// Whether the system says a call is connected, read at every input;
+        /// nil when it cannot say.
         var callActive: Bool?
     }
 
@@ -689,6 +689,7 @@ struct BackgroundMediaMachine {
         case .didBecomeActive: didBecomeActive()
         case .modeChanged: modeChanged()
         }
+        endAKeepWhileACallStands()
         payLedger()
         media.held = heldPackage
         let effects = out
@@ -786,12 +787,21 @@ struct BackgroundMediaMachine {
         return true
     }
 
+    /// Whether a call stands now: one the audio session reported and nothing
+    /// has ended, or one the system says is connected as this input is read.
+    /// The audio session tells an application nothing of a call it was
+    /// suspended through, or that it was not interrupted by, so the system's
+    /// own answer is asked again at every input and never remembered.
+    private var callStands: Bool {
+        callInProgress || env.callActive == true
+    }
+
     /// Whether what the host asked of the media stands at an edge: a call that
     /// has not ended, a Pause the session has not obeyed (a route lost, a call)
     /// and a route loss that nothing could end. It survives a return to the
     /// foreground and a second leave, whatever deadline ran behind the edge.
     private var keepIsRefusedByTheMedia: Bool {
-        callInProgress || askedToEndStands || unpaidLossStands()
+        callStands || askedToEndStands || unpaidLossStands()
     }
 
     private mutating func removeMeasures() {
@@ -1054,10 +1064,10 @@ struct BackgroundMediaMachine {
         // quiesce, and refuses the keep.
         let owedWhileResuming = resuming > 0 && media.session.flatMap { ledger.owed(for: $0.package) } != nil
         if space == .none, env.mode == .media, !owedWhileResuming {
-            // A route loss that nothing could end, and a Pause that the host
-            // asked and the session has not obeyed (a route lost, a call),
-            // are not the media to keep.
-            let lost = unpaidLossStands() || askedToEndStands
+            // A call, a route loss that nothing could end, and a Pause that
+            // the host asked and the session has not obeyed (a route lost, a
+            // call), are not the media to keep.
+            let lost = keepIsRefusedByTheMedia
             var refused = false
             switch MediaRule.verdict(run: effectiveRun, state: media, now: now) {
             case .keep where !lost:
@@ -2197,6 +2207,21 @@ struct BackgroundMediaMachine {
         applyMeasures()
         run = .backgroundMedia(grace: .keeping, resuming: resuming)
         syncBackgroundMedia()
+    }
+
+    /// A guest is not kept running while the system says a call is connected,
+    /// whatever kept it and whatever the audio session has reported: the
+    /// admissions at the edge ask the same question, and this is the answer for
+    /// the rest (a stream that starts, a call that connects without an
+    /// interruption). A call that ends starts nothing: the system's answer is
+    /// read at the inputs that come, and no input is made of it.
+    private mutating func endAKeepWhileACallStands() {
+        guard env.callActive == true else { return }
+        switch run {
+        case .backgroundMedia: quiesceFromMedia(reason: "call", guarded: true)
+        case .backgroundKept: quiesceFromKept(reason: "call", guarded: true)
+        default: break
+        }
     }
 
     /// Asks the guest nothing more and pauses it, with the whole of the edge's

@@ -588,13 +588,119 @@ struct PauseKeptStandingTests {
         rig.clearCalls()
         rig.controller.didEnterBackground()
         assertPausedAtTheEdge(rig, "at the second leave, the call still connected")
-        // The interruption's own end is what ends it.
+        // The interruption's own end, and the system's answer with it, is what
+        // ends it.
         rig.controller.willEnterForeground()
         rig.effects.pendingResume?()
         rig.controller.audioEvent(.interruptionEnded(shouldResume: false))
+        rig.settings.callActive = false
         rig.clearCalls()
         rig.controller.didEnterBackground()
         #expect(rig.controller.keepsGuestRunning, "after the call ended")
+    }
+
+    // The system's answer is asked at every input and never remembered: no
+    // order of return, change of mode or stream start keeps a guest running
+    // while a call is connected, and a call that is over is not held against
+    // a leave.
+
+    @Test func aStreamThatStartsDuringACallIsNotKeptAtTheNextLeaveInTheMediaMode() throws {
+        // The call begins in front and Android obeys the Pause; the first leave
+        // pauses the guest, and the person returns while the call is connected.
+        // A player starts a fresh stream (a muted one still reports a start),
+        // and the person leaves again.
+        let rig = try Rig(mode: .media)
+        rig.play()
+        rig.controller.audioEvent(.interruptionBegan)
+        rig.controller.mediaSessionDidChange(musicSession(state: 2))
+        rig.controller.audioEvent(.outputStopped)
+        rig.controller.didEnterBackground()
+        #expect(rig.controller.phase == .paused, "at the first leave")
+        rig.settings.callActive = true
+        rig.controller.willEnterForeground()
+        rig.effects.pendingResume?()
+        rig.play()
+        rig.clearCalls()
+        rig.controller.didEnterBackground()
+        #expect(rig.controller.phase == .paused, "at the second leave, the call still connected")
+        #expect(!rig.controller.keepsGuestRunning)
+        #expect(rig.calls.contains { $0.hasPrefix("quiesce") })
+    }
+
+    @Test func aCallAnsweredWhileAwayIsNotKeptForAWindowChosenOnTheReturn() throws {
+        // Paused at the leave in the Pause mode with nothing playing, the guest
+        // is away when a call is answered: no interruption is ever delivered,
+        // so only the system knows. The person returns, chooses Picture in
+        // Picture and leaves with a window available.
+        let rig = try Rig(mode: .pause)
+        rig.controller.didEnterBackground()
+        #expect(rig.controller.phase == .paused, "at the first leave")
+        rig.settings.callActive = true
+        rig.controller.willEnterForeground()
+        rig.effects.pendingResume?()
+        rig.settings.mode = .pictureInPicture
+        rig.controller.backgroundModeChanged()
+        rig.settings.window = .possible
+        rig.clearCalls()
+        rig.controller.didEnterBackground()
+        assertPausedAtTheEdge(rig, "at the leave under Picture in Picture, the call connected")
+        // The call ends away, which starts nothing; in front the next leave
+        // is admitted as any other.
+        rig.settings.callActive = false
+        rig.controller.mediaSessionDidChange(musicSession(state: 2))
+        #expect(rig.controller.phase == .paused, "a call that ended away starts nothing")
+        rig.controller.willEnterForeground()
+        rig.effects.pendingResume?()
+        rig.clearCalls()
+        rig.controller.didEnterBackground()
+        #expect(rig.controller.keepsGuestRunning, "after the call ended")
+    }
+
+    @Test func aCallThatEndedInFrontIsNotHeldAgainstALaterLeave() throws {
+        let rig = try Rig(mode: .pause)
+        rig.controller.didEnterBackground()
+        rig.settings.callActive = true
+        rig.controller.willEnterForeground()
+        rig.effects.pendingResume?()
+        rig.settings.mode = .pictureInPicture
+        rig.controller.backgroundModeChanged()
+        // It was over before the person left: the system says so now.
+        rig.settings.callActive = false
+        rig.settings.window = .possible
+        rig.clearCalls()
+        rig.controller.didEnterBackground()
+        #expect(rig.controller.keepsGuestRunning)
+    }
+
+    @Test func aCallThatConnectsWhileAGuestIsKeptPausesItAtTheNextInput() throws {
+        // Kept for the window, and then for the media: a call that takes no
+        // audio session says nothing to the application but the system's answer.
+        for mode in [BackgroundMode.pictureInPicture, .media] {
+            let rig = try Rig(mode: mode)
+            rig.play()
+            rig.controller.didEnterBackground()
+            if mode == .pictureInPicture { rig.controller.windowDidStart() }
+            #expect(rig.controller.keepsGuestRunning, "\(mode) before the call")
+            rig.settings.callActive = true
+            rig.clearCalls()
+            rig.controller.mediaSessionDidChange(musicSession())
+            #expect(rig.controller.phase == .paused, "\(mode) with the call connected")
+            #expect(!rig.controller.keepsGuestRunning, "\(mode)")
+            #expect(rig.calls.contains { $0.hasPrefix("quiesce") }, "\(mode)")
+            // The call ends away: nothing starts.
+            rig.settings.callActive = false
+            rig.controller.mediaSessionDidChange(musicSession())
+            #expect(rig.controller.phase == .paused, "\(mode) after the call ended away")
+        }
+    }
+
+    @Test func aSystemThatCannotBeAskedAboutCallsChangesNothing() throws {
+        let rig = try Rig.pictureInPicture()
+        rig.settings.callActive = nil
+        rig.controller.didEnterBackground()
+        rig.controller.windowDidStart()
+        rig.controller.mediaSessionDidChange(musicSession())
+        #expect(rig.controller.keepsGuestRunning)
     }
 
     @Test func aCallTheSystemSaysIsOverAtTheReturnStandsNoLonger() throws {

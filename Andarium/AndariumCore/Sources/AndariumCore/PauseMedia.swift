@@ -123,8 +123,8 @@ public struct MediaBackground {
     /// Whether the Picture in Picture window can show, read where it can decide
     /// something: at an edge, and where the application is active again.
     public var window: () -> BackgroundWindowState
-    /// Whether the system says a call is connected, read where the application
-    /// returns to the foreground; nil when it cannot say.
+    /// Whether the system says a call is connected, read at every input; nil
+    /// when it cannot say.
     public var callActive: () -> Bool?
     /// Seconds on a monotonic clock, the one `MediaState` is given.
     public var now: () -> Double

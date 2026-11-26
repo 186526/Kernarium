@@ -6,9 +6,10 @@ import Foundation
 /// Whether a call is connected now, as the system says it. The audio session
 /// tells an application that a call began, and that it ended, only while the
 /// application runs through it: one suspended behind the screen hears the
-/// beginning and never the end. The policy asks where the application returns
-/// to the foreground (`MediaBackground.callActive`), and a call that is still
-/// connected stands across the return.
+/// beginning and never the end, and a call that does not take the audio
+/// session is not heard at all. The policy asks at every input
+/// (`MediaBackground.callActive`), and a guest is kept running only while the
+/// answer is no.
 @MainActor
 final class LiveCallProbe: NSObject, CXCallObserverDelegate {
     private let observer = CXCallObserver()
