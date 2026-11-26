@@ -62,7 +62,7 @@ final class GuestPersistence {
         }
         background = controller
         BackgroundJob.shared.controller = controller
-        pictureInPicture?.controller = controller
+        pictureInPicture?.events = controller
         let edges: [(Notification.Name, @MainActor () -> Void)] = [
             (UIApplication.willResignActiveNotification, {
                 // A write-back is a console request, which ends the
@@ -258,17 +258,6 @@ final class BackgroundTaskAssertion: BackgroundCancellable {
     func cancel() {
         end()
     }
-}
-
-/// The window that keeps the guest alive in the background, as the policy
-/// sees it. The window reports its own edges to `controller`.
-@MainActor
-protocol PictureInPictureWindow: AnyObject {
-    var controller: BackgroundController? { get set }
-    /// Whether iOS will show the window as the app leaves.
-    var canStart: Bool { get }
-    var isActive: Bool { get }
-    func stop()
 }
 
 /// Pausing a guest for want of space on the real runtime, on the queue the

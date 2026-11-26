@@ -29,7 +29,7 @@ struct ContentView: View {
     var body: some View {
         ZStack(alignment: .trailing) {
             ZStack {
-                GuestPictureInPictureAnchor()
+                GuestPictureInPictureAnchor(window: .shared)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
 

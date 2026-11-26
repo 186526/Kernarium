@@ -122,8 +122,10 @@ private final class RendererFeed: PictureInPictureFeed {
 private final class ReceiverFeed: PictureInPictureFeed {
     private let synchronizer = AVSampleBufferRenderSynchronizer()
     private let receiver: AVSampleBufferVideoRenderer.Receiver
+    private let logPrefix: String
 
-    init(layer: AVSampleBufferDisplayLayer) {
+    init(layer: AVSampleBufferDisplayLayer, logPrefix: String) {
+        self.logPrefix = logPrefix
         receiver = synchronizer.sampleBufferReceiver(
             adding: layer.sampleBufferRenderer
         )
@@ -145,7 +147,7 @@ private final class ReceiverFeed: PictureInPictureFeed {
              let .cancelledDueToError(error):
             // iOS interrupts the layer as the app changes state (-11847); it
             // takes a flush to accept frames again.
-            print("Kernarium: picture in picture layer flushed: \(error)")
+            print("\(logPrefix)picture in picture layer flushed: \(error)")
             receiver.flush()
             _ = receiver.enqueueImmediately(ready)
         default:
@@ -222,6 +224,26 @@ final class FrameMirror {
     }
 }
 
+/// What the window tells the policy that depends on it: the window is on
+/// screen, iOS would not show it, or the user closed it.
+@MainActor
+protocol PictureInPictureEvents: AnyObject {
+    func pictureInPictureDidStart()
+    func pictureInPictureDidFailToStart()
+    func pictureInPictureDidStop()
+}
+
+/// The window that keeps the guest alive in the background, as the policy
+/// sees it. The window reports its own edges to `events`.
+@MainActor
+protocol PictureInPictureWindow: AnyObject {
+    var events: (any PictureInPictureEvents)? { get set }
+    /// Whether iOS will show the window as the app leaves.
+    var canStart: Bool { get }
+    var isActive: Bool { get }
+    func stop()
+}
+
 /// The window that keeps the guest running in the background: iOS shows the
 /// guest's display in a floating Picture in Picture window and keeps the
 /// process scheduled for as long as the user leaves it open.
@@ -235,14 +257,23 @@ final class FrameMirror {
 /// rises once the window is up.
 @MainActor
 final class GuestPictureInPicture: NSObject, PictureInPictureWindow {
-    static let shared = GuestPictureInPicture()
+    /// What the application decides about its window.
+    nonisolated struct Configuration: Sendable {
+        /// Starts each line the window prints.
+        let logPrefix: String
+        /// Whether the window's playback audio session mixes with other
+        /// audio. Only a session that does not can make the application the
+        /// Now Playing app.
+        let mixesWithOthers: Bool
+    }
 
     /// The mirror's size and rate while the app is in front, and in the window.
     /// The window is small, and the picture is for glancing at.
     private static let standby = (width: UInt32(480), framesPerSecond: UInt32(2))
     private static let showing = (width: UInt32(800), framesPerSecond: UInt32(15))
 
-    weak var controller: BackgroundController?
+    nonisolated let configuration: Configuration
+    weak var events: (any PictureInPictureEvents)?
     /// Whether the running guest chose the window; the policy that reads it
     /// is installed with the observers.
     var wanted: () -> Bool = { false }
@@ -258,7 +289,8 @@ final class GuestPictureInPicture: NSObject, PictureInPictureWindow {
     private var resignObserver: NSObjectProtocol?
     private var framesShown = 0
 
-    private override init() {
+    init(configuration: Configuration) {
+        self.configuration = configuration
         super.init()
         layer.videoGravity = .resizeAspect
         layer.backgroundColor = UIColor.black.cgColor
@@ -305,7 +337,10 @@ final class GuestPictureInPicture: NSObject, PictureInPictureWindow {
         configureAudioSession()
         if feed == nil {
             if #available(iOS 27.0, *) {
-                feed = ReceiverFeed(layer: layer)
+                feed = ReceiverFeed(
+                    layer: layer,
+                    logPrefix: configuration.logPrefix
+                )
             } else {
                 feed = RendererFeed(layer: layer)
             }
@@ -324,11 +359,11 @@ final class GuestPictureInPicture: NSObject, PictureInPictureWindow {
             forName: UIApplication.willResignActiveNotification,
             object: nil,
             queue: .main
-        ) { _ in
+        ) { [weak self] _ in
             // Guest audio claims and drops the shared session on its own
             // terms; the window needs it to be ours as the app leaves.
             MainActor.assumeIsolated {
-                GuestPictureInPicture.shared.configureAudioSession()
+                self?.configureAudioSession()
             }
         }
     }
@@ -351,12 +386,12 @@ final class GuestPictureInPicture: NSObject, PictureInPictureWindow {
                 try session.setCategory(
                     .playback,
                     mode: .moviePlayback,
-                    options: [.mixWithOthers]
+                    options: configuration.mixesWithOthers ? [.mixWithOthers] : []
                 )
             }
             try session.setActive(true)
         } catch {
-            print("Kernarium: picture in picture audio session failed: \(error)")
+            print("\(configuration.logPrefix)picture in picture audio session failed: \(error)")
         }
     }
 
@@ -365,11 +400,11 @@ final class GuestPictureInPicture: NSObject, PictureInPictureWindow {
         let result = mirror.arm(width: rate.width, framesPerSecond: rate.framesPerSecond)
         if result == 0 {
             print(
-                "Kernarium: picture in picture mirror \(rate.width) px, " +
-                    "\(rate.framesPerSecond) fps"
+                "\(configuration.logPrefix)picture in picture mirror " +
+                    "\(rate.width) px, \(rate.framesPerSecond) fps"
             )
         } else {
-            print("Kernarium: picture in picture frame sink refused (\(result))")
+            print("\(configuration.logPrefix)picture in picture frame sink refused (\(result))")
         }
     }
 
@@ -426,8 +461,9 @@ final class GuestPictureInPicture: NSObject, PictureInPictureWindow {
         framesShown += 1
         if framesShown % 150 == 1 {
             print(
-                "Kernarium: picture in picture frames \(framesShown) " +
-                    "(\(size.width)x\(size.height), active \(isActive))"
+                "\(configuration.logPrefix)picture in picture frames " +
+                    "\(framesShown) (\(size.width)x\(size.height), " +
+                    "active \(isActive))"
             )
         }
     }
@@ -472,21 +508,20 @@ extension GuestPictureInPicture: AVPictureInPictureControllerDelegate {
     nonisolated func pictureInPictureControllerWillStartPictureInPicture(
         _ pictureInPictureController: AVPictureInPictureController
     ) {
-        print("Kernarium: picture in picture will start")
-        Task { @MainActor in
-            GuestPictureInPicture.shared.starting = true
+        print("\(configuration.logPrefix)picture in picture will start")
+        Task { @MainActor [self] in
+            starting = true
         }
     }
 
     nonisolated func pictureInPictureControllerDidStartPictureInPicture(
         _ pictureInPictureController: AVPictureInPictureController
     ) {
-        print("Kernarium: picture in picture started")
-        Task { @MainActor in
-            let window = GuestPictureInPicture.shared
-            window.starting = false
-            window.arm(rate: Self.showing)
-            window.controller?.pictureInPictureDidStart()
+        print("\(configuration.logPrefix)picture in picture started")
+        Task { @MainActor [self] in
+            starting = false
+            arm(rate: Self.showing)
+            events?.pictureInPictureDidStart()
         }
     }
 
@@ -494,23 +529,21 @@ extension GuestPictureInPicture: AVPictureInPictureControllerDelegate {
         _ pictureInPictureController: AVPictureInPictureController,
         failedToStartPictureInPictureWithError error: any Error
     ) {
-        print("Kernarium: picture in picture failed to start: \(error)")
-        Task { @MainActor in
-            let window = GuestPictureInPicture.shared
-            window.starting = false
-            window.controller?.pictureInPictureDidFailToStart()
+        print("\(configuration.logPrefix)picture in picture failed to start: \(error)")
+        Task { @MainActor [self] in
+            starting = false
+            events?.pictureInPictureDidFailToStart()
         }
     }
 
     nonisolated func pictureInPictureControllerDidStopPictureInPicture(
         _ pictureInPictureController: AVPictureInPictureController
     ) {
-        print("Kernarium: picture in picture stopped")
-        Task { @MainActor in
-            let window = GuestPictureInPicture.shared
-            window.starting = false
-            window.arm(rate: Self.standby)
-            window.controller?.pictureInPictureDidStop()
+        print("\(configuration.logPrefix)picture in picture stopped")
+        Task { @MainActor [self] in
+            starting = false
+            arm(rate: Self.standby)
+            events?.pictureInPictureDidStop()
         }
     }
 
@@ -528,8 +561,10 @@ extension GuestPictureInPicture: AVPictureInPictureControllerDelegate {
 /// Holds the window's layer in the view hierarchy, behind the guest's display:
 /// iOS starts the window on its own only for a layer that is on screen.
 struct GuestPictureInPictureAnchor: UIViewRepresentable {
+    let window: GuestPictureInPicture
+
     func makeUIView(context: Context) -> GuestPictureInPictureAnchorView {
-        GuestPictureInPictureAnchorView(layer: GuestPictureInPicture.shared.layer)
+        GuestPictureInPictureAnchorView(layer: window.layer)
     }
 
     func updateUIView(_ view: GuestPictureInPictureAnchorView, context: Context) {}

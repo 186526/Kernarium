@@ -32,15 +32,32 @@ struct BackgroundJobTimeline: Equatable {
 
     var totalUnits: Int64 { Int64(limit) }
 
-    /// What the system's progress card says about the time left.
-    func subtitle(at date: Date) -> String {
+    /// What the system's progress card says about the time left, in the
+    /// application's words.
+    func subtitle(at date: Date, words: BackgroundJobWords) -> String {
         let minutes = Int((remaining(at: date) / 60).rounded(.up))
-        switch minutes {
-        case ...0: return "Finishing"
-        case 1: return "1 minute left"
-        default: return "\(minutes) minutes left"
-        }
+        return minutes <= 0 ? words.finishing : words.minutesLeft(minutes)
     }
+}
+
+/// What the job's task card says. The application supplies the words, in its
+/// own language: the card is the system's, and it shows what the job gives it.
+struct BackgroundJobWords {
+    /// The card's title for the guest the job keeps running.
+    let title: (_ guestName: String) -> String
+    /// The card's subtitle when the task is requested, before iOS starts it.
+    let requested: (_ limitMinutes: Int) -> String
+    /// The subtitle while the task runs, with the whole minutes left (at
+    /// least one).
+    let minutesLeft: (_ minutes: Int) -> String
+    /// The subtitle once the time is up and the task is finishing.
+    let finishing: String
+}
+
+/// What the job tells the policy that depends on it when the job ends.
+@MainActor
+protocol BackgroundJobEnding: AnyObject {
+    func jobDidEnd()
 }
 
 /// The continued task iOS hands the job, as far as the job uses it. The
@@ -145,8 +162,8 @@ struct SystemBackgroundJobScheduler: BackgroundJobScheduling {
     }
 }
 
-/// The job a user starts to keep their guest working while Kernarium is in the
-/// background: one iOS continued processing task, submitted on the user's tap,
+/// The job a user starts to keep their guest working while the application is in
+/// the background: one iOS continued processing task, submitted on the user's tap,
 /// for a time they chose. It ends when the time is up, when the user stops it
 /// or iOS does, or when the guest's run ends, and then reports to the policy
 /// that decides what the guest does next. It asks for no GPU: iOS offers none
@@ -158,7 +175,16 @@ struct SystemBackgroundJobScheduler: BackgroundJobScheduling {
 /// background for the rest of its time.
 @MainActor
 final class BackgroundJob: ObservableObject {
-    static let shared = BackgroundJob()
+    /// What the application decides about its job: the task's identifier, which
+    /// the application's `BGTaskSchedulerPermittedIdentifiers` must permit, the
+    /// card's words, and the limit a job has until its owner chooses one.
+    struct Configuration {
+        let identifier: String
+        /// Starts each line the job prints.
+        let logPrefix: String
+        let words: BackgroundJobWords
+        let defaultLimitMinutes: Int
+    }
 
     enum State: Equatable {
         case idle
@@ -167,23 +193,30 @@ final class BackgroundJob: ObservableObject {
         case running(BackgroundJobTimeline)
     }
 
-    static let identifier = "com.imxieyi.Kernarium.guest.job"
-
     @Published private(set) var state = State.idle
-    weak var controller: BackgroundController?
+    /// Told when the job ends.
+    weak var delegate: (any BackgroundJobEnding)?
 
+    let configuration: Configuration
     private let scheduler: any BackgroundJobScheduling
     private var registered = false
     private var submissions = 0
     private var task: (any BackgroundJobTask)?
     private var ticker: Timer?
     private var lastSubtitleMinutes = Int.max
-    private var pendingLimitMinutes = BackgroundSettings.defaultLimitMinutes
+    private var pendingLimitMinutes: Int
 
     /// The unit tests give a job a scheduler of their own.
-    init(scheduler: (any BackgroundJobScheduling)? = nil) {
+    init(
+        scheduler: (any BackgroundJobScheduling)? = nil,
+        configuration: Configuration
+    ) {
         self.scheduler = scheduler ?? SystemBackgroundJobScheduler()
+        self.configuration = configuration
+        pendingLimitMinutes = configuration.defaultLimitMinutes
     }
+
+    var identifier: String { configuration.identifier }
 
     var isRunning: Bool {
         if case .running = state { return true }
@@ -209,45 +242,28 @@ final class BackgroundJob: ObservableObject {
         submissions += 1
         let submission = submissions
         scheduler.submit(
-            identifier: Self.identifier,
-            title: "\(guestName) is running",
-            subtitle: "Stops after " +
-                BackgroundSettings.limitTitle(minutes: limitMinutes)
+            identifier: identifier,
+            title: configuration.words.title(guestName),
+            subtitle: configuration.words.requested(limitMinutes)
         ) { [weak self] error in
             self?.refuse(submission, error: error)
         }
-        print("Kernarium: background job submitted (\(limitMinutes) min)")
+        print("\(configuration.logPrefix)background job submitted (\(limitMinutes) min)")
     }
 
     /// iOS refused the request. Only the submission that is still waiting
     /// is undone: the user may have stopped it, and started another, since.
     private func refuse(_ submission: Int, error: Error) {
-        print("Kernarium: background job refused: \(error)")
+        print("\(configuration.logPrefix)background job refused: \(error)")
         guard state == .submitted, submission == submissions else { return }
         state = .idle
-    }
-
-    /// Whether an automation launch starts the job with its guest: it asked
-    /// to, the guest chose the keep-running mode, and no job exists yet.
-    static func startsWithGuest(
-        asked: Bool,
-        mode: BackgroundMode,
-        state: State
-    ) -> Bool {
-        asked && mode == .keepRunning && state == .idle
-    }
-
-    /// The guest's settings may have changed: a job belongs to the keep-running
-    /// mode, so leaving the mode ends it.
-    func reconcile(mode: BackgroundMode) {
-        if mode != .keepRunning { cancel() }
     }
 
     /// The user stopped the job, or the guest or its mode went away.
     func cancel() {
         guard state != .idle else { return }
         if state == .submitted {
-            scheduler.cancelRequest(identifier: Self.identifier)
+            scheduler.cancelRequest(identifier: identifier)
         }
         finish(success: false, reason: "stopped")
     }
@@ -260,14 +276,14 @@ final class BackgroundJob: ObservableObject {
     func guestRunEnded(result: Int32) {
         guard state != .idle else { return }
         if state == .submitted {
-            scheduler.cancelRequest(identifier: Self.identifier)
+            scheduler.cancelRequest(identifier: identifier)
         }
         finish(success: result == 0, reason: "guest ended")
     }
 
     private func registerHandler() {
         guard !registered else { return }
-        registered = scheduler.register(identifier: Self.identifier) {
+        registered = scheduler.register(identifier: identifier) {
             [weak self] started in
             guard let self else {
                 started.setTaskCompleted(success: false)
@@ -275,7 +291,7 @@ final class BackgroundJob: ObservableObject {
             }
             self.begin(task: started)
         }
-        print("Kernarium: background job handler registered=\(registered)")
+        print("\(configuration.logPrefix)background job handler registered=\(registered)")
     }
 
     private func begin(task: any BackgroundJobTask) {
@@ -301,10 +317,11 @@ final class BackgroundJob: ObservableObject {
         }
         lastSubtitleMinutes = Int.max
         state = .running(timeline)
-        ticker = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in
-            MainActor.assumeIsolated { BackgroundJob.shared.tick() }
+        ticker = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) {
+            [weak self] _ in
+            MainActor.assumeIsolated { self?.tick() }
         }
-        print("Kernarium: background job running for \(limitMinutes) min")
+        print("\(configuration.logPrefix)background job running for \(limitMinutes) min")
     }
 
     private func tick() {
@@ -320,7 +337,10 @@ final class BackgroundJob: ObservableObject {
             lastSubtitleMinutes = minutes
             task?.updateTitle(
                 task?.title ?? "",
-                subtitle: timeline.subtitle(at: now)
+                subtitle: timeline.subtitle(
+                    at: now,
+                    words: configuration.words
+                )
             )
         }
     }
@@ -332,7 +352,7 @@ final class BackgroundJob: ObservableObject {
         task = nil
         state = .idle
         finished?.setTaskCompleted(success: success)
-        print("Kernarium: background job ended (\(reason))")
-        controller?.jobDidEnd()
+        print("\(configuration.logPrefix)background job ended (\(reason))")
+        delegate?.jobDidEnd()
     }
 }

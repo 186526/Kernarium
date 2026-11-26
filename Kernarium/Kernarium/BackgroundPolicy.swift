@@ -197,7 +197,7 @@ protocol BackgroundEffects: AnyObject {
 /// (it issues nothing), or kept alive by a Picture in Picture window that
 /// iOS has started.
 @MainActor
-final class BackgroundController {
+final class BackgroundController: BackgroundJobEnding, PictureInPictureEvents {
     enum Phase: Equatable {
         case foreground
         /// In the background with the GPU held, waiting for the Picture in
