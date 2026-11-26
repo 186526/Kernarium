@@ -29,11 +29,6 @@ nonisolated final class RadioToken: Hashable {
 nonisolated final class CoreBluetoothRadio: NSObject, @unchecked Sendable, BluetoothSessionRadio, CBCentralManagerDelegate,
     CBPeripheralDelegate
 {
-    private struct Sighting {
-        var peripheral: CBPeripheral
-        var at: UInt64
-    }
-
     /// The bridge side. Everything the radio says goes through the outbox, which says it from a block posted on the
     /// queue, never from inside a callback of Core Bluetooth or a call of the bridge.
     var events: (any BluetoothRadioEvents)? {
@@ -54,7 +49,7 @@ nonisolated final class CoreBluetoothRadio: NSObject, @unchecked Sendable, Bluet
     private var attributes = RadioAttributes<RadioToken>()
     private var chains: [PeerKey: DiscoveryChain<RadioToken>] = [:]
     private var chainCounters = DiscoveryChainCounters()
-    private var seen: [PeerKey: Sighting] = [:]
+    private var sightings = PeripheralTable<CBPeripheral>()
     private var writeLengths: [PeerKey: (withResponse: Int, withoutResponse: Int)] = [:]
     private var facts = RadioFacts()
 
@@ -109,14 +104,13 @@ nonisolated final class CoreBluetoothRadio: NSObject, @unchecked Sendable, Bluet
         outbox.release()
         if let manager {
             manager.stopScan()
-            for sighting in seen.values where sighting.peripheral.state != .disconnected {
-                manager.cancelPeripheralConnection(sighting.peripheral)
+            for peripheral in sightings.objects where peripheral.state != .disconnected {
+                manager.cancelPeripheralConnection(peripheral)
             }
             manager.delegate = nil
         }
-        for sighting in seen.values { sighting.peripheral.delegate = nil }
+        for given in sightings.removeAll() { given.object.delegate = nil }
         manager = nil
-        seen.removeAll()
         chains.removeAll()
         writeLengths.removeAll()
         attributes = RadioAttributes()
@@ -194,7 +188,7 @@ nonisolated final class CoreBluetoothRadio: NSObject, @unchecked Sendable, Bluet
         case .refuse(let error):
             say(.value(peer, attribute, .failure(error ?? .other)))
         case .issue(let token):
-            guard let peripheral = seen[peer]?.peripheral else {
+            guard let peripheral = sightings.object(for: peer) else {
                 if case .read(let id) = attributes.valueArrived(token, .failed) {
                     say(.value(peer, id, .failure(.peripheralDisconnected)))
                 }
@@ -217,7 +211,7 @@ nonisolated final class CoreBluetoothRadio: NSObject, @unchecked Sendable, Bluet
             say(.wrote(peer, attribute, error ?? .other))
         case .issue(let token):
             let data = Data(value.prefix(BluetoothLimits.attributeValue))
-            guard let peripheral = seen[peer]?.peripheral else {
+            guard let peripheral = sightings.object(for: peer) else {
                 if withResponse, let id = attributes.writeAnswered(token) {
                     say(.wrote(peer, id, .peripheralDisconnected))
                 }
@@ -240,7 +234,7 @@ nonisolated final class CoreBluetoothRadio: NSObject, @unchecked Sendable, Bluet
         case .refuse(let error):
             say(.notifyState(peer, characteristic, error))
         case .issue(let token):
-            if let peripheral = seen[peer]?.peripheral, let object = token.object as? CBCharacteristic {
+            if let peripheral = sightings.object(for: peer), let object = token.object as? CBCharacteristic {
                 peripheral.setNotifyValue(on, for: object)
             } else if let id = attributes.notifyAnswered(token) {
                 say(.notifyState(peer, id, .other))
@@ -251,17 +245,17 @@ nonisolated final class CoreBluetoothRadio: NSObject, @unchecked Sendable, Bluet
     func readRSSI(_ peer: PeerKey) {
         assertOnQueue()
         guard !released else { return }
-        seen[peer]?.peripheral.readRSSI()
+        sightings.object(for: peer)?.readRSSI()
     }
 
     func canSendWriteWithoutResponse(_ peer: PeerKey) -> Bool {
         assertOnQueue()
-        return seen[peer]?.peripheral.canSendWriteWithoutResponse ?? false
+        return sightings.object(for: peer)?.canSendWriteWithoutResponse ?? false
     }
 
     func maximumWriteLength(_ peer: PeerKey, withResponse: Bool) -> Int {
         assertOnQueue()
-        guard let peripheral = seen[peer]?.peripheral else { return 20 }
+        guard let peripheral = sightings.object(for: peer) else { return 20 }
         return peripheral.maximumWriteValueLength(for: withResponse ? .withResponse : .withoutResponse)
     }
 
@@ -273,12 +267,12 @@ nonisolated final class CoreBluetoothRadio: NSObject, @unchecked Sendable, Bluet
         for action in actions {
             switch action {
             case .connectPeripheral(let peer):
-                if let peripheral = seen[peer]?.peripheral { manager?.connect(peripheral, options: nil) }
+                if let peripheral = sightings.object(for: peer) { manager?.connect(peripheral, options: nil) }
             case .cancelPeripheralConnection(let peer):
                 // The link is the bridge's no more: what its ids named is gone.
                 attributes.peerEnded(peer)
                 writeLengths[peer] = nil
-                if let peripheral = seen[peer]?.peripheral ?? callbackPeripheral {
+                if let peripheral = sightings.object(for: peer) ?? callbackPeripheral {
                     manager?.cancelPeripheralConnection(peripheral)
                 }
             case .startChain(let peer):
@@ -299,38 +293,47 @@ nonisolated final class CoreBluetoothRadio: NSObject, @unchecked Sendable, Bluet
     // MARK: Peripherals
 
     private func knownPeripheral(_ peer: PeerKey) -> CBPeripheral? {
-        if let sighting = seen[peer] { return sighting.peripheral }
-        guard let manager, let peripheral = manager.retrievePeripherals(withIdentifiers: [RadioMapping.identifier(of: peer)]).first
+        if let peripheral = sightings.object(for: peer) { return peripheral }
+        // An object from the manager's last life is invalid: only a manager that is on hands out ones to use.
+        guard iosPower == .on, let manager,
+            let peripheral = manager.retrievePeripherals(withIdentifiers: [RadioMapping.identifier(of: peer)]).first
         else { return nil }
-        return remember(peripheral) ? peripheral : nil
+        return remember(peripheral) ? sightings.object(for: peer) : nil
     }
 
-    /// Keeps the peripheral, up to `BluetoothLimits.peerKeys` of them: the oldest sighting with nothing live goes.
+    /// Keeps the peripheral, up to `BluetoothLimits.peerKeys` of them: the oldest sighting with nothing live goes. An
+    /// object the system made new for a peripheral the radio keeps replaces the kept one when nothing uses it.
     @discardableResult
     private func remember(_ peripheral: CBPeripheral) -> Bool {
         let key = RadioMapping.peerKey(peripheral.identifier)
-        let now = clock()
-        if seen[key] != nil {
-            seen[key]?.at = now
-            return true
+        let result = sightings.remember(
+            peripheral, for: key, at: clock(), limit: BluetoothLimits.peerKeys,
+            isIdle: { [outbox] key, object in object.state == .disconnected && !outbox.attribution.isBusy(key) })
+        for dropped in result.dropped {
+            dropped.object.delegate = nil
+            writeLengths[dropped.key] = nil
         }
-        if seen.count >= BluetoothLimits.peerKeys {
-            let idle = seen.filter { $0.value.peripheral.state == .disconnected && !outbox.attribution.isBusy($0.key) }
-            guard let victim = idle.min(by: { $0.value.at < $1.value.at }) else { return false }
-            victim.value.peripheral.delegate = nil
-            seen[victim.key] = nil
-            writeLengths[victim.key] = nil
-            facts.peripheralsEvicted += 1
+        facts.peripheralsEvicted = sightings.evicted
+        if result.kept { peripheral.delegate = self }
+        return result.kept
+    }
+
+    /// The system made every peripheral object invalid (the manager's state fell below powered off): none is kept,
+    /// asked for, or passed to a connect again, and what their ids named is gone. Fresh objects come from a sighting or
+    /// from the manager once it is on.
+    private func forgetPeripherals() {
+        for given in sightings.removeAll() {
+            given.object.delegate = nil
+            attributes.peerEnded(given.key)
+            dropChain(given.key)
         }
-        peripheral.delegate = self
-        seen[key] = Sighting(peripheral: peripheral, at: now)
-        return true
+        writeLengths.removeAll()
     }
 
     // MARK: Discovery
 
     private func startChain(_ peer: PeerKey) {
-        guard let peripheral = seen[peer]?.peripheral, peripheral.state == .connected else {
+        guard let peripheral = sightings.object(for: peer), peripheral.state == .connected else {
             perform(outbox.attribution.chainEnded(peer, .failure(.peripheralDisconnected)))
             return
         }
@@ -412,7 +415,11 @@ nonisolated final class CoreBluetoothRadio: NSObject, @unchecked Sendable, Bluet
 
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
         callback {
-            guard let power = RadioMapping.power(central.state) else { return }
+            let invalidated = RadioMapping.invalidatesPeripherals(central.state)
+            guard let power = RadioMapping.power(central.state) else {
+                if invalidated { forgetPeripherals() }
+                return
+            }
             let wasOn = iosPower == .on
             iosPower = power
             if power == .on {
@@ -420,12 +427,13 @@ nonisolated final class CoreBluetoothRadio: NSObject, @unchecked Sendable, Bluet
             } else if wasOn {
                 // What the attribution held is over, and what ids named is gone; Core Bluetooth stopped the scan.
                 perform(outbox.attribution.powerLeftOn())
-                for peer in Array(seen.keys) {
+                for peer in sightings.keys {
                     attributes.peerEnded(peer)
                     dropChain(peer)
                 }
                 writeLengths.removeAll()
             }
+            if invalidated { forgetPeripherals() }
             outbox.attribution.post(.power(power))
         }
     }

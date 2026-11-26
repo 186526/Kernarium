@@ -62,6 +62,12 @@ nonisolated enum RadioMapping {
         }
     }
 
+    /// Every peripheral object is invalid once the manager's state is below powered off (unknown, resetting,
+    /// unsupported or unauthorized): the system makes new ones, and an old one is never used again.
+    static func invalidatesPeripherals(_ state: CBManagerState) -> Bool {
+        state.rawValue < CBManagerState.poweredOff.rawValue
+    }
+
     /// What iOS says now of Bluetooth's authorization, which reading never asks about.
     static var currentAuthorization: BluetoothAuthorization { authorization(CBManager.authorization) }
 

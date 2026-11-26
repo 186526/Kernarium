@@ -65,6 +65,15 @@ struct BluetoothMappingTests {
         #expect(RadioMapping.power(.unknown) == nil)
     }
 
+    @Test func everyStateBelowPoweredOffInvalidatesThePeripheralObjects() {
+        for state in [CBManagerState.unknown, .resetting, .unsupported, .unauthorized] {
+            #expect(RadioMapping.invalidatesPeripherals(state), "\(state.rawValue)")
+        }
+        for state in [CBManagerState.poweredOff, .poweredOn] {
+            #expect(!RadioMapping.invalidatesPeripherals(state), "\(state.rawValue)")
+        }
+    }
+
     @Test func iOSsAuthorizationIsMirrored() {
         #expect(RadioMapping.authorization(.allowedAlways) == .allowedAlways)
         #expect(RadioMapping.authorization(.denied) == .denied)
