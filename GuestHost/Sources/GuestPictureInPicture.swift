@@ -291,7 +291,8 @@ final class GuestPictureInPicture: NSObject, PictureInPictureWindow {
         if let registerSink { return FrameMirror(deliver: deliver, register: registerSink) }
         return FrameMirror(deliver: deliver)
     }()
-    private let supported: () -> Bool
+    /// What the system says of the window; a test says another.
+    var supported: () -> Bool
     private let closeWindow: (AVPictureInPictureController) -> Void
     private var guestRunning = false
     private var starting = false

@@ -1847,6 +1847,9 @@ final class LiveRuntime: RuntimeDriver {
         let free = freeSpace()
         model?.host.freeStorageBytes = free
         guard !RunSpace.allowsResume(freeBytes: free) else {
+            // What the pause let go of comes back as after an ordinary resume:
+            // the window the mode needs is armed again.
+            background.spacePauseChanged(begun: false)
             spaceAlertOpen = false
             updateGuestRotation()
             updateSpaceWatch()
