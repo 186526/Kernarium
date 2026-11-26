@@ -110,7 +110,7 @@ struct SnapshotList: View {
                 ContentUnavailableView {
                     Label("No snapshots", systemImage: "clock.arrow.circlepath")
                 } description: {
-                    Text("Take one to keep the virtual machine\u{2019}s data as it is now and go back to it later.")
+                    Text("Take one to go back later to the data as it is now.")
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {

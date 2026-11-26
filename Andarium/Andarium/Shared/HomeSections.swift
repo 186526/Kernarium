@@ -683,11 +683,10 @@ struct BackupOption: View {
 /// What the Include in backups row does to iCloud and computer backups.
 /// Snapshots are never in a backup, which the note says once there are some.
 struct BackupNote: View {
-    let host: HostDevice
     var hasSnapshots = false
 
     var body: some View {
-        SectionNote(SnapshotWords.backupNote(device: host.name, hasSnapshots: hasSnapshots))
+        SectionNote(SnapshotWords.backupNote(hasSnapshots: hasSnapshots))
     }
 }
 
@@ -702,7 +701,7 @@ struct BackupSection: View {
                     set: { model.guest?.includeInBackups = $0 }
                 ))
             } footer: {
-                BackupNote(host: model.host, hasSnapshots: model.snapshots.count > 0)
+                BackupNote(hasSnapshots: model.snapshots.count > 0)
             }
             .id("backup")
         }

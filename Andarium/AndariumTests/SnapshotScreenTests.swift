@@ -34,7 +34,7 @@ struct SnapshotWordsTests {
 
     @Test func theWordsForARefusedNameAreTheRuleItself() {
         let words = SnapshotWords.refusal(.invalidName)
-        #expect(words == "A name has at most 100 characters, and no line breaks, tabs or other control characters.")
+        #expect(words == "Use up to 100 characters, with no line breaks or tabs.")
         #expect(words.contains("\(SnapshotRules.maximumNameLength) characters"))
         // What the rule refuses: a line break, a tab (a pasted one too), any other control character, too long.
         for name in ["a\nb", "a\tb", "a\u{7}b", String(repeating: "x", count: SnapshotRules.maximumNameLength + 1)] {
@@ -49,9 +49,9 @@ struct SnapshotWordsTests {
         #expect(SnapshotWords.takeReason(.noData) == "Start the virtual machine once first. Until then there is no data to keep.")
         #expect(SnapshotWords.takeReason(.mismatch) == "Not while the virtual machine\u{2019}s files do not match this app version.")
         #expect(SnapshotWords.takeReason(.unfinishedUpdate)
-            == "Not while the system image update is unfinished. Update and start tries it again, or use Restore on Home.")
+            == "Not while the system image update is unfinished. Finish it or use Restore on Home.")
         #expect(SnapshotWords.takeReason(.notShutDown)
-            == "Android wasn\u{2019}t shut down when the virtual machine last ran. Start the virtual machine and shut it down from Android, then take a snapshot.")
+            == "Android wasn\u{2019}t shut down last time. Start it and shut it down from Android first.")
         // An operation under way shows itself and says nothing.
         #expect(SnapshotWords.takeReason(.busy) == nil)
         #expect(SnapshotWords.takeReason(.restoreUnfinished) != nil && SnapshotWords.takeReason(.guestNotStopped) != nil)
@@ -62,20 +62,20 @@ struct SnapshotWordsTests {
         let older = SnapshotSample.item("then", release: "20261108-los24-r18")
         let newer = SnapshotSample.item("later", release: "20261110-los24-r22", restore: .refused(.newerAndroid))
         #expect(SnapshotWords.restoreNote(of: current, appRevision: appRevision, endsUpdate: false)
-            == "Replaces the virtual machine\u{2019}s current data with this snapshot.")
+            == "Replaces the current data with this snapshot.")
         #expect(SnapshotWords.restoreNote(of: current, appRevision: appRevision, endsUpdate: true)
-            == "Replaces the virtual machine\u{2019}s current data with this snapshot. The unfinished system image update ends.")
+            == "Replaces the current data with this snapshot. The unfinished system image update ends.")
         #expect(SnapshotWords.restoreNote(of: older, appRevision: appRevision, endsUpdate: false)
-            == "Replaces the virtual machine\u{2019}s current data with this snapshot, which is from r18. The next start updates it to r20.")
+            == "Replaces the current data with this snapshot. The next start updates it to r20.")
         #expect(SnapshotWords.restoreNote(of: newer, appRevision: appRevision, endsUpdate: false)
-            == "This snapshot is from r22, newer than this app\u{2019}s r20. Update Andarium to restore it.")
+            == "It\u{2019}s from r22, newer than this app\u{2019}s r20. Update Andarium to restore it.")
         for (plan, words) in [
             (SnapshotRestorePlan.refused(.olderDataLayout),
-             "This snapshot\u{2019}s data uses a newer layout than this app version can open. Update Andarium to restore it."),
+             "Restoring it needs a newer Andarium."),
             (.refused(.differentSystem),
-             "This snapshot was taken with a different system image of the same release, so this app version can\u{2019}t restore it."),
+             "This app version can\u{2019}t restore it: it\u{2019}s from another system image."),
             (.refused(.incomplete),
-             "Some of this snapshot\u{2019}s files are missing, so it can\u{2019}t be restored. It can only be deleted."),
+             "Some of its files are missing. It can only be deleted."),
         ] {
             let item = SnapshotSample.item("x", restore: plan)
             #expect(SnapshotWords.restoreNote(of: item, appRevision: appRevision, endsUpdate: true) == words)
@@ -135,7 +135,7 @@ struct SnapshotWordsTests {
         #expect(SnapshotWords.restoreTitle(of: named) == "Restore \u{201C}Before r20\u{201D}?")
         #expect(SnapshotWords.restoreTitle(of: unnamed) == "Restore this snapshot?")
         #expect(SnapshotWords.restoreMessage(of: named, endsUpdate: false)
-            == "The virtual machine\u{2019}s current data is replaced by this snapshot from \(date), and anything not in it is deleted. "
+            == "Current data is replaced by this snapshot from \(date), and anything not in it is deleted. "
             + "Some apps may ask you to sign in again. The next start updates it to r20. This can\u{2019}t be undone.")
         #expect(SnapshotWords.restoreMessage(of: unnamed, endsUpdate: true).contains(" The unfinished system image update ends. This"))
         #expect(SnapshotWords.deleteTitle(of: named) == "Delete \u{201C}Before r20\u{201D}?")
@@ -148,15 +148,15 @@ struct SnapshotWordsTests {
     }
 
     @Test func homeMentionsSnapshotsOnlyWhereTheyChangeADecision() {
-        #expect(SnapshotWords.eraseMessage(snapshots: 0) == "Everything the virtual machine has stored is deleted. This can\u{2019}t be undone.")
+        #expect(SnapshotWords.eraseMessage(snapshots: 0) == "All its data is deleted. This can\u{2019}t be undone.")
         #expect(SnapshotWords.eraseMessage(snapshots: 1)
-            == "Everything the virtual machine has stored is deleted, and its snapshot with it. This can\u{2019}t be undone.")
+            == "All its data and its snapshot are deleted. This can\u{2019}t be undone.")
         #expect(SnapshotWords.eraseMessage(snapshots: 5)
-            == "Everything the virtual machine has stored is deleted, and its 5 snapshots with it. This can\u{2019}t be undone.")
+            == "All its data and its 5 snapshots are deleted. This can\u{2019}t be undone.")
         #expect(SnapshotWords.lowSpaceText(hasSnapshots: false, startReserve: "2 GiB", device: "iPhone").hasSuffix("iPhone Storage."))
         #expect(SnapshotWords.lowSpaceText(hasSnapshots: true, startReserve: "2 GiB", device: "iPhone").hasSuffix("iPhone Storage, or delete snapshots."))
-        #expect(SnapshotWords.backupNote(device: "iPhone", hasSnapshots: false) == "Puts the virtual machine’s apps and files in iCloud and computer backups of this iPhone.")
-        #expect(SnapshotWords.backupNote(device: "iPhone", hasSnapshots: true).hasSuffix(" Snapshots are not included."))
+        #expect(SnapshotWords.backupNote(hasSnapshots: false) == "Apps and files go into iCloud and computer backups.")
+        #expect(SnapshotWords.backupNote(hasSnapshots: true).hasSuffix(" Snapshots are not included."))
         #expect(SnapshotWords.blockedText(.olderAndroid, hasOlderSnapshot: false) == StartBlock.olderAndroid.explanation)
         #expect(SnapshotWords.blockedText(.olderAndroid, hasOlderSnapshot: true).contains("restore an older snapshot"))
         #expect(SnapshotWords.blockedText(.mismatch, hasOlderSnapshot: true) == StartBlock.mismatch.explanation)
@@ -168,7 +168,7 @@ struct SnapshotWordsTests {
         #expect(SnapshotWords.restoredText(RestoredSnapshotNotice(name: "Before r20", created: created, updatesTo: "r20"))
             == "The virtual machine\u{2019}s data is back to \u{201C}Before r20\u{201D} from \(date). The next start updates it to r20.")
         #expect(SnapshotWords.restoredText(RestoredSnapshotNotice(name: "", created: created))
-            == "The virtual machine\u{2019}s data is back to the snapshot from \(date).")
+            == "The data is back to the snapshot from \(date).")
         let failure = SnapshotFailure(POSIXError(.ENOSPC))
         #expect(SnapshotWords.unfinishedText(.named, item: SnapshotSample.item("x"), failure: failure).contains(failure.description))
     }
@@ -182,10 +182,10 @@ struct SnapshotWordsTests {
         #expect(!known.contains("is back"))
         let unnamed = SnapshotSample.item("")
         #expect(SnapshotWords.unfinishedText(.named, item: unnamed, failure: nil)
-            == "Andarium could not finish restoring the snapshot from \(SnapshotWords.taken(unnamed.created)). Starting finishes it.")
+            == "Starting finishes restoring the snapshot from \(SnapshotWords.taken(unnamed.created)).")
         // Which snapshot it was cannot be read, or it names one that is gone or damaged: a start drops the
         // restore, so nothing is promised, and the two states are told apart.
-        let may = " The virtual machine\u{2019}s data may be from before the restore or from the snapshot."
+        let may = " The data may be from before the restore or from the snapshot."
         let unreadable = "A snapshot restore did not finish, and Andarium cannot read which one."
         let lost = "A snapshot restore did not finish, and its snapshot is missing or damaged."
         for (kind, reason) in [(UnfinishedRestoreKind.unreadable, unreadable), (.lost, lost)] {
@@ -223,7 +223,7 @@ struct SnapshotWordsTests {
         let full = SnapshotWords.spaceParagraphs(device: "iPhone", lowerBound: true, hasUpdateCopy: true)
         #expect(plain.count == 4 && full.count == 6)
         #expect(full.contains { $0.contains("at least the size shown") } && full.contains { $0.contains("unfinished system image update") })
-        #expect(plain.last == "Snapshots stay on this iPhone. They are not in backups, and Erase virtual machine deletes them.")
+        #expect(plain.last == "Snapshots are not in backups, and Erase virtual machine deletes them.")
     }
 }
 
@@ -722,7 +722,7 @@ final class SnapshotsModelTests {
         await s.store.reload()
         #expect(s.store.restoreRefusal(of: newer) == .newerAndroid)
         #expect(s.store.restoreNote(of: s.store.items[0])
-            == "This snapshot is from r22, newer than this app\u{2019}s r20. Update Andarium to restore it.")
+            == "It\u{2019}s from r22, newer than this app\u{2019}s r20. Update Andarium to restore it.")
         await s.store.restore(newer.id)
         #expect(s.model.sheet == .snapshots, "the sheet stays")
         #expect(s.model.restoredSnapshot == nil)

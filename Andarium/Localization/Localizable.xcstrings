@@ -1241,68 +1241,24 @@
         }
       }
     },
-    "A name has at most %lld characters, and no line breaks, tabs or other control characters." : {
+    "A new snapshot takes no space. It grows as Android changes data, by a lot after an Android update." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "名前は%lld文字以内で、改行、タブ、その他の制御文字は使用できません。"
+            "value" : "新しいスナップショットは容量を使いません。Androidがデータを変更するにつれて増え、Androidのアップデート後は大きく増えます。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "名称最多%lld个字符，且不能包含换行符、制表符或其他控制字符。"
+            "value" : "新快照不占用空间。它会随着Android更改数据而增大，Android更新后会增大很多。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "名稱最多%lld個字元，且不能包含換行、定位字元或其他控制字元。"
-          }
-        }
-      }
-    },
-    "A new snapshot takes no space. It grows as the virtual machine changes after it." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "新しいスナップショットは容量を使いません。そのあと仮想マシンが変化するにつれて増えていきます。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "新快照不占用空间，之后随着虚拟机的变化而增大。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "新快照不佔用空間，之後會隨著虛擬機器的變化而增加。"
-          }
-        }
-      }
-    },
-    "A new snapshot takes no space. When Android later changes or deletes data, the snapshot keeps the old version, so it grows as the virtual machine is used, and by a lot after an update of Android." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "新しいスナップショットは容量を使いません。その後Androidがデータを変更または削除すると、スナップショットは古いバージョンを保持するため、仮想マシンを使うにつれて増え、Androidをアップデートしたあとは大きく増えます。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "新快照不占用空间。之后Android更改或删除数据时，快照会保留旧版本，因此它会随着虚拟机的使用而增大，Android更新后会增大很多。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "新快照不佔用空間。之後Android變更或刪除資料時，快照會保留舊版本，因此會隨著虛擬機器的使用而增加，Android更新後會大幅增加。"
+            "value" : "新快照不佔用空間。它會隨著Android變更資料而增加，Android更新後會大幅增加。"
           }
         }
       }
@@ -1638,6 +1594,72 @@
         }
       }
     },
+    "All its data and its %lld snapshots are deleted. This can’t be undone." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "すべてのデータと%lld件のスナップショットが削除されます。この操作は取り消せません。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "其所有数据和%lld个快照都将被删除。此操作无法撤销。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "其所有資料和%lld個快照都會被刪除。此動作無法還原。"
+          }
+        }
+      }
+    },
+    "All its data and its snapshot are deleted. This can’t be undone." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "すべてのデータとスナップショットが削除されます。この操作は取り消せません。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "其所有数据和快照都将被删除。此操作无法撤销。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "其所有資料和快照都會被刪除。此動作無法還原。"
+          }
+        }
+      }
+    },
+    "All its data is deleted. This can’t be undone." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "すべてのデータが削除されます。この操作は取り消せません。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "其所有数据都将被删除。此操作无法撤销。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "其所有資料都會被刪除。此動作無法還原。"
+          }
+        }
+      }
+    },
     "All snapshots" : {
       "localizations" : {
         "ja" : {
@@ -1791,56 +1813,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Andarium包含由其所執行之Android系統的程式庫轉譯而成的機器碼，使這些程式庫啟動更快、執行更快。轉譯後的程式碼衍生自原始程式庫，仍受其授權約束：Android Open Source Project和LineageOS採用Apache License 2.0，它們所含的程式庫則採用BSD、MIT、zlib及其他授權。適用於每個轉譯後的程式庫的所有聲明，皆列於「轉譯的系統程式庫」之下。"
-          }
-        }
-      }
-    },
-    "Andarium could not finish restoring the snapshot from %@. Starting finishes it." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Andariumは%@のスナップショットの復元を完了できませんでした。起動すると復元が完了します。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Andarium未能完成恢复%@的快照。启动将完成恢复。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Andarium未能完成回復%@的快照。啟動將完成回復。"
-          }
-        }
-      }
-    },
-    "Andarium could not finish restoring “%@” from %@. Starting finishes it." : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "new",
-            "value" : "Andarium could not finish restoring “%1$@” from %2$@. Start finishes it."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Andariumは“%1$@”（%2$@）の復元を完了できませんでした。起動すると復元が完了します。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Andarium未能完成恢复“%1$@”（%2$@）。启动将完成恢复。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Andarium未能完成回復「%1$@」（%2$@）。啟動將完成回復。"
           }
         }
       }
@@ -2872,24 +2844,24 @@
         }
       }
     },
-    "Android wasn’t shut down when the virtual machine last ran. Start the virtual machine and shut it down from Android, then take a snapshot." : {
+    "Android wasn’t shut down last time. Start it and shut it down from Android first." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "仮想マシンが前回動作したとき、Androidは正常にシャットダウンされませんでした。仮想マシンを起動してAndroidからシャットダウンしてから、スナップショットを作成してください。"
+            "value" : "前回Androidは正常にシャットダウンされませんでした。先に起動して、Androidからシャットダウンしてください。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "虚拟机上次运行时，Android未正常关机。请启动虚拟机并从Android中将其关机，然后再创建快照。"
+            "value" : "Android上次未正常关机。请先启动它，然后从Android中关机。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "虛擬機器上次執行時，Android未正常關機。請啟動虛擬機器並從Android中將其關機，然後再建立快照。"
+            "value" : "Android上次未正常關機。請先啟動它，然後從Android中關機。"
           }
         }
       }
@@ -3334,6 +3306,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "應用程式"
+          }
+        }
+      }
+    },
+    "Apps and files go into iCloud and computer backups." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "アプリとファイルがiCloudとコンピュータのバックアップに含まれます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "应用和文件会纳入iCloud云备份和电脑备份。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "應用程式和檔案會納入iCloud備份和電腦備份。"
           }
         }
       }
@@ -4587,6 +4581,28 @@
         }
       }
     },
+    "Current data is replaced by this snapshot from %@, and anything not in it is deleted. Some apps may ask you to sign in again." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "現在のデータは、%@のこのスナップショットで置き換えられ、スナップショットにないものは削除されます。一部のアプリでは、もう一度サインインが必要になることがあります。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "当前数据将被%@的此快照替换，不在快照中的内容都会被删除。部分应用可能会要求你重新登录。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "目前的資料將由%@的此快照取代，不在快照中的內容都會被刪除。部分應用程式可能會要求你重新登入。"
+          }
+        }
+      }
+    },
     "Current size" : {
       "localizations" : {
         "ja" : {
@@ -4785,24 +4801,24 @@
         }
       }
     },
-    "Deleting files in Android frees nothing a snapshot still keeps. Deleting or restoring a snapshot gives space back." : {
+    "Deleting files in Android frees nothing a snapshot still keeps." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Androidでファイルを削除しても、スナップショットが保持している分の容量は解放されません。スナップショットを削除または復元すると、容量が戻ります。"
+            "value" : "Androidでファイルを削除しても、スナップショットが保持している分は解放されません。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "删除Android中的文件不会释放快照仍保留的空间。删除或恢复快照才会归还空间。"
+            "value" : "删除Android中的文件不会释放快照仍保留的空间。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "刪除Android中的檔案不會釋出快照仍保留的空間。刪除或回復快照才會歸還空間。"
+            "value" : "刪除Android中的檔案不會釋出快照仍保留的空間。"
           }
         }
       }
@@ -5292,72 +5308,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "全部暫停"
-          }
-        }
-      }
-    },
-    "Everything the virtual machine has stored is deleted, and its %lld snapshots with it. This can’t be undone." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "仮想マシンに保存されているすべての内容と%lld件のスナップショットが削除されます。この操作は取り消せません。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "虚拟机存储的所有内容及其%lld个快照都将被删除。此操作无法撤销。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "虛擬機器儲存的所有內容及其%lld個快照都會被刪除。此動作無法還原。"
-          }
-        }
-      }
-    },
-    "Everything the virtual machine has stored is deleted, and its snapshot with it. This can’t be undone." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "仮想マシンに保存されているすべての内容とスナップショットが削除されます。この操作は取り消せません。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "虚拟机存储的所有内容及其快照都将被删除。此操作无法撤销。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "虛擬機器儲存的所有內容及其快照都會被刪除。此動作無法還原。"
-          }
-        }
-      }
-    },
-    "Everything the virtual machine has stored is deleted. This can’t be undone." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "仮想マシンに保存されているすべての内容が削除されます。この操作は取り消せません。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "虚拟机存储的所有内容都将被删除。此操作无法撤销。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "虛擬機器儲存的所有內容都會被刪除。此動作無法還原。"
           }
         }
       }
@@ -6588,6 +6538,28 @@
         }
       }
     },
+    "It last ran with a newer Andarium. Install a newer version, restore an older snapshot, or erase the virtual machine to start over." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "前回は新しいバージョンのAndariumで起動されています。新しいバージョンをインストールするか、古いスナップショットを復元するか、仮想マシンを消去して最初からやり直してください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "它上次是用更高版本的Andarium启动的。请安装更高版本、恢复较早的快照，或抹掉虚拟机以重新开始。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "它上次是以較新版本的Andarium啟動。請安裝較新的版本、回復較早的快照，或清除虛擬機器以重新開始。"
+          }
+        }
+      }
+    },
     "It may have been removed from Android. You can remove its icon from the Home Screen." : {
       "localizations" : {
         "ja" : {
@@ -6650,6 +6622,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "它會打開Andarium的頁面。"
+          }
+        }
+      }
+    },
+    "It takes no space at first and grows as the virtual machine changes." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "最初は容量を使いませんが、仮想マシンの変化に伴って増えていきます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "快照起初不占用空间，会随着虚拟机的变化而增大。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "快照起初不佔用空間，會隨著虛擬機器的變化而增加。"
           }
         }
       }
@@ -6740,6 +6734,50 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "方塊會顯示該應用程式自己的圖像。"
+          }
+        }
+      }
+    },
+    "It’s from %@, newer than this app’s %@. Update Andarium to restore it." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このアプリの%2$@より新しい%1$@のものです。復元するにはAndariumをアップデートしてください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "它来自%1$@，比此App的%2$@更新。请更新Andarium以恢复它。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "它來自%1$@，比此App的%2$@更新。請更新Andarium以回復它。"
+          }
+        }
+      }
+    },
+    "It’s from a release newer than this app’s %@. Update Andarium to restore it." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このアプリの%@より新しいリリースのものです。復元するにはAndariumをアップデートしてください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "它来自比此App的%@更新的版本。请更新Andarium以恢复它。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "它來自比此App的%@更新的版本。請更新Andarium以回復它。"
           }
         }
       }
@@ -8266,24 +8304,24 @@
         }
       }
     },
-    "Not while the system image update is unfinished. Update and start tries it again, or use Restore on Home." : {
+    "Not while the system image update is unfinished. Finish it or use Restore on Home." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "システムイメージのアップデートが未完了の間は使用できません。“アップデートして起動”で再試行するか、“ホーム”で“復元”を使用してください。"
+            "value" : "システムイメージのアップデートが未完了の間は使えません。“ホーム”で完了するか“復元”を使ってください。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "系统镜像更新未完成时不可用。使用“更新并启动”可重试，也可以在“主页”中使用“恢复”。"
+            "value" : "系统镜像更新未完成时不可用。请在“主页”中完成更新或使用“恢复”。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "系統映像檔更新未完成時無法使用。使用「更新並啟動」可重試，也可以在「首頁」中使用「回復」。"
+            "value" : "系統映像檔更新未完成時無法使用。請在「首頁」中完成更新或使用「回復」。"
           }
         }
       }
@@ -9136,29 +9174,6 @@
         }
       }
     },
-    "Puts the virtual machine’s apps and files in iCloud and computer backups of this %@." : {
-      "comment" : "%@ is the device name: iPhone, iPad or Mac.",
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "仮想マシンのアプリとファイルを、この%@のiCloudバックアップとコンピュータのバックアップに含めます。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "将虚拟机的应用和文件纳入此%@的iCloud云备份和电脑备份。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "將虛擬機器的應用程式和檔案納入此%@的iCloud備份和電腦備份。"
-          }
-        }
-      }
-    },
     "Reading apps from Android…" : {
       "localizations" : {
         "ja" : {
@@ -9381,48 +9396,25 @@
         }
       }
     },
-    "Replaces the virtual machine’s current data with this snapshot, which is from %@." : {
-      "comment" : "%@ is the Android release the snapshot was taken with, as r20.",
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "仮想マシンの現在のデータを、%@のこのスナップショットで置き換えます。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "将用此快照（来自%@）替换虚拟机当前的数据。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "將以此快照（來自%@）取代虛擬機器目前的資料。"
-          }
-        }
-      }
-    },
-    "Replaces the virtual machine’s current data with this snapshot." : {
+    "Replaces the current data with this snapshot." : {
       "comment" : "Beneath the Restore button of a snapshot.",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "仮想マシンの現在のデータをこのスナップショットで置き換えます。"
+            "value" : "現在のデータをこのスナップショットで置き換えます。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "将用此快照替换虚拟机当前的数据。"
+            "value" : "用此快照替换当前数据。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "將以此快照取代虛擬機器目前的資料。"
+            "value" : "以此快照取代目前的資料。"
           }
         }
       }
@@ -9667,6 +9659,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "回復…"
+          }
+        }
+      }
+    },
+    "Restoring it needs a newer Andarium." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "復元するには新しいバージョンのAndariumが必要です。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "需要更高版本的Andarium才能恢复它。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "需要較新版本的Andarium才能回復它。"
           }
         }
       }
@@ -10718,6 +10732,28 @@
         }
       }
     },
+    "Snapshots are not in backups, and Erase virtual machine deletes them." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "スナップショットはバックアップに含まれず、“仮想マシンを消去”で削除されます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "快照不包含在备份中，“抹掉虚拟机”会将其删除。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "快照不包含在備份中，「清除虛擬機器」會將其刪除。"
+          }
+        }
+      }
+    },
     "Snapshots are not included." : {
       "localizations" : {
         "ja" : {
@@ -10736,28 +10772,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "不包含快照。"
-          }
-        }
-      }
-    },
-    "Snapshots stay on this %@. They are not in backups, and Erase virtual machine deletes them." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "スナップショットはこの%@に保存されます。バックアップには含まれず、“仮想マシンを消去”で削除されます。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "快照保留在此%@上，不包含在备份中，“抹掉虚拟机”会将其删除。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "快照保留在此%@上，不包含在備份中，「清除虛擬機器」會將其刪除。"
           }
         }
       }
@@ -10785,24 +10799,24 @@
         }
       }
     },
-    "Some of this snapshot’s files are missing, so it can’t be restored. It can only be deleted." : {
+    "Some of its files are missing. It can only be deleted." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "このスナップショットの一部のファイルが見つからないため、復元できません。削除のみ可能です。"
+            "value" : "一部のファイルが見つかりません。削除のみ可能です。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此快照的部分文件已丢失，因此无法恢复，只能删除。"
+            "value" : "部分文件已丢失。只能将其删除。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此快照的部分檔案已遺失，因此無法回復，只能刪除。"
+            "value" : "部分檔案已遺失。只能將其刪除。"
           }
         }
       }
@@ -11085,6 +11099,50 @@
         }
       }
     },
+    "Starting finishes restoring the snapshot from %@." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "起動すると、%@のスナップショットの復元が完了します。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "启动即可完成恢复%@的快照。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "啟動即可完成回復%@的快照。"
+          }
+        }
+      }
+    },
+    "Starting finishes restoring “%@” from %@." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "起動すると、%2$@の“%1$@”の復元が完了します。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "启动即可完成恢复%2$@的“%1$@”。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "啟動即可完成回復%2$@的「%1$@」。"
+          }
+        }
+      }
+    },
     "Starting is taking a long time" : {
       "comment" : "Title of the notice on the boot screen, after eight minutes, for the virtual machine's first start and the first start after an update, which have no usual time to be slower than; also spoken as VoiceOver's announcement when it appears.",
       "localizations" : {
@@ -11127,6 +11185,50 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "啟動時間比平常更長"
+          }
+        }
+      }
+    },
+    "Starting needs %@ free. Free up space in Settings › General › %@ Storage, or delete snapshots." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "起動には%1$@の空き容量が必要です。“設定”＞“一般”＞“%2$@ストレージ”で容量を空けるか、スナップショットを削除してください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "启动需要%1$@可用空间。请在“设置”>“通用”>“%2$@储存空间”中释放空间，或删除快照。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "啟動需要%1$@可用空間。請在「設定」>「一般」>「%2$@儲存空間」中釋出空間，或刪除快照。"
+          }
+        }
+      }
+    },
+    "Starting needs %@ free. Free up space in Settings › General › %@ Storage." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "起動には%1$@の空き容量が必要です。“設定”＞“一般”＞“%2$@ストレージ”で容量を空けてください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "启动需要%1$@可用空间。请在“设置”>“通用”>“%2$@储存空间”中释放空间。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "啟動需要%1$@可用空間。請在「設定」>「一般」>「%2$@儲存空間」中釋出空間。"
           }
         }
       }
@@ -11630,24 +11732,24 @@
         }
       }
     },
-    "Take one to keep the virtual machine’s data as it is now and go back to it later." : {
+    "Take one to go back later to the data as it is now." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "スナップショットを作成すると、仮想マシンの現在のデータを保存して、あとで元に戻せます。"
+            "value" : "作成すると、あとで現在のデータの状態に戻せます。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "创建一个快照，即可保留虚拟机当前的数据，以后随时恢复。"
+            "value" : "创建快照后，以后可以恢复到现在的数据。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "建立快照即可保留虛擬機器目前的資料，日後可隨時回復。"
+            "value" : "建立快照後，日後可以回復到現在的資料。"
           }
         }
       }
@@ -11940,6 +12042,72 @@
         }
       }
     },
+    "The data is back to the snapshot from %@." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "データは%@のスナップショットの状態に戻りました。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "数据已恢复到%@的快照。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "資料已回復到%@的快照。"
+          }
+        }
+      }
+    },
+    "The data is back to “%@” from %@." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "データは%2$@の“%1$@”の状態に戻りました。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "数据已恢复到%2$@的“%1$@”。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "資料已回復到%2$@的「%1$@」。"
+          }
+        }
+      }
+    },
+    "The data may be from before the restore or from the snapshot." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "データは復元前のものか、スナップショットのものの可能性があります。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "数据可能是恢复前的，也可能来自快照。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "資料可能是回復前的，也可能來自快照。"
+          }
+        }
+      }
+    },
     "The file changed while it was being copied." : {
       "localizations" : {
         "ja" : {
@@ -12228,24 +12396,24 @@
         }
       }
     },
-    "The size beside a snapshot is what deleting it frees. Snapshots can share old data that none of them frees alone, so together they use more than their sizes add up to." : {
+    "The size beside a snapshot is what deleting it frees. Shared old data makes the total larger than the sum." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "スナップショットの横のサイズは、削除すると解放される容量です。スナップショット同士が古いデータを共有している場合、1つだけ削除してもその分は解放されないため、合計の使用量は各サイズの合計より大きくなります。"
+            "value" : "スナップショットの横のサイズは、削除すると解放される容量です。共有している古いデータがあるため、合計の使用量は各サイズの和より大きくなります。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "快照旁边的大小是删除它所能释放的空间。快照之间可能共享旧数据，单独删除任何一个都不会释放这部分空间，因此它们合计占用的空间会超过各自大小之和。"
+            "value" : "快照旁边的大小是删除它可释放的空间。由于共享旧数据，总占用会超过各自大小之和。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "快照旁的大小是刪除該快照可釋出的空間。快照之間可能共用舊資料，單獨刪除任何一個都不會釋出這部分空間，因此它們合計佔用的空間會超過各自大小的總和。"
+            "value" : "快照旁的大小是刪除它可釋出的空間。由於共用舊資料，總佔用會超過各自大小的總和。"
           }
         }
       }
@@ -12781,28 +12949,6 @@
         }
       }
     },
-    "The virtual machine is starting or running. Snapshots can be taken, restored and deleted only while it is stopped." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "仮想マシンは起動中または実行中です。スナップショットの作成、復元、削除は、仮想マシンが停止している間のみ行えます。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "虚拟机正在启动或运行。只有在其停止时才能创建、恢复和删除快照。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "虛擬機器正在啟動或執行。只有在其停止時才能建立、回復和刪除快照。"
-          }
-        }
-      }
-    },
     "The virtual machine is still starting. You can keep waiting, or stop it. To start it again after stopping, close Andarium in the App Switcher and open it again." : {
       "comment" : "Text of the slow-start notice on the boot screen: the virtual machine goes on starting behind it, and a stop ends the virtual machine for this launch of the app.",
       "localizations" : {
@@ -12954,62 +13100,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "虛擬機器尚未準備好。請稍後再試一次。"
-          }
-        }
-      }
-    },
-    "The virtual machine needs %@ free to start. Free up space in Settings › General › %@ Storage, or delete snapshots." : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "new",
-            "value" : "The virtual machine needs %1$@ free to start. Free up space in Settings › General › %2$@ Storage, or delete snapshots."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "仮想マシンの起動には%1$@の空き容量が必要です。“設定”＞“一般”＞“%2$@ストレージ”で容量を空けるか、スナップショットを削除してください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "虚拟机启动需要%1$@的可用空间。请在“设置”>“通用”>“%2$@储存空间”中释放空间，或删除快照。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "虛擬機器啟動需要%1$@的可用空間。請在「設定」>「一般」>「%2$@儲存空間」中釋出空間，或刪除快照。"
-          }
-        }
-      }
-    },
-    "The virtual machine needs %@ free to start. Free up space in Settings › General › %@ Storage." : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "new",
-            "value" : "The virtual machine needs %1$@ free to start. Free up space in Settings › General › %2$@ Storage."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "仮想マシンの起動には%1$@の空き容量が必要です。“設定”＞“一般”＞“%2$@ストレージ”で容量を空けてください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "虚拟机启动需要%1$@的可用空间。请在“设置”>“通用”>“%2$@储存空间”中释放空间。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "虛擬機器啟動需要%1$@的可用空間。請在「設定」>「一般」>「%2$@儲存空間」中釋出空間。"
           }
         }
       }
@@ -13190,28 +13280,6 @@
         }
       }
     },
-    "The virtual machine’s current data is replaced by this snapshot from %@, and anything not in it is deleted. Some apps may ask you to sign in again." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "仮想マシンの現在のデータは、%@のこのスナップショットで置き換えられ、スナップショットにないものは削除されます。一部のアプリでは、もう一度サインインが必要になることがあります。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "虚拟机当前的数据将被%@的此快照替换，不在快照中的内容都会被删除。部分应用可能会要求你重新登录。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "虛擬機器目前的資料將由%@的此快照取代，不在快照中的內容都會被刪除。部分應用程式可能會要求你重新登入。"
-          }
-        }
-      }
-    },
     "The virtual machine’s data cannot be snapshotted (it needs an APFS volume)." : {
       "localizations" : {
         "ja" : {
@@ -13230,78 +13298,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "無法為虛擬機器的資料建立快照（需要APFS卷宗）。"
-          }
-        }
-      }
-    },
-    "The virtual machine’s data is back to the snapshot from %@." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "仮想マシンのデータが%@のスナップショットに戻りました。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "虚拟机的数据已恢复到%@的快照。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "虛擬機器的資料已回復到%@的快照。"
-          }
-        }
-      }
-    },
-    "The virtual machine’s data is back to “%@” from %@." : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "new",
-            "value" : "The virtual machine’s data is back to “%1$@” from %2$@."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "仮想マシンのデータが%2$@の“%1$@”に戻りました。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "虚拟机的数据已恢复到%2$@的“%1$@”。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "虛擬機器的資料已回復到%2$@的「%1$@」。"
-          }
-        }
-      }
-    },
-    "The virtual machine’s data may be from before the restore or from the snapshot." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "仮想マシンのデータは、復元前のものか、スナップショットのものである可能性があります。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "虚拟机的数据可能来自恢复前，也可能来自快照。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "虛擬機器的資料可能來自回復前，也可能來自快照。"
           }
         }
       }
@@ -13394,24 +13390,24 @@
         }
       }
     },
-    "The virtual machine’s records cannot be read, so its data cannot be snapshotted." : {
+    "The virtual machine’s records can’t be read." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "仮想マシンの記録を読み取れないため、データのスナップショットを作成できません。"
+            "value" : "仮想マシンの記録を読み取れません。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "无法读取虚拟机的记录，因此无法为其数据创建快照。"
+            "value" : "无法读取虚拟机的记录。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "無法讀取虛擬機器的記錄，因此無法為其資料建立快照。"
+            "value" : "無法讀取虛擬機器的記錄。"
           }
         }
       }
@@ -13482,52 +13478,46 @@
         }
       }
     },
-    "There is not enough free space on this %@. Free up space in Settings › General › %@ Storage and try again." : {
+    "This %@ can’t measure all shared data, so snapshots use at least the size shown." : {
       "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "new",
-            "value" : "There is not enough free space on this %1$@. Free up space in Settings › General › %2$@ Storage and try again."
-          }
-        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "この%1$@の空き容量が足りません。“設定”＞“一般”＞“%2$@ストレージ”で容量を空けてから、もう一度お試しください。"
+            "value" : "この%@では共有データをすべて測定できないため、スナップショットの実際の使用量は表示以上です。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此%1$@的可用空间不足。请在“设置”>“通用”>“%2$@储存空间”中释放空间，然后重试。"
+            "value" : "此%@无法测量全部共享数据，因此快照实际占用至少为所示大小。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此%1$@的可用空間不足。請在「設定」>「一般」>「%2$@儲存空間」中釋出空間，然後再試一次。"
+            "value" : "此%@無法測量全部共用資料，因此快照實際佔用至少為所示大小。"
           }
         }
       }
     },
-    "This %@ measures only part of what snapshots share, so they use at least the size shown." : {
+    "This %@ is out of space. Free up some in Settings › General › %@ Storage." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "この%@では、スナップショットが共有する容量の一部しか測定できないため、実際の使用量は表示されているサイズ以上です。"
+            "value" : "この%1$@の空き容量が足りません。“設定”＞“一般”＞“%2$@ストレージ”で容量を空けてください。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此%@只能测量快照共享空间的一部分，因此它们实际占用的空间至少为所示大小。"
+            "value" : "此%1$@的可用空间不足。请在“设置”>“通用”>“%2$@储存空间”中释放空间。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此%@只能測量快照共用空間的一部分，因此它們實際佔用的空間至少為所示大小。"
+            "value" : "此%1$@的可用空間不足。請在「設定」>「一般」>「%2$@儲存空間」中釋出空間。"
           }
         }
       }
@@ -13598,24 +13588,46 @@
         }
       }
     },
-    "This app version is older than the one the virtual machine last started with, and its data does not go back. Install a newer version of Andarium, restore an older snapshot, or erase the virtual machine to start again with this one." : {
+    "This app version can’t restore it: it’s from another system image." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "このアプリのバージョンは、仮想マシンが前回起動したときのバージョンより古く、仮想マシンのデータを古いバージョンに戻すことはできません。新しいバージョンのAndariumをインストールするか、古いスナップショットを復元するか、仮想マシンを消去してこのバージョンで最初からやり直してください。"
+            "value" : "別のシステムイメージで作成されたため、このバージョンのアプリでは復元できません。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此App版本比虚拟机上次启动时使用的版本更旧，且虚拟机数据无法降级到旧版本。请安装更高版本的Andarium、恢复较早的快照，或抹掉虚拟机以使用此版本重新开始。"
+            "value" : "它是用另一个系统镜像创建的，此App版本无法恢复它。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此App版本比虛擬機器上次啟動時使用的版本更舊，且虛擬機器資料無法降級回舊版本。請安裝較新版本的Andarium、回復較早的快照，或清除虛擬機器以使用此版本重新開始。"
+            "value" : "它是用另一個系統映像檔建立的，此App版本無法回復它。"
+          }
+        }
+      }
+    },
+    "This app version can’t use its %lld GiB disk. It can only be deleted." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このバージョンのアプリでは%lld GiBのディスクを使えません。削除のみ可能です。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此App版本无法使用其%lld GiB的磁盘。只能将其删除。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此App版本無法使用其%lld GiB的磁碟。只能將其刪除。"
           }
         }
       }
@@ -13999,56 +14011,6 @@
         }
       }
     },
-    "This snapshot is from %@, newer than this app’s %@. Update Andarium to restore it." : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "new",
-            "value" : "This snapshot is from %1$@, newer than this app’s %2$@. Update Andarium to restore it."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "このスナップショットは%1$@のもので、このアプリの%2$@より新しいものです。復元するにはAndariumをアップデートしてください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此快照来自%1$@，比此App的%2$@更新。请更新Andarium以恢复它。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此快照來自%1$@，比此App的%2$@更新。請更新Andarium以回復此快照。"
-          }
-        }
-      }
-    },
-    "This snapshot is from a newer release, newer than this app’s %@. Update Andarium to restore it." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "このスナップショットはより新しいリリースのもので、このアプリの%@より新しいものです。復元するにはAndariumをアップデートしてください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此快照来自更新的系统版本，比此App的%@更新。请更新Andarium以恢复它。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此快照來自更新的系統版本，比此App的%@更新。請更新Andarium以回復此快照。"
-          }
-        }
-      }
-    },
     "This snapshot is not there any more." : {
       "localizations" : {
         "ja" : {
@@ -14067,72 +14029,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "此快照已不存在。"
-          }
-        }
-      }
-    },
-    "This snapshot was taken with a different system image of the same release, so this app version can’t restore it." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "このスナップショットは同じリリースの別のシステムイメージで作成されたため、このバージョンのアプリでは復元できません。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此快照是用同一版本的另一个系统镜像创建的，因此此App版本无法恢复它。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此快照是用同一版本的另一個系統映像檔建立的，因此此App版本無法回復此快照。"
-          }
-        }
-      }
-    },
-    "This snapshot’s data uses a newer layout than this app version can open. Update Andarium to restore it." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "このスナップショットのデータは、このバージョンのアプリでは開けない新しい形式です。復元するにはAndariumをアップデートしてください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此快照的数据格式比此App版本支持的更新。请更新Andarium以恢复它。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此快照的資料格式比此App版本支援的更新。請更新Andarium以回復此快照。"
-          }
-        }
-      }
-    },
-    "This snapshot’s disk is %lld GiB, a size this app version does not accept. It can only be deleted." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "このスナップショットのディスクは%lld GiBで、このバージョンのアプリでは受け付けられないサイズです。削除のみ可能です。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此快照的磁盘为%lld GiB，此App版本不接受该大小。只能将其删除。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此快照的磁碟為%lld GiB，此App版本不接受該大小。只能將其刪除。"
           }
         }
       }
@@ -14177,6 +14073,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "此版本的Android太舊，無法直接打開應用程式。請更新Andarium，然後再打開該應用程式。"
+          }
+        }
+      }
+    },
+    "This works only while the virtual machine is stopped." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仮想マシンが停止しているときのみ行えます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "只有在虚拟机停止时才能执行此操作。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "只有在虛擬機器停止時才能執行此動作。"
           }
         }
       }
@@ -15140,6 +15058,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "將指標用作觸控"
+          }
+        }
+      }
+    },
+    "Use up to %lld characters, with no line breaks or tabs." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld文字以内で、改行やタブは使えません。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "最多%lld个字符，不能包含换行符或制表符。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "最多%lld個字元，不能包含換行或定位字元。"
           }
         }
       }

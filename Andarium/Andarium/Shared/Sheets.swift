@@ -36,7 +36,7 @@ struct NewGuestSheet: View {
                             set: { draftBinding.wrappedValue.includeInBackups = $0 }
                         ))
                     } footer: {
-                        BackupNote(host: model.host)
+                        BackupNote()
                     }
                 }
                 .padding(.horizontal, 16)
