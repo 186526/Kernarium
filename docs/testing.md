@@ -670,8 +670,10 @@ turns with it parked high.
 `RootAppStepTests` and `MagiskAppOpeningTests` (`AndariumCoreTests`) play the
 Magisk app step on a scripted guest: the install rule, and the opening of the app
 after it (the commands, the bounded wait for user 0's unlock, the retries, and an
-app that does not open recorded and not a failure); the hosted `RootStartTests`
-play the step through the model.
+app that does not open recorded and not a failure; the suite's checks are counted
+in real time, so it runs at a higher task priority than the package's other tests,
+whose burst at the start of a whole run holds the default priority's threads for
+seconds); the hosted `RootStartTests` play the step through the model.
 `AndariumCoreTests` holds the state of the no-Google-apps notice (the panel
 on a first start and on the retry of a first Android boot that did not finish,
 and nothing else) as pure logic.

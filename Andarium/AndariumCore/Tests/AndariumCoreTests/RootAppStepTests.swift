@@ -7,6 +7,7 @@ import Testing
 
 /// The boot screen's Magisk app step: what it asks the guest, when it
 /// installs, and the 45 second bound on the check and the install together.
+@Suite(.aheadOfTheBurst)
 struct RootAppStepTests {
     private let release = RootRelease(versionName: "v31.1", versionCode: 31_100, apkPath: "root/Magisk-v31.1.apk")
     private var rooted: RootState {
@@ -444,6 +445,13 @@ struct RootAppStepTests {
 
     @Test func theBoundIsFortyFiveSeconds() {
         #expect(RootAppStep.limit == .seconds(45))
+    }
+
+    @Test func theSuiteRunsAheadOfTheRestOfThePackage() async {
+        // Its checks are counted in real time, which a whole run's burst of other tests would use up.
+        #expect(Task.currentPriority >= .userInitiated)
+        let created = await Task { Task.currentPriority }.value
+        #expect(created >= .userInitiated, "a task the step creates is ahead of the burst too")
     }
 
     @Test func aGuestThatCannotBeAskedGetsTheInstallAndItsFailureIsReported() async {
