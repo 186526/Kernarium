@@ -48,6 +48,9 @@ nonisolated final class CoreBluetoothRadio: NSObject, @unchecked Sendable, Bluet
     private let outbox: RadioOutbox
     private var attributes = RadioAttributes<RadioToken>()
     private var chains: [PeerKey: DiscoveryChain<RadioToken>] = [:]
+    /// The calls of each peripheral's discoveries that Core Bluetooth has not answered: a chain that was abandoned leaves
+    /// its call here, so that its late answer is not taken for the answer of the same call made by the next chain.
+    private var ledgers: [PeerKey: DiscoveryLedger<RadioToken>] = [:]
     private var chainCounters = DiscoveryChainCounters()
     private var sightings = PeripheralTable<CBPeripheral>()
     private var writeLengths: [PeerKey: (withResponse: Int, withoutResponse: Int)] = [:]
@@ -112,6 +115,7 @@ nonisolated final class CoreBluetoothRadio: NSObject, @unchecked Sendable, Bluet
         for given in sightings.removeAll() { given.object.delegate = nil }
         manager = nil
         chains.removeAll()
+        ledgers.removeAll()
         writeLengths.removeAll()
         attributes = RadioAttributes()
     }
@@ -327,6 +331,7 @@ nonisolated final class CoreBluetoothRadio: NSObject, @unchecked Sendable, Bluet
             attributes.peerEnded(given.key)
             dropChain(given.key)
         }
+        ledgers.removeAll()
         writeLengths.removeAll()
     }
 
@@ -344,11 +349,25 @@ nonisolated final class CoreBluetoothRadio: NSObject, @unchecked Sendable, Bluet
     }
 
     private func dropChain(_ peer: PeerKey) {
+        // A call the chain was waiting to make is not made when the late answer of the one before it comes.
+        if var ledger = ledgers[peer] {
+            ledger.cancelDeferred()
+            ledgers[peer] = ledger
+        }
         guard let chain = chains.removeValue(forKey: peer) else { return }
         chainCounters.add(chain.counters)
     }
 
+    /// A call of the chain: made now, or when the answer to the same call of an abandoned chain has come.
     private func issue(_ step: DiscoveryChain<RadioToken>.Step, on peripheral: CBPeripheral) {
+        let peer = RadioMapping.peerKey(peripheral.identifier)
+        var ledger = ledgers[peer] ?? DiscoveryLedger()
+        let decision = ledger.issue(step, at: clock())
+        ledgers[peer] = ledger
+        if decision == .now { call(step, on: peripheral) }
+    }
+
+    private func call(_ step: DiscoveryChain<RadioToken>.Step, on peripheral: CBPeripheral) {
         switch step {
         case .discoverServices:
             peripheral.discoverServices(nil)
@@ -361,11 +380,22 @@ nonisolated final class CoreBluetoothRadio: NSObject, @unchecked Sendable, Bluet
         }
     }
 
-    /// Hands the chain a callback and does what it says next.
+    /// Hands the chain a callback (the answer to `answered`) and does what it says next. The late answer of an abandoned
+    /// chain's call is not the chain's: it is drained here, and the call the chain waited to make is made.
     private func step(
-        _ peripheral: CBPeripheral, _ body: (inout DiscoveryChain<RadioToken>) -> DiscoveryChain<RadioToken>.Outcome
+        _ peripheral: CBPeripheral, answered: DiscoveryChain<RadioToken>.Step,
+        _ body: (inout DiscoveryChain<RadioToken>) -> DiscoveryChain<RadioToken>.Outcome
     ) {
         let peer = RadioMapping.peerKey(peripheral.identifier)
+        // An object the system made invalid is nobody's.
+        guard sightings.object(for: peer) === peripheral else { return }
+        var ledger = ledgers[peer] ?? DiscoveryLedger()
+        let route = ledger.callback(answered, at: clock())
+        ledgers[peer] = ledger.isEmpty ? nil : ledger
+        if case .drained(let again) = route {
+            if let again { call(again, on: peripheral) }
+            return
+        }
         guard var chain = chains[peer] else { return }
         let outcome = body(&chain)
         chains[peer] = chain
@@ -494,7 +524,7 @@ nonisolated final class CoreBluetoothRadio: NSObject, @unchecked Sendable, Bluet
             let infos = all.prefix(BluetoothLimits.tableServices).compactMap { service in
                 RadioMapping.uuid(service.uuid).map { DiscoveryChain<RadioToken>.ServiceInfo(token: RadioToken(service), uuid: $0) }
             }
-            step(peripheral) { $0.servicesDiscovered(Array(infos), total: all.count, error: RadioMapping.error(error)) }
+            step(peripheral, answered: .discoverServices) { $0.servicesDiscovered(Array(infos), total: all.count, error: RadioMapping.error(error)) }
         }
     }
 
@@ -504,7 +534,7 @@ nonisolated final class CoreBluetoothRadio: NSObject, @unchecked Sendable, Bluet
             let infos = all.prefix(BluetoothLimits.tableServices).compactMap { included in
                 RadioMapping.uuid(included.uuid).map { DiscoveryChain<RadioToken>.ServiceInfo(token: RadioToken(included), uuid: $0) }
             }
-            step(peripheral) {
+            step(peripheral, answered: .discoverIncludedServices(RadioToken(service))) {
                 $0.includedServicesDiscovered(
                     for: RadioToken(service), Array(infos), total: all.count, error: RadioMapping.error(error))
             }
@@ -520,7 +550,7 @@ nonisolated final class CoreBluetoothRadio: NSObject, @unchecked Sendable, Bluet
                         token: RadioToken(characteristic), uuid: $0, properties: RadioMapping.properties(characteristic.properties))
                 }
             }
-            step(peripheral) {
+            step(peripheral, answered: .discoverCharacteristics(RadioToken(service))) {
                 $0.characteristicsDiscovered(
                     for: RadioToken(service), Array(infos), total: all.count, error: RadioMapping.error(error))
             }
@@ -533,7 +563,7 @@ nonisolated final class CoreBluetoothRadio: NSObject, @unchecked Sendable, Bluet
             let infos = all.prefix(BluetoothLimits.descriptorsPerCharacteristic).compactMap { descriptor in
                 RadioMapping.uuid(descriptor.uuid).map { DiscoveryChain<RadioToken>.DescriptorInfo(token: RadioToken(descriptor), uuid: $0) }
             }
-            step(peripheral) {
+            step(peripheral, answered: .discoverDescriptors(RadioToken(characteristic))) {
                 $0.descriptorsDiscovered(
                     for: RadioToken(characteristic), Array(infos), total: all.count, error: RadioMapping.error(error))
             }

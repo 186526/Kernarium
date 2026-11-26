@@ -62,7 +62,7 @@ public struct DiscoveryChain<Token: Hashable> {
     }
 
     /// The call the radio makes at Core Bluetooth next.
-    public enum Step: Equatable {
+    public enum Step: Hashable {
         case discoverServices
         case discoverIncludedServices(Token)
         case discoverCharacteristics(Token)
