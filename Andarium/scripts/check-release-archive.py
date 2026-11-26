@@ -51,6 +51,10 @@ archive, and no other build is checked. The application must:
     code only tests and the probe tools use. Linkage is read from the load
     commands and the symbols and strings of the code; the paths of a debug
     map (a Derived Data directory called after a library) are no evidence.
+  - carry no setting that only the Simulator's runtimes read, such as the
+    silent audio output a test run asks for (KERNARIUM_AUDIO_OUTPUT): the name
+    is in the code of no executable or embedded framework of an archive, which
+    holds the device's slices alone.
 
 An archive and an explicit install of Release both run the build phase (Xcode
 gives both the action install), and both produce what is handed out, so both
@@ -167,6 +171,9 @@ DEVELOPER_LIBRARIES = re.compile(r"/Developer/(?:Library/(?:Private)?Frameworks|
 # (Andarium/AndariumCore/Package.swift), by its name as it appears in a linked
 # binary: the module name, in Swift's mangled names and in plain text.
 TEST_SUPPORT_LIBRARIES = (b"AndariumCoreTestSupport",)
+# The names of the settings that the iOS Simulator's runtimes read and no device
+# runtime does (Kernarium/README.md): the silent audio output.
+SIMULATOR_ONLY_SETTINGS = (b"KERNARIUM_AUDIO_OUTPUT",)
 
 MACHO_64 = 0xFEEDFACF
 FAT_MAGIC = 0xCAFEBABE
@@ -457,6 +464,17 @@ def test_support_links(path: Path) -> list[str]:
     return found
 
 
+def simulator_only_settings(path: Path) -> list[str]:
+    """The settings of the Simulator's runtimes whose names the code of one
+    Mach-O file carries."""
+    code = host_code(path)
+    if code is None:
+        return []
+    data, base = code
+    data = without_debug_map(data, base, keep=SYMBOL_STABS)
+    return [f"carries {name.decode()}, which only a Simulator runtime reads" for name in SIMULATOR_ONLY_SETTINGS if name in data]
+
+
 def executables_of(bundle: Path) -> list[Path]:
     """The executable of one bundle, if its Info.plist names one."""
     try:
@@ -514,6 +532,7 @@ def main() -> int:
         problems.extend(
             f"{name}: {trace}" for trace in build_host_traces(binary, debug_map=binary.parent != app))
         problems.extend(f"{name}: {link}" for link in test_support_links(binary))
+        problems.extend(f"{name}: {setting}" for setting in simulator_only_settings(binary))
     problems.extend(
         f"{path}: a test bundle or test framework; archive the application without its tests"
         for path in test_support(app))
