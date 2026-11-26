@@ -307,7 +307,7 @@ public struct AttributeTree: Equatable, Sendable {
 ///     dropped.
 /// - O4. Adoption. A connect for a peripheral whose earlier operation ended without a cancel (the
 ///   power left `on`) takes what Core Bluetooth still has for it:
-///   - connected: `radioConnected` at once;
+///   - connected: `radioConnected`, posted at once (from the queue, never from inside the call);
 ///   - connecting: the pending connect, with no second `connectPeripheral`;
 ///   - being ended: held as in O2;
 ///   - otherwise: a new `connectPeripheral`.
