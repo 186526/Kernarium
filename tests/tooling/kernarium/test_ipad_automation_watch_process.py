@@ -607,8 +607,9 @@ class LaunchdJobTests(ProcessTestCase):
 # The script's own `main`, run with the bounds a test needs and, while a flag
 # file exists, one call that blocks in a system call the way an open on a
 # stalled volume does: reading the heartbeat opens a FIFO nobody writes (and
-# says so, by a file next to the flag). What the script starts again, with the
-# same arguments, is the plain script.
+# says so, by a file next to the flag), and taking the lock does the same while
+# its own flag exists. What the script starts again, with the same arguments,
+# is the plain script.
 WRAPPER = '''
 import importlib.util, json, os, sys
 spec = importlib.util.spec_from_file_location("ipad_automation", sys.argv[1])
@@ -628,6 +629,18 @@ def host_state(options, timeout=60):
 
 
 automation.host_state = host_state
+real_acquire = automation.WatchLock.acquire
+
+
+def acquire(self):
+    flag = os.environ.get("WATCH_BLOCK_START")
+    if flag and os.path.exists(flag):
+        open(flag + ".reached", "w").close()
+        os.close(os.open(os.environ["WATCH_FIFO"], os.O_RDONLY))
+    return real_acquire(self)
+
+
+automation.WatchLock.acquire = acquire
 sys.exit(automation.main(sys.argv[2:]))
 '''
 
@@ -754,6 +767,45 @@ class StuckWatchProcessTests(ProcessTestCase):
         child.send_signal(signal.SIGTERM)
         self.assertEqual(child.wait(timeout=30), 0, self.text(child))
         self.assertEqual(self.record()["state"], "stopped")
+        self.assertTrue(self.device.serving(nonce))
+
+    def test_a_start_blocked_taking_the_lock_dumps_its_stacks_and_starts_again_adopting_the_host(self) -> None:
+        # Rule: the watchdog is there before the lock is opened. A start that
+        # blocks in a system call taking it (a stalled volume, a permission
+        # check that never answers) holds no lock and writes no record; after
+        # the limit it dumps the stacks, starts itself again (the same pid),
+        # and the new one takes the lock and adopts the host that serves.
+        started = self.run_script("start", "--hours", "3", "--wait", "60",
+                                  *self.reports())
+        self.assertEqual(started.returncode, 0, started.stderr)
+        nonce = self.device.invocations()[0]["nonce"]
+        supervisor = self.device.invocations()[0]["ppid"]
+        flag = Path(self.helpers.name) / "startblock"
+        flag.write_text("")
+        child = self.spawn_wrapped(
+            {"WATCH_LOOP_STUCK": 3, "WATCH_DOG_POLL": 0.2}, "watch", "--hours", "3",
+            *self.reports(), WATCH_BLOCK_START=str(flag))
+        self.device.wait(lambda: Path(f"{flag}.reached").exists(), 30,
+                         "the start is blocked taking the lock")
+        self.assertIsNone(self.watcher())
+        self.assertEqual(self.record(), {})
+        record = self.wait_state("watching")
+        self.assertEqual(record["host"], nonce)
+        self.assertEqual(record["pid"], child.pid)
+        self.assertEqual(self.watcher(), child.pid)
+        self.assertEqual(len(self.device.invocations()), 1)
+        self.assertTrue(self.device.serving(nonce))
+        self.assertTrue(self.device.alive(supervisor))
+        text = self.text(child)
+        self.assertIn("the start of the watch has not finished for", text)
+        self.assertIn("most recent call first", text)
+        self.assertIn("in acquire", text)
+        self.assertIn("starting the watch again; the host that serves is not touched",
+                      text)
+        self.assertEqual(text.count("following the host that serves"), 1, text)
+        self.assertIsNone(child.poll())
+        child.send_signal(signal.SIGTERM)
+        self.assertEqual(child.wait(timeout=30), 0, self.text(child))
         self.assertTrue(self.device.serving(nonce))
 
     def test_the_fourth_stuck_loop_in_an_hour_ends_the_watch(self) -> None:

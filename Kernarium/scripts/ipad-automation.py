@@ -170,9 +170,11 @@ that is bounded and long (the device's report preflight, ending a host) says in
 120 s older than that is stuck: `status` shows `stuck` with a sentence and the
 age, and a command goes to the host without waiting for it (one line says so).
 The watch's own watchdog, a thread, works with the loop blocked in a system
-call: a loop that has not turned for 10 minutes dumps the stacks of all threads
-to the watch's log (with the file it was opening), records the state `error`
-(`stuck`), and starts the same watch again with the same arguments (exec: the
+call, and starts before the watch opens its lock (a start that stalls there is
+as stuck as a loop): a loop that has not turned for 10 minutes dumps the stacks
+of all threads to the watch's log (with the file it was opening), records the
+state `error` (`stuck`; a start that stalled before it held the lock writes no
+record), and starts the same watch again with the same arguments (exec: the
 same pid; the lock closes with the old image, and the new watch adopts the host
 that serves and starts and stops nothing); the fourth stuck loop within an hour
 ends it with status 9. SIGTERM, SIGINT and SIGHUP set the watch's stop from a
@@ -2605,7 +2607,7 @@ class Watch:
 
     `stop` is set to end it; the watch then leaves a serving host as it is."""
 
-    def __init__(self, options, stop=None, clock=CLOCK):
+    def __init__(self, options, stop=None, clock=CLOCK, alive=None):
         self.options = options
         self.stop = stop or threading.Event()
         self.clock = clock
@@ -2615,7 +2617,9 @@ class Watch:
         self.adopted = False
         self.pending = None
         self.cadence = Cadence(clock)
-        self.alive = LoopStamp(clock)
+        # The stamp the watchdog reads; `command_watch` starts the watchdog
+        # before the watch exists and hands the stamp over here.
+        self.alive = alive or LoopStamp(clock)
         self.turn_written = None
         self.pinger = Pinger(self)
         self.blind_said = False
@@ -3540,7 +3544,9 @@ class Restarter:
     WATCH_MAX_REEXECS starts in WATCH_REEXEC_WINDOW, or when it was told to
     end, ends instead. Nothing it does waits on the state directory, whose
     files may be what the loop is stuck on: the record is written by a helper
-    that is left behind when it does not return."""
+    that is left behind when it does not return. A start that stalled before
+    the watch exists (taking the lock is the first file it opens) has no
+    `watch` and no record: the lock is what makes a record the watch's."""
 
     def __init__(self, options, watch, before_exec=None, execute=None,
                  leave=None, clock=CLOCK):
@@ -3565,11 +3571,15 @@ class Restarter:
         helper.join(WATCH_DOG_WRITE_WAIT)
 
     def write(self, **fields):
-        self.bounded(lambda: self.watch.record.update(**fields))
+        if self.watch is not None:
+            self.bounded(lambda: self.watch.record.update(**fields))
 
     def forget_senders(self):
         """A start again keeps the pid and the start time of this process, so
         what its senders left in inflight/ would look alive for ever."""
+        if self.watch is None:  # it has sent nothing yet
+            return
+
         def work():
             directory = inflight_directory(self.options)
             for name in os.listdir(directory):
@@ -3582,7 +3592,9 @@ class Restarter:
 
     def __call__(self, kind, idle):
         now = self.clock.time()
-        self.say(f"the loop has not turned for {idle:.0f} s"
+        self.say(("the loop has not turned" if self.watch is not None
+                  else "the start of the watch has not finished")
+                 + f" for {idle:.0f} s"
                  + (" and the watch was told to end" if kind == "stop" else "")
                  + "; the stacks of all threads follow")
         opened = opening_text()
@@ -3705,10 +3717,10 @@ def command_watch(options, stop=None):
         return 0
     if options.detach:
         return detach_watch(options)
-    lock = WatchLock(options)
-    if not lock.acquire():
-        log("another watch already runs for this device and state directory")
-        return EXIT_WATCH_LOCKED
+    # The watchdog, the signals and the stack dump come first: the lock is
+    # the first file the watch opens in the state directory, and a start that
+    # stalls there (on a volume or a permission check that never answers) is
+    # as stuck as a loop that stalls later.
     stop = stop or threading.Event()
     interrupts = None
     dumping = False
@@ -3716,15 +3728,22 @@ def command_watch(options, stop=None):
         interrupts = Interrupts(stop)
         interrupts.install()
         dumping = enable_stack_dump()
+    alive = LoopStamp(CLOCK)
+    restarter = Restarter(options, None)
+    watchdog = Watchdog(alive, stop, restarter)
+    watchdog.start()
+    lock = None
     watch = None
     awake = None
-    watchdog = None
     try:
+        lock = WatchLock(options)
+        if not lock.acquire():
+            log("another watch already runs for this device and state directory")
+            return EXIT_WATCH_LOCKED
         awake = keep_awake()
-        watch = Watch(options, stop)
-        watchdog = Watchdog(watch.alive, stop, Restarter(
-            options, watch, before_exec=lambda: release_awake(awake)))
-        watchdog.start()
+        restarter.before_exec = lambda: release_awake(awake)
+        watch = Watch(options, stop, alive=alive)
+        restarter.watch = watch
         return watch.run()
     except Exception as error:  # the watch must say why it ended
         log(traceback.format_exc().rstrip())
@@ -3733,14 +3752,14 @@ def command_watch(options, stop=None):
                                 detail=f"{type(error).__name__}: {error}")
         return EXIT_FAILED
     finally:
-        if watchdog is not None:
-            watchdog.close()
+        watchdog.close()
         release_awake(awake)
         if dumping:
             faulthandler.unregister(signal.SIGUSR1)
         if interrupts is not None:
             interrupts.close()
-        lock.release()
+        if lock is not None:
+            lock.release()
 
 
 def element_fields(options):

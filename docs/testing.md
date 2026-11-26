@@ -998,10 +998,10 @@ asks for interactive scheduling, and a running watch holds an idle-sleep
 assertion (never a display one) and logs any turn of its loop that starts late.
 The watch stamps its record every few seconds: `status` shows `stuck` for a
 running watch whose stamp is more than two minutes old, and a command then goes
-to the host without waiting for it. A watchdog thread of the watch dumps the
-stacks of all threads to its log and starts the same watch again (it adopts the
-host that serves) when the loop does not turn for ten minutes, and gives up
-with status 9 after three starts in an hour; SIGUSR1 dumps the stacks of a
+to the host without waiting for it. A watchdog thread of the watch, started before it opens its
+lock, dumps the stacks of all threads to its log and starts the same watch again
+(it adopts the host that serves) when the loop, or the start, does not turn for
+ten minutes, and gives up with status 9 after three starts in an hour; SIGUSR1 dumps the stacks of a
 running watch. A host serves when it answers a command: every reply is
 recorded, the watch pings a host that beats and has answered nothing for ten
 minutes, two unanswered pings make it hung, and `status` calls a host that a

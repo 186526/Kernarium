@@ -4366,6 +4366,74 @@ class RestarterTests(unittest.TestCase):
                             for message in self.messages), self.messages)
         self.assertEqual(automation.opening_text(), "")
 
+    def test_a_start_that_stalled_before_the_watch_existed_starts_again_without_a_record(self) -> None:
+        # Rule: taking the lock is the first file the watch opens, and a start
+        # that stalls there is acted on as a loop is: the stacks, a start again
+        # (the count carries over), and no record, which is the lock holder's.
+        before = self.record()
+        starting = automation.Restarter(
+            self.options, None, execute=lambda *what: self.calls.append(("exec", *what)),
+            leave=lambda code: self.calls.append(("leave", code)))
+        starting("stuck", 700)
+        self.assertEqual([call[0] for call in self.calls], ["exec"])
+        self.assertEqual(len(self.calls[0][3][automation.REEXEC_VARIABLE].split(",")), 1)
+        self.assertIn("STACKS", self.messages)
+        self.assertTrue(any("the start of the watch has not finished for 700 s" in message
+                            for message in self.messages), self.messages)
+        self.assertEqual(self.record(), before)
+        self.calls.clear()
+        os.environ[automation.REEXEC_VARIABLE] = ",".join(
+            str(time.time() - age) for age in (50, 40, 30))
+        starting("stuck", 700)
+        self.assertEqual(self.calls, [("leave", automation.EXIT_WATCH_STUCK)])
+        self.calls.clear()
+        starting("stop", 75)
+        self.assertEqual(self.calls, [("leave", 0)])
+        self.assertEqual(self.record(), before)
+
+
+class StartTests(unittest.TestCase):
+    """`watch` starts its watchdog before it opens anything in the state
+    directory."""
+
+    def test_the_watchdog_runs_before_the_lock_is_made_and_taken(self) -> None:
+        # Rule: a start that stalls opening the lock is as stuck as a loop, so
+        # the watchdog is already there when the lock is made and taken, and
+        # ends with the watch.
+        def watching() -> bool:
+            return any(thread.name == "watch-watchdog" and thread.is_alive()
+                       for thread in threading.enumerate())
+        seen: list = []
+
+        class Lock:
+            def __init__(self, options) -> None:
+                seen.append(("made", watching()))
+
+            def acquire(self) -> bool:
+                seen.append(("taken", watching()))
+                return False
+
+            def release(self) -> None:
+                seen.append(("released", None))
+
+        with tempfile.TemporaryDirectory() as state:
+            options = automation.parse(["--device", "synthetic", "--state-dir", state,
+                                        "watch", "--hours", "3"])
+            result: list = []
+            with mock.patch.object(automation, "WatchLock", Lock), \
+                    mock.patch.object(automation, "log", lambda message: None):
+                # A thread of its own: the signals are the main thread's.
+                runner = threading.Thread(target=lambda: result.append(
+                    automation.command_watch(options, threading.Event())))
+                runner.start()
+                runner.join(30)
+        self.assertEqual(result, [automation.EXIT_WATCH_LOCKED])
+        self.assertEqual(seen, [("made", True), ("taken", True), ("released", None)])
+        deadline = time.monotonic() + 5
+        while watching() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertFalse(watching())
+
 
 class SafeOpenTests(unittest.TestCase):
     """An open that cannot wait for ever: a path another process replaced with
