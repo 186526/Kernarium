@@ -46,7 +46,8 @@ project names no team.
 Mac in Designed for iPad mode). It embeds the Android runtime frameworks and
 carries the system image. The guest runs while Andarium is in the foreground
 and is paused when it leaves, except while Android's own media plays on an image
-that passes it through ([Background](#runtime)). It runs one scene
+that passes it through, while a Picture in Picture window shows it, and during a
+Keep running stay ([Background](#runtime)). It runs one scene
 and one guest per process, and needs the increased memory limit and extended
 virtual addressing entitlements (`Config/Andarium.entitlements`). The model
 and the runtime belong to the process (`AndariumProcess`), so a scene that
@@ -717,7 +718,8 @@ memory and says to lower it; the settings offer only sizes the process's
 address space holds, so this is a fallback.
 
 - **Background.** A guest left behind the screen is paused (`PauseController`),
-  except in the media mode (`BackgroundMode.media`): while an Android app plays
+  except in the media mode (`BackgroundMode.media`), in Picture in Picture and
+  in Keep running (below): while an Android app plays
   local media and its sound reaches the host's output (`MediaRule`), the guest
   keeps running with its screen off (the power key, the GPU held, the vCPUs
   throttled, the page cache trimmed), its storage is
@@ -764,10 +766,31 @@ address space holds, so this is a fallback.
   prepared) is registered paused and boots at the return, not before
   (`LaunchHold`); a leave before the boot went holds it again. One after it went,
   inside the runtime's own start-up, reaches no guest yet: the runtime's first
-  boot runs as asked and gives the host no registration signal. Nothing
-  else keeps the process running: the `audio`
-  background mode of `Config/Info.plist` is the only one, and a guest whose
-  sound has no media session behind it (a game) is paused at the edge. The
+  boot runs as asked and gives the host no registration signal. A guest whose
+  sound has no media session behind it (a game) is paused at the edge in the
+  media mode. Picture in Picture and Keep running keep the guest for a window or
+  a task of their own, whether or not media plays, and no grace period ends
+  them. Picture in Picture (`BackgroundMode.pictureInPicture`) holds the GPU at
+  the edge and waits 3 s for iOS to show a floating window of Android's display
+  (`GuestPictureInPicture`, in `GuestHost`; its playback session does not mix
+  with other audio, so Now Playing works); once it shows, iOS keeps the GPU and
+  the process, the guest runs throttled with its page cache trimmed and Android's
+  screen on. Closing the window, a window that does not show, a call, a route
+  lost that nothing could end, a pause for space and the return end it. Keep
+  running (`BackgroundMode.keepRunning`) keeps the guest behind a continued
+  processing task (`BackgroundJob`, in `GuestHost`) that Settings' Keep Running
+  button asks iOS for, for the time the guest chose (15, 30, 60 or 120 minutes,
+  30 by default, `KeepRunningLimit`): Android's screen goes off before the GPU is
+  held (1.5 s at most), the GPU stays held for the whole stay (the task has no
+  GPU), and the task's end or expiry, the run's end, a call, a route lost that
+  nothing could end and a pause for space end it. A task whose guest was paused
+  behind the edge is ended with it. The task's identifier is under the bundle
+  identifier, which `BGTaskSchedulerPermittedIdentifiers` in `Config/Info.plist`
+  permits. In all three running modes the microphone stays closed in the
+  background, a call pauses the guest, and the Now Playing passthrough stays;
+  the mode is read at each edge, so a change applies at the next. The `audio`
+  background mode of `Config/Info.plist` and the continued task are what keep the
+  process running. The
   output's state comes from the runtime's audio-activity query, and iOS's
   interruptions and route loss from the application's own observers
   (`AudioActivityBridge`, `AudioSessionObserver`). A session that says
@@ -1290,13 +1313,20 @@ address space holds, so this is a fallback.
   nor the memory default counts the display's pixels.
 - **Background.** Home's Background section (`BackgroundSection`) has "When
   you leave", a menu of the modes that work on the image (`BackgroundModeOffer`:
-  Pause Android, and Keep media playing where the media passes through), with
-  the mode in force under the title and its note under the panel. It is drawn
-  only where there is a choice, below Performance. The choice is the guest's
-  own (`Guest.background`, Keep media playing by default) and applies at the
-  next edge; a stored mode that does not work (Picture in Picture and Keep
-  running are not offered) is kept and in force as Pause. The Preview screens
-  `home-background`, `home-background-pause` and `home-background-no-bridge`
+  Pause Android; Keep media playing where the media passes through; Picture in
+  Picture and Keep running where the device supports them, `BackgroundSupport`:
+  the system's Picture in Picture support, and an iPad app on a Mac is not
+  offered Keep running), with the mode in force under the title and its note under
+  the panel, and a Time limit row (`Guest.keepRunningMinutes`) while Keep running
+  is chosen. It is drawn only where there is a choice, below Performance. The
+  choice is the guest's own (`Guest.background`, Keep media playing by default)
+  and applies at the next edge; a stored mode that does not work on the device
+  or the image is kept and in force as Pause. In a normal session with Keep
+  running chosen, Settings' first section is the Keep Running button, which
+  starts and stops the stay. The Preview screens `home-background`,
+  `home-background-pause`, `home-background-picture`,
+  `home-background-keep-running`, `home-background-no-bridge`,
+  `home-background-mac`, `settings-keep-running` and `settings-keep-running-on`
   show it.
 - **JIT.** A build on a device has a JIT row in Home's Performance section,
   off until the person turns it on and kept for the install

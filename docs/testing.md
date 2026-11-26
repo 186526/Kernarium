@@ -383,7 +383,11 @@ playback (a vector for each condition and each expected case), the Now Playing
 plan with the sanitiser of the guest's text, the parser of `dumpsys
 media_session` against the golden inputs in `tests/unit/andarium/fixtures`
 and against broken, truncated and oversized text, the pause controller's
-media phase on fake effects and timers, `PauseShellTests`, which judge the
+media phase on fake effects and timers, `PauseKeptTests`, which judge the
+Picture in Picture and Keep running edges there (the order of each edge, the
+window's 3 s start bound, the window's close, the task's end, a call, a route
+lost, a pause for space, a change of mode at the next edge, and a bounded walk
+of the GPU hold, the tasks and the return), `PauseShellTests`, which judge the
 controller's shell on a double that holds resumes and delivers a withdrawn timer
 late, and `MediaModelTests`, which runs every sequence of up to six lifecycle,
 media, audio and time events through the pure state machine behind that
@@ -608,8 +612,14 @@ states the row for a run.
 `BackgroundSectionTests` and `BackgroundSectionUITests` (of
 `AndariumPreviewUITests`) check Home's Background section: one row, "When you
 leave", whose value is the choice in force (a mode that does not work is shown
-as Pause) with its note under the panel, a choice stored at once, and no section
-on an image that cannot pass Android's media through. `NowPlayingCenterTests`,
+as Pause) with its note under the panel, a choice stored at once, the choices a
+device and an image offer (Picture in Picture and Keep running on a phone or a
+pad, neither on a Mac), the Time limit row while Keep running is chosen, and
+Settings' Keep Running button. `BackgroundKeepRunningTests` (hosted) check the
+continued task of Keep running on a scheduler of their own: its card and
+identifier against the Info.plist, its end with the run, with iOS's expiry and
+with a guest the policy paused, and the window's edges reaching the policy.
+`NowPlayingCenterTests`,
 `MediaChannelTests`, `AudioActivityBridgeTests`, `MicrophoneBackgroundTests` and
 `LiveMediaGateTests` (hosted) play the Now Playing card and its commands, the
 media channel's reads and dropped frames, the output's state as the policy hears
