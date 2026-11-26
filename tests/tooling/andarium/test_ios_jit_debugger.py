@@ -271,7 +271,10 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(settings["KERNARIUM_EXECUTION_ENGINE"], "auto")
         gadgets = andarium.settings_for(
             cpus=2, memory_mib=1536, engine="gadgets", host_port=21100)
-        self.assertNotIn("ANDARIUM_JIT", gadgets)
+        # A run on the gadgets keeps them whatever is attached: the
+        # application turns the JIT on by itself for an attached debugger.
+        self.assertEqual(gadgets["ANDARIUM_JIT"], "0")
+        self.assertEqual(gadgets["KERNARIUM_EXECUTION_ENGINE"], "gadgets")
 
     def test_the_record_says_whether_the_jit_ran_and_what_the_debugger_did(self) -> None:
         with tempfile.TemporaryDirectory() as name:

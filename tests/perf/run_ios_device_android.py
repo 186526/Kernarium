@@ -95,9 +95,10 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--memory-mib", type=int, default=1536)
     parser.add_argument("--engine", choices=("gadgets", "jit"),
                         default="gadgets",
-                        help="jit turns on Andarium's JIT setting; the guest "
-                        "runs on the JIT only where a debugger prepares its "
-                        "memory (--jit-debugger), on gadgets otherwise")
+                        help="jit requires Andarium's JIT; the guest runs on "
+                        "it only where a debugger prepares its memory "
+                        "(--jit-debugger), on gadgets otherwise. gadgets "
+                        "keeps the gadgets whatever is attached")
     parser.add_argument(
         "--jit-debugger", choices=("stand-in", "none"),
         help="stand-in launches the application stopped and serves its "
@@ -106,7 +107,7 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
         "nothing, which with --engine jit shows the fall back to gadgets. "
         "The default is stand-in with --engine jit and none otherwise; "
         "stand-in with --engine gadgets shows the application letting an "
-        "attached debugger go when the JIT is off",
+        "attached debugger go when the run keeps the gadgets",
     )
     parser.add_argument("--disk-size-gib", type=int,
                         help="the guest storage capacity")

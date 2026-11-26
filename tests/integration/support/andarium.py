@@ -168,6 +168,11 @@ def settings_for(
         # selection stays "auto".
         settings["KERNARIUM_EXECUTION_ENGINE"] = "auto"
         settings["ANDARIUM_JIT"] = "1"
+    else:
+        # Andarium turns the JIT on by itself when a debugger is attached, so a
+        # run that measures the gadgets says so and keeps them whatever is
+        # attached; the application tells an attached debugger to leave.
+        settings["ANDARIUM_JIT"] = "0"
     if erase:
         settings["ANDARIUM_ERASE"] = "1"
     if disk_size_gib is not None:

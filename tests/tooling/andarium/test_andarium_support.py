@@ -42,6 +42,8 @@ class SettingsTests(unittest.TestCase):
             "KERNARIUM_VCPU_COUNT": "2",
             "KERNARIUM_GUEST_MEMORY_MIB": "1536",
             "KERNARIUM_EXECUTION_ENGINE": "gadgets",
+            # Andarium's JIT follows an attached debugger, so the run says so.
+            "ANDARIUM_JIT": "0",
             "KERNARIUM_HOST_FORWARD": "tcp:127.0.0.1:21100-5555",
             "KERNARIUM_ANDROID_ADB_AUTH": "0",
             # An automated run keeps the phone silent.
