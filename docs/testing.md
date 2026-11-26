@@ -1025,7 +1025,7 @@ and back, then Resume; the guest must stay suspended and resident until
 Resume, then wake as above. The unit tests
 (`runtime-thread-fence`, `runtime-guest-hibernation`, `emulator-lifecycle`, `memory-guest-ram-image`)
 cover the order on any host, and `--guest-hibernation=on` forces the same code
-on a Mac. The Picture in Picture and keep-running-job modes
+on a Mac. The Picture in Picture mode
 (`KERNARIUM_BACKGROUND_MODE`) and the restart notice after a terminated
 background process are checked the same way; remove the guest bundles and
 payloads such a check copied to the application's Documents afterwards.
