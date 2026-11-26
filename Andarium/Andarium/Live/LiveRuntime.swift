@@ -130,9 +130,11 @@ final class LiveRuntime: RuntimeDriver {
     #if ANDARIUM_BLUETOOTH
     /// The run's Bluetooth: what the run asked for, the controller's identity, the session that owns the radio and the
     /// stream to the guest's HAL. Only a Debug build has it.
-    private lazy var bluetooth = BluetoothRun(identityFile: { [unowned self] in
-        InstanceFiles(directory: storage.locations.directory).identity
-    })
+    private lazy var bluetooth = BluetoothRun(
+        identityFile: { [unowned self] in InstanceFiles(directory: storage.locations.directory).identity },
+        // The access the Bluetooth row holds, which a start reads again first (`SystemBluetoothSource` is the one
+        // place that reads Core Bluetooth's authorization).
+        authorization: { [unowned self] in model?.bluetoothAccess.authorization ?? .notDetermined })
     #endif
     /// The game controllers iOS has connected, as HID devices in the guest.
     /// Their rumble plays on `hapticPlayer`, which a controller has whether or
@@ -378,6 +380,11 @@ final class LiveRuntime: RuntimeDriver {
         // what the host is doing for it (the notice for other apps sharing the
         // screen), delivered on the main queue.
         model.camera = CameraController(model: model, source: SystemCameraSource())
+        #if ANDARIUM_BLUETOOTH
+        // Bluetooth is read once, when the guest starts, as the camera is: reading the access asks nothing and makes
+        // no manager.
+        model.bluetooth = BluetoothController(model: model, source: SystemBluetoothSource())
+        #endif
         kernarium_runtime_loader_set_camera_state_handler { @Sendable [weak model] state in
             MainActor.assumeIsolated { model?.cameraCaptureChanged(Self.cameraCapture(runtimeState: state)) }
         }
@@ -777,6 +784,8 @@ final class LiveRuntime: RuntimeDriver {
         inputRunReady = false
         updateKeyboardMouse()
         #if ANDARIUM_BLUETOOTH
+        // iOS may have changed the access since Home read it: the start asks for what it allows at this moment.
+        model?.bluetooth?.refresh()
         let bluetoothRequested = bluetooth.begin(switchOn: run.guest.bluetooth, releaseOffers: bluetoothOffered)
         #else
         let bluetoothRequested = false
@@ -2041,6 +2050,7 @@ final class LiveRuntime: RuntimeDriver {
         if model.spacePause != nil { model.spacePause?.freeBytes = free }
         model.microphone?.refresh()
         model.camera?.refresh()
+        model.bluetooth?.refresh()
     }
 
     private func observeRotationPolicy() {

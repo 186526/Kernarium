@@ -249,6 +249,8 @@ struct AppEntry {
             // "Start in safe mode" is offered only where the image turns the argument on.
             model.rootSafeModeAvailable = carried?.root != nil && carried?.bootOptions.safeMode == true
             runtime.bluetoothOffered = carried?.bootOptions.bluetooth == true
+            // Home shows the Bluetooth row only in a build that has it, for a release that names it.
+            model.bluetoothOffered = BluetoothFeature.offered(byRelease: runtime.bluetoothOffered)
             model.driver = runtime
             // A start with root that the last session's record shows ended
             // before Android booted was found before there was a driver.
@@ -266,6 +268,7 @@ struct AppEntry {
             model.microphone?.refresh()
             model.location?.refresh()
             model.camera?.refresh()
+            model.bluetooth?.refresh()
             // A debugger attached at launch (StikDebug) is asked for what the
             // JIT row says at once: it spins until it is served, and the
             // system ends it within a minute. A guest the launch is about to
