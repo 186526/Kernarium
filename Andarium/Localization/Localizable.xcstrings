@@ -135,6 +135,28 @@
         }
       }
     },
+    "%@ is free. Free up space, then resume: %@ needs %@ free." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "空き容量は%1$@です。容量を空けてから再開してください。%2$@には%3$@の空き容量が必要です。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "可用空间为%1$@。请释放空间后继续，%2$@需要%3$@可用空间。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "可用空間為%1$@。請釋出空間後繼續，%2$@需要%3$@可用空間。"
+          }
+        }
+      }
+    },
     "%@ is installed in the virtual machine." : {
       "localizations" : {
         "ja" : {
@@ -8530,28 +8552,6 @@
         }
       }
     },
-    "Only %@ is free, and %@ is still running. Shut it down before the space runs out, or free up more space and check again. %@ needs %@ free to continue." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "空き容量は%1$@しかなく、%2$@はまだ実行中です。空き容量がなくなる前にシャットダウンするか、さらに空き容量を確保してからもう一度確認してください。%3$@が動作を続けるには%4$@の空き容量が必要です。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "仅有%1$@可用，而且%2$@仍在运行。请在空间用尽前将其关机，或释放更多空间后重新检查。%3$@需要%4$@可用空间才能继续运行。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "僅有%1$@可用，而且%2$@仍在執行。請在空間用盡前將其關機，或釋出更多空間後重新檢查。%3$@需要%4$@可用空間才能繼續執行。"
-          }
-        }
-      }
-    },
     "Only %@ is free. Free up more space, then resume. %@ needs %@ free to continue." : {
       "localizations" : {
         "ja" : {
@@ -8570,6 +8570,50 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "僅有%1$@可用。請釋出更多空間，然後繼續。%2$@需要%3$@可用空間才能恢復執行。"
+          }
+        }
+      }
+    },
+    "Only %@ is free. Shut %@ down before space runs out, or free up more and check again: it needs %@." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "空き容量は%1$@しかありません。容量がなくなる前に%2$@をシャットダウンするか、さらに容量を空けてからもう一度確認してください（必要な空き容量：%3$@）。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仅有%1$@可用。请在空间用尽前将%2$@关机，或释放更多空间后重新检查（需要%3$@）。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "僅有%1$@可用。請在空間用盡前將%2$@關機，或釋出更多空間後重新檢查（需要%3$@）。"
+          }
+        }
+      }
+    },
+    "Only %@ is free. Shut %@ down before space runs out, or free up space and check again." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "空き容量は%1$@しかありません。容量がなくなる前に%2$@をシャットダウンするか、容量を空けてからもう一度確認してください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仅有%1$@可用。请在空间用尽前将%2$@关机，或释放空间后重新检查。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "僅有%1$@可用。請在空間用盡前將%2$@關機，或釋出空間後重新檢查。"
           }
         }
       }
@@ -11301,6 +11345,28 @@
         }
       }
     },
+    "Starting needs %@ free. This %@ has %@." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "起動には%1$@の空き容量が必要です。この%2$@の空きは%3$@です。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "启动需要%1$@可用空间。此%2$@目前有%3$@可用。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "啟動需要%1$@可用空間。此%2$@目前有%3$@可用。"
+          }
+        }
+      }
+    },
     "Starting recovery" : {
       "localizations" : {
         "ja" : {
@@ -13129,28 +13195,6 @@
         }
       }
     },
-    "The virtual machine needs %@ of free space to start, for the data it writes. This %@ has %@ free." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "仮想マシンの起動には、データの書き込み用に%1$@の空き容量が必要です。この%2$@の空き容量は%3$@です。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "虚拟机启动需要%1$@的可用空间，供其写入数据。此%2$@目前有%3$@可用。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "虛擬機器啟動需要%1$@的可用空間，供其寫入資料。此%2$@目前有%3$@可用。"
-          }
-        }
-      }
-    },
     "The virtual machine refused to install the app." : {
       "localizations" : {
         "ja" : {
@@ -13765,50 +13809,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "裝置會更熱，耗電更快，iOS還可能關閉Andarium。你可以在「設定」的「效能」中重新開啟。"
-          }
-        }
-      }
-    },
-    "This device has %@ of free space left and %@ could not be paused. Shut it down before the space runs out, or free up space and check again." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "このデバイスの空き容量は残り%1$@で、%2$@を一時停止できませんでした。空き容量がなくなる前にシャットダウンするか、空き容量を確保してからもう一度確認してください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此设备仅剩%1$@可用空间，%2$@无法暂停。请在空间用尽前将其关机，或释放空间后重新检查。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此裝置僅剩%1$@可用空間，%2$@無法暫停。請在空間用盡前將其關機，或釋出空間後重新檢查。"
-          }
-        }
-      }
-    },
-    "This device has %@ of free space left, too little for %@ to keep writing. Free up space, then resume. %@ needs %@ free to continue." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "このデバイスの空き容量は残り%1$@で、%2$@が書き込みを続けるには足りません。空き容量を確保してから再開してください。%3$@が動作を続けるには%4$@の空き容量が必要です。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此设备仅剩%1$@可用空间，%2$@无法继续写入。请释放空间，然后继续。%3$@需要%4$@可用空间才能恢复运行。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此裝置僅剩%1$@可用空間，%2$@無法繼續寫入。請釋出空間，然後繼續。%3$@需要%4$@可用空間才能恢復執行。"
           }
         }
       }
