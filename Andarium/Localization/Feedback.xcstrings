@@ -1037,7 +1037,7 @@
       }
     },
     "For any bug, attach a bug report. It shows us what was going on." : {
-      "comment" : "The card over the bar while the virtual machine runs. The app is Andarium, an iOS app.",
+      "comment" : "The card over the bar while the virtual machine runs.",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -1244,7 +1244,7 @@
       }
     },
     "Large files take a while." : {
-      "comment" : "The detail of the card shown while a picked file is copied before it is attached, a file the system has not downloaded, for one. Andarium is the app's name.",
+      "comment" : "The detail of the card shown while a picked file is copied before it is attached, a file the system has not downloaded, for one.",
       "localizations" : {
         "ja" : {
           "stringUnit" : {

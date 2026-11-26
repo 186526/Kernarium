@@ -155,7 +155,7 @@ final class HeatLimitUITests: XCTestCase {
             "the alert has no warning")
         XCTAssertTrue(
             alert.staticTexts.matching(NSPredicate(
-                format: "label CONTAINS %@", "You can turn it back on in Settings, under Performance.")).firstMatch.exists,
+                format: "label CONTAINS %@", "You can turn it back on in Settings \u{203A} Performance.")).firstMatch.exists,
             "the alert does not say the way back")
         alert.buttons["Cancel"].tap()
         XCTAssertTrue(alert.waitForNonExistence(timeout: 10))

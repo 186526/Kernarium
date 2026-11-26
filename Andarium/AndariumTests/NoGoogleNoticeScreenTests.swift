@@ -128,7 +128,7 @@ struct NoGoogleNoticeScreenTests {
         let label = try #require(panel.accessibilityLabel)
         #expect(label.hasPrefix("No Google apps"))
         #expect(label.contains(Self.reason))
-        #expect(label.contains("Install apps from files you have; many work without them."))
+        #expect(label.contains("Install apps from files; many work without them."))
         #expect(labelled("The first-run setup may take a few minutes.", in: controller.view) != nil)
 
         // The runtime's boot ends: the session replaces the screen, and the panel goes with it.

@@ -1241,7 +1241,7 @@ struct SendFeedbackFilesScreenTests {
         }
         try #require(drawn, "the card was not drawn; is ApplicationAccessibilityEnabled on?")
         #expect(modal, "VoiceOver reaches nothing behind the card")
-        #expect(state.title == "Copying file" && state.detail.hasPrefix("Andarium makes its own copy of this file"))
+        #expect(state.title == "Copying file" && state.detail.hasPrefix("Large files take a while"))
     }
 
     @Test func theAlertSaysEachReasonOnItsOwnLine() async throws {

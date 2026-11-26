@@ -6049,7 +6049,7 @@
       }
     },
     "If it crashes, try Old app compatibility in Settings." : {
-      "comment" : "Two sentences added to the install card after Install anyway installed an app built for an Android before 4.0 that Old app compatibility lists. They follow the sentence that the app is installed and send the reader to Andarium's Settings through the side keys; it is not Android's Settings app.",
+      "comment" : "The sentence added to the install card after Install anyway installed an app built for an Android before 4.0 that Old app compatibility lists. It follows the sentence that the app is installed; Settings is Andarium's, not Android's Settings app.",
       "localizations" : {
         "ja" : {
           "stringUnit" : {

@@ -152,13 +152,13 @@ struct OldAppsModelTests {
         #expect(OldAppsWords.title(for: prompt) == "Turn on for \u{201C}Pixel Knights\u{201D}?")
         let message = OldAppsWords.message(for: prompt)
         #expect(message.hasSuffix("\u{201C}Pixel Knights\u{201D} is open and will close now."))
-        #expect(message.contains("You can turn it off again here."))
+        #expect(message.contains("You can turn it off here."))
         // An app that is not open is told nothing of the kind.
         scripted.open = []
         state.prompt = nil
         await model.requestOldApp(pixel.package, on: true)
         let quiet = OldAppsWords.message(for: try #require(state.prompt))
-        #expect(!quiet.contains("will close now") && quiet.hasSuffix("You can turn it off again here."))
+        #expect(!quiet.contains("will close now") && quiet.hasSuffix("You can turn it off here."))
     }
 
     @Test func turningOffAsksOnlyForAnAppThatIsOpen() async throws {
@@ -454,7 +454,7 @@ struct OldAppsModelTests {
         let card = try await installAnyway(model)
         #expect(card?.title == "App installed")
         #expect(card?.detail == "\(installed) \(OldAppsWords.installHint)")
-        #expect(card?.detail.hasSuffix("open Settings from the side keys and choose Old app compatibility.") == true)
+        #expect(card?.detail.hasSuffix("try Old app compatibility in Settings.") == true)
         #expect(card?.result?.failed == false)
         #expect(seen.value == 1 && scripted.listings == 2)
         // The two listings around the install wait only a few seconds: the install's result waits for them.

@@ -329,7 +329,7 @@ final class AddToHomeUITests: XCTestCase {
         let alert = app.alerts.firstMatch
         XCTAssertTrue(alert.waitForExistence(timeout: 20))
         XCTAssertTrue(alert.staticTexts["\u{201C}Comet Hop\u{201D} isn\u{2019}t in Android"].exists)
-        XCTAssertTrue(alert.staticTexts.matching(NSPredicate(format: "label CONTAINS 'There is no virtual machine'")).firstMatch.exists)
+        XCTAssertTrue(alert.staticTexts.matching(NSPredicate(format: "label CONTAINS 'There\u{2019}s no virtual machine'")).firstMatch.exists)
     }
 
     // MARK: Accessibility

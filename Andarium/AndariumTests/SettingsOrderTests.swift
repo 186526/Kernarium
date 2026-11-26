@@ -165,7 +165,7 @@ struct SettingsOrderTests {
             #expect(has(on, "adb connect 127.0.0.1:5555"), "address \(address ?? "none"): \(on)")
             #expect(has(on, "On a computer on the same network, run:") == (address != nil))
             #expect(has(on, "adb connect \(address ?? "-"):5555") == (address != nil))
-            #expect(has(on, "so only apps on this device can connect") == (address == nil))
+            #expect(has(on, "Only apps on this device can connect") == (address == nil))
         }
         let off = try await labels(adb: false, address: "192.0.2.23")
         #expect(!has(off, "adb connect"), "the commands are shown only while the switch is on: \(off)")

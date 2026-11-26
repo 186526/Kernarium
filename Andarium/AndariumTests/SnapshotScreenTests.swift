@@ -787,7 +787,7 @@ final class SnapshotsModelTests {
         await s.store.reload(force: true)
         #expect(s.store.unfinishedRestoreKind == .named && s.store.unfinishedRestoreSnapshot?.id == a.id)
         #expect(s.store.takeReason == "A restore did not finish. Starting finishes it.")
-        #expect(s.store.unfinishedRestoreText?.hasPrefix("Andarium could not finish restoring") == true)
+        #expect(s.store.unfinishedRestoreText?.hasPrefix("Starting finishes restoring") == true)
     }
 
     @Test func aRestoreOrDeleteConfirmedAfterTheGuestStartedIsRefusedAndChangesNothing() async {
@@ -870,7 +870,7 @@ final class SnapshotsModelTests {
         #expect(s.store.unfinishedRestoreText == nil)
         s.driver.unfinishedRestore = SnapshotUnfinishedRestore(snapshot: a.id, lastFailure: SnapshotFailure(POSIXError(.ENOSPC)))
         await s.store.reload(force: true)
-        #expect(s.store.unfinishedRestoreText?.hasPrefix("Andarium could not finish restoring") == true)
+        #expect(s.store.unfinishedRestoreText?.hasPrefix("Starting finishes restoring") == true)
         #expect(s.store.unfinishedRestoreText?.hasSuffix("No space left on device.") == true)
         s.driver.unfinishedRestore = nil
         await s.store.reload(force: true)
