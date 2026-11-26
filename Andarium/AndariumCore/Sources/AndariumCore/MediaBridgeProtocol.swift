@@ -480,7 +480,19 @@ public struct MediaBridgeDecoder: Sendable {
     /// Throws, once, what broke the protocol; the decoder then holds nothing
     /// and every later call throws the same.
     public mutating func feed(_ chunk: Data, at now: Double) throws -> [MediaBridgeEvent] {
-        if let failure { throw failure }
+        let fed = feedKeepingEvents(chunk, at: now)
+        if let violation = fed.violation { throw violation }
+        return fed.events
+    }
+
+    /// As `feed`, but the frames the chunk completed before it broke the
+    /// protocol come back with the violation, and none is lost: what the tool
+    /// said before its error is owed to whoever waited for it, however its
+    /// bytes were cut into chunks.
+    public mutating func feedKeepingEvents(
+        _ chunk: Data, at now: Double
+    ) -> (events: [MediaBridgeEvent], violation: MediaBridgeViolation?) {
+        if let failure { return ([], failure) }
         var events: [MediaBridgeEvent] = []
         do {
             try chunk.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
@@ -517,11 +529,12 @@ public struct MediaBridgeDecoder: Sendable {
                     }
                 }
             }
-        } catch let violation as MediaBridgeViolation {
+        } catch {
+            let violation = error as? MediaBridgeViolation ?? .stalled
             fail(violation)
-            throw violation
+            return (events, violation)
         }
-        return events
+        return (events, nil)
     }
 
     /// The stream broke a rule outside the bytes (a frame that did not

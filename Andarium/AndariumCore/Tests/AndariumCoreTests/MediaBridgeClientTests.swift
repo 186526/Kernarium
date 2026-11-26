@@ -1160,6 +1160,21 @@ struct MediaBridgeClientTests {
         rig.client.reset()
     }
 
+    // MARK: An answer before a protocol error
+
+    @Test func aValidResultBeforeAProtocolErrorOfTheSameChunkIsDeliveredAndTheStreamStillEnds() async throws {
+        let rig = Rig()
+        try await rig.goLive()
+        let sent = Task { try await rig.client.send(.pause, to: package) }
+        #expect(await waitFor { rig.pipe.written.count == 1 })
+        // One adb message carried both shell packets: the tool's answer, and a second HELLO.
+        rig.pipe.feed(MediaBridgeGuestFrames.result(id: 1, status: 0) + MediaBridgeGuestFrames.hello())
+        #expect(try await sent.value == .sent, "the answer that came before the error was thrown away")
+        #expect(await waitFor { rig.client.lastViolationSeen != nil })
+        #expect(rig.client.lastViolationSeen == .helloRepeated)
+        rig.client.reset()
+    }
+
     @Test func aTransportThatEndsBetweenFramesAfterAHealthyRunIsStillAHealthyEnd() async throws {
         let rig = Rig()
         try await rig.goLive()

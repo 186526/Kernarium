@@ -266,6 +266,25 @@ struct MediaBridgeProtocolTests {
         #expect(decoder.isMidFrame)
     }
 
+    @Test func theFramesBeforeAViolationOfTheSameChunkAreKeptAndTheViolationIsStillOnce() throws {
+        var decoder = MediaBridgeDecoder()
+        _ = try decoder.feed(Self.hello, at: 0)
+        let result = MediaBridgeGuestFrames.result(id: 1, status: 0)
+        let fed = decoder.feedKeepingEvents(result + Self.hello, at: 1)
+        #expect(fed.events == [.result(MediaBridgeResult(commandID: 1, status: .sent))])
+        #expect(fed.violation == .helloRepeated)
+        // As with `feed`: the decoder is closed, and every later feed gives the same violation.
+        let later = decoder.feedKeepingEvents(result, at: 2)
+        #expect(later.events.isEmpty && later.violation == .helloRepeated)
+        var other = MediaBridgeDecoder()
+        _ = try other.feed(Self.hello, at: 0)
+        #expect(throws: MediaBridgeViolation.helloRepeated) { _ = try other.feed(result + Self.hello, at: 1) }
+        // A chunk without a violation gives its frames and none.
+        var clean = MediaBridgeDecoder()
+        let ok = clean.feedKeepingEvents(Self.hello + result, at: 0)
+        #expect(ok.events.count == 2 && ok.violation == nil)
+    }
+
     @Test func helloIsFirstAndOnceAndNamesTheVersionAsked() throws {
         for first in [now { _ in }, MediaBridgeGuestFrames.result(id: 1, status: 0),
                       MediaBridgeGuestFrames.frame(type: 0x7E, payload: Data([1])),

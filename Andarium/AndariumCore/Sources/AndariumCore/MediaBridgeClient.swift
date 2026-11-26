@@ -606,8 +606,12 @@ public final class MediaBridgeClient: MediaSource, @unchecked Sendable {
                     // complete: the watchdog looks only every so often.
                     if let deadline, arrived > deadline { throw MediaBridgeViolation.stalled }
                     lastArrival = arrived
-                    let events = try decoder.feed(chunk, at: arrived)
-                    guard handle(events, receivedAt: arrived, generation: mine) else { return }
+                    // What the tool said before it broke the protocol is delivered first: a
+                    // valid answer is its caller's whether or not an error follows it in the
+                    // same message, and the stream still ends in the violation.
+                    let fed = decoder.feedKeepingEvents(chunk, at: arrived)
+                    guard handle(fed.events, receivedAt: arrived, generation: mine) else { return }
+                    if let violation = fed.violation { throw violation }
                 }
             }
         } catch let violation as MediaBridgeViolation {

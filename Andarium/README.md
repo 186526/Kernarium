@@ -798,11 +798,13 @@ address space holds, so this is a fallback.
   at most four state frames a second. A violation,
   a stall, an end inside a frame (whose time runs from its first byte,
   whichever adb messages carry it) and an end after HELLO was due, with none
-  said, close the stream as violations, and what
-  the stream does is timed by when the message that carried it was received,
-  before the host answers it, and not by when the host got to it; a stream
-  that failed is shown as no media, and the tool is started again with a
-  growing wait up to a count. Every deadline of the client (the hold of a state
+  said, close the stream as violations, and what the stream does is timed by
+  when the message that carried it was received, before the host answers it,
+  and not by when the host got to it; an answer that came before a protocol
+  error is delivered to its caller, whether or not the same message carried
+  both, and the stream then ends in the violation; a stream that failed is
+  shown as no media, and the tool is started again with a growing wait up to
+  a count. Every deadline of the client (the hold of a state
   frame for its turn, a command's answer time, the wait before a restart) runs
   on the guest run clock, which stands still while the guest is paused, so a
   paused guest costs no wake-up. A read or a command belongs to its run: the
