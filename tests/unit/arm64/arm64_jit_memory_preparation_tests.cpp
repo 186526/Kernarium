@@ -182,6 +182,43 @@ void a_region_serves_the_budgets_it_holds_that_may_be_published()
 
 } // namespace
 
+/* The query reads one value that a finished preparation publishes: the
+ * region's bytes and the budget together. Before it, a region alone or a
+ * budget alone answers no, so the interval between the two being published
+ * is never seen, and a value once published never changes. */
+void a_snapshot_serves_nothing_until_both_are_in_place_and_never_changes()
+{
+	constexpr auto per_executor = arm64::default_jit_cache_budget_per_executor;
+	const auto region = arm64::jit_memory_region_bytes(256U * mib, 4);
+	require(region != 0 && arm64::jit_memory_region_bytes(160U * mib, 2) != 0,
+		"the budgets of the test have no region");
+
+	arm64::JitPreparedSnapshot snapshot;
+	require(!snapshot.serves(256U * mib, 4) && !snapshot.serves(160U * mib, 2) &&
+			!snapshot.serves(0, 4),
+		"an unpublished snapshot served a budget");
+
+	snapshot.publish(region, 256U * mib, 4, per_executor);
+	require(snapshot.serves(256U * mib, 4),
+		"the published budget is not served");
+	require(!snapshot.serves(256U * mib, 3) && !snapshot.serves(256U * mib, 5) &&
+			!snapshot.serves(160U * mib, 4) &&
+			!snapshot.serves(256U * mib, 4, 32U * mib),
+		"another vCPU count, budget or private cap was served");
+	require(!snapshot.serves(0, 4) && !snapshot.serves(256U * mib, 0),
+		"an invalid budget was served");
+
+	/* A second publication is ignored: the value never changes. */
+	snapshot.publish(region * 2, 160U * mib, 2, per_executor);
+	require(snapshot.serves(256U * mib, 4) && !snapshot.serves(160U * mib, 2),
+		"a later publication changed the snapshot");
+
+	/* A region smaller than the budget needs serves nothing. */
+	arm64::JitPreparedSnapshot small;
+	small.publish(region - granule, 256U * mib, 4, per_executor);
+	require(!small.serves(256U * mib, 4), "a smaller region served a budget");
+}
+
 int main()
 {
 	try {
@@ -190,6 +227,7 @@ int main()
 		a_budget_is_publishable_until_another_is_published();
 		the_query_is_no_without_a_region_and_changes_nothing();
 		a_region_serves_the_budgets_it_holds_that_may_be_published();
+		a_snapshot_serves_nothing_until_both_are_in_place_and_never_changes();
 		std::puts("JIT memory preparation tests passed");
 		return EXIT_SUCCESS;
 	} catch (const std::exception &error) {

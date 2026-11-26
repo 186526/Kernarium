@@ -4,6 +4,7 @@
 #include "cpu/jit_memory_status.hpp"
 #include "jit_cache_geometry.hpp"
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 
@@ -35,9 +36,11 @@ using ::uml::cpu::JitMemoryStatus;
 }
 
 /* Whether prepare_jit_memory with the same arguments would answer ready
- * without asking a debugger: the region the process prepared holds the bytes
- * the budget needs, and the budget is the one published or none is. It reads
- * and changes nothing, so a caller may ask as often as it likes. */
+ * without asking a debugger: a preparation has finished, its region holds the
+ * bytes the budget needs, and the budget is the one it published. It reads
+ * and changes nothing and takes no lock, so any thread may ask as often as it
+ * likes; while a preparation is still under way it answers no, whatever the
+ * region or the budget alone say. */
 [[nodiscard]] bool jit_memory_prepared_for(std::size_t total_bytes,
 	unsigned executors,
 	std::size_t per_executor_bytes =
@@ -48,6 +51,38 @@ using ::uml::cpu::JitMemoryStatus;
 	unsigned executors,
 	std::size_t per_executor_bytes =
 		default_jit_cache_budget_per_executor) noexcept;
+
+/* What a finished preparation holds, as one value that never changes: the
+ * bytes of the region and the whole-process budget published with it. It is
+ * published once, when both are in place, so a reader that sees it sees them
+ * together; before it nothing is prepared, and the interval between the region
+ * and the budget being published is never seen. */
+class JitPreparedSnapshot final {
+public:
+	constexpr JitPreparedSnapshot() noexcept = default;
+
+	/* Publishes the value if none was published; a later call is ignored. */
+	void publish(std::size_t region_bytes, std::size_t total_bytes,
+		unsigned executors, std::size_t per_executor_bytes) noexcept;
+
+	/* Whether the published region holds what the budget needs and the budget
+	 * is the published one; false before anything is published. No lock. */
+	[[nodiscard]] bool serves(std::size_t total_bytes, unsigned executors,
+		std::size_t per_executor_bytes =
+			default_jit_cache_budget_per_executor) const noexcept;
+
+private:
+	struct Value final {
+		std::size_t region_bytes{};
+		std::size_t total_bytes{};
+		unsigned executors{};
+		std::size_t per_executor_bytes{};
+	};
+
+	std::atomic_flag claimed_{};
+	Value value_{};
+	std::atomic<bool> published_{false};
+};
 
 [[nodiscard]] bool jit_debugger_attached() noexcept;
 

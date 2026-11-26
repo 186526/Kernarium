@@ -600,9 +600,14 @@ JitMemoryStatus prepare_jit_memory(std::size_t guest_memory_bytes,
 bool jit_memory_prepared_for(std::size_t guest_memory_bytes,
 	unsigned executors, std::size_t per_executor_bytes) noexcept
 {
+	/* A question that changes nothing: the limit is read without the
+	 * diagnostic a malformed variable prints once. */
+	const auto budget = guest_memory::gadget_cache_budget(guest_memory_bytes,
+		static_cast<std::size_t>(
+			::uml::platform::quiet_process_memory_limit_bytes()),
+		executors);
 	return ::uml::cpu::jit_memory_prepared_for(
-		jit_cache_budget_for(guest_memory_bytes, executors), executors,
-		per_executor_bytes);
+		budget, executors, per_executor_bytes);
 }
 
 bool jit_debugger_attached() noexcept
