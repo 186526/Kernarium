@@ -10,6 +10,7 @@
  * guest is released) lets the next session in the process choose again. */
 #include "cpu/aot_selection.hpp"
 #include "cpu/arm64/aot/aot_runtime.hpp"
+#include "cpu/arm64/aot/aot_start_line.hpp"
 #include "cpu/arm64/gadgets/executor.hpp"
 #include "cpu/engine_factory.hpp"
 
@@ -17,11 +18,13 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <array>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <string_view>
 #include <vector>
 
 extern char **environ;
@@ -29,6 +32,7 @@ extern char **environ;
 namespace {
 
 namespace aot = uml::cpu::arm64::aot;
+namespace start_line = uml::cpu::arm64::aot::start_line;
 using uml::cpu::AotRelease;
 using uml::cpu::AotSelection;
 
@@ -65,7 +69,7 @@ AotRelease other_id()
 AotRelease other_system()
 {
 	auto release = same_release();
-	release.system_sha256[31] ^= 1U;
+	release.system_sha256[0] ^= 1U;
 	return release;
 }
 
@@ -74,6 +78,354 @@ AotRelease other_manifest()
 	auto release = same_release();
 	release.manifest_sha256[0] ^= 1U;
 	return release;
+}
+
+/* Whatever the process writes to stderr between construction and finish():
+ * a case runs in a process of its own, so the descriptor is the case's. */
+class StderrCapture final {
+public:
+	StderrCapture()
+	{
+		std::fflush(stderr);
+		file_ = std::tmpfile();
+		saved_ = ::dup(STDERR_FILENO);
+		if (file_ != nullptr && saved_ >= 0)
+			::dup2(::fileno(file_), STDERR_FILENO);
+	}
+
+	[[nodiscard]] std::string finish()
+	{
+		std::fflush(stderr);
+		if (saved_ >= 0) {
+			::dup2(saved_, STDERR_FILENO);
+			::close(saved_);
+			saved_ = -1;
+		}
+		std::string text;
+		if (file_ != nullptr) {
+			std::rewind(file_);
+			char buffer[512];
+			std::size_t count;
+			while ((count = std::fread(buffer, 1, sizeof(buffer), file_)) > 0)
+				text.append(buffer, count);
+			std::fclose(file_);
+			file_ = nullptr;
+		}
+		return text;
+	}
+
+private:
+	std::FILE *file_{};
+	int saved_{-1};
+};
+
+/* The first 12 hex digits of a digest, as the line shows it. */
+std::string hex12(const std::array<std::uint8_t, 32> &digest)
+{
+	static constexpr char digits[] = "0123456789abcdef";
+	std::string text;
+	for (std::size_t index = 0; index < 6; ++index) {
+		text.push_back(digits[digest[index] >> 4U]);
+		text.push_back(digits[digest[index] & 15U]);
+	}
+	return text;
+}
+
+std::string id_of(const AotRelease &release)
+{
+	return std::string{release.id};
+}
+
+std::size_t lines_in(const std::string &text)
+{
+	std::size_t count = 0;
+	for (const char character : text)
+		count += character == '\n';
+	return count;
+}
+
+const std::string refusal_tail =
+	"; the launch asked for it and does not start\n";
+
+/* A start says what it decided in one line, and each call to select() says
+ * it once: the blob that is entered names its release and size, and every
+ * blob that is present and not entered gives the reason. */
+int an_entered_blob_says_so(AotSelection selection)
+{
+	const auto release = same_release();
+	StderrCapture capture;
+	const bool kept = aot::select(selection, &release);
+	const auto text = capture.finish();
+	require(kept);
+	require(lines_in(text) == 1);
+	const std::string head = "Darwin AOT: entered release " +
+		id_of(release) + " (blob ";
+	require(text.starts_with(head));
+	require(text.ends_with(" libraries)\n"));
+	require(text.find('/') == std::string::npos);
+	return 0;
+}
+
+int the_blob_entered_automatically_says_so()
+{
+	return an_entered_blob_says_so(AotSelection::automatic);
+}
+
+int the_blob_entered_on_request_says_so()
+{
+	return an_entered_blob_says_so(AotSelection::on);
+}
+
+int the_launch_setting_off_says_so()
+{
+	const auto release = same_release();
+	StderrCapture capture;
+	require(aot::select(AotSelection::off, &release));
+	const auto text = capture.finish();
+	require(text ==
+		"Darwin AOT: not entered: turned off by the launch setting\n");
+	return 0;
+}
+
+int a_launch_that_turned_it_off_gives_its_reason()
+{
+	const auto release = same_release();
+	StderrCapture capture;
+	require(aot::select(AotSelection::off, &release,
+		"the JIT's cache budget leaves no room for it"));
+	const auto text = capture.finish();
+	require(text == "Darwin AOT: not entered: turned off for this launch: "
+			"the JIT's cache budget leaves no room for it\n");
+	return 0;
+}
+
+int the_environment_off_says_so()
+{
+	const auto release = same_release();
+	StderrCapture capture;
+	require(aot::select(AotSelection::automatic, &release));
+	const auto text = capture.finish();
+	require(text == "Darwin AOT: not entered: turned off by DARWIN_UML_AOT=0\n");
+	return 0;
+}
+
+/* A launch's own `on` beats the environment, and says it entered. */
+int the_environment_off_does_not_silence_a_launch_that_insists()
+{
+	const auto release = same_release();
+	StderrCapture capture;
+	require(aot::select(AotSelection::on, &release));
+	const auto text = capture.finish();
+	require(text.starts_with("Darwin AOT: entered release "));
+	require(lines_in(text) == 1);
+	return 0;
+}
+
+int a_launch_that_states_no_release_says_so()
+{
+	StderrCapture capture;
+	require(aot::select(AotSelection::automatic, nullptr));
+	const auto text = capture.finish();
+	require(text == "Darwin AOT: not entered: the launch states no release\n");
+	return 0;
+}
+
+int a_launch_that_insists_and_states_no_release_says_so()
+{
+	StderrCapture capture;
+	require(!aot::select(AotSelection::on, nullptr));
+	const auto text = capture.finish();
+	require(text == "Darwin AOT: not entered: the launch states no release" +
+			refusal_tail);
+	return 0;
+}
+
+/* Another ID, another manifest or another system partition: the line names
+ * the part that differs and no other, the digests to 12 hex digits. */
+template<AotRelease (*Release)(), int Part>
+std::string the_part_that_differs()
+{
+	const auto blob = same_release();
+	const auto booted = Release();
+	if (Part == 0)
+		return "release ID differs (blob " + id_of(blob) + ", booted " +
+			id_of(booted) + ")";
+	if (Part == 1)
+		return "manifest digest differs (blob " +
+			hex12(blob.manifest_sha256) + ", booted " +
+			hex12(booted.manifest_sha256) + ")";
+	return "system digest differs (blob " + hex12(blob.system_sha256) +
+		", booted " + hex12(booted.system_sha256) + ")";
+}
+
+template<AotRelease (*Release)(), int Part>
+int another_release_says_what_differs()
+{
+	const auto booted = Release();
+	StderrCapture capture;
+	require(aot::select(AotSelection::automatic, &booted));
+	const auto text = capture.finish();
+	const auto expected = "Darwin AOT: not entered: " +
+		the_part_that_differs<Release, Part>() + "\n";
+	require(text == expected);
+	return 0;
+}
+
+template<AotRelease (*Release)(), int Part>
+int a_launch_that_insists_on_another_release_says_so()
+{
+	const auto booted = Release();
+	StderrCapture capture;
+	require(!aot::select(AotSelection::on, &booted));
+	const auto text = capture.finish();
+	const auto expected = "Darwin AOT: not entered: " +
+		the_part_that_differs<Release, Part>() + refusal_tail;
+	require(text == expected);
+	return 0;
+}
+
+AotRelease nothing_is_the_same()
+{
+	auto release = same_release();
+	release.id = "another-release";
+	release.manifest_sha256[0] ^= 1U;
+	release.system_sha256[0] ^= 1U;
+	return release;
+}
+
+int every_part_that_differs_is_named()
+{
+	const auto booted = nothing_is_the_same();
+	const auto blob = same_release();
+	StderrCapture capture;
+	require(aot::select(AotSelection::automatic, &booted));
+	const auto text = capture.finish();
+	require(text == "Darwin AOT: not entered: release ID differs (blob " +
+			id_of(blob) + ", booted another-release); manifest digest "
+			"differs (blob " + hex12(blob.manifest_sha256) +
+			", booted " + hex12(booted.manifest_sha256) +
+			"); system digest differs (blob " + hex12(blob.system_sha256) +
+			", booted " + hex12(booted.system_sha256) + ")\n");
+	return 0;
+}
+
+/* A session that ran without the component keeps doing so, and the line of
+ * the start that meets it says so. */
+int a_session_that_runs_without_it_says_so()
+{
+	const auto release = same_release();
+	require(aot::select(AotSelection::automatic, nullptr));
+	StderrCapture capture;
+	require(aot::select(AotSelection::automatic, &release));
+	const auto text = capture.finish();
+	require(text ==
+		"Darwin AOT: not entered: this session already runs without it\n");
+	return 0;
+}
+
+int a_session_that_runs_without_it_refuses_a_launch_that_insists_and_says_so()
+{
+	const auto release = same_release();
+	require(aot::select(AotSelection::automatic, nullptr));
+	StderrCapture capture;
+	require(!aot::select(AotSelection::on, &release));
+	const auto text = capture.finish();
+	require(text == "Darwin AOT: not entered: this session already runs "
+			"without it" + refusal_tail);
+	return 0;
+}
+
+/* Each call to select() writes one line: a restart in the process decides
+ * again and says so once, never twice for one decision. */
+int each_start_writes_one_line()
+{
+	const auto release = same_release();
+	const auto other = other_manifest();
+	StderrCapture capture;
+	require(aot::select(AotSelection::automatic, &release));
+	require(aot::select(AotSelection::on, &release));
+	require(aot::select(AotSelection::automatic, &other));
+	require(!aot::select(AotSelection::on, &other));
+	require(aot::select(AotSelection::off, &release));
+	const auto text = capture.finish();
+	require(lines_in(text) == 5);
+	return 0;
+}
+
+int the_factory_says_it_too()
+{
+	const auto other = other_id();
+	StderrCapture capture;
+	require(uml::cpu::select_aot(AotSelection::automatic, &other));
+	const auto text = capture.finish();
+	require(lines_in(text) == 1);
+	require(text.starts_with("Darwin AOT: not entered: release ID differs"));
+	return 0;
+}
+
+/* The reasons that need a blob this program does not carry, stated as facts
+ * to the pieces the runtime's line is made of: a blob that is not valid is
+ * the first reason after the launch's and the environment's own words, and
+ * the line carries no path and no more than 12 digits of a digest. */
+std::string line_of(const start_line::Facts &facts, bool refused = false)
+{
+	start_line::Line line;
+	start_line::say_not_entered(line, facts, refused);
+	return std::string{line.view()};
+}
+
+int a_blob_that_is_not_valid_says_so()
+{
+	const auto booted = same_release();
+	start_line::Facts facts;
+	facts.valid = false;
+	facts.booted = &booted;
+	require(line_of(facts) ==
+		"Darwin AOT: not entered: the blob is not valid\n");
+	/* Before the release is looked at: a mismatch is not named. */
+	facts.selection = AotSelection::on;
+	require(line_of(facts, true) ==
+		"Darwin AOT: not entered: the blob is not valid" + refusal_tail);
+	/* The launch's and the environment's words come first. */
+	facts.selection = AotSelection::off;
+	require(line_of(facts) ==
+		"Darwin AOT: not entered: turned off by the launch setting\n");
+	facts.selection = AotSelection::automatic;
+	facts.environment_off = true;
+	require(line_of(facts) ==
+		"Darwin AOT: not entered: turned off by DARWIN_UML_AOT=0\n");
+	return 0;
+}
+
+int the_digests_are_shown_to_twelve_digits_and_the_id_is_cleaned()
+{
+	start_line::Facts facts;
+	facts.valid = true;
+	facts.blob.id = "blob-id";
+	facts.blob.manifest_sha256.fill(0xab);
+	facts.blob.system_sha256.fill(0xcd);
+	AotRelease booted;
+	booted.id = "Bad/Id";
+	booted.manifest_sha256.fill(0x12);
+	booted.system_sha256.fill(0x34);
+	facts.booted = &booted;
+	require(line_of(facts) ==
+		"Darwin AOT: not entered: release ID differs (blob blob-id, "
+		"booted ?ad??d); manifest digest differs (blob abababababab, "
+		"booted 121212121212); system digest differs (blob cdcdcdcdcdcd, "
+		"booted 343434343434)\n");
+	return 0;
+}
+
+int a_line_is_cut_before_it_overruns_and_keeps_its_end()
+{
+	start_line::Line line;
+	for (int index = 0; index < 400; ++index)
+		line.text("overrun ");
+	const auto text = line.view();
+	require(!text.empty() && text.back() == '\n');
+	require(text.size() <= 768);
+	return 0;
 }
 
 int the_blob_names_a_release()
@@ -604,6 +956,37 @@ const Case cases[]{
 	{"new_session_after_off_checks_other_manifest", nullptr,
 		a_new_session_after_an_off_start_still_checks_the_release<
 			other_manifest>},
+	{"line_entered_automatic", nullptr, the_blob_entered_automatically_says_so},
+	{"line_entered_on", nullptr, the_blob_entered_on_request_says_so},
+	{"line_launch_off", nullptr, the_launch_setting_off_says_so},
+	{"line_forced_off", nullptr, a_launch_that_turned_it_off_gives_its_reason},
+	{"line_environment_off", "0", the_environment_off_says_so},
+	{"line_environment_off_on_wins", "0",
+		the_environment_off_does_not_silence_a_launch_that_insists},
+	{"line_no_release", nullptr, a_launch_that_states_no_release_says_so},
+	{"line_no_release_on", nullptr,
+		a_launch_that_insists_and_states_no_release_says_so},
+	{"line_other_id", nullptr, another_release_says_what_differs<other_id, 0>},
+	{"line_other_manifest", nullptr,
+		another_release_says_what_differs<other_manifest, 1>},
+	{"line_other_system", nullptr,
+		another_release_says_what_differs<other_system, 2>},
+	{"line_other_id_on", nullptr,
+		a_launch_that_insists_on_another_release_says_so<other_id, 0>},
+	{"line_other_manifest_on", nullptr,
+		a_launch_that_insists_on_another_release_says_so<other_manifest, 1>},
+	{"line_other_system_on", nullptr,
+		a_launch_that_insists_on_another_release_says_so<other_system, 2>},
+	{"line_every_part", nullptr, every_part_that_differs_is_named},
+	{"line_session_off", nullptr, a_session_that_runs_without_it_says_so},
+	{"line_session_off_on", nullptr,
+		a_session_that_runs_without_it_refuses_a_launch_that_insists_and_says_so},
+	{"line_one_per_start", nullptr, each_start_writes_one_line},
+	{"line_factory", nullptr, the_factory_says_it_too},
+	{"line_not_valid", nullptr, a_blob_that_is_not_valid_says_so},
+	{"line_digests_and_id", nullptr,
+		the_digests_are_shown_to_twelve_digits_and_the_id_is_cleaned},
+	{"line_overrun", nullptr, a_line_is_cut_before_it_overruns_and_keeps_its_end},
 	{"factory_selects", nullptr, the_factory_selects_the_component},
 	{"factory_refuses_another_release", nullptr,
 		the_factory_refuses_a_release_the_blob_does_not_fit},

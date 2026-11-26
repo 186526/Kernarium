@@ -542,9 +542,10 @@ bool translation_cache_funds_aot(std::size_t total_bytes,
 		total_bytes, executors, per_executor_bytes);
 }
 
-bool select_aot(AotSelection selection, const AotRelease *release) noexcept
+bool select_aot(AotSelection selection, const AotRelease *release,
+	std::string_view forced_off) noexcept
 {
-	return ::uml::cpu::select_aot(selection, release);
+	return ::uml::cpu::select_aot(selection, release, forced_off);
 }
 
 void end_aot_session() noexcept

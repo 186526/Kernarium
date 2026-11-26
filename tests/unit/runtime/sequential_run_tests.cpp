@@ -1147,6 +1147,45 @@ void a_start_waits_for_the_session_before_it_to_end(bool earlier_on,
 	(void)close(world.control);
 }
 
+/* Whatever the process writes to stderr between construction and finish():
+ * the line a start writes about the component. */
+class StderrCapture final {
+public:
+	StderrCapture()
+	{
+		std::fflush(stderr);
+		file_ = std::tmpfile();
+		saved_ = ::dup(STDERR_FILENO);
+		if (file_ != nullptr && saved_ >= 0)
+			::dup2(::fileno(file_), STDERR_FILENO);
+	}
+
+	[[nodiscard]] std::string finish()
+	{
+		std::fflush(stderr);
+		if (saved_ >= 0) {
+			::dup2(saved_, STDERR_FILENO);
+			::close(saved_);
+			saved_ = -1;
+		}
+		std::string text;
+		if (file_ != nullptr) {
+			std::rewind(file_);
+			char buffer[512];
+			std::size_t count;
+			while ((count = std::fread(buffer, 1, sizeof(buffer), file_)) > 0)
+				text.append(buffer, count);
+			std::fclose(file_);
+			file_ = nullptr;
+		}
+		return text;
+	}
+
+private:
+	std::FILE *file_{};
+	int saved_{-1};
+};
+
 /* A start that takes its AOT choice and then fails before its guest runs
  * leaves the choice as it was: here the JIT cache budget is below the
  * minimum, which fails the start after the choice and before any guest. */
@@ -1194,9 +1233,14 @@ void a_budget_that_cannot_fund_the_component_refuses_it_on_request()
 	 * holds without one. It is read passively: enabled() decides an
 	 * undecided process (off), which the funded start below must not meet. */
 	const int before = uml::cpu::arm64::aot::choice();
-	require(uml_emulator_run(emulator.get(), 6, arguments, nullptr) ==
-		-UML_EMULATOR_UNSUPPORTED,
+	StderrCapture capture;
+	const int refused = uml_emulator_run(emulator.get(), 6, arguments, nullptr);
+	const std::string said = capture.finish();
+	require(refused == -UML_EMULATOR_UNSUPPORTED,
 		"a start that insists on the component with an unfunded budget ran");
+	require(said == "Darwin AOT: not entered: the JIT's cache budget leaves "
+		"no room for it; the launch asked for it and does not start\n",
+		"the refused start did not say why");
 	require(kernel_entries == 0, "a refused start entered its kernel");
 	require(uml::cpu::arm64::aot::choice() == before,
 		"a refused start changed the component's choice");
@@ -1219,11 +1263,21 @@ void a_budget_that_cannot_fund_the_component_is_the_jits_alone()
 	auto emulator = make_emulator(kernel);
 	const char *arguments[]{unfunded_jit[0], unfunded_jit[1], unfunded_jit[2],
 		unfunded_jit[3], matching.c_str()};
-	require(uml_emulator_run(emulator.get(), 5, arguments, nullptr) ==
-		kernel_booted, "the 64-vCPU default guest did not start with the JIT");
+	StderrCapture capture;
+	const int started = uml_emulator_run(emulator.get(), 5, arguments, nullptr);
+	const std::string said = capture.finish();
+	require(started == kernel_booted,
+		"the 64-vCPU default guest did not start with the JIT");
 	require(kernel_entries == 1, "the start did not enter its kernel");
 	require(!uml::cpu::arm64::aot::enabled(),
 		"an unfunded budget ran with the component");
+	/* The component's absence is stated with the launch's own reason, once. */
+	require(said.find("Darwin AOT: not entered: turned off for this launch: "
+			  "the JIT's cache budget leaves no room for it\n") !=
+			std::string::npos,
+		"the JIT-alone start did not say why the component is not entered");
+	require(said.find("Darwin AOT:") == said.rfind("Darwin AOT:"),
+		"the start wrote more than one line about the component");
 }
 
 /* The data-only engine charges nothing to a JIT budget: the same launch on the

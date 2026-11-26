@@ -732,17 +732,26 @@ public:
 			 * it cannot, the run is the JIT's alone, and a launch that
 			 * insists on the component does not start. */
 			auto aot = prepared.aot;
+			std::string_view forced_off;
 			if (runtime_.execution_engine() ==
 				    ::uml::runtime::ExecutionEngine::jit &&
 			    !::uml::runtime::translation_cache_funds_aot(
 				    prepared.jit_cache_budget, prepared.guest_cpus,
 				    prepared.jit_executor_cache_budget)) {
-				if (aot == ::uml::runtime::AotSelection::on)
+				if (aot == ::uml::runtime::AotSelection::on) {
+					std::fputs("Darwin AOT: not entered: the JIT's "
+						   "cache budget leaves no room for it; the "
+						   "launch asked for it and does not start\n",
+						stderr);
 					return -UML_EMULATOR_UNSUPPORTED;
+				}
 				aot = ::uml::runtime::AotSelection::off;
+				forced_off = "the JIT's cache budget leaves no room "
+					     "for it";
 			}
 			if (!::uml::runtime::select_aot(aot,
-				    prepared.aot_release_stated ? &release : nullptr))
+				    prepared.aot_release_stated ? &release : nullptr,
+				    forced_off))
 				return -UML_EMULATOR_UNSUPPORTED;
 		}
 		/* The settings the whole process keeps, published only once the run owns

@@ -744,11 +744,17 @@ TLB and `StaticGuestMemory::fetch`.
   image whose blob is stale, or a launch that states none (a Linux guest, a
   release with no identity, or a boot request with `android_aot_disabled`) runs
   without the component under `auto` and fails
-  UNSUPPORTED under `on`, and allocates no AOT state. Only a launcher that
-  attaches an Android release states the release; the Linux launcher refuses
-  `--aot-release=` on its command line. The tests of a build with
-  `UML_AOT_DIAGNOSTICS` select it without a stated release; a product has no
-  such entry.
+  UNSUPPORTED under `on`, and allocates no AOT state. Each start writes one
+  line to stderr that says which it was: `Darwin AOT: entered release <ID>
+  (blob <n> bytes, <n> libraries)`, or `Darwin AOT: not entered:` and the
+  reason (turned off by the launch or the environment, the blob not valid, no
+  release stated, the release ID, the manifest digest or the system digest
+  differing with the digests to 12 hex digits, or a session that already runs
+  without it); it holds public values only, in every configuration. Only a
+  launcher that attaches an Android release states the release; the Linux
+  launcher refuses `--aot-release=` on its command line. The tests of a build
+  with `UML_AOT_DIAGNOSTICS` select it without a stated release; a product has
+  no such entry.
 - JIT host: the series runs in `JitExecutor::run_block` after the single-step
   and trapped-FP checks and before the block lookup, for a guest outside an
   SME mode, and charges at most the JIT's own chain limit (4096 instructions)

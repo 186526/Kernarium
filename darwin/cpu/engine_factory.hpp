@@ -6,6 +6,7 @@
 #include "cpu/jit_memory_status.hpp"
 
 #include <cstddef>
+#include <string_view>
 
 namespace uml::cpu {
 
@@ -48,7 +49,7 @@ namespace uml::cpu {
  * environment says DARWIN_UML_AOT=0, and off for any other. A later run of
  * the process that the framework no longer fits is off, never a failure. */
 [[nodiscard]] bool select_aot(AotSelection selection,
-	const AotRelease *release) noexcept;
+	const AotRelease *release, std::string_view forced_off = {}) noexcept;
 
 /* The end of a session of the process: its guest was released after Android's
  * clean power-off, so the next run chooses afresh, as the first run of a

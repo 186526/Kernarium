@@ -1102,7 +1102,9 @@ blocker in every one of them.
   component and no tables; a restart in the process decides again, so a
   release the blob no longer fits runs on the engine; a session that ran
   without the component keeps it off until it ends, and the next session, in
-  the same process, chooses afresh, for the release it states), each case in a
+  the same process, chooses afresh, for the release it states), and each
+  start's one line says which it was and why (the cases state every reason,
+  the blob that is not valid included), each case in a
   process of its own; `runtime-release-reselects-aot` (a build with the
   component) boots the test kernel, powers it off, releases its guest, and
   checks that the next session can take the component;
@@ -1127,7 +1129,7 @@ blocker in every one of them.
   the JIT's alone), and `runtime-unfunded-budget-refuses-aot-on`,
   `runtime-unfunded-budget-is-jit-alone` and
   `runtime-gadgets-take-aot-whatever-the-jit-budget` hold the launch to the
-  same decision.
+  same decision, and the first two its line.
   `aot-archive-switch` (tooling) selects the accepted artifact for each Apple
   product on an installed fixture under both values of the descriptor's
   archive switch, and fails a module whose yes/no predicate is turned round.

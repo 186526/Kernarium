@@ -69,12 +69,14 @@ bool translation_cache_funds_aot(std::size_t total_bytes,
 		total_bytes, executors, per_executor_bytes);
 }
 
-bool select_aot(AotSelection selection, const AotRelease *release) noexcept
+bool select_aot(AotSelection selection, const AotRelease *release,
+	std::string_view forced_off) noexcept
 {
 #if UML_AOT
-	return arm64::aot::select(selection, release);
+	return arm64::aot::select(selection, release, forced_off);
 #else
 	(void)release;
+	(void)forced_off;
 	return selection != AotSelection::on;
 #endif
 }

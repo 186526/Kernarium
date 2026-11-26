@@ -6,6 +6,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <string_view>
 
 namespace uml::runtime {
 
@@ -46,7 +47,7 @@ inline constexpr unsigned maximum_guest_cpu_count = 64;
 using AotSelection = ::uml::cpu::AotSelection;
 using AotRelease = ::uml::cpu::AotRelease;
 [[nodiscard]] bool select_aot(AotSelection selection,
-	const AotRelease *release) noexcept;
+	const AotRelease *release, std::string_view forced_off = {}) noexcept;
 /* The end of a session of the process: its guest was released after a clean
  * power-off, so the next run's select_aot chooses afresh. */
 void end_aot_session() noexcept;
