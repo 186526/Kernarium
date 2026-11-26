@@ -9,11 +9,9 @@ import XCTest
 /// Settings, the same row and notes (the choice can change while Android runs).
 final class BackgroundSectionUITests: XCTestCase {
     private static let identifier = "home-background-menu"
-    private static let pauseNote = "Android pauses when you leave Andarium and carries on when you return."
-    private static let mediaNote =
-        "When an Android app is playing music, a podcast or other media, it keeps playing after you leave, with its controls on the Lock Screen and in Control Center. Games and other apps pause."
-    private static let pictureNote =
-        "Android keeps running in a small window over your other apps. It uses as much battery as it does in front. Close the window to pause it."
+    private static let pauseNote = "Android pauses while you are away."
+    private static let mediaNote = "Music and podcasts keep playing after you leave. Other apps pause."
+    private static let pictureNote = "Android keeps running in a small window. Close it to pause Android."
 
     override func setUp() {
         continueAfterFailure = false

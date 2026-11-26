@@ -50,17 +50,15 @@ enum BackgroundWords {
         switch mode {
         case .pause:
             return String(
-                localized: "Android pauses when you leave Andarium and carries on when you return.",
+                localized: "Android pauses while you are away.",
                 comment: "The note under Home's Background section while Pause Android is chosen.")
         case .media:
             return String(
-                localized:
-                    "When an Android app is playing music, a podcast or other media, it keeps playing after you leave, with its controls on the Lock Screen and in Control Center. Games and other apps pause.",
+                localized: "Music and podcasts keep playing after you leave. Other apps pause.",
                 comment: "The note under Home's Background section while Keep media playing is chosen.")
         case .pictureInPicture:
             return String(
-                localized:
-                    "Android keeps running in a small window over your other apps. It uses as much battery as it does in front. Close the window to pause it.",
+                localized: "Android keeps running in a small window. Close it to pause Android.",
                 comment: "The note under Home's Background section while Picture in Picture is chosen.")
         }
     }

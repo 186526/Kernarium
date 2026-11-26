@@ -2623,25 +2623,48 @@
         }
       }
     },
-    "Android keeps running in a small window over your other apps. It uses as much battery as it does in front. Close the window to pause it." : {
+    "Android keeps running in a small window. Close it to pause Android." : {
       "comment" : "The note under Home's Background section while Picture in Picture is chosen.",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Androidは、ほかのアプリの上の小さなウインドウで実行を続けます。前面にあるときと同じだけバッテリーを使います。ウインドウを閉じると一時停止します。"
+            "value" : "Androidは小さなウインドウで実行を続けます。閉じると一時停止します。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Android会在其他应用上方的小窗口中继续运行，耗电量与在前台运行时一样。关闭小窗口即可暂停。"
+            "value" : "Android在小窗口中继续运行。关闭即可暂停。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Android會在其他應用程式上方的小視窗中繼續執行，耗電量與在前景執行時一樣。關閉小視窗即可暫停。"
+            "value" : "Android在小視窗中繼續執行。關閉即可暫停。"
+          }
+        }
+      }
+    },
+    "Android pauses while you are away." : {
+      "comment" : "The note under Home's Background section while Pause Android is chosen.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "離れている間、Androidは一時停止します。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "离开期间Android会暂停。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "離開期間Android會暫停。"
           }
         }
       }
@@ -2688,29 +2711,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Android延伸至螢幕底邊，其狀態列維持在相機下方。"
-          }
-        }
-      }
-    },
-    "Android pauses when you leave Andarium and carries on when you return." : {
-      "comment" : "The note under Home's Background section while Pause Android is chosen.",
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Andariumを離れるとAndroidは一時停止し、戻ると再開します。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "离开Andarium时，Android会暂停，返回后继续运行。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "離開Andarium時，Android會暫停，返回後繼續執行。"
           }
         }
       }
@@ -7660,6 +7660,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "音樂和Podcast繼續播放"
+          }
+        }
+      }
+    },
+    "Music and podcasts keep playing after you leave. Other apps pause." : {
+      "comment" : "The note under Home's Background section while Keep media playing is chosen.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "離れたあとも音楽とポッドキャストは再生が続きます。ほかのアプリは一時停止します。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "离开后音乐和播客继续播放。其他应用会暂停。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "離開後音樂和Podcast繼續播放。其他應用程式會暫停。"
           }
         }
       }
@@ -15367,29 +15390,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "新功能"
-          }
-        }
-      }
-    },
-    "When an Android app is playing music, a podcast or other media, it keeps playing after you leave, with its controls on the Lock Screen and in Control Center. Games and other apps pause." : {
-      "comment" : "The note under Home's Background section while Keep media playing is chosen.",
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Androidアプリが音楽やポッドキャストなどのメディアを再生しているときは、離れたあとも再生が続き、ロック画面とコントロールセンターで操作できます。ゲームなどそのほかのアプリは一時停止します。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Android应用正在播放音乐、播客或其他媒体时，你离开后会继续播放，并可在锁定屏幕和控制中心中操控。游戏和其他应用会暂停。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Android應用程式正在播放音樂、Podcast或其他媒體時，你離開後會繼續播放，並可在鎖定畫面和控制中心中操控。遊戲和其他應用程式會暫停。"
           }
         }
       }
