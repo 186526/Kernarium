@@ -207,10 +207,26 @@ public final class BluetoothRadioGate: BluetoothRadio, BluetoothRadioEvents {
     public func radioPower(_ power: RadioPower) {
         counters.eventsWhileAway += policy.inFront ? 0 : 1
         iosPower = power
-        // The radio stops its own scan when it leaves `on`: it is started again when the bridge asks at `on`.
-        if power != .on { radioScanning = false }
+        // What the radio held ends when it leaves `on`, and the bridge forgets its own operations then and asks again
+        // at `on`: nothing of before stays here to be started, counted or ended later.
+        if power != .on { forgetTheBridgesWork() }
         reportPower()
     }
+
+    /// Forgets the scan (its wish, its retry and the radio's own scan, which stops with the power), the connects, the
+    /// links and the discoveries.
+    private func forgetTheBridgesWork() {
+        radioScanning = false
+        wantsScan = false
+        wantsDuplicates = false
+        scanRetryAt = nil
+        connects.removeAll()
+        connected.removeAll()
+        discoveries.removeAll()
+    }
+
+    /// How many operations the gate holds (for the tests).
+    var trackedOperations: Int { connects.count + discoveries.count }
 
     // MARK: The scan
 

@@ -278,6 +278,79 @@ struct BluetoothSessionPolicyTests {
         #expect(calls(rig, pending.key) == [.connect(pending.key)])
     }
 
+    /// What the gate keeps of the bridge's work (the scan wish, a retry, the connects, the links and the discoveries) is
+    /// forgotten when the radio leaves `on`: the bridge forgets its own operations then, and asks again at `on`.
+    @Test func theScanThatWasWantedBeforeABluetoothPowerLossIsNotStartedByALaterReturn() throws {
+        let rig = BridgeRig(gated: true)
+        let gate = try #require(rig.gate)
+        rig.scan(true)
+        #expect(scanStarts(rig) == 1)
+        gate.radioPower(.off)
+        rig.settle()
+        // The guest turns its scan off while the radio is off, and the radio comes back.
+        rig.scan(false)
+        gate.radioPower(.on)
+        rig.settle()
+        let before = scanStarts(rig)
+        gate.update(front: false)
+        rig.advance(milliseconds: 10_000)
+        gate.update(front: true)
+        rig.settle()
+        #expect(scanStarts(rig) == before)
+    }
+
+    @Test func fivePowerCyclesWithAPendingCreateLeaveNothingForTheAwayRuleToEnd() throws {
+        let rig = BridgeRig(gated: true)
+        let gate = try #require(rig.gate)
+        let (_, pending) = linkAndPending(rig)
+        rig.scan(true)
+        for _ in 0..<5 {
+            gate.radioPower(.off)
+            rig.settle()
+            gate.radioPower(.on)
+            rig.settle()
+            // What the gate holds is the bridge's current work only: the one pending connect.
+            #expect(gate.trackedOperations == 1)
+        }
+        rig.radio.clearCalls()
+        gate.update(front: false)
+        rig.advance(milliseconds: 181_000)
+        #expect(gate.ended)
+        #expect(gate.counters.connectsEndedByAwayRule == 1)
+        #expect(gate.counters.linksEndedByAwayRule == 0)
+        #expect(calls(rig, pending.key) == [.cancelConnect(pending.key)])
+        #expect(rig.bridge.counters.radioStale == 0)
+    }
+
+    @Test func aRetryAndTheWishesAreForgottenWhenThePowerLeavesOn() {
+        let clock = RigClock()
+        let radio = ScriptedRadio(clock: { clock.now })
+        let gate = BluetoothRadioGate(radio: radio, clock: { clock.now })
+        gate.radioPower(.on)
+        // Two starts in this second, then one that waits for the second to pass.
+        gate.setScanning(true, allowDuplicates: true)
+        gate.update(front: false)
+        gate.update(front: true)
+        gate.update(front: false)
+        gate.update(front: true)
+        gate.setScanning(true, allowDuplicates: false)
+        #expect(gate.nextDeadline != nil)
+        gate.radioPower(.off)
+        #expect(gate.nextDeadline == nil)
+        gate.connect(BridgeRig.key(1), RadioOperation(raw: 1))
+        gate.discover(BridgeRig.key(1), RadioOperation(raw: 2))
+        #expect(gate.trackedOperations == 2)
+        gate.radioPower(.unauthorized)
+        #expect(gate.trackedOperations == 0)
+        radio.clearCalls()
+        clock.now += 5 * second
+        gate.radioPower(.on)
+        gate.tick()
+        gate.update(front: false)
+        gate.update(front: true)
+        #expect(radio.calls.isEmpty)
+    }
+
     @Test func theGateNeverReportsUnknownOrTheSamePowerTwice() {
         let clock = RigClock()
         let radio = ScriptedRadio(clock: { clock.now })
