@@ -384,34 +384,44 @@ struct HighRefreshNote: View {
 
 // MARK: Capabilities
 
-/// What the guest may use of this device: the location, the microphone and the
-/// camera, which iOS asks about when they are turned on, and the haptics on a
-/// device that has them. The motion sensors are always the guest's where the device
-/// has them, so there is no row for them.
+/// What the guest may use of this device: the location, the microphone, the
+/// camera and, in a build that has it and for a release that names it,
+/// Bluetooth, which iOS asks about when they are turned on, and the haptics on
+/// a device that has them. The motion sensors are always the guest's where the
+/// device has them, so there is no row for them.
 struct CapabilitiesSection: View {
     @Environment(AppModel.self) private var model
 
     /// The rows, top to bottom; VoiceOver reads them in this order.
     enum Row: CaseIterable {
-        case location, microphone, camera, haptics
+        case location, microphone, camera, bluetooth, haptics
     }
 
     /// The rows a device shows: Haptics only where there is a Taptic Engine
-    /// to switch. An iPad, a Mac and the Simulator have none, and a switch
-    /// that could do nothing is not shown.
-    static func rows(hapticsAvailable: Bool) -> [Row] {
-        Row.allCases.filter { $0 != .haptics || hapticsAvailable }
+    /// to switch (an iPad, a Mac and the Simulator have none, and a switch
+    /// that could do nothing is not shown), and Bluetooth only where it is
+    /// offered (`AppModel.bluetoothOffered`).
+    static func rows(hapticsAvailable: Bool, bluetoothOffered: Bool) -> [Row] {
+        Row.allCases.filter { row in
+            switch row {
+            case .haptics: hapticsAvailable
+            case .bluetooth: bluetoothOffered
+            case .location, .microphone, .camera: true
+            }
+        }
     }
 
     var body: some View {
         if model.guest != nil {
             HomeSection(title: "Capabilities") {
-                ForEach(Array(Self.rows(hapticsAvailable: model.hapticsAvailable).enumerated()), id: \.element) { index, row in
+                let rows = Self.rows(hapticsAvailable: model.hapticsAvailable, bluetoothOffered: model.bluetoothOffered)
+                ForEach(Array(rows.enumerated()), id: \.element) { index, row in
                     if index > 0 { RowDivider() }
                     switch row {
                     case .location: LocationRow()
                     case .microphone: MicrophoneRow()
                     case .camera: CameraRow()
+                    case .bluetooth: BluetoothRow()
                     case .haptics: HapticsRow()
                     }
                 }
@@ -468,6 +478,36 @@ struct CameraRow: View {
             .accessibilityIdentifier("home-camera-switch")
         }
         .accessibilityHint(CameraWords.hint(for: access))
+    }
+}
+
+/// What the guest's Bluetooth Low Energy apps see: this device's radio, from
+/// the next start, for devices that need no pairing. The switch is read when
+/// the guest starts and never during a run, so it is on Home, which shows only
+/// while no guest runs. The Simulator has no radio: the switch is disabled with
+/// a note.
+struct BluetoothRow: View {
+    @Environment(AppModel.self) private var model
+
+    /// There is no Bluetooth glyph in SF Symbols; the antenna with waves
+    /// reads as a wireless radio.
+    static let symbol = "antenna.radiowaves.left.and.right"
+
+    var body: some View {
+        let access = model.bluetoothAccess
+        OptionRow(
+            title: BluetoothWords.title, symbol: Self.symbol,
+            detail: BluetoothWords.detail(for: access), dimmed: access.refuses
+        ) {
+            Toggle(BluetoothWords.title, isOn: Binding(
+                get: { model.bluetoothShownOn },
+                set: { model.setBluetooth($0) }
+            ))
+            .labelsHidden()
+            .disabled(!access.offered)
+            .accessibilityIdentifier("home-bluetooth-switch")
+        }
+        .accessibilityHint(BluetoothWords.hint(for: access))
     }
 }
 
@@ -602,6 +642,37 @@ struct CameraAccessAlert: ViewModifier {
 
 extension View {
     func cameraAccessAlert() -> some View { modifier(CameraAccessAlert()) }
+}
+
+/// When iOS refuses Bluetooth, or the device's settings restrict it, there is
+/// nothing to ask: say why, and offer Andarium's page in Settings where it has
+/// the way out.
+struct BluetoothAccessAlert: ViewModifier {
+    @Environment(AppModel.self) private var model
+
+    func body(content: Content) -> some View {
+        @Bindable var model = model
+        let words = BluetoothWords.alert(for: model.bluetoothAccess)
+        content.alert(
+            words?.title ?? "", isPresented: Binding(
+                get: { model.permissionPrompt == .bluetooth && words != nil },
+                set: { if !$0, model.permissionPrompt == .bluetooth { model.permissionPrompt = nil } }
+            )
+        ) {
+            if words?.offersSettings == true {
+                Button("Open Settings") { model.openBluetoothSettings() }
+                Button("Not now", role: .cancel) {}
+            } else {
+                Button("OK", role: .cancel) {}
+            }
+        } message: {
+            Text((words?.message ?? "").keepingTogether)
+        }
+    }
+}
+
+extension View {
+    func bluetoothAccessAlert() -> some View { modifier(BluetoothAccessAlert()) }
 }
 
 // MARK: Performance

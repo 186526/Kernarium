@@ -3,6 +3,7 @@ import AndariumCore
 import AndariumCoreTestSupport
 import Foundation
 import Testing
+import UIKit
 @testable import Andarium
 
 /// iOS's Bluetooth permission as a test plays it: the access the system reports, and the question it asks the person,
@@ -242,5 +243,131 @@ struct BluetoothFlowTests {
         s.system.answer(.denied)
         #expect(s.model.guest?.camera == true && s.model.guest?.location == true)
         #expect(s.model.cameraAccess == .unavailable && s.model.permissionPrompt == nil)
+    }
+}
+
+/// The words of the Bluetooth setting, as the owner approved them, and where each shows.
+@MainActor
+struct BluetoothWordsTests {
+    private let all: [BluetoothAccess] = [.unavailable, .notDetermined, .restricted, .denied, .allowed]
+
+    @Test func theRowIsTitledBluetoothAndTheNoteMentionsPairing() {
+        #expect(BluetoothWords.title == "Bluetooth")
+        #expect(BluetoothWords.note == "Only Bluetooth Low Energy devices that don\u{2019}t need pairing.")
+    }
+
+    @Test func theNoteIsTheLineWhileTheSwitchCanBeUsedAndTheReasonOtherwise() {
+        #expect(BluetoothWords.detail(for: .notDetermined) == BluetoothWords.note)
+        #expect(BluetoothWords.detail(for: .allowed) == BluetoothWords.note)
+        #expect(BluetoothWords.detail(for: .denied) == "Not allowed in Settings")
+        #expect(BluetoothWords.detail(for: .restricted) == "Restricted on this device")
+        #expect(BluetoothWords.detail(for: .unavailable) == "This device has no Bluetooth to share.")
+    }
+
+    @Test func theNotesForRefusedAccessAreTheOnesTheOtherRowsUse() {
+        #expect(BluetoothWords.denied == CameraWords.denied && BluetoothWords.denied == CapabilityWords.microphoneDenied)
+        #expect(BluetoothWords.restricted == CameraWords.restricted)
+    }
+
+    @Test func onlyAnExplainingSwitchHasAHint() {
+        #expect(
+            BluetoothWords.hint(for: .denied)
+                == "Andarium is not allowed to use Bluetooth. Turning this on offers to open Settings.")
+        #expect(
+            BluetoothWords.hint(for: .restricted)
+                == "Bluetooth is restricted on this device. Turning this on explains why.")
+        for access in all where access != .denied && access != .restricted {
+            #expect(BluetoothWords.hint(for: access) == "", "\(access)")
+        }
+    }
+
+    @Test func aRefusalIsExplainedWithAWayToSettings() {
+        let alert = BluetoothWords.alert(for: .denied)
+        #expect(alert?.title == "Allow Bluetooth access")
+        #expect(
+            alert?.message
+                == "iOS is not allowing Andarium to use Bluetooth. Turn on Bluetooth for Andarium in Settings, then come back to use it."
+        )
+        #expect(alert?.offersSettings == true)
+    }
+
+    @Test func aRestrictionIsExplainedAndNeverOffersSettings() {
+        let alert = BluetoothWords.alert(for: .restricted)
+        #expect(alert?.title == "Bluetooth is restricted")
+        #expect(
+            alert?.message
+                == "This device\u{2019}s settings, such as Screen Time or a profile, do not let apps use Bluetooth, so Andarium cannot share it."
+        )
+        #expect(alert?.offersSettings == false)
+    }
+
+    @Test func noOtherAccessHasAnAlert() {
+        for access in all where access != .denied && access != .restricted {
+            #expect(BluetoothWords.alert(for: access) == nil, "\(access)")
+        }
+    }
+
+    @Test func noApostropheInTheWordsIsAnASCIIOne() {
+        let texts = [BluetoothWords.note] + all.compactMap { BluetoothWords.alert(for: $0)?.message }
+        for text in texts { #expect(!text.contains("'"), "\(text)") }
+    }
+
+    @Test func theSymbolExistsOnTheOSFloor() {
+        #expect(UIImage(systemName: BluetoothRow.symbol) != nil)
+    }
+}
+
+/// Where the row is offered: a build that has Bluetooth and a release that names it, and only there.
+@MainActor
+struct BluetoothOfferTests {
+    @Test func theRowIsOfferedOnlyWhereTheBuildHasItAndTheReleaseNamesIt() {
+        for compiledIn in [false, true] {
+            for names in [false, true] {
+                #expect(
+                    BluetoothFeature.offered(byRelease: names, compiledIn: compiledIn) == (compiledIn && names),
+                    "build \(compiledIn), release \(names)")
+            }
+        }
+    }
+
+    @Test func aBuildWithTheConditionHasTheFeature() {
+        #if ANDARIUM_BLUETOOTH
+        #expect(BluetoothFeature.compiledIn)
+        #else
+        #expect(!BluetoothFeature.compiledIn)
+        #endif
+        #expect(BluetoothFeature.offered(byRelease: true) == BluetoothFeature.compiledIn)
+        #expect(!BluetoothFeature.offered(byRelease: false))
+    }
+
+    @Test func theRowsAreLocationMicrophoneCameraBluetoothHapticsAndBluetoothIsAbsentUnlessOffered() {
+        #expect(
+            CapabilitiesSection.rows(hapticsAvailable: true, bluetoothOffered: true)
+                == [.location, .microphone, .camera, .bluetooth, .haptics])
+        #expect(
+            CapabilitiesSection.rows(hapticsAvailable: true, bluetoothOffered: false)
+                == [.location, .microphone, .camera, .haptics])
+        #expect(
+            CapabilitiesSection.rows(hapticsAvailable: false, bluetoothOffered: true)
+                == [.location, .microphone, .camera, .bluetooth])
+        #expect(
+            CapabilitiesSection.rows(hapticsAvailable: false, bluetoothOffered: BluetoothFeature.offered(byRelease: false))
+                == [.location, .microphone, .camera])
+        #expect(
+            CapabilitiesSection.rows(
+                hapticsAvailable: false, bluetoothOffered: BluetoothFeature.offered(byRelease: true, compiledIn: false))
+                == [.location, .microphone, .camera])
+    }
+
+    @Test func aNewModelOffersNothing() {
+        let model = AppModel(
+            guest: nil,
+            host: HostDevice(
+                name: "iPad", processorCount: 6, memory: MemoryPolicy(maximumsMiB: [4096]),
+                freeStorageBytes: 40_000_000_000),
+            system: SystemInfo(
+                version: "17", release: "r2", kernel: "Linux 6.18", architecture: "arm64, 4 KiB pages", appVersion: "1"),
+            capabilities: .device, createRequirementBytes: 1)
+        #expect(!model.bluetoothOffered && model.bluetoothAccess == .unavailable)
     }
 }

@@ -17,6 +17,15 @@ enum BluetoothFeature {
     }()
 }
 
+extension BluetoothFeature {
+    /// Whether Home offers the Bluetooth switch: the build has Bluetooth and
+    /// the Android release this copy carries names it
+    /// (`ReleaseBootOptions.bluetooth`).
+    static func offered(byRelease releaseNamesIt: Bool, compiledIn: Bool = BluetoothFeature.compiledIn) -> Bool {
+        compiledIn && releaseNamesIt
+    }
+}
+
 /// What the system says about Andarium's use of the device's Bluetooth, and the
 /// one call that can ask. The device application reads iOS; a test gives its
 /// own.
@@ -58,5 +67,74 @@ final class BluetoothController {
     /// reads it.
     func refresh() {
         model?.bluetoothAccessChanged(source.access)
+    }
+}
+
+/// The words of the Bluetooth setting: the row's note, its alerts and the hints
+/// VoiceOver adds. They are one place so the text can change without touching
+/// the logic.
+enum BluetoothWords {
+    static let title = String(localized: "Bluetooth")
+    /// The line under Bluetooth while it can be used, on or off.
+    static let note = String(localized: "Only Bluetooth Low Energy devices that don\u{2019}t need pairing.")
+    static let denied = String(localized: "Not allowed in Settings")
+    static let restricted = String(localized: "Restricted on this device")
+    static let unavailable = String(localized: "This device has no Bluetooth to share.")
+
+    /// The line under Bluetooth: what it shares while it can be used, and why
+    /// it cannot be used otherwise.
+    static func detail(for access: BluetoothAccess) -> String {
+        switch access {
+        case .notDetermined, .allowed: note
+        case .denied: denied
+        case .restricted: restricted
+        case .unavailable: unavailable
+        }
+    }
+
+    /// What VoiceOver adds to the row: only where the switch will explain
+    /// instead of turning on.
+    static func hint(for access: BluetoothAccess) -> String {
+        switch access {
+        case .denied:
+            String(localized: "Andarium is not allowed to use Bluetooth. Turning this on offers to open Settings.")
+        case .restricted:
+            String(localized: "Bluetooth is restricted on this device. Turning this on explains why.")
+        case .unavailable, .notDetermined, .allowed:
+            ""
+        }
+    }
+
+    /// An alert about Bluetooth: its title and message, and whether Settings
+    /// has the way out.
+    struct Alert: Equatable {
+        var title: String
+        var message: String
+        var offersSettings: Bool
+    }
+
+    /// The alert for turning Bluetooth on while iOS refuses it; nil for any
+    /// other access.
+    static func alert(for access: BluetoothAccess) -> Alert? {
+        switch access {
+        case .denied:
+            Alert(
+                title: String(localized: "Allow Bluetooth access"),
+                message: String(
+                    localized:
+                        "iOS is not allowing Andarium to use Bluetooth. Turn on Bluetooth for Andarium in Settings, then come back to use it."
+                ),
+                offersSettings: true)
+        case .restricted:
+            Alert(
+                title: String(localized: "Bluetooth is restricted"),
+                message: String(
+                    localized:
+                        "This device\u{2019}s settings, such as Screen Time or a profile, do not let apps use Bluetooth, so Andarium cannot share it."
+                ),
+                offersSettings: false)
+        case .unavailable, .notDetermined, .allowed:
+            nil
+        }
     }
 }

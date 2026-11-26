@@ -93,6 +93,7 @@ struct HomeView: View {
         .microphoneAccessAlert()
         .locationAccessAlert()
         .cameraAccessAlert()
+        .bluetoothAccessAlert()
         .rootWarningAlert()
         .rootSafeStartAlert()
         .alert("Erase virtual machine?", isPresented: $model.confirmingErase) {
