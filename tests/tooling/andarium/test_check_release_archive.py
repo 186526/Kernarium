@@ -19,6 +19,7 @@ __import__("sys").dont_write_bytecode = True
 
 import plistlib
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -234,6 +235,7 @@ TEST_SUPPORT_SYMBOL = "int _s23AndariumCoreTestSupport13GamepadScriptV7controlle
 # keeps it.
 SIMULATOR_SETTING = 'const char *fixture(void) { return "KERNARIUM_AUDIO_OUTPUT"; }\n'
 SDK = ["xcrun", "--sdk", "iphoneos", "clang", "-target", "arm64-apple-ios27.0"]
+SDK_ARM64E = ["xcrun", "--sdk", "iphoneos", "clang", "-target", "arm64e-apple-ios27.0"]
 
 
 def tool(command: list[str], cwd: Path | None = None) -> None:
@@ -536,6 +538,129 @@ class SimulatorOnlySettings(Libraries):
         carrier = self.build("carrier-setting", CLEAN, "-Wl,-sectcreate,__TEXT,__uml_elf," + str(guest))
         self.assertIn(b"KERNARIUM_AUDIO_OUTPUT", carrier.read_bytes())
         self.passes(self.bundle(self.build("clean", CLEAN), framework=carrier))
+
+
+class UniversalBinaries(Libraries):
+    """A universal binary is read one architecture at a time, in either layout, and what the check
+    cannot read is refused by name."""
+
+    MARKER = b"KERNARIUM_AUDIO_OUTPUT"
+
+    @classmethod
+    def thin(cls, name: str, arch: str, guest: bool = False, marked: bool = False) -> Path:
+        """A library for `arch` that names the setting in its host code (`marked`), or only in the guest
+        section the runtime carries its kernel in (`guest`), or nowhere."""
+        output = cls.libraries / f"lib{name}-{arch}.dylib"
+        if not output.exists():
+            source = cls.libraries / f"{name}-{arch}.c"
+            source.write_text(SIMULATOR_SETTING if marked else CLEAN, encoding="utf-8")
+            extra = []
+            if guest:
+                section = cls.libraries / f"{name}-{arch}.guest"
+                section.write_bytes(b"\0UML_ROOTFS\0" + cls.MARKER + b"\0")
+                extra = ["-Wl,-sectcreate,__TEXT,__uml_elf," + str(section)]
+            tool([*(SDK_ARM64E if arch == "arm64e" else SDK), "-dynamiclib", str(source), "-o", str(output),
+                  f"-Wl,-install_name,@rpath/{output.name}", *extra])
+        return output
+
+    @classmethod
+    def universal(cls, name: str, first: Path, second: Path, wide: bool = False) -> Path:
+        output = cls.libraries / f"lib{name}.dylib"
+        if not output.exists():
+            tool(["xcrun", "lipo", "-create", *(["-fat64"] if wide else []), str(first), str(second),
+                  "-output", str(output)])
+        return output
+
+    @staticmethod
+    def architectures(path: Path) -> list[tuple[int, int]]:
+        """The (offset, size) of each architecture of a universal file, read from its header."""
+        data = path.read_bytes()
+        wide = struct.unpack_from(">I", data, 0)[0] == 0xCAFEBABF
+        count = struct.unpack_from(">I", data, 4)[0]
+        found = []
+        for index in range(count):
+            if wide:
+                _cpu, _sub, offset, size, _align, _reserved = struct.unpack_from(">IIQQII", data, 8 + 32 * index)
+            else:
+                _cpu, _sub, offset, size, _align = struct.unpack_from(">IIIII", data, 8 + 20 * index)
+            found.append((offset, size))
+        return found
+
+    def in_second_architecture_only(self, path: Path) -> None:
+        """The marker is in the file, and every copy of it is in the second architecture."""
+        data = path.read_bytes()
+        (_, _), (offset, size) = self.architectures(path)
+        found = [at for at in range(len(data)) if data.startswith(self.MARKER, at)]
+        self.assertTrue(found and all(offset <= at < offset + size for at in found), (found, offset, size))
+
+    def test_the_name_in_the_host_code_of_the_second_architecture_is_refused_in_either_layout(self) -> None:
+        clean, marked = self.thin("clean", "arm64"), self.thin("marked", "arm64e", marked=True)
+        for wide in (False, True):
+            universal = self.universal(f"host-{wide}", clean, marked, wide)
+            self.in_second_architecture_only(universal)
+            with self.subTest(wide=wide):
+                self.refuses(self.bundle(universal), "Andarium: carries KERNARIUM_AUDIO_OUTPUT")
+                self.refuses(self.bundle(self.build("clean", CLEAN), framework=universal),
+                             "Runtime.framework/Runtime: carries KERNARIUM_AUDIO_OUTPUT")
+
+    def test_the_name_only_in_a_guest_section_of_the_second_architecture_is_not_the_hosts(self) -> None:
+        clean, guest = self.thin("clean", "arm64"), self.thin("guest", "arm64e", guest=True)
+        for wide in (False, True):
+            universal = self.universal(f"guest-{wide}", clean, guest, wide)
+            self.in_second_architecture_only(universal)
+            with self.subTest(wide=wide):
+                self.passes(self.bundle(universal))
+                self.passes(self.bundle(self.build("clean", CLEAN), framework=universal))
+
+    def test_the_name_in_the_first_architecture_is_read_as_before(self) -> None:
+        clean, marked = self.thin("clean", "arm64e"), self.thin("marked", "arm64", marked=True)
+        guest = self.thin("guest", "arm64", guest=True)
+        for wide in (False, True):
+            with self.subTest(wide=wide):
+                self.refuses(self.bundle(self.universal(f"first-host-{wide}", marked, clean, wide)),
+                             "Andarium: carries KERNARIUM_AUDIO_OUTPUT")
+                self.passes(self.bundle(self.universal(f"first-guest-{wide}", guest, clean, wide)))
+
+    def test_a_clean_universal_binary_passes_in_either_layout(self) -> None:
+        clean, other = self.thin("clean", "arm64"), self.thin("clean", "arm64e")
+        for wide in (False, True):
+            with self.subTest(wide=wide):
+                self.passes(self.bundle(self.universal(f"clean-{wide}", clean, other, wide)))
+
+    def test_a_container_the_check_does_not_read_is_refused_by_name(self) -> None:
+        thin = self.thin("clean", "arm64").read_bytes()
+        pad = bytes(64)
+
+        def one(cpu: int, offset: int, size: int, body: bytes) -> bytes:
+            """A universal file of one architecture that the table says is at `offset`."""
+            return struct.pack(">IIIIIII", 0xCAFEBABE, 1, cpu, 0, offset, size, 14).ljust(offset, b"\0") + body
+
+        wrong = {
+            "a static library archive": b"!<arch>\n" + pad,
+            "a 32-bit Mach-O": bytes.fromhex("cefaedfe") + pad,
+            "a 32-bit Mach-O of the other byte order": bytes.fromhex("feedface") + pad,
+            "a 64-bit Mach-O of the other byte order": bytes.fromhex("feedfacf") + pad,
+            "a universal binary of the other byte order": bytes.fromhex("bebafeca") + pad,
+            "a 64-bit universal binary of the other byte order": bytes.fromhex("bfbafeca") + pad,
+            "a universal binary of 0 architectures": struct.pack(">II", 0xCAFEBABE, 0) + pad,
+            "a universal binary of 17 architectures": struct.pack(">II", 0xCAFEBABE, 17) + pad * 20,
+            "a universal binary whose architecture table is cut short": struct.pack(">II", 0xCAFEBABF, 2) + bytes(40),
+            "a universal binary whose architecture 0 lies outside the file": one(0x0100000C, 4096, len(thin), pad),
+            "a universal binary whose architecture 0 is not a 64-bit Mach-O": one(0x0100000C, 128, 64, bytes(64)),
+            "a universal binary with no arm64 architecture": one(0x01000007, 128, len(thin), thin),
+        }
+        for index, (name, content) in enumerate(wrong.items()):
+            broken = self.libraries / f"broken-{index}.bin"
+            broken.write_bytes(content)
+            with self.subTest(name):
+                self.refuses(self.bundle(broken), f"Andarium: is {name}, which this check does not read")
+                self.refuses(self.bundle(self.build("clean", CLEAN), framework=broken),
+                             f"Runtime.framework/Runtime: is {name}, which this check does not read")
+
+    def test_a_file_that_is_no_mach_o_at_all_is_left_to_the_other_checks(self) -> None:
+        text = self.libraries / "script.sh"
+        text.write_bytes(b"#!/bin/sh\nexit 0\n")
+        self.passes(self.bundle(text))
 
 
 if __name__ == "__main__":
