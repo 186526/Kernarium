@@ -371,3 +371,55 @@ struct BluetoothOfferTests {
         #expect(!model.bluetoothOffered && model.bluetoothAccess == .unavailable)
     }
 }
+
+#if FEEDBACK_MAIL
+/// The mail's information block says what the model holds of Bluetooth, and nothing where nothing is offered.
+@MainActor
+struct BluetoothFeedbackInformationTests {
+    private func model(guest: Bool = true) -> AppModel {
+        let host = HostDevice(
+            name: "iPad", processorCount: 6, memory: MemoryPolicy(maximumsMiB: [4096]), freeStorageBytes: 40_000_000_000)
+        return AppModel(
+            guest: guest ? Guest.fresh(on: host) : nil, host: host,
+            system: SystemInfo(
+                version: "17", release: "r2", kernel: "Linux 6.18", architecture: "arm64, 4 KiB pages", appVersion: "1"),
+            capabilities: .device, createRequirementBytes: 1)
+    }
+
+    private func bluetoothLine(_ model: AppModel) -> String? {
+        model.feedbackInformation().lines.first { $0.hasPrefix("Bluetooth") }
+    }
+
+    @Test func aBuildAndReleaseThatOfferBluetoothSayWhereItStands() {
+        let model = model()
+        model.bluetoothOffered = true
+        model.bluetoothAccess = .notDetermined
+        #expect(bluetoothLine(model) == "Bluetooth: off")
+        model.guest?.bluetooth = true
+        #expect(bluetoothLine(model) == "Bluetooth: on, iOS access not asked")
+        model.bluetoothAccess = .allowed
+        #expect(bluetoothLine(model) == "Bluetooth: on, iOS access allowed")
+        #expect(model.feedbackInformation().lines.last == "Bluetooth: on, iOS access allowed")
+        model.bluetoothAccess = .denied
+        #expect(bluetoothLine(model) == "Bluetooth: on, iOS access not allowed")
+        model.bluetoothAccess = .restricted
+        #expect(bluetoothLine(model) == "Bluetooth: on, iOS access restricted")
+    }
+
+    @Test func thereIsNoLineWhereBluetoothIsNotOffered() {
+        let model = model()
+        model.bluetoothAccess = .allowed
+        model.guest?.bluetooth = true
+        // The build or the release does not offer it.
+        #expect(!model.bluetoothOffered && bluetoothLine(model) == nil)
+        // The Simulator has none to say anything of, and before a virtual machine there is no choice.
+        model.bluetoothOffered = true
+        model.bluetoothAccess = .unavailable
+        #expect(bluetoothLine(model) == nil)
+        let without = self.model(guest: false)
+        without.bluetoothOffered = true
+        without.bluetoothAccess = .allowed
+        #expect(bluetoothLine(without) == nil)
+    }
+}
+#endif
