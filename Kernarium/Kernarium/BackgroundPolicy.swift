@@ -24,12 +24,10 @@ enum BackgroundMode: String, CaseIterable, Identifiable {
     var explanation: String {
         switch self {
         case .off:
-            "The guest is paused while Kernarium is in the background and " +
-                "continues when you return."
+            "The guest pauses while you are away."
         case .pictureInPicture:
-            "The guest keeps running while its display shows in a small " +
-                "floating window. Close the window to pause the guest. This " +
-                "uses the battery as the guest does in the foreground."
+            "The guest keeps running in a small window. Close it to " +
+                "pause the guest."
         }
     }
 }

@@ -373,16 +373,16 @@ struct GuestRunEnd: Equatable {
     var message: String {
         let relaunch = "Relaunch Kernarium to start it again."
         if hostRefusedMemory {
-            let cause = "This device could not give the virtual machine the " +
-                "memory it asked for. "
+            let cause = "This device couldn\u{2019}t give it the memory it " +
+                "asked for. "
             return canLowerMemory
-                ? cause + "Choose a smaller size in Emulator settings. " + relaunch
+                ? cause + "Choose a smaller size in Emulator settings, then " +
+                    "relaunch Kernarium."
                 : cause + relaunch
         }
         if restartedInALoop {
-            return "The guest restarted itself again and again within " +
-                "seconds of booting, so Kernarium stopped booting it. " +
-                relaunch
+            return "Kernarium stopped booting it. Relaunch Kernarium to try " +
+                "again."
         }
         return shutDown
             ? relaunch
@@ -517,12 +517,11 @@ struct GPUBudgetWarning: Equatable {
     var title: String { "Memory may run short" }
 
     var message: String {
-        "The system lets Kernarium use \(limitMiB) MiB. After the guest's " +
-            "\(guestMemoryMiB) MiB and what the emulator keeps beside it, " +
-            "\(availableMiB) MiB are left for graphics, and graphics are " +
-            "given \(floorMiB) MiB at least. The guest starts anyway, and " +
-            "the system is likely to end Kernarium. Giving the guest less " +
-            "memory in Emulator settings avoids it."
+        "iOS lets Kernarium use \(limitMiB) MiB. After the guest\u{2019}s " +
+            "\(guestMemoryMiB) MiB and the emulator, only \(availableMiB) " +
+            "MiB is left for graphics, which take at least \(floorMiB) MiB, " +
+            "so iOS may end Kernarium. Give the guest less memory in " +
+            "Emulator settings."
     }
 
     var systemName: String { "exclamationmark.triangle" }
