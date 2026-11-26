@@ -7,6 +7,7 @@ import AndariumCoreTestSupport
 
 /// Paths on which a value from the radio or a table at its bound used to trap the host. Each runs in a child
 /// process so that a regression fails the test and not the whole run.
+@Suite(.exitTestsGuarded)
 struct BluetoothBridgeTrapTests {
     @Test func anAdvertisementAtCapacityEvictsWhileAWantedAddressIsPinnedWithoutOverlappingAccess() async {
         await #expect(processExitsWith: .success) {
