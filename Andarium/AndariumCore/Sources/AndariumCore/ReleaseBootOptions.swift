@@ -13,14 +13,21 @@ public struct ReleaseBootOptions: Equatable, Sendable {
     /// "Start in safe mode" only then.
     public var safeMode: Bool
 
-    /// The manifest's name for `safeMode`.
+    /// The release carries the guest's Bluetooth Low Energy support
+    /// (`androidboot.kernarium.bluetooth=1` starts it): the application offers
+    /// the Bluetooth switch only then.
+    public var bluetooth: Bool
+
+    /// The manifest's names for `safeMode` and `bluetooth`.
     public static let safeModeName = "safe_mode"
+    public static let bluetoothName = "bluetooth"
 
     /// The most names a list holds.
     static let limit = 8
 
-    public init(safeMode: Bool = false) {
+    public init(safeMode: Bool = false, bluetooth: Bool = false) {
         self.safeMode = safeMode
+        self.bluetooth = bluetooth
     }
 
     /// The options the manifest's `android.boot_options` names. A name this
@@ -43,6 +50,6 @@ public struct ReleaseBootOptions: Equatable, Sendable {
                 return
             }
         }
-        self.init(safeMode: seen.contains(Self.safeModeName))
+        self.init(safeMode: seen.contains(Self.safeModeName), bluetooth: seen.contains(Self.bluetoothName))
     }
 }

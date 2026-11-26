@@ -19,23 +19,32 @@ public struct GuestIdentifiers: Equatable, Sendable {
     /// The names of the time zone the guest was given: the one it booted with,
     /// and the one the host is in now.
     public var timeZones: [String]
-    /// The salt the Bluetooth controller derives its peers' addresses from, as
-    /// the Bluetooth file spells it. It is the host's alone: the guest never has
-    /// it, so no text of the guest's should; it is here only to be taken out of
-    /// a text wherever it stands.
-    public var bluetoothSalt: String?
+    /// The salts the Bluetooth controller derives its peers' addresses from, as
+    /// the Bluetooth file spells them (and the run's own, when the run's
+    /// controller has values of its own): more than one when they differ. They
+    /// are the host's alone: the guest never has one, so no text of the guest's
+    /// should; they are here only to be taken out of a text wherever they stand.
+    public var bluetoothSalts: [String]
+    /// The first of them.
+    public var bluetoothSalt: String? {
+        get { bluetoothSalts.first }
+        set {
+            guard let newValue else { return bluetoothSalts.removeAll() }
+            if bluetoothSalts.isEmpty { bluetoothSalts = [newValue] } else { bluetoothSalts[0] = newValue }
+        }
+    }
 
     public static let none = GuestIdentifiers()
 
     public init(
         serial: String? = nil, adbKey: String? = nil, hardwareAddresses: [[UInt8]] = [], timeZones: [String] = [],
-        bluetoothSalt: String? = nil
+        bluetoothSalt: String? = nil, bluetoothSalts: [String] = []
     ) {
         self.serial = serial
         self.adbKey = adbKey
         self.hardwareAddresses = hardwareAddresses
         self.timeZones = timeZones
-        self.bluetoothSalt = bluetoothSalt
+        self.bluetoothSalts = bluetoothSalt.map { [$0] + bluetoothSalts } ?? bluetoothSalts
     }
 
     /// The most of either identity file that is read; the runtime's own limit
@@ -65,6 +74,14 @@ public struct GuestIdentifiers: Equatable, Sendable {
             identifiers.bluetoothSalt = salt
         }
         return identifiers
+    }
+
+    /// Adds what a run's controller has, once: its address (most significant
+    /// octet first) and its salt, which are the file's, or values made for the
+    /// run alone that no file has.
+    public mutating func add(controllerAddress octets: [UInt8], salt: String) {
+        if octets.count == 6, !hardwareAddresses.contains(octets) { hardwareAddresses.append(octets) }
+        if !bluetoothSalts.contains(where: { $0.caseInsensitiveCompare(salt) == .orderedSame }) { bluetoothSalts.append(salt) }
     }
 
     /// The object a file the runtime keeps holds, or nil for a file that is

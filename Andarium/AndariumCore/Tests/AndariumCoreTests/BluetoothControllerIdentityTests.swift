@@ -1,0 +1,202 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import Foundation
+import Testing
+
+@testable import AndariumCore
+
+/// The address and salt a run's controller has: the installation's, only when every rule of the runtime's own reader
+/// holds, else values made for the run; and the rule for starting at all.
+struct BluetoothControllerIdentityTests {
+    private let serial = "a1b2c3d4e5f60718"
+    private let address = "0a:51:62:73:84:95"
+    private let salt = "3b9f0a41c67d52e8a1904cf7be2358d6f01a7c34e9b8d5026ac1f7e38b4d9065"
+
+    private func directory() throws -> (InstanceFiles, () -> Void) {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("andarium-controller-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        return (InstanceFiles(directory: directory), { try? FileManager.default.removeItem(at: directory) })
+    }
+
+    private func identity(serial owner: String? = nil) -> String {
+        "{\n  \"ethernet_mac\": \"02:1a:2b:3c:4d:5e\",\n  \"schema\": 1,\n  \"serialno\": \"\(owner ?? serial)\"\n}\n"
+    }
+
+    private func bluetooth(
+        schema: String = "1", owner: String? = nil, address: String? = nil, salt: String? = nil, extra: String = ""
+    ) -> String {
+        "{\n  \"bluetooth_address\": \"\(address ?? self.address)\",\n  \"bluetooth_salt\": \"\(salt ?? self.salt)\",\n  \"schema\": \(schema),\n"
+            + "  \"serialno\": \"\(owner ?? serial)\"\(extra)\n}\n"
+    }
+
+    private func read(_ identityText: String?, _ bluetoothText: String?) throws -> ControllerIdentity? {
+        let (files, remove) = try directory()
+        defer { remove() }
+        if let identityText { try Data(identityText.utf8).write(to: files.identity) }
+        if let bluetoothText { try Data(bluetoothText.utf8).write(to: files.bluetooth) }
+        return ControllerIdentity.reading(identityFile: files.identity)
+    }
+
+    // MARK: The file's values
+
+    @Test func theFilesValuesAreTheRunsWhenEveryRuleHolds() throws {
+        let values = try #require(try read(identity(), bluetooth()))
+        #expect(values.fromFile)
+        #expect(values.address == HciAddress(type: 0, text: address))
+        #expect(values.addressOctets == [0x0a, 0x51, 0x62, 0x73, 0x84, 0x95])
+        #expect(values.saltText == salt)
+        #expect(values.salt.count == 32 && values.salt[0] == 0x3b && values.salt[31] == 0x65)
+        // Either case, as the runtime's reader takes it.
+        let upper = try #require(try read(identity(), bluetooth(address: address.uppercased(), salt: salt.uppercased())))
+        #expect(upper.address == values.address && upper.salt == values.salt)
+    }
+
+    @Test func aFileThatIsAbsentOrWithoutItsSiblingGivesNothing() throws {
+        #expect(try read(identity(), nil) == nil)
+        #expect(try read(nil, bluetooth()) == nil)
+        #expect(try read(nil, nil) == nil)
+    }
+
+    @Test func aFileOfMoreThanFourThousandNinetySixBytesGivesNothing() throws {
+        let padding = String(repeating: " ", count: 4096)
+        #expect(try read(identity() + padding, bluetooth()) == nil)
+        #expect(try read(identity(), bluetooth() + padding) == nil)
+        // Exactly the limit is read.
+        let exact = bluetooth() + String(repeating: " ", count: 4096 - bluetooth().utf8.count)
+        #expect(exact.utf8.count == 4096)
+        #expect(try read(identity(), exact) != nil)
+    }
+
+    @Test func aNameThatIsNotARegularFileGivesNothing() throws {
+        for kind in ["link", "pipe", "directory"] {
+            for target in ["identity", "bluetooth"] {
+                let (files, remove) = try directory()
+                defer { remove() }
+                try Data(identity().utf8).write(to: files.identity)
+                try Data(bluetooth().utf8).write(to: files.bluetooth)
+                let name = target == "identity" ? files.identity : files.bluetooth
+                let elsewhere = files.directory.appendingPathComponent("elsewhere")
+                try FileManager.default.moveItem(at: name, to: elsewhere)
+                switch kind {
+                case "link": try FileManager.default.createSymbolicLink(at: name, withDestinationURL: elsewhere)
+                case "pipe": #expect(mkfifo(name.path, 0o600) == 0)
+                default: try FileManager.default.createDirectory(at: name, withIntermediateDirectories: false)
+                }
+                #expect(ControllerIdentity.reading(identityFile: files.identity) == nil, "\(kind) at \(target)")
+            }
+        }
+    }
+
+    @Test func aFileOfAnotherSerialSchemaOrShapeGivesNothing() throws {
+        #expect(try read(identity(), bluetooth(owner: "fedcba9876543210")) == nil)
+        #expect(try read(identity(serial: "x"), bluetooth(owner: "x")) == nil)
+        #expect(try read(identity(), bluetooth(schema: "2")) == nil)
+        #expect(try read(identity(), bluetooth(schema: "true")) == nil)
+        #expect(try read(identity(), bluetooth(schema: "\"1\"")) == nil)
+        #expect(try read(identity(), bluetooth(extra: ",\n  \"extra\": \"x\"")) == nil)
+        #expect(try read(identity(), "{\"schema\": 1, \"serialno\": \"\(serial)\", \"bluetooth_address\": \"\(address)\"}") == nil)
+        #expect(try read(identity(), bluetooth().replacingOccurrences(of: "\"bluetooth_address\"", with: "\"bluetooth_adress\"")) == nil)
+        #expect(try read(identity(), "[1]") == nil)
+        #expect(try read(identity(), "not json") == nil)
+        // A member of another kind.
+        #expect(try read(identity(), "{\"schema\": 1, \"serialno\": 5, \"bluetooth_address\": \"\(address)\", \"bluetooth_salt\": \"\(salt)\"}") == nil)
+        #expect(try read("{\"schema\": 1}", bluetooth()) == nil)
+    }
+
+    @Test func anAddressThatIsNotLocallyAdministeredAndUnicastGivesNothing() throws {
+        for bad in [
+            "00:51:62:73:84:95", "01:51:62:73:84:95", "03:51:62:73:84:95", "0b:51:62:73:84:95", "0f:51:62:73:84:95",
+            "02:00:00:00:00:00".replacingOccurrences(of: "02", with: "00"),
+            "0a-51-62-73-84-95", "0a:51:62:73:84", "0a:51:62:73:84:95:aa", "0a:51:62:73:84:9", "0a:51:62:73:84:gg",
+            "+a:51:62:73:84:95", " 0a:51:62:73:84:95",
+        ] {
+            #expect(try read(identity(), bluetooth(address: bad)) == nil, "\(bad)")
+        }
+        // The address of no installation.
+        #expect(try read(identity(), bluetooth(address: "02:00:00:00:00:00")) == nil)
+        #expect(try read(identity(), bluetooth(address: "02:00:00:00:00:01")) != nil)
+        for good in ["02:51:62:73:84:95", "06:51:62:73:84:95", "fe:51:62:73:84:95", "FA:51:62:73:84:95"] {
+            #expect(try read(identity(), bluetooth(address: good)) != nil, "\(good)")
+        }
+    }
+
+    @Test func aSaltThatIsNotSixtyFourDigitsOfAValueGivesNothing() throws {
+        #expect(try read(identity(), bluetooth(salt: String(repeating: "0", count: 64))) == nil)
+        #expect(try read(identity(), bluetooth(salt: String(salt.dropFirst()))) == nil)
+        #expect(try read(identity(), bluetooth(salt: salt + "0")) == nil)
+        #expect(try read(identity(), bluetooth(salt: String(repeating: "g", count: 64))) == nil)
+        #expect(try read(identity(), bluetooth(salt: "-" + salt.dropFirst())) == nil)
+        #expect(try read(identity(), bluetooth(salt: String(repeating: "0", count: 63) + "1")) != nil)
+    }
+
+    // MARK: Values for the run alone
+
+    @Test func theRunsOwnValuesAreUnicastLocallyAdministeredAndDifferBetweenRuns() {
+        var seen: Set<[UInt8]> = []
+        var salts: Set<[UInt8]> = []
+        for _ in 0..<50 {
+            let values = ControllerIdentity.runOnly()
+            #expect(!values.fromFile)
+            #expect(values.address.type == 0)
+            let octets = values.addressOctets
+            #expect(octets.count == 6 && (octets[0] & 0x03) == 0x02 && octets != [0x02, 0, 0, 0, 0, 0])
+            #expect(values.salt.count == 32 && values.salt.contains { $0 != 0 })
+            seen.insert(octets)
+            salts.insert(values.salt)
+        }
+        #expect(seen.count == 50 && salts.count == 50)
+        // A source that gives zeros gives no zero salt.
+        let zeros = ControllerIdentity.runOnly(random: { [UInt8](repeating: 0, count: $0) })
+        #expect(zeros.salt[0] == 1 && (zeros.addressOctets[0] & 0x03) == 0x02)
+    }
+
+    // MARK: The identifiers
+
+    @Test func theRunsControllerValuesJoinTheStartLogsOnceAndTheFilesValuesStay() {
+        var identifiers = GuestIdentifiers(
+            hardwareAddresses: [[0x02, 0x1a, 0x2b, 0x3c, 0x4d, 0x5e], [0x0a, 0x51, 0x62, 0x73, 0x84, 0x95]], bluetoothSalt: salt)
+        identifiers.add(controllerAddress: [0x0a, 0x51, 0x62, 0x73, 0x84, 0x95], salt: salt.uppercased())
+        #expect(identifiers.hardwareAddresses.count == 2 && identifiers.bluetoothSalts == [salt])
+        identifiers.add(controllerAddress: [0x06, 1, 2, 3, 4, 5], salt: String(repeating: "ab", count: 32))
+        #expect(identifiers.hardwareAddresses.count == 3)
+        #expect(identifiers.bluetoothSalts == [salt, String(repeating: "ab", count: 32)])
+        #expect(identifiers.bluetoothSalt == salt)
+        identifiers.add(controllerAddress: [1, 2, 3], salt: "x")
+        #expect(identifiers.hardwareAddresses.count == 3)
+    }
+
+    // MARK: Starting
+
+    @Test func theBitIsAskedForOnlyWhenEveryConditionHolds() {
+        var asked = 0
+        for switchOn in [false, true] {
+            for authorization in [BluetoothAuthorization.notDetermined, .restricted, .denied, .allowedAlways] {
+                for offers in [false, true] {
+                    for compiled in [false, true] {
+                        for simulator in [false, true] {
+                            let requested = BluetoothStart.requested(
+                                switchOn: switchOn, authorization: authorization, releaseOffers: offers, compiledIn: compiled,
+                                simulator: simulator)
+                            let all = switchOn && authorization == .allowedAlways && offers && compiled && !simulator
+                            #expect(requested == all)
+                            if requested { asked += 1 }
+                        }
+                    }
+                }
+            }
+        }
+        #expect(asked == 1)
+    }
+
+    @Test func aGuestStoredBeforeTheSwitchExistedHasItOffAndTheChoiceIsKept() throws {
+        let stored = Data(
+            "{\"cores\":4,\"memoryMiB\":3072,\"capacityGiB\":16,\"microphone\":false,\"includeInBackups\":false}".utf8)
+        #expect(try JSONDecoder().decode(Guest.self, from: stored).bluetooth == false)
+        #expect(Guest(cores: 4, memoryMiB: 3072, capacityGiB: 16).bluetooth == false)
+        var guest = Guest(cores: 4, memoryMiB: 3072, capacityGiB: 16)
+        guest.bluetooth = true
+        let again = try JSONDecoder().decode(Guest.self, from: JSONEncoder().encode(guest))
+        #expect(again.bluetooth && again == guest)
+    }
+}
