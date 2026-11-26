@@ -127,10 +127,12 @@ struct AppEntry {
         "home-entitlements": "both", "welcome-entitlements": "both",
     ]
 
-    /// The mock device a screen is about (`-device` states another): a Mac,
-    /// which can show neither Picture in Picture nor a continued task.
+    /// The mock device a screen is about (`-device` states another): a Mac whose
+    /// system says it cannot show a Picture in Picture window, and one whose
+    /// system says it can (a Mac is never offered a continued task).
     private static let screenDevices: [String: String] = [
         "home-background-mac": "mac-64-gib",
+        "home-background-mac-picture": "mac-64-gib-picture",
     ]
 
     /// Where Home scrolls to for a screen that shows a lower section.
@@ -154,7 +156,8 @@ struct AppEntry {
         "home-performance": "performance", "home-performance-on": "performance",
         "home-background": "background", "home-background-pause": "background",
         "home-background-picture": "background", "home-background-keep-running": "background",
-        "home-background-mac": "background", "home-background-no-bridge": "background",
+        "home-background-mac": "background", "home-background-mac-picture": "background",
+        "home-background-no-bridge": "background",
         "home-aot": "performance", "home-aot-off": "performance", "home-aot-jit": "performance",
         "home-aot-60hz": "performance",
     ]
@@ -246,7 +249,7 @@ struct AppEntry {
         // (`home-background-no-bridge`).
         model.mediaPassthroughOffered = [
             "home-background", "home-background-pause", "home-background-picture", "home-background-keep-running",
-            "home-background-mac", "settings-keep-running", "settings-keep-running-on",
+            "home-background-mac", "home-background-mac-picture", "settings-keep-running", "settings-keep-running-on",
         ].contains(screen)
         // Only an iPhone has a Taptic Engine for the guest's haptics: an iPad's
         // preview, like the device, has no Haptics row.
@@ -349,7 +352,7 @@ struct AppEntry {
             break
         case "home-aot", "home-aot-60hz":
             break
-        case "home-background", "home-background-no-bridge", "home-background-mac":
+        case "home-background", "home-background-no-bridge", "home-background-mac", "home-background-mac-picture":
             break
         case "home-background-pause":
             model.guest?.background = .pause

@@ -155,10 +155,11 @@ final class BackgroundSectionUITests: XCTestCase {
         XCTAssertFalse(limitRow(app).exists)
     }
 
-    /// A Mac can show neither a window nor a continued task: it has the two
-    /// choices there were.
+    /// The offer follows the system's answer: a Mac whose system says it cannot
+    /// show a Picture in Picture window has the two choices there were, and
+    /// never a continued task. (The mock gives the answer; no Mac was asked.)
     @MainActor
-    func testAMacOffersPauseAndKeepMediaPlayingOnly() {
+    func testAMacThatCannotShowAWindowOffersPauseAndKeepMediaPlayingOnly() {
         let app = launch("home-background-mac")
         let row = row(app)
         reveal(row, in: app)
@@ -166,6 +167,21 @@ final class BackgroundSectionUITests: XCTestCase {
         XCTAssertTrue(choice("Pause Android", in: app).waitForExistence(timeout: 10), "the menu did not open")
         XCTAssertTrue(choice("Keep media playing", in: app).exists)
         XCTAssertFalse(choice("Picture in Picture", in: app).exists)
+        XCTAssertFalse(choice("Keep running", in: app).exists)
+    }
+
+    /// A Mac whose system says it can show the window is offered it, and still
+    /// never a continued task or a time limit.
+    @MainActor
+    func testAMacThatCanShowAWindowOffersPictureInPictureButNeverKeepRunning() {
+        let app = launch("home-background-mac-picture")
+        let row = row(app)
+        reveal(row, in: app)
+        XCTAssertFalse(limitRow(app).exists, "a time limit on a Mac")
+        row.tap()
+        XCTAssertTrue(choice("Pause Android", in: app).waitForExistence(timeout: 10), "the menu did not open")
+        XCTAssertTrue(choice("Keep media playing", in: app).exists)
+        XCTAssertTrue(choice("Picture in Picture", in: app).exists)
         XCTAssertFalse(choice("Keep running", in: app).exists)
     }
 

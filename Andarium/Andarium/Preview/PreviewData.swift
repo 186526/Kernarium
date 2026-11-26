@@ -42,12 +42,17 @@ enum PreviewData {
                 freeStorageBytes: gibibytes(lowSpace ? 1.2 : 118.3), idiom: .pad, hasHaptics: false,
                 hasCompass: true, hasCamera: true, memoryEntitlements: signing, backgroundSupport: .all
             )
-        case "mac-64-gib":
+        case "mac-64-gib", "mac-64-gib-picture":
+            // What the system says of Picture in Picture on a Mac is the system's
+            // to say: the two mocks give each answer, and the rule does the rest
+            // (Keep running is not offered on a Mac either way). Neither is a
+            // measurement of a real Mac.
             return HostDevice(
                 name: "Mac", processorCount: 8, memory: mac64GiBMemory,
                 freeStorageBytes: gibibytes(lowSpace ? 1.2 : 412.6), idiom: .mac, hasHaptics: false,
                 hasCompass: false, hasCamera: false,
-                memoryEntitlements: .notApplicable, backgroundSupport: .none
+                memoryEntitlements: .notApplicable,
+                backgroundSupport: .of(pictureInPictureSupported: device == "mac-64-gib-picture", onMac: true)
             )
         default:
             break
