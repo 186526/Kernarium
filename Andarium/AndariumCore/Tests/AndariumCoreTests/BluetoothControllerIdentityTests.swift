@@ -30,11 +30,17 @@ struct BluetoothControllerIdentityTests {
             + "  \"serialno\": \"\(owner ?? serial)\"\(extra)\n}\n"
     }
 
-    private func read(_ identityText: String?, _ bluetoothText: String?) throws -> ControllerIdentity? {
+    /// The lock a start leaves: a regular file beside the identity file.
+    private func makeLock(_ files: InstanceFiles) throws {
+        try Data().write(to: files.directory.appendingPathComponent("identity.lock"))
+    }
+
+    private func read(_ identityText: String?, _ bluetoothText: String?, lock: Bool = true) throws -> ControllerIdentity? {
         let (files, remove) = try directory()
         defer { remove() }
         if let identityText { try Data(identityText.utf8).write(to: files.identity) }
         if let bluetoothText { try Data(bluetoothText.utf8).write(to: files.bluetooth) }
+        if lock { try makeLock(files) }
         return ControllerIdentity.reading(identityFile: files.identity)
     }
 
@@ -75,6 +81,7 @@ struct BluetoothControllerIdentityTests {
                 defer { remove() }
                 try Data(identity().utf8).write(to: files.identity)
                 try Data(bluetooth().utf8).write(to: files.bluetooth)
+                try makeLock(files)
                 let name = target == "identity" ? files.identity : files.bluetooth
                 let elsewhere = files.directory.appendingPathComponent("elsewhere")
                 try FileManager.default.moveItem(at: name, to: elsewhere)
@@ -128,6 +135,92 @@ struct BluetoothControllerIdentityTests {
         #expect(try read(identity(), bluetooth(salt: String(repeating: "g", count: 64))) == nil)
         #expect(try read(identity(), bluetooth(salt: "-" + salt.dropFirst())) == nil)
         #expect(try read(identity(), bluetooth(salt: String(repeating: "0", count: 63) + "1")) != nil)
+    }
+
+    // MARK: Whether the start saved its identity
+
+    @Test func aStartThatCouldNotTakeTheLockHasNotSavedItsValuesSoTheFilesAreNotTheStarts() throws {
+        #expect(try read(identity(), bluetooth(), lock: true) != nil)
+        // Valid files and nothing usable at the lock's name: the runtime took values it did not keep.
+        #expect(try read(identity(), bluetooth(), lock: false) == nil)
+        for kind in ["directory", "link", "pipe"] {
+            let (files, remove) = try directory()
+            defer { remove() }
+            try Data(identity().utf8).write(to: files.identity)
+            try Data(bluetooth().utf8).write(to: files.bluetooth)
+            let lock = files.directory.appendingPathComponent("identity.lock")
+            switch kind {
+            case "directory": try FileManager.default.createDirectory(at: lock, withIntermediateDirectories: false)
+            case "link":
+                let target = files.directory.appendingPathComponent("elsewhere")
+                try Data().write(to: target)
+                try FileManager.default.createSymbolicLink(at: lock, withDestinationURL: target)
+            default: #expect(mkfifo(lock.path, 0o600) == 0)
+            }
+            #expect(ControllerIdentity.reading(identityFile: files.identity) == nil, "\(kind) at the lock")
+        }
+    }
+
+    // MARK: The runtime's grammar
+
+    @Test func aMemberTwiceIsRefusedAsTheRuntimeRefusesIt() throws {
+        let twice = "{\"schema\": 1, \"serialno\": \"\(serial)\", \"bluetooth_address\": \"\(address)\", "
+        #expect(try read(identity(), twice + "\"bluetooth_salt\": \"\(salt)\", \"bluetooth_salt\": \"\(salt)\"}") == nil)
+        #expect(try read(identity(), twice + "\"schema\": 1, \"bluetooth_salt\": \"\(salt)\"}") == nil)
+        // Four members, one of them twice and one missing.
+        #expect(try read(identity(), twice + "\"schema\": 1}") == nil)
+        // The identity file the same: three members, one twice.
+        let bluetoothFile = bluetooth()
+        #expect(try read("{\"schema\": 1, \"schema\": 1, \"serialno\": \"\(serial)\"}", bluetoothFile) == nil)
+        #expect(try read("{\"schema\": 1, \"serialno\": \"\(serial)\", \"serialno\": \"\(serial)\"}", bluetoothFile) == nil)
+        #expect(
+            try read(
+                "{\"ethernet_mac\": \"02:1a:2b:3c:4d:5e\", \"schema\": 1, \"serialno\": \"\(serial)\", \"serialno\": \"zzzzzz\"}",
+                bluetoothFile) == nil)
+    }
+
+    @Test func theIdentityFileMustBeWhatTheRuntimeAccepts() throws {
+        func identity(
+            schema: String = "1", serial owner: String? = nil, mac: String = "02:1a:2b:3c:4d:5e", extra: String = ""
+        ) -> String {
+            "{\"ethernet_mac\": \"\(mac)\", \"schema\": \(schema), \"serialno\": \"\(owner ?? serial)\"\(extra)}"
+        }
+        #expect(try read(identity(), bluetooth()) != nil)
+        #expect(try read(identity(schema: "2"), bluetooth()) == nil)
+        #expect(try read(identity(extra: ", \"other\": 1"), bluetooth()) == nil)
+        // The serial: 6 to 20 letters and digits, and not "unknown".
+        for bad in ["abc12", String(repeating: "a", count: 21), "abc-123", "unknown", "UnKnown"] {
+            #expect(try read(identity(serial: bad), bluetooth(owner: bad)) == nil, "\(bad)")
+        }
+        #expect(try read(identity(serial: "abc123"), bluetooth(owner: "abc123")) != nil)
+        // The ethernet address: unicast, locally administered, and none of the network's own.
+        for bad in [
+            "00:1a:2b:3c:4d:5e", "03:1a:2b:3c:4d:5e", "02:00:00:00:00:00", "52:54:00:12:34:56", "02:15:b2:00:00:00",
+            "52:55:0a:00:02:01", "52:55:0a:00:02:ff", "02-1a-2b-3c-4d-5e",
+        ] {
+            #expect(try read(identity(mac: bad), bluetooth()) == nil, "\(bad)")
+        }
+        #expect(try read(identity(mac: "52:55:0a:00:03:01"), bluetooth()) != nil)
+    }
+
+    @Test func theFlatObjectGrammarIsTheRuntimesAndNoMore() {
+        func parses(_ text: String) -> Bool { RuntimeIdentityFiles.parse(Data(text.utf8)) != nil }
+        #expect(parses("{}"))
+        #expect(parses(" \t\r\n{ \"a\" : 1 , \"b\" :\"c d\" } \n"))
+        #expect(parses("{\"a\": 123456789}"))
+        #expect(parses("{\"a\": 0}"))
+        for bad in [
+            "{\"a\": 1234567890}", "{\"a\": 01}", "{\"a\": -1}", "{\"a\": 1.5}", "{\"a\": 1e3}", "{\"a\": +1}", "{\"a\": true}",
+            "{\"a\": null}", "{\"a\": \"\\u0041\"}", "{\"a\": \"x\\ny\"}", "{\"a\": \"\u{7f}\"}", "{\"a\": \"\u{e9}\"}",
+            "{\"a\": \"tab\there\"}", "{\"a\": 1,}", "{,}", "{\"a\": 1} x", "{\"a\": 1}{", "{\"a\" 1}", "{a: 1}",
+            "{\"a\": [1]}", "{\"a\": {}}", "[]", "", " ", "{\"a\": 1", "{\"a\": \"x", "/* c */ {}", "{\"a\": 1} // c",
+            "{\"a\": \"x\u{0}y\"}",
+        ] {
+            #expect(!parses(bad), "\(bad)")
+        }
+        #expect(RuntimeIdentityFiles.parse(Data("{\"a\": \"x\", \"b\": 7}".utf8)) == [
+            .init(key: "a", value: .text("x")), .init(key: "b", value: .number(7)),
+        ])
     }
 
     // MARK: Values for the run alone
