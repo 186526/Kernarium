@@ -419,6 +419,11 @@ struct BackgroundMediaMachine {
         /// mode is read where it decides (the next leave); what stands on the
         /// old one is let go of.
         case modeChanged
+        /// The system's list of calls changed. Nothing is decided here but
+        /// what every input decides: a guest kept running while the system
+        /// says a call is connected is paused, which a call that takes no
+        /// audio session never says otherwise.
+        case callChanged
     }
 
     enum Effect: Equatable {
@@ -688,6 +693,7 @@ struct BackgroundMediaMachine {
         case .windowStopped: windowStopped()
         case .didBecomeActive: didBecomeActive()
         case .modeChanged: modeChanged()
+        case .callChanged: break
         }
         endAKeepWhileACallStands()
         payLedger()

@@ -267,6 +267,14 @@ public final class PauseController {
         feed(.modeChanged)
     }
 
+    /// The system's list of calls changed: a call began or ended. A guest kept
+    /// running is paused at once while one is connected, whether or not the
+    /// audio session was interrupted; the end of a call starts nothing.
+    public func callStateChanged() {
+        guard media != nil else { return }
+        feed(.callChanged)
+    }
+
     /// Returns to the foreground. The marker stays while the resume is under
     /// way: a guest whose hibernated RAM cannot be restored ends the process
     /// inside it, and the next launch should still say the guest restarted.

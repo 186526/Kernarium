@@ -325,6 +325,10 @@ final class LiveRuntime: RuntimeDriver {
                 window: { [background] in background.windowState },
                 callActive: { calls.isCallConnected }))
         background.pause = pause
+        // A call that takes no audio session says nothing to the policy but
+        // the system's list of calls: a guest kept for a window or for media
+        // is paused when one begins.
+        calls.onChange = { [weak pause] in pause?.callStateChanged() }
         background.window.wanted = { [weak self] in self?.windowWanted ?? false }
         mediaEffects.stopWindow = { [background] in background.window.stop() }
         settings.mode = { [weak self] in self?.effectiveBackgroundMode ?? .pause }

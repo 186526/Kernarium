@@ -789,9 +789,11 @@ address space holds, so this is a fallback.
   for a window. A call ends at the interruption's own end, or at the
   return when CallKit's observer (`LiveCallProbe`) says none is connected: iOS
   tells an application suspended through a call nothing of its end. The
-  observer is asked again at every input, and no guest is kept running while it
-  says a call is connected, whatever the audio session reported: not at an
-  edge, not for a stream that starts, not by a change of mode. A Play from the Lock Screen wakes a guest paused
+  observer is asked again at every input and tells the policy when a call
+  begins or ends. No guest is kept running while it says a call is connected,
+  whatever the audio session reported: not at an edge, not for a stream that
+  starts, not by a change of mode, and one already kept is paused when a call
+  begins. A call that ends away starts nothing. A Play from the Lock Screen wakes a guest paused
   behind the edge in the media mode only: in Picture in Picture a paused guest
   stays paused, and the commands reach Android while it is kept. The mode is
   read at each edge, so a change applies at the next. The `audio` background mode
