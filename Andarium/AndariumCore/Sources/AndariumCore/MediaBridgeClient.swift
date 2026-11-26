@@ -595,6 +595,11 @@ public final class MediaBridgeClient: MediaSource, @unchecked Sendable {
                         // The tool ended its output inside a frame: that is a frame
                         // that did not complete, not a tool that finished.
                         if decoder.isMidFrame { throw MediaBridgeViolation.stalled }
+                        // ... and one that ended after HELLO was due, with none said, did not
+                        // say it in time, whether or not the watchdog's tick came first.
+                        if !decoder.sawHello, arrived > began + limits.helloWithin {
+                            throw MediaBridgeViolation.stalled
+                        }
                         return
                     }
                     // Bytes that come after the deadline are late, whatever they

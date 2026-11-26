@@ -1129,6 +1129,37 @@ struct MediaBridgeClientTests {
         rig.client.reset()
     }
 
+    // MARK: A stream that ends before HELLO
+
+    @Test func aStreamThatEndsAfterHelloWasDueAndBeforeAnyIsAViolation() async throws {
+        let rig = Rig()
+        _ = try await rig.client.read()
+        let start = rig.timers.now()
+        #expect(await waitFor { rig.pipe.readCount >= 1 })
+        // A silent peer closes at 20.1 s, with 20 s allowed for HELLO, before any tick of a watchdog.
+        rig.timers.advance(by: 20.1)
+        rig.pipe.endOutput(receivedAt: start + 20.1)
+        #expect(await waitFor { rig.client.lastViolationSeen != nil })
+        #expect(rig.client.lastViolationSeen == .stalled)
+        // The violation's wait, and not the second of a stream that merely ended.
+        #expect(try await rig.outcome() == .session(nil))
+        rig.client.reset()
+    }
+
+    @Test func aStreamThatEndsBeforeHelloWasDueIsNotOneWhenTheHostGotToItLater() async throws {
+        let rig = Rig()
+        _ = try await rig.client.read()
+        let start = rig.timers.now()
+        #expect(await waitFor { rig.pipe.readCount >= 1 })
+        // The close was received at 19.9 s; the host's reply to it was done at 20.5.
+        rig.timers.advance(by: 20.5)
+        rig.pipe.endOutput(receivedAt: start + 19.9)
+        #expect(await waitFor { !rig.client.isLive && rig.client.streamsStarted == 1 })
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(rig.client.lastViolationSeen == nil, "a close received at 19.9 s was judged late")
+        rig.client.reset()
+    }
+
     @Test func aTransportThatEndsBetweenFramesAfterAHealthyRunIsStillAHealthyEnd() async throws {
         let rig = Rig()
         try await rig.goLive()
