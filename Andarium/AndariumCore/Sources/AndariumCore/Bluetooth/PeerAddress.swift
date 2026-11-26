@@ -83,6 +83,11 @@ struct PeerTable {
 
     func address(of key: PeerKey) -> HciAddress? { addresses[key] }
 
+    /// The address a key has, or the one it is given when it is heard.
+    func address(resolving key: PeerKey) -> HciAddress {
+        addresses[key] ?? PeerAddress.derive(salt: salt, key: key, mac: mac)
+    }
+
     /// The address of a peer that was just heard, learning it if it is new.
     /// Nil when the peer's address is another key's (the second is ignored,
     /// counted). `pinned` says which peers must stay (it must not read this

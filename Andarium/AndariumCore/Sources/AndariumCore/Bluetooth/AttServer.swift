@@ -703,6 +703,24 @@ final class AttServer {
         }
     }
 
+    /// Whether the radio's answer to a write of this attribute is waited for: the write in service is for it.
+    func awaitsWrite(_ id: AttributeID) -> Bool {
+        guard let step = current?.step else { return false }
+        switch step {
+        case .writing(let writing, _): return writing == id
+        case .executing(let writes, let index): return index < writes.count && writes[index].id == id
+        default: return false
+        }
+    }
+
+    /// Whether the radio's answer to a change of the subscription of this characteristic is waited for: the bridge has
+    /// one out, or the guest's own is in service.
+    func awaitsNotifyState(_ id: AttributeID) -> Bool {
+        if notifyOut[id] != nil { return true }
+        if let step = current?.step, case .subscribing(let characteristic, _, _) = step { return characteristic == id }
+        return false
+    }
+
     func radioWrote(_ id: AttributeID, _ error: RadioError?) {
         if expire() { return }
         guard let step = current?.step else {

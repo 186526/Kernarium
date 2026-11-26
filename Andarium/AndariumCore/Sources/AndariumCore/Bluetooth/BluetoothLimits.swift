@@ -183,6 +183,9 @@ public enum BluetoothLimits {
     /// Radio operations a link has out at a time when the bridge itself asks them (the subscriptions it restores
     /// and ends after the peer's database changed): the next ones wait for an answer.
     public static let radioOperationsPerLink = 32
+    /// Of those, the subscriptions: one place is kept for the discovery that a database change starts, so that a
+    /// link never has more than `radioOperationsPerLink` operations out at the radio.
+    public static let notifyOperationsPerLink = radioOperationsPerLink - 1
     /// The guest confirms an indication within this time, or its link ends.
     public static let indicationConfirmation: UInt64 = 30 * nanosecondsPerSecond
     /// The radio discovers a peer's attributes within this time, else the
@@ -198,7 +201,9 @@ public enum BluetoothLimits {
     /// What the bridge admits of a radio that talks without being asked, per call it is inside and
     /// while its posted work has not run: events of the kinds that are not state (advertisements and values)
     /// beyond these are dropped and counted. State (a connect result, a disconnect, a power change, readiness, a
-    /// discovery result) is never dropped: it is kept as its latest, one for each peer and kind.
+    /// discovery result, a change of services, an RSSI, the answer to the write or the subscription a link waits for)
+    /// is never dropped: it is kept as its latest, one for each peer, operation and kind, and only while the bridge
+    /// waits for it.
     public static let deferredRadioEvents = 1024
     public static let queuedAdvertisementReports = 256
     /// Entries the bridge reads of a list the radio gives (the services of a

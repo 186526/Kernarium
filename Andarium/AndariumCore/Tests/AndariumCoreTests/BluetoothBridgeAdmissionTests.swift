@@ -14,16 +14,28 @@ struct BluetoothBridgeAdmissionTests {
         var floodBeforeConnect = 0
         /// What the radio says from inside a connect and from inside a discovery.
         var insideConnect: ((PeerKey, RadioOperation) -> Void)?
+        /// What the radio says from inside a connect, after the result it gave.
+        var afterConnect: ((PeerKey, RadioOperation) -> Void)?
         var insideDiscover: ((PeerKey, RadioOperation) -> Void)?
+        /// What the radio says from inside a scan change, and the scan changes it was asked for.
+        var insideScan: ((Bool) -> Void)?
+        private(set) var scans: [Bool] = []
+        /// The operation of the latest connect asked.
+        private(set) var lastConnect: RadioOperation?
 
         func radioNeeded() {}
-        func setScanning(_ on: Bool, allowDuplicates: Bool) {}
+        func setScanning(_ on: Bool, allowDuplicates: Bool) {
+            scans.append(on)
+            insideScan?(on)
+        }
         func connect(_ peer: PeerKey, _ operation: RadioOperation) {
+            lastConnect = operation
             for number in 0..<floodBeforeConnect {
                 events?.radioAdvertisement(Advertisement(peer: PeerKey(bytes: [UInt8(number & 0xff), UInt8(number >> 8), 7])))
             }
             insideConnect?(peer, operation)
             events?.radioConnected(peer, operation)
+            afterConnect?(peer, operation)
         }
         func cancelConnect(_ peer: PeerKey, _ operation: RadioOperation) {}
         func disconnect(_ peer: PeerKey, _ operation: RadioOperation) {}
@@ -39,16 +51,21 @@ struct BluetoothBridgeAdmissionTests {
     private final class RecordingEvents: HciLinkEvents {
         var connected: [HciConnectAttempt] = []
         var reports = 0
+        var addresses: [HciAddress] = []
+        var disconnected: [UInt16] = []
         /// The handle the next connection gets, if the test wants a link.
         var handle: UInt16?
         var acl: [(handle: UInt16, pdu: [UInt8])] = []
-        func linkAdvertisement(_ report: HciAdvertisingReport) { reports += 1 }
+        func linkAdvertisement(_ report: HciAdvertisingReport) {
+            reports += 1
+            addresses.append(report.address)
+        }
         func linkConnected(_ attempt: HciConnectAttempt) -> UInt16? {
             connected.append(attempt)
             return handle
         }
         func linkConnectFailed(_ attempt: HciConnectAttempt) {}
-        func linkDisconnected(handle: UInt16, reason: UInt8) {}
+        func linkDisconnected(handle: UInt16, reason: UInt8) { disconnected.append(handle) }
         func linkACL(handle: UInt16, pdu: [UInt8]) -> Bool {
             acl.append((handle, pdu))
             return true
@@ -57,10 +74,10 @@ struct BluetoothBridgeAdmissionTests {
         func linkRSSI(handle: UInt16, rssi: Int8) {}
     }
 
-    private func make() -> (BluetoothBridge, FloodingRadio, RecordingEvents, run: () -> Void) {
+    private func make(clock: @escaping () -> UInt64 = { 0 }) -> (BluetoothBridge, FloodingRadio, RecordingEvents, run: () -> Void) {
         var posts: [() -> Void] = []
         let radio = FloodingRadio()
-        let bridge = BluetoothBridge(radio: radio, salt: BridgeRig.salt, clock: { 0 }, post: { posts.append($0) })
+        let bridge = BluetoothBridge(radio: radio, salt: BridgeRig.salt, clock: clock, post: { posts.append($0) })
         let recorder = RecordingEvents()
         bridge.events = recorder
         radio.events = bridge
@@ -189,8 +206,8 @@ struct BluetoothBridgeAdmissionTests {
     // MARK: State is coalesced and what is kept is bounded at the door
 
     /// A bridge with a link to a peer, the radio talking from inside the calls that the test sets.
-    private func linked() -> (BluetoothBridge, FloodingRadio, RecordingEvents, run: () -> Void, peer: PeerKey) {
-        let (bridge, radio, recorder, run) = make()
+    private func linked(clock: @escaping () -> UInt64 = { 0 }) -> (BluetoothBridge, FloodingRadio, RecordingEvents, run: () -> Void, peer: PeerKey) {
+        let (bridge, radio, recorder, run) = make(clock: clock)
         let peer = PeerKey(bytes: [1, 2, 3])
         recorder.handle = 0x40
         bridge.radioAdvertisement(Advertisement(peer: peer))
@@ -296,6 +313,114 @@ struct BluetoothBridgeAdmissionTests {
         let link = rig.link(peripheral)
         _ = rig.request(link.handle, [0x04, 1, 0, 1, 0])
         #expect(rig.bridge.counters.tableEntriesOmitted == 1)
+    }
+
+    @Test func everyKindOfAnswerRepeatedFromInsideACallAddsNothingToWhatWaits() {
+        let (bridge, radio, _, run, _) = linked()
+        var inside = 0
+        radio.insideDiscover = { peer, _ in
+            for number in 0..<100_000 {
+                bridge.radioServicesChanged(peer)
+                bridge.radioRSSI(peer, -40)
+                bridge.radioWrote(peer, AttributeID(raw: UInt32(number)), nil)
+                bridge.radioNotifyState(peer, AttributeID(raw: UInt32(number)), nil)
+            }
+            inside = bridge.memoryUse
+        }
+        attRequest(bridge, [0x04, 1, 0, 1, 0])
+        #expect(inside > 0 && inside < 64 * 1024)
+        run()
+        // The answers to nothing the link waits for were counted, and kept nothing.
+        #expect(bridge.counters.radioStale >= 200_000)
+    }
+
+    // MARK: A wanted peer's sighting and the power
+
+    @Test func theSightingOfAWantedPeerIsNotLostToTheBoundOfEventsThatAreNotState() {
+        let (bridge, radio, recorder, run) = make()
+        let wanted = PeerKey(bytes: [8, 8, 8])
+        // The guest's connect waits for a peer the bridge has never heard: the radio is asked to scan.
+        radio.insideScan = { _ in
+            for number in 0..<(BluetoothLimits.deferredRadioEvents + 100) {
+                bridge.radioAdvertisement(Advertisement(peer: PeerKey(bytes: [UInt8(number & 0xff), UInt8(number >> 8), 5])))
+            }
+            bridge.radioAdvertisement(Advertisement(peer: wanted))
+        }
+        bridge.setWanted([BridgeRig.address(of: wanted)])
+        run()
+        #expect(recorder.addresses.contains(BridgeRig.address(of: wanted)))
+    }
+
+    @Test func aSightingThatWaitsForAConnectTheGuestCancelledGoesWithItAndKeepsNothingBehind() {
+        var posts: [() -> Void] = []
+        let radio = FloodingRadio()
+        let bridge = BluetoothBridge(radio: radio, salt: BridgeRig.salt, clock: { 0 }, post: { posts.append($0) })
+        let recorder = RecordingEvents()
+        bridge.events = recorder
+        radio.events = bridge
+        bridge.radioPower(.on)
+        // Create, sighting, cancel, over and over, while the posted work does not run.
+        func cycles(_ range: Range<Int>) {
+            for number in range {
+                let peer = PeerKey(bytes: [UInt8(number & 0xff), UInt8(number >> 8), 6])
+                bridge.setWanted([BridgeRig.address(of: peer)])
+                bridge.radioAdvertisement(Advertisement(peer: peer))
+                bridge.setWanted([])
+            }
+        }
+        cycles(0..<1_000)
+        let waiting = bridge.memoryUse
+        cycles(1_000..<2_000)
+        // What waits for the post does not grow with the connects that were cancelled.
+        #expect(bridge.memoryUse <= waiting)
+        while !posts.isEmpty { posts.removeFirst()() }
+        // Nobody waits for those sightings: none is told.
+        #expect(recorder.reports == 0)
+    }
+
+    @Test func powerThatLeavesOnAndComesBackInsideACallStillEndsTheLinkAndAsksForTheScanAgain() {
+        let (bridge, radio, recorder, run, _) = linked()
+        bridge.setScanning(true)
+        run()
+        #expect(radio.scans == [true])
+        radio.insideDiscover = { _, _ in
+            bridge.radioPower(.off)
+            bridge.radioPower(.on)
+        }
+        attRequest(bridge, [0x04, 1, 0, 1, 0])
+        run()
+        // The links ended with the power that left, and what the guest wants was asked again when it returned.
+        #expect(recorder.disconnected == [0x40])
+        #expect(bridge.linkCount == 0)
+        #expect(radio.scans == [true, true])
+    }
+
+    @Test func aMatchingDisconnectIsNotReplacedByAnUnknownOne() {
+        let (bridge, radio, recorder, run, _) = linked()
+        let operation = radio.lastConnect!
+        radio.insideDiscover = { peer, _ in
+            bridge.radioDisconnected(peer, operation, nil)
+            bridge.radioDisconnected(peer, RadioOperation(raw: operation.raw + 1_000), nil)
+        }
+        attRequest(bridge, [0x04, 1, 0, 1, 0])
+        run()
+        #expect(recorder.disconnected == [0x40])
+        #expect(bridge.linkCount == 0)
+    }
+
+    @Test func aLiveConnectResultIsNotReplacedByAnUnknownOneSaidAfterIt() {
+        let (bridge, radio, recorder, run) = make()
+        let peer = PeerKey(bytes: [4, 5, 6])
+        bridge.radioAdvertisement(Advertisement(peer: peer))
+        run()
+        recorder.handle = 0x41
+        radio.afterConnect = { peer, operation in
+            bridge.radioConnectFailed(peer, RadioOperation(raw: operation.raw + 1_000), .connectionFailed)
+        }
+        #expect(bridge.connect(BridgeRig.address(of: peer), attempt: HciConnectAttempt(raw: 2)))
+        run()
+        #expect(recorder.connected == [HciConnectAttempt(raw: 2)])
+        #expect(bridge.linkCount == 1)
     }
 
     // MARK: What is copied of a large tree or value
