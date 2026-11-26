@@ -382,6 +382,60 @@ struct BluetoothSessionTests {
         #expect(rig.latest?.active == false)
     }
 
+    @Test func anOpenThatSucceedsAfterTheTimeToGiveUpIsClosedAndNotUsed() throws {
+        let rig = SessionRig(listening: true)
+        rig.holding.value = true
+        rig.update(booted: true)
+        // The first attempt is out and the opener has not answered.
+        #expect(rig.attempts.count == 1)
+        rig.run(seconds: 59, step: 250)
+        #expect(!rig.snapshot().gaveUp)
+        rig.run(seconds: 2, step: 250)
+        // The time passed with the attempt still out: the boot gave up, and said so once.
+        #expect(rig.snapshot().gaveUp)
+        #expect(rig.lines.filter { $0.contains("not trying again") }.count == 1)
+        rig.holding.value = false
+        rig.completeHeldAttempts()
+        #expect(rig.snapshot().streamsOpened == 0)
+        #expect(!rig.snapshot().streamOpen)
+        #expect(rig.snapshot().connectAttempts == 1)
+        let guest = try #require(rig.guest)
+        guest.drain()
+        #expect(guest.endOfStream)
+        rig.run(seconds: 30, step: 250)
+        #expect(rig.attempts.count == 1)
+        #expect(rig.timer.deadline == nil)
+        rig.end()
+    }
+
+    @Test func anOpenThatArrivesBeforeTheTimerNoticedThePassedTimeIsNotUsedEither() throws {
+        let rig = SessionRig(listening: true)
+        rig.holding.value = true
+        rig.update(booted: true)
+        // The time to give up passed with no firing (the queue was busy): the answer is the first to see it.
+        rig.now += 61 * second
+        rig.holding.value = false
+        rig.completeHeldAttempts()
+        #expect(rig.snapshot().streamsOpened == 0)
+        #expect(rig.snapshot().gaveUp)
+        let guest = try #require(rig.guest)
+        guest.drain()
+        #expect(guest.endOfStream)
+        rig.end()
+    }
+
+    @Test func anOpenThatSucceedsJustBeforeTheTimeToGiveUpIsUsed() throws {
+        let rig = SessionRig(listening: true)
+        rig.holding.value = true
+        rig.update(booted: true)
+        rig.run(seconds: 59, step: 250)
+        rig.holding.value = false
+        rig.completeHeldAttempts()
+        #expect(rig.snapshot().streamsOpened == 1)
+        #expect(!rig.snapshot().gaveUp)
+        rig.end()
+    }
+
     // MARK: A guest that stops reading
 
     /// Four links whose peripherals notify at 100 Hz, a guest that reads no more, and ten minutes.

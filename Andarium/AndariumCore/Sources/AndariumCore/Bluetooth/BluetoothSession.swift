@@ -386,7 +386,8 @@ public final class BluetoothSession: @unchecked Sendable {
     private func startAttemptIfDue(_ boot: Boot) {
         guard boot.stream == nil, !boot.gaveUp, let due = boot.nextAttemptAt else { return }
         let now = clock()
-        if let giveUpAt = boot.giveUpAt, now >= giveUpAt, !boot.attemptInFlight { return giveUp(boot) }
+        // The time to give up is the boot's, whether or not an attempt is out: its answer after it is not used.
+        if let giveUpAt = boot.giveUpAt, now >= giveUpAt { return giveUp(boot) }
         guard !boot.attemptInFlight, now >= due else { return }
         boot.attemptInFlight = true
         boot.attemptStartedAt = now
@@ -409,14 +410,20 @@ public final class BluetoothSession: @unchecked Sendable {
             return
         }
         boot.attemptInFlight = false
+        let now = clock()
+        // An open that succeeds after the time to give up is closed and not used.
+        if let giveUpAt = boot.giveUpAt, now >= giveUpAt {
+            if let descriptor { Darwin.close(descriptor) }
+            giveUp(boot)
+            afterEntry()
+            return
+        }
         if let descriptor, boot.stream == nil, openStream(boot, descriptor) {
             afterEntry()
             return
         }
         totals.connectAttemptsFailed += 1
-        let now = clock()
         boot.nextAttemptAt = max(now, boot.attemptStartedAt &+ attemptInterval(boot, now: now))
-        if let giveUpAt = boot.giveUpAt, now >= giveUpAt { giveUp(boot) }
         afterEntry()
     }
 
@@ -433,6 +440,9 @@ public final class BluetoothSession: @unchecked Sendable {
         boot.gaveUp = true
         boot.nextAttemptAt = nil
         boot.giveUpAt = nil
+        // The attempt that is out (if any) has run out of time: its answer, when it comes, is closed unused.
+        boot.attemptSerial = 0
+        boot.attemptInFlight = false
         totals.gaveUp = true
         log("bluetooth: no listener in the guest 60 s after boot completed, not trying again in this boot")
     }
@@ -582,8 +592,8 @@ public final class BluetoothSession: @unchecked Sendable {
         var due: [UInt64] = [
             boot.controller.nextDeadline, boot.bridge.nextDeadline, boot.gate.nextDeadline, boot.radio.nextDeadline,
         ].compactMap { $0 }
-        if boot.stream == nil, !boot.attemptInFlight, let next = boot.nextAttemptAt {
-            due.append(next)
+        if boot.stream == nil {
+            if !boot.attemptInFlight, let next = boot.nextAttemptAt { due.append(next) }
             if let giveUpAt = boot.giveUpAt { due.append(giveUpAt) }
         }
         return due

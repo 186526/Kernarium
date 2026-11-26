@@ -193,6 +193,9 @@ final class SessionRig: @unchecked Sendable {
     /// When the attempts ran, and whether a listener answers them: a connected socket each time, or none.
     let attemptTimes = SessionLocked<[UInt64]>([])
     let listening = SessionLocked<Bool>(false)
+    /// Whether the attempts wait for the test to answer them, and the answers they wait for.
+    let holding = SessionLocked<Bool>(false)
+    private let held = SessionLocked<[@Sendable (Int32?) -> Void]>([])
     private let pending = SessionLocked<[SessionGuest]>([])
     private(set) var guest: SessionGuest?
     /// What each new radio is given before the controller uses it.
@@ -212,7 +215,14 @@ final class SessionRig: @unchecked Sendable {
                 return radio
             },
             timer: timer,
-            attempt: { [unowned self] completion in completion(openAttempt()) },
+            attempt: { [unowned self] completion in
+                if holding.value {
+                    attemptTimes.modify { $0.append(now) }
+                    held.modify { $0.append(completion) }
+                } else {
+                    completion(openAttempt())
+                }
+            },
             snapshots: { [snapshots] snapshot in snapshots.modify { $0.append(snapshot) } })
     }
 
@@ -221,8 +231,18 @@ final class SessionRig: @unchecked Sendable {
         set { clockValue.value = newValue }
     }
 
-    private func openAttempt() -> Int32? {
-        attemptTimes.modify { $0.append(now) }
+    /// Answers the attempts that waited, each with a descriptor if a listener answers.
+    func completeHeldAttempts() {
+        let list = held.modify { list -> [@Sendable (Int32?) -> Void] in
+            defer { list.removeAll() }
+            return list
+        }
+        for completion in list { completion(openAttempt(record: false)) }
+        settle()
+    }
+
+    private func openAttempt(record: Bool = true) -> Int32? {
+        if record { attemptTimes.modify { $0.append(now) } }
         guard listening.value else { return nil }
         var pair: [Int32] = [0, 0]
         guard socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0 else { return nil }
