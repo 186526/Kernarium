@@ -64,6 +64,20 @@ struct BackgroundKeepRunningIdentifierTests {
     }
 }
 
+/// What the device offers is the rule on what the system says: the window where
+/// the system can show one, the continued task everywhere but on a Mac.
+@MainActor
+struct BackgroundKeepRunningSupportTests {
+    @Test func theHostsSupportIsTheRuleOnWhatTheSystemSays() {
+        let host = AppEntry.hostDevice()
+        let onMac = ProcessInfo.processInfo.isiOSAppOnMac
+        #expect(host.backgroundSupport == BackgroundSupport.of(
+            pictureInPictureSupported: GuestPictureInPicture.isSupported, onMac: onMac))
+        #expect(host.backgroundSupport.keepRunning == !onMac)
+        #expect((host.idiom == .mac) == onMac)
+    }
+}
+
 // MARK: Fakes
 
 /// A task scheduler that iOS does not answer until the test says so.
