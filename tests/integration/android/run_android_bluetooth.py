@@ -32,8 +32,12 @@ The rows, each reported on its own so that one boot shows every difference (the 
   crash;
 - B12 (``--mode memory``) the guest's cost: the property absent against present, three boots each, at boot completed
   plus 60 s idle with the adapter on and again during a 60 s scan;
-- B13 the guest autosuspends (screen off, no wakelock) with a subscription held and resumes: values continue and
-  Bluetooth does not restart.
+- B13 the guest autosuspends (screen off, no wakelock) with a subscription held and resumes: values arrive after
+  the resume and Bluetooth does not restart. A guest whose kernel does not count a suspend in that time is reported
+  not run, never passed.
+
+A reading that is missing or unreadable is never a success, a zero or an absence: the row fails (or, for B13, is not
+run), and a selected row that gave no result fails the run.
 
 Every wait has a deadline. The guest's launcher and the probe are stopped through their own processes on any exit, and
 the guest is reached through the shared adb server, always named with ``-s``.
@@ -103,6 +107,8 @@ NOTIFICATIONS = 50
 IDLE_SECONDS = 60
 MEMORY_SCAN_SECONDS = 60
 SUSPEND_SECONDS = 45
+#: The guest confirms an indication within this time, or the bridge ends the link (BluetoothLimits.indicationConfirmation).
+INDICATION_CONFIRMATION_SECONDS = 30
 
 PROBE_PACKAGE = "org.example.andarium.bluetoothprobe"
 PROBE_ACTIVITY = f"{PROBE_PACKAGE}/.BluetoothActivity"
@@ -342,6 +348,7 @@ def parse_probe_status(lines: list[str], start: int = 0) -> ProbeStatus | None:
         first -= 1
     first = max(first - 1, start)
     status = ProbeStatus()
+    seen: set[str] = set()
     for line in lines[first:end]:
         words = line.split()
         if words[:2] == ["status", "unknown-opcode"] and len(words) == 3:
@@ -352,7 +359,9 @@ def parse_probe_status(lines: list[str], start: int = 0) -> ProbeStatus | None:
             for name, value in zip(words[1::2], words[2::2]):
                 if name in STATUS_FIELDS and value.isdecimal():
                     setattr(status, STATUS_FIELDS[name], int(value))
-    return status
+                    seen.add(name)
+    # A terminator alone, or a block that lacks a counter, is no reading: its zeros would be the counters' own.
+    return status if seen == set(STATUS_FIELDS) else None
 
 
 def parse_probe_addresses(lines: list[str]) -> dict[str, str]:
@@ -435,9 +444,18 @@ def parse_proc_meminfo(text: str) -> dict[str, int]:
     return {match[1]: int(match[2]) for match in re.finditer(r"^(\w+):\s+(\d+) kB$", text, re.MULTILINE)}
 
 
+def service_registered(text: str) -> bool | None:
+    """`service check NAME`: whether the service is registered, or None when the output says neither."""
+    if re.search(r"^Service \S+: not found\s*$", text, re.MULTILINE):
+        return False
+    if re.search(r"^Service \S+: found\s*$", text, re.MULTILINE):
+        return True
+    return None
+
+
 def parse_service_check(text: str) -> bool:
     """`service check NAME`: whether the service is registered."""
-    return "not found" not in text and "Service" in text
+    return service_registered(text) is True
 
 
 FATAL = re.compile(r"FATAL EXCEPTION|F/libc|Fatal signal|\bF [^:]*:.*(?:bluetooth|Bluetooth)")
@@ -519,6 +537,84 @@ def counter_gaps(values: list[str]) -> int:
                 missing += (raw[1] - previous - 1) & 0xFF
             previous = raw[1]
     return missing
+
+
+def indication_problems(sent: list[str], values: list[str], connections: list[dict]) -> list[str]:
+    """The indications the app saw (each once, in order) and the link standing through the time the bridge gives the
+    guest to confirm the last of them: a confirmation that never came ends the link."""
+    problems = []
+    if values != sent:
+        problems.append(f"the app saw the indications {values}, not {sent}")
+    ended = [event for event in connections if event["state"] != STATE_CONNECTED]
+    if ended:
+        problems.append(f"the link ended: {ended}")
+    return problems
+
+
+def discovery_problems(discovery: dict) -> list[str]:
+    """Classic discovery as the app timed it: a start, a finish after it, and no more than DISCOVERY_SECONDS between."""
+    started, finished = discovery.get("startedMs"), discovery.get("finishedMs")
+    if not isinstance(started, int) or not isinstance(finished, int) or started <= 0 or finished < started:
+        return [f"the app timed no discovery from its start to its finish (started {started}, finished {finished})"]
+    took = (finished - started) / 1000
+    return [f"discovery took {took:.1f} s, over {DISCOVERY_SECONDS} s"] if took > DISCOVERY_SECONDS else []
+
+
+def connect_failure_problem(outcome: str) -> str | None:
+    """A BR/EDR connect to a device that is not there ends in the IOException the API documents for a failed connect."""
+    if outcome == "connected":
+        return "a BR/EDR connect succeeded"
+    return None if outcome == "IOException" else f"the BR/EDR connect ended with {outcome}, not an IOException"
+
+
+def stream_cycle_problem(lines: list[str]) -> str | None:
+    """What the probe saw of one cycle of Bluetooth off and on: the guest's CLOSED and, after it, its OPEN."""
+    events = [match[1] for line in lines if (match := re.fullmatch(r"guest control (open|closed)", line.strip()))]
+    if "closed" not in events:
+        return f"no CLOSED (saw {events})"
+    if "open" not in events[events.index("closed"):]:
+        return f"no OPEN after its CLOSED (saw {events})"
+    return None
+
+
+def pid_problem(what: str, before: int | None, after: int | None) -> str | None:
+    """A process that kept its pid: a pid that was never read is no pid to compare, and a changed one is a restart."""
+    if before is None or after is None:
+        return f"{what} has no pid to compare ({before} -> {after})"
+    return None if before == after else f"{what} restarted ({before} -> {after})"
+
+
+@dataclass
+class SuspendView:
+    """What the guest says of its power: its wakefulness, the suspends the kernel counted, and its uptime."""
+    wakefulness: str | None
+    suspends: int | None
+    uptime: str | None
+
+    def describe(self) -> str:
+        return (f"wakefulness {self.wakefulness or '?'}, suspends {self.suspends if self.suspends is not None else 'n/a'}, "
+                f"uptime {self.uptime or '?'}")
+
+
+def parse_suspend_view(power: str, stats: str, uptime: str) -> SuspendView:
+    """`dumpsys power`, /sys/power/suspend_stats/success and /proc/uptime."""
+    wakefulness = re.search(r"mWakefulness=(\w+)", power)
+    count = stats.strip()
+    words = uptime.split()
+    return SuspendView(wakefulness[1] if wakefulness else None, int(count) if count.isdecimal() else None,
+                       words[0] if words else None)
+
+
+def suspend_unmet(awake: SuspendView, asleep: SuspendView) -> str | None:
+    """Why the guest did not suspend in the time its screen was off, or None when it did: its wakefulness fell to Asleep
+    and the kernel counted a suspend more than before. Wakefulness alone is the screen, not the guest."""
+    if asleep.wakefulness != "Asleep":
+        return f"the guest never fell asleep (wakefulness {asleep.wakefulness})"
+    if awake.suspends is None or asleep.suspends is None:
+        return "the guest does not say how many times it suspended (no readable suspend_stats)"
+    if asleep.suspends <= awake.suspends:
+        return f"the guest suspended no time while its screen was off (suspends {awake.suspends} -> {asleep.suspends})"
+    return None
 
 
 def burst_problems(writes: list[RadioWrite], count: int, size: int) -> list[str]:
@@ -1063,6 +1159,10 @@ class Session:
     def new_fatals(self) -> list[str]:
         return new_fatals(self.fatals_at_start, self.fatals())
 
+    def take_baseline(self) -> None:
+        """The fatal lines the log has now are the boot's: rows after B2 judge what is new, and B2 judges these."""
+        self.fatals_at_start = self.fatals()
+
 
 def step(name: str, function: Callable[[], object]) -> object:
     """One part of a row: its failure says which part."""
@@ -1083,18 +1183,29 @@ def wait_adapter_state(session: Session, wanted: str, seconds: float, descriptio
 def row_b1(session: Session) -> str:
     """No Bluetooth without the argument."""
     guest = session.g
+    # Each absence is told by a reading that could have said otherwise: output that is empty or unreadable is no
+    # evidence that nothing is there.
     features = guest.shell("pm list features")
+    if "feature:" not in features:
+        raise Failure(f"the feature list is unreadable: {features.strip()[:200]!r}")
     found = [line for line in features.splitlines() if "bluetooth" in line.lower()]
     if found:
         raise Failure(f"the guest lists Bluetooth features: {found}")
+    processes = guest.shell("ps -A -o PID,ARGS")
+    if parse_ps_pid(processes, "system_server") is None:
+        raise Failure("the process list is unreadable: it does not show system_server")
     if session.hal_pid() is not None:
         raise Failure(f"the Bluetooth HAL runs ({HAL_NAME})")
-    if parse_service_check(guest.try_shell("service check bluetooth_manager")):
+    registered = service_registered(guest.try_shell("service check bluetooth_manager"))
+    if registered is None:
+        raise Failure("the service check of bluetooth_manager says neither found nor not found")
+    if registered:
         raise Failure("the bluetooth_manager service exists")
     state = guest.state()
     adapter = state["adapter"]
-    if adapter.get("present") or adapter.get("featureBluetooth") or adapter.get("featureBluetoothLe"):
-        raise Failure(f"the app finds an adapter or a Bluetooth feature: {adapter}")
+    unsaid = [key for key in ("present", "featureBluetooth", "featureBluetoothLe") if adapter.get(key) is not False]
+    if unsaid:
+        raise Failure(f"the app does not say it finds no adapter or Bluetooth feature ({unsaid}): {adapter}")
     return "no Bluetooth feature, no HAL process, no bluetooth_manager, no adapter"
 
 
@@ -1107,10 +1218,13 @@ def row_b2(session: Session) -> str:
     adapter = state["adapter"]
     if adapter.get("state") != STATE_ON or not adapter.get("scanner"):
         raise Failure(f"the app sees the adapter as {adapter}")
-    fatals = session.new_fatals()
+    # The boot's own fatal lines are the baseline of the rows that follow, and B2's to judge.
+    fatals = session.fatals_at_start + session.new_fatals()
     if fatals:
         raise Failure("the log has fatal lines: " + " | ".join(fatals[:3]))
     status = session.p.status()
+    if status.commands == 0:
+        raise Failure("the controller saw no command from the stack")
     if status.unknown_opcodes or status.unknown_list or status.violations:
         raise Failure(f"the controller saw {status.unknown_opcodes} unknown opcodes {status.unknown_list} "
                       f"and {status.violations} violations")
@@ -1241,14 +1355,28 @@ def b4_indications(session: Session, notes: list[str]) -> None:
     def indications() -> None:
         session.act("notify", svc=BOX_SERVICE, chr=box_uuid(4), mode="indicate")
         session.wait_event("the indication subscription", EVENT_SECONDS, "descWrite", lambda item: item["status"] == GATT_SUCCESS)
-        for text in ("aabbcc", "dd"):
+        values = ("aabbcc", "dd", "ee")
+        for text in values:
             session.p.send(f"push Box 0 3 {text}")
             session.wait_event(f"the indication {text}", EVENT_SECONDS, "changed",
                                lambda item, text=text: item["chr"].lower() == box_uuid(4) and item["value"] == text)
+        # The bridge sends an indication only once the guest confirmed the one before, so the second and third arriving
+        # say the first and second were confirmed. The third is confirmed when the link still stands after the time the
+        # bridge gives the guest to confirm it: a confirmation that never came ends the link.
+        wait = INDICATION_CONFIRMATION_SECONDS + 3
+        deadline = time.monotonic() + wait
+        while time.monotonic() < deadline:
+            session.g.alive()
+            time.sleep(1.0)
+        state = session.g.state()
+        shown = [event["value"] for event in events_of(state, "changed") if event["chr"].lower() == box_uuid(4)]
+        problems = indication_problems(list(values), shown, events_of(state, "connection"))
+        if problems:
+            raise Failure("; ".join(problems))
         sent = session.p.status().indications
-        if sent < 2:
+        if sent < len(values):
             raise Failure(f"the bridge counted {sent} indications taken by the guest")
-        notes.append(f"2 indications delivered and confirmed ({sent} counted)")
+        notes.append(f"{len(values)} indications delivered, the last confirmed (the link stood {wait} s after it; {sent} counted)")
 
     step("indications", indications)
 
@@ -1345,10 +1473,14 @@ def row_b5(session: Session) -> str:
     guest = session.g
     guest.broadcast("reset")
     before = session.p.status().pairing_refused
-    guest.broadcast("bond", address=session.address("Box"))
-    session.wait_event("bonding", EVENT_SECONDS, "bond", lambda item: item["state"] == BOND_BONDING)
+    box = session.address("Box").upper()
+    guest.broadcast("bond", address=box)
+    # The app records the device each bond change is for: another peripheral's change is not Box's.
+    session.wait_event("bonding", EVENT_SECONDS, "bond",
+                       lambda item: item["address"].upper() == box and item["state"] == BOND_BONDING)
     session.wait_event("the bond failing", EVENT_SECONDS * 2, "bond",
-                       lambda item: item["state"] == BOND_NONE and item["previous"] == BOND_BONDING)
+                       lambda item: item["address"].upper() == box and item["state"] == BOND_NONE
+                       and item["previous"] == BOND_BONDING)
     refused = session.p.status().pairing_refused - before
     if refused < 1:
         raise Failure("the bridge refused no pairing")
@@ -1375,23 +1507,37 @@ def row_b7(session: Session) -> str:
     """Classic discovery finishes and lists the connectable peripherals; a BR/EDR connect fails cleanly."""
     guest = session.g
     guest.broadcast("reset")
-    started = time.monotonic()
     guest.broadcast("discovery")
     state = guest.wait_state("discovery finishing", DISCOVERY_SECONDS,
                              lambda item: None if item["discovery"]["finished"] >= 1 else "still running")
-    took = time.monotonic() - started
+    # The app's own clock says how long it took: a state read can itself take a while.
+    problems = discovery_problems(state["discovery"])
+    if problems:
+        raise Failure("; ".join(problems))
+    took = (state["discovery"]["finishedMs"] - state["discovery"]["startedMs"]) / 1000
     listed = {entry["address"] for entry in state["discovery"]["found"]}
     wanted = {session.address(item.name) for item in PERIPHERALS if item.connectable}
     if not wanted <= listed:
         raise Failure(f"discovery listed {len(wanted & listed)} of the {len(wanted)} connectable peripherals")
+    bluetooth_pid, hal_pid = guest.pid_of(BLUETOOTH_PROCESS), session.hal_pid()
     guest.broadcast("reset")
     guest.broadcast("rfcomm", address=CLASSIC_ADDRESS)
     event, _ = session.wait_event("the BR/EDR connect", CLASSIC_SECONDS, "rfcomm")
-    if event["outcome"] == "connected":
-        raise Failure("a BR/EDR connect succeeded")
+    problem = connect_failure_problem(event["outcome"])
+    if problem:
+        raise Failure(problem)
+    # Cleanly: the stack and the HAL stay as they were, nothing fatal is logged and the adapter is on.
+    for what, before, after in (("the Bluetooth process", bluetooth_pid, guest.pid_of(BLUETOOTH_PROCESS)),
+                                ("the HAL", hal_pid, session.hal_pid())):
+        problem = pid_problem(what, before, after)
+        if problem:
+            raise Failure(f"after the BR/EDR connect {problem}")
+    fatals = session.new_fatals()
+    if fatals:
+        raise Failure("the log has fatal lines: " + " | ".join(fatals[:3]))
     if session.adapter_state() != "ON":
         raise Failure(f"the adapter is {session.adapter_state()} after the BR/EDR connect")
-    return (f"discovery finished in {took:.0f} s with {len(listed)} devices; "
+    return (f"discovery finished in {took:.1f} s with {len(listed)} devices; "
             f"the BR/EDR connect failed with {event['outcome']}")
 
 
@@ -1409,14 +1555,20 @@ def row_b8(session: Session) -> str:
     before = guest_controls(session.p.lines())
     pid = session.hal_pid()
     for cycle in range(CYCLES):
+        mark = len(session.p.lines())
         set_bluetooth(session.g, False)
         wait_adapter_state(session, "OFF", STATE_SECONDS, f"cycle {cycle + 1}: Bluetooth going off")
         set_bluetooth(session.g, True)
         wait_adapter_state(session, "ON", STATE_SECONDS, f"cycle {cycle + 1}: Bluetooth coming on")
+        # Each cycle's own pair: a pair missing from one cycle is not made up by a second pair in another.
+        problem = stream_cycle_problem(session.p.lines()[mark:])
+        if problem:
+            raise Failure(f"cycle {cycle + 1}: {problem}")
     after = guest_controls(session.p.lines())
     opened, closed = after["open"] - before["open"], after["closed"] - before["closed"]
-    if opened < CYCLES or closed < CYCLES:
-        raise Failure(f"the stream saw {opened} OPEN and {closed} CLOSED in {CYCLES} cycles")
+    problem = pid_problem("the HAL", pid, session.hal_pid())
+    if problem:
+        raise Failure(f"in {CYCLES} cycles of Bluetooth off and on {problem}")
     fatals = session.new_fatals()
     if fatals:
         raise Failure("the log has fatal lines: " + " | ".join(fatals[:3]))
@@ -1430,9 +1582,13 @@ def row_b9(session: Session) -> str:
     pid = session.hal_pid()
     if pid is None:
         raise Failure("no HAL process to kill")
+    opened = guest_controls(session.p.lines())["open"]
     session.g.shell(f"su 0 kill -9 {pid}")
     wait_until("a new HAL process", STATE_SECONDS, lambda: None if session.hal_pid() not in (None, pid) else "not yet",
                session.g)
+    # The new HAL is seen opening the stream: a manager that still says ON, or a pid that changed, is not that.
+    wait_until("the new HAL opening the stream", STATE_SECONDS * 2,
+               lambda: None if guest_controls(session.p.lines())["open"] > opened else "no OPEN yet", session.g)
     seconds = wait_adapter_state(session, "ON", STATE_SECONDS * 2, "Bluetooth coming back")
     return f"HAL {pid} killed, new HAL {session.hal_pid()}, adapter ON again after {seconds:.0f} s"
 
@@ -1472,12 +1628,20 @@ def row_b11(session: Session) -> str:
     return surfaces(session)
 
 
+def adapter_left_on(state: str | None) -> str | None:
+    """None when a reading of the manager says the adapter is in a state other than ON; a reading that says nothing is
+    no departure."""
+    if state is None:
+        return "the manager says no state"
+    return "still ON" if state == "ON" else None
+
+
 def row_b10(session: Session) -> str:
     """The probe drops the stream and starts again: Bluetooth is back on after the reconnect."""
     guest = session.g
     session.p.stop()
-    wait_until("the adapter leaving ON", STATE_SECONDS * 2, lambda: None if session.adapter_state() != "ON"
-               else "still ON", guest, interval=1.0)
+    wait_until("the adapter leaving ON", STATE_SECONDS * 2, lambda: adapter_left_on(session.adapter_state()), guest,
+               interval=1.0)
     peers = session.start_peers(guest.forward_port)
     peers.wait_addresses(EVENT_SECONDS * 4)
     seconds = wait_adapter_state(session, "ON", STATE_SECONDS * 2, "Bluetooth after the reconnect")
@@ -1499,48 +1663,59 @@ def screen_on(guest: Guest) -> None:
     guest.shell(f"am start -n {PROBE_ACTIVITY}")
 
 
-def suspend_view(guest: Guest) -> str:
-    wakefulness = re.search(r"mWakefulness=(\w+)", guest.try_shell("dumpsys power"))
-    stats = guest.try_shell("cat /sys/power/suspend_stats/success 2>/dev/null").strip()
-    uptime = guest.try_shell("cat /proc/uptime").split()
-    return f"wakefulness {wakefulness[1] if wakefulness else '?'}, suspends {stats or 'n/a'}, uptime {uptime[0] if uptime else '?'}"
+def suspend_view(guest: Guest) -> SuspendView:
+    return parse_suspend_view(guest.try_shell("dumpsys power"),
+                              guest.try_shell("cat /sys/power/suspend_stats/success 2>/dev/null"),
+                              guest.try_shell("cat /proc/uptime"))
+
+
+def heart_values(state: dict, since: int = 0) -> list[str]:
+    """The heart-rate notifications among the app's events after the first `since` of them."""
+    return [event["value"] for event in events_of(state, "changed", since) if event["chr"].lower() == HEART_RATE_MEASUREMENT]
 
 
 def row_b13(session: Session) -> str:
-    """The guest's screen goes off for 45 s with a subscription held, and comes back."""
+    """The guest's screen goes off for 45 s with a subscription held, and comes back. A guest that does not suspend in
+    that time is not what the row names: it is reported not run, never passed, once everything else was judged."""
     guest = session.g
     notes: list[str] = []
     step("connect to Heart", lambda: session.connect("Heart"))
     step("discovery of Heart", lambda: session.discover("Heart"))
     guest.broadcast("notify", svc=HEART_RATE, chr=HEART_RATE_MEASUREMENT, mode="notify")
     session.wait_event("the subscription", EVENT_SECONDS, "descWrite", lambda item: item["status"] == GATT_SUCCESS)
-
-    def heart(state: dict) -> list[str]:
-        return [event["value"] for event in events_of(state, "changed") if event["chr"].lower() == HEART_RATE_MEASUREMENT]
-
-    guest.wait_state("notifications flowing", NOTIFY_SECONDS, lambda item: None if len(heart(item)) >= 20 else "not yet")
+    guest.wait_state("notifications flowing", NOTIFY_SECONDS, lambda item: None if len(heart_values(item)) >= 20 else "not yet")
     bluetooth_pid = guest.pid_of(BLUETOOTH_PROCESS)
     hal_pid = session.hal_pid()
     states_before = len(events_of(guest.state(), "adapterState"))
-    notes.append("awake: " + suspend_view(guest))
+    awake = suspend_view(guest)
+    notes.append("awake: " + awake.describe())
     guest.broadcast("reset")
     screen_off(guest)
     time.sleep(SUSPEND_SECONDS)
-    notes.append("screen off 45 s: " + suspend_view(guest))
+    asleep = suspend_view(guest)
+    notes.append("screen off 45 s: " + asleep.describe())
     screen_on(guest)
+    # What counts as arriving after the resume is what the app records after this mark: values it took while the
+    # screen was off are not.
+    mark = len(guest.state()["events"])
     state = guest.wait_state("notifications after the screen came back", NOTIFY_SECONDS,
-                             lambda item: None if len(heart(item)) >= 20 else "not yet")
-    values = heart(state)
+                             lambda item: None if len(heart_values(item, mark)) >= 20 else "not yet")
+    values = heart_values(state)
+    resumed = heart_values(state, mark)
     gaps = counter_gaps(values)
     restarted = events_of(state, "adapterState")
-    if guest.pid_of(BLUETOOTH_PROCESS) != bluetooth_pid or session.hal_pid() != hal_pid or restarted:
-        raise Failure(f"Bluetooth restarted: pids {bluetooth_pid}/{hal_pid} -> "
-                      f"{guest.pid_of(BLUETOOTH_PROCESS)}/{session.hal_pid()}, adapter events {restarted}")
+    for what, before, after in (("the Bluetooth process", bluetooth_pid, guest.pid_of(BLUETOOTH_PROCESS)),
+                                ("the HAL", hal_pid, session.hal_pid())):
+        problem = pid_problem(what, before, after)
+        if problem:
+            raise Failure(f"Bluetooth: {problem}, adapter events {restarted}")
+    if restarted:
+        raise Failure(f"Bluetooth restarted: adapter events {restarted}")
     after_link = events_of(state, "connection")
     if any(event["state"] != STATE_CONNECTED for event in after_link):
         raise Failure(f"the link ended: {after_link}")
-    notes.append(f"{len(values)} notifications after the screen came back, {gaps} missing in the run, link kept, "
-                 f"no Bluetooth restart ({states_before} adapter events before)")
+    notes.append(f"{len(resumed)} notifications after the screen came back ({len(values)} since it went off), "
+                 f"{gaps} missing in the run, link kept, no Bluetooth restart ({states_before} adapter events before)")
     # An indication the guest cannot confirm while it is away: reported, not judged.
     session.connect("Box")
     session.discover("Box")
@@ -1550,7 +1725,7 @@ def row_b13(session: Session) -> str:
     screen_off(guest)
     session.p.send("push Box 0 3 e1")
     time.sleep(SUSPEND_SECONDS)
-    notes.append("indication pushed as the screen went off, 45 s later: " + suspend_view(guest))
+    notes.append("indication pushed as the screen went off, 45 s later: " + suspend_view(guest).describe())
     screen_on(guest)
     time.sleep(5)
     state = guest.state()
@@ -1559,6 +1734,9 @@ def row_b13(session: Session) -> str:
     notes.append(f"indication delivered {len(delivered)} times; connection events {links}; "
                  f"unconfirmed-indication counters indications={session.p.status().indications}")
     guest.broadcast("close")
+    unmet = suspend_unmet(awake, asleep)
+    if unmet:
+        raise NotRun(f"{unmet}; seen: " + "; ".join(notes))
     return "; ".join(notes)
 
 
@@ -1590,6 +1768,15 @@ def run_rows(session: Session, rows: tuple, selected: set[str] | None) -> list[R
     return results
 
 
+def missing_rows(rows: tuple, selected: set[str] | None, results: list[Row]) -> list[str]:
+    """The rows that were to run and gave no result: a guest that ended after a row ran, or a name no row has."""
+    wanted = [name for name, _ in rows if selected is None or name in selected]
+    if selected is not None:
+        wanted += sorted(selected - {name for name, _ in rows})
+    have = {row.name for row in results}
+    return [name for name in wanted if name not in have]
+
+
 # ---- The memory row (D9).
 
 @dataclass
@@ -1602,6 +1789,16 @@ class Measure:
     mem_available: int
 
 
+def measure_problems(measure_: Measure, bluetooth: bool) -> list[str]:
+    """The readings a boot of this kind has to give: a reading that is missing is not a zero. A guest without Bluetooth
+    has no Bluetooth process or HAL to read."""
+    wanted = {"system_server PSS": measure_.system_server_pss, "MemAvailable": measure_.mem_available}
+    if bluetooth:
+        wanted.update({"com.android.bluetooth PSS": measure_.bluetooth_pss, "HAL PSS": measure_.hal_pss,
+                       "HAL RSS": measure_.hal_rss})
+    return [f"no {name} reading" for name, value in wanted.items() if not value]
+
+
 def measure(session: Session) -> Measure:
     guest = session.g
     server = guest.pid_of("system_server")
@@ -1609,9 +1806,25 @@ def measure(session: Session) -> Measure:
     hal = session.hal_pid() if guest.bluetooth else None
     hal_text = guest.try_shell(f"dumpsys meminfo {hal}") if hal else ""
     meminfo = parse_proc_meminfo(guest.shell("cat /proc/meminfo"))
-    return Measure(guest.booted_at - guest.launched_at, guest.pss_kb(bluetooth) if bluetooth else None,
-                   parse_meminfo_pss(hal_text), parse_meminfo_rss(hal_text), guest.pss_kb(server) if server else None,
-                   meminfo.get("MemAvailable", 0))
+    taken = Measure(guest.booted_at - guest.launched_at, guest.pss_kb(bluetooth) if bluetooth else None,
+                    parse_meminfo_pss(hal_text), parse_meminfo_rss(hal_text), guest.pss_kb(server) if server else None,
+                    meminfo.get("MemAvailable", 0))
+    problems = measure_problems(taken, guest.bluetooth)
+    if problems:
+        raise Failure("the memory readings are incomplete: " + "; ".join(problems))
+    return taken
+
+
+def scan_problems(scan: dict) -> list[str]:
+    """The app's scan record after a scan that was to run for a minute: still running, with results, and no failure."""
+    problems = []
+    if scan.get("failures"):
+        problems.append(f"the scan failed ({scan['failures']})")
+    if not scan.get("running"):
+        problems.append("the scan is not running")
+    if not scan.get("results"):
+        problems.append("the scan heard nothing")
+    return problems
 
 
 def format_measure(measure_: Measure) -> str:
@@ -1673,7 +1886,7 @@ def boot_for_rows(session: Session, bluetooth: bool, name: str = "guest") -> Non
             print(f"the adapter: {failure}", flush=True)
             session.adapter_on_seconds = None
     install_and_start_probe(guest, options.probe_apk)
-    session.fatals_at_start = session.fatals()
+    session.take_baseline()
 
 
 def stop_everything(session: Session) -> None:
@@ -1688,11 +1901,16 @@ def stop_everything(session: Session) -> None:
 def memory_mode(session: Session) -> int:
     options = session.options
     runs: dict[str, list[tuple[Measure, Measure | None]]] = {"absent": [], "present": []}
+    if options.boots < 1:
+        print("run_android_bluetooth.py: --boots must be at least 1: a memory run with no boot measures nothing", file=sys.stderr)
+        return 2
     for number in range(1, options.boots + 1):
         for kind in ("absent", "present"):
             bluetooth = kind == "present"
             try:
                 boot_for_rows(session, bluetooth, name=f"{kind}{number}")
+                if bluetooth and session.adapter_on_seconds is None:
+                    raise Failure(f"the adapter was not STATE_ON within {ADAPTER_ON_SECONDS} s of boot completed")
                 time.sleep(IDLE_SECONDS)
                 idle = measure(session)
                 print(f"memory {kind} boot {number} idle: {format_measure(idle)}", flush=True)
@@ -1701,7 +1919,10 @@ def memory_mode(session: Session) -> int:
                     session.start_scan()
                     time.sleep(MEMORY_SCAN_SECONDS)
                     scan = measure(session)
+                    problems = scan_problems(session.g.state()["scan"])
                     session.g.broadcast("stopscan")
+                    if problems:
+                        raise Failure("; ".join(problems))
                     print(f"memory {kind} boot {number} scan: {format_measure(scan)}", flush=True)
                 runs[kind].append((idle, scan))
             finally:
@@ -1732,7 +1953,9 @@ def main(argv: list[str] | None = None) -> int:
         if options.mode == "memory":
             return memory_mode(session)
         boot_for_rows(session, options.mode == "on")
-        rows = run_rows(session, ON_ROWS if options.mode == "on" else ABSENT_ROWS, selected)
+        table = ON_ROWS if options.mode == "on" else ABSENT_ROWS
+        rows = run_rows(session, table, selected)
+        lacking = missing_rows(table, selected, rows)
     except Failure as failure:
         print(f"setup failed: {failure}", file=sys.stderr)
         return 1
@@ -1748,7 +1971,9 @@ def main(argv: list[str] | None = None) -> int:
     skipped = [row.name for row in rows if row.status == "not run"]
     print(f"rows: {sum(1 for row in rows if row.status == 'passed')} passed, {len(failed)} failed {failed}, "
           f"{len(skipped)} not run {skipped}", flush=True)
-    return 1 if failed else 0
+    if lacking:
+        print(f"rows with no result: {lacking}", flush=True)
+    return 1 if failed or lacking else 0
 
 
 if __name__ == "__main__":

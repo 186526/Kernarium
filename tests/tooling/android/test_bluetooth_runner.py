@@ -472,13 +472,19 @@ class FakeGuest:
         self.broadcasts: list[tuple] = []
         self.services = "Service bluetooth_manager: not found"
         self.pids: dict[str, int] = {}
+        self.processes = "  PID ARGS\n    1 init\n  500 system_server\n"
+        self.log = ""
 
     def shell(self, command: str, timeout: float = 0) -> str:
+        if command == "ps -A -o PID,ARGS":
+            return self.processes
         return self.features if command == "pm list features" else ""
 
     def try_shell(self, command: str, timeout: float = 0) -> str:
         if command.startswith("service check"):
             return self.services
+        if command.startswith("logcat"):
+            return self.log
         return ""
 
     def pid_of(self, name: str):
@@ -524,16 +530,32 @@ class RowTests(unittest.TestCase):
         guest = FakeGuest(features="feature:android.hardware.wifi\n", states=[app_state(present=False, featureBluetooth=False, featureBluetoothLe=False)])
         self.assertIn("no Bluetooth feature", runner.row_b1(make_session(guest)))
 
+    def test_b1_takes_no_missing_reading_for_an_absence(self) -> None:
+        absent = app_state(present=False, featureBluetooth=False, featureBluetoothLe=False)
+        wifi = "feature:android.hardware.wifi\n"
+        silent = FakeGuest(features="", states=[absent])
+        unreadable = FakeGuest(features=wifi, states=[absent])
+        unreadable.processes = ""
+        unsure = FakeGuest(features=wifi, states=[absent])
+        unsure.services = ""
+        unsaid = FakeGuest(features=wifi, states=[app_state()])
+        unsaid.states[0]["adapter"] = {}
+        for guest, word in ((silent, "feature list is unreadable"), (unreadable, "process list is unreadable"),
+                            (unsure, "neither found nor not found"), (unsaid, "does not say")):
+            with self.assertRaisesRegex(runner.Failure, word):
+                runner.row_b1(make_session(guest))
+
     def test_b1_names_each_way_a_guest_has_bluetooth(self) -> None:
         absent = app_state(present=False, featureBluetooth=False, featureBluetoothLe=False)
+        wifi = "feature:android.hardware.wifi\n"
         cases = [
             (FakeGuest(features="feature:android.hardware.bluetooth_le\n", states=[absent]), "features"),
-            (FakeGuest(states=[app_state()]), "adapter"),
+            (FakeGuest(features=wifi, states=[app_state()]), "adapter"),
         ]
-        guest = FakeGuest(states=[absent])
+        guest = FakeGuest(features=wifi, states=[absent])
         guest.services = "Service bluetooth_manager: found"
         cases.append((guest, "bluetooth_manager"))
-        hal = FakeGuest(states=[absent])
+        hal = FakeGuest(features=wifi, states=[absent])
         hal.pids[runner.HAL_NAME] = 5
         cases.append((hal, "HAL"))
         for guest, word in cases:
@@ -553,8 +575,11 @@ class RowTests(unittest.TestCase):
                 runner.row_b2(session)
             session.adapter_on_seconds = 61.0
             session.adapter_on_seconds = 12.0
-            session.peers = FakePeers(runner.ProbeStatus(unknown_opcodes=1, unknown_list=["0x2123"]))  # type: ignore[assignment]
+            session.peers = FakePeers(runner.ProbeStatus(commands=40, unknown_opcodes=1, unknown_list=["0x2123"]))  # type: ignore[assignment]
             with self.assertRaisesRegex(runner.Failure, "unknown opcodes"):
+                runner.row_b2(session)
+            session.peers = FakePeers(runner.ProbeStatus())  # type: ignore[assignment]
+            with self.assertRaisesRegex(runner.Failure, "no command"):
                 runner.row_b2(session)
         session.peers = FakePeers()  # type: ignore[assignment]
         with mock.patch.object(runner.Session, "new_fatals", return_value=["F libc: Fatal signal"]):
@@ -564,6 +589,26 @@ class RowTests(unittest.TestCase):
         with mock.patch.object(runner.Session, "new_fatals", return_value=[]):
             with self.assertRaisesRegex(runner.Failure, "sees the adapter"):
                 runner.row_b2(session)
+
+    def test_b2_fails_on_a_fatal_the_boot_logged_before_the_adapter_came_on(self) -> None:
+        guest = FakeGuest(states=[app_state()])
+        guest.log = "\n".join([
+            "11-26 00:00:01 100 100 I Bluetooth: starting",
+            "11-26 00:00:02 100 100 E AndroidRuntime: FATAL EXCEPTION: main",
+            "11-26 00:00:02 100 100 E AndroidRuntime: Process: com.android.bluetooth, PID: 100",
+            "11-26 00:00:09 100 100 I Bluetooth: STATE_ON",
+        ])
+        session = make_session(guest, FakePeers())
+        session.adapter_on_seconds = 12.0
+        # The adapter came on, and the rows that follow judge what is new after the boot's log: B2 judges the boot's own.
+        session.take_baseline()
+        self.assertEqual(len(session.fatals_at_start), 1)
+        self.assertEqual(session.new_fatals(), [])
+        with self.assertRaisesRegex(runner.Failure, "fatal"):
+            runner.row_b2(session)
+        guest.log = "11-26 00:00:09 100 100 I Bluetooth: STATE_ON"
+        session.take_baseline()
+        self.assertIn("adapter ON", runner.row_b2(session))
 
     def test_b9_is_not_run_on_a_user_build(self) -> None:
         with self.assertRaises(runner.NotRun):
@@ -619,6 +664,240 @@ class RowTests(unittest.TestCase):
         text = (REPOSITORY / "android/lineage-24/overlay/bluetooth").rglob("*")
         sources = "\n".join(path.read_text(errors="ignore") for path in text if path.is_file())
         self.assertIn("5561", sources)
+
+
+class ReadingTests(unittest.TestCase):
+    """A reading that is missing or unreadable is never a success, a zero or an absence."""
+
+    def test_a_status_block_is_a_reading_only_when_it_gives_every_counter(self) -> None:
+        self.assertIsNone(runner.parse_probe_status(["status end"]))
+        self.assertIsNone(runner.parse_probe_status(["status opcodes 0x0c01", "status end"]))
+        self.assertIsNone(runner.parse_probe_status(["status commands 4 violations 0", "status end"]))
+        full = runner.parse_probe_status(STATUS_BLOCK.splitlines()[1:])
+        self.assertIsNotNone(full)
+        self.assertEqual(full.commands, 41)
+
+    def test_a_service_check_says_found_or_not_found_or_nothing(self) -> None:
+        self.assertIs(runner.service_registered("Service bluetooth_manager: found"), True)
+        self.assertIs(runner.service_registered("Service bluetooth_manager: not found\n"), False)
+        self.assertIsNone(runner.service_registered(""))
+        self.assertIsNone(runner.service_registered("cmd: Can't find service"))
+
+    def test_the_manager_leaving_on_is_a_state_that_is_not_on(self) -> None:
+        self.assertEqual(runner.adapter_left_on(None), "the manager says no state")
+        self.assertEqual(runner.adapter_left_on("ON"), "still ON")
+        self.assertIsNone(runner.adapter_left_on("OFF"))
+        self.assertIsNone(runner.adapter_left_on("TURNING_OFF"))
+
+    def test_pids_are_compared_only_when_both_were_read(self) -> None:
+        self.assertIsNone(runner.pid_problem("the HAL", 5, 5))
+        self.assertIn("restarted (5 -> 6)", runner.pid_problem("the HAL", 5, 6))
+        for before, after in ((None, None), (5, None), (None, 5)):
+            self.assertIn("no pid to compare", runner.pid_problem("the HAL", before, after))
+
+    def test_each_cycle_of_the_stream_has_its_own_closed_and_open(self) -> None:
+        self.assertIsNone(runner.stream_cycle_problem(["x", "guest control closed", "guest control open"]))
+        self.assertIn("no CLOSED", runner.stream_cycle_problem(["guest control open"]))
+        self.assertIn("no OPEN after", runner.stream_cycle_problem(["guest control open", "guest control closed"]))
+        self.assertIn("no OPEN after", runner.stream_cycle_problem(["guest control closed"]))
+
+    def test_a_row_that_was_to_run_and_gave_no_result_is_named(self) -> None:
+        rows = (("B2", None), ("B3", None), ("B9", None))
+        done = [runner.Row("B2", "passed", "")]
+        self.assertEqual(runner.missing_rows(rows, None, done), ["B3", "B9"])
+        self.assertEqual(runner.missing_rows(rows, {"B2", "B9"}, done), ["B9"])
+        self.assertEqual(runner.missing_rows(rows, {"B2", "B99"}, done), ["B99"])
+        self.assertEqual(runner.missing_rows(rows, {"B2"}, done), [])
+
+    def test_a_guest_that_ends_after_a_row_leaves_the_rest_without_a_result(self) -> None:
+        guest = FakeGuest(states=[app_state()])
+        session = make_session(guest)
+        rows = (("B2", lambda session: "fine"), ("B3", lambda session: "fine"))
+
+        def ends(session) -> str:
+            guest.process.poll.return_value = 1
+            return "fine"
+
+        table = (("B2", ends), rows[1])
+        with contextlib.redirect_stdout(io.StringIO()):
+            results = runner.run_rows(session, table, None)
+        self.assertEqual([row.name for row in results], ["B2"])
+        self.assertEqual(runner.missing_rows(table, None, results), ["B3"])
+
+    def test_the_memory_readings_of_a_boot_are_all_there(self) -> None:
+        whole = runner.Measure(30.0, 28_000, 1_000, 6_000, 200_000, 3_000_000)
+        self.assertEqual(runner.measure_problems(whole, True), [])
+        gone = runner.Measure(30.0, None, 0, None, None, 0)
+        self.assertEqual(len(runner.measure_problems(gone, True)), 5)
+        self.assertEqual(runner.measure_problems(runner.Measure(30.0, None, None, None, 200_000, 3_000_000), False), [])
+        self.assertEqual(len(runner.measure_problems(runner.Measure(30.0, None, None, None, None, 0), False)), 2)
+
+    def test_a_scan_of_a_minute_ran_heard_something_and_did_not_fail(self) -> None:
+        self.assertEqual(runner.scan_problems({"running": True, "results": 40, "failures": []}), [])
+        self.assertTrue(runner.scan_problems({"running": True, "results": 40, "failures": [2]}))
+        self.assertTrue(runner.scan_problems({"running": False, "results": 40, "failures": []}))
+        self.assertTrue(runner.scan_problems({"running": True, "results": 0, "failures": []}))
+        self.assertEqual(len(runner.scan_problems({})), 2)
+
+    def test_a_memory_run_without_a_boot_measures_nothing_and_fails(self) -> None:
+        options = argparse.Namespace(boots=0)
+        session = runner.Session(options, "adb", Path("/nonexistent"), None)
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(runner.memory_mode(session), 2)
+
+
+class OneRowTests(unittest.TestCase):
+    """What B4, B5, B7 and B13 judge, against what the app and the guest report."""
+
+    def test_the_indications_arrive_once_in_order_and_the_link_stands(self) -> None:
+        sent = ["aabbcc", "dd", "ee"]
+        self.assertEqual(runner.indication_problems(sent, sent, [{"state": runner.STATE_CONNECTED}]), [])
+        self.assertTrue(runner.indication_problems(sent, ["aabbcc", "dd"], []))
+        self.assertTrue(runner.indication_problems(sent, ["aabbcc", "dd", "ee", "ee"], []))
+        ended = runner.indication_problems(sent, sent, [{"state": 0, "status": 8}])
+        self.assertTrue(any("link ended" in text for text in ended))
+
+    def test_the_confirmation_window_is_the_bridges(self) -> None:
+        limits = (PACKAGE / "Sources/AndariumCore/Bluetooth/BluetoothLimits.swift").read_text()
+        match = re.search(r"indicationConfirmation: UInt64 = (\d+) \* nanosecondsPerSecond", limits)
+        self.assertIsNotNone(match)
+        self.assertEqual(int(match[1]), runner.INDICATION_CONFIRMATION_SECONDS)
+
+    def test_discovery_is_judged_on_the_apps_own_times(self) -> None:
+        self.assertEqual(runner.discovery_problems({"startedMs": 1_000, "finishedMs": 14_000}), [])
+        self.assertEqual(runner.discovery_problems({"startedMs": 1_000, "finishedMs": 21_000}), [])
+        self.assertIn("over 20 s", runner.discovery_problems({"startedMs": 1_000, "finishedMs": 21_001})[0])
+        # A finish that is before the start is an earlier discovery's, and none finished: no time is told.
+        for record in ({"startedMs": 5_000, "finishedMs": 2_000}, {"startedMs": 0, "finishedMs": 0}, {}):
+            self.assertIn("timed no discovery", runner.discovery_problems(record)[0])
+
+    def test_a_classic_connect_fails_cleanly_only_as_an_io_exception(self) -> None:
+        self.assertIsNone(runner.connect_failure_problem("IOException"))
+        self.assertIn("succeeded", runner.connect_failure_problem("connected"))
+        self.assertIn("SecurityException", runner.connect_failure_problem("SecurityException"))
+
+    def test_b5_takes_only_the_bond_events_of_its_own_peripheral(self) -> None:
+        guest = FakeGuest(states=[app_state()])
+        session = make_session(guest, FakePeers())
+        box = session.address("Box")
+
+        def events(address: str) -> dict:
+            state = app_state()
+            state["events"] = [{"k": "bond", "address": address, "state": runner.BOND_BONDING, "previous": runner.BOND_NONE},
+                               {"k": "bond", "address": address, "state": runner.BOND_NONE, "previous": runner.BOND_BONDING}]
+            return state
+
+        guest.states = [events("AA:BB:CC:DD:EE:01")]
+        with self.assertRaisesRegex(runner.Failure, "bonding"):
+            runner.row_b5(session)
+        guest.states = [events(box.lower())]
+        statuses = [runner.ProbeStatus(commands=1), runner.ProbeStatus(commands=1, pairing_refused=1)]
+        session.peers.status = lambda: statuses.pop(0)  # type: ignore[union-attr]
+        with mock.patch.object(runner.Session, "adapter_state", return_value="ON"):
+            self.assertIn("BONDING then NONE", runner.row_b5(session))
+
+
+class B13Guest(FakeGuest):
+    """A guest whose screen goes off and on, with the notifications of a heart-rate notifier arriving as it says."""
+
+    def __init__(self, suspends: tuple[str, str], while_off: int, after_resume: bool) -> None:
+        super().__init__(states=[app_state()])
+        self.suspend_texts = list(suspends)
+        self.while_off = while_off
+        self.after_resume = after_resume
+        self.asleep = False
+        self.woke = False
+        self.count = 0
+        self.events: list[dict] = []
+        self.pids = {runner.BLUETOOTH_PROCESS: 5}
+        self.arrive(25)
+
+    def arrive(self, number: int) -> None:
+        for _ in range(number):
+            self.events.append({"k": "changed", "chr": runner.HEART_RATE_MEASUREMENT, "value": f"00{self.count & 0xff:02x}"})
+            self.count += 1
+
+    def shell(self, command: str, timeout: float = 0) -> str:
+        if "KEYCODE_SLEEP" in command:
+            self.asleep = True
+            self.arrive(self.while_off)
+        if "KEYCODE_WAKEUP" in command:
+            self.asleep = False
+            self.woke = True
+        return ""
+
+    def try_shell(self, command: str, timeout: float = 0) -> str:
+        if command == "dumpsys power":
+            return f"  mWakefulness={'Asleep' if self.asleep else 'Awake'}\n"
+        if "suspend_stats" in command:
+            return self.suspend_texts[1 if self.asleep or self.woke else 0]
+        if command == "cat /proc/uptime":
+            return "100.0 90.0\n"
+        return super().try_shell(command, timeout)
+
+    def state(self) -> dict:
+        if self.woke and self.after_resume:
+            self.arrive(10)
+        state = app_state()
+        state["events"] = list(self.events)
+        return state
+
+    def wait_state(self, description: str, seconds: float, check) -> dict:
+        for _ in range(4):
+            state = self.state()
+            message = check(state)
+            if message is None:
+                return state
+        raise runner.Failure(f"{description}: {message}")
+
+
+class B13Tests(unittest.TestCase):
+    def run_row(self, guest: B13Guest) -> str:
+        session = make_session(guest, FakePeers())
+        with mock.patch.object(runner.Session, "connect"), mock.patch.object(runner.Session, "discover"), \
+                mock.patch.object(runner.Session, "wait_event"), mock.patch.object(runner.Session, "hal_pid", return_value=7), \
+                mock.patch.object(runner.time, "sleep"):
+            return runner.row_b13(session)
+
+    def test_the_view_of_the_guests_power(self) -> None:
+        view = runner.parse_suspend_view("  mWakefulness=Asleep\n", "3\n", "100.5 90.0\n")
+        self.assertEqual((view.wakefulness, view.suspends, view.uptime), ("Asleep", 3, "100.5"))
+        nothing = runner.parse_suspend_view("", "", "")
+        self.assertEqual((nothing.wakefulness, nothing.suspends, nothing.uptime), (None, None, None))
+        self.assertIn("suspends n/a", nothing.describe())
+
+    def test_a_suspend_is_a_counted_one_while_the_guest_was_asleep(self) -> None:
+        awake = runner.SuspendView("Awake", 2, "1")
+        self.assertIsNone(runner.suspend_unmet(awake, runner.SuspendView("Asleep", 3, "2")))
+        self.assertIn("no time", runner.suspend_unmet(awake, runner.SuspendView("Asleep", 2, "2")))
+        self.assertIn("never fell asleep", runner.suspend_unmet(awake, runner.SuspendView("Awake", 3, "2")))
+        self.assertIn("suspend_stats", runner.suspend_unmet(runner.SuspendView("Awake", None, "1"), runner.SuspendView("Asleep", None, "2")))
+
+    def test_values_that_arrived_with_the_screen_off_do_not_pass_the_row(self) -> None:
+        # The guest took thirty values while its screen was off and none after it came back.
+        guest = B13Guest(("2", "3"), while_off=30, after_resume=False)
+        with self.assertRaisesRegex(runner.Failure, "notifications after the screen came back"):
+            self.run_row(guest)
+
+    def test_a_guest_that_does_not_suspend_is_not_run_whatever_else_holds(self) -> None:
+        for texts in (("", ""), ("2", "2")):
+            guest = B13Guest(texts, while_off=30, after_resume=True)
+            with self.assertRaises(runner.NotRun) as raised:
+                self.run_row(guest)
+            self.assertIn("suspend", str(raised.exception))
+            self.assertIn("notifications after the screen came back", str(raised.exception))
+
+    def test_a_suspend_and_values_after_the_resume_pass(self) -> None:
+        guest = B13Guest(("2", "3"), while_off=30, after_resume=True)
+        detail = self.run_row(guest)
+        self.assertIn("notifications after the screen came back", detail)
+        self.assertIn("suspends 3", detail)
+
+    def test_missing_pids_do_not_compare_equal(self) -> None:
+        guest = B13Guest(("2", "3"), while_off=30, after_resume=True)
+        guest.pids = {}
+        with self.assertRaisesRegex(runner.Failure, "no pid to compare"):
+            self.run_row(guest)
 
 
 if __name__ == "__main__":
