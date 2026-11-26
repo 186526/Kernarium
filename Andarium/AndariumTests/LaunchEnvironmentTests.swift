@@ -192,6 +192,47 @@ struct LaunchEnvironmentTests {
         #expect(!person.translatedLibrariesDecidedByLaunch)
     }
 
+    /// A person's launch removes the stored value of the JIT switch that earlier
+    /// versions kept; a harness launch leaves everything stored as it is.
+    @MainActor
+    @Test func aPersonsLaunchRemovesTheStoredJitSwitchAndAHarnessLaunchLeavesIt() {
+        let defaults = UserDefaults.standard
+        let kept = defaults.object(forKey: RetiredJitSwitch.key)
+        defer {
+            if let kept { defaults.set(kept, forKey: RetiredJitSwitch.key) }
+            else { defaults.removeObject(forKey: RetiredJitSwitch.key) }
+        }
+        let entry = AppEntry.fromArguments()
+        defaults.set(true, forKey: RetiredJitSwitch.key)
+        for environment in [["ANDARIUM_JIT": "0"], ["ANDARIUM_JIT": "1"], ["ANDARIUM_INPUT_PROBE": "1"]] {
+            _ = entry.makeModel(environment: environment)
+            #expect(defaults.object(forKey: RetiredJitSwitch.key) != nil, "\(environment) removed it")
+        }
+        _ = entry.makeModel(environment: [:])
+        #expect(defaults.object(forKey: RetiredJitSwitch.key) == nil, "a person's launch kept it")
+    }
+
+    /// The model carries what the launch says about the engine, from the
+    /// environment it was given and not the process's.
+    @MainActor
+    @Test func theModelOfALaunchHasTheEnginePolicyItsEnvironmentStates() {
+        let entry = AppEntry.fromArguments()
+        #expect(entry.makeModel(environment: [:]).jitPolicy == .automatic)
+        #expect(entry.makeModel(environment: ["ANDARIUM_JIT": "1"]).jitPolicy == .requireJit)
+        #expect(entry.makeModel(environment: ["ANDARIUM_JIT": "0"]).jitPolicy == .forceGadgets)
+        #expect(entry.makeModel(environment: ["KERNARIUM_EXECUTION_ENGINE": "gadgets"]).jitPolicy == .forceGadgets)
+        // The Simulator offers no JIT, whatever the launch says.
+        #expect(!entry.makeModel(environment: ["ANDARIUM_JIT": "1"]).jitAvailable)
+    }
+
+    /// The runtime's engine selection alone says no more than which engine runs:
+    /// it does not make the launch a harness's for the release notes.
+    @Test func theEngineSelectionAloneLeavesTheLaunchThePersons() {
+        let environment = ["KERNARIUM_EXECUTION_ENGINE": "gadgets"]
+        let overrides = LaunchOverrides(environment: environment, processorCount: 4)
+        #expect(AppEntry.isPersonsLaunch(overrides: overrides, environment: environment))
+    }
+
     /// A harness launch states Home's AOT row for its run (`ANDARIUM_AOT`), which
     /// is how a device run measures an engine with and without the translated
     /// libraries; it is not the person's launch and keeps nothing.

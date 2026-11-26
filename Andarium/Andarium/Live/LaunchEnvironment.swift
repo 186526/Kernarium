@@ -29,18 +29,6 @@ extension LaunchOverrides {
     }
 }
 
-extension JitPreference {
-    /// What a harness launch states about the JIT: "1" asks for the JIT
-    /// engine, "0" for the gadget engine, and anything else is no setting.
-    static func stated(in environment: [String: String]) -> Bool? {
-        switch environment["ANDARIUM_JIT"] {
-        case "1"?: true
-        case "0"?: false
-        default: nil
-        }
-    }
-}
-
 /// The thermal state a harness launch states instead of iOS's, for the
 /// Simulator (which reports nominal) and for automation: `nominal`, `fair`,
 /// `serious` or `critical` in `ANDARIUM_THERMAL_STATE`. Anything else is no
@@ -202,7 +190,7 @@ extension AppEntry {
     /// or the thermal state or the heat limit or the 120 Hz display included, or runs under XCTest is a
     /// harness's.
     static func isPersonsLaunch(overrides: LaunchOverrides, environment: [String: String]) -> Bool {
-        overrides.isEmpty && JitPreference.stated(in: environment) == nil
+        overrides.isEmpty && JitLaunchPolicy.stated(in: environment) == nil
             && ThermalOverride.stated(in: environment) == nil
             && HeatLimitLaunch.stated(in: environment) == nil
             && HighRefreshLaunch.stated(in: environment) == nil

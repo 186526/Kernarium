@@ -287,13 +287,17 @@ final class LiveRuntime: RuntimeDriver {
     private var thermalObserver: NSObjectProtocol?
     /// The sink of the run's console; a test sets its own.
     var console: ConsoleSink?
+    /// The debugger side of the JIT, as the launch's environment sets it.
+    private let jitDebugger: JitDebugger
 
     init(
         model: AppModel, storage: TwoDiskStorage, marker: PauseMarker, keyStore: AdbKeyStore = AdbKeyStore(),
         sessionRecord: URL? = nil, cameraDirectory: URL? = nil,
         freeSpace: @escaping @Sendable () -> UInt64 = { AppEntry.freeStorageBytes() },
-        keyboardMouse: KeyboardMouse? = nil, thermalOpener: (any GuestStreamOpener)? = nil
+        keyboardMouse: KeyboardMouse? = nil, thermalOpener: (any GuestStreamOpener)? = nil,
+        environment: [String: String] = ProcessInfo.processInfo.environment
     ) {
+        self.jitDebugger = JitDebugger(environment: environment)
         self.thermalOpener = thermalOpener
         self.model = model
         self.keyboardMouse = keyboardMouse ?? KeyboardMouse.live(supportsMouse: model.host.supportsPointer) {
@@ -630,11 +634,15 @@ final class LiveRuntime: RuntimeDriver {
     }
 
     func jitDebuggerAttached() -> Bool {
-        JitDebugger.attached()
+        jitDebugger.attached()
+    }
+
+    func jitMemoryFits(_ shape: JitShape) -> Bool {
+        jitDebugger.memoryFits(shape)
     }
 
     func prepareJit(wanted: Bool, shape: JitShape) async -> JitAnswer {
-        await JitDebugger.prepare(wanted: wanted, shape: shape, flavor: Self.androidFlavor)
+        await jitDebugger.prepare(wanted: wanted, shape: shape, flavor: Self.androidFlavor)
     }
 
     private func preparingDisk(_ fraction: Double) {

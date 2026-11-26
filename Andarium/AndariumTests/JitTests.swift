@@ -20,66 +20,45 @@ private func withDefaults<Result>(_ body: (UserDefaults) throws -> Result) rethr
     return try body(defaults)
 }
 
-@MainActor
-struct JitPreferenceTests {
-    @Test func aFreshInstallIsOff() {
-        withDefaults { defaults in
-            let preference = JitPreference(defaults: defaults)
-            #expect(!preference.isOn)
-            let start = preference.launch(stated: nil, hasOtherSettings: false)
-            #expect(!start.isOn)
-            #expect(start.keepsChanges)
-        }
+/// What a launch says about the engine: `ANDARIUM_JIT` first, then the
+/// runtime's own engine selection, and nothing for a person's launch.
+struct JitLaunchPolicyTests {
+    @Test func theJitSettingStatesThePolicyOrNothing() {
+        #expect(JitLaunchPolicy.stated(in: ["ANDARIUM_JIT": "1"]) == .requireJit)
+        #expect(JitLaunchPolicy.stated(in: ["ANDARIUM_JIT": "0"]) == .forceGadgets)
+        #expect(JitLaunchPolicy.stated(in: ["ANDARIUM_JIT": "yes"]) == nil)
+        #expect(JitLaunchPolicy.stated(in: [:]) == nil)
     }
 
-    @Test func theLastValueIsKeptAcrossLaunches() {
-        withDefaults { defaults in
-            JitPreference(defaults: defaults).keep(true)
-            #expect(JitPreference(defaults: defaults).isOn)
-            let on = JitPreference(defaults: defaults).launch(stated: nil, hasOtherSettings: false)
-            #expect(on.isOn && on.keepsChanges)
-            JitPreference(defaults: defaults).keep(false)
-            #expect(!JitPreference(defaults: defaults).launch(stated: nil, hasOtherSettings: false).isOn)
-        }
+    @Test func aPersonsLaunchFollowsTheDebugger() {
+        #expect(JitLaunchPolicy.launch(in: [:]) == .automatic)
+        #expect(JitLaunchPolicy.launch(in: ["ANDARIUM_JIT": "yes"]) == .automatic)
+        #expect(JitLaunchPolicy.launch(in: ["KERNARIUM_EXECUTION_ENGINE": "auto"]) == .automatic)
+        #expect(JitLaunchPolicy.launch(in: ["KERNARIUM_EXECUTION_ENGINE": "jit"]) == .automatic)
     }
 
-    @Test func aLaunchThatStatesTheValueForcesItAndKeepsNothing() {
-        withDefaults { defaults in
-            let preference = JitPreference(defaults: defaults)
-            preference.keep(true)
-            let off = preference.launch(stated: false, hasOtherSettings: true)
-            #expect(!off.isOn && !off.keepsChanges)
-            preference.keep(false)
-            let on = preference.launch(stated: true, hasOtherSettings: false)
-            #expect(on.isOn && !on.keepsChanges)
-            #expect(!preference.isOn)
-        }
+    @Test func aHarnessKeepsItsEngine() {
+        #expect(JitLaunchPolicy.launch(in: ["ANDARIUM_JIT": "0"]) == .forceGadgets)
+        #expect(JitLaunchPolicy.launch(in: ["ANDARIUM_JIT": "1"]) == .requireJit)
+        // The runtime's own selection of the gadgets keeps the run off the JIT
+        // when the launch says nothing of ANDARIUM_JIT.
+        #expect(JitLaunchPolicy.launch(in: ["KERNARIUM_EXECUTION_ENGINE": "gadgets"]) == .forceGadgets)
     }
 
-    @Test func aLaunchWithOtherSettingsStartsOffWhateverWasKept() {
-        withDefaults { defaults in
-            let preference = JitPreference(defaults: defaults)
-            preference.keep(true)
-            let start = preference.launch(stated: nil, hasOtherSettings: true)
-            #expect(!start.isOn && !start.keepsChanges)
-            #expect(preference.isOn)
-        }
+    @Test func theJitSettingBeatsTheEngineSelection() {
+        // The JIT stated outright is the stronger statement, as it was.
+        #expect(
+            JitLaunchPolicy.launch(in: ["ANDARIUM_JIT": "1", "KERNARIUM_EXECUTION_ENGINE": "gadgets"]) == .requireJit)
+        #expect(
+            JitLaunchPolicy.launch(in: ["ANDARIUM_JIT": "0", "KERNARIUM_EXECUTION_ENGINE": "auto"]) == .forceGadgets)
     }
 
-    @Test func theEnvironmentStatesTheValueOrNothing() {
-        #expect(JitPreference.stated(in: ["ANDARIUM_JIT": "1"]) == true)
-        #expect(JitPreference.stated(in: ["ANDARIUM_JIT": "0"]) == false)
-        #expect(JitPreference.stated(in: ["ANDARIUM_JIT": "yes"]) == nil)
-        #expect(JitPreference.stated(in: [:]) == nil)
-    }
-
-    @Test func itIsAValueOfItsOwn() {
-        #expect(JitPreference.key != StatsPreference.key)
-        #expect(JitPreference.key != DisplayOptions.storageKey)
+    @Test func theEngineSelectionAloneIsNoStatementOfTheJit() {
+        // It does not mark the launch as a harness's for the release notes.
+        #expect(JitLaunchPolicy.stated(in: ["KERNARIUM_EXECUTION_ENGINE": "gadgets"]) == nil)
     }
 }
 
-@MainActor
 struct JitAnswerTests {
     @Test func theRuntimeValuesMapToTheirAnswers() {
         #expect(JitAnswer(runtimeValue: 0) == .ready)
@@ -93,183 +72,361 @@ struct JitAnswerTests {
         #expect(JitAnswer(runtimeValue: -1) == .failed)
     }
 
-    @Test func onlyAFallBackHasASentence() {
-        #expect(JitAnswer.ready.fallbackSentence == nil)
-        #expect(JitAnswer.disabled.fallbackSentence == nil)
-        #expect(JitAnswer.noDebugger.fallbackSentence == "Started without JIT: StikDebug is not connected.")
-        for answer in [JitAnswer.failed, .otherSettings, .unsupported] {
-            let sentence = answer.fallbackSentence
-            #expect(sentence?.hasPrefix("Started without JIT: ") == true)
+    /// The benchmark tooling reads the line a run that required the JIT logs
+    /// (`tests/perf/run_ios_device_android.py`).
+    @Test func onlyAFallBackHasALogLine() {
+        #expect(JitAnswer.ready.fallbackLog == nil)
+        #expect(JitAnswer.disabled.fallbackLog == nil)
+        #expect(JitAnswer.noDebugger.fallbackLog == "Started without JIT: StikDebug is not connected.")
+        #expect(JitAnswer.failed.fallbackLog == "Started without JIT: StikDebug could not prepare it.")
+        for answer in [JitAnswer.otherSettings, .unsupported] {
+            #expect(answer.fallbackLog?.hasPrefix("Started without JIT: ") == true)
         }
     }
 }
 
-@MainActor
+/// Which hosts offer the JIT at all: an iPhone or an iPad device. The
+/// Simulator, the iPad app on a Mac and on a Vision Pro show no row and ask no
+/// debugger anything.
+struct JitAvailabilityTests {
+    @Test func onlyADeviceBuildOnAnIPhoneOrIPadOffersIt() {
+        let iPad = IPadAppHost(isiOSAppOnMac: false, isiOSAppOnVision: false)
+        let mac = IPadAppHost(isiOSAppOnMac: true, isiOSAppOnVision: false)
+        let vision = IPadAppHost(isiOSAppOnMac: false, isiOSAppOnVision: true)
+        #expect(JitStatus.available(simulator: false, host: iPad))
+        #expect(!JitStatus.available(simulator: false, host: mac))
+        #expect(!JitStatus.available(simulator: false, host: vision))
+        // The Simulator, whatever it says it runs on.
+        for host in [iPad, mac, vision] {
+            #expect(!JitStatus.available(simulator: true, host: host))
+        }
+    }
+
+    @Test func aVisionProThatTheSystemDoesNotAnswerForIsToldByItsHardware() {
+        let vision = IPadAppHost(isiOSAppOnMac: false, visionAnswer: nil, machine: "RealityDevice14,1")
+        #expect(!JitStatus.available(simulator: false, host: vision))
+    }
+}
+
+/// Whether an attached debugger is asked at all: a debugger that does not
+/// serve the request would stop every thread at the breakpoint.
+struct JitDebuggerGateTests {
+    @Test func aDebugBuildAsksOnlyWhenTheLaunchSaysADebuggerServes() {
+        #expect(JitDebugger.serves(in: ["ANDARIUM_JIT_DEBUGGER": "1"], debugBuild: true))
+        let others: [[String: String]] = [
+            [:], ["ANDARIUM_JIT_DEBUGGER": "0"], ["ANDARIUM_JIT_DEBUGGER": "yes"], ["ANDARIUM_JIT_DEBUGGER": ""],
+        ]
+        for environment in others {
+            #expect(!JitDebugger.serves(in: environment, debugBuild: true), "\(environment)")
+        }
+    }
+
+    @Test func aReleaseBuildAsksUnlessTheLaunchSaysNo() {
+        #expect(JitDebugger.serves(in: [:], debugBuild: false))
+        #expect(JitDebugger.serves(in: ["ANDARIUM_JIT_DEBUGGER": "1"], debugBuild: false))
+        #expect(JitDebugger.serves(in: ["ANDARIUM_JIT_DEBUGGER": "yes"], debugBuild: false))
+        // A developer who runs a Release build under Xcode says so.
+        #expect(!JitDebugger.serves(in: ["ANDARIUM_JIT_DEBUGGER": "0"], debugBuild: false))
+    }
+
+    @Test func theGateReadsTheEnvironmentItWasGiven() {
+        #if DEBUG
+        #expect(JitDebugger(environment: ["ANDARIUM_JIT_DEBUGGER": "1"]).serves)
+        #expect(!JitDebugger(environment: [:]).serves)
+        #else
+        #expect(JitDebugger(environment: [:]).serves)
+        #expect(!JitDebugger(environment: ["ANDARIUM_JIT_DEBUGGER": "0"]).serves)
+        #endif
+    }
+
+    @Test func withoutAServingDebuggerNoRequestReachesTheRuntime() async {
+        // Neither a request to prepare nor one to detach: the gate says no.
+        #if DEBUG
+        let closed = JitDebugger(environment: [:])
+        #else
+        let closed = JitDebugger(environment: ["ANDARIUM_JIT_DEBUGGER": "0"])
+        #endif
+        let shape = JitShape(memoryMiB: 4096, processorCount: 4)
+        #expect(!closed.attached())
+        #expect(await closed.prepare(wanted: true, shape: shape, flavor: 1) == .noDebugger)
+        #expect(await closed.prepare(wanted: false, shape: shape, flavor: 1) == .disabled)
+    }
+
+    @Test func withNoRuntimeLoadedNothingFitsAndNothingIsAsked() {
+        // The query neither loads a runtime nor reaches a debugger.
+        #expect(!JitDebugger(environment: [:]).memoryFits(JitShape(memoryMiB: 4096, processorCount: 4)))
+    }
+}
+
+/// The value the switch of earlier versions stored.
+struct RetiredJitSwitchTests {
+    @Test func aPersonsLaunchRemovesTheStoredValue() {
+        withDefaults { defaults in
+            defaults.set(true, forKey: RetiredJitSwitch.key)
+            defaults.set(true, forKey: "andarium.unrelated")
+            RetiredJitSwitch(defaults: defaults).remove()
+            #expect(defaults.object(forKey: RetiredJitSwitch.key) == nil)
+            #expect(defaults.bool(forKey: "andarium.unrelated"))
+            // Once is enough: a second launch finds nothing.
+            RetiredJitSwitch(defaults: defaults).remove()
+            #expect(defaults.object(forKey: RetiredJitSwitch.key) == nil)
+        }
+    }
+
+    @Test func theKeyIsTheOneEarlierVersionsWrote() {
+        #expect(RetiredJitSwitch.key == "andarium.jit")
+        #expect(RetiredJitSwitch.key != StatsPreference.key)
+    }
+}
+
+/// Every transition of the one value that says where the JIT stands.
 struct JitStatusTests {
-    private let guest = JitShape(memoryMiB: 4096, processorCount: 4)
-
-    @Test func withoutADebuggerItSaysHowToGetOne() {
-        let status = JitStatus(debuggerAttached: false, guest: guest)
-        #expect(!status.usable)
-        #expect(status.footer == "To use JIT, open Andarium from StikDebug.")
-    }
-
-    @Test func withADebuggerItIsReady() {
-        let status = JitStatus(debuggerAttached: true, guest: guest)
-        #expect(status.usable)
-        #expect(status.footer == "Ready. Applies to the next start.")
-    }
-
-    @Test func preparedMemoryIsReadyAfterTheDebuggerLeft() {
-        let status = JitStatus(debuggerAttached: false, prepared: guest, guest: guest)
-        #expect(status.usable)
-        #expect(status.footer == JitStatus.ready)
-    }
-
-    @Test func aGuestChangedAfterPreparingNeedsANewProcess() {
-        let other = JitShape(memoryMiB: 2048, processorCount: 4)
-        for attached in [false, true] {
-            let status = JitStatus(debuggerAttached: attached, prepared: guest, guest: other)
-            #expect(!status.usable)
-            #expect(status.footer == JitStatus.changed)
-        }
-        let cores = JitShape(memoryMiB: 4096, processorCount: 6)
-        #expect(JitStatus(debuggerAttached: false, prepared: guest, guest: cores).footer == JitStatus.changed)
-    }
-
-    @Test func aStartThatFellBackSaysSoUntilTheNextStart() {
-        var status = JitStatus(debuggerAttached: false, guest: guest, lastStart: .noDebugger)
-        #expect(status.footer == "Started without JIT: StikDebug is not connected.")
-        status.lastStart = nil
-        #expect(status.footer == JitStatus.needsStikDebug)
-        // An answer that is no fall-back leaves the state's own words.
-        status.lastStart = .ready
-        #expect(status.footer == JitStatus.needsStikDebug)
-    }
-
-    /// The row of AOT dims by `readyForNextStart`, so that it and the note
-    /// under JIT never disagree.
-    @Test func theReadySentenceIsShownExactlyWhenTheNextStartCanUseTheJit() {
-        let other = JitShape(memoryMiB: 2048, processorCount: 4)
-        let answers: [JitAnswer?] = [nil, .ready, .disabled, .noDebugger, .failed, .otherSettings, .unsupported]
-        for attached in [false, true] {
-            for prepared in [nil, guest, other] {
-                for last in answers {
-                    for launch in answers {
-                        let status = JitStatus(
-                            debuggerAttached: attached, prepared: prepared, guest: guest, lastStart: last, launch: launch)
-                        #expect(
-                            status.readyForNextStart == (status.footer == JitStatus.ready),
-                            "\(status): the footer is \(status.footer)")
-                    }
-                }
-            }
-        }
-    }
-}
-
-/// The note under Home's Performance panel is JIT's status; its ready sentence
-/// shows only while the JIT row is on, and no other sentence follows the row.
-@MainActor
-struct JitNoteTests {
-    private let host = HostDevice(
-        name: "iPhone", processorCount: 6, memory: MemoryPolicy(maximumsMiB: [4096]), freeStorageBytes: 40_000_000_000
-    )
-
-    private func model(debugger: Bool, on: Bool) -> AppModel {
-        let model = AppModel(
-            guest: Guest.fresh(on: host), host: host,
-            system: SystemInfo(version: "17", release: "r2", kernel: "Linux 6.18", architecture: "arm64, 4 KiB pages", appVersion: "1"),
-            capabilities: .device, createRequirementBytes: 1
-        )
-        model.driver = StubDriver(plan: .normal)
-        model.jitAvailable = true
-        model.jitOn = on
-        model.jitDebuggerAttached = debugger
-        return model
-    }
-
-    @Test func theReadySentenceShowsOnlyWhileTheRowIsOn() {
-        let off = model(debugger: true, on: false)
-        #expect(off.jitStatus.footer == JitStatus.ready)
-        #expect(off.jitNote == nil)
-        let on = model(debugger: true, on: true)
-        #expect(on.jitNote == JitStatus.ready)
-    }
-
-    @Test func theOtherSentencesKeepTheirRules() {
-        // No debugger: how to enable it, with the row off or on.
-        for on in [false, true] {
-            #expect(model(debugger: false, on: on).jitNote == JitStatus.needsStikDebug)
-        }
-        // A start that ran without it, and a guest changed after it was prepared.
-        for on in [false, true] {
-            let fell = model(debugger: true, on: on)
-            fell.jitLastStart = .failed
-            #expect(fell.jitNote == JitAnswer.failed.fallbackSentence)
-        }
-    }
-}
-
-@MainActor
-struct JitStatusLaunchTests {
-    private let guest = JitShape(memoryMiB: 4096, processorCount: 4)
-
-    @Test func anAttemptAtLaunchThatFailedIsSpentWhateverTheDebuggerDoes() {
-        for answer in [JitAnswer.noDebugger, .failed, .unsupported, .otherSettings] {
-            let status = JitStatus(debuggerAttached: true, guest: guest, launch: answer)
-            #expect(!status.usable)
-            #expect(status.footer == JitStatus.needsStikDebug)
-        }
-    }
-
-    @Test func aStartsOwnSentenceComesBeforeIt() {
-        let status = JitStatus(debuggerAttached: false, guest: guest, lastStart: .failed, launch: .failed)
-        #expect(status.footer == JitAnswer.failed.fallbackSentence)
-    }
-
-    @Test func anAttemptThatLeftTheMemoryPreparedIsNotAFailure() {
-        let status = JitStatus(debuggerAttached: false, prepared: guest, guest: guest, launch: nil)
-        #expect(status.footer == JitStatus.ready)
-    }
-}
-
-@MainActor
-struct JitLaunchRequestTests {
     private let guest = JitShape(memoryMiB: 4096, processorCount: 4)
     private let standard = JitShape(memoryMiB: 1536, processorCount: 6)
 
-    @Test func withTheRowOnTheMemoryIsPreparedForTheGuest() {
-        let request = JitLaunchRequest.atLaunch(
-            wanted: true, debuggerAttached: true, guest: guest, standard: standard)
-        #expect(request == .prepare(guest))
+    /// A device build with a guest and what is read as given.
+    private func status(
+        _ policy: JitLaunchPolicy = .automatic, attached: Bool = false, fits: Bool = false
+    ) -> JitStatus {
+        var status = JitStatus(available: true, policy: policy)
+        status.read(debuggerAttached: attached, guest: guest, memoryFitsGuest: fits)
+        return status
     }
 
-    @Test func withTheRowOffTheDebuggerIsToldToGo() {
-        let request = JitLaunchRequest.atLaunch(
-            wanted: false, debuggerAttached: true, guest: guest, standard: standard)
-        #expect(request == .detach)
+    // MARK: The five states
+
+    @Test func withNothingAttachedItIsOff() {
+        let status = status()
+        #expect(status.state == .off)
+        #expect(!status.nextStartUsesJit)
+        #expect(status.request(for: guest) == nil)
     }
 
-    @Test func withoutADebuggerNothingIsAsked() {
-        for wanted in [true, false] {
-            let request = JitLaunchRequest.atLaunch(
-                wanted: wanted, debuggerAttached: false, guest: guest, standard: standard)
-            #expect(request == nil)
+    @Test func aDebuggerThatIsAttachedMeansPreparingAtOnce() {
+        let status = status(attached: true)
+        #expect(status.state == .preparing)
+        #expect(!status.nextStartUsesJit)
+        #expect(status.request(for: guest) == .prepare(guest))
+    }
+
+    @Test func theRequestAsksForTheGuestItWasGiven() {
+        let status = status(attached: true)
+        #expect(status.request(for: standard) == .prepare(standard))
+    }
+
+    @Test func aRequestUnderWayIsPreparingAndIsNotAskedAgain() {
+        var status = status(attached: true)
+        status.began(.prepare(guest))
+        #expect(status.region == .preparing(guest))
+        #expect(status.state == .preparing)
+        #expect(status.request(for: guest) == nil)
+        // Even when the debugger reads as gone, the request is still under way.
+        status.read(debuggerAttached: false, guest: guest, memoryFitsGuest: false)
+        #expect(status.state == .preparing)
+    }
+
+    @Test func aReadyAnswerMakesItActiveWhileTheGuestFits() {
+        var status = status(attached: true)
+        let request = JitRequest.prepare(guest)
+        status.began(request)
+        status.ended(request, with: .ready)
+        status.read(debuggerAttached: false, guest: guest, memoryFitsGuest: true)
+        #expect(status.region == .prepared)
+        #expect(status.state == .active)
+        #expect(status.nextStartUsesJit)
+    }
+
+    @Test func aGuestThatNoLongerFitsNeedsTheApplicationToBeOpenedAgain() {
+        var status = status(attached: false, fits: true)
+        status.region = .prepared
+        #expect(status.state == .active)
+        // The CPU or memory changed after the memory was prepared.
+        let changed = JitShape(memoryMiB: 4096, processorCount: 6)
+        status.read(debuggerAttached: false, guest: changed, memoryFitsGuest: false)
+        #expect(status.state == .needsReopen)
+        #expect(!status.nextStartUsesJit)
+        // A debugger that attaches now does not help: the memory is prepared once.
+        status.read(debuggerAttached: true, guest: changed, memoryFitsGuest: false)
+        #expect(status.state == .needsReopen)
+        #expect(status.request(for: guest) == nil)
+        // Put back, and the same memory serves again.
+        status.read(debuggerAttached: false, guest: guest, memoryFitsGuest: true)
+        #expect(status.state == .active)
+    }
+
+    @Test func aMemoryOfAnotherShapeIsPreparedAndNeedsReopen() {
+        var status = status(attached: true)
+        let request = JitRequest.prepare(guest)
+        status.began(request)
+        status.ended(request, with: .otherSettings)
+        #expect(status.region == .prepared)
+        #expect(status.state == .needsReopen)
+    }
+
+    @Test func aDebuggerThatDidNotPrepareItIsFailedForTheProcess() {
+        for answer in [JitAnswer.failed, .unsupported] {
+            var status = status(attached: true)
+            let request = JitRequest.prepare(guest)
+            status.began(request)
+            status.ended(request, with: answer)
+            #expect(status.region == .failed, "\(answer)")
+            #expect(status.state == .failed, "\(answer)")
+            #expect(!status.nextStartUsesJit)
+            // One attempt: a debugger that attaches again is not asked again.
+            status.read(debuggerAttached: true, guest: guest, memoryFitsGuest: false)
+            #expect(status.request(for: guest) == nil, "\(answer)")
+            #expect(status.state == .failed, "\(answer)")
         }
     }
 
-    @Test func withoutAGuestTheMemoryIsPreparedForTheOneCreateOffers() {
-        let request = JitLaunchRequest.atLaunch(
-            wanted: true, debuggerAttached: true, guest: nil, standard: standard)
-        #expect(request == .prepare(standard))
+    @Test func aDebuggerThatLeftBeforeItServedIsOffAndTheNextOneIsAskedAgain() {
+        var status = status(attached: true)
+        let request = JitRequest.prepare(guest)
+        status.began(request)
+        status.ended(request, with: .noDebugger)
+        status.read(debuggerAttached: false, guest: guest, memoryFitsGuest: false)
+        #expect(status.region == .unprepared)
+        #expect(status.state == .off)
+        // The memory was given back and nothing was spent: another debugger is served.
+        status.read(debuggerAttached: true, guest: guest, memoryFitsGuest: false)
+        #expect(status.state == .preparing)
+        #expect(status.request(for: guest) == .prepare(guest))
+    }
+
+    // MARK: The build and the launch
+
+    @Test func aBuildWithoutTheJitIsOffAndAsksNothing() {
+        var status = JitStatus(available: false)
+        status.read(debuggerAttached: true, guest: guest, memoryFitsGuest: true)
+        status.region = .prepared
+        #expect(status.state == .off)
+        #expect(!status.nextStartUsesJit)
+        #expect(status.request(for: guest) == nil)
+        #expect(status.fallbackWhenNotUsed == nil)
+    }
+
+    @Test func aLaunchThatKeepsTheGadgetsIsOffWhateverIsAttachedOrPrepared() {
+        var status = status(.forceGadgets, attached: true, fits: true)
+        #expect(status.state == .off)
+        status.region = .prepared
+        #expect(status.state == .off)
+        #expect(!status.nextStartUsesJit)
+        #expect(status.fallbackWhenNotUsed == nil)
+    }
+
+    @Test func aLaunchThatKeepsTheGadgetsTellsADebuggerToLeaveOnce() {
+        var status = status(.forceGadgets, attached: true)
+        #expect(status.request(for: guest) == .detach)
+        status.began(.detach)
+        #expect(status.request(for: guest) == nil)
+        status.ended(.detach, with: .disabled)
+        // Nothing prepared, nothing spent.
+        #expect(status.region == .unprepared)
+        #expect(status.state == .off)
+        // And nobody to tell when none is attached.
+        let unattached = self.status(.forceGadgets, attached: false)
+        #expect(unattached.request(for: guest) == nil)
+    }
+
+    @Test func aLaunchThatRequiresTheJitFollowsTheDebuggerLikeAPersonsLaunch() {
+        for policy in [JitLaunchPolicy.automatic, .requireJit] {
+            #expect(status(policy).state == .off)
+            #expect(status(policy, attached: true).state == .preparing)
+            #expect(status(policy, attached: true).request(for: guest) == .prepare(guest))
+            var prepared = status(policy, fits: true)
+            prepared.region = .prepared
+            #expect(prepared.state == .active)
+        }
+    }
+
+    // MARK: Why a start did not use it
+
+    @Test func theReasonAStartRanOnGadgetsIsWhatTheStateSays() {
+        var status = status(fits: true)
+        status.region = .prepared
+        #expect(status.fallbackWhenNotUsed == nil)
+        status.read(debuggerAttached: false, guest: guest, memoryFitsGuest: false)
+        #expect(status.fallbackWhenNotUsed == .otherSettings)
+        status.region = .failed
+        #expect(status.fallbackWhenNotUsed == .failed)
+        status.region = .unprepared
+        #expect(status.fallbackWhenNotUsed == .noDebugger)
+        // Every reason is a line the benchmark tooling can read.
+        for reason in [JitAnswer.otherSettings, .failed, .noDebugger] {
+            #expect(reason.fallbackLog?.hasPrefix("Started without JIT: ") == true)
+        }
+    }
+
+    @Test func onlyALaunchThatRequiresTheJitLogsAFallBack() {
+        // A person's launch that runs on gadgets for want of a debugger is no
+        // fall-back: it logs nothing.
+        #expect(status(.automatic).fallbackLogWhenNotUsed == nil)
+        #expect(status(.forceGadgets).fallbackLogWhenNotUsed == nil)
+        #expect(status(.requireJit).fallbackLogWhenNotUsed == "Started without JIT: StikDebug is not connected.")
+        // Nothing to say when the start used the JIT.
+        var prepared = status(.requireJit, fits: true)
+        prepared.region = .prepared
+        #expect(prepared.fallbackLogWhenNotUsed == nil)
     }
 }
 
-/// What the application asks of an attached debugger when it opens, and what a
+/// What Home draws for each state: the design's looks, and the page the rows
+/// with a step open.
+struct JitStatusLookTests {
+    @Test func everyStateHasItsOwnLook() {
+        let states: [JitStatus.State] = [.off, .preparing, .active, .needsReopen, .failed]
+        for state in states {
+            // The status maps to the look of its state, one to one.
+            let look = state.look
+            #expect(!look.title.isEmpty)
+        }
+        #expect(JitStatus.State.active.look.title == "JIT is on")
+        #expect(JitStatus.State.preparing.look.title == "Preparing JIT")
+        for state in [JitStatus.State.off, .needsReopen, .failed] {
+            #expect(state.look.title == "JIT is off", "\(state)")
+        }
+    }
+
+    @Test func onlyTheStatesThatCanBeMendedHaveAStepAndOpenThePage() {
+        for state in [JitStatus.State.off, .needsReopen, .failed] {
+            #expect(state.look.step != nil, "\(state)")
+            #expect(state.look.opensGuide, "\(state)")
+        }
+        for state in [JitStatus.State.preparing, .active] {
+            #expect(state.look.step == nil, "\(state)")
+            #expect(!state.look.opensGuide, "\(state)")
+        }
+        // Three different steps for the three that have one.
+        let steps = [JitStatus.State.off, .needsReopen, .failed].compactMap { $0.look.step }
+        #expect(Set(steps).count == 3)
+    }
+
+    @Test func theStepsThatTellWhatToOpenSayStikDebug() {
+        #expect(JitStatus.State.off.look.step == "To use JIT, open Andarium from StikDebug.")
+        #expect(JitStatus.State.needsReopen.look.step?.contains("StikDebug") == true)
+        // "Universal script" is StikDebug's own name and stays English everywhere.
+        #expect(JitStatus.State.failed.look.step?.contains("universal script") == true)
+    }
+
+    @Test func theRowOpensTheJitPageOfTheProjectsWiki() {
+        #expect(JitStatusLook.guidePage == "wiki/JIT")
+        #expect(JitStatusLook.guideURL == InfoSheet.projectURL.appending(path: "wiki/JIT"))
+        // The page is a sibling of the sideloading page: the same wiki.
+        let sideloading = EntitlementNotice.guideURL(in: InfoSheet.projectURL)
+        #expect(JitStatusLook.guideURL.deletingLastPathComponent() == sideloading.deletingLastPathComponent())
+    }
+
+    @Test func aRowWithAStepIsReadAsOneElement() {
+        let look = JitStatus.State.off.look
+        #expect(look.spoken == "JIT is off, To use JIT, open Andarium from StikDebug.")
+        #expect(JitStatus.State.active.look.spoken == "JIT is on")
+    }
+}
+
+/// What the application asks of an attached debugger and when, and what a
 /// start then does about it, against a stub that stands for the runtime.
 @MainActor
-struct JitAtLaunchTests {
+struct JitModelTests {
     private let host = HostDevice(
         name: "iPad", processorCount: 6, memory: MemoryPolicy(maximumsMiB: [4096]), freeStorageBytes: 40_000_000_000
     )
@@ -278,8 +435,10 @@ struct JitAtLaunchTests {
         return JitShape(memoryMiB: fresh.memoryMiB, processorCount: fresh.cores)
     }
 
-    /// A device model with a debugger attached, as opened from StikDebug.
-    private func model(guest: Bool = true, jitOn: Bool, attached: Bool = true) -> (AppModel, StubDriver) {
+    /// A device model, as opened from StikDebug unless told otherwise.
+    private func model(
+        guest: Bool = true, policy: JitLaunchPolicy = .automatic, attached: Bool = true, available: Bool = true
+    ) -> (AppModel, StubDriver) {
         let system = SystemInfo(
             version: "17", release: "r2", kernel: "Linux 6.18", architecture: "arm64, 4 KiB pages",
             appVersion: "1")
@@ -289,126 +448,180 @@ struct JitAtLaunchTests {
         let driver = StubDriver(plan: .normal)
         driver.debuggerAttached = attached
         model.driver = driver
-        model.jitAvailable = true
-        model.jitOn = jitOn
+        model.jit = JitStatus(available: available, policy: policy)
         return (model, driver)
     }
 
-    @Test func withTheRowOnTheMemoryIsPreparedAtOnceForTheGuest() async {
-        let (model, driver) = model(jitOn: true)
-        model.prepareJitAtLaunch(standard: standard)
-        await model.waitForJitLaunch()
+    // MARK: Launch
+
+    @Test func openedFromStikDebugTheMemoryIsPreparedAtOnceForTheGuest() async {
+        let (model, driver) = model()
+        model.prepareJitIfAttached(standard: standard)
+        #expect(model.jitStatus.state == .preparing)
+        await model.waitForJit()
         #expect(driver.jitAsked.count == 1)
         #expect(driver.jitAsked.first?.wanted == true)
         #expect(driver.jitAsked.first?.shape == standard)
-        #expect(model.jitPrepared == standard)
         // The debugger has left; the memory stays prepared for this guest.
-        #expect(model.jitStatus.usable)
-        #expect(model.jitStatus.footer == JitStatus.ready)
+        #expect(model.jitStatus.state == .active)
+        #expect(model.jitStatus.nextStartUsesJit)
     }
 
-    @Test func withTheRowOffTheDebuggerIsToldToGoAndTheFooterSaysHowToGetItBack() async {
-        let (model, driver) = model(jitOn: false)
-        model.prepareJitAtLaunch(standard: standard)
-        await model.waitForJitLaunch()
-        #expect(driver.jitAsked.map(\.wanted) == [false])
-        #expect(model.jitPrepared == nil)
-        #expect(!driver.debuggerAttached)
-        // Turning the JIT on later in this process cannot have a debugger back.
-        model.setJit(true)
-        #expect(!model.jitStatus.usable)
-        #expect(model.jitStatus.footer == "To use JIT, open Andarium from StikDebug.")
+    @Test func openedWithNothingAttachedNothingIsAskedAndTheStateIsOff() async {
+        let (model, driver) = model(attached: false)
+        model.prepareJitIfAttached(standard: standard)
+        await model.waitForJit()
+        #expect(driver.jitAsked.isEmpty)
+        #expect(model.jitStatus.state == .off)
     }
 
-    @Test func aStartAfterTheDebuggerWasToldToGoFallsBackWithTheNoDebuggerSentence() async {
-        let (model, driver) = model(jitOn: false)
-        model.prepareJitAtLaunch(standard: standard)
-        await model.waitForJitLaunch()
-        model.setJit(true)
-        driver.jitAnswer = .noDebugger
-        let onJit = await model.startOnJit(standard)
-        #expect(!onJit)
-        #expect(model.jitLastStart == .noDebugger)
-        #expect(model.jitStatus.footer == "Started without JIT: StikDebug is not connected.")
-    }
-
-    @Test func withoutAGuestTheMemoryIsPreparedForTheShapeCreateOffers() async {
-        let (model, driver) = model(guest: false, jitOn: true)
-        model.prepareJitAtLaunch(standard: standard)
-        await model.waitForJitLaunch()
+    @Test func withoutAGuestTheMemoryIsPreparedForTheOneCreateOffers() async {
+        let (model, driver) = model(guest: false)
+        model.prepareJitIfAttached(standard: standard)
+        await model.waitForJit()
         #expect(driver.jitAsked.first?.shape == standard)
-        #expect(model.jitPrepared == standard)
         // A guest made as offered finds it ready; another needs a new process.
         model.guest = Guest.fresh(on: host)
-        #expect(model.jitStatus.footer == JitStatus.ready)
+        #expect(model.jitStatus.state == .active)
         model.guest?.memoryMiB -= 512
-        #expect(model.jitStatus.footer == JitStatus.changed)
+        #expect(model.jitStatus.state == .needsReopen)
     }
 
     @Test func aGuestTheLaunchIsAboutToMakeIsTheOneThatIsPreparedFor() async {
-        let (model, driver) = model(jitOn: true)
+        let (model, driver) = model()
         let other = JitShape(memoryMiB: 1024, processorCount: 2)
-        model.prepareJitAtLaunch(standard: other, replacingGuest: true)
-        await model.waitForJitLaunch()
+        model.prepareJitIfAttached(standard: other, replacingGuest: true)
+        await model.waitForJit()
         #expect(driver.jitAsked.first?.shape == other)
     }
 
-    @Test func withoutADebuggerNothingIsAskedAtLaunch() async {
-        for on in [true, false] {
-            let (model, driver) = model(jitOn: on, attached: false)
-            model.prepareJitAtLaunch(standard: standard)
-            await model.waitForJitLaunch()
-            #expect(driver.jitAsked.isEmpty)
-            #expect(model.jitPrepared == nil)
-            #expect(model.jitStatus.footer == JitStatus.needsStikDebug)
-        }
-    }
-
-    @Test func aBuildWithoutTheJitAsksNothing() async {
-        let (model, driver) = model(jitOn: true)
-        model.jitAvailable = false
-        model.prepareJitAtLaunch(standard: standard)
-        await model.waitForJitLaunch()
+    @Test func aBuildWithoutTheJitAsksNothingAtAnyTime() async {
+        let (model, driver) = model(available: false)
+        model.prepareJitIfAttached(standard: standard)
+        await model.waitForJit()
+        model.applicationActive = false
+        model.applicationActive = true
+        _ = await model.startOnJit(standard)
         #expect(driver.jitAsked.isEmpty)
+        #expect(model.jitStatus.state == .off)
     }
 
-    @Test func theLaunchAsksOnce() async {
-        let (model, driver) = model(jitOn: true)
-        model.prepareJitAtLaunch(standard: standard)
-        model.prepareJitAtLaunch(standard: standard)
-        await model.waitForJitLaunch()
+    // MARK: Attached later
+
+    @Test func aDebuggerAttachedWhileAndariumWasAwayIsServedWhenItBecomesActiveWithHomeShowing() async {
+        let (model, driver) = model(attached: false)
+        model.prepareJitIfAttached(standard: standard)
+        await model.waitForJit()
+        #expect(driver.jitAsked.isEmpty)
+        // StikDebug attaches to the running process, and the person comes back.
+        model.applicationActive = false
+        driver.debuggerAttached = true
+        model.applicationActive = true
+        await model.waitForJit()
+        #expect(driver.jitAsked.count == 1)
+        #expect(model.jitStatus.state == .active)
+    }
+
+    @Test func aDebuggerAttachedWhileTheGuestRunsWaitsForHome() async {
+        let (model, driver) = model(attached: false)
+        model.prepareJitIfAttached(standard: standard)
+        model.phase = .running(.normal)
+        model.applicationActive = false
+        driver.debuggerAttached = true
+        model.applicationActive = true
+        await model.waitForJit()
+        #expect(driver.jitAsked.isEmpty, "a request was made while the guest ran")
+        // Home shows again with the debugger still attached: it is served then.
+        model.phase = .home
+        model.prepareJitIfAttached()
+        await model.waitForJit()
+        #expect(driver.jitAsked.count == 1)
+        #expect(model.jitStatus.state == .active)
+    }
+
+    @Test func theRequestIsMadeOnceHoweverOftenHomeAsks() async {
+        let (model, driver) = model()
+        driver.holdsJit = true
+        model.prepareJitIfAttached(standard: standard)
+        await Task.yield()
+        // Under way: another sign of Home asks nothing more.
+        model.prepareJitIfAttached()
+        model.applicationActive = false
+        model.applicationActive = true
+        #expect(driver.jitAsked.count == 1)
+        driver.releaseJit()
+        await model.waitForJit()
+        // Prepared: it asks nothing more either.
+        model.prepareJitIfAttached()
+        driver.debuggerAttached = true
+        model.prepareJitIfAttached()
+        await model.waitForJit()
         #expect(driver.jitAsked.count == 1)
     }
 
-    @Test func aDebuggerThatLeftBeforeItServedLeavesTheFooterAskingToOpenFromStikDebug() async {
-        let (model, driver) = model(jitOn: true)
+    // MARK: Answers
+
+    @Test func aDebuggerThatLeftBeforeItServedLeavesTheStateOffAndTheNextOneIsServed() async {
+        let (model, driver) = model()
         driver.jitAnswer = .noDebugger
-        model.prepareJitAtLaunch(standard: standard)
-        await model.waitForJitLaunch()
-        #expect(model.jitPrepared == nil)
-        #expect(model.jitLaunch == .noDebugger)
-        // Even if a debugger still reads as attached, the one attempt is spent.
-        driver.debuggerAttached = true
+        model.prepareJitIfAttached(standard: standard)
+        await model.waitForJit()
+        driver.debuggerAttached = false
         model.refreshJit()
-        #expect(!model.jitStatus.usable)
-        #expect(model.jitStatus.footer == JitStatus.needsStikDebug)
+        #expect(model.jitStatus.state == .off)
+        // Another debugger attaches, and answers.
+        driver.jitAnswer = .ready
+        driver.debuggerAttached = true
+        model.prepareJitIfAttached()
+        await model.waitForJit()
+        #expect(driver.jitAsked.count == 2)
+        #expect(model.jitStatus.state == .active)
     }
 
-    @Test func aStartUsesTheMemoryPreparedAtLaunchWithoutAskingAgain() async {
-        let (model, driver) = model(jitOn: true)
-        model.prepareJitAtLaunch(standard: standard)
-        await model.waitForJitLaunch()
+    @Test func aDebuggerThatAnsweredAndFailedLeavesTheStateFailedForTheProcess() async {
+        let (model, driver) = model()
+        driver.jitAnswer = .failed
+        model.prepareJitIfAttached(standard: standard)
+        await model.waitForJit()
+        #expect(model.jitStatus.state == .failed)
+        // Attached again, it is not asked again, and a start runs on gadgets.
+        driver.debuggerAttached = true
+        model.prepareJitIfAttached()
+        model.applicationActive = false
+        model.applicationActive = true
+        let onJit = await model.startOnJit(standard)
+        #expect(!onJit)
+        #expect(driver.jitAsked.count == 1)
+        #expect(model.jitStatus.state == .failed)
+    }
+
+    // MARK: A start
+
+    @Test func aStartUsesTheMemoryPreparedBeforeWithoutAskingAgain() async {
+        let (model, driver) = model()
+        model.prepareJitIfAttached(standard: standard)
+        await model.waitForJit()
         let onJit = await model.startOnJit(standard)
         #expect(onJit)
         #expect(driver.jitAsked.count == 1)
-        #expect(model.jitLastStart == nil)
         #expect(!model.preparingJit)
     }
 
-    @Test func aStartThatComesWhileTheAttemptRunsWaitsForItAndSaysSo() async {
-        let (model, driver) = model(jitOn: true)
+    @Test func aDebuggerAttachedWithoutAnySignIsServedByTheStart() async {
+        // Split View gives no didBecomeActive: the start catches it.
+        let (model, driver) = model(attached: false)
+        model.prepareJitIfAttached(standard: standard)
+        driver.debuggerAttached = true
+        let onJit = await model.startOnJit(standard)
+        #expect(onJit)
+        #expect(driver.jitAsked.count == 1)
+        #expect(driver.jitAsked.first?.wanted == true)
+    }
+
+    @Test func aStartThatComesWhileTheRequestRunsWaitsForItAndSaysSo() async {
+        let (model, driver) = model()
         driver.holdsJit = true
-        model.prepareJitAtLaunch(standard: standard)
+        model.prepareJitIfAttached(standard: standard)
         await Task.yield()
         #expect(driver.jitAsked.count == 1)
 
@@ -418,36 +631,153 @@ struct JitAtLaunchTests {
         driver.releaseJit()
         let onJit = await start.value
         #expect(onJit)
-        // Only the attempt at launch reached the debugger.
+        // Only the first request reached the debugger.
         #expect(driver.jitAsked.count == 1)
         #expect(!model.preparingJit)
     }
 
-    @Test func aGuestChangedAfterTheAttemptKeepsTodaysRuleAndBootsOnGadgets() async {
-        let (model, driver) = model(jitOn: true)
-        model.prepareJitAtLaunch(standard: standard)
-        await model.waitForJitLaunch()
-        model.guest?.memoryMiB -= 512
-        #expect(model.jitStatus.footer == JitStatus.changed)
-
-        let changed = JitShape(
-            memoryMiB: standard.memoryMiB - 512, processorCount: standard.processorCount)
-        driver.jitAnswer = .otherSettings
-        let onJit = await model.startOnJit(changed)
-        #expect(!onJit)
-        #expect(driver.jitAsked.count == 2)
-        #expect(model.jitLastStart == .otherSettings)
-        #expect(model.jitPrepared == standard)
-    }
-
-    @Test func aStartWithTheRowOffBootsOnGadgetsWithoutASentence() async {
-        let (model, driver) = model(jitOn: true)
-        model.prepareJitAtLaunch(standard: standard)
-        await model.waitForJitLaunch()
-        model.setJit(false)
+    @Test func aStartWithNothingAttachedRunsOnGadgetsAndAsksNothing() async {
+        let (model, driver) = model(attached: false)
         let onJit = await model.startOnJit(standard)
         #expect(!onJit)
-        #expect(model.jitLastStart == nil)
-        #expect(driver.jitAsked.last?.wanted == false)
+        #expect(driver.jitAsked.isEmpty)
+        #expect(model.jitStatus.state == .off)
+    }
+
+    @Test func aGuestChangedAfterThePreparationBootsOnGadgetsAndSaysToReopen() async {
+        let (model, driver) = model()
+        model.prepareJitIfAttached(standard: standard)
+        await model.waitForJit()
+        model.guest?.cores += 1
+        #expect(model.jitStatus.state == .needsReopen)
+        let changed = JitShape(memoryMiB: standard.memoryMiB, processorCount: standard.processorCount + 1)
+        let onJit = await model.startOnJit(changed)
+        #expect(!onJit)
+        // The debugger had left: the start did not ask again.
+        #expect(driver.jitAsked.count == 1)
+        #expect(model.jitStatus.state == .needsReopen)
+    }
+
+    /// Setting the CPU and memory back to what the memory was prepared for
+    /// clears the row, however the start in between ended: the status is read
+    /// from the prepared memory and the guest each time, and no record of the
+    /// start that fell back stays on Home.
+    @Test func settingTheValuesBackAfterAFallBackAndAPowerOffReturnsToActive() async {
+        let (model, driver) = model()
+        model.prepareJitIfAttached(standard: standard)
+        await model.waitForJit()
+        #expect(model.jitStatus.state == .active)
+        // The CPU is changed, and the start that follows runs on gadgets.
+        model.guest?.cores += 1
+        let changed = JitShape(memoryMiB: standard.memoryMiB, processorCount: standard.processorCount + 1)
+        model.phase = .running(.normal)
+        let onJit = await model.startOnJit(changed)
+        #expect(!onJit)
+        // A clean power-off returns to Home, still asking to open Andarium again.
+        model.powerOff()
+        #expect(model.phase == .home)
+        #expect(model.jitStatus.state == .needsReopen)
+        #expect(model.jitStatus.state.look.step?.contains("StikDebug") == true)
+        // The values set back: the row says JIT is on, and the next start uses it.
+        model.guest?.cores = standard.processorCount
+        #expect(model.jitStatus.state == .active)
+        #expect(model.jitStatus.state.look.title == "JIT is on")
+        #expect(model.jitStatus.state.look.step == nil)
+        let again = await model.startOnJit(standard)
+        #expect(again)
+        // Nothing was asked of the debugger on the way: the memory was never lost.
+        #expect(driver.jitAsked.count == 1)
+    }
+
+    // MARK: A fresh process with no debugger
+
+    /// What a person who does not want the JIT gets: Andarium opened from the
+    /// Home Screen shows it off with the step that says how to turn it on, and
+    /// starts on the built-in engine without a word about it.
+    @Test func aFreshProcessWithNoDebuggerIsOffAndStartsOnTheBuiltInEngineSilently() async {
+        let (model, driver) = model(attached: false)
+        model.prepareJitIfAttached(standard: standard)
+        await model.waitForJit()
+        let status = model.jitStatus
+        #expect(status.state == .off)
+        #expect(status.state.look.title == "JIT is off")
+        #expect(status.state.look.step == "To use JIT, open Andarium from StikDebug.")
+        let onJit = await model.startOnJit(standard)
+        #expect(!onJit)
+        // The boot never says it is preparing the JIT, nothing was asked of
+        // any debugger, and the start logs no fall-back.
+        #expect(!model.preparingJit)
+        #expect(driver.jitAsked.isEmpty)
+        #expect(model.jitStatus.fallbackLogWhenNotUsed == nil)
+        #expect(model.jitStatus.state == .off)
+    }
+
+    // MARK: What the guest's settings do to it
+
+    /// The runtime's rule is that the gadget cache's budget stops growing with
+    /// memory, so a change of memory alone keeps the prepared memory valid
+    /// while a change of vCPU count does not (`jit_matches_prepared`); the
+    /// stub holds the same rule.
+    @Test func aChangeOfMemoryAloneKeepsItActiveAndAChangeOfCoresDoesNot() async {
+        let (model, driver) = model()
+        driver.jitHolds = { prepared, guest in
+            prepared.processorCount == guest.processorCount && guest.memoryMiB >= 1536
+        }
+        model.prepareJitIfAttached(standard: standard)
+        await model.waitForJit()
+        #expect(model.jitStatus.state == .active)
+        model.guest?.memoryMiB = 1536
+        #expect(model.jitStatus.state == .active)
+        model.guest?.memoryMiB = standard.memoryMiB
+        model.guest?.cores = standard.processorCount - 1
+        #expect(model.jitStatus.state == .needsReopen)
+        model.guest?.cores = standard.processorCount
+        #expect(model.jitStatus.state == .active)
+    }
+
+    // MARK: Launches that state their engine
+
+    @Test func aLaunchThatKeepsTheGadgetsTellsTheDebuggerToLeaveAndNeverPrepares() async {
+        let (model, driver) = model(policy: .forceGadgets)
+        model.prepareJitIfAttached(standard: standard)
+        await model.waitForJit()
+        #expect(driver.jitAsked.map(\.wanted) == [false])
+        #expect(!driver.debuggerAttached)
+        #expect(model.jitStatus.state == .off)
+        // A later start and later returns ask nothing more.
+        driver.debuggerAttached = true
+        model.applicationActive = false
+        model.applicationActive = true
+        await model.waitForJit()
+        let onJit = await model.startOnJit(standard)
+        #expect(!onJit)
+        #expect(driver.jitAsked.count == 1)
+        #expect(model.jitStatus.state == .off)
+    }
+
+    @Test func aLaunchThatKeepsTheGadgetsWithNoDebuggerAsksNothing() async {
+        let (model, driver) = model(policy: .forceGadgets, attached: false)
+        model.prepareJitIfAttached(standard: standard)
+        await model.waitForJit()
+        let onJit = await model.startOnJit(standard)
+        #expect(!onJit)
+        #expect(driver.jitAsked.isEmpty)
+    }
+
+    @Test func aLaunchThatRequiresTheJitPreparesLikeAPersonsLaunch() async {
+        let (model, driver) = model(policy: .requireJit)
+        model.prepareJitIfAttached(standard: standard)
+        await model.waitForJit()
+        #expect(driver.jitAsked.map(\.wanted) == [true])
+        let onJit = await model.startOnJit(standard)
+        #expect(onJit)
+    }
+
+    @Test func aLaunchThatRequiresTheJitStillRunsOnGadgetsWhenNothingIsAttached() async {
+        // The run logs why (`JitAnswer.fallbackLog`); it never fails.
+        let (model, driver) = model(policy: .requireJit, attached: false)
+        let onJit = await model.startOnJit(standard)
+        #expect(!onJit)
+        #expect(driver.jitAsked.isEmpty)
     }
 }

@@ -144,9 +144,10 @@ struct AppEntry {
         model.followsDeviceOrientation = launch.followsDeviceOrientation
             ?? (UIDevice.current.userInterfaceIdiom == .phone)
         #if !targetEnvironment(simulator)
-        // A build on a device, Debug or Release, can run the guest on the JIT
-        // engine when a debugger prepares its memory.
-        model.jitAvailable = true
+        // A build on an iPhone or an iPad, Debug or Release, can run the guest
+        // on the JIT engine when a debugger prepares its memory; the iPad app
+        // on a Mac or a Vision Pro cannot, and the Simulator is not here.
+        model.jitAvailable = JitStatus.available(simulator: false, host: model.padAppHost)
         #endif
         // The rulers offer no size the carried system's data disk would refuse.
         model.releaseMaximumGiB = storage.release.maximumGiB
@@ -204,13 +205,12 @@ struct AppEntry {
         model.translatedLibrariesOn = translated.isOn
         model.translatedLibrariesDecidedByLaunch = !translated.keepsChanges
         model.printsStatistics = launch.statistics == true
-        // The JIT row follows the person's last choice, unless the launch is a
-        // harness's and decides for its run alone (`JitPreference.launch`).
-        let jit = JitPreference().launch(
-            stated: JitPreference.stated(in: ProcessInfo.processInfo.environment),
-            hasOtherSettings: !launch.isEmpty)
-        model.jitOn = jit.isOn
-        model.jitDecidedByLaunch = !jit.keepsChanges
+        // The JIT turns on by itself when a debugger the person attached
+        // prepares it; a harness launch states its engine
+        // (`JitLaunchPolicy`). The switch earlier versions kept means nothing
+        // now: a person's launch removes what it stored.
+        model.jitPolicy = JitLaunchPolicy.launch(in: environment)
+        if Self.isPersonsLaunch(overrides: launch, environment: environment) { RetiredJitSwitch().remove() }
         // A harness launch can keep the device's haptics silent for its run
         // (`HapticsLaunch`); the person's switch stays as stored.
         model.hapticsSilencedByLaunch = HapticsLaunch.silences(in: environment)
@@ -241,7 +241,7 @@ struct AppEntry {
                 model: model, storage: storage, marker: marker, keyStore: adbKeyStore,
                 sessionRecord: sessionRecord,
                 cameraDirectory: calibration,
-                freeSpace: watched)
+                freeSpace: watched, environment: environment)
             // Root is offered only by a release that holds it; with none the
             // row is not shown and a start boots the release's own ramdisk.
             runtime.rootRelease = carried?.root
@@ -265,12 +265,12 @@ struct AppEntry {
             model.microphone?.refresh()
             model.location?.refresh()
             model.camera?.refresh()
-            // A debugger attached at launch (StikDebug) is asked for what the
-            // JIT row says at once: it spins until it is served, and the
-            // system ends it within a minute. A guest the launch is about to
-            // make is the one the memory is prepared for.
+            // A debugger attached at launch (StikDebug) is asked at once for
+            // what the JIT needs: it spins until it is served, and the system
+            // ends it within a minute. A guest the launch is about to make is
+            // the one the memory is prepared for.
             let offered = Self.launchGuest(launch, on: model)
-            model.prepareJitAtLaunch(
+            model.prepareJitIfAttached(
                 standard: JitShape(memoryMiB: offered.memoryMiB, processorCount: offered.cores),
                 replacingGuest: launch.erase)
         }

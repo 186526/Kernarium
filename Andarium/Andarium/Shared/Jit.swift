@@ -1,59 +1,54 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+import AndariumCore
 import Foundation
 
 // The JIT's policy and words. They live in the application target, not in
 // AndariumCore.
 
-/// Whether the guest starts on the JIT engine (Home's JIT row), kept for the
-/// install across launches. A fresh install is off.
-///
-/// The JIT needs a debugger the person attached to Andarium (StikDebug), so
-/// the value only says what the person wants; `JitStatus` says whether the
-/// next start can have it.
-struct JitPreference {
-    /// The stored value's key in the defaults database.
-    static let key = "andarium.jit"
+/// What a launch says about the JIT engine. A person's launch states nothing:
+/// the JIT follows the debugger they attached (`JitStatus`). A launch that
+/// automation measures states its engine, so that a run keeps the engine its
+/// harness chose whatever is attached.
+nonisolated enum JitLaunchPolicy: Equatable, Sendable {
+    /// The JIT is prepared when a compatible debugger is attached.
+    case automatic
+    /// The gadget engine, whatever is attached; an attached debugger is told
+    /// to leave.
+    case forceGadgets
+    /// The JIT is required: the run says so when it started without it.
+    case requireJit
 
-    private let defaults: UserDefaults
+    /// The setting a harness launch states the JIT with: "1" requires the
+    /// JIT and "0" asks for the gadgets.
+    static let jitSetting = "ANDARIUM_JIT"
+    /// The runtime's own engine selection, which "gadgets" settles too.
+    static let engineSetting = "KERNARIUM_EXECUTION_ENGINE"
 
-    init(defaults: UserDefaults = .standard) {
-        self.defaults = defaults
+    /// What `ANDARIUM_JIT` states, and nil when it states nothing: a launch
+    /// that states it is a harness's.
+    static func stated(in environment: [String: String]) -> JitLaunchPolicy? {
+        switch environment[jitSetting] {
+        case "1"?: .requireJit
+        case "0"?: .forceGadgets
+        default: nil
+        }
     }
 
-    /// The last value kept; off until one is.
-    var isOn: Bool { defaults.bool(forKey: Self.key) }
-
-    func keep(_ on: Bool) {
-        defaults.set(on, forKey: Self.key)
-    }
-
-    /// How a launch begins.
-    struct Launch: Equatable, Sendable {
-        /// Whether the JIT is wanted from the start.
-        var isOn: Bool
-        /// Whether what the person sets from here on is kept. A launch that
-        /// carries a launch setting (automation) is the harness's, so the
-        /// value kept from the person's own choice is left as it is.
-        var keepsChanges: Bool
-    }
-
-    /// The start of a launch. One that states the value (`stated`) starts as
-    /// stated; any other launch that carries a launch setting
-    /// (`hasOtherSettings`) starts off, so a measured run runs on the engine
-    /// its harness chose and never on the one the person's last choice left;
-    /// only a launch with no setting restores the kept value.
-    func launch(stated: Bool?, hasOtherSettings: Bool) -> Launch {
-        if let stated { return Launch(isOn: stated, keepsChanges: false) }
-        if hasOtherSettings { return Launch(isOn: false, keepsChanges: false) }
-        return Launch(isOn: isOn, keepsChanges: true)
+    /// The policy of a launch. `ANDARIUM_JIT` decides when it is stated; else
+    /// an engine selection of gadgets does, which is how a harness that sets
+    /// the runtime's engine alone keeps its run off the JIT.
+    static func launch(in environment: [String: String]) -> JitLaunchPolicy {
+        if let stated = stated(in: environment) { return stated }
+        return environment[engineSetting] == "gadgets" ? .forceGadgets : .automatic
     }
 }
 
 /// The guest memory and vCPU count the JIT's executable memory is prepared
 /// for. The runtime prepares it once per process, for the guest at the time
-/// (when Andarium opens, or at the first start if it did not), so a guest
-/// changed after that waits for the next process.
+/// (when Andarium opens, when Home is shown with a debugger attached, or at
+/// the first start), so a guest that no longer fits it waits for the next
+/// process (`AppModel.jitStatus`).
 nonisolated struct JitShape: Equatable, Sendable {
     var memoryMiB: Int
     var processorCount: Int
@@ -64,26 +59,16 @@ nonisolated struct JitShape: Equatable, Sendable {
     }
 }
 
-/// What Andarium asks of a debugger that is attached when it opens. StikDebug
-/// spins while it waits and the system ends it within a minute, so the
-/// request is made at once and not when the person gets to Start.
-enum JitLaunchRequest: Equatable, Sendable {
+/// What Andarium asks of a debugger that is attached.
+nonisolated enum JitRequest: Equatable, Sendable {
     /// Prepare the executable memory for this guest.
     case prepare(JitShape)
-    /// The JIT is off: tell the debugger to go, so the guest never runs
-    /// under it.
+    /// The launch keeps the gadget engine: tell the debugger to go, so the
+    /// guest never runs under it.
     case detach
 
-    /// What the launch asks, or nil when there is no debugger to ask.
-    /// `guest` is the guest the next start boots; with none yet, the memory
-    /// is prepared for `standard`, the guest Create offers, so that a guest
-    /// made as offered finds it ready and any other waits for the next
-    /// process.
-    static func atLaunch(
-        wanted: Bool, debuggerAttached: Bool, guest: JitShape?, standard: JitShape
-    ) -> JitLaunchRequest? {
-        guard debuggerAttached else { return nil }
-        return wanted ? .prepare(guest ?? standard) : .detach
+    var wantsJit: Bool {
+        if case .prepare = self { true } else { false }
     }
 }
 
@@ -116,34 +101,9 @@ nonisolated enum JitAnswer: Equatable, Sendable {
         }
     }
 
-    /// The sentence the start shows when it ran without the JIT it was
-    /// asked for, in the person's language; nil for an answer that is no such
-    /// fall-back.
-    var fallbackSentence: String? {
-        switch self {
-        case .ready, .disabled: nil
-        case .noDebugger:
-            String(
-                localized: "Started without JIT: StikDebug is not connected.", table: "JIT",
-                comment: "Shown after a start that asked for JIT and ran without it. JIT and StikDebug are names and stay as they are.")
-        case .failed:
-            String(
-                localized: "Started without JIT: StikDebug could not prepare it.", table: "JIT",
-                comment: "Shown after a start that asked for JIT and ran without it. JIT and StikDebug are names and stay as they are.")
-        case .otherSettings:
-            String(
-                localized: "Started without JIT: the CPU or memory changed after StikDebug prepared it. Open Andarium from StikDebug again.",
-                table: "JIT",
-                comment: "Shown after a start that asked for JIT and ran without it because the virtual machine's CPU or memory was changed after StikDebug prepared the memory. JIT and StikDebug are names and stay as they are.")
-        case .unsupported:
-            String(
-                localized: "Started without JIT: this copy of Andarium cannot use it.", table: "JIT",
-                comment: "Shown after a start that asked for JIT and ran without it. JIT is a name and stays as it is.")
-        }
-    }
-
-    /// The same sentence in English, for the log line that benchmark tooling
-    /// reads.
+    /// The line a start that required the JIT and ran without it logs, in
+    /// English, for the benchmark tooling that reads it; nil for an answer
+    /// that is no such fall-back.
     var fallbackLog: String? {
         switch self {
         case .ready, .disabled: nil
@@ -156,64 +116,185 @@ nonisolated enum JitAnswer: Equatable, Sendable {
     }
 }
 
-/// What Home says under the JIT row.
-struct JitStatus: Equatable, Sendable {
-    /// A debugger is attached to Andarium now.
-    var debuggerAttached: Bool
-    /// What an earlier start in this process prepared the memory for.
-    var prepared: JitShape?
+/// Where the process stands with the JIT's executable memory, which it can
+/// prepare once.
+nonisolated enum JitRegion: Equatable, Sendable {
+    /// Nothing is prepared, and a debugger that is attached now can prepare it.
+    case unprepared
+    /// The request is under way, for this guest.
+    case preparing(JitShape)
+    /// The memory is prepared. Whether the guest fits it is read each time
+    /// (`JitStatus.memoryFitsGuest`); the debugger has left, and the memory
+    /// stays prepared and wired until the process ends.
+    case prepared
+    /// The debugger did not prepare the memory, or what it prepared did not
+    /// run code: the process makes no other attempt.
+    case failed
+}
+
+/// What Home says about the JIT, as one value: what the build and the launch
+/// allow, what the process has done about the executable memory, and what is
+/// read now (a debugger attached, the guest, whether it fits the memory). The
+/// JIT turns on by itself when a compatible debugger answers; there is no
+/// switch, so the value holds nothing the person set.
+///
+/// The model feeds it only through `read`, `began` and `ended`, so every
+/// transition is a pure function of its inputs.
+nonisolated struct JitStatus: Equatable, Sendable {
+    /// What Home shows.
+    enum State: Equatable, Sendable {
+        /// The next start runs on gadgets: nothing is attached that has
+        /// prepared the JIT, or the launch keeps the gadgets.
+        case off
+        /// A debugger is preparing the JIT, or is attached and about to.
+        case preparing
+        /// The memory is prepared for this guest: the next start uses the JIT.
+        case active
+        /// The memory is prepared for another guest memory or vCPU count: the
+        /// next start runs on gadgets until Andarium is opened again.
+        case needsReopen
+        /// The debugger did not prepare the memory: gadgets for the rest of
+        /// this process.
+        case failed
+    }
+
+    /// This build on this device can run the guest on the JIT engine at all:
+    /// an iPhone or iPad device build (`available(simulator:host:)`).
+    var available: Bool
+    /// What the launch says about the engine.
+    var policy: JitLaunchPolicy
+    /// Where the process stands with the executable memory.
+    var region = JitRegion.unprepared
+    /// A debugger that serves the request is attached now.
+    var debuggerAttached = false
     /// The guest as it is now.
     var guest: JitShape?
-    /// How the last start of this process answered, when it ran without the
-    /// JIT it was asked for. A new start clears it.
-    var lastStart: JitAnswer?
-    /// How the attempt made when Andarium opened ended, when it left the
-    /// memory unprepared. The process makes one attempt.
-    var launch: JitAnswer?
+    /// The prepared memory holds what the guest needs
+    /// (`kernarium_runtime_loader_jit_matches_prepared`).
+    var memoryFitsGuest = false
+    /// A debugger was already told to leave for a launch that keeps gadgets.
+    private(set) var detachAsked = false
 
-    init(
-        debuggerAttached: Bool, prepared: JitShape? = nil, guest: JitShape? = nil, lastStart: JitAnswer? = nil,
-        launch: JitAnswer? = nil
-    ) {
+    init(available: Bool, policy: JitLaunchPolicy = .automatic) {
+        self.available = available
+        self.policy = policy
+    }
+
+    /// Whether this build on this host can have the JIT: a device build on an
+    /// iPhone or an iPad. The Simulator, the iPad app on a Mac and the iPad
+    /// app on an Apple Vision Pro have no StikDebug and no executable memory
+    /// to prepare, so they show no row and never ask a debugger anything.
+    static func available(simulator: Bool, host: IPadAppHost) -> Bool {
+        !simulator && host.hasHomeScreen
+    }
+
+    /// What Home shows.
+    var state: State {
+        guard available, policy != .forceGadgets else { return .off }
+        switch region {
+        case .preparing: return .preparing
+        case .failed: return .failed
+        case .prepared: return memoryFitsGuest ? .active : .needsReopen
+        case .unprepared: return debuggerAttached ? .preparing : .off
+        }
+    }
+
+    /// The next start boots on the JIT: the memory is prepared for the guest
+    /// and the launch does not keep the gadgets.
+    var nextStartUsesJit: Bool {
+        available && policy != .forceGadgets && region == .prepared && memoryFitsGuest
+    }
+
+    /// Takes in what is read now: whether a compatible debugger is attached,
+    /// the guest, and whether the prepared memory holds it.
+    mutating func read(debuggerAttached: Bool, guest: JitShape?, memoryFitsGuest: Bool) {
         self.debuggerAttached = debuggerAttached
-        self.prepared = prepared
         self.guest = guest
-        self.lastStart = lastStart
-        self.launch = launch
+        self.memoryFitsGuest = memoryFitsGuest
     }
 
-    /// The next start can use the JIT when it is on: the memory is prepared
-    /// for this guest, or a debugger is here to prepare it. A debugger that
-    /// failed its one attempt is no use.
-    var usable: Bool {
-        if let prepared { return prepared == guest }
-        if launch?.fallbackSentence != nil { return false }
-        return debuggerAttached
+    /// What to ask of the attached debugger for a guest of `shape`, or nil for
+    /// nothing. A debugger that is not attached is asked nothing, so that no
+    /// request stops in one that does not serve it; memory that is prepared,
+    /// being prepared or given up on is not asked for again; and a launch
+    /// that keeps the gadgets tells a debugger to leave once.
+    func request(for shape: JitShape) -> JitRequest? {
+        guard available, debuggerAttached else { return nil }
+        if policy == .forceGadgets { return detachAsked ? nil : .detach }
+        return region == .unprepared ? .prepare(shape) : nil
     }
 
-    /// The footer is the ready sentence: the next start can use the JIT and
-    /// no sentence about an earlier start or a changed guest comes first.
-    var readyForNextStart: Bool {
-        usable && lastStart?.fallbackSentence == nil
+    /// The request goes out.
+    mutating func began(_ request: JitRequest) {
+        switch request {
+        case .prepare(let shape): region = .preparing(shape)
+        case .detach: detachAsked = true
+        }
     }
 
-    static let ready = String(
-        localized: "Ready. Applies to the next start.", table: "JIT",
-        comment: "Under the JIT switch on Home: JIT is prepared and the next start uses it. JIT is a name and stays as it is.")
-    static let needsStikDebug = String(
-        localized: "To use JIT, open Andarium from StikDebug.", table: "JIT",
-        comment: "Under the JIT switch on Home: no debugger is attached. JIT and StikDebug are names and stay as they are.")
-    static let changed = String(
-        localized: "The CPU or memory changed after JIT was prepared. Open Andarium from StikDebug again to use it.", table: "JIT",
-        comment: "Under the JIT switch on Home: the virtual machine's CPU or memory no longer matches what StikDebug prepared. JIT and StikDebug are names and stay as they are.")
-    /// "Preparing JIT" on the boot screen while the debugger works.
-    static let preparing = String(
-        localized: "Preparing JIT", table: "JIT",
-        comment: "The detail of the system step on the boot screen while StikDebug prepares JIT. JIT is a name and stays as it is.")
+    /// The runtime answered the request. A debugger that left before it
+    /// served the request leaves the memory unprepared, so a later attempt
+    /// may still prepare it; a debugger that did not prepare it, or memory
+    /// that did not run code, is the process's one failure.
+    mutating func ended(_ request: JitRequest, with answer: JitAnswer) {
+        guard case .prepare = request else { return }
+        switch answer {
+        case .ready, .otherSettings: region = .prepared
+        case .noDebugger, .disabled: region = .unprepared
+        case .failed, .unsupported: region = .failed
+        }
+    }
 
-    var footer: String {
-        if let sentence = lastStart?.fallbackSentence { return sentence }
-        if prepared != nil, prepared != guest { return Self.changed }
-        return usable ? Self.ready : Self.needsStikDebug
+    /// Why a start that did not use the JIT did not, for the line a launch
+    /// that required it logs; nil when it used it or the launch keeps the
+    /// gadgets.
+    var fallbackWhenNotUsed: JitAnswer? {
+        guard available, policy != .forceGadgets, !nextStartUsesJit else { return nil }
+        switch region {
+        case .prepared: return .otherSettings
+        case .failed: return .failed
+        case .unprepared, .preparing: return .noDebugger
+        }
+    }
+
+    /// The line a start that did not use the JIT logs. Only a launch that
+    /// required it says why: an ordinary start without a debugger is no
+    /// fall-back and logs nothing.
+    var fallbackLogWhenNotUsed: String? {
+        guard policy == .requireJit else { return nil }
+        return fallbackWhenNotUsed?.fallbackLog
+    }
+}
+
+extension JitStatus.State {
+    /// The row's look: its mark, title and the one step, with the words the
+    /// design gave each state.
+    var look: JitStatusLook {
+        switch self {
+        case .off: .off
+        case .preparing: .preparing
+        case .active: .active
+        case .needsReopen: .needsReopen
+        case .failed: .failed
+        }
+    }
+}
+
+/// The stored value of the JIT switch that earlier versions kept. The JIT has
+/// no switch now, so the value means nothing and a person's launch removes it.
+struct RetiredJitSwitch {
+    /// The stored value's key in the defaults database.
+    static let key = "andarium.jit"
+
+    private let defaults: UserDefaults
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+    }
+
+    /// Removes the value if there is one. A version that has the switch reads
+    /// an absent value as off, as it did for an install that never chose.
+    func remove() {
+        defaults.removeObject(forKey: Self.key)
     }
 }

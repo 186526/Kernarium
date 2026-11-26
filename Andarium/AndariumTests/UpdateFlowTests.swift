@@ -145,12 +145,20 @@ final class StubDriver: RuntimeDriver {
     private(set) var jitAsked: [(wanted: Bool, shape: JitShape)] = []
     var holdsJit = false
     private var heldJit: CheckedContinuation<Void, Never>?
+    /// What a ready answer prepared the memory for, and whether that holds a
+    /// guest (the runtime's rule: by default the same shape).
+    private(set) var jitPrepared: JitShape?
+    var jitHolds: (JitShape, JitShape) -> Bool = { $0 == $1 }
     func prepareJit(wanted: Bool, shape: JitShape) async -> JitAnswer {
         jitAsked.append((wanted, shape))
         if holdsJit { await withCheckedContinuation { heldJit = $0 } }
         let answer = wanted ? jitAnswer : .disabled
         if answer == .ready || answer == .disabled { debuggerAttached = false }
+        if wanted, answer == .ready { jitPrepared = shape }
         return answer
+    }
+    func jitMemoryFits(_ shape: JitShape) -> Bool {
+        jitPrepared.map { jitHolds($0, shape) } ?? false
     }
     func releaseJit() {
         heldJit?.resume()

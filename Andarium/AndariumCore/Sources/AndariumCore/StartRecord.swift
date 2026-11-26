@@ -32,8 +32,8 @@ public struct StartRecord: Equatable, Sendable {
     public enum Engine: String, Equatable, Sendable, CaseIterable {
         /// The JIT engine.
         case jit
-        /// The gadget engine: what runs when the JIT was off, and what a start
-        /// that asked for the JIT runs when no debugger prepared its memory.
+        /// The gadget engine: what runs when no debugger prepared the JIT's
+        /// memory, or when the launch keeps the gadgets.
         case gadgets
     }
 

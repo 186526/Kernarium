@@ -525,153 +525,146 @@ final class AppModel {
     func setTranslatedLibraries(_ on: Bool) {
         translatedLibrariesOn = on
     }
-    /// The note under Performance's panel: what JIT does at the next start
-    /// (`JitStatus.footer`). The ready sentence shows only while the JIT row is
-    /// on; the sentences that say how to enable it, that the guest changed
-    /// after it was prepared, or that a start ran without it show whatever the
-    /// row says.
-    var jitNote: String? {
-        let status = jitStatus
-        return status.readyForNextStart && !jitOn ? nil : status.footer
-    }
     /// What a start does about the translated libraries, for the runtime's boot
     /// request and the start record. Both engines use them, so the engine the
     /// start runs on is no part of it.
     func translatedLibrariesStart() -> TranslatedLibrariesStart {
         TranslatedLibrariesStart(buildCarries: translatedLibrariesAvailable, optionOn: translatedLibrariesOn)
     }
-    // JIT (Home's JIT row): the guest runs on the JIT engine when the person
-    // turned it on and a debugger they attached has prepared the executable
-    // memory.
+    // JIT (Home's JIT row): the guest runs on the JIT engine when a debugger
+    // the person attached (StikDebug) has prepared the executable memory. It
+    // turns on by itself: there is no switch, and Home says where it stands.
+    /// What Home says about the JIT, and what the process has done about it.
+    /// `jitStatus` adds the guest as it is now.
+    var jit = JitStatus(available: false)
     /// This build on this device can run the guest on the JIT engine: a build
-    /// on a device, Debug or Release. The Simulator and the preview offer it
-    /// only as a mock.
-    var jitAvailable = false
-    /// Whether the person wants the JIT. It applies to the next start.
-    var jitOn = false
-    /// The launch decided it (automation): the value belongs to that run and
-    /// is not kept.
-    var jitDecidedByLaunch = false
-    /// What is kept of the JIT row across launches (`JitPreference`); nil
-    /// where the launch decided it.
-    var jitToKeep: Bool? { jitDecidedByLaunch ? nil : jitOn }
-    /// A debugger is attached to Andarium, as last read.
-    var jitDebuggerAttached = false
-    /// What the executable memory was prepared for, once a start has done it.
-    var jitPrepared: JitShape?
-    /// How the last start answered, when it ran without the JIT it was asked
-    /// for.
-    var jitLastStart: JitAnswer?
-    /// The debugger is preparing the executable memory, which the boot screen
-    /// says while it takes the seconds it takes.
+    /// on an iPhone or an iPad (`JitStatus.available(simulator:host:)`). The
+    /// Simulator and the preview offer it only as a mock.
+    var jitAvailable: Bool {
+        get { jit.available }
+        set { jit.available = newValue }
+    }
+    /// What the launch says about the engine (`JitLaunchPolicy`).
+    var jitPolicy: JitLaunchPolicy {
+        get { jit.policy }
+        set { jit.policy = newValue }
+    }
+    /// The debugger is preparing the executable memory for a start, which the
+    /// boot screen says while it takes the seconds it takes.
     var preparingJit = false
-    /// How the attempt made when Andarium opened ended, when it left the
-    /// memory unprepared (`prepareJitAtLaunch`).
-    var jitLaunch: JitAnswer?
-    /// The attempt made when Andarium opened, which a start that comes while
-    /// it runs waits for.
-    @ObservationIgnored private var jitLaunchWork: Task<Void, Never>?
-    @ObservationIgnored private var jitLaunchAsked = false
-    /// What Home says under the JIT row.
+    /// The request to the debugger that is under way, which a start that comes
+    /// while it runs waits for.
+    @ObservationIgnored private var jitWork: Task<Void, Never>?
+    /// The guest Create offers, which the memory is prepared for while there
+    /// is none.
+    @ObservationIgnored private var jitStandard: JitShape?
+    /// Whether the preview, which has no runtime, plays prepared memory that
+    /// holds the guest.
+    var previewJitFits = true
+    /// The guest as the JIT sees it.
+    private var jitGuestShape: JitShape? {
+        guest.map { JitShape(memoryMiB: $0.memoryMiB, processorCount: $0.cores) }
+    }
+    /// What Home says now: the process's status with the guest as it is and
+    /// whether the memory that was prepared holds it.
     var jitStatus: JitStatus {
-        JitStatus(
-            debuggerAttached: jitDebuggerAttached, prepared: jitPrepared,
-            guest: guest.map { JitShape(memoryMiB: $0.memoryMiB, processorCount: $0.cores) },
-            lastStart: jitLastStart, launch: jitLaunch)
+        var status = jit
+        let shape = jitGuestShape
+        status.read(
+            debuggerAttached: jit.debuggerAttached, guest: shape,
+            memoryFitsGuest: shape.map { jitMemoryFits($0) } ?? false)
+        return status
     }
-    /// Asks the debugger attached to Andarium for what the JIT row says now,
-    /// once per process, as the application opens: StikDebug spins while it
-    /// waits for the request and the system ends it within a minute. With the
-    /// row on, the executable memory is prepared for the guest (`standard`
-    /// when there is none yet, or when `replacingGuest` says the launch is
-    /// about to make another); with the row off, the debugger is told to go.
-    /// The work is off the main thread, Home does not wait for it, and a start
-    /// that comes while it runs waits for it.
-    func prepareJitAtLaunch(standard: JitShape, replacingGuest: Bool = false) {
-        guard !jitLaunchAsked else { return }
-        jitLaunchAsked = true
-        guard jitAvailable, let driver else { return }
+    private func jitMemoryFits(_ shape: JitShape) -> Bool {
+        guard jit.region == .prepared else { return false }
+        return driver?.jitMemoryFits(shape) ?? previewJitFits
+    }
+    /// Reads whether a debugger that serves the request is attached now. The
+    /// preview and a test without a driver play one through `jit` itself.
+    func refreshJit() {
+        if let driver { jit.debuggerAttached = driver.jitDebuggerAttached() }
+    }
+    /// Asks the debugger attached to Andarium for what the JIT needs, as often
+    /// as it is called and once for each answer that a retry could change: the
+    /// memory is prepared for the guest (`standard` while there is none, or
+    /// when `replacingGuest` says the launch is about to make another), or,
+    /// for a launch that keeps the gadgets, the debugger is told to go.
+    /// Nothing is asked of a debugger that is not attached, of one that
+    /// already prepared the memory or failed to, or while a request is under
+    /// way. The work is off the main thread, Home does not wait for it, and a
+    /// start that comes while it runs waits for it.
+    ///
+    /// It is called when Andarium opens, when it becomes the active
+    /// application with Home showing, when Home's row appears, and at a
+    /// start: StikDebug spins until it is served and the system ends it
+    /// within a minute, and it may attach to Andarium after it opened. It is
+    /// never called for Home while the guest runs: the engine cannot change
+    /// mid-run, and the request stops every thread until the debugger serves
+    /// it.
+    func prepareJitIfAttached(standard: JitShape? = nil, replacingGuest: Bool = false) {
+        if let standard { jitStandard = standard }
+        guard let shape = (replacingGuest ? nil : jitGuestShape) ?? jitStandard else { return }
+        askDebugger(for: shape)
+    }
+    @discardableResult
+    private func askDebugger(for shape: JitShape) -> Task<Void, Never>? {
+        guard jit.available, let driver else { return nil }
+        if let jitWork { return jitWork }
         refreshJit()
-        let current = replacingGuest
-            ? nil : guest.map { JitShape(memoryMiB: $0.memoryMiB, processorCount: $0.cores) }
-        let wanted = jitOn
-        guard let request = JitLaunchRequest.atLaunch(
-            wanted: wanted, debuggerAttached: jitDebuggerAttached, guest: current, standard: standard)
-        else { return }
-        let shape: JitShape
-        switch request {
-        case .prepare(let target): shape = target
-        case .detach: shape = current ?? standard
+        guard let request = jit.request(for: shape) else { return nil }
+        jit.began(request)
+        let work = Task { [weak self] in
+            let answer = await driver.prepareJit(wanted: request.wantsJit, shape: shape)
+            self?.jitRequestEnded(request, answer: answer, shape: shape)
         }
-        jitLaunchWork = Task { [weak self] in
-            let answer = await driver.prepareJit(wanted: wanted, shape: shape)
-            self?.jitLaunchEnded(answer, shape: shape)
-        }
+        jitWork = work
+        return work
     }
-    /// Waits for the attempt made at launch, if it is still under way.
-    func waitForJitLaunch() async {
-        await jitLaunchWork?.value
-    }
-    private func jitLaunchEnded(_ answer: JitAnswer, shape: JitShape) {
-        switch answer {
-        case .ready:
-            jitPrepared = shape
-            print("Andarium: JIT prepared at launch for \(shape.memoryMiB) MiB, \(shape.processorCount) vCPUs")
-        case .disabled:
-            print("Andarium: JIT is off; the debugger was told to detach at launch")
-        case .noDebugger, .failed, .otherSettings, .unsupported:
-            jitLaunch = answer
-            print("Andarium: JIT was not prepared at launch (\(answer))")
+    private func jitRequestEnded(_ request: JitRequest, answer: JitAnswer, shape: JitShape) {
+        jit.ended(request, with: answer)
+        jitWork = nil
+        switch (request, answer) {
+        case (.prepare, .ready):
+            print("Andarium: JIT prepared for \(shape.memoryMiB) MiB, \(shape.processorCount) vCPUs")
+        case (.detach, _):
+            print("Andarium: this launch keeps the gadget engine; the debugger was told to detach")
+        case (.prepare, _):
+            print("Andarium: JIT was not prepared (\(answer))")
         }
         refreshJit()
+    }
+    /// Waits for the request to the debugger, if it is still under way.
+    func waitForJit() async {
+        await jitWork?.value
     }
     /// What a start does about the JIT for a guest of `shape`; true when the
-    /// guest boots on it. The memory was prepared for this guest when
-    /// Andarium opened, or is prepared here when no attempt was made then. A
-    /// start that comes while the attempt at launch runs waits for it, and the
-    /// boot says "Preparing JIT" meanwhile. A JIT that is off lets an attached
-    /// debugger go, so that the guest does not run under it. A start that
-    /// cannot have the JIT runs on gadgets and says why; it never fails.
+    /// guest boots on it. A request that is under way finishes first, and the
+    /// boot says "Preparing JIT" meanwhile; a debugger that is attached and
+    /// was not asked yet is asked here (Split View or a debugger attached
+    /// from the computer gives Andarium no sign), and a launch that keeps the
+    /// gadgets lets an attached debugger go, so that the guest does not run
+    /// under it. A start that cannot have the JIT runs on gadgets and never
+    /// fails; a launch that required the JIT logs why.
     func startOnJit(_ shape: JitShape) async -> Bool {
-        let wanted = jitOn
-        if wanted { preparingJit = true }
-        await waitForJitLaunch()
-        let answer: JitAnswer
-        if wanted, jitPrepared == shape {
-            answer = .ready
-        } else if let driver {
-            answer = await driver.prepareJit(wanted: wanted, shape: shape)
-        } else {
-            answer = .unsupported
+        guard jit.available else { return false }
+        if let work = askDebugger(for: shape) {
+            if case .preparing = jit.region { preparingJit = true }
+            await work.value
         }
         preparingJit = false
         refreshJit()
-        switch answer {
-        case .ready:
-            jitPrepared = shape
-            jitLastStart = nil
+        var status = jit
+        status.read(
+            debuggerAttached: jit.debuggerAttached, guest: shape, memoryFitsGuest: jitMemoryFits(shape))
+        if status.nextStartUsesJit {
             print("Andarium: JIT ready")
             return true
-        case .disabled:
-            jitLastStart = nil
-            return false
-        case .noDebugger, .failed, .otherSettings, .unsupported:
-            // A fall-back is only worth a sentence to a person who asked for the JIT.
-            jitLastStart = wanted ? answer : nil
-            if wanted { print("Andarium: \(answer.fallbackLog ?? "started without JIT")") }
-            return false
         }
+        if let line = status.fallbackLogWhenNotUsed {
+            print("Andarium: \(line)")
+        }
+        return false
     }
-    /// The person turns the JIT on or off. It changes nothing until a start.
-    func setJit(_ on: Bool) {
-        jitOn = on
-    }
-    /// Reads whether a debugger is attached now. The preview plays one.
-    func refreshJit() {
-        jitDebuggerAttached = driver?.jitDebuggerAttached() ?? previewJitDebugger
-    }
-    /// Whether the preview, which has no runtime, plays a debugger.
-    var previewJitDebugger = true
     /// How the last run ended, for the screen that says so.
     var runEnd = RunEnd(result: 0)
     var runUptimeSeconds: Int?
@@ -1043,7 +1036,10 @@ final class AppModel {
                 refreshStatistics()
                 refreshGraphicsNotice()
                 refreshNetworkWatch()
-                refreshJit()
+                // A debugger attached while Andarium was away is served at
+                // the return, with Home showing; a guest that runs is left
+                // alone.
+                if applicationActive, phase == .home { prepareJitIfAttached() } else { refreshJit() }
                 refreshLocationNotice()
                 if applicationActive { reopenAdbListenerIfLost() }
             }
@@ -2226,7 +2222,6 @@ final class AppModel {
                 })
             preparingDisk = false
             diskProgress = nil
-            jitLastStart = nil
             preparingJit = false
             if case let .update(from, _) = plan { bootFrom = from } else { bootFrom = nil }
             rootAppInstalling = false
