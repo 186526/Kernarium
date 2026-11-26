@@ -62,6 +62,15 @@ if(TARGET UML::CameraDevice)
         LABELS "kernarium;camera")
 endif()
 
+# How a Simulator launch asks for the null audio output, so that a test run
+# makes no sound on the Mac that hosts it.
+add_executable(uml_kernarium_audio_output_tests audio_output_tests.cpp)
+target_include_directories(uml_kernarium_audio_output_tests PRIVATE
+    ${PROJECT_SOURCE_DIR}/Kernarium/Runtime)
+uml_add_unit_test(NAME kernarium-audio-output
+    COMMAND uml_kernarium_audio_output_tests
+    LABELS kernarium)
+
 add_executable(uml_kernarium_adb_authorization_tests
     adb_authorization_tests.cpp)
 target_include_directories(uml_kernarium_adb_authorization_tests PRIVATE

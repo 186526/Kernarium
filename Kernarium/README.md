@@ -185,6 +185,14 @@ runtime carries none of the settings below.
   guest no path to the host's loopback or to any address of the host
   ([`darwin/README.md`](../darwin/README.md#user-network)).
 
+Every Simulator runtime, release or automation, and no device runtime, also
+reads `KERNARIUM_AUDIO_OUTPUT` so that a Simulator test run makes no sound on
+the Mac: `null` gives the guest the audio output that plays nothing, and `host`
+(or no value) the real one. The runtime prints which output a launch got. The
+packaging script and Andarium's archive check refuse a device runtime or an
+application that carries the name; the test action of both schemes and
+`scripts/run-ios-simulator-tests.sh` state `null`.
+
 The launcher alone tells an Android guest how adbd is reached, on its kernel
 command line; a release's command-line file cannot set these arguments. The
 boot request carries the adb host key to authorize for that boot
