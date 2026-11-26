@@ -419,15 +419,157 @@ struct BluetoothRadioAttributionTests {
         _ = rig.attribution.discover(peer(1), op(10))
         _ = rig.attribution.discover(peer(1), op(11))
         #expect(rig.attribution.didDisconnect(peer(1), .connectionTimeout, state: .disconnected) == [.abandonChain(peer(1))])
+        // The discoveries are answered while the bridge still has them, and the disconnection that ends the link comes
+        // last: nothing is said under an operation that ended with the link after its report.
         #expect(
             rig.attribution.takeReports() == [
-                .disconnected(peer(1), op(1), .connectionTimeout),
                 .discovered(peer(1), op(10), .failure(.connectionTimeout)),
                 .discovered(peer(1), op(11), .failure(.peripheralDisconnected)),
+                .disconnected(peer(1), op(1), .connectionTimeout),
             ])
         // A discovery for a peripheral that is not connected is answered failed at once.
         #expect(rig.attribution.discover(peer(1), op(12)).isEmpty)
         #expect(rig.attribution.takeReports() == [.discovered(peer(1), op(12), .failure(.peripheralDisconnected))])
+    }
+
+    @Test func aDiscoveryAskedWhileTheDisconnectionWaitsToBeSaidIsNotAnswered() {
+        var rig = Rig()
+        _ = rig.attribution.connect(peer(1), op(1), state: .disconnected)
+        _ = rig.attribution.didConnect(peer(1))
+        _ = rig.attribution.takeReports()
+        _ = rig.attribution.didDisconnect(peer(1), nil, state: .disconnected)
+        // The bridge does not know yet: its discovery goes with the link, which the report ends.
+        #expect(rig.attribution.discover(peer(1), op(12)).isEmpty)
+        #expect(rig.attribution.takeReports() == [.disconnected(peer(1), op(1), nil)])
+        // Once it is said, a discovery of the peripheral is answered failed at once.
+        #expect(rig.attribution.discover(peer(1), op(13)).isEmpty)
+        #expect(rig.attribution.takeReports() == [.discovered(peer(1), op(13), .failure(.peripheralDisconnected))])
+    }
+
+    @Test func whatTheBridgeDoesWithOneItemWithdrawsTheItemsThatFollow() {
+        var rig = Rig()
+        _ = rig.attribution.connect(peer(1), op(1), state: .disconnected)
+        _ = rig.attribution.didConnect(peer(1))
+        _ = rig.attribution.takeReports()
+        _ = rig.attribution.discover(peer(1), op(10))
+        _ = rig.attribution.didDisconnect(peer(1), .connectionTimeout, state: .disconnected)
+        // The radio says one item and takes the next only after it: the bridge ends the link on the first (it gave up
+        // on a discovery that failed), and the disconnection that waited is not said.
+        #expect(rig.attribution.takeNext() == .report(.discovered(peer(1), op(10), .failure(.connectionTimeout))))
+        _ = rig.attribution.disconnect(peer(1), op(1))
+        #expect(rig.attribution.takeNext() == nil)
+        #expect(!rig.attribution.hasReports)
+    }
+
+    // MARK: What waits to be said
+
+    @Test func theRadiosEventsWaitInOrderWithTheReports() {
+        var rig = Rig()
+        rig.attribution.post(.power(.on))
+        _ = rig.attribution.connect(peer(1), op(1), state: .disconnected)
+        _ = rig.attribution.didConnect(peer(1))
+        rig.attribution.post(.rssi(peer(1), -40))
+        let advertisement = Advertisement(peer: peer(2))
+        rig.attribution.post(.advertisement(advertisement))
+        #expect(rig.attribution.hasReports)
+        var said: [RadioOutgoing] = []
+        while let item = rig.attribution.takeNext() { said.append(item) }
+        #expect(
+            said == [
+                .event(.power(.on)), .report(.connected(peer(1), op(1))), .event(.rssi(peer(1), -40)),
+                .event(.advertisement(advertisement)),
+            ])
+        #expect(!rig.attribution.hasReports)
+    }
+
+    @Test func anEventOfALinkGoesWithTheLinkAndNoOtherDoes() {
+        var rig = Rig()
+        _ = rig.attribution.connect(peer(1), op(1), state: .disconnected)
+        _ = rig.attribution.didConnect(peer(1))
+        _ = rig.attribution.takeReports()
+        rig.attribution.post(.value(peer(1), AttributeID(raw: 5), .success([1])))
+        rig.attribution.post(.value(peer(2), AttributeID(raw: 6), .success([2])))
+        rig.attribution.post(.power(.on))
+        rig.attribution.post(.advertisement(Advertisement(peer: peer(1))))
+        // The bridge ends the link of peer 1: what its attributes had to say is not said.
+        _ = rig.attribution.disconnect(peer(1), op(1))
+        var said: [RadioOutgoing] = []
+        while let item = rig.attribution.takeNext() { said.append(item) }
+        #expect(
+            said == [
+                .event(.value(peer(2), AttributeID(raw: 6), .success([2]))), .event(.power(.on)),
+                .event(.advertisement(Advertisement(peer: peer(1)))),
+            ])
+    }
+
+    @Test func thePowerLeavingWithdrawsWhatWaitsExceptWhatIsNoLinks() {
+        var rig = Rig()
+        _ = rig.attribution.connect(peer(1), op(1), state: .disconnected)
+        _ = rig.attribution.didConnect(peer(1))
+        rig.attribution.post(.value(peer(1), AttributeID(raw: 5), .success([1])))
+        rig.attribution.post(.power(.off))
+        rig.attribution.post(.advertisement(Advertisement(peer: peer(3))))
+        _ = rig.attribution.powerLeftOn()
+        var said: [RadioOutgoing] = []
+        while let item = rig.attribution.takeNext() { said.append(item) }
+        #expect(said == [.event(.power(.off)), .event(.advertisement(Advertisement(peer: peer(3))))])
+    }
+
+    @Test func aConnectTheRadioCannotMakeIsAReportTheBridgeCanWithdraw() {
+        var rig = Rig()
+        rig.attribution.refuseConnect(peer(1), op(1), .connectionFailed)
+        #expect(rig.attribution.takeReports() == [.connectFailed(peer(1), op(1), .connectionFailed)])
+        // Cancelled before it is said: not said.
+        rig.attribution.refuseConnect(peer(1), op(2), .connectionFailed)
+        _ = rig.attribution.cancelConnect(peer(1), op(2))
+        #expect(rig.attribution.takeReports().isEmpty)
+        // The power leaving ends it too.
+        rig.attribution.refuseConnect(peer(2), op(3), .connectionFailed)
+        _ = rig.attribution.powerLeftOn()
+        #expect(rig.attribution.takeReports().isEmpty)
+        // Nothing is said while the power is not on.
+        rig.attribution.refuseConnect(peer(2), op(4), .connectionFailed)
+        #expect(rig.attribution.takeReports().isEmpty)
+    }
+
+    // MARK: A callback that ends nothing
+
+    @Test func aConnectionNobodyWantsNowIsEndedWhenItArrivesAfterTheCancel() {
+        var rig = Rig()
+        _ = rig.attribution.connect(peer(1), op(1), state: .disconnected)
+        #expect(rig.attribution.cancelConnect(peer(1), op(1)) == [.cancelPeripheralConnection(peer(1))])
+        // The connect that was cancelled while it was connecting succeeds, and nothing took its place: the connection
+        // is ended (on the object the callback names), and nobody is told.
+        #expect(rig.attribution.didConnect(peer(1)) == [.cancelPeripheralConnection(peer(1))])
+        #expect(!rig.attribution.isConnected(peer(1)))
+        #expect(rig.attribution.takeReports().isEmpty)
+        #expect(rig.attribution.counters.ownerlessConnectionsEnded == 1)
+        #expect(rig.attribution.counters.cancelsIssued == 2)
+        #expect(rig.attribution.didDisconnect(peer(1), nil, state: .disconnected).isEmpty)
+        #expect(rig.attribution.takeReports().isEmpty)
+    }
+
+    @Test func aFailureTheAttributionIgnoresLeavesTheConnectionThatStands() {
+        var rig = Rig()
+        _ = rig.attribution.connect(peer(1), op(1), state: .disconnected)
+        _ = rig.attribution.cancelConnect(peer(1), op(1))
+        _ = rig.wait(2.5)  // the end never came: the hold is over
+        _ = rig.attribution.connect(peer(1), op(2), state: .disconnected)
+        _ = rig.attribution.didConnect(peer(1))
+        _ = rig.attribution.takeReports()
+        #expect(rig.attribution.isConnected(peer(1)))
+        // The first connect's failure arrives late: it is nobody's, and the link of the second stands.
+        #expect(rig.attribution.didFailToConnect(peer(1), .connectionFailed).isEmpty)
+        #expect(rig.attribution.isConnected(peer(1)))
+        #expect(rig.attribution.takeReports().isEmpty)
+        // A failure of a connect that is outstanding does end what it was.
+        _ = rig.attribution.connect(peer(2), op(3), state: .disconnected)
+        #expect(!rig.attribution.isConnected(peer(2)))
+        _ = rig.attribution.didFailToConnect(peer(2), .connectionFailed)
+        #expect(!rig.attribution.isConnected(peer(2)))
+        // And the disconnection of the link that stands ends it.
+        _ = rig.attribution.didDisconnect(peer(1), nil, state: .disconnected)
+        #expect(!rig.attribution.isConnected(peer(1)))
     }
 
     @Test func theBridgeEndingTheLinkEndsItsDiscoverySilently() {
@@ -449,8 +591,8 @@ struct BluetoothRadioAttributionTests {
     /// A sequence of calls and callbacks that no sane radio sees in this order: no operation is reported twice, none
     /// after it ended, none that was never given, and Core Bluetooth never has two connects or two chains for one
     /// peripheral outstanding.
-    @Test(arguments: [0x5eed01, 0x5eed02, 0xc0ffee, 0x0badcab, 0x1234567] as [UInt64])
-    func aSeededWalkOfTenThousandStepsKeepsEveryObligation(seed: UInt64) {
+    @Test(arguments: [0x5eed01, 0x5eed02, 0xc0ffee, 0x0badcab, 0x1234567] as [UInt64], [false, true])
+    func aSeededWalkOfTenThousandStepsKeepsEveryObligation(seed: UInt64, lagged: Bool) {
         var random = BluetoothFuzzGenerator(state: seed)
         var rig = Rig()
         let peers = (1...5).map { peer(UInt8($0)) }
@@ -484,7 +626,10 @@ struct BluetoothRadioAttributionTests {
                 case .abandonChain(let key): chainRunning.remove(key)
                 }
             }
-            for report in rig.attribution.takeReports() {
+            // A lagging radio says what it has one item in three calls: the bridge calls and the callbacks come between.
+            guard !lagged || random.next() % 3 == 0 else { return }
+            while let item = rig.attribution.takeNext() {
+                guard case .report(let report) = item else { continue }
                 guard var shadow = operations[report.operation.raw] else {
                     Issue.record("a report under an operation never given")
                     continue
@@ -506,6 +651,10 @@ struct BluetoothRadioAttributionTests {
                     #expect(shadow.kind == .connect && shadow.connected && !shadow.disconnected)
                     shadow.disconnected = true
                     shadow.ended = true
+                    // The link's discoveries end with it: nothing is said under one after this report.
+                    for (number, other) in operations where other.kind == .discovery && other.peer == report.peer && !other.answered {
+                        operations[number]?.ended = true
+                    }
                 case .discovered:
                     delivered[3] += 1
                     #expect(shadow.kind == .discovery && !shadow.answered)

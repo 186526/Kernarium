@@ -34,27 +34,34 @@ nonisolated final class CoreBluetoothRadio: NSObject, @unchecked Sendable, Bluet
         var at: UInt64
     }
 
-    weak var events: (any BluetoothRadioEvents)?
-    var activity: (() -> Void)?
+    /// The bridge side. Everything the radio says goes through the outbox, which says it from a block posted on the
+    /// queue, never from inside a callback of Core Bluetooth or a call of the bridge.
+    var events: (any BluetoothRadioEvents)? {
+        get { outbox.events }
+        set { outbox.events = newValue }
+    }
+    var activity: (() -> Void)? {
+        get { outbox.activity }
+        set { outbox.activity = newValue }
+    }
 
     private let queue: DispatchQueue
     private let clock: () -> UInt64
     private var manager: CBCentralManager?
     private var released = false
     private var iosPower = RadioPower.unknown
-    private var attribution: RadioAttribution
+    private let outbox: RadioOutbox
     private var attributes = RadioAttributes<RadioToken>()
     private var chains: [PeerKey: DiscoveryChain<RadioToken>] = [:]
     private var chainCounters = DiscoveryChainCounters()
     private var seen: [PeerKey: Sighting] = [:]
     private var writeLengths: [PeerKey: (withResponse: Int, withoutResponse: Int)] = [:]
     private var facts = RadioFacts()
-    private var reportsScheduled = false
 
     init(queue: DispatchQueue, clock: @escaping () -> UInt64) {
         self.queue = queue
         self.clock = clock
-        attribution = RadioAttribution(clock: clock)
+        outbox = RadioOutbox(attribution: RadioAttribution(clock: clock), post: { queue.async(execute: $0) })
         super.init()
     }
 
@@ -70,14 +77,14 @@ nonisolated final class CoreBluetoothRadio: NSObject, @unchecked Sendable, Bluet
 
     var nextDeadline: UInt64? {
         assertOnQueue()
-        return released ? nil : attribution.nextDeadline
+        return released ? nil : outbox.attribution.nextDeadline
     }
 
     func tick() {
         assertOnQueue()
         guard !released else { return }
-        perform(attribution.tick())
-        deliverReports()
+        perform(outbox.attribution.tick())
+        outbox.schedule()
     }
 
     var statistics: RadioStatistics {
@@ -85,7 +92,7 @@ nonisolated final class CoreBluetoothRadio: NSObject, @unchecked Sendable, Bluet
         var statistics = RadioStatistics()
         statistics.power = iosPower
         statistics.facts = facts
-        statistics.attribution = attribution.counters
+        statistics.attribution = outbox.attribution.counters
         statistics.attributes = attributes.counters
         var chains = chainCounters
         for chain in self.chains.values { chains.add(chain.counters) }
@@ -99,6 +106,7 @@ nonisolated final class CoreBluetoothRadio: NSObject, @unchecked Sendable, Bluet
         assertOnQueue()
         guard !released else { return }
         released = true
+        outbox.release()
         if let manager {
             manager.stopScan()
             for sighting in seen.values where sighting.peripheral.state != .disconnected {
@@ -112,8 +120,6 @@ nonisolated final class CoreBluetoothRadio: NSObject, @unchecked Sendable, Bluet
         chains.removeAll()
         writeLengths.removeAll()
         attributes = RadioAttributes()
-        events = nil
-        activity = nil
     }
 
     // MARK: BluetoothRadio
@@ -124,7 +130,8 @@ nonisolated final class CoreBluetoothRadio: NSObject, @unchecked Sendable, Bluet
         #if targetEnvironment(simulator)
         // The Simulator has no radio and makes no manager: the guest sees Bluetooth that is not supported.
         iosPower = .unsupported
-        post { [self] in events?.radioPower(.unsupported) }
+        outbox.attribution.post(.power(.unsupported))
+        outbox.schedule()
         #else
         facts.managerCreated = true
         facts.authorizationAtCreation = RadioMapping.authorization(CBManager.authorization)
@@ -149,33 +156,35 @@ nonisolated final class CoreBluetoothRadio: NSObject, @unchecked Sendable, Bluet
         assertOnQueue()
         guard !released else { return }
         guard let peripheral = knownPeripheral(peer) else {
+            // The refusal is a report like any other: the bridge's cancel and the power leaving withdraw it.
             facts.connectsWithoutPeripheral += 1
-            post { [self] in events?.radioConnectFailed(peer, operation, .connectionFailed) }
+            outbox.attribution.refuseConnect(peer, operation, .connectionFailed)
+            outbox.schedule()
             return
         }
-        perform(attribution.connect(peer, operation, state: RadioMapping.peripheralState(peripheral.state)))
-        scheduleReports()
+        perform(outbox.attribution.connect(peer, operation, state: RadioMapping.peripheralState(peripheral.state)))
+        outbox.schedule()
     }
 
     func cancelConnect(_ peer: PeerKey, _ operation: RadioOperation) {
         assertOnQueue()
         guard !released else { return }
-        perform(attribution.cancelConnect(peer, operation))
-        scheduleReports()
+        perform(outbox.attribution.cancelConnect(peer, operation))
+        outbox.schedule()
     }
 
     func disconnect(_ peer: PeerKey, _ operation: RadioOperation) {
         assertOnQueue()
         guard !released else { return }
-        perform(attribution.disconnect(peer, operation))
-        scheduleReports()
+        perform(outbox.attribution.disconnect(peer, operation))
+        outbox.schedule()
     }
 
     func discover(_ peer: PeerKey, _ operation: RadioOperation) {
         assertOnQueue()
         guard !released else { return }
-        perform(attribution.discover(peer, operation))
-        scheduleReports()
+        perform(outbox.attribution.discover(peer, operation))
+        outbox.schedule()
     }
 
     func read(_ peer: PeerKey, _ attribute: AttributeID) {
@@ -183,11 +192,11 @@ nonisolated final class CoreBluetoothRadio: NSObject, @unchecked Sendable, Bluet
         guard !released else { return }
         switch attributes.read(peer, attribute) {
         case .refuse(let error):
-            post { [self] in events?.radioValue(peer, attribute, .failure(error ?? .other)) }
+            say(.value(peer, attribute, .failure(error ?? .other)))
         case .issue(let token):
             guard let peripheral = seen[peer]?.peripheral else {
                 if case .read(let id) = attributes.valueArrived(token, .failed) {
-                    post { [self] in events?.radioValue(peer, id, .failure(.peripheralDisconnected)) }
+                    say(.value(peer, id, .failure(.peripheralDisconnected)))
                 }
                 return
             }
@@ -205,12 +214,12 @@ nonisolated final class CoreBluetoothRadio: NSObject, @unchecked Sendable, Bluet
         switch attributes.write(peer, attribute, withResponse: withResponse) {
         case .refuse(let error):
             guard withResponse else { return }
-            post { [self] in events?.radioWrote(peer, attribute, error ?? .other) }
+            say(.wrote(peer, attribute, error ?? .other))
         case .issue(let token):
             let data = Data(value.prefix(BluetoothLimits.attributeValue))
             guard let peripheral = seen[peer]?.peripheral else {
                 if withResponse, let id = attributes.writeAnswered(token) {
-                    post { [self] in events?.radioWrote(peer, id, .peripheralDisconnected) }
+                    say(.wrote(peer, id, .peripheralDisconnected))
                 }
                 return
             }
@@ -219,7 +228,7 @@ nonisolated final class CoreBluetoothRadio: NSObject, @unchecked Sendable, Bluet
             } else if withResponse, let descriptor = token.object as? CBDescriptor {
                 peripheral.writeValue(data, for: descriptor)
             } else if withResponse, let id = attributes.writeAnswered(token) {
-                post { [self] in events?.radioWrote(peer, id, .other) }
+                say(.wrote(peer, id, .other))
             }
         }
     }
@@ -229,12 +238,12 @@ nonisolated final class CoreBluetoothRadio: NSObject, @unchecked Sendable, Bluet
         guard !released else { return }
         switch attributes.setNotify(peer, characteristic, on) {
         case .refuse(let error):
-            post { [self] in events?.radioNotifyState(peer, characteristic, error) }
+            say(.notifyState(peer, characteristic, error))
         case .issue(let token):
             if let peripheral = seen[peer]?.peripheral, let object = token.object as? CBCharacteristic {
                 peripheral.setNotifyValue(on, for: object)
             } else if let id = attributes.notifyAnswered(token) {
-                post { [self] in events?.radioNotifyState(peer, id, .other) }
+                say(.notifyState(peer, id, .other))
             }
         }
     }
@@ -258,7 +267,9 @@ nonisolated final class CoreBluetoothRadio: NSObject, @unchecked Sendable, Bluet
 
     // MARK: What the attribution says
 
-    private func perform(_ actions: [RadioAttribution.Action]) {
+    /// `callbackPeripheral` is the object a callback of Core Bluetooth named: a connection nobody wants is ended on that
+    /// object, whether or not the radio still keeps the peripheral.
+    private func perform(_ actions: [RadioAttribution.Action], callbackPeripheral: CBPeripheral? = nil) {
         for action in actions {
             switch action {
             case .connectPeripheral(let peer):
@@ -267,7 +278,9 @@ nonisolated final class CoreBluetoothRadio: NSObject, @unchecked Sendable, Bluet
                 // The link is the bridge's no more: what its ids named is gone.
                 attributes.peerEnded(peer)
                 writeLengths[peer] = nil
-                if let peripheral = seen[peer]?.peripheral { manager?.cancelPeripheralConnection(peripheral) }
+                if let peripheral = seen[peer]?.peripheral ?? callbackPeripheral {
+                    manager?.cancelPeripheralConnection(peripheral)
+                }
             case .startChain(let peer):
                 startChain(peer)
             case .abandonChain(let peer):
@@ -276,38 +289,11 @@ nonisolated final class CoreBluetoothRadio: NSObject, @unchecked Sendable, Bluet
         }
     }
 
-    /// Reports wait in the attribution until the radio says them from the queue, never from inside a call of the
-    /// bridge.
-    private func scheduleReports() {
-        guard attribution.hasReports, !reportsScheduled else { return }
-        reportsScheduled = true
-        queue.async { [weak self] in
-            guard let self else { return }
-            reportsScheduled = false
-            guard !released else { return }
-            deliverReports()
-        }
-    }
-
-    private func deliverReports() {
-        for report in attribution.takeReports() {
-            guard !released else { return }
-            switch report {
-            case .connected(let peer, let operation): events?.radioConnected(peer, operation)
-            case .connectFailed(let peer, let operation, let error): events?.radioConnectFailed(peer, operation, error)
-            case .disconnected(let peer, let operation, let error): events?.radioDisconnected(peer, operation, error)
-            case .discovered(let peer, let operation, let result): events?.radioDiscovered(peer, operation, result)
-            }
-        }
-        activity?()
-    }
-
-    private func post(_ work: @escaping () -> Void) {
-        queue.async { [weak self] in
-            guard let self, !released else { return }
-            work()
-            activity?()
-        }
+    /// What the radio has to say of its own waits in the outbox, in order with the reports, and is said from a block
+    /// posted on the queue.
+    private func say(_ event: RadioEvent) {
+        outbox.attribution.post(event)
+        outbox.schedule()
     }
 
     // MARK: Peripherals
@@ -329,7 +315,7 @@ nonisolated final class CoreBluetoothRadio: NSObject, @unchecked Sendable, Bluet
             return true
         }
         if seen.count >= BluetoothLimits.peerKeys {
-            let idle = seen.filter { $0.value.peripheral.state == .disconnected && !attribution.isBusy($0.key) }
+            let idle = seen.filter { $0.value.peripheral.state == .disconnected && !outbox.attribution.isBusy($0.key) }
             guard let victim = idle.min(by: { $0.value.at < $1.value.at }) else { return false }
             victim.value.peripheral.delegate = nil
             seen[victim.key] = nil
@@ -345,7 +331,7 @@ nonisolated final class CoreBluetoothRadio: NSObject, @unchecked Sendable, Bluet
 
     private func startChain(_ peer: PeerKey) {
         guard let peripheral = seen[peer]?.peripheral, peripheral.state == .connected else {
-            perform(attribution.chainEnded(peer, .failure(.peripheralDisconnected)))
+            perform(outbox.attribution.chainEnded(peer, .failure(.peripheralDisconnected)))
             return
         }
         var chain = DiscoveryChain<RadioToken>(peerName: peripheral.name)
@@ -387,10 +373,10 @@ nonisolated final class CoreBluetoothRadio: NSObject, @unchecked Sendable, Bluet
             dropChain(peer)
             let result = attributes.install(peer, tree)
             sampleWriteLength(peer, peripheral, afterDiscovery: true)
-            perform(attribution.chainEnded(peer, result))
+            perform(outbox.attribution.chainEnded(peer, result))
         case .failed(let error):
             dropChain(peer)
-            perform(attribution.chainEnded(peer, .failure(error)))
+            perform(outbox.attribution.chainEnded(peer, .failure(error)))
         case .unsolicited:
             break
         }
@@ -415,12 +401,13 @@ nonisolated final class CoreBluetoothRadio: NSObject, @unchecked Sendable, Bluet
 
     // MARK: CBCentralManagerDelegate
 
-    /// A callback of Core Bluetooth: on the queue, ignored once released, and followed by what it caused.
+    /// A callback of Core Bluetooth: on the queue, ignored once released. What it caused waits in the outbox and is
+    /// said after the callback returns (the pass also gives the session its bookkeeping).
     private func callback(_ body: () -> Void) {
         assertOnQueue()
         guard !released else { return }
         body()
-        deliverReports()
+        outbox.touch()
     }
 
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
@@ -429,17 +416,17 @@ nonisolated final class CoreBluetoothRadio: NSObject, @unchecked Sendable, Bluet
             let wasOn = iosPower == .on
             iosPower = power
             if power == .on {
-                attribution.powerOn()
+                outbox.attribution.powerOn()
             } else if wasOn {
                 // What the attribution held is over, and what ids named is gone; Core Bluetooth stopped the scan.
-                perform(attribution.powerLeftOn())
+                perform(outbox.attribution.powerLeftOn())
                 for peer in Array(seen.keys) {
                     attributes.peerEnded(peer)
                     dropChain(peer)
                 }
                 writeLengths.removeAll()
             }
-            events?.radioPower(power)
+            outbox.attribution.post(.power(power))
         }
     }
 
@@ -452,22 +439,26 @@ nonisolated final class CoreBluetoothRadio: NSObject, @unchecked Sendable, Bluet
                 peer: RadioMapping.peerKey(peripheral.identifier), data: advertisementData, rssi: RSSI)
             facts.advertisementsMapped += 1
             facts.advertisementFieldsOmitted += mapped.omitted
-            events?.radioAdvertisement(mapped.advertisement)
+            outbox.attribution.post(.advertisement(mapped.advertisement))
         }
     }
 
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
         callback {
             let peer = RadioMapping.peerKey(peripheral.identifier)
-            perform(attribution.didConnect(peer))
-            sampleWriteLength(peer, peripheral, afterDiscovery: false)
+            perform(outbox.attribution.didConnect(peer), callbackPeripheral: peripheral)
+            // A connection that stays is sampled; one that was just ended is no link.
+            if outbox.attribution.isConnected(peer) { sampleWriteLength(peer, peripheral, afterDiscovery: false) }
         }
     }
 
     func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: (any Error)?) {
         callback {
             let peer = RadioMapping.peerKey(peripheral.identifier)
-            perform(attribution.didFailToConnect(peer, RadioMapping.error(error) ?? .connectionFailed))
+            perform(outbox.attribution.didFailToConnect(peer, RadioMapping.error(error) ?? .connectionFailed))
+            // A failure the attribution ignored (the connection that stands is another connect's) ends nothing: only
+            // what the attribution ended has its attribute ids, write lengths and pending reads cleared.
+            guard !outbox.attribution.isConnected(peer) else { return }
             attributes.peerEnded(peer)
             writeLengths[peer] = nil
         }
@@ -477,7 +468,7 @@ nonisolated final class CoreBluetoothRadio: NSObject, @unchecked Sendable, Bluet
         callback {
             let peer = RadioMapping.peerKey(peripheral.identifier)
             let state = RadioMapping.peripheralState(peripheral.state)
-            perform(attribution.didDisconnect(peer, RadioMapping.error(error), state: state))
+            perform(outbox.attribution.didDisconnect(peer, RadioMapping.error(error), state: state))
             // A disconnection while the peripheral says connected belongs to an earlier connection: the current
             // one, and what its ids name, stand.
             guard state != .connected else { return }
@@ -570,10 +561,10 @@ nonisolated final class CoreBluetoothRadio: NSObject, @unchecked Sendable, Bluet
         }
         switch attributes.valueArrived(token, outcome) {
         case .read(let id):
-            events?.radioValue(peer, id, mapped.map { Result<[UInt8], RadioError>.failure($0) } ?? .success(bytes))
+            outbox.attribution.post(.value(peer, id, mapped.map { Result<[UInt8], RadioError>.failure($0) } ?? .success(bytes)))
         case .notification(let id):
             // An error with no read to answer says nothing the bridge could use.
-            if mapped == nil { events?.radioValue(peer, id, .success(bytes)) }
+            if mapped == nil { outbox.attribution.post(.value(peer, id, .success(bytes))) }
         case .unmatched:
             break
         }
@@ -589,28 +580,28 @@ nonisolated final class CoreBluetoothRadio: NSObject, @unchecked Sendable, Bluet
 
     private func written(_ peripheral: CBPeripheral, _ token: RadioToken, _ error: (any Error)?) {
         guard let id = attributes.writeAnswered(token) else { return }
-        events?.radioWrote(RadioMapping.peerKey(peripheral.identifier), id, RadioMapping.error(error))
+        outbox.attribution.post(.wrote(RadioMapping.peerKey(peripheral.identifier), id, RadioMapping.error(error)))
     }
 
     func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic, error: (any Error)?) {
         callback {
             guard let id = attributes.notifyAnswered(RadioToken(characteristic)) else { return }
-            events?.radioNotifyState(RadioMapping.peerKey(peripheral.identifier), id, RadioMapping.error(error))
+            outbox.attribution.post(.notifyState(RadioMapping.peerKey(peripheral.identifier), id, RadioMapping.error(error)))
         }
     }
 
     func peripheral(_ peripheral: CBPeripheral, didModifyServices invalidatedServices: [CBService]) {
-        callback { events?.radioServicesChanged(RadioMapping.peerKey(peripheral.identifier)) }
+        callback { outbox.attribution.post(.servicesChanged(RadioMapping.peerKey(peripheral.identifier))) }
     }
 
     func peripheralIsReady(toSendWriteWithoutResponse peripheral: CBPeripheral) {
-        callback { events?.radioReadyToWriteWithoutResponse(RadioMapping.peerKey(peripheral.identifier)) }
+        callback { outbox.attribution.post(.readyToWrite(RadioMapping.peerKey(peripheral.identifier))) }
     }
 
     func peripheral(_ peripheral: CBPeripheral, didReadRSSI RSSI: NSNumber, error: (any Error)?) {
         callback {
             guard error == nil else { return }
-            events?.radioRSSI(RadioMapping.peerKey(peripheral.identifier), Int8(clamping: RSSI.intValue))
+            outbox.attribution.post(.rssi(RadioMapping.peerKey(peripheral.identifier), Int8(clamping: RSSI.intValue)))
         }
     }
 }

@@ -75,9 +75,12 @@ public struct RadioAttributionCounters: Equatable, Sendable {
 /// - it is driven by the bridge's calls, the radio's power, Core Bluetooth's callbacks (mapped) and `tick` at
 ///   `nextDeadline`;
 /// - it answers with the calls the radio makes at Core Bluetooth, in order (`Action`);
-/// - what it says to the bridge waits in `takeReports`, which the radio posts, never from inside a bridge call. A
-///   report that has not been taken when its operation ends without it (the bridge cancels the operation, the power
-///   leaves) is withdrawn: nothing more is said under an operation once it has ended.
+/// - what it says to the bridge waits in its outgoing queue (`takeNext`), which the radio drains from a posted block,
+///   never from inside a call of the bridge or a callback of Core Bluetooth, and one item at a time, so that what
+///   an item causes (the bridge ends an operation) still withdraws the items that follow. A report that has not been
+///   taken when its operation ends without it (the bridge cancels the operation, the power leaves) is withdrawn:
+///   nothing more is said under an operation once it has ended. The radio's other events wait in the same queue
+///   (`post`), in order, and an event of a link goes with the link.
 ///
 /// An operation is live from the call that gave it until its end. A connect gets one outcome and, after a success, one
 /// disconnection; a discovery one answer. The state is kept only for peripherals with a live operation, a hold, a
@@ -153,14 +156,14 @@ public struct RadioAttribution {
     private var lastCall: [PeerKey: UInt64] = [:]
     /// When `connectPeripheral` was last made, in all peripherals, for the last second.
     private var connectTimes: [UInt64] = []
-    private var reports: [Report] = []
+    private var outgoing: [RadioOutgoing] = []
 
     public init(clock: @escaping () -> UInt64) {
         self.clock = clock
     }
 
     /// What the type holds, for the test that shows it returns to empty.
-    public var stateCount: Int { peripherals.count + lastCall.count + connectTimes.count + reports.count }
+    public var stateCount: Int { peripherals.count + lastCall.count + connectTimes.count + outgoing.count }
 
     /// Whether the attribution holds something for the peripheral (a live operation, a hold, a connection, one being
     /// ended): the radio keeps its peripheral object while it does.
@@ -168,11 +171,39 @@ public struct RadioAttribution {
 
     // MARK: What the radio says to the bridge
 
-    public var hasReports: Bool { !reports.isEmpty }
+    /// Whether anything waits to be said, a report or an event.
+    public var hasReports: Bool { !outgoing.isEmpty }
 
+    /// The next thing to say, in order, or nil. The radio takes one, says it, and takes the next only then.
+    public mutating func takeNext() -> RadioOutgoing? {
+        outgoing.isEmpty ? nil : outgoing.removeFirst()
+    }
+
+    /// Every report that waits, in order (the events stay). For the tests of the decisions; the radio uses `takeNext`.
     public mutating func takeReports() -> [Report] {
-        defer { reports.removeAll() }
-        return reports
+        var taken: [Report] = []
+        outgoing.removeAll { item in
+            guard case .report(let report) = item else { return false }
+            taken.append(report)
+            return true
+        }
+        return taken
+    }
+
+    /// An event of the radio's own (not a decision of this type) that waits in order with the reports. The power and
+    /// an advertisement are not a link's; the rest are, and are withdrawn with the link.
+    public mutating func post(_ event: RadioEvent) {
+        outgoing.append(.event(event))
+    }
+
+    /// Whether the peripheral's connection stands for its owner: the one thing a stale callback must not end.
+    public func isConnected(_ peer: PeerKey) -> Bool { peripherals[peer]?.phase == .connected }
+
+    /// A connect the radio cannot make (it holds no peripheral for the peer): answered failed, from the queue, and
+    /// withdrawn like any report when the bridge cancels it or the power leaves `on`. Nothing is said while off.
+    public mutating func refuseConnect(_ peer: PeerKey, _ operation: RadioOperation, _ error: RadioError) {
+        guard on else { return }
+        say(.connectFailed(peer, operation, error))
     }
 
     // MARK: The bridge's calls
@@ -189,7 +220,7 @@ public struct RadioAttribution {
             // what stands.
             retract(peripheral.owner)
             peripheral.owner = operation
-            if peripheral.phase == .connected { reports.append(.connected(peer, operation)) }
+            if peripheral.phase == .connected { say(.connected(peer, operation)) }
         case .ending:
             hold(&peripheral, operation, now)
             counters.connectsHeldBehindEnd += 1
@@ -201,7 +232,7 @@ public struct RadioAttribution {
                 counters.adoptedConnected += 1
                 peripheral.phase = .connected
                 peripheral.owner = operation
-                reports.append(.connected(peer, operation))
+                say(.connected(peer, operation))
             case .connecting:
                 counters.adoptedConnecting += 1
                 peripheral.phase = .connecting
@@ -255,7 +286,7 @@ public struct RadioAttribution {
                 actions.append(.abandonChain(peer))
             }
             peripheral.heldDiscovery = nil
-            reports.removeAll { $0.peer == peer && $0.isDiscovery }
+            withdrawLinkItems(peer)
         }
         store(peer, peripheral)
         return actions
@@ -266,7 +297,9 @@ public struct RadioAttribution {
         guard on else { return [] }
         let now = clock()
         guard var peripheral = peripherals[peer], peripheral.phase == .connected else {
-            reports.append(.discovered(peer, operation, .failure(.peripheralDisconnected)))
+            // A disconnection that waits to be said ends the link and, with it, this discovery: nothing is said under
+            // it after that report.
+            if !disconnectionWaits(peer) { say(.discovered(peer, operation, .failure(.peripheralDisconnected))) }
             return []
         }
         var actions: [Action] = []
@@ -303,7 +336,14 @@ public struct RadioAttribution {
             if peripheral.chain != nil { actions.append(.abandonChain(peer)) }
         }
         peripherals.removeAll()
-        reports.removeAll()
+        // Every operation is over and so is every link: what waited under them is withdrawn, and what is no link's (the
+        // power, an advertisement) is still to be said.
+        outgoing.removeAll { item in
+            switch item {
+            case .report: true
+            case .event(let event): event.linkPeer != nil
+            }
+        }
         return actions
     }
 
@@ -320,7 +360,7 @@ public struct RadioAttribution {
         var actions: [Action] = []
         switch peripheral.phase {
         case .connecting:
-            if let owner = peripheral.owner { reports.append(.connected(peer, owner)) }
+            if let owner = peripheral.owner { say(.connected(peer, owner)) }
             peripheral.phase = .connected
         case .ending:
             noteFirstCallback(&peripheral, now) { $0.afterCancelConnected += 1 }
@@ -329,9 +369,15 @@ public struct RadioAttribution {
                 peripheral.held = nil
                 peripheral.owner = held
                 peripheral.phase = .connected
-                reports.append(.connected(peer, held))
+                say(.connected(peer, held))
             } else {
-                counters.ownerlessCallbacks += 1
+                // A connection nobody wants now (the connect was cancelled while it was connecting, and nothing took
+                // its place): ended on the object the callback names, like a connection nobody asked for.
+                counters.ownerlessConnectionsEnded += 1
+                peripheral.phase = .ending(since: now)
+                lastCall[peer] = now
+                counters.cancelsIssued += 1
+                actions.append(.cancelPeripheralConnection(peer))
             }
         case .idle:
             if let held = peripheral.held {
@@ -339,7 +385,7 @@ public struct RadioAttribution {
                 peripheral.held = nil
                 peripheral.owner = held
                 peripheral.phase = .connected
-                reports.append(.connected(peer, held))
+                say(.connected(peer, held))
             } else {
                 // A connection nobody asked for.
                 counters.ownerlessConnectionsEnded += 1
@@ -366,7 +412,7 @@ public struct RadioAttribution {
         var actions: [Action] = []
         switch peripheral.phase {
         case .connecting:
-            if let owner = peripheral.owner { reports.append(.connectFailed(peer, owner, error)) }
+            if let owner = peripheral.owner { say(.connectFailed(peer, owner, error)) }
             peripheral.owner = nil
             peripheral.phase = .idle
         case .ending:
@@ -400,19 +446,20 @@ public struct RadioAttribution {
         var actions: [Action] = []
         switch peripheral.phase {
         case .connected:
-            if let owner = peripheral.owner { reports.append(.disconnected(peer, owner, error)) }
-            peripheral.owner = nil
-            peripheral.phase = .idle
-            // A disconnection ends the chain, answered failed, and what waited for it.
+            // A disconnection ends the chain and what waited for it. They are answered failed first, while the bridge
+            // still has them: the disconnection ends the link, and nothing is said under an operation that ended with it.
             if let chain = peripheral.chain {
                 peripheral.chain = nil
                 actions.append(.abandonChain(peer))
-                reports.append(.discovered(peer, chain.operation, .failure(error ?? .peripheralDisconnected)))
+                say(.discovered(peer, chain.operation, .failure(error ?? .peripheralDisconnected)))
             }
             if let waiting = peripheral.heldDiscovery {
                 peripheral.heldDiscovery = nil
-                reports.append(.discovered(peer, waiting, .failure(.peripheralDisconnected)))
+                say(.discovered(peer, waiting, .failure(.peripheralDisconnected)))
             }
+            if let owner = peripheral.owner { say(.disconnected(peer, owner, error)) }
+            peripheral.owner = nil
+            peripheral.phase = .idle
         case .ending:
             noteFirstCallback(&peripheral, now) { $0.afterCancelDisconnected += 1 }
             peripheral.phase = .idle
@@ -428,7 +475,7 @@ public struct RadioAttribution {
     public mutating func chainEnded(_ peer: PeerKey, _ result: Result<AttributeTree, RadioError>) -> [Action] {
         guard on, var peripheral = peripherals[peer], let chain = peripheral.chain else { return [] }
         peripheral.chain = nil
-        reports.append(.discovered(peer, chain.operation, result))
+        say(.discovered(peer, chain.operation, result))
         var actions: [Action] = []
         startWaitingDiscovery(peer, &peripheral, clock(), &actions)
         store(peer, peripheral)
@@ -468,7 +515,7 @@ public struct RadioAttribution {
                 counters.chainsAbandoned += 1
                 peripheral.chain = nil
                 actions.append(.abandonChain(peer))
-                reports.append(.discovered(peer, chain.operation, .failure(.other)))
+                say(.discovered(peer, chain.operation, .failure(.other)))
                 startWaitingDiscovery(peer, &peripheral, now, &actions)
             }
             if case .ending(let since) = peripheral.phase, now >= since &+ BluetoothLimits.radioEndWait {
@@ -534,7 +581,7 @@ public struct RadioAttribution {
             counters.chainsStarted += 1
             actions.append(.startChain(peer))
         } else {
-            reports.append(.discovered(peer, waiting, .failure(.peripheralDisconnected)))
+            say(.discovered(peer, waiting, .failure(.peripheralDisconnected)))
         }
     }
 
@@ -556,9 +603,34 @@ public struct RadioAttribution {
         peripherals[peer] = peripheral.isEmpty ? nil : peripheral
     }
 
+    /// Whether a disconnection of the peer's link waits to be said.
+    private func disconnectionWaits(_ peer: PeerKey) -> Bool {
+        outgoing.contains { item in
+            if case .report(.disconnected(let waiting, _, _)) = item { return waiting == peer }
+            return false
+        }
+    }
+
+    private mutating func say(_ report: Report) {
+        outgoing.append(.report(report))
+    }
+
     /// Withdraws what waits to be said under an operation that has ended.
     private mutating func retract(_ operation: RadioOperation?) {
-        guard let operation, !reports.isEmpty else { return }
-        reports.removeAll { $0.operation == operation }
+        guard let operation, !outgoing.isEmpty else { return }
+        outgoing.removeAll { item in
+            guard case .report(let report) = item else { return false }
+            return report.operation == operation
+        }
+    }
+
+    /// Withdraws what waits to be said of a peer's link: its discovery reports and the events of its attributes.
+    private mutating func withdrawLinkItems(_ peer: PeerKey) {
+        outgoing.removeAll { item in
+            switch item {
+            case .report(let report): report.peer == peer && report.isDiscovery
+            case .event(let event): event.linkPeer == peer
+            }
+        }
     }
 }
