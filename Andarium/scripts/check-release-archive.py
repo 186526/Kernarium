@@ -524,15 +524,25 @@ def test_support_links(path: Path) -> list[str]:
     return found
 
 
+def names_in_host_code(path: Path, names: tuple[bytes, ...]) -> list[bytes] | None:
+    """Which of `names` the host code of one Mach-O file carries (the guest's
+    sections of every slice, and a debug map's paths, are not host code); None
+    for a file that is no Mach-O. scripts/check-host-name.py asks this of the
+    packaged frameworks."""
+    code = host_code(path)
+    if code is None:
+        return None
+    data, base = code
+    data = without_debug_map(data, base, keep=SYMBOL_STABS)
+    return [name for name in names if name in data]
+
+
 def simulator_only_settings(path: Path) -> list[str]:
     """The settings of the Simulator's runtimes whose names the code of one
     Mach-O file carries."""
-    code = host_code(path)
-    if code is None:
-        return []
-    data, base = code
-    data = without_debug_map(data, base, keep=SYMBOL_STABS)
-    return [f"carries {name.decode()}, which only a Simulator runtime reads" for name in SIMULATOR_ONLY_SETTINGS if name in data]
+    return [
+        f"carries {name.decode()}, which only a Simulator runtime reads"
+        for name in names_in_host_code(path, SIMULATOR_ONLY_SETTINGS) or []]
 
 
 def executables_of(bundle: Path) -> list[Path]:
@@ -596,8 +606,8 @@ def main() -> int:
             problems.extend(f"{name}: {setting}" for setting in simulator_only_settings(binary))
         except UnsupportedContainer as error:
             problems.append(f"{name}: is {error}, which this check does not read")
-        except OSError as error:
-            problems.append(f"{name}: cannot be read ({error.strerror or error})")
+        except (OSError, struct.error) as error:
+            problems.append(f"{name}: cannot be read ({getattr(error, 'strerror', None) or error})")
     problems.extend(
         f"{path}: a test bundle or test framework; archive the application without its tests"
         for path in test_support(app))
