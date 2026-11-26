@@ -111,7 +111,8 @@ nonisolated enum RadioMapping {
     static func descriptorValue(_ value: Any?) -> (bytes: [UInt8], kind: DescriptorValueKind) {
         switch value {
         case let text as String:
-            let kept = DiscoveryChain<Int>.cut(text) ?? ""
+            // A descriptor's text is bounded as any attribute value is, not as a device name is.
+            let kept = DiscoveryChain<Int>.cut(text, limit: BluetoothLimits.attributeValue) ?? ""
             return (Array(kept.utf8.prefix(BluetoothLimits.attributeValue)), .string)
         case let data as Data:
             return (bytes(data), .data)
@@ -155,11 +156,20 @@ nonisolated enum RadioMapping {
         if let manufacturer = data[CBAdvertisementDataManufacturerDataKey] as? Data {
             advertisement.manufacturerData = field(manufacturer)
         }
-        if let services = data[CBAdvertisementDataServiceDataKey] as? [CBUUID: Data] {
-            omitted += max(0, services.count - limit)
-            // The dictionary has no order; the entries are taken by UUID so that what is kept is the same each time.
-            for (key, value) in services.sorted(by: { $0.key.data.lexicographicallyPrecedes($1.key.data) }).prefix(limit) {
-                guard let uuid = uuid(key), let bytes = field(value) else { continue }
+        if let services = data[CBAdvertisementDataServiceDataKey] as? NSDictionary {
+            // The dictionary has no order; the entries are taken by UUID so that what is kept is the same each time,
+            // and the smallest are picked as the remote dictionary is walked: it is neither copied nor sorted whole.
+            var keeper = BoundedSmallest<ByteOrder, (key: CBUUID, value: Data)>(limit: limit)
+            services.enumerateKeysAndObjects { key, value, _ in
+                guard let key = key as? CBUUID, let value = value as? Data else {
+                    omitted += 1
+                    return
+                }
+                keeper.offer(ByteOrder(Array(key.data)), (key, value))
+            }
+            omitted += keeper.omitted
+            for entry in keeper.smallest {
+                guard let uuid = uuid(entry.value.key), let bytes = field(entry.value.value) else { continue }
                 advertisement.serviceData.append(.init(uuid: uuid, data: bytes))
             }
         }

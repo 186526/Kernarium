@@ -104,14 +104,15 @@ public struct DiscoveryChain<Token: Hashable> {
         self.peerName = DiscoveryChain.cut(peerName)
     }
 
-    /// The name, at most `deviceNameBytes` bytes of UTF-8 and whole characters.
-    public static func cut(_ name: String?) -> String? {
-        guard let name, name.utf8.count > BluetoothLimits.deviceNameBytes else { return name }
+    /// The text, at most `limit` bytes of UTF-8 (a name's `deviceNameBytes` unless the text has another bound, such as
+    /// a descriptor's `attributeValue`) and whole characters.
+    public static func cut(_ name: String?, limit: Int = BluetoothLimits.deviceNameBytes) -> String? {
+        guard let name, name.utf8.count > limit else { return name }
         var kept = ""
         var bytes = 0
         for character in name {
             bytes += String(character).utf8.count
-            guard bytes <= BluetoothLimits.deviceNameBytes else { break }
+            guard bytes <= limit else { break }
             kept.append(character)
         }
         return kept

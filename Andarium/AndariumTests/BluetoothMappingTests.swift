@@ -116,8 +116,12 @@ struct BluetoothMappingTests {
         #expect(missing.bytes.isEmpty && missing.kind == .other)
         // Long text and data are cut at the bound, text on a whole character.
         let long = RadioMapping.descriptorValue(String(repeating: "é", count: 400))
-        #expect(long.bytes.count <= BluetoothLimits.attributeValue)
+        #expect(long.bytes.count == BluetoothLimits.attributeValue)
         #expect(String(bytes: long.bytes, encoding: .utf8) != nil)
+        // A descriptor's text is cut at the attribute's bound, not at a device name's (248 bytes).
+        let between = RadioMapping.descriptorValue(String(repeating: "a", count: 300))
+        #expect(between.bytes.count == 300)
+        #expect(RadioMapping.descriptorValue(String(repeating: "a", count: 700)).bytes.count == BluetoothLimits.attributeValue)
         #expect(RadioMapping.descriptorValue(Data(repeating: 1, count: 900)).bytes.count == BluetoothLimits.attributeValue)
     }
 
@@ -197,6 +201,22 @@ struct BluetoothMappingTests {
             peer: peer, data: [CBAdvertisementDataServiceDataKey: services], rssi: NSNumber(value: 0)).advertisement
         #expect(first.serviceData == second.serviceData)
         #expect(first.serviceData.count == BluetoothLimits.advertisementListEntries)
+    }
+
+    @Test func theSmallestServiceDataEntriesAreKeptOfAListOfAThousand() {
+        var services: [CBUUID: Data] = [:]
+        for index in 0..<1000 { services[CBUUID(string: String(format: "%04X", 0x1000 + index))] = Data([UInt8(index & 0xff)]) }
+        let (advertisement, omitted) = RadioMapping.advertisement(
+            peer: peer, data: [CBAdvertisementDataServiceDataKey: services], rssi: NSNumber(value: 0))
+        let expected = (0..<BluetoothLimits.advertisementListEntries).map { BluetoothUUID(short: UInt16(0x1000 + $0)) }
+        #expect(advertisement.serviceData.map(\.uuid) == expected)
+        #expect(omitted == 1000 - BluetoothLimits.advertisementListEntries)
+        // Entries that are not a UUID and its data are no service data, and are counted as left out.
+        let strange: NSDictionary = ["not a uuid": Data([1]), CBUUID(string: "180D"): "not data"]
+        let mapped = RadioMapping.advertisement(
+            peer: peer, data: [CBAdvertisementDataServiceDataKey: strange], rssi: NSNumber(value: 0))
+        #expect(mapped.advertisement.serviceData.isEmpty)
+        #expect(mapped.omitted >= 2)
     }
 
     // MARK: The start
