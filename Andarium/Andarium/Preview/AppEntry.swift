@@ -170,7 +170,6 @@ struct AppEntry {
         "settings-text-message": "developer",
         "settings-adb": "developer", "settings-adb-no-address": "developer", "settings-adb-off": "developer",
         "settings-accessibility": "accessibility",
-        "settings-accessibility-left": "accessibility",
         "settings-performance": "stats", "settings-performance-menu": "stats", "settings-performance-off": "stats",
         "settings-performance-hot": "stats", "settings-performance-hot-off": "stats",
         "settings-performance-120": "stats",
@@ -514,7 +513,7 @@ struct AppEntry {
             model.previewTextMessage(screen)
         case "settings", "settings-medium", "settings-adb-off", "settings-adb-no-address", "settings-adb", "settings-stats",
              "settings-side-keys", "settings-feedback",
-             "settings-text-message", "settings-accessibility", "settings-accessibility-left",
+             "settings-text-message", "settings-accessibility",
              "settings-performance", "settings-performance-menu", "settings-performance-off",
              "settings-performance-hot", "settings-performance-hot-off", "settings-performance-120",
              "settings-background-pause", "settings-background-media", "settings-background-picture",
@@ -551,8 +550,7 @@ struct AppEntry {
                 settings: !operation,
                 settingsLarge: Self.settingsScrolls.keys.contains(screen) || screen == "settings",
                 settingsScroll: Self.settingsScrolls[screen],
-                oldAppsPage: screen.hasPrefix("settings-old-apps-"),
-                leftEdge: screen == "settings-accessibility-left"
+                oldAppsPage: screen.hasPrefix("settings-old-apps-")
             )
             model.phase = .running(.normal)
             // The real operation lasts a few seconds, too short for a

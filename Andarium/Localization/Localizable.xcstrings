@@ -3160,24 +3160,24 @@
         }
       }
     },
-    "Android’s screen reader speaks what you touch on Android’s screen. While it is on, VoiceOver is silent there and your touches go to the screen reader." : {
+    "Android’s screen reader replaces VoiceOver on Android’s screen." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Androidのスクリーンリーダーは、Androidの画面でタッチしたものを読み上げます。オンの間、その画面ではVoiceOverは読み上げず、タッチはスクリーンリーダーに届きます。"
+            "value" : "Androidの画面では、AndroidのスクリーンリーダーがVoiceOverの代わりになります。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Android的屏幕阅读器会朗读你在Android屏幕上触摸的内容。开启后，旁白不再朗读Android屏幕，你的触摸会交给屏幕阅读器。"
+            "value" : "在Android屏幕上，Android的屏幕阅读器会取代旁白。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Android的螢幕閱讀器會朗讀你在Android畫面上觸碰的內容。開啟後，旁白不再朗讀Android畫面，你的觸碰會交給螢幕閱讀器。"
+            "value" : "在Android畫面上，Android的螢幕閱讀器會取代旁白。"
           }
         }
       }

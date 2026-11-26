@@ -787,8 +787,8 @@ they open on is up; the switch for Android's screen reader, last in the
 session's Settings, shows off, on, not in the system image, couldn't check,
 turning on, didn't turn on and the file transfer that holds it; and under
 VoiceOver a card asks before the screen reader is turned on, at a first start
-too, starts with its title, and names the edge the side keys are on, as the
-Settings footer does after the keys are moved. The Simulator has no VoiceOver,
+too, starts with its title, and names the edge the side keys are on, while the
+Settings footer is one sentence with no way back. The Simulator has no VoiceOver,
 so these tests drive the interface and read no speech. `SideKeysIdleUITests`
 read the closed side keys' fade from the share of bright pixels in their
 screenshot (`-sideKeysIdleOpacity` and `-sideKeysIdleDelay` state what they fade

@@ -262,7 +262,7 @@ struct SessionSettingsSheet: View {
         } header: {
             Text(ScreenReaderWords.section)
         } footer: {
-            Text(unavailable ? ScreenReaderWords.footerUnavailable : ScreenReaderWords.footer(session.keysEdge))
+            Text(unavailable ? ScreenReaderWords.footerUnavailable : ScreenReaderWords.footer)
         }
         .id("accessibility")
     }
