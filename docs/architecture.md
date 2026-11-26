@@ -387,10 +387,12 @@ minute; there is no switch, and the status Home shows is read from the process.
 The region then sits wired until the process ends, and a run that does not use
 it (the guest changed after it was prepared) carries it beside its own cache,
 which the run's GPU budget plan counts as engine memory. Whether the region
-holds the guest as it is is a query that changes nothing and never blocks
+holds the guest as it is is a query that changes nothing and takes no lock
 (`jit_matches_prepared`, runtime API 49): the gadget cache's budget stops
-growing with the guest's memory, so a change of memory alone keeps the region
-valid and a change of vCPU count does not.
+growing with the guest's memory once the guest holds four times the cap of its
+vCPU count's cache, so above that a change of memory alone keeps the region
+valid. Below it a change of memory alters the budget, and both the query and a
+start refuse the region, as they do for any change of vCPU count.
 
 The owner reads `P_TRACED` right before every request and sends the `brk` from a
 thread that has `SIGTRAP` unblocked, under a process-wide `SIGTRAP` handler that
