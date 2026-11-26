@@ -544,7 +544,8 @@ class SimulatorOnlySettings(Libraries):
 
 class BluetoothArchive(Libraries):
     """An archive carries nothing of Bluetooth while the feature does not ship: not the usage keys,
-    not a load command for CoreBluetooth in the executable or a framework, strong or weak."""
+    not a load command for CoreBluetooth in the executable, a framework or a dylib beside the executable,
+    strong or weak."""
 
     CORE_BLUETOOTH = "/System/Library/Frameworks/CoreBluetooth.framework/CoreBluetooth"
 
@@ -581,6 +582,13 @@ class BluetoothArchive(Libraries):
         clean = self.build("clean", CLEAN)
         self.refuses(self.bundle(weak), f"Andarium: loads {self.CORE_BLUETOOTH}")
         self.refuses(self.bundle(clean, framework=weak), f"Runtime.framework/Runtime: loads {self.CORE_BLUETOOTH}")
+
+    def test_a_dylib_beside_the_executable_is_read_too(self) -> None:
+        # A debug build of the application keeps its code in Andarium.debug.dylib.
+        loading = self.build_loading("loading-core-bluetooth", self.stub("core-bluetooth", self.CORE_BLUETOOTH))
+        app = self.bundle(self.build("clean", CLEAN))
+        shutil.copyfile(loading, app / "Andarium.debug.dylib")
+        self.refuses(app, f"Andarium.debug.dylib: loads {self.CORE_BLUETOOTH}")
 
     def test_another_framework_of_a_like_name_passes(self) -> None:
         like = self.stub("like-core-bluetooth", "@rpath/NotCoreBluetooth.framework/NotCoreBluetooth")

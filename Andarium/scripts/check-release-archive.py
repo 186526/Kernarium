@@ -58,7 +58,8 @@ archive, and no other build is checked. The application must:
   - carry nothing of Bluetooth while the feature does not ship (BLUETOOTH_SHIPS
     below): no NSBluetoothAlwaysUsageDescription or
     NSBluetoothPeripheralUsageDescription in Info.plist, and no load command of
-    an executable or embedded framework, strong or weak, for CoreBluetooth. The
+    an executable, an embedded framework or a dylib beside the executable (where
+    a debug build keeps the code), strong or weak, for CoreBluetooth. The
     Debug build has both; a Release archive that has either asks iOS for a
     permission nobody can grant a use for.
 
@@ -646,6 +647,12 @@ def main() -> int:
             problems.append(f"{name}: is {error}, which this check does not read")
         except (OSError, struct.error) as error:
             problems.append(f"{name}: cannot be read ({getattr(error, 'strerror', None) or error})")
+    # A debug build keeps the application's code in a dylib beside the executable, which loads what the code uses.
+    for binary in sorted(app.glob("*.dylib")):
+        try:
+            problems.extend(f"{binary.name}: {link}" for link in bluetooth_links(binary))
+        except (OSError, struct.error, UnsupportedContainer) as error:
+            problems.append(f"{binary.name}: cannot be read ({getattr(error, 'strerror', None) or error})")
     problems.extend(
         f"{path}: a test bundle or test framework; archive the application without its tests"
         for path in test_support(app))
