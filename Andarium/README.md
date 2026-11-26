@@ -46,7 +46,8 @@ project names no team.
 Mac in Designed for iPad mode). It embeds the Android runtime frameworks and
 carries the system image. The guest runs while Andarium is in the foreground
 and is paused when it leaves, except while Android's own media plays on an image
-that passes it through ([Background](#runtime)). It runs one scene
+that passes it through, and while a Picture in Picture window shows it
+([Background](#runtime)). It runs one scene
 and one guest per process, and needs the increased memory limit and extended
 virtual addressing entitlements (`Config/Andarium.entitlements`). The model
 and the runtime belong to the process (`AndariumProcess`), so a scene that
@@ -722,7 +723,8 @@ memory and says to lower it; the settings offer only sizes the process's
 address space holds, so this is a fallback.
 
 - **Background.** A guest left behind the screen is paused (`PauseController`),
-  except in the media mode (`BackgroundMode.media`): while an Android app plays
+  except in the media mode (`BackgroundMode.media`) and in Picture in Picture
+  (below): while an Android app plays
   local media and its sound reaches the host's output (`MediaRule`), the guest
   keeps running with its screen off (the power key, the GPU held, the vCPUs
   throttled, the page cache trimmed), its storage is
@@ -769,10 +771,37 @@ address space holds, so this is a fallback.
   prepared) is registered paused and boots at the return, not before
   (`LaunchHold`); a leave before the boot went holds it again. One after it went,
   inside the runtime's own start-up, reaches no guest yet: the runtime's first
-  boot runs as asked and gives the host no registration signal. Nothing
-  else keeps the process running: the `audio`
-  background mode of `Config/Info.plist` is the only one, and a guest whose
-  sound has no media session behind it (a game) is paused at the edge. The
+  boot runs as asked and gives the host no registration signal. A guest whose
+  sound has no media session behind it (a game) is paused at the edge in the
+  media mode. Picture in Picture keeps the guest for a window of its own,
+  whether or not media plays, and no grace period ends it. Picture in Picture
+  (`BackgroundMode.pictureInPicture`) holds the GPU at
+  the edge and waits 3 s for iOS to show a floating window of Android's display
+  (`GuestPictureInPicture`, in `GuestHost`; its playback session does not mix
+  with other audio, so Now Playing works); once it shows, iOS keeps the GPU and
+  the process, the guest runs throttled with its page cache trimmed and Android's
+  screen on. Closing the window, a window that does not show, a call, a route
+  lost that nothing could end, a pause for space and the return end it. In
+  both running modes the microphone stays closed in the
+  background, a call pauses the guest, and the Now Playing passthrough stays;
+  a call that has not ended, a Pause that Android has not obeyed and a route
+  lost that nothing could end at the edge pause the guest instead of keeping it
+  for a window. A call ends at the interruption's own end, or at the
+  return when CallKit's observer (`LiveCallProbe`) says none is connected: iOS
+  tells an application suspended through a call nothing of its end. The
+  observer is asked again at every input and tells the policy when a call
+  begins or ends. No guest is kept running while it says a call is connected,
+  whatever the audio session reported: not at an edge, not for a stream that
+  starts, not by a change of mode, and one already kept is paused when a call
+  begins. A call that ends away starts nothing. Where it says no call, an
+  interruption whose end the audio session never delivered does not stand;
+  where it cannot be asked (the Simulator, an iPad application on a Mac), the
+  interruption stands until its own end. A Play from the Lock Screen wakes a guest paused
+  behind the edge in the media mode only: in Picture in Picture a paused guest
+  stays paused, and the commands reach Android while it is kept. The mode is
+  read at each edge, so a change applies at the next. The `audio` background mode
+  of `Config/Info.plist` and the Picture in Picture window are what keep the
+  process running. The
   output's state comes from the runtime's audio-activity query, and iOS's
   interruptions and route loss from the application's own observers
   (`AudioActivityBridge`, `AudioSessionObserver`). A session that says
@@ -1312,14 +1341,23 @@ address space holds, so this is a fallback.
   nor the memory default counts the display's pixels.
 - **Background.** Home's Background section (`BackgroundSection`) has "When
   you leave", a menu of the modes that work on the image (`BackgroundModeOffer`:
-  Pause Android, and Keep media playing where the media passes through), with
-  the mode in force under the title and its note under the panel. It is drawn
-  only where there is a choice, below Performance. The choice is the guest's
-  own (`Guest.background`, Keep media playing by default) and applies at the
-  next edge; a stored mode that does not work (Picture in Picture and Keep
-  running are not offered) is kept and in force as Pause. The Preview screens
-  `home-background`, `home-background-pause` and `home-background-no-bridge`
-  show it.
+  Pause Android; Keep media playing where the media passes through; Picture in
+  Picture where the system supports it, `HostDevice.supportsPictureInPicture`),
+  with the mode in force under the title and its note under the panel. It is
+  drawn only where there is a choice, below Performance. The choice is the
+  guest's own (`Guest.background`, Keep media playing by default) and applies at
+  the next leave; a stored mode that does not work on the device or the image is
+  kept and in force as Pause, and a stored value that is no mode takes the
+  default. In a normal session Settings has a
+  Background section of its own, below the others and drawn where Home's is, with
+  Home's row (`BackgroundRows`: the same view and words over the same stored
+  choice, so the two agree). The choice can change while Android runs: the leave
+  after reads it, the window is armed for Picture in Picture or let go of, and a
+  call or a Pause Android has not obeyed stand across the change. The Preview
+  screens `home-background`, `home-background-pause`, `home-background-picture`,
+  `home-background-no-bridge`, `home-background-mac`,
+  `home-background-mac-picture`, `settings-background-pause`,
+  `settings-background-media` and `settings-background-picture` show it.
 - **JIT.** A build on a device has a JIT row in Home's Performance section,
   off until the person turns it on and kept for the install
   (`JitPreference`). An iOS

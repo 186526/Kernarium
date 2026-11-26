@@ -434,15 +434,6 @@ int kernarium_runtime_loader_audio_activity(
  * call made before a runtime is selected is not kept: the caller repeats it
  * after the selection. */
 int kernarium_runtime_loader_set_audio_background(int mode);
-/* Whether the selected runtime is an automation build and the launch asked it,
- * through the environment, to start the background job with the guest. Always
- * zero for a release runtime, which cannot be asked, and when none is loaded. */
-int kernarium_runtime_loader_automation_job_at_start(void);
-/* The milliseconds after the application enters the background at which an
- * automation launch asked for the guest's GPU to be held, or zero for the
- * edge itself. Always zero for a release runtime, which cannot be asked, and
- * when none is loaded. */
-int kernarium_runtime_loader_automation_hold_delay_ms(void);
 int kernarium_runtime_loader_send_console_input(
     const void* buffer,
     size_t length);

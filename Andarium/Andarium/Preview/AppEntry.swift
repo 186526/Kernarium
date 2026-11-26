@@ -127,6 +127,14 @@ struct AppEntry {
         "home-entitlements": "both", "welcome-entitlements": "both",
     ]
 
+    /// The mock device a screen is about (`-device` states another): a Mac whose
+    /// system says it cannot show a Picture in Picture window, and one whose
+    /// system says it can (a Mac is never offered a continued task).
+    private static let screenDevices: [String: String] = [
+        "home-background-mac": "mac-64-gib",
+        "home-background-mac-picture": "mac-64-gib-picture",
+    ]
+
     /// Where Home scrolls to for a screen that shows a lower section.
     private static let scrollTargets: [String: String] = [
         "home-options": "erase", "home-erase": "erase", "erase": "erase",
@@ -147,7 +155,9 @@ struct AppEntry {
         "home-jit": "performance", "home-jit-no-debugger": "performance", "home-jit-fallback": "performance",
         "home-performance": "performance", "home-performance-on": "performance",
         "home-background": "background", "home-background-pause": "background",
-        "home-background-no-bridge": "performance",
+        "home-background-picture": "background",
+        "home-background-mac": "background", "home-background-mac-picture": "background",
+        "home-background-no-bridge": "background",
         "home-aot": "performance", "home-aot-off": "performance", "home-aot-jit": "performance",
         "home-aot-60hz": "performance",
     ]
@@ -160,10 +170,11 @@ struct AppEntry {
         "settings-text-message": "developer",
         "settings-adb": "developer", "settings-adb-no-address": "developer", "settings-adb-off": "developer",
         "settings-accessibility": "accessibility",
-        "settings-accessibility-left": "accessibility",
         "settings-performance": "stats", "settings-performance-menu": "stats", "settings-performance-off": "stats",
         "settings-performance-hot": "stats", "settings-performance-hot-off": "stats",
         "settings-performance-120": "stats",
+        "settings-background-pause": "background", "settings-background-media": "background",
+        "settings-background-picture": "background",
     ]
 
     /// The page of Info a screen opens on.
@@ -206,7 +217,7 @@ struct AppEntry {
         let lowSpace = lowSpace || ["create-low-space", "start-low-space", "home-low-space", "add-home-wait-space"].contains(screen)
         let host = WhatsNewPreview.host(for: screen) ?? SnapshotPreview.host(for: screen)
             ?? PreviewData.host(
-                lowSpace: lowSpace, device: device,
+                lowSpace: lowSpace, device: device ?? Self.screenDevices[screen],
                 entitlements: entitlements ?? Self.screenEntitlements[screen])
         var guest: Guest? = PreviewData.sampleGuest(on: host)
         if let memoryMiB { guest?.memoryMiB = memoryMiB }
@@ -234,8 +245,13 @@ struct AppEntry {
         model.translatedLibrariesAvailable = screen.hasPrefix("home-aot")
         // The preview's image passes Android's media through only on the
         // screens of the Background section that say so: an image without the
-        // media reader tool has no such section (`home-background-no-bridge`).
-        model.mediaPassthroughOffered = ["home-background", "home-background-pause"].contains(screen)
+        // media reader tool offers no Keep media playing
+        // (`home-background-no-bridge`).
+        model.mediaPassthroughOffered = [
+            "home-background", "home-background-pause", "home-background-picture",
+            "home-background-mac", "home-background-mac-picture", "settings-background-pause", "settings-background-media",
+            "settings-background-picture",
+        ].contains(screen)
         // Only an iPhone has a Taptic Engine for the guest's haptics: an iPad's
         // preview, like the device, has no Haptics row.
         model.hapticsAvailable = host.hasHaptics
@@ -337,10 +353,12 @@ struct AppEntry {
             break
         case "home-aot", "home-aot-60hz":
             break
-        case "home-background", "home-background-no-bridge":
+        case "home-background", "home-background-no-bridge", "home-background-mac", "home-background-mac-picture":
             break
         case "home-background-pause":
             model.guest?.background = .pause
+        case "home-background-picture":
+            model.guest?.background = .pictureInPicture
         case "home-aot-off":
             model.translatedLibrariesOn = false
         case "home-aot-jit":
@@ -495,9 +513,10 @@ struct AppEntry {
             model.previewTextMessage(screen)
         case "settings", "settings-medium", "settings-adb-off", "settings-adb-no-address", "settings-adb", "settings-stats",
              "settings-side-keys", "settings-feedback",
-             "settings-text-message", "settings-accessibility", "settings-accessibility-left",
+             "settings-text-message", "settings-accessibility",
              "settings-performance", "settings-performance-menu", "settings-performance-off",
              "settings-performance-hot", "settings-performance-hot-off", "settings-performance-120",
+             "settings-background-pause", "settings-background-media", "settings-background-picture",
              "install-apk", "install-parts", "install-legacy", "install-done", "install-failed", "install-not-apk",
              "install-app-bundle", "bug-report", "install-data", "install-done-without-data", "install-done-data-not-placed", "install-done-container",
              "install-encrypted", "install-damaged-or-encrypted", "install-no-app", "install-damaged", "install-missing-split",
@@ -514,6 +533,12 @@ struct AppEntry {
                 session.adb = true
             case "settings-adb-off":
                 session.usbDebugging = false
+            case "settings-background-pause":
+                model.guest?.background = .pause
+            case "settings-background-media":
+                model.guest?.background = .media
+            case "settings-background-picture":
+                model.guest?.background = .pictureInPicture
             default:
                 break
             }
@@ -525,8 +550,7 @@ struct AppEntry {
                 settings: !operation,
                 settingsLarge: Self.settingsScrolls.keys.contains(screen) || screen == "settings",
                 settingsScroll: Self.settingsScrolls[screen],
-                oldAppsPage: screen.hasPrefix("settings-old-apps-"),
-                leftEdge: screen == "settings-accessibility-left"
+                oldAppsPage: screen.hasPrefix("settings-old-apps-")
             )
             model.phase = .running(.normal)
             // The real operation lasts a few seconds, too short for a

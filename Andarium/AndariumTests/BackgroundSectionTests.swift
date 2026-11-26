@@ -21,7 +21,12 @@ struct BackgroundSectionTests {
         name: "iPhone", processorCount: 6, memory: MemoryPolicy(maximumsMiB: [4096]), freeStorageBytes: 40_000_000_000
     )
 
-    private func model(mediaBridge: Int? = nil, offered: Bool? = nil, background: BackgroundMode = .default) -> (AppModel, StubDriver) {
+    private func model(
+        mediaBridge: Int? = nil, offered: Bool? = nil, background: BackgroundMode = .default,
+        pictureInPicture: Bool = false
+    ) -> (AppModel, StubDriver) {
+        var host = host
+        host.supportsPictureInPicture = pictureInPicture
         var guest = Guest.fresh(on: host)
         guest.background = background
         let model = AppModel(
@@ -89,10 +94,10 @@ struct BackgroundSectionTests {
         #expect(section.labels.contains(BackgroundWords.note(.pause)), "\(section.labels)")
     }
 
-    @Test func aModeThatDoesNotWorkYetIsShownAsPause() async throws {
+    @Test func aModeThatTheDeviceDoesNotOfferIsShownAsPause() async throws {
         let lease = try await HostWindow.take()
         defer { lease.give() }
-        let (model, _) = model(offered: true, background: .keepRunning)
+        let (model, _) = model(offered: true, background: .pictureInPicture)
         let section = try await read(model, expecting: "When you leave", in: lease)
         #expect(section.values["When you leave"] == "Pause Android", "\(section.values)")
     }
@@ -145,5 +150,51 @@ struct BackgroundSectionTests {
         model.guest = nil
         model.setBackgroundMode(.pause)
         #expect(model.guest == nil)
+    }
+
+    // MARK: Picture in Picture
+
+    @Test func aDeviceThatSupportsItOffersAllThreeChoices() {
+        let (model, _) = model(offered: true, pictureInPicture: true)
+        #expect(model.backgroundOffer.modes == [.pause, .media, .pictureInPicture])
+        #expect(model.backgroundModeInForce == .media)
+        // Without the media reader the choices are the two that need none.
+        let (bare, _) = self.model(mediaBridge: nil, pictureInPicture: true)
+        #expect(bare.backgroundOffer.modes == [.pause, .pictureInPicture])
+        #expect(bare.backgroundOffer.isChoice)
+    }
+
+    @Test func aDeviceWithoutItShowsTheTwoThereWere() {
+        let (model, _) = model(offered: true)
+        #expect(model.backgroundOffer.modes == [.pause, .media])
+        // A stored choice the device cannot offer is in force as Pause and is kept.
+        model.guest?.background = .pictureInPicture
+        #expect(model.backgroundModeInForce == .pause)
+        #expect(model.guest?.background == .pictureInPicture)
+    }
+
+    // MARK: A change of the choice while Android runs (Settings has Home's row)
+
+    @Test func aChoiceWhileAndroidRunsTellsTheRuntimeWhatIsInForceNowAndOnlyThen() {
+        let (model, driver) = model(offered: true, pictureInPicture: true)
+        model.phase = .running(.normal)
+        for mode in [BackgroundMode.pictureInPicture, .pause, .media] {
+            model.setBackgroundMode(mode)
+        }
+        #expect(driver.backgroundModeChanges == 3)
+        // The same choice again changes nothing.
+        model.setBackgroundMode(.media)
+        #expect(driver.backgroundModeChanges == 3)
+    }
+
+    @Test func aChoiceTheDeviceOrTheImageDoesNotOfferChangesNothingInForce() {
+        // A device without Picture in Picture: the choice is stored all the same
+        // and Pause stays in force.
+        let (model, driver) = model(offered: true, background: .pause)
+        model.phase = .running(.normal)
+        model.setBackgroundMode(.pictureInPicture)
+        #expect(model.guest?.background == .pictureInPicture, "the choice is stored all the same")
+        #expect(model.backgroundModeInForce == .pause)
+        #expect(driver.backgroundModeChanges == 0)
     }
 }

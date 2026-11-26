@@ -34,6 +34,7 @@ struct GuestLayer: View {
                         Color.black.ignoresSafeArea()
                         display
                             .frame(width: area?.width, height: area?.height)
+                            .background { pictureInPictureAnchor }
                             .offset(x: area.map { $0.midX - centre.x } ?? 0, y: area.map { $0.midY - centre.y } ?? 0)
                             // In a window, iPadOS draws its window controls over the
                             // top-left corner of the content, which would cover the
@@ -48,6 +49,18 @@ struct GuestLayer: View {
         }
         .background {
             SceneCoverageReader { coversScreen = $0 }
+        }
+    }
+
+    /// Holds the layer of the Picture in Picture window in the view hierarchy,
+    /// behind the guest's display: iOS starts the window on its own only for a
+    /// layer that is on screen.
+    @ViewBuilder
+    private var pictureInPictureAnchor: some View {
+        if let runtime = model.driver as? LiveRuntime {
+            GuestPictureInPictureAnchor(window: runtime.background.window)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
         }
     }
 

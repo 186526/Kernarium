@@ -82,6 +82,7 @@ private final class MediaFake: MediaBackgroundEffects {
     func setAudioBackground(_ mode: AudioBackground) {
         log.calls.append("audio(\(["front", "paused", "media"][mode.rawValue]))")
     }
+    func stopPictureInPicture() { log.calls.append("stop-window") }
     /// Every package a command was sent to, in order.
     var dispatchedTo: [String] = []
     /// Every operation a command asked, in order.
@@ -232,7 +233,7 @@ private struct Rig {
 
 @MainActor
 struct PauseMediaEdgeTests {
-    @Test func mediaThatPlaysKeepsTheGuestRunningInTheKeepRunningOrder() throws {
+    @Test func mediaThatPlaysKeepsTheGuestRunningInTheEdgesOrder() throws {
         let rig = try Rig()
         rig.leaveWhilePlaying()
         // The sink keeps the session; the hold's bound is armed before
@@ -351,13 +352,11 @@ struct PauseMediaEdgeTests {
         #expect(rig.calls == plainPause)
     }
 
-    @Test func theModesNotBuiltYetPauseToo() throws {
-        for mode in [BackgroundMode.pictureInPicture, .keepRunning] {
-            let rig = try Rig(mode: mode)
-            rig.play()
-            rig.controller.didEnterBackground()
-            #expect(rig.calls == plainPause)
-        }
+    @Test func thePictureInPictureModePausesWhereNoWindowCanShow() throws {
+        let rig = try Rig(mode: .pictureInPicture)
+        rig.play()
+        rig.controller.didEnterBackground()
+        #expect(rig.calls == plainPause)
     }
 
     @Test func aGameWithNoSessionPauses() throws {

@@ -129,6 +129,8 @@ final class LiveMediaEffects: MediaBackgroundEffects {
     /// Sends a command through the media channel, which is made after the
     /// controller this serves.
     var dispatch: @MainActor (AndroidMediaOp, String) -> Void = { _, _ in }
+    /// Closes the Picture in Picture window, which the runtime owns.
+    var stopWindow: @MainActor () -> Void = {}
 
     init(
         queue: DispatchQueue, bound: GuestGPUHoldBound, owner: GuestRunOwner = GuestRunOwner(),
@@ -214,6 +216,10 @@ final class LiveMediaEffects: MediaBackgroundEffects {
     func setAudioBackground(_ mode: AudioBackground) {
         let result = kernarium_runtime_loader_set_audio_background(Int32(mode.rawValue))
         print("Andarium: guest sound \(mode) (\(result))")
+    }
+
+    func stopPictureInPicture() {
+        stopWindow()
     }
 
     func dispatchMedia(_ op: AndroidMediaOp, package: String) {

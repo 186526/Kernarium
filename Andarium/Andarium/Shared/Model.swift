@@ -1231,14 +1231,27 @@ final class AppModel {
 
     /// The background modes Home offers on this system, and the one in force
     /// for the guest's choice (`BackgroundModeOffer`).
-    var backgroundOffer: BackgroundModeOffer { BackgroundModeOffer(mediaPassthrough: mediaPassthroughOffered) }
+    var backgroundOffer: BackgroundModeOffer {
+        BackgroundModeOffer(mediaPassthrough: mediaPassthroughOffered, pictureInPicture: host.supportsPictureInPicture)
+    }
 
-    /// Home's "When you leave": the choice is the guest's own and applies at
-    /// the next edge.
+    /// The choice in force for the guest, or nil without one.
+    var backgroundModeInForce: BackgroundMode? {
+        guest.map { backgroundOffer.effective($0.background) }
+    }
+
+    /// "When you leave", on Home and in the session's Settings: the choice is
+    /// the guest's own, one stored value, and the next leave reads it. While
+    /// Android runs, the runtime lets go of what stood on the old choice at
+    /// once (a window the new choice does not want).
     func setBackgroundMode(_ mode: BackgroundMode) {
         guard guest != nil, guest?.background != mode else { return }
+        let before = backgroundModeInForce
         guest?.background = mode
         persistNow()
+        // A choice the image or the device does not offer changes nothing in force.
+        guard let before, let after = backgroundModeInForce, before != after else { return }
+        driver?.backgroundModeChanged()
     }
 
     var phase: Phase {

@@ -113,10 +113,11 @@ enum Oracles {
 
         // I10 at the edge, from the history alone: the guest is kept for
         // media that plays (sound reaches the output of a session that plays),
-        // unless something owed to the session or a pause for space ends it.
-        // The machine's phase after the edge is not consulted; its effects
-        // are: no quiesce asked, none owed.
+        // unless something owed to the session, a pause for space or a call
+        // that stands ends it. The machine's phase after the edge is not
+        // consulted; its effects are: no quiesce asked, none owed.
         if ev == .enterBackground, before.front, before.ghost.live, before.env.mode == .media, !before.world.spacePauser,
+           !before.ghost.callStands,
            before.ghost.keeps(at: before.now), let frame = before.ghost.frame, frame.playing, before.ghost.askedEnd != frame.package,
            !before.ghost.debts.contains(where: { $0.package == frame.package }) {
             let quiesced = effects.contains { if case .quiesce = $0 { true } else { false } }
@@ -232,7 +233,7 @@ enum Oracles {
         if w.micClosed != m.microphoneClosed { fail("mic: the effects and the state disagree") }
         if m.microphoneClosed {
             switch m.run {
-            case .backgroundMedia, .backgroundWaking: break
+            case .backgroundMedia, .backgroundWaking, .backgroundKept: break
             case .backgroundPaused: break
             // The microphone opens when the resume that brings the guest back
             // returns; the awake state below is the one that must have it.
@@ -265,6 +266,13 @@ enum Oracles {
                 }
                 if duration > 25 { fail("I10: a grace of \(duration) s") }
                 if armed[.outputRecheck] != nil { fail("I10: a recheck in a grace") }
+            }
+        case .backgroundKept(let kept, _):
+            for kind in armed.keys where kind != .windowStart && kind != .pauseDeadline { fail("I12: timer \(kind) in backgroundKept") }
+            if (armed[.windowStart] != nil) != (kept == .awaitingWindow) { fail("I12: the window's timer and its state disagree") }
+            if w.assertions.contains(.window) != (kept == .awaitingWindow) { fail("I12: the window's assertion and its state disagree") }
+            if w.assertions.contains(.mediaGrace) || w.assertions.contains(.mediaRemote) || w.assertions.contains(.mediaQuiesce) {
+                fail("I12: a media assertion in backgroundKept")
             }
         case .backgroundWaking(let stage, _, _, _):
             for kind in armed.keys where kind != .remoteStartWait { fail("I12: timer \(kind) in backgroundWaking") }

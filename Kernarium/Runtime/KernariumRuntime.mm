@@ -24,9 +24,6 @@
 #if KERNARIUM_AUTOMATION_HARNESS
 #include "KernariumHarness.hpp"
 #endif
-#if KERNARIUM_AUTOMATION_JOB_AT_START
-#include "KernariumAutomationJob.hpp"
-#endif
 #if KERNARIUM_AUTOMATION_ADB_AUTH
 #include "KernariumAdbAuthorization.hpp"
 #endif
@@ -3677,54 +3674,6 @@ const kernarium_runtime_api runtimeApi {
 };
 
 } // namespace
-
-#if KERNARIUM_AUTOMATION_JOB_AT_START
-/* An automation runtime tells the application whether the launch asked for the
- * background job to start with the guest (see KernariumRuntime.h). The
- * application finds this symbol only in a runtime built for automation. */
-extern "C" KERNARIUM_RUNTIME_EXPORT int
-kernarium_runtime_automation_job_at_start(void)
-{
-    using kernarium::automation::JobAtStart;
-    const char* value =
-        std::getenv(kernarium::automation::jobAtStartVariable);
-    switch (kernarium::automation::parseJobAtStart(value)) {
-    case JobAtStart::on:
-        return 1;
-    case JobAtStart::invalid:
-        std::fprintf(
-            stderr,
-            "Kernarium: %s must be 0 or 1, not '%s'; no job is started\n",
-            kernarium::automation::jobAtStartVariable,
-            value);
-        return 0;
-    case JobAtStart::off:
-        break;
-    }
-    return 0;
-}
-
-/* The delay an automation launch asked for before the guest's GPU is held in
- * the background (see KernariumRuntime.h). */
-extern "C" KERNARIUM_RUNTIME_EXPORT int
-kernarium_runtime_automation_hold_delay_ms(void)
-{
-    const char* value =
-        std::getenv(kernarium::automation::holdDelayVariable);
-    const auto delay = kernarium::automation::parseHoldDelayMs(value);
-    if (!delay.valid) {
-        std::fprintf(
-            stderr,
-            "Kernarium: %s must be a whole number of milliseconds from 0 to "
-            "%d, not '%s'; the GPU is held at once\n",
-            kernarium::automation::holdDelayVariable,
-            kernarium::automation::holdDelayMaximumMs,
-            value);
-        return 0;
-    }
-    return delay.milliseconds;
-}
-#endif
 
 extern "C" const kernarium_runtime_api* kernarium_runtime_get_api_v28(void)
 {

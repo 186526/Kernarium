@@ -62,14 +62,6 @@ if(TARGET UML::CameraDevice)
         LABELS "kernarium;camera")
 endif()
 
-# How an automation launch asks to start the background job with its guest.
-add_executable(uml_kernarium_automation_job_tests automation_job_tests.cpp)
-target_include_directories(uml_kernarium_automation_job_tests PRIVATE
-    ${PROJECT_SOURCE_DIR}/Kernarium/Runtime)
-uml_add_unit_test(NAME kernarium-automation-job
-    COMMAND uml_kernarium_automation_job_tests
-    LABELS kernarium)
-
 # How a Simulator launch asks for the null audio output, so that a test run
 # makes no sound on the Mac that hosts it.
 add_executable(uml_kernarium_audio_output_tests audio_output_tests.cpp)

@@ -184,10 +184,6 @@ runtime carries none of the settings below.
   processes of the device and by no guest process: the user network gives the
   guest no path to the host's loopback or to any address of the host
   ([`darwin/README.md`](../darwin/README.md#user-network)).
-- Both automation runtimes also read `KERNARIUM_BACKGROUND_JOB_AT_START` and
-  `KERNARIUM_BACKGROUND_HOLD_DELAY_MS`, which start a background job with the
-  guest and move the GPU hold for a measurement; the packaging script refuses a
-  release runtime that contains their names.
 
 Every Simulator runtime, release or automation, and no device runtime, also
 reads `KERNARIUM_AUDIO_OUTPUT` so that a Simulator test run makes no sound on
@@ -456,14 +452,9 @@ for an Android guest a camera video that runs, which the hold ends and waits for
 the guest to stop, two seconds at most, are taken out of it); the quiesce carries
 on under the `guest-sync` background task. The hold is given the edge's deadline,
 and its camera wait takes what that leaves after the drain's second, two seconds
-at most (the drain always has its second): the main path of a kept-running job,
-which waits up to 1.5 s for the screen to go off first, waits for the camera for
-1.5 s at most, so the gate is drained at the deadline at the latest, less the
-wake-up of its timers. A kept-running job's bound (`gpuHoldBound`, 1.5 s) takes the hold
-without the camera's wait, so on that path the gate is closed 1.5 s after the edge
-and drained 2.5 s after it at the latest, and a bound that fires while the main
-path waits for the camera holds at once and ends that wait. A guest that restarts
-while a hold is pending boots after the requests are given back. Guest page-cache
+at most (the drain always has its second), so the gate is drained at the
+deadline at the latest. A guest that restarts while a hold is pending boots
+after the requests are given back. Guest page-cache
 trimming stays off in the foreground, and quiescing trims once by itself.
 
 On a device the quiesce ends by hibernating the guest's RAM, so that a paused
@@ -478,7 +469,8 @@ Kernarium was closed in the background.
 
 A guest pauses in the background unless its owner chose otherwise. Settings
 holds one mode per guest, stored under the guest's root filesystem name, and
-`off` is the default because running costs battery. `BackgroundController`
+`off` is the default because running costs battery, and a stored value that
+is no mode reads as `off`. `BackgroundController`
 decides what the lifecycle edges do and acts only through
 `BackgroundEffects`, which the unit tests replace.
 
@@ -490,18 +482,10 @@ decides what the lifecycle edges do and acts only through
   on the host clock from iOS 27, and by enqueueing on the layer's renderer,
   each frame marked to show at once, before it. It needs the `audio` background mode in
   `Info.plist` and a playback audio session that mixes with other audio.
-- `keepRunning` keeps a guest working without a window for a time its owner
-  chose, through one `BGContinuedProcessingTask` (`BackgroundJob`) that the
-  user starts with a button tap (submitted through `submitTaskRequest` from
-  iOS 27 and `submit(_:)` before). iOS grants that task no GPU, so the guest's GPU
-  requests stay held for the whole stay.
 - A guest kept running has its vCPU threads at background priority
   (`set_background_throttle`) and trims its page cache periodically
-  (`set_page_cache_trimming`). An Android guest in `keepRunning` has its screen
-  turned off with its power key before the GPU is held, so it can suspend
-  itself; work that should make progress there has to hold a wakelock.
-  `BackgroundPolicy.swift` and `GuestGPUHold.swift` document the order of the
-  edges.
+  (`set_page_cache_trimming`). `BackgroundPolicy.swift` and `GuestGPUHold.swift`
+  document the order of the edges.
 
 ### Low space on the device
 
@@ -534,8 +518,7 @@ purgeable space iOS Settings counts.
 - No lifecycle edge wakes a paused guest. While `BackgroundController
   .spaceHeld`, an edge holds the guest's GPU and does nothing else, in every
   background mode, so the guest stays suspended and resident in the
-  background; the Picture in Picture window and the keep-running job end when
-  the pause begins. The watch reads the space only while the policy leaves
+  background; the Picture in Picture window ends when the pause begins. The watch reads the space only while the policy leaves
   the guest running.
 - `KERNARIUM_SPACE_HARNESS=1` makes a file `free-space-mib` in Documents,
   holding a number, stand for the device's free space while it exists, and a

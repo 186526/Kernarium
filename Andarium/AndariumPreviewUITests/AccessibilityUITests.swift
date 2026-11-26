@@ -385,7 +385,7 @@ final class AccessibilityUITests: XCTestCase {
     }
 
     @MainActor
-    func testTheCardAndTheFooterNameTheEdgeTheKeysAreOn() {
+    func testTheCardNamesTheEdgeTheKeysAreOn() {
         // How the display lays the keys out decides what the way back names.
         let probe = launch("session")
         let layout = sessionKeys(in: probe)
@@ -394,11 +394,9 @@ final class AccessibilityUITests: XCTestCase {
         if case .alwaysOpen? = layout {
             // A column or a row on no edge: the way back names none.
             let wayBack = "To come back to VoiceOver, touch the side keys."
-            var app = launch("session", "-voiceOver", "YES")
+            let app = launch("session", "-voiceOver", "YES")
             XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", wayBack))
                 .firstMatch.waitForExistence(timeout: 20), "the card does not give the way back without an edge")
-            app = launch("settings-accessibility")
-            XCTAssertTrue(footer(in: app, saying: wayBack).exists, "the footer does not give the way back without an edge")
             return
         }
         var app = launch("session", "-voiceOver", "YES")
@@ -407,33 +405,15 @@ final class AccessibilityUITests: XCTestCase {
         app = launch("session-closed-left", "-voiceOver", "YES")
         XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "side keys on the left edge"))
             .firstMatch.waitForExistence(timeout: 20), "the card does not name the left edge")
-        app = launch("settings-accessibility")
-        XCTAssertTrue(footer(in: app, saying: "side keys on the right edge").exists, "the footer does not name the right edge")
-        app = launch("settings-accessibility-left")
-        XCTAssertTrue(footer(in: app, saying: "side keys on the left edge").exists, "the footer does not name the left edge")
     }
 
-    /// The keys are dragged across, as a person moves them; the way back
-    /// follows them to the other edge.
+    /// The footer under the switch is one sentence and gives no way back.
     @MainActor
-    func testMovingTheKeysMovesTheWayBack() throws {
-        let app = launch("session")
-        let found = sessionKeys(in: app)
-        XCTAssertNotNil(found, "the session did not start")
-        guard case .closed(let keys)? = found else {
-            // The rail's own controls are required before the test leaves it: the pose is the cover or the
-            // standing deck (`sessionKeys` fails any other), or one the harness did not state.
-            XCTAssertTrue(app.buttons["Settings"].waitForExistence(timeout: 10), "the rail has no Settings")
-            throw XCTSkip(SessionKeys.expected == .unstated
-                ? "the iPhone Duo's pose is not stated (TEST_RUNNER_ANDARIUM_FOLD_POSE), so whether its keys move is not known"
-                : "the keys here are an always open rail on no edge: there are none to move")
-        }
-        let landed = expectation(for: NSPredicate(format: "hittable == true"), evaluatedWith: keys)
-        wait(for: [landed], timeout: 10)
-        keys.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(
-            forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.4)))
-        openSettings(in: app)
-        XCTAssertTrue(footer(in: app, saying: "side keys on the left edge").exists, "the way back did not follow the keys")
+    func testTheFooterSaysWhatTheScreenReaderReplaces() {
+        let app = launch("settings-accessibility")
+        XCTAssertTrue(footer(in: app, saying: "replaces VoiceOver on Android\u{2019}s screen.").exists, "the footer is not the sentence")
+        XCTAssertFalse(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "side keys")).firstMatch.exists,
+                       "the footer still gives the way back")
     }
 
     /// Turning the screen reader off is the person's answer: the card that asks

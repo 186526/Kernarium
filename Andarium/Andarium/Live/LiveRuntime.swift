@@ -66,6 +66,9 @@ final class LiveRuntime: RuntimeDriver {
     private let mediaSettings: LiveMediaSettings
     /// Android's media as iOS shows it (`LiveRuntime+Media`).
     let media = LiveMedia()
+    /// The Picture in Picture window that keeps the guest running behind the
+    /// edge (`LiveBackground`).
+    let background: LiveBackground
     /// Where Android's media is read from, for an image that passes it through:
     /// the client of the image's reader tool (`MediaBridgeChannel`), which needs
     /// the key this boot carries to reach adb. A guest without it has no media
@@ -198,7 +201,7 @@ final class LiveRuntime: RuntimeDriver {
     /// (`updateCameraRotation`).
     private var cameraRotationSent: UInt32?
     /// The runtime runs a guest, from its start until its run returns.
-    private var runActive = false { didSet { publishSnapshotActivity() } }
+    private(set) var runActive = false { didSet { publishSnapshotActivity() } }
     private var active = UIApplication.shared.applicationState == .active
     /// The space a write can use on the device (`HostStorage`), which the run
     /// watches and every screen shows. The application's own reading unless a
@@ -309,13 +312,25 @@ final class LiveRuntime: RuntimeDriver {
         pauseEffects = effects
         let settings = LiveMediaSettings()
         mediaSettings = settings
+        let background = LiveBackground()
+        self.background = background
+        let calls = LiveCallProbe()
         let mediaEffects = LiveMediaEffects(
             queue: effects.queue, bound: bound, owner: effects.owner,
             microphone: { [weak model] closed in model?.microphone?.setClosedInBackground(closed) })
         pause = PauseController(
             effects: effects, marker: marker, runClock: clock,
             media: MediaBackground(
-                effects: mediaEffects, timers: LivePauseTimers(), mode: { settings.mode() }, run: { settings.run() }))
+                effects: mediaEffects, timers: LivePauseTimers(), mode: { settings.mode() }, run: { settings.run() },
+                window: { [background] in background.windowState },
+                callActive: { calls.isCallConnected }))
+        background.pause = pause
+        // A call that takes no audio session says nothing to the policy but
+        // the system's list of calls: a guest kept for a window or for media
+        // is paused when one begins.
+        calls.onChange = { [weak pause] in pause?.callStateChanged() }
+        background.window.wanted = { [weak self] in self?.windowWanted ?? false }
+        mediaEffects.stopWindow = { [background] in background.window.stop() }
         settings.mode = { [weak self] in self?.effectiveBackgroundMode ?? .pause }
         settings.run = { [weak self] in self?.mediaRunConditions ?? MediaRunConditions(booted: false) }
         pause.onMediaChanged = { [weak self] in self?.mediaChanged() }
@@ -704,6 +719,7 @@ final class LiveRuntime: RuntimeDriver {
         let hold = LaunchHold(held: pause.phase == .paused)
         pauseEffects.launchHold = hold
         runActive = true
+        background.guestStarted()
         shuttingDown = false
         bootStartedAt = Date()
         runStartedAt = Date()
@@ -1289,6 +1305,7 @@ final class LiveRuntime: RuntimeDriver {
         kernarium_runtime_loader_set_restart_handler(nil)
         kernarium_runtime_loader_set_console_output_handler(nil)
         console = nil
+        background.guestEnded()
         pause.guestDidEnd()
         endMedia()
         runStop = nil
@@ -1749,12 +1766,25 @@ final class LiveRuntime: RuntimeDriver {
     private var holdsGuestStill: Bool { pause.isPausedForSpace || shuttingDown || spaceAlertOpen }
 
     /// The space is watched while Android runs a normal start it has booted
-    /// and the application holds it in the foreground: before it has booted
-    /// the start check stands for the space, and a guest the application
-    /// paused for the background or for space needs no watching.
+    /// and the guest runs: in front, and behind the screen for its media, for
+    /// the Picture in Picture window, where it writes all the same. Before it
+    /// has booted the start check stands for the
+    /// space, and a guest the application paused for the background or for
+    /// space needs no watching.
+    nonisolated static func watchesSpace(
+        runActive: Bool, normalRun: Bool, booted: Bool, holdsStill: Bool, phase: PauseController.Phase
+    ) -> Bool {
+        guard runActive, normalRun, booted, !holdsStill else { return false }
+        switch phase {
+        case .foreground, .media, .pictureInPicture: return true
+        case .paused: return false
+        }
+    }
+
     private var wantsSpaceWatch: Bool {
-        runActive && normalRun && reachedBootCompleted && !holdsGuestStill
-            && (pause.phase == .foreground || pause.phase == .media)
+        Self.watchesSpace(
+            runActive: runActive, normalRun: normalRun, booted: reachedBootCompleted, holdsStill: holdsGuestStill,
+            phase: pause.phase)
     }
 
     func updateSpaceWatch() {
@@ -1790,6 +1820,7 @@ final class LiveRuntime: RuntimeDriver {
 
     private func pauseForSpace(freeBytes: UInt64) {
         guard pause.beginSpacePause() else { return }
+        background.spacePauseChanged()
         print("Andarium: the guest is pausing: \(Formats.size(bytes: freeBytes)) of the device's space is free")
         spaceAlertOpen = true
         motion.stop()
@@ -1819,12 +1850,16 @@ final class LiveRuntime: RuntimeDriver {
         let free = freeSpace()
         model?.host.freeStorageBytes = free
         guard !RunSpace.allowsResume(freeBytes: free) else {
+            // What the pause let go of comes back as after an ordinary resume:
+            // the window the mode needs is armed again.
+            background.spacePauseChanged()
             spaceAlertOpen = false
             updateGuestRotation()
             updateSpaceWatch()
             return true
         }
         guard pause.beginSpacePause() else { return false }
+        background.spacePauseChanged()
         await settleSpacePause()
         return false
     }
@@ -1836,6 +1871,7 @@ final class LiveRuntime: RuntimeDriver {
         await wakeGuest()
         guard !pause.isPausedForSpace else { return false }
         print("Andarium: the guest resumes: \(Formats.size(bytes: free)) of the device's space is free")
+        background.spacePauseChanged()
         spaceAlertOpen = false
         updateGuestRotation()
         updateSpaceWatch()
@@ -1945,6 +1981,8 @@ final class LiveRuntime: RuntimeDriver {
         guard let model else { return }
         model.applicationActive = true
         edges.foreground()
+        // A Picture in Picture window that is still up has done its work.
+        pause.didBecomeActive()
         let free = freeSpace()
         model.host.freeStorageBytes = free
         // A guest paused for space waits for the person, who may have made

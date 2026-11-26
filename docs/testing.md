@@ -407,7 +407,14 @@ playback (a vector for each condition and each expected case), the Now Playing
 plan with the sanitiser of the guest's text, the parser of `dumpsys
 media_session` against the golden inputs in `tests/unit/andarium/fixtures`
 and against broken, truncated and oversized text, the pause controller's
-media phase on fake effects and timers, `PauseShellTests`, which judge the
+media phase on fake effects and timers, `PauseKeptTests`, which judge the
+Picture in Picture edges there (the order of each edge, the
+window's 3 s start bound counted from the leave, the window's close, a call, a
+route lost, a call or a Pause that stands across an edge, a Lock
+Screen Play that wakes only the media mode, a pause for space, a change of mode
+while Android runs (read at the next edge; a window the new mode does
+not name is let go of, a call and a Pause that stand are not), and a bounded walk of the GPU hold, the tasks and the
+return), `PauseShellTests`, which judge the
 controller's shell on a double that holds resumes and delivers a withdrawn timer
 late, and `MediaModelTests`, which runs every sequence of up to six lifecycle,
 media, audio and time events through the pure state machine behind that
@@ -632,8 +639,15 @@ states the row for a run.
 `BackgroundSectionTests` and `BackgroundSectionUITests` (of
 `AndariumPreviewUITests`) check Home's Background section: one row, "When you
 leave", whose value is the choice in force (a mode that does not work is shown
-as Pause) with its note under the panel, a choice stored at once, and no section
-on an image that cannot pass Android's media through. `NowPlayingCenterTests`,
+as Pause) with its note under the panel, a choice stored at once, the choices a
+device and an image offer (Picture in Picture wherever the system says it can
+show a window, so the Preview's two Macs give the system's answer each way), and
+Settings' Background section below the others: Home's row with the same choices
+and notes. `BackgroundWindowTests` (hosted) check the window's edges reaching
+the policy and where the free space is watched. The window is shared
+(`GuestHost`), so Kernarium's suites check it: `GuestPictureInPictureCallbackTests`
+(a callback belongs to the run and the controller it was made for).
+`NowPlayingCenterTests`,
 `MediaChannelTests`, `AudioActivityBridgeTests`, `MicrophoneBackgroundTests` and
 `LiveMediaGateTests` (hosted) play the Now Playing card and its commands, the
 media channel's reads and dropped frames, the output's state as the policy hears
@@ -785,8 +799,8 @@ they open on is up; the switch for Android's screen reader, last in the
 session's Settings, shows off, on, not in the system image, couldn't check,
 turning on, didn't turn on and the file transfer that holds it; and under
 VoiceOver a card asks before the screen reader is turned on, at a first start
-too, starts with its title, and names the edge the side keys are on, as the
-Settings footer does after the keys are moved. The Simulator has no VoiceOver,
+too, starts with its title, and names the edge the side keys are on, while the
+Settings footer is one sentence with no way back. The Simulator has no VoiceOver,
 so these tests drive the interface and read no speech. `SideKeysIdleUITests`
 read the closed side keys' fade from the share of bright pixels in their
 screenshot (`-sideKeysIdleOpacity` and `-sideKeysIdleDelay` state what they fade
@@ -1027,7 +1041,7 @@ and back, then Resume; the guest must stay suspended and resident until
 Resume, then wake as above. The unit tests
 (`runtime-thread-fence`, `runtime-guest-hibernation`, `emulator-lifecycle`, `memory-guest-ram-image`)
 cover the order on any host, and `--guest-hibernation=on` forces the same code
-on a Mac. The Picture in Picture and keep-running-job modes
+on a Mac. The Picture in Picture mode
 (`KERNARIUM_BACKGROUND_MODE`) and the restart notice after a terminated
 background process are checked the same way; remove the guest bundles and
 payloads such a check copied to the application's Documents afterwards.

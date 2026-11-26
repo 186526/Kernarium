@@ -2623,6 +2623,52 @@
         }
       }
     },
+    "Android keeps running in a small window. Close it to pause Android." : {
+      "comment" : "The note under Home's Background section while Picture in Picture is chosen.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidは小さなウインドウで実行を続けます。閉じると一時停止します。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android在小窗口中继续运行。关闭即可暂停。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android在小視窗中繼續執行。關閉即可暫停。"
+          }
+        }
+      }
+    },
+    "Android pauses while you are away." : {
+      "comment" : "The note under Home's Background section while Pause Android is chosen.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "離れている間、Androidは一時停止します。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "离开期间Android会暂停。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "離開期間Android會暫停。"
+          }
+        }
+      }
+    },
     "Android reaches every edge of the screen." : {
       "comment" : "The line under the Whole screen choice of Screen area, on a display with no camera cutout (an iPad, the folding phone's inner display).",
       "localizations" : {
@@ -2665,29 +2711,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Android延伸至螢幕底邊，其狀態列維持在相機下方。"
-          }
-        }
-      }
-    },
-    "Android pauses when you leave Andarium and carries on when you return." : {
-      "comment" : "The note under Home's Background section while Pause Android is chosen.",
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Andariumを離れるとAndroidは一時停止し、戻ると再開します。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "离开Andarium时，Android会暂停，返回后继续运行。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "離開Andarium時，Android會暫停，返回後繼續執行。"
           }
         }
       }
@@ -2800,6 +2823,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Android避開相機和底部橫條。"
+          }
+        }
+      }
+    },
+    "Android stays in a small window" : {
+      "comment" : "The line under \"Picture in Picture\" in the \"When you leave\" menu.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Androidは小さなウインドウに表示されます"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android显示在小窗口中"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android顯示在小視窗中"
           }
         }
       }
@@ -3114,24 +3160,24 @@
         }
       }
     },
-    "Android’s screen reader speaks what you touch on Android’s screen. While it is on, VoiceOver is silent there and your touches go to the screen reader." : {
+    "Android’s screen reader replaces VoiceOver on Android’s screen." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Androidのスクリーンリーダーは、Androidの画面でタッチしたものを読み上げます。オンの間、その画面ではVoiceOverは読み上げず、タッチはスクリーンリーダーに届きます。"
+            "value" : "Androidの画面では、AndroidのスクリーンリーダーがVoiceOverの代わりになります。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Android的屏幕阅读器会朗读你在Android屏幕上触摸的内容。开启后，旁白不再朗读Android屏幕，你的触摸会交给屏幕阅读器。"
+            "value" : "在Android屏幕上，Android的屏幕阅读器会取代旁白。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Android的螢幕閱讀器會朗讀你在Android畫面上觸碰的內容。開啟後，旁白不再朗讀Android畫面，你的觸碰會交給螢幕閱讀器。"
+            "value" : "在Android畫面上，Android的螢幕閱讀器會取代旁白。"
           }
         }
       }
@@ -7618,6 +7664,29 @@
         }
       }
     },
+    "Music and podcasts keep playing after you leave. Other apps pause." : {
+      "comment" : "The note under Home's Background section while Keep media playing is chosen.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "離れたあとも音楽とポッドキャストは再生が続きます。ほかのアプリは一時停止します。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "离开后音乐和播客继续播放。其他应用会暂停。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "離開後音樂和Podcast繼續播放。其他應用程式會暫停。"
+          }
+        }
+      }
+    },
     "Name" : {
       "localizations" : {
         "ja" : {
@@ -8928,6 +8997,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "效能"
+          }
+        }
+      }
+    },
+    "Picture in Picture" : {
+      "comment" : "A choice of Home's \"When you leave\": Android keeps running in a small window over the person's other apps. iOS's own name for the feature.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ピクチャ・イン・ピクチャ"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "画中画"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "子母畫面"
           }
         }
       }
@@ -15298,29 +15390,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "新功能"
-          }
-        }
-      }
-    },
-    "When an Android app is playing music, a podcast or other media, it keeps playing after you leave, with its controls on the Lock Screen and in Control Center. Games and other apps pause." : {
-      "comment" : "The note under Home's Background section while Keep media playing is chosen.",
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Androidアプリが音楽やポッドキャストなどのメディアを再生しているときは、離れたあとも再生が続き、ロック画面とコントロールセンターで操作できます。ゲームなどそのほかのアプリは一時停止します。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Android应用正在播放音乐、播客或其他媒体时，你离开后会继续播放，并可在锁定屏幕和控制中心中操控。游戏和其他应用会暂停。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Android應用程式正在播放音樂、Podcast或其他媒體時，你離開後會繼續播放，並可在鎖定畫面和控制中心中操控。遊戲和其他應用程式會暫停。"
           }
         }
       }

@@ -77,11 +77,12 @@ public protocol PauseEffects: SpacePauseEffects {
 /// Decides what happens to the guest at each lifecycle edge. A guest runs in
 /// the foreground only, except in the media mode (`BackgroundMode.media`)
 /// while Android's own media plays (`MediaRule`): then it keeps running with
-/// its screen off, and pauses when the media stops. The other background
-/// modes pause the guest here until they exist. The edge holds the GPU first
-/// and releases it only once the guest is running again, which keeps the GPU
-/// safe. The edge's budget starts with the edge: the hold is part of it, and
-/// the write-back gets what the hold leaves.
+/// its screen off, and pauses when the media stops; in Picture in Picture
+/// while iOS shows the window, which it keeps until the person closes it. Every
+/// other edge pauses the guest. The edge holds the GPU first and releases it
+/// only once the guest is running again (for a window, once iOS has shown it),
+/// which keeps the GPU safe. The edge's budget starts with the edge: the hold is
+/// part of it, and the write-back gets what the hold leaves.
 ///
 /// A guest can also be paused in the foreground, for want of space on the
 /// device (`RunSpace`). It stays paused until the person resumes it: a
@@ -101,6 +102,11 @@ public final class PauseController {
         /// kept for Android's media (`MediaBackground`). It ends in `.paused`
         /// when the media stops, and in `.foreground` at the return.
         case media
+        /// Out of the foreground with the guest running for the Picture in
+        /// Picture window, waiting for iOS to show it or with it up. It ends in
+        /// `.paused` when the window closes or does not show, and in
+        /// `.foreground` at the return.
+        case pictureInPicture
     }
 
     /// What an edge's own work may take: the watchdog answers to the edge
@@ -108,6 +114,14 @@ public final class PauseController {
     public nonisolated static let edgeBudget = DispatchTimeInterval.seconds(4)
 
     public var phase: Phase { machine.phase }
+    /// The guest runs behind the edge: for Android's media, or for the window
+    /// of Picture in Picture.
+    public var keepsGuestRunning: Bool {
+        switch phase {
+        case .media, .pictureInPicture: true
+        case .foreground, .paused: false
+        }
+    }
     public var isPausedForSpace: Bool { space.isPaused }
     /// The guest can be asked something: the application is in the
     /// foreground and no resume is still under way. Opening a connection to a
@@ -216,6 +230,50 @@ public final class PauseController {
     public func willResignActive() { feed(.willResignActive) }
 
     public func didEnterBackground() { feed(.didEnterBackground) }
+
+    /// The application is active again: a Picture in Picture window that is
+    /// still up has done its work and is closed.
+    public func didBecomeActive() {
+        guard media != nil else { return }
+        feed(.didBecomeActive)
+    }
+
+    // MARK: The window and the task
+
+    /// The Picture in Picture window is on screen: the guest it kept running
+    /// waits no longer, and the GPU is iOS's to keep.
+    public func windowDidStart() {
+        guard media != nil else { return }
+        feed(.windowStarted)
+    }
+
+    /// iOS would not show the window.
+    public func windowDidFailToStart() {
+        guard media != nil else { return }
+        feed(.windowFailed)
+    }
+
+    /// The person closed the window.
+    public func windowDidStop() {
+        guard media != nil else { return }
+        feed(.windowStopped)
+    }
+
+    /// The person chose another background mode while the guest runs
+    /// (`BackgroundModeChange` says what else the change does). The next leave
+    /// reads the new mode; a window that the new mode does not want is closed.
+    public func backgroundModeChanged() {
+        guard media != nil else { return }
+        feed(.modeChanged)
+    }
+
+    /// The system's list of calls changed: a call began or ended. A guest kept
+    /// running is paused at once while one is connected, whether or not the
+    /// audio session was interrupted; the end of a call starts nothing.
+    public func callStateChanged() {
+        guard media != nil else { return }
+        feed(.callChanged)
+    }
 
     /// Returns to the foreground. The marker stays while the resume is under
     /// way: a guest whose hibernated RAM cannot be restored ends the process
@@ -363,11 +421,23 @@ public final class PauseController {
     private func environment(for input: BackgroundMediaMachine.Input) -> BackgroundMediaMachine.Environment {
         guard let media else { return .init() }
         var environment = BackgroundMediaMachine.Environment(mode: media.mode(), run: media.run())
+        // A call is asked of the system at every input: the audio session
+        // reports one only while the application runs through it.
+        environment.callActive = media.callActive()
         // The display is read where it can decide something: at an edge that
         // may keep the guest, and where the screen is given back.
         var reads = machine.screenTurnedOff
-        if case .didEnterBackground = input { reads = reads || environment.mode == .media }
-        if case .guestDidStart = input { reads = reads || environment.mode == .media }
+        // The window is read where it decides the edge.
+        var edge = false
+        switch input {
+        case .didEnterBackground, .guestDidStart: edge = true
+        case .didBecomeActive, .modeChanged: environment.window = media.window()
+        default: break
+        }
+        if edge {
+            reads = reads || environment.mode == .media
+            environment.window = media.window()
+        }
         if reads { environment.displayActive = media.effects.guestDisplayActive }
         return environment
     }
@@ -442,6 +512,8 @@ public final class PauseController {
             media?.effects.setAudioBackground(mode)
         case .dispatch(let op, let package):
             media?.effects.dispatchMedia(op, package: package)
+        case .stopWindow:
+            media?.effects.stopPictureInPicture()
         case .armMarker:
             marker.arm()
         case .disarmMarker:
@@ -475,6 +547,7 @@ public final class PauseController {
         case .mediaGrace: "media-grace"
         case .mediaRemote: "media-remote"
         case .mediaQuiesce: "media-quiesce"
+        case .window: "picture-in-picture"
         }
     }
 }

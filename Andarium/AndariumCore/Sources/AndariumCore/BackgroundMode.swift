@@ -12,12 +12,10 @@ public enum BackgroundMode: String, CaseIterable, Codable, Sendable {
     case media
     /// Android keeps running in a small window over other apps.
     case pictureInPicture
-    /// Android keeps running, screen off, for a time the person chose.
-    case keepRunning
 
     /// The mode of a guest that has not chosen one: also of a guest stored
     /// before the choice existed, and of a stored value that is not one of the
-    /// four (`Guest.init(from:)`).
+    /// three (`Guest.init(from:)`).
     public static let `default` = BackgroundMode.media
 
     /// Whether Now Playing and the remote commands follow Android's media in

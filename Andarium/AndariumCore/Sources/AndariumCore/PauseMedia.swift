@@ -49,6 +49,10 @@ public protocol MediaBackgroundEffects: AnyObject {
     /// silence. `false` restores what the person's switch says.
     func setMicrophoneClosed(_ closed: Bool)
     func setAudioBackground(_ mode: AudioBackground)
+    /// Closes the Picture in Picture window, which a window that is up over a
+    /// guest that is paused would leave showing a picture that no longer moves.
+    /// It does nothing while no window is up.
+    func stopPictureInPicture()
     /// Asks Android's media session of `package` for `op`. The package names
     /// the session the host chose, so the command reaches it and no other.
     func dispatchMedia(_ op: AndroidMediaOp, package: String)
@@ -87,9 +91,14 @@ public final class SystemPauseTimers: PauseTimers {
     public func schedule(
         after seconds: TimeInterval, _ action: @escaping @MainActor () -> Void
     ) -> any PauseTimerHandle {
+        // The deadline is read here, where the timer is asked for: the task
+        // below starts after whatever the main actor is busy with (an edge's
+        // write-back waits on it), and a sleep that began there would count
+        // its seconds from the end of that wait.
+        let deadline = ContinuousClock.now + .seconds(max(seconds, 0))
         let handle = Handle()
         handle.task = Task { @MainActor in
-            try? await Task.sleep(for: .seconds(max(seconds, 0)))
+            try? await Task.sleep(until: deadline, clock: .continuous)
             guard !Task.isCancelled else { return }
             action()
         }
@@ -111,18 +120,28 @@ public struct MediaBackground {
     public var mode: () -> BackgroundMode
     /// What the run is doing, for the rule's first condition.
     public var run: () -> MediaRunConditions
+    /// Whether the Picture in Picture window can show, read where it can decide
+    /// something: at an edge, and where the application is active again.
+    public var window: () -> BackgroundWindowState
+    /// Whether the system says a call is connected, read at every input; nil
+    /// when it cannot say.
+    public var callActive: () -> Bool?
     /// Seconds on a monotonic clock, the one `MediaState` is given.
     public var now: () -> Double
 
     public init(
         effects: any MediaBackgroundEffects, timers: any PauseTimers = SystemPauseTimers(),
         mode: @escaping () -> BackgroundMode, run: @escaping () -> MediaRunConditions,
+        window: @escaping () -> BackgroundWindowState = { .none },
+        callActive: @escaping () -> Bool? = { nil },
         now: @escaping () -> Double = { MonotonicClock.continuousSeconds() }
     ) {
         self.effects = effects
         self.timers = timers
         self.mode = mode
         self.run = run
+        self.window = window
+        self.callActive = callActive
         self.now = now
     }
 }

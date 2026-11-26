@@ -122,8 +122,10 @@ private final class RendererFeed: PictureInPictureFeed {
 private final class ReceiverFeed: PictureInPictureFeed {
     private let synchronizer = AVSampleBufferRenderSynchronizer()
     private let receiver: AVSampleBufferVideoRenderer.Receiver
+    private let logPrefix: String
 
-    init(layer: AVSampleBufferDisplayLayer) {
+    init(layer: AVSampleBufferDisplayLayer, logPrefix: String) {
+        self.logPrefix = logPrefix
         receiver = synchronizer.sampleBufferReceiver(
             adding: layer.sampleBufferRenderer
         )
@@ -145,7 +147,7 @@ private final class ReceiverFeed: PictureInPictureFeed {
              let .cancelledDueToError(error):
             // iOS interrupts the layer as the app changes state (-11847); it
             // takes a flush to accept frames again.
-            print("Kernarium: picture in picture layer flushed: \(error)")
+            print("\(logPrefix)picture in picture layer flushed: \(error)")
             receiver.flush()
             _ = receiver.enqueueImmediately(ready)
         default:
@@ -222,6 +224,30 @@ final class FrameMirror {
     }
 }
 
+/// What the window tells the policy that depends on it: the window is on
+/// screen, iOS would not show it, or the user closed it.
+@MainActor
+protocol PictureInPictureEvents: AnyObject {
+    /// The window is on screen. Returns whether the policy takes it: false
+    /// when the stay it was for has ended (iOS showed it after the policy gave
+    /// up waiting), and the window is closed.
+    @discardableResult
+    func pictureInPictureDidStart() -> Bool
+    func pictureInPictureDidFailToStart()
+    func pictureInPictureDidStop()
+}
+
+/// The window that keeps the guest alive in the background, as the policy
+/// sees it. The window reports its own edges to `events`.
+@MainActor
+protocol PictureInPictureWindow: AnyObject {
+    var events: (any PictureInPictureEvents)? { get set }
+    /// Whether iOS will show the window as the app leaves.
+    var canStart: Bool { get }
+    var isActive: Bool { get }
+    func stop()
+}
+
 /// The window that keeps the guest running in the background: iOS shows the
 /// guest's display in a floating Picture in Picture window and keeps the
 /// process scheduled for as long as the user leaves it open.
@@ -235,14 +261,23 @@ final class FrameMirror {
 /// rises once the window is up.
 @MainActor
 final class GuestPictureInPicture: NSObject, PictureInPictureWindow {
-    static let shared = GuestPictureInPicture()
+    /// What the application decides about its window.
+    nonisolated struct Configuration: Sendable {
+        /// Starts each line the window prints.
+        let logPrefix: String
+        /// Whether the window's playback audio session mixes with other
+        /// audio. Only a session that does not can make the application the
+        /// Now Playing app.
+        let mixesWithOthers: Bool
+    }
 
     /// The mirror's size and rate while the app is in front, and in the window.
     /// The window is small, and the picture is for glancing at.
     private static let standby = (width: UInt32(480), framesPerSecond: UInt32(2))
     private static let showing = (width: UInt32(800), framesPerSecond: UInt32(15))
 
-    weak var controller: BackgroundController?
+    nonisolated let configuration: Configuration
+    weak var events: (any PictureInPictureEvents)?
     /// Whether the running guest chose the window; the policy that reads it
     /// is installed with the observers.
     var wanted: () -> Bool = { false }
@@ -250,15 +285,43 @@ final class GuestPictureInPicture: NSObject, PictureInPictureWindow {
     let layer = AVSampleBufferDisplayLayer()
     private var feed: (any PictureInPictureFeed)?
     private var pictureInPicture: AVPictureInPictureController?
-    private lazy var mirror = FrameMirror { [weak self] buffer in self?.show(buffer) }
+    private let registerSink: FrameMirror.Register?
+    private lazy var mirror: FrameMirror = {
+        let deliver: @MainActor (CVPixelBuffer) -> Void = { [weak self] buffer in self?.show(buffer) }
+        if let registerSink { return FrameMirror(deliver: deliver, register: registerSink) }
+        return FrameMirror(deliver: deliver)
+    }()
+    /// What the system says of the window; a test says another.
+    var supported: () -> Bool
+    private let closeWindow: (AVPictureInPictureController) -> Void
     private var guestRunning = false
     private var starting = false
     private var format: CMVideoFormatDescription?
     private var formatSize = CMVideoDimensions(width: 0, height: 0)
     private var resignObserver: NSObjectProtocol?
     private var framesShown = 0
+    /// Whose callbacks are heard. A callback of the controller reaches the main
+    /// actor after the work that made it: the guest may have ended, and a
+    /// controller may have been made for the next. The run counts each change
+    /// of the guest's running, and the controller's number is the one in use;
+    /// a callback carries both from the delegate made for its controller
+    /// (`ControllerCallbacks`), and what belongs to another run is dropped.
+    private(set) var run = 0
+    private var controllerNumber = 0
+    private(set) var currentController: Int?
+    private var callbacks: ControllerCallbacks?
 
-    private override init() {
+    /// The unit tests give the window a system and a runtime of their own.
+    init(
+        configuration: Configuration,
+        supported: @escaping () -> Bool = { AVPictureInPictureController.isPictureInPictureSupported() },
+        register: FrameMirror.Register? = nil,
+        closeWindow: @escaping (AVPictureInPictureController) -> Void = { $0.stopPictureInPicture() }
+    ) {
+        self.configuration = configuration
+        self.supported = supported
+        self.closeWindow = closeWindow
+        registerSink = register
         super.init()
         layer.videoGravity = .resizeAspect
         layer.backgroundColor = UIColor.black.cgColor
@@ -286,13 +349,14 @@ final class GuestPictureInPicture: NSObject, PictureInPictureWindow {
     /// The guest started or ended. The mirror exists only for a run.
     func guestRunningChanged(_ running: Bool) {
         guestRunning = running
+        run += 1
         refresh()
     }
 
     /// Re-evaluates whether the window is wanted: the guest's choice can change
     /// while it runs, and so can what the runtime is able to do.
     func refresh() {
-        if guestRunning, wanted(), Self.isSupported {
+        if guestRunning, wanted(), supported() {
             prepareController()
             arm(rate: isActive ? Self.showing : Self.standby)
         } else {
@@ -305,7 +369,10 @@ final class GuestPictureInPicture: NSObject, PictureInPictureWindow {
         configureAudioSession()
         if feed == nil {
             if #available(iOS 27.0, *) {
-                feed = ReceiverFeed(layer: layer)
+                feed = ReceiverFeed(
+                    layer: layer,
+                    logPrefix: configuration.logPrefix
+                )
             } else {
                 feed = RendererFeed(layer: layer)
             }
@@ -318,17 +385,21 @@ final class GuestPictureInPicture: NSObject, PictureInPictureWindow {
         let created = AVPictureInPictureController(contentSource: source)
         created.canStartPictureInPictureAutomaticallyFromInline = true
         created.requiresLinearPlayback = true
-        created.delegate = self
+        controllerNumber += 1
+        currentController = controllerNumber
+        let heard = ControllerCallbacks(window: self, run: run, controller: controllerNumber)
+        callbacks = heard
+        created.delegate = heard
         pictureInPicture = created
         resignObserver = NotificationCenter.default.addObserver(
             forName: UIApplication.willResignActiveNotification,
             object: nil,
             queue: .main
-        ) { _ in
+        ) { [weak self] _ in
             // Guest audio claims and drops the shared session on its own
             // terms; the window needs it to be ours as the app leaves.
             MainActor.assumeIsolated {
-                GuestPictureInPicture.shared.configureAudioSession()
+                self?.configureAudioSession()
             }
         }
     }
@@ -351,12 +422,12 @@ final class GuestPictureInPicture: NSObject, PictureInPictureWindow {
                 try session.setCategory(
                     .playback,
                     mode: .moviePlayback,
-                    options: [.mixWithOthers]
+                    options: configuration.mixesWithOthers ? [.mixWithOthers] : []
                 )
             }
             try session.setActive(true)
         } catch {
-            print("Kernarium: picture in picture audio session failed: \(error)")
+            print("\(configuration.logPrefix)picture in picture audio session failed: \(error)")
         }
     }
 
@@ -365,11 +436,11 @@ final class GuestPictureInPicture: NSObject, PictureInPictureWindow {
         let result = mirror.arm(width: rate.width, framesPerSecond: rate.framesPerSecond)
         if result == 0 {
             print(
-                "Kernarium: picture in picture mirror \(rate.width) px, " +
-                    "\(rate.framesPerSecond) fps"
+                "\(configuration.logPrefix)picture in picture mirror " +
+                    "\(rate.width) px, \(rate.framesPerSecond) fps"
             )
         } else {
-            print("Kernarium: picture in picture frame sink refused (\(result))")
+            print("\(configuration.logPrefix)picture in picture frame sink refused (\(result))")
         }
     }
 
@@ -386,6 +457,7 @@ final class GuestPictureInPicture: NSObject, PictureInPictureWindow {
         }
         if isActive { stop() }
         pictureInPicture = nil
+        currentController = nil
         starting = false
     }
 
@@ -426,8 +498,9 @@ final class GuestPictureInPicture: NSObject, PictureInPictureWindow {
         framesShown += 1
         if framesShown % 150 == 1 {
             print(
-                "Kernarium: picture in picture frames \(framesShown) " +
-                    "(\(size.width)x\(size.height), active \(isActive))"
+                "\(configuration.logPrefix)picture in picture frames " +
+                    "\(framesShown) (\(size.width)x\(size.height), " +
+                    "active \(isActive))"
             )
         }
     }
@@ -468,53 +541,64 @@ extension GuestPictureInPicture:
     }
 }
 
-extension GuestPictureInPicture: AVPictureInPictureControllerDelegate {
-    nonisolated func pictureInPictureControllerWillStartPictureInPicture(
+/// What one controller's delegate tells the window. It is made with the
+/// controller and carries the run and the controller it was made for, so that
+/// work that reaches the main actor after the controller was let go of, or
+/// after the guest it was made for ended, is told apart from the window that
+/// stands.
+private final class ControllerCallbacks: NSObject, AVPictureInPictureControllerDelegate {
+    private weak var window: GuestPictureInPicture?
+    private let run: Int
+    private let controller: Int
+    private let logPrefix: String
+
+    @MainActor
+    init(window: GuestPictureInPicture, run: Int, controller: Int) {
+        self.window = window
+        self.run = run
+        self.controller = controller
+        logPrefix = window.configuration.logPrefix
+    }
+
+    func pictureInPictureControllerWillStartPictureInPicture(
         _ pictureInPictureController: AVPictureInPictureController
     ) {
-        print("Kernarium: picture in picture will start")
-        Task { @MainActor in
-            GuestPictureInPicture.shared.starting = true
+        print("\(logPrefix)picture in picture will start")
+        Task { @MainActor [window, run, controller] in
+            window?.willStart(run: run, controller: controller)
         }
     }
 
-    nonisolated func pictureInPictureControllerDidStartPictureInPicture(
+    func pictureInPictureControllerDidStartPictureInPicture(
         _ pictureInPictureController: AVPictureInPictureController
     ) {
-        print("Kernarium: picture in picture started")
-        Task { @MainActor in
-            let window = GuestPictureInPicture.shared
-            window.starting = false
-            window.arm(rate: Self.showing)
-            window.controller?.pictureInPictureDidStart()
+        print("\(logPrefix)picture in picture started")
+        nonisolated(unsafe) let started = pictureInPictureController
+        Task { @MainActor [window, run, controller] in
+            window?.didStart(started, run: run, controller: controller)
         }
     }
 
-    nonisolated func pictureInPictureController(
+    func pictureInPictureController(
         _ pictureInPictureController: AVPictureInPictureController,
         failedToStartPictureInPictureWithError error: any Error
     ) {
-        print("Kernarium: picture in picture failed to start: \(error)")
-        Task { @MainActor in
-            let window = GuestPictureInPicture.shared
-            window.starting = false
-            window.controller?.pictureInPictureDidFailToStart()
+        print("\(logPrefix)picture in picture failed to start: \(error)")
+        Task { @MainActor [window, run, controller] in
+            window?.didFailToStart(run: run, controller: controller)
         }
     }
 
-    nonisolated func pictureInPictureControllerDidStopPictureInPicture(
+    func pictureInPictureControllerDidStopPictureInPicture(
         _ pictureInPictureController: AVPictureInPictureController
     ) {
-        print("Kernarium: picture in picture stopped")
-        Task { @MainActor in
-            let window = GuestPictureInPicture.shared
-            window.starting = false
-            window.arm(rate: Self.standby)
-            window.controller?.pictureInPictureDidStop()
+        print("\(logPrefix)picture in picture stopped")
+        Task { @MainActor [window, run, controller] in
+            window?.didStop(run: run, controller: controller)
         }
     }
 
-    nonisolated func pictureInPictureController(
+    func pictureInPictureController(
         _ pictureInPictureController: AVPictureInPictureController,
         restoreUserInterfaceForPictureInPictureStopWithCompletionHandler
             completionHandler: @escaping @Sendable (Bool) -> Void
@@ -525,11 +609,66 @@ extension GuestPictureInPicture: AVPictureInPictureControllerDelegate {
     }
 }
 
+/// What a controller's callbacks do, once they are on the main actor. A
+/// callback of an earlier run is dropped whole: the guest it was for is gone,
+/// and the window of the guest that runs now is none of its business. A
+/// callback of a controller this run let go of changes nothing of the window
+/// that stands, and a start is closed; a stop is still the policy's to hear
+/// while no later controller has been made (the window it kept was closed
+/// under it), and is not once another controller has replaced it.
+extension GuestPictureInPicture {
+    func willStart(run: Int, controller: Int) {
+        guard run == self.run, controller == currentController else { return }
+        starting = true
+    }
+
+    func didStart(_ shown: AVPictureInPictureController, run: Int, controller: Int) {
+        // A window of a guest that is gone, or of a controller that was let go
+        // of, shows nothing that runs.
+        guard run == self.run, controller == currentController else {
+            closeWindow(shown)
+            return
+        }
+        starting = false
+        // iOS showed the window after the policy gave up waiting for it: the
+        // guest is paused, and the window would show a frozen picture.
+        guard events?.pictureInPictureDidStart() ?? true else {
+            closeWindow(shown)
+            return
+        }
+        arm(rate: Self.showing)
+    }
+
+    func didFailToStart(run: Int, controller: Int) {
+        guard run == self.run, controller == currentController else { return }
+        starting = false
+        events?.pictureInPictureDidFailToStart()
+    }
+
+    func didStop(run: Int, controller: Int) {
+        guard run == self.run else { return }
+        // A stop of a controller that another has replaced is the end of a
+        // window the policy is no longer waiting on: the policy's window is the
+        // newest controller's, and that one has yet to start or stop.
+        guard controller == controllerNumber else { return }
+        if controller == currentController {
+            starting = false
+            // The mirror goes back to the slow trickle only for a guest that
+            // still runs and still wants the window: after the run's end the
+            // sink is not registered again.
+            if guestRunning, wanted() { arm(rate: Self.standby) }
+        }
+        events?.pictureInPictureDidStop()
+    }
+}
+
 /// Holds the window's layer in the view hierarchy, behind the guest's display:
 /// iOS starts the window on its own only for a layer that is on screen.
 struct GuestPictureInPictureAnchor: UIViewRepresentable {
+    let window: GuestPictureInPicture
+
     func makeUIView(context: Context) -> GuestPictureInPictureAnchorView {
-        GuestPictureInPictureAnchorView(layer: GuestPictureInPicture.shared.layer)
+        GuestPictureInPictureAnchorView(layer: window.layer)
     }
 
     func updateUIView(_ view: GuestPictureInPictureAnchorView, context: Context) {}

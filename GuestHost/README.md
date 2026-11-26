@@ -184,6 +184,10 @@ Kernarium passes none.
 - The applications build with the same Swift settings (Swift 5 language mode,
   main-actor default isolation, approachable concurrency), because these
   sources rely on them.
-- Background running, picture in picture and the console are Kernarium's, and
-  stay in `Kernarium/Kernarium/`.
+- The Picture in Picture window (`GuestPictureInPicture`) is here; each
+  application gives it its log prefix, whether its audio session mixes, and the
+  policy it reports to. The window hears a controller's callbacks only for the
+  run and the controller they were made for, and closes a window its policy does
+  not take. The background policy and the console are Kernarium's, and stay in
+  `Kernarium/Kernarium/`.
 - A change here is a change to both applications: build and test both.

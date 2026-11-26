@@ -7,9 +7,11 @@ import UIKit
 @testable import Andarium
 
 /// The runtime's media passthrough is gated on the image: on one that cannot
-/// pass Android's media through nothing of it exists (no reader, no observer,
-/// no card, no commands), whatever the person chose; on one that can, a run
-/// makes them and the run's end takes them away.
+/// pass Android's media through nothing of it exists (no reader, no output
+/// observer, no card, no commands), whatever the person chose; on one that can,
+/// a run makes them and the run's end takes them away. The observer of iOS's
+/// calls and route changes is not part of the passthrough: every run has it, so
+/// that a call pauses a guest kept for a window or a task on any image.
 @MainActor @Suite(.serialized)
 struct LiveMediaGateTests {
     private struct Rig {
@@ -57,10 +59,15 @@ struct LiveMediaGateTests {
         #expect(asked == 0)
         #expect(!rig.runtime.media.active)
         #expect(rig.runtime.media.channel == nil && rig.runtime.media.audio == nil)
-        #expect(rig.runtime.media.session == nil && rig.runtime.media.nowPlaying == nil)
-        // Nothing to take away either.
+        #expect(rig.runtime.media.nowPlaying == nil)
+        // The calls and the route are heard all the same, once for the run.
+        let heard = try #require(rig.runtime.media.session)
+        rig.runtime.beginMedia()
+        #expect(rig.runtime.media.session === heard)
+        // Nothing of the passthrough to take away; the observer goes with the run.
         rig.runtime.endMedia()
         #expect(!rig.runtime.media.active)
+        #expect(rig.runtime.media.session == nil)
     }
 
     @Test func anImageThatPassesMediaThroughMakesTheReaderTheObserversAndTheCard() throws {
@@ -87,8 +94,8 @@ struct LiveMediaGateTests {
         #expect(rig.runtime.effectiveBackgroundMode == .pause)
     }
 
-    @Test func aModeThatDoesNotWorkYetIsInForceAsPause() throws {
-        let rig = try rig(background: .keepRunning)
+    @Test func aModeTheDeviceDoesNotOfferIsInForceAsPause() throws {
+        let rig = try rig(background: .pictureInPicture)
         rig.model.mediaPassthroughOffered = true
         #expect(rig.runtime.effectiveBackgroundMode == .pause)
     }

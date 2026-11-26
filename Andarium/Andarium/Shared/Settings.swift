@@ -9,9 +9,11 @@ import UniformTypeIdentifiers
 /// the guest, which keeps running behind it: install an app from Files and
 /// browse the guest's files (the first sections, where the side keys' tip
 /// points), watch the stats, set how far the closed side keys fade when left
-/// alone, connect a computer with adb, make a bug report
-/// and, last, turn Android's screen reader (TalkBack) on and off. An operation on the guest dismisses
-/// Settings and shows the full-screen progress, and then how it ended.
+/// alone, connect a computer with adb, make a bug report,
+/// turn Android's screen reader (TalkBack) on and off and, last, choose what
+/// Android does when they leave (its own Background section). An operation on
+/// the guest dismisses Settings and shows the full-screen progress, and then how
+/// it ended.
 struct SessionSettingsSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
@@ -50,6 +52,7 @@ struct SessionSettingsSheet: View {
                     }
                     if normalSession, model.capabilities.bugReport { diagnostics }
                     if normalSession, model.capabilities.screenReader { accessibility(session) }
+                    background
                 }
                 .task {
                     guard let target = model.sessionPreset.settingsScroll else { return }
@@ -179,6 +182,27 @@ struct SessionSettingsSheet: View {
         return model.capabilities.offersApkInstall(in: mode)
     }
 
+    // MARK: Background
+
+    /// Home's "When you leave", the same row with the same choices and notes,
+    /// so the choice can change while Android runs: the leave after reads it
+    /// (`AppModel.setBackgroundMode`). A section of its own, under the title
+    /// Home's has, below the others, drawn where Home's is (there is a choice).
+    @ViewBuilder
+    private var background: some View {
+        if normalSession, let guest = model.guest, model.backgroundOffer.isChoice {
+            let inForce = model.backgroundOffer.effective(guest.background)
+            Section {
+                BackgroundModeRow(inForce: inForce, padded: false, identifier: "settings-background-menu")
+            } header: {
+                Text(BackgroundWords.sectionTitle)
+            } footer: {
+                Text(BackgroundWords.note(inForce))
+            }
+            .id("background")
+        }
+    }
+
     // MARK: Accessibility
 
     /// TalkBack, Android's screen reader, and Android's own Accessibility
@@ -238,7 +262,7 @@ struct SessionSettingsSheet: View {
         } header: {
             Text(ScreenReaderWords.section)
         } footer: {
-            Text(unavailable ? ScreenReaderWords.footerUnavailable : ScreenReaderWords.footer(session.keysEdge))
+            Text(unavailable ? ScreenReaderWords.footerUnavailable : ScreenReaderWords.footer)
         }
         .id("accessibility")
     }

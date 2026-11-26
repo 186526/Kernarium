@@ -84,8 +84,8 @@ extension LiveRuntime {
     /// The mode in force: the person's choice where it works on this image,
     /// Pause where it does not.
     var effectiveBackgroundMode: BackgroundMode {
-        let offer = BackgroundModeOffer(mediaPassthrough: model?.mediaPassthroughOffered == true)
-        return offer.effective(model?.guest?.background ?? .default)
+        guard let model else { return .pause }
+        return model.backgroundOffer.effective(model.guest?.background ?? .default)
     }
 
     /// What the run is doing, for the rule's first condition.
@@ -98,10 +98,12 @@ extension LiveRuntime {
     // MARK: A run
 
     /// A guest starts. On an image that passes media through, the output's
-    /// events, iOS's interruptions and the media channel begin with it; on
-    /// every other image nothing of this exists, and the guest pauses at the
-    /// edge as it always has.
+    /// events and the media channel begin with it; on every other image nothing
+    /// of those exists, and the guest pauses at the edge as it always has
+    /// unless a window keeps it. iOS's interruptions and route
+    /// changes are observed on every image (`beginSessionObserver`).
     func beginMedia() {
+        beginSessionObserver()
         guard let model, model.mediaPassthroughOffered, !media.active,
               let source = makeMediaSource(operations)
         else { return }
@@ -125,6 +127,13 @@ extension LiveRuntime {
         let audio = AudioActivityBridge(tell: heard)
         media.audio = audio
         audio.install()
+    }
+
+    /// iOS's interruptions and route changes reach the policy on every image,
+    /// whether or not it has a reader: a call pauses a guest kept for a window
+    /// whatever the guest says of its media.
+    private func beginSessionObserver() {
+        guard media.session == nil else { return }
         let session = AudioSessionObserver { [weak self] event in self?.pause.audioEvent(event) }
         media.session = session
         session.start()
@@ -132,14 +141,14 @@ extension LiveRuntime {
 
     /// The run ended: what it showed goes, and what it held.
     func endMedia() {
+        media.session?.stop()
+        media.session = nil
         guard media.active else { return }
         media.active = false
         // Work still waiting on the runtime's queue was asked for this run.
         pauseEffects.owner.advance()
         media.audio?.uninstall()
         media.audio = nil
-        media.session?.stop()
-        media.session = nil
         media.channel?.reset()
         media.channel = nil
         media.effects?.dispatch = { _, _ in }
@@ -198,9 +207,9 @@ extension LiveRuntime {
     private func updateMediaSync() {
         let owner = pauseEffects.owner
         media.minute.update(
-            kept: pause.phase == .media, run: owner.current, owns: { owner.owns($0) },
+            kept: pause.keepsGuestRunning, run: owner.current, owns: { owner.owns($0) },
             tick: { [weak self] in
-                guard let self, pause.phase == .media else { return }
+                guard let self, pause.keepsGuestRunning else { return }
                 pauseEffects.syncGuest(reason: "media")
             })
     }
@@ -208,7 +217,7 @@ extension LiveRuntime {
     /// iOS is short of memory: a guest kept behind its screen has what it
     /// wrote on disk before iOS ends the application.
     func memoryWarning() {
-        guard pause.phase == .media else { return }
+        guard pause.keepsGuestRunning else { return }
         pauseEffects.syncGuest(reason: "memory warning")
     }
 }
