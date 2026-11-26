@@ -55,6 +55,12 @@ archive, and no other build is checked. The application must:
     silent audio output a test run asks for (KERNARIUM_AUDIO_OUTPUT): the name
     is in the code of no executable or embedded framework of an archive, which
     holds the device's slices alone.
+  - carry nothing of Bluetooth while the feature does not ship (BLUETOOTH_SHIPS
+    below): no NSBluetoothAlwaysUsageDescription or
+    NSBluetoothPeripheralUsageDescription in Info.plist, and no load command of
+    an executable or embedded framework, strong or weak, for CoreBluetooth. The
+    Debug build has both; a Release archive that has either asks iOS for a
+    permission nobody can grant a use for.
 
 Every slice of a universal binary (either layout) is read with its own guest
 sections. A binary this check does not read is refused by name: a static
@@ -77,6 +83,15 @@ import re
 import struct
 import sys
 from pathlib import Path
+
+# Whether Bluetooth for the guest ships in the archive being checked. It does
+# not yet: the radio is compiled into Debug builds only (ANDARIUM_BLUETOOTH,
+# Andarium/Config/Andarium.xcconfig), and the change that ships it sets this.
+BLUETOOTH_SHIPS = False
+
+# The Info.plist keys that ask iOS for Bluetooth, and the framework that is it.
+BLUETOOTH_USAGE_KEYS = ("NSBluetoothAlwaysUsageDescription", "NSBluetoothPeripheralUsageDescription")
+CORE_BLUETOOTH = "CoreBluetooth.framework"
 
 # The Info.plist key the build writes the handle to
 # (Andarium/Config/Andarium.xcconfig).
@@ -325,6 +340,13 @@ class UnsupportedContainer(Exception):
     """A binary this check cannot read as a whole, with what it is."""
 
 
+def bluetooth_problems(info: dict) -> list[str]:
+    """The Bluetooth usage descriptions an Info.plist carries while Bluetooth does not ship."""
+    if BLUETOOTH_SHIPS:
+        return []
+    return [f"has {key}, but Bluetooth does not ship in this archive" for key in BLUETOOTH_USAGE_KEYS if key in info]
+
+
 def mach_o_slices(data: bytes) -> tuple[int, list[int]] | None:
     """The offset of the slice that is checked as the code (the only one of a
     thin file, the first arm64 one of a universal file) and the offset of every
@@ -524,6 +546,19 @@ def test_support_links(path: Path) -> list[str]:
     return found
 
 
+def bluetooth_links(path: Path) -> list[str]:
+    """Whether one Mach-O file loads CoreBluetooth (a strong or a weak load command) while Bluetooth does not ship."""
+    if BLUETOOTH_SHIPS:
+        return []
+    code = host_code(path)
+    if code is None:
+        return []
+    data, base = code
+    return [
+        f"loads {name}, but Bluetooth does not ship in this archive"
+        for name in loaded_libraries(data, base) if CORE_BLUETOOTH in name.split("/")]
+
+
 def names_in_host_code(path: Path, names: tuple[bytes, ...]) -> list[bytes] | None:
     """Which of `names` the host code of one Mach-O file carries (the guest's
     sections of every slice, and a debug map's paths, are not host code); None
@@ -595,7 +630,9 @@ def main() -> int:
         emit(f"{app}: has no readable Info.plist", error=True)
         return 1
 
-    problems = [f"{app.name}: {problem}" for problem in follow_x_problems(info) + feedback_problems(info) + update_problems(info)]
+    problems = [
+        f"{app.name}: {problem}"
+        for problem in follow_x_problems(info) + feedback_problems(info) + update_problems(info) + bluetooth_problems(info)]
     for binary in executables(app):
         name = binary.relative_to(app)
         try:
@@ -604,6 +641,7 @@ def main() -> int:
                 f"{name}: {trace}" for trace in build_host_traces(binary, debug_map=binary.parent != app))
             problems.extend(f"{name}: {link}" for link in test_support_links(binary))
             problems.extend(f"{name}: {setting}" for setting in simulator_only_settings(binary))
+            problems.extend(f"{name}: {link}" for link in bluetooth_links(binary))
         except UnsupportedContainer as error:
             problems.append(f"{name}: is {error}, which this check does not read")
         except (OSError, struct.error) as error:

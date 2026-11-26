@@ -10,7 +10,9 @@ frameworks link small libraries with the iPhone SDK's compiler: what the build
 host leaves in them (a linker debug map, a home, volume or temporary path), a
 guest section that carries such paths on purpose, the test bundles and
 frameworks that run tests, a linked test-support library, and the name of a
-setting that only the Simulator's runtimes read.
+setting that only the Simulator's runtimes read, and a load command for
+CoreBluetooth together with the Bluetooth usage keys while the feature does not
+ship.
 """
 
 from __future__ import annotations
@@ -538,6 +540,77 @@ class SimulatorOnlySettings(Libraries):
         carrier = self.build("carrier-setting", CLEAN, "-Wl,-sectcreate,__TEXT,__uml_elf," + str(guest))
         self.assertIn(b"KERNARIUM_AUDIO_OUTPUT", carrier.read_bytes())
         self.passes(self.bundle(self.build("clean", CLEAN), framework=carrier))
+
+
+class BluetoothArchive(Libraries):
+    """An archive carries nothing of Bluetooth while the feature does not ship: not the usage keys,
+    not a load command for CoreBluetooth in the executable or a framework, strong or weak."""
+
+    CORE_BLUETOOTH = "/System/Library/Frameworks/CoreBluetooth.framework/CoreBluetooth"
+
+    @classmethod
+    def build_weakly_loading(cls, name: str, stub: Path) -> Path:
+        """A library that links `stub` weakly, as a framework of an optional feature does."""
+        output = cls.libraries / f"lib{name}.dylib"
+        if not output.exists():
+            (cls.libraries / f"{name}.c").write_text(CLEAN, encoding="utf-8")
+            tool([*SDK, "-dynamiclib", str(cls.libraries / f"{name}.c"), f"-Wl,-weak_library,{stub}", "-o", str(output),
+                  f"-Wl,-install_name,@rpath/{output.name}"])
+        return output
+
+    def test_a_bundle_with_neither_usage_key_passes(self) -> None:
+        self.passes(self.app())
+
+    def test_each_usage_key_is_refused_by_name(self) -> None:
+        for key in ("NSBluetoothAlwaysUsageDescription", "NSBluetoothPeripheralUsageDescription"):
+            with self.subTest(key):
+                self.refuses(self.app(**{key: "Any text"}), key)
+
+    def test_a_load_command_for_core_bluetooth_is_refused_in_the_executable_and_in_a_framework(self) -> None:
+        loading = self.build_loading("loading-core-bluetooth", self.stub("core-bluetooth", self.CORE_BLUETOOTH))
+        self.assertIn(self.CORE_BLUETOOTH.encode(), loading.read_bytes())
+        clean = self.build("clean", CLEAN)
+        self.refuses(self.bundle(loading), f"Andarium: loads {self.CORE_BLUETOOTH}")
+        self.refuses(self.bundle(clean, framework=loading), f"Runtime.framework/Runtime: loads {self.CORE_BLUETOOTH}")
+
+    def test_a_weak_load_command_for_core_bluetooth_is_refused_too(self) -> None:
+        weak = self.build_weakly_loading("weak-core-bluetooth", self.stub("core-bluetooth", self.CORE_BLUETOOTH))
+        listing = subprocess.run(["xcrun", "otool", "-l", str(weak)], check=True, stdin=subprocess.DEVNULL,
+                                 capture_output=True, text=True, timeout=120).stdout
+        self.assertIn("LC_LOAD_WEAK_DYLIB", listing)
+        clean = self.build("clean", CLEAN)
+        self.refuses(self.bundle(weak), f"Andarium: loads {self.CORE_BLUETOOTH}")
+        self.refuses(self.bundle(clean, framework=weak), f"Runtime.framework/Runtime: loads {self.CORE_BLUETOOTH}")
+
+    def test_another_framework_of_a_like_name_passes(self) -> None:
+        like = self.stub("like-core-bluetooth", "@rpath/NotCoreBluetooth.framework/NotCoreBluetooth")
+        self.passes(self.bundle(self.build_loading("loading-like", like), framework=self.build("clean", CLEAN)))
+
+    def test_the_message_names_the_framework_and_the_key(self) -> None:
+        loading = self.build_loading("loading-core-bluetooth", self.stub("core-bluetooth", self.CORE_BLUETOOTH))
+        app = self.bundle(loading)
+        (app / "Info.plist").write_bytes(plistlib.dumps({
+            "CFBundleIdentifier": "org.example.Fixture", "CFBundleExecutable": "Andarium",
+            "NSBluetoothAlwaysUsageDescription": "Any text"}))
+        done = run(app)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("CoreBluetooth", done.stderr)
+        self.assertIn("NSBluetoothAlwaysUsageDescription", done.stderr)
+
+    def test_the_script_passes_both_once_the_feature_ships(self) -> None:
+        # The constant is the one place the change that ships Bluetooth flips.
+        text = SCRIPT.read_text(encoding="utf-8")
+        self.assertIn("BLUETOOTH_SHIPS = False\n", text)
+        shipping = self.root / "check-release-archive-shipping.py"
+        shipping.write_text(text.replace("BLUETOOTH_SHIPS = False\n", "BLUETOOTH_SHIPS = True\n"), encoding="utf-8")
+        loading = self.build_loading("loading-core-bluetooth", self.stub("core-bluetooth", self.CORE_BLUETOOTH))
+        weak = self.build_weakly_loading("weak-core-bluetooth", self.stub("core-bluetooth", self.CORE_BLUETOOTH))
+        clean = self.build("clean", CLEAN)
+        for app in (self.app(NSBluetoothAlwaysUsageDescription="Any text", NSBluetoothPeripheralUsageDescription="Any text"),
+                    self.bundle(loading), self.bundle(clean, framework=weak)):
+            done = subprocess.run([sys.executable, "-B", str(shipping), str(app)], check=False, stdin=subprocess.DEVNULL,
+                                  capture_output=True, text=True, timeout=120)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
 
 class UniversalBinaries(Libraries):
