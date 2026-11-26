@@ -112,6 +112,13 @@ public:
         return arms_;
     }
 
+    /* When the device ran each submission. */
+    [[nodiscard]] std::vector<Clock::time_point> submitTimes() const
+    {
+        const std::lock_guard lock {logMutex_};
+        return submitTimes_;
+    }
+
     /* The fences retire, once, from now on. */
     void retireFences() { retired_.store(true, std::memory_order_release); }
 
@@ -196,6 +203,10 @@ public:
     }
     [[nodiscard]] int submit(std::uint32_t, std::span<const std::uint8_t>) noexcept override
     {
+        {
+            const std::lock_guard lock {logMutex_};
+            submitTimes_.push_back(Clock::now());
+        }
         const auto delay = submitDelay_.load(std::memory_order_acquire);
         if (delay > 0)
             std::this_thread::sleep_for(std::chrono::microseconds {delay});
@@ -365,6 +376,7 @@ private:
     Clock::time_point lastFenceCreated_;
     std::vector<Poll> polls_;
     std::vector<Arm> arms_;
+    std::vector<Clock::time_point> submitTimes_;
     std::vector<std::uint32_t> retiredContexts_;
     std::map<std::uint32_t, unsigned> busyReads_;
     std::function<void(std::size_t)> armHook_;
