@@ -184,7 +184,7 @@ final class RootUITests: XCTestCase {
         let app = launch("home-root-notice-turned-off")
         let title = app.staticTexts["Root turned off"].firstMatch
         XCTAssertTrue(title.waitForExistence(timeout: 20), "no card")
-        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'turn it on again under Root'")).firstMatch.exists)
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'Turn it on again under Root'")).firstMatch.exists)
         app.buttons["Dismiss"].firstMatch.tap()
         XCTAssertTrue(title.waitForNonExistence(timeout: 5))
     }

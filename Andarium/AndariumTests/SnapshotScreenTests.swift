@@ -166,7 +166,7 @@ struct SnapshotWordsTests {
         let created = Date(timeIntervalSince1970: 1_794_000_000)
         let date = SnapshotWords.taken(created)
         #expect(SnapshotWords.restoredText(RestoredSnapshotNotice(name: "Before r20", created: created, updatesTo: "r20"))
-            == "The virtual machine\u{2019}s data is back to \u{201C}Before r20\u{201D} from \(date). The next start updates it to r20.")
+            == "The data is back to \u{201C}Before r20\u{201D} from \(date). The next start updates it to r20.")
         #expect(SnapshotWords.restoredText(RestoredSnapshotNotice(name: "", created: created))
             == "The data is back to the snapshot from \(date).")
         let failure = SnapshotFailure(POSIXError(.ENOSPC))
@@ -177,8 +177,8 @@ struct SnapshotWordsTests {
         let older = SnapshotSample.item("Before r20", release: "20261108-los24-r18")
         // The snapshot is known and whole: Starting finishes it, and nothing says the data is back.
         let known = SnapshotWords.unfinishedText(.named, item: older, failure: nil)
-        #expect(known == "Andarium could not finish restoring \u{201C}Before r20\u{201D} from \(SnapshotWords.taken(older.created)). "
-            + "Starting finishes it. The next start updates it to r20.")
+        #expect(known == "Starting finishes restoring \u{201C}Before r20\u{201D} from \(SnapshotWords.taken(older.created)). "
+            + "The next start updates it to r20.")
         #expect(!known.contains("is back"))
         let unnamed = SnapshotSample.item("")
         #expect(SnapshotWords.unfinishedText(.named, item: unnamed, failure: nil)

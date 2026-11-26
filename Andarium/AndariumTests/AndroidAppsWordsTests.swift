@@ -138,16 +138,16 @@ struct AndroidAppsWordsTests {
         }
     }
 
-    @Test func eachFailureHasItsOwnWordsAndOnlyTheRetriableOnesTalkOfTryingAgain() {
+    @Test func eachFailureHasItsOwnWordsAndOnlyTheRetriableOnesOfferAnotherTryAsItIs() {
         let failures: [AppOpenFailure] = [.notInAndroid, .tookTooLong, .recovery, .setupUnfinished, .toolMissing]
         let titles = failures.map { AndroidAppsWords.banner($0, app: "Comet Hop").title }
         #expect(Set(titles).count == failures.count, "\(titles)")
         #expect(AndroidAppsWords.banner(.notInAndroid, app: "Comet Hop").title == "\u{201C}Comet Hop\u{201D} isn\u{2019}t in Android")
         #expect(AndroidAppsWords.banner(.recovery, app: "Comet Hop").text.contains("Comet Hop"))
-        // An image without the tool is not helped by another try: the words do not offer one.
+        // An image without the tool is not helped by another try as it is: the words offer one only after an update.
         let missing = AndroidAppsWords.banner(.toolMissing, app: "Comet Hop")
         #expect(missing.title.contains("Comet Hop"))
-        #expect(!missing.text.localizedCaseInsensitiveContains("try again"))
+        #expect(missing.text.contains("Update Andarium and try again"))
         #expect(!AppOpenFailure.toolMissing.canRetry)
     }
 }

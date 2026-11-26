@@ -827,7 +827,8 @@ struct LegacyApkInstallAlertTests {
 
     @Test func theMessageNamesNoApiLevelWhateverTheAnswerSaid() {
         #expect(!LegacyInstallWords.message.contains("API level"))
-        #expect(!LegacyInstallWords.message.contains(where: \.isNumber))
+        let hasNumber = LegacyInstallWords.message.contains { $0.isNumber }
+        #expect(!hasNumber)
     }
 
     @Test(arguments: ["ja", "zh-Hans", "zh-Hant"])
