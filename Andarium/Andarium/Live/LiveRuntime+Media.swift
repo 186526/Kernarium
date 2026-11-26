@@ -113,6 +113,8 @@ extension LiveRuntime {
             handler: { [weak self] command, card in self?.pause.remoteCommand(command, for: card) })
         center.refresh = { [weak self] in self?.updateNowPlaying() }
         media.nowPlaying = center
+        // The pictures of the source, where it has any, for the card.
+        center.albumArt = source as? any AlbumArtLookup
         let channel = MediaChannel(source: source, pause: pause, timers: LivePauseTimers())
         media.channel = channel
         media.effects?.dispatch = { [weak channel] op, package in channel?.send(op, to: package) }
@@ -142,6 +144,7 @@ extension LiveRuntime {
         media.channel = nil
         media.effects?.dispatch = { _, _ in }
         media.nowPlaying?.clear()
+        media.nowPlaying?.albumArt = nil
         media.minute.stop()
         media.cardTimer?.cancel()
         media.cardTimer = nil

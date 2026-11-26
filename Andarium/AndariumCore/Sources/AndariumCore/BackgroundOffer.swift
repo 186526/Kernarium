@@ -9,10 +9,11 @@ import Foundation
 /// an image without the tool: it offers no passthrough at all, and its guest
 /// pauses as it always has.
 public enum MediaPassthrough {
-    /// The media bridge protocol versions this build's client speaks. None
-    /// until the client for the tool exists; the client adds its version here,
-    /// and the whole feature follows (`isOffered`, `BackgroundModeOffer`).
-    public static let clientVersions: ClosedRange<Int>? = nil
+    /// The media bridge protocol versions this build's client speaks
+    /// (`MediaBridgeClient`). An image whose tool speaks one of them is passed
+    /// through (`isOffered`, `BackgroundModeOffer`); an image whose tool speaks
+    /// another, and one without the tool, is not.
+    public static let clientVersions: ClosedRange<Int>? = MediaBridgeProtocol.versions
 
     /// Whether an image whose manifest records `imageBridge` is passed through
     /// by a client that speaks `clientVersions`.

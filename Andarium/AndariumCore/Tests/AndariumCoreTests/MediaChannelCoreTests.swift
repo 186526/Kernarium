@@ -143,6 +143,19 @@ struct MediaChannelCoreTests {
         #expect(schedule.readFinished(now: 101.2) == .none)
     }
 
+    @Test func aSourceThatSaysItChangedIsReadWhetherOrNotSoundPlaysOneReadAtATimeAndNotWithinTheGap() {
+        var schedule = MediaReadScheduler()
+        #expect(schedule.sourceChanged(now: 100) == .read)
+        // One more for what arrived meanwhile, after the gap, and no interval timer: no stream plays.
+        #expect(schedule.sourceChanged(now: 100.1) == .none)
+        let gap = wait(schedule.readFinished(now: 100.25))
+        #expect(gap != nil && abs(gap! - (MediaReadScheduler.minimumGap - 0.25)) < 1e-9)
+        #expect(schedule.timerFired(now: 101) == .read)
+        #expect(schedule.readFinished(now: 101.1) == .none)
+        // A change once the gap has passed is read at once.
+        #expect(schedule.sourceChanged(now: 105) == .read)
+    }
+
     @Test func aNewRunForgetsEverything() {
         var schedule = MediaReadScheduler()
         _ = schedule.audio(.outputStarted, now: 100)
