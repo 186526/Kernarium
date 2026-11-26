@@ -117,6 +117,26 @@ struct BluetoothSessionPolicyTests {
         #expect(rig.bridge.counters.radioStale == 0)
     }
 
+    @Test func anEdgeCarriesTheTimeItHappenedAtAndNotTheTimeItWasHeard() throws {
+        let rig = BridgeRig(gated: true)
+        let gate = try #require(rig.gate)
+        let (link, _) = linkAndPending(rig)
+        rig.scan(true)
+        _ = rig.takeEvents()
+        // The application left, and was suspended before the edge was heard: ten minutes later both edges are.
+        let left = rig.now
+        rig.now += 600 * second
+        gate.update(front: false, at: left)
+        gate.update(front: true, at: rig.now)
+        rig.settle()
+        #expect(BridgeRig.disconnections(rig.takeEvents()).map(\.0) == [link.handle])
+        #expect(gate.counters.longestAwayMilliseconds == 600_000)
+        // An edge heard out of order (an earlier reading after a later one) is no time away at all.
+        gate.update(front: false, at: rig.now)
+        gate.update(front: true, at: rig.now - second)
+        #expect(gate.counters.longestAwayMilliseconds == 600_000)
+    }
+
     @Test func aSuspendedApplicationThatReturnsAfterTenMinutesEndsTheLinksBeforeTheScanResumes() throws {
         let rig = BridgeRig(gated: true)
         let gate = try #require(rig.gate)
@@ -188,6 +208,57 @@ struct BluetoothSessionPolicyTests {
         rig.settle()
         #expect(rig.takeEvents().contains { $0.subevent == 0x02 })
         #expect(gate.counters.advertisementsDroppedAway == 2)
+    }
+
+    // MARK: The need for the radio
+
+    private func lazyGatedRig() -> (rig: BridgeRig, gate: BluetoothRadioGate) {
+        let rig = BridgeRig(radioPower: .unknown, radioOnNeed: .on, gated: true)
+        return (rig, rig.gate!)
+    }
+
+    @Test func aScanTheGuestStartsWhileAwayAsksForTheRadioAtTheReturn() {
+        let (rig, gate) = lazyGatedRig()
+        gate.update(front: false)
+        rig.scan(true)
+        rig.advance(milliseconds: 5_000)
+        // The system's power alert is raised by the manager's creation: not from the background.
+        #expect(rig.radio.neededCount == 0)
+        #expect(scanStarts(rig) == 0)
+        gate.update(front: true)
+        rig.settle()
+        #expect(rig.radio.neededCount == 1)
+        #expect(scanStarts(rig) == 1)
+    }
+
+    @Test func aConnectTheGuestMakesWhileAwayAsksForTheRadioAtTheReturnAndIsConnectedOnce() {
+        let (rig, gate) = lazyGatedRig()
+        let box = rig.add(ScriptedPeripheral.box(key: BridgeRig.key(1)))
+        gate.update(front: false)
+        connect(rig, box)
+        rig.advance(milliseconds: 5_000)
+        #expect(rig.radio.neededCount == 0)
+        #expect(calls(rig, box.key).isEmpty)
+        gate.update(front: true)
+        rig.settle()
+        #expect(rig.radio.neededCount == 1)
+        #expect(calls(rig, box.key) == [.connect(box.key)])
+    }
+
+    @Test func aNeedThatEndedWhileAwayIsDroppedAndSaidAgainWhenTheGuestWantsTheRadioInFront() {
+        let (rig, gate) = lazyGatedRig()
+        gate.update(front: false)
+        rig.scan(true)
+        rig.scan(false)
+        gate.update(front: true)
+        rig.settle()
+        #expect(rig.radio.neededCount == 0)
+        #expect(scanStarts(rig) == 0)
+        // The guest wants it now, in front: the bridge asks again.
+        rig.advance(milliseconds: 1_000)
+        rig.scan(true)
+        #expect(rig.radio.neededCount == 1)
+        #expect(scanStarts(rig) == 1)
     }
 
     // MARK: Scan starts

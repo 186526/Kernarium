@@ -58,7 +58,7 @@ final class BridgeRig {
             address: BridgeRig.localAddress, link: bridge, clock: { clock.now }, random: { Array(repeating: 7, count: $0) })
         bridge.events = controller
         if let gate {
-            gate.events = bridge
+            gate.attach(bridge)
             radio.events = gate
             if radioPower != .unknown { gate.radioPower(radioPower) }
         } else {

@@ -184,7 +184,7 @@ final class AttributionRig {
         controller = HciController(
             address: BridgeRig.localAddress, link: bridge, clock: { clock.now }, random: { Array(repeating: 7, count: $0) })
         bridge.events = controller
-        gate.events = bridge
+        gate.attach(bridge)
         radio.events = gate
         radio.powerOn()
         settle()

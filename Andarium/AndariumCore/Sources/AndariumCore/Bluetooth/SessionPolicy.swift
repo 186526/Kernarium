@@ -23,6 +23,7 @@ public struct BluetoothSessionPolicy: Equatable, Sendable {
         self.inFront = inFront
     }
 
+    /// `now` is the time of the edge: when the application left or came back, not when the edge was heard.
     public mutating func setFront(_ front: Bool, now: UInt64) -> Edge? {
         guard front != inFront else { return nil }
         inFront = front
@@ -31,7 +32,7 @@ public struct BluetoothSessionPolicy: Equatable, Sendable {
             linksEnded = false
             return .leftFront
         }
-        let away = awaySince.map { now &- $0 } ?? 0
+        let away = awaySince.map { now >= $0 ? now - $0 : 0 } ?? 0
         awaySince = nil
         linksEnded = false
         longestAway = max(longestAway, away)
@@ -91,6 +92,11 @@ public struct BluetoothGateCounters: Equatable, Sendable {
 /// - iOS Bluetooth that is off, resetting or unauthorized mid-run passes through as the radio's power. The gate never
 ///   reports `unknown` and never the same power twice in a row.
 ///
+/// - The application leaving the front and returning are edges with the time they happened at, which the owner reads
+///   where it learns of them (a queued edge can run long after it, in a suspended application). A need for the radio
+///   that the bridge says while the application is away is held until it returns, and passed on then only if the
+///   guest still wants something: the system's power alert is never raised from the background.
+///
 /// The owner calls every method on the radio's queue. It reports to the bridge from its own entries (`update`,
 /// `tick`), which are never inside a call of the bridge, and forwards the radio's events as they come.
 public final class BluetoothRadioGate: BluetoothRadio, BluetoothRadioEvents {
@@ -106,6 +112,13 @@ public final class BluetoothRadioGate: BluetoothRadio, BluetoothRadioEvents {
     public private(set) var reportedPower = RadioPower.unknown
     /// The links are ended by the 180 s rule: nothing but stops reaches the radio.
     public private(set) var ended = false
+
+    /// The bridge said the radio is needed while the application was away.
+    private var needHeldWhileAway = false
+    /// Whether the guest still wants something of the radio, and the bridge's means to say again that it needs the
+    /// radio (`attach` sets both).
+    private var stillWanted: (() -> Bool)?
+    private var needWithdrawn: (() -> Void)?
 
     /// What the bridge wants of the scan, and what the radio was told.
     private var wantsScan = false
@@ -130,9 +143,24 @@ public final class BluetoothRadioGate: BluetoothRadio, BluetoothRadioEvents {
 
     // MARK: The owner's entries
 
-    /// The application came to the front or left it.
-    public func update(front: Bool) {
-        guard let edge = policy.setFront(front, now: clock()) else { return }
+    /// Makes `bridge` the one the gate reports to and asks about the guest's wants.
+    public func attach(_ bridge: BluetoothBridge) {
+        events = bridge
+        stillWanted = { [weak bridge] in bridge?.wantsRadio ?? false }
+        needWithdrawn = { [weak bridge] in bridge?.radioNeedWithdrawn() }
+    }
+
+    /// Lets go of the bridge.
+    public func detach() {
+        events = nil
+        stillWanted = nil
+        needWithdrawn = nil
+    }
+
+    /// The application came to the front or left it, at `time` (the owner's reading of the clock when it learned of
+    /// the edge; the gate's own when none is given).
+    public func update(front: Bool, at time: UInt64? = nil) {
+        guard let edge = policy.setFront(front, now: time ?? clock()) else { return }
         switch edge {
         case .leftFront:
             counters.awayEdges += 1
@@ -150,6 +178,19 @@ public final class BluetoothRadioGate: BluetoothRadio, BluetoothRadioEvents {
             } else {
                 resumeScan()
             }
+            passOnHeldNeed()
+        }
+    }
+
+    /// The need the bridge said while the application was away: passed on if the guest still wants something, and
+    /// otherwise withdrawn, so that the bridge says it again when the guest wants something.
+    private func passOnHeldNeed() {
+        guard needHeldWhileAway else { return }
+        needHeldWhileAway = false
+        if stillWanted?() ?? true {
+            radio.radioNeeded()
+        } else {
+            needWithdrawn?()
         }
     }
 
@@ -260,6 +301,11 @@ public final class BluetoothRadioGate: BluetoothRadio, BluetoothRadioEvents {
     // MARK: BluetoothRadio (the bridge's calls)
 
     public func radioNeeded() {
+        // Away, the need waits for the return: the radio's manager (and the system's power alert) is made in front.
+        guard policy.inFront else {
+            needHeldWhileAway = true
+            return
+        }
         radio.radioNeeded()
     }
 

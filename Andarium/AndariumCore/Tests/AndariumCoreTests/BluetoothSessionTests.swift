@@ -469,6 +469,57 @@ struct BluetoothSessionTests {
         rig.end()
     }
 
+    // MARK: The application away
+
+    @Test func anApplicationSuspendedRightAfterLeavingEndsItsLinksAtTheReturnWhenTheQueueIsServedLate() throws {
+        let rig = SessionRig(listening: true)
+        let box = ScriptedPeripheral.box(key: BridgeRig.key(1))
+        rig.configure = { radio in
+            radio.powerOnNeed = .on
+            radio.add(box)
+        }
+        rig.update()
+        rig.startGuest()
+        rig.scan(true)
+        let handle = try #require(rig.connect(box.key))
+        rig.scan(false)
+        _ = rig.guest?.takeEvents()
+        // The application leaves and is suspended: its two calls are made at their own times, and the queue serves
+        // both ten minutes later.
+        rig.queue.suspend()
+        rig.session.update(enabled: true, running: true, booted: false, foreground: false)
+        rig.now += 600 * second
+        rig.session.update(enabled: true, running: true, booted: false, foreground: true)
+        rig.queue.resume()
+        rig.settle()
+        var events: [BluetoothEvent] = []
+        rig.pump(seconds: 10) {
+            rig.guest?.drain()
+            events += rig.guest?.takeEvents() ?? []
+            return !BridgeRig.disconnections(events).isEmpty
+        }
+        #expect(BridgeRig.disconnections(events).map(\.0) == [handle])
+        #expect(rig.snapshot().gate.linksEndedByAwayRule == 1)
+        #expect(rig.snapshot().gate.longestAwayMilliseconds == 600_000)
+        rig.end()
+    }
+
+    @Test func aBootThatBeginsWhileAwayAsksForTheRadioOnlyWhenTheApplicationReturns() throws {
+        let rig = SessionRig(listening: true)
+        rig.configure = { radio in radio.powerOnNeed = .on }
+        rig.update(foreground: false)
+        rig.startGuest()
+        rig.scan(true)
+        rig.run(seconds: 5, step: 250)
+        let radio = try #require(rig.allRadios.first)
+        #expect(radio.inner.neededCount == 0)
+        rig.update(foreground: true)
+        rig.run(seconds: 1, step: 100)
+        #expect(radio.inner.neededCount == 1)
+        #expect(rig.snapshot().iosPower == .on)
+        rig.end()
+    }
+
     // MARK: What the logs say
 
     @Test func logLinesCarryNoAddressSaltNameOrUuid() throws {

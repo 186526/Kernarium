@@ -127,6 +127,11 @@ public final class BluetoothSession: @unchecked Sendable {
     private var running = false
     private var booted = false
     private var foreground = false
+    /// When the application last changed between front and away, as the owner read the clock at the call; and the
+    /// latest such time of any call (the calls are ordered, their readings may not be).
+    private var foregroundSince: UInt64 = 0
+    private var lastCallAt: UInt64 = 0
+    private var foregroundKnown = false
     private var runActive = false
     private var boot: Boot?
     private var bootNumber = 0
@@ -183,17 +188,24 @@ public final class BluetoothSession: @unchecked Sendable {
     /// What is wanted now. `enabled` is the run's host-feature bit (fixed at the start), `running` a normal run of the
     /// guest, `booted` that Android reported boot completed in it, `foreground` that the application is in front.
     public func update(enabled: Bool, running: Bool, booted: Bool, foreground: Bool) {
+        // The time of the call is the time of the edge: the block below can run long after it, when the application
+        // was suspended right after leaving the front.
+        let submitted = clock()
         queue.async { [self] in
             self.enabled = enabled
             self.running = running
             self.booted = booted
+            let time = max(submitted, lastCallAt)
+            lastCallAt = time
+            if !foregroundKnown || foreground != self.foreground { foregroundSince = time }
+            foregroundKnown = true
             self.foreground = foreground
             if enabled && running {
                 if !runActive { beginRun() }
                 if boot == nil, canBeginBoot() { beginBoot() }
                 if let boot {
                     markBooted(boot)
-                    boot.gate.update(front: foreground)
+                    boot.gate.update(front: foreground, at: time)
                 }
             } else if runActive {
                 endRun()
@@ -297,7 +309,7 @@ public final class BluetoothSession: @unchecked Sendable {
             controller.onClose = nil
             radio.releaseRadio()
             radio.events = nil
-            gate.events = nil
+            gate.detach()
             bridge.events = nil
         }
     }
@@ -329,7 +341,7 @@ public final class BluetoothSession: @unchecked Sendable {
         let boot = Boot(number: bootNumber, radio: radio, gate: gate, bridge: bridge, controller: controller, now: now)
         bridgeBox.boot = boot
         bridge.events = controller
-        gate.events = bridge
+        gate.attach(bridge)
         radio.events = gate
         controller.onClose = { [weak boot] reason in boot?.endRequest = .violation(reason) }
         radio.activity = { [weak self, weak boot] in
@@ -339,7 +351,7 @@ public final class BluetoothSession: @unchecked Sendable {
         self.boot = boot
         totals.boot = bootNumber
         publishDirty = true
-        if !foreground { gate.update(front: false) }
+        if !foreground { gate.update(front: false, at: foregroundSince) }
         markBooted(boot)
         startAttemptIfDue(boot)
     }
