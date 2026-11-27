@@ -61,21 +61,16 @@ struct JitLaunchPolicyTests {
             JitLaunchPolicy.launch(in: ["ANDARIUM_JIT": "1", "KERNARIUM_EXECUTION_ENGINE": "auto"]) == .requireJit)
     }
 
-    /// The runtime reads its own engine selection, so a decision for the
-    /// gadgets is stated to it: with the JIT stated beside it, and never when
-    /// the launch leaves the engine open.
-    @Test func aDecisionForTheGadgetsIsStatedToTheRuntime() {
-        for environment in [
-            ["ANDARIUM_JIT": "0", "KERNARIUM_EXECUTION_ENGINE": "jit"], ["ANDARIUM_JIT": "0"],
-            ["ANDARIUM_JIT": "1", "KERNARIUM_EXECUTION_ENGINE": "gadgets"], ["KERNARIUM_EXECUTION_ENGINE": "gadgets"],
-        ] {
-            #expect(JitLaunchPolicy.launch(in: environment).engineOverride == "gadgets", "\(environment)")
-        }
-        for environment in [
-            [:], ["ANDARIUM_JIT": "1"], ["KERNARIUM_EXECUTION_ENGINE": "jit"], ["KERNARIUM_EXECUTION_ENGINE": "auto"],
-        ] {
-            #expect(JitLaunchPolicy.launch(in: environment).engineOverride == nil, "\(environment)")
-        }
+    /// A start states the engine it runs on to the runtime, either way, and
+    /// the start record names the same one.
+    @Test func aStartStatesTheEngineItRunsOnAsTheRecordNamesIt() {
+        #expect(StartEngine(jit: true) == .jit)
+        #expect(StartEngine(jit: false) == .gadgets)
+        #expect(StartEngine.jit.record == .jit)
+        #expect(StartEngine.gadgets.record == .gadgets)
+        // KERNARIUM_RUNTIME_ENGINE_JIT and _GADGETS; zero would state nothing.
+        #expect(StartEngine.jit.statement == 1)
+        #expect(StartEngine.gadgets.statement == 2)
     }
 
     @Test func theEngineSelectionAloneIsNoStatementOfTheJit() {
@@ -354,6 +349,25 @@ struct JitStatusTests {
         // The first one left; a second attaches.
         status.read(debuggerAttached: false, guest: guest, memoryFitsGuest: false)
         #expect(status.request(for: guest) == nil)
+        status.read(debuggerAttached: true, guest: guest, memoryFitsGuest: false)
+        #expect(status.request(for: guest) == .detach)
+    }
+
+    /// A second helper that attached before any read saw the first one go is
+    /// told to leave too; a debugger that stays is asked once more, not on and
+    /// on.
+    @Test func aSecondHelperThatAttachedBeforeTheAnswerWasReadIsToldToLeaveToo() {
+        var status = status(.forceGadgets, attached: true)
+        status.began(.detach)
+        status.ended(.detach, with: .disabled)
+        status.read(debuggerAttached: true, guest: guest, memoryFitsGuest: false)
+        #expect(status.request(for: guest) == .detach)
+        status.began(.detach)
+        status.ended(.detach, with: .disabled)
+        status.read(debuggerAttached: true, guest: guest, memoryFitsGuest: false)
+        #expect(status.request(for: guest) == nil)
+        // A read that saw it go starts over with the next attachment.
+        status.read(debuggerAttached: false, guest: guest, memoryFitsGuest: false)
         status.read(debuggerAttached: true, guest: guest, memoryFitsGuest: false)
         #expect(status.request(for: guest) == .detach)
     }
@@ -794,6 +808,93 @@ struct JitModelTests {
         #expect(lines == ["Started without JIT: the launch keeps the gadget engine."])
         // The attached helper was told to leave, and nothing was prepared.
         #expect(driver.jitAsked.map(\.wanted) == [false])
+    }
+
+    /// The helper that was told to leave left, and another attached before the
+    /// application read the answer: it is told to leave too.
+    @Test func aSecondHelperThatAttachesBeforeTheAnswerIsProcessedIsToldToLeaveToo() async {
+        let (model, driver) = model(policy: .forceGadgets)
+        driver.afterPrepareJit = { driver.debuggerAttached = true }
+        model.prepareJitIfAttached(standard: standard)
+        await model.waitForJit()
+        // The application never read the first helper gone.
+        #expect(driver.jitAsked.map(\.wanted) == [false])
+        #expect(driver.debuggerAttached)
+        model.prepareJitIfAttached(standard: standard)
+        await model.waitForJit()
+        #expect(driver.jitAsked.map(\.wanted) == [false, false])
+        #expect(!driver.debuggerAttached)
+        // Nothing is asked once nothing is attached.
+        model.prepareJitIfAttached(standard: standard)
+        await model.waitForJit()
+        #expect(driver.jitAsked.count == 2)
+    }
+
+    // MARK: One engine decision for every launch
+
+    /// What a start comes to: the engine its record names, the value the
+    /// runtime is stated (`use_jit`), and the lines about a fall-back.
+    private struct Outcome {
+        var record: StartRecord.Engine
+        var statement: UInt32
+        var lines: Int
+    }
+    private static let onJit = Outcome(record: .jit, statement: 1, lines: 0)
+    private static let onGadgets = Outcome(record: .gadgets, statement: 2, lines: 0)
+    private static let onGadgetsWithALine = Outcome(record: .gadgets, statement: 2, lines: 1)
+
+    /// The nine launches the two settings can state, and what a start does in
+    /// each: with the JIT prepared for its guest, with nothing prepared and no
+    /// debugger, and on a host that does not offer the JIT.
+    private static let launches: [(jit: String?, engine: String?, prepared: Outcome, cold: Outcome, notOffered: Outcome)] = [
+        (nil, nil, onJit, onGadgets, onGadgets),
+        (nil, "gadgets", onGadgets, onGadgets, onGadgets),
+        (nil, "jit", onJit, onGadgets, onGadgets),
+        ("0", nil, onGadgets, onGadgets, onGadgets),
+        ("0", "gadgets", onGadgets, onGadgets, onGadgets),
+        ("0", "jit", onGadgets, onGadgets, onGadgets),
+        ("1", nil, onJit, onGadgetsWithALine, onGadgetsWithALine),
+        ("1", "gadgets", onGadgetsWithALine, onGadgetsWithALine, onGadgetsWithALine),
+        ("1", "jit", onJit, onGadgetsWithALine, onGadgetsWithALine),
+    ]
+
+    /// What the runtime and the emulator do with the engine a start states
+    /// (Kernarium/Runtime/KernariumEngine.hpp): a request that states one
+    /// starts from the gadgets and takes the JIT only when its memory is ready,
+    /// and one that states nothing takes `KERNARIUM_EXECUTION_ENGINE`; the
+    /// emulator refuses the JIT where no memory was prepared (nil).
+    private func runtimeEngine(statement: UInt32, preparedMemory: Bool, environment: String?) -> StartRecord.Engine? {
+        let jit = statement == 0 ? environment == "jit" : statement == 1 && preparedMemory
+        if jit, !preparedMemory { return nil }
+        return jit ? .jit : .gadgets
+    }
+
+    @Test func everyLaunchStatesTheEngineItsStartRunsOnAndBoots() async {
+        for row in Self.launches {
+            var environment: [String: String] = [:]
+            if let jit = row.jit { environment["ANDARIUM_JIT"] = jit }
+            if let engine = row.engine { environment["KERNARIUM_EXECUTION_ENGINE"] = engine }
+            let policy = JitLaunchPolicy.launch(in: environment)
+            let cells = [
+                ("prepared", true, true, row.prepared), ("cold", false, true, row.cold),
+                ("not offered", true, false, row.notOffered), ("not offered, cold", false, false, row.notOffered),
+            ]
+            for (column, attached, available, expected) in cells {
+                let label = "ANDARIUM_JIT=\(row.jit ?? "unset") KERNARIUM_EXECUTION_ENGINE=\(row.engine ?? "unset"), \(column)"
+                let (model, _) = model(policy: policy, attached: attached, available: available)
+                var lines: [String] = []
+                model.jitLog = { lines.append($0) }
+                let onJit = await model.startOnJit(standard)
+                let engine = StartEngine(jit: onJit)
+                #expect(engine.record == expected.record, "the record names the wrong engine: \(label)")
+                #expect(engine.statement == expected.statement, "the runtime is stated the wrong engine: \(label)")
+                #expect(lines.count == expected.lines, "\(lines.count) fall-back lines: \(label)")
+                // The start boots, on the engine the record names.
+                let ran = runtimeEngine(
+                    statement: engine.statement, preparedMemory: model.jit.region == .prepared, environment: row.engine)
+                #expect(ran == expected.record, "the start is refused or runs another engine: \(label)")
+            }
+        }
     }
 
     @Test func aGuestChangedAfterThePreparationBootsOnGadgetsAndSaysToReopen() async {

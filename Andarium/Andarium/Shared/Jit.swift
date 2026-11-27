@@ -18,7 +18,7 @@ import Foundation
 /// was required and not used.
 nonisolated struct JitLaunchPolicy: Equatable, Sendable {
     /// The gadget engine, whatever is attached; an attached debugger is told to
-    /// leave, and the runtime is told the engine too (`engineOverride`).
+    /// leave, and every start states the gadgets to the runtime (`StartEngine`).
     var keepsGadgets: Bool
     /// The JIT is required: the run says so when it started without it.
     var requiresJit: Bool
@@ -55,12 +55,40 @@ nonisolated struct JitLaunchPolicy: Equatable, Sendable {
             keepsGadgets: jit == "0" || environment[engineSetting] == "gadgets",
             requiresJit: jit == "1")
     }
+}
 
-    /// The value the runtime's engine selection takes from this decision, or
-    /// nil when the launch leaves it as it is. The runtime reads the setting
-    /// for the engine it passes to the emulator, which refuses the JIT where
-    /// no memory was prepared, so a decision for the gadgets is stated to it.
-    var engineOverride: String? { keepsGadgets ? "gadgets" : nil }
+/// The engine one start runs on: the one decision of that start, which the
+/// start record names and the runtime is told, so that they cannot differ. The
+/// runtime reads `KERNARIUM_EXECUTION_ENGINE` only for a request that states
+/// no engine, and the emulator refuses the JIT where no memory was prepared:
+/// a start that states its engine never meets either.
+nonisolated enum StartEngine: Equatable, Sendable {
+    case jit
+    case gadgets
+
+    /// `jit` says the start found the JIT's memory prepared for its guest and
+    /// its launch does not keep the gadgets (`AppModel.startOnJit`).
+    init(jit: Bool) {
+        self = jit ? .jit : .gadgets
+    }
+
+    /// What the start record names.
+    var record: StartRecord.Engine {
+        switch self {
+        case .jit: .jit
+        case .gadgets: .gadgets
+        }
+    }
+
+    /// The runtime's `use_jit`: KERNARIUM_RUNTIME_ENGINE_JIT (1) or
+    /// KERNARIUM_RUNTIME_ENGINE_GADGETS (2). Zero would leave the engine to the
+    /// environment, which Andarium never does.
+    var statement: UInt32 {
+        switch self {
+        case .jit: 1
+        case .gadgets: 2
+        }
+    }
 }
 
 /// The guest memory and vCPU count the JIT's executable memory is prepared
@@ -190,7 +218,12 @@ nonisolated struct JitStatus: Equatable, Sendable {
     /// ends the attachment the detach request was made for, so the next one
     /// is told to leave too.
     var debuggerAttached = false {
-        didSet { if !debuggerAttached { detachAsked = false } }
+        didSet {
+            if !debuggerAttached {
+                detachAsked = false
+                detachRearmed = false
+            }
+        }
     }
     /// The guest as it is now.
     var guest: JitShape?
@@ -200,6 +233,9 @@ nonisolated struct JitStatus: Equatable, Sendable {
     /// The debugger attached now was already told to leave, for a launch that
     /// keeps gadgets.
     private(set) var detachAsked = false
+    /// The answer to the detach request already made the next attachment
+    /// eligible for another (`ended`).
+    private var detachRearmed = false
 
     init(available: Bool, policy: JitLaunchPolicy = .automatic) {
         self.available = available
@@ -263,6 +299,14 @@ nonisolated struct JitStatus: Equatable, Sendable {
     /// may still prepare it; a debugger that did not prepare it, or memory
     /// that did not run code, is the process's one failure.
     mutating func ended(_ request: JitRequest, with answer: JitAnswer) {
+        // A debugger that was told to leave has left when the answer comes, so
+        // the next one that is attached is another attachment, even when no
+        // read saw the first one go. Once: a debugger that stays beyond the
+        // answer is not asked again until a read has seen it gone.
+        if case .detach = request, !detachRearmed {
+            detachRearmed = true
+            detachAsked = false
+        }
         guard case .prepare = request else { return }
         switch answer {
         case .ready, .otherSettings: region = .prepared

@@ -171,14 +171,11 @@ struct StartHandoverTests {
     }
 
     /// One decision for the engine: a launch that keeps the gadgets states them
-    /// to the runtime before the run, so that the emulator is never asked for a
-    /// JIT nothing prepared, and a launch that required the JIT says why it
-    /// ran without it.
+    /// to the runtime, so that the emulator is never asked for a JIT nothing
+    /// prepared, and a launch that required the JIT says why it ran without it.
     @Test func aLaunchThatKeepsTheGadgetsStatesThemToTheRuntimeBeforeItRuns() async throws {
         let rig = try rig()
         defer { try? FileManager.default.removeItem(at: rig.directory) }
-        var stated: [String] = []
-        rig.runtime.statesEngine = { stated.append($0) }
         rig.model.jitPolicy = .requireJitBeatenByGadgets
         rig.model.jitAvailable = true
         var lines: [String] = []
@@ -196,16 +193,16 @@ struct StartHandoverTests {
         try #require(await until { hold.entered == 1 })
         hold.release()
         #expect(await until { run.hasBegun }, "the run never began")
-        #expect(stated == ["gadgets"])
+        #expect(rig.runtime.statedEngine == .gadgets)
         #expect(lines == ["Started without JIT: the launch keeps the gadget engine."])
     }
 
-    /// A launch that leaves the engine open states nothing to the runtime.
-    @Test func aLaunchThatLeavesTheEngineOpenStatesNothingToTheRuntime() async throws {
+    /// A launch that leaves the engine open states the engine it found, too:
+    /// with no debugger the gadgets, and never a statement that leaves the
+    /// choice to the environment.
+    @Test func aLaunchThatLeavesTheEngineOpenStatesTheGadgetsWhenNothingIsPrepared() async throws {
         let rig = try rig()
         defer { try? FileManager.default.removeItem(at: rig.directory) }
-        var stated: [String] = []
-        rig.runtime.statesEngine = { stated.append($0) }
         rig.model.jitAvailable = true
         let hold = Hold()
         hold.failing = false
@@ -220,7 +217,34 @@ struct StartHandoverTests {
         try #require(await until { hold.entered == 1 })
         hold.release()
         #expect(await until { run.hasBegun }, "the run never began")
-        #expect(stated.isEmpty)
+        #expect(rig.runtime.statedEngine == .gadgets)
+        #expect(rig.runtime.statedEngine?.statement == 2)
+    }
+
+    /// Where the JIT is not offered the start states the gadgets as well, and a
+    /// launch that required the JIT says so: the line and the engine agree.
+    @Test func whereTheJitIsNotOfferedARequiredJitStatesTheGadgetsAndSaysWhy() async throws {
+        let rig = try rig()
+        defer { try? FileManager.default.removeItem(at: rig.directory) }
+        rig.model.jitPolicy = .requireJit
+        rig.model.jitAvailable = false
+        var lines: [String] = []
+        rig.model.jitLog = { lines.append($0) }
+        let hold = Hold()
+        hold.failing = false
+        rig.runtime.prepareFilesOverride = { _ in try await hold.prepare() }
+        let run = RunMark()
+        rig.runtime.guestRunOverride = {
+            run.mark()
+            return 0
+        }
+        rig.model.start(.normal)
+        layOut(rig.runtime)
+        try #require(await until { hold.entered == 1 })
+        hold.release()
+        #expect(await until { run.hasBegun }, "the run never began")
+        #expect(rig.runtime.statedEngine == .gadgets)
+        #expect(lines == ["Started without JIT: this copy of Andarium cannot use it."])
     }
 
     /// A restart's replacement registers before its console answers: work

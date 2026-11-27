@@ -148,6 +148,9 @@ final class StubDriver: RuntimeDriver {
     /// preparation is asked, for a test that has a debugger come or go meanwhile.
     var jitAnswersFirst: [JitAnswer] = []
     var onPrepareJit: (() -> Void)?
+    /// Runs once as the answer is ready, after the debugger that served the
+    /// request left: for another to attach before the application reads it.
+    var afterPrepareJit: (() -> Void)?
     /// What the JIT preparation answers and what it was asked, in order. A
     /// debugger that serves the request has left once the answer is ready or
     /// disabled. A test can hold the preparation to have a start catch it.
@@ -166,6 +169,10 @@ final class StubDriver: RuntimeDriver {
         let answer = wanted ? (jitAnswersFirst.isEmpty ? jitAnswer : jitAnswersFirst.removeFirst()) : .disabled
         if answer == .ready || answer == .disabled { debuggerAttached = false }
         if wanted, answer == .ready { jitPrepared = shape }
+        if let after = afterPrepareJit {
+            afterPrepareJit = nil
+            after()
+        }
         return answer
     }
     func jitMemoryFits(_ shape: JitShape) -> Bool {
