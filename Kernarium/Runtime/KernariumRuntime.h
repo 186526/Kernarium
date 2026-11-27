@@ -5,7 +5,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define KERNARIUM_RUNTIME_API_VERSION 49U
+/* The loader takes this number and no other: 49 reads every nonzero use_jit as
+ * a request for the JIT, which 51 no longer does (KERNARIUM_RUNTIME_ENGINE_). */
+#define KERNARIUM_RUNTIME_API_VERSION 51U
 
 #if defined(__OBJC__)
 @class MTKView;
@@ -154,7 +156,7 @@ enum {
  * it.
  *
  * use_jit states the engine of this boot, a KERNARIUM_RUNTIME_ENGINE_ value
- * (runtime API 30; the gadget statement, API 49). JIT asks for the JIT engine
+ * (runtime API 30; the gadget statement, API 51). JIT asks for the JIT engine
  * in place of the gadget engine, on a runtime that has one and has been
  * through prepare_jit for this request's guest memory and vCPU count with a
  * result of KERNARIUM_RUNTIME_JIT_READY. GADGETS asks for the gadget engine.

@@ -202,7 +202,8 @@ void jitQueryTests()
 
 /* The loader takes the table of its own version and refuses one of any other,
  * a table too short for the entries it reads, and one that lacks an entry
- * added since version 39. */
+ * added since version 39. Versions 49 and 50 are refused by name: 49 reads
+ * every nonzero use_jit as a JIT request, and 50 is another table's number. */
 void tableTests()
 {
     kernarium_runtime_api api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
@@ -210,7 +211,8 @@ void tableTests()
     check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_ANDROID), "a table of another guest flavor was taken");
     check(!validApi(nullptr, KERNARIUM_RUNTIME_GUEST_LINUX), "a null table was taken");
 
-    for (const uint32_t version : {39U, 40U, 41U, 42U, 43U, 44U, 45U, 46U, 47U, 48U, KERNARIUM_RUNTIME_API_VERSION + 1U}) {
+    for (const uint32_t version : {39U, 40U, 41U, 42U, 43U, 44U, 45U, 46U, 47U, 48U, 49U, 50U,
+             KERNARIUM_RUNTIME_API_VERSION + 1U}) {
         api = fullTable(version);
         check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX), "a table of another version was taken");
     }

@@ -380,7 +380,7 @@ do not move; a process prepares it once, for the guest memory and vCPU count of
 its first run. Only the iOS device product compiles it
 (`UML_IOS_DEBUGGER_JIT`). A start that cannot have the JIT runs on gadgets and
 says why; it never fails. Andarium states the engine of every start to the
-runtime in `use_jit` (the JIT or the gadgets), so `KERNARIUM_EXECUTION_ENGINE`
+runtime in `use_jit` (the JIT or the gadgets, runtime API 51), so `KERNARIUM_EXECUTION_ENGINE`
 never selects the engine of one of its starts. Andarium asks for the preparation through
 runtime API 30 (`prepare_jit`, `use_jit`) as soon as a debugger is attached
 (when it opens, when it becomes active with Home showing, and at a start),
