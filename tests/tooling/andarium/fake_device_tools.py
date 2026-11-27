@@ -248,11 +248,21 @@ def launch(arguments: list[str]) -> int:
         print("Andarium: runtime returned 1", flush=True)
         return 0
     restarted = False
+    rewrite = None
     while not (STATE / "poweroff").exists():
         if not restarted and (STATE / "workload-ran").exists():
             restarted = True
-            after_the_work(aot, say)
+            rewrite = after_the_work(aot, say)
         time.sleep(0.02)
+    if rewrite is not None:
+        # The run is reading the console while it waits for the runtime's end:
+        # another process then writes ordinary text, of the same length, over
+        # what it has read.
+        time.sleep(1.0)
+        path, begin, end = rewrite
+        with open(path, "r+b") as handle:
+            handle.seek(begin)
+            handle.write(b"#" * (end - begin - 1) + b"\n")
     if os.environ.get("FAKE_CONSOLE") == "silent":
         while True:
             time.sleep(0.1)
@@ -264,31 +274,49 @@ def launch(arguments: list[str]) -> int:
 
 RESTART_MARKER = "guest restarting (command 'shell', restart 1)"
 ENTERED_LINE = "Darwin AOT: entered release 20261121-los24-r29 (blob 391176192 bytes, 60 libraries)"
+BANNER_LINE = "[    9.000000][    T0] Linux version 6.18.1 (kernarium@host) #1 SMP"
+HELD_LINE = ("Kernarium: the restarted guest waits until the application releases its GPU "
+             "requests or resumes the guest")
+RELEASED_LINE = "Kernarium: the restarted guest may boot"
+ANSWERED_LINE = "Kernarium: restart 1: the new guest's console answers"
 
 
-def after_the_work(aot: str | None, say) -> None:
+def after_the_work(aot: str | None, say):
     """What the console shows once the measured work has run (FAKE_AOT):
     ``restart-refused`` another start's line that refuses the blob;
     ``restart-nothing`` the launcher's restart marker and nothing after it;
     ``restart-half`` the marker and half a line; ``restart-entered`` the marker and
-    a line that enters it. FAKE_CONSOLE_MEDDLE then does what another process
+    a line that enters it; ``restart-held`` the marker and the runtime's line that the
+    restarted guest waits (a restart the run ended while it was held),
+    ``restart-released`` and then that it may boot, ``restart-answered`` the marker and
+    that the new guest's console answers, with ``-half`` half a word of the line;
+    ``second-boot`` a kernel banner and no line, ``second-boot-entered`` a line and a
+    banner. FAKE_CONSOLE_MEDDLE then does what another process
     may to the console file this tool's output goes to: ``truncate`` cuts out
     what was written just now, ``replace`` rotates the file away and leaves one
-    that holds what it held before, ``append`` writes a refusal to it."""
+    that holds what it held before, ``append`` writes a refusal to it, and ``rewrite``
+    (returned to the caller, which does it once the run has been reading) writes
+    ordinary text of the same length over what was written just now."""
     path = fcntl.fcntl(1, fcntl.F_GETPATH, b"\0" * 1024).split(b"\0", 1)[0].decode()
     before = os.fstat(1).st_size
     snapshot = pathlib.Path(path).read_bytes()
-    if aot == "restart-refused":
-        say("Darwin AOT: not entered: the launch states no release")
-    elif aot == "restart-nothing":
-        say(RESTART_MARKER)
-    elif aot == "restart-half":
-        say(RESTART_MARKER)
-        sys.stdout.write("Darwin AOT: entered rel")
+    lines = {
+        "restart-refused": ["Darwin AOT: not entered: the launch states no release"],
+        "restart-nothing": [RESTART_MARKER],
+        "restart-entered": [RESTART_MARKER, ENTERED_LINE],
+        "restart-held": [RESTART_MARKER, HELD_LINE],
+        "restart-released": [RESTART_MARKER, HELD_LINE, RELEASED_LINE],
+        "restart-answered": [RESTART_MARKER, HELD_LINE, RELEASED_LINE, ANSWERED_LINE],
+        "restart-answered-half": [RESTART_MARKER, HELD_LINE, RELEASED_LINE, ANSWERED_LINE],
+        "second-boot": [BANNER_LINE],
+        "second-boot-entered": [ENTERED_LINE, BANNER_LINE],
+        "restart-half": [RESTART_MARKER],
+    }.get(aot or "", [])
+    for line in lines:
+        say(line)
+    if aot in ("restart-half", "restart-answered-half"):
+        sys.stdout.write("Darwin AOT: entered rel" if aot == "restart-half" else "Darwin AO")
         sys.stdout.flush()
-    elif aot == "restart-entered":
-        say(RESTART_MARKER)
-        say(ENTERED_LINE)
     meddle = os.environ.get("FAKE_CONSOLE_MEDDLE")
     if meddle == "truncate":
         os.ftruncate(1, before)
@@ -299,6 +327,9 @@ def after_the_work(aot: str | None, say) -> None:
         # Longer than what this tool writes after it, so that it is not written over.
         with open(path, "ab") as handle:
             handle.write(("Darwin AOT: not entered: " + "x" * 400 + "\n").encode())
+    elif meddle == "rewrite" and lines:
+        return path, before, os.fstat(1).st_size
+    return None
 
 
 def terminate() -> None:

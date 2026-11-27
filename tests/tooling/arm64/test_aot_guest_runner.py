@@ -374,6 +374,35 @@ class RunnerTest(unittest.TestCase):
         # A guest's line that only carries a restart marker's words is not one.
         self.passes(self.late_console("[   9.000000][    T1] init: " + self.MARKER))
 
+    BANNER = "[    5.000000][    T0] Linux version 6.18.1 (kernarium@host) #1 SMP\n"
+    HELD = ("Kernarium: the restarted guest waits until the application releases its GPU requests "
+            "or resumes the guest\n")
+    RELEASED = "Kernarium: the restarted guest may boot\n"
+    ANSWERED = "Kernarium: restart 1: the new guest's console answers\n"
+
+    def test_a_boot_after_the_one_the_arm_waited_for_needs_its_own_line(self):
+        # The first boot has its line and no banner; a banner in the work is another boot.
+        self.fails(self.late_console(self.BANNER), "start 2 of 2")
+        # The reversed order, and a first boot that has its banner too.
+        self.passes(self.late_console(ENTERED + self.BANNER))
+        self.passes(self.late_console(self.BANNER + ENTERED))
+        scenario = self.console(ENTERED + self.BANNER)
+        scenario["console_late"] = {"on": self.BANNER}
+        self.fails(scenario, "start 2 of 2")
+        # The arm that turned it off is not judged by a banner.
+        scenario = self.console(ENTERED)
+        scenario["console_late"] = {"off": self.BANNER}
+        self.passes(scenario)
+
+    def test_a_restart_held_and_ended_while_held_needs_no_line_and_no_other_does(self):
+        self.passes(self.late_console(self.MARKER + self.HELD))
+        self.passes(self.late_console(self.MARKER + self.HELD + self.RELEASED + self.HELD))
+        self.fails(self.late_console(self.MARKER + self.HELD + self.RELEASED), "start 2 of 2")
+        self.fails(self.late_console(self.MARKER + self.HELD + self.ANSWERED), "start 2 of 2")
+        self.fails(self.late_console(self.MARKER + self.HELD + self.BANNER), "start 2 of 2")
+        self.fails(self.late_console(self.MARKER + self.HELD + "Darwin AOT: entered rel"), "is cut off")
+        self.passes(self.late_console(self.MARKER + self.HELD + self.RELEASED + ENTERED))
+
     def test_a_refusal_that_arrives_while_the_residency_is_sampled_fails_the_arm(self):
         scenario = self.console(ENTERED)
         scenario["console_sampling"] = {"on": self.REFUSAL}

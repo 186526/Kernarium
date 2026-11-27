@@ -23,15 +23,23 @@ not enter the blob, when its console has no line at all, and, once the run has
 ended, when a start the console shows has no complete line of its own: every
 restart the launcher announces (its "guest restarting" line) and every boot of
 the guest's kernel (its banner) is a start that needs its own "entered" line,
-and a line that is cut off is no line. The console is the file the run itself
-holds open (Capture): a run is judged by the bytes it captured, and fails, when
-it asked, if the file was truncated, appended to or replaced under it.
+and a line that is cut off is no line. The boot the run waited for is the
+console as the run read it when the guest had booted (`booted`): a banner after
+it is another boot, whatever the first boot's console showed. A restart that the
+runtime announced and then held, and that the run ended while it was held (its
+"the restarted guest waits" line with no "may boot" after it, and no sign of the
+guest: no line about the component, no banner, no word of its console), was
+cancelled before the guest entered, and needs no line. The console is the file
+the run itself holds open (Capture): a run is judged by the bytes it captured,
+and fails, when it asked, if the file was truncated, appended to, replaced or
+rewritten under it, in bytes it had already read as well as in the rest.
 """
 
 from __future__ import annotations
 # Imported support must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
+import hashlib
 import os
 import re
 import tempfile
@@ -51,6 +59,17 @@ PREFIX = re.compile(r"^Darwin AOT:", re.MULTILINE)
 RESTART = re.compile(
     r"^(?:Kernarium: )?guest restarting \(command '[^\r\n]*', restart [0-9]+\)\r?$", re.MULTILINE)
 BANNER = re.compile(r"^\[ *[0-9]+\.[0-9]+\]\[ *T[0-9]+\] Linux version [0-9]", re.MULTILINE)
+# What Kernarium's runtime says of a restarted guest (Kernarium/Runtime/KernariumRestartLoop.hpp,
+# KernariumRuntime.mm): it waits while the application holds the guest, says when it may boot,
+# and says once the new guest's console answers (or has not by the bound), which only a guest
+# that has entered does.
+HOLD = re.compile(
+    r"^Kernarium: the restarted guest waits until the application releases its GPU requests "
+    r"or resumes the guest\r?$", re.MULTILINE)
+RELEASE = re.compile(r"^Kernarium: the restarted guest may boot\r?$", re.MULTILINE)
+ANSWER = re.compile(
+    r"^Kernarium: restart [0-9]+: the new guest's console "
+    r"(?:answers|has not answered; sending the event anyway)\r?$", re.MULTILINE)
 
 
 def asked(value: str | None) -> bool | None:
@@ -73,40 +92,68 @@ def describe(line: Mapping[str, str | None]) -> str:
             f"(blob {line['bytes']} bytes, {line['libraries']} libraries)")
 
 
-def observed_starts(text: str) -> tuple[int, int, int | None]:
+def cancelled_before_entry(segment: str) -> bool:
+    """Whether a restart's segment (from its announcement) shows the restart was
+    held and the run ended while it was: the runtime's hold line with no release
+    line after it, and nothing of the guest (a line about the component, whole or
+    not, a kernel banner, or the new guest's console answering)."""
+    holds = [match.end() for match in HOLD.finditer(segment)]
+    if not holds:
+        return False
+    if any(match.start() >= holds[-1] for match in RELEASE.finditer(segment)):
+        return False
+    return not (PREFIX.search(segment) or BANNER.search(segment) or ANSWER.search(segment))
+
+
+def observed_starts(text: str, booted: str = "") -> tuple[int, int, int | None, int]:
     """The starts a console shows, whether or not each has its line: how many
-    there are, how many restarts the launcher announced, and the number of the
-    first start (1 on) that has no complete decision line of its own, if any.
-    The console is split at each announced restart; a segment is one start, or
-    as many as its kernel banners say (a second boot with no announcement)."""
-    cuts = [match.start() for match in RESTART.finditer(text)]
-    bounds = [0, *cuts, len(text) + 1]
+    need a line, how many restarts the launcher announced, the number of the
+    first start (1 on) that has no complete decision line of its own, if any,
+    and how many restarts were cancelled before the guest entered.
+
+    The console is cut at each announced restart and where the boot the run
+    waited for ends (`booted`, the prefix the run judged at the boot check): the
+    part before the first cut is the first boot (it needs one line, or as many as
+    its banners), a restart's part is the boot it announced (one line, or as many
+    as its banners), and a part that begins where the boot ended is the run's
+    work, which needs a line for each banner it shows (a boot with no
+    announcement) and none otherwise."""
+    cut = len(booted) if booted and text.startswith(booted) else None
+    markers = [match.start() for match in RESTART.finditer(text)]
+    bounds = [0, *sorted(set(markers + ([cut] if cut else []))), len(text) + 1]
     expected = 0
+    cancelled = 0
     undecided: int | None = None
     for begin, end in zip(bounds, bounds[1:]):
         segment = text[begin:end]
-        boots = max(1, len(BANNER.findall(segment)))
+        announced = begin in markers
+        if announced and cancelled_before_entry(segment):
+            cancelled += 1
+            continue
+        floor = 1 if begin == 0 or announced else 0
+        need = max(floor, len(BANNER.findall(segment)))
         decided = len(LINE.findall(segment))
-        if undecided is None and decided < boots:
+        if undecided is None and decided < need:
             undecided = expected + decided + 1
-        expected += max(boots, decided)
-    return expected, len(cuts), undecided
+        expected += max(need, decided)
+    return expected, len(markers), undecided, cancelled
 
 
-def record(asked_for: bool | None, text: str, final: bool = True) -> dict[str, object]:
+def record(asked_for: bool | None, text: str, final: bool = True, booted: str = "") -> dict[str, object]:
     """What a run asked and what its console says it got, for the run's result:
     whether the component was entered at every start, the first start that did
     not enter it and why, and the size and release of the last start that did.
     `final` is for a console that will not grow (the run has ended): then every
     start the console shows needs its own complete line, and a line that is cut
     off is a failure; while the run goes on, a start under way is reported
-    (`undecided_start`, `cut_off`) and not judged."""
+    (`undecided_start`, `cut_off`) and not judged. `booted` is the console as
+    the run read it when the guest had booted: a boot after it is another start."""
     found = starts(text)
     refused = next(((number, line) for number, line in enumerate(found, 1)
                     if line["release"] is None), None)
     entered = [line for line in found if line["release"] is not None]
     last = entered[-1] if entered else None
-    expected, restarts, undecided = observed_starts(text)
+    expected, restarts, undecided, cancelled = observed_starts(text, booted)
     cut_off = len(PREFIX.findall(text)) - len(found)
     return {
         "asked": asked_for,
@@ -121,6 +168,7 @@ def record(asked_for: bool | None, text: str, final: bool = True) -> dict[str, o
         "expected_starts": expected,
         "undecided_start": undecided,
         "cut_off": cut_off,
+        "cancelled_restarts": cancelled,
     }
 
 
@@ -167,6 +215,10 @@ class Capture:
         self.path = path
         self.file = open(path, "w+b") if path is not None else tempfile.TemporaryFile("w+b")
         self._mark = b""
+        # The longest console this run has read and its digest: whatever was read
+        # stays what the file begins with, byte for byte, or the run is lost.
+        self._seen = (0, hashlib.sha256(b"").hexdigest())
+        self._rewritten: str | None = None
         self._final: tuple[bytes, str | None] | None = None
 
     def read(self) -> bytes:
@@ -181,7 +233,20 @@ class Capture:
                 break
             chunks.append(chunk)
             offset += len(chunk)
-        return b"".join(chunks)
+        data = b"".join(chunks)
+        self._pin(data)
+        return data
+
+    def _pin(self, data: bytes) -> None:
+        """Remembers what this read shows, and notes (for good) when it no longer
+        begins with what an earlier read showed: bytes already judged were
+        rewritten, even to the same length and even if restored since."""
+        length, digest = self._seen
+        if length and self._rewritten is None and hashlib.sha256(data[:length]).hexdigest() != digest:
+            self._rewritten = ("the console file changed under the run: bytes the run had already "
+                               "read were rewritten")
+        if len(data) >= length:
+            self._seen = (len(data), hashlib.sha256(data).hexdigest())
 
     def text(self) -> str:
         return self.read().decode("utf-8", errors="replace")
@@ -189,6 +254,10 @@ class Capture:
     def mark(self) -> None:
         """What the run has judged so far: it must still be the file's start."""
         self._mark = self.read()
+
+    def booted(self) -> str:
+        """The console as it was when the run marked it: the boot the run waited for."""
+        return self._mark.decode("utf-8", errors="replace")
 
     def lost(self) -> str | None:
         """Why the file no longer holds what the launcher wrote, if it does not."""
@@ -211,7 +280,7 @@ class Capture:
             held = os.fstat(self.file.fileno())
             if (named.st_dev, named.st_ino) != (held.st_dev, held.st_ino):
                 return f"the console file {self.path} was replaced by another file"
-        return None
+        return self._rewritten
 
     def finish(self) -> tuple[str, str | None]:
         """Ends the capture: its text and why it was lost, if it was."""

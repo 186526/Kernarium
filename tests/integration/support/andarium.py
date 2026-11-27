@@ -117,12 +117,15 @@ def aot_asked(settings: Mapping[str, str]) -> bool | None:
     return aot_start.asked(settings.get(AOT_SETTING))
 
 
-def aot_record(settings: Mapping[str, str], transcript: str, final: bool = True) -> dict[str, object]:
+def aot_record(settings: Mapping[str, str], transcript: str, final: bool = True,
+               booted: str = "") -> dict[str, object]:
     """What a run asked of the ahead-of-time component and what the console
     says it got at each start (a restart is another start), so that every
     result records whether it was entered. `final` is for a console that will
-    not grow: every start it shows then needs its own complete line."""
-    return aot_start.record(aot_asked(settings), transcript, final)
+    not grow: every start it shows then needs its own complete line. `booted`
+    is the console as the run read it when the guest had booted: a boot after
+    it is another start."""
+    return aot_start.record(aot_asked(settings), transcript, final, booted)
 
 
 def aot_problem(record: Mapping[str, object]) -> str | None:

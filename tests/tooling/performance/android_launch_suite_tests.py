@@ -22,6 +22,7 @@ __import__("sys").dont_write_bytecode = True
 
 import argparse
 import contextlib
+import errno
 import importlib.util
 import io
 import json
@@ -32,6 +33,8 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 from unittest import mock
 
 SUITE = pathlib.Path(__file__).resolve().parents[2] / "perf" / "android_launch_suite.py"
@@ -229,6 +232,10 @@ REFUSED = "Darwin AOT: not entered: manifest digest differs (blob 0123456789ab, 
 RESTARTED = "Darwin AOT: not entered: the launch states no release\n"
 RESTART_MARKER = "guest restarting (command 'shell', restart 1)\n"
 BANNER = "[    5.000000][    T0] Linux version 6.18.1 (kernarium@host) #1 SMP\n"
+HELD = ("Kernarium: the restarted guest waits until the application releases its GPU requests "
+        "or resumes the guest\n")
+RELEASED = "Kernarium: the restarted guest may boot\n"
+ANSWERED = "Kernarium: restart 1: the new guest's console answers\n"
 LAUNCHED = {"seconds": 1.0, "displayed_ms": 1000, "emulator_cpu": 0.5,
             "thread_priorities": {}, "load": 0.1}
 
@@ -267,7 +274,8 @@ def test_the_console_is_read_from_the_capture_the_run_holds(suite) -> None:
 def run_launch_suite(suite, directory: str, env: list[str], *, earlier: str = "",
                      at_boot: str = "", after_launch: tuple[str, ...] = (),
                      at_power_off: str = "", environ: dict | None = None,
-                     meddle: dict | None = None):
+                     meddle: dict | None = None, console_path: pathlib.Path | None = None,
+                     boot_raises: Exception | None = None):
     """The suite's run() on a stand-in guest: the console file already holds `earlier`,
     the boot writes `at_boot` to the launcher's output, launch number n writes
     `after_launch[n]` and the power-off writes `at_power_off`. `meddle` maps a
@@ -282,8 +290,9 @@ def run_launch_suite(suite, directory: str, env: list[str], *, earlier: str = ""
     (release / "release-manifest.json").write_text(json.dumps({"release_id": "r1"}))
     (source / "instance.json").write_text(json.dumps({"release_id": "r1", "pending_update": False}))
     (source / "data.img").write_bytes(b"disk")
-    console, output = root / "console.log", root / "launches.jsonl"
-    console.write_text(earlier)
+    console, output = console_path or root / "console.log", root / "launches.jsonl"
+    if console_path is None:
+        console.write_text(earlier)
     arguments = suite.build_parser().parse_args([
         "--emulator", "emulator", "--release", str(release), "--source-instance", str(source),
         "--work-instance", str(work), "--output", str(output), "--console", str(console),
@@ -296,6 +305,8 @@ def run_launch_suite(suite, directory: str, env: list[str], *, earlier: str = ""
             meddle[name](console)
 
     def boot(self, deadline):
+        if boot_raises is not None:
+            raise boot_raises
         write_to(self, at_boot)
         stage("boot")
         return True
@@ -452,11 +463,14 @@ def test_power_off_kills_a_stubborn_launcher(suite) -> None:
             guest.process = launcher
             guest.arguments = argparse.Namespace(console=pathlib.Path(directory) / "console.log")
             guest.capture = suite.aot_start.Capture()
-            guest.console = open(guest.arguments.console, "ab")
+            guest.console = open(guest.arguments.console, "ab", buffering=0)
+            os.set_blocking(guest.console.fileno(), False)
             guest.console_start = 0
             guest.console_lost = None
+            guest.mirror_error = None
             guest.final = None
             guest._copied = 0
+            guest._captured = 0
             guest._copy_lock = suite.threading.Lock()
             guest._copy_stop = suite.threading.Event()
             guest._copier = suite.threading.Thread(target=guest._copy_until_stopped, daemon=True)
@@ -620,6 +634,151 @@ def test_every_start_the_console_shows_needs_its_own_line(suite) -> None:
     check(status == 0, f"a guest line stood for a restart: {errors}")
 
 
+def test_a_boot_belongs_to_its_own_evidence_and_a_decision_to_a_boot(suite) -> None:
+    """A banner after the boot the run waited for is another boot, whatever the first
+    boot's console showed, and needs its own line; a restart held and ended while it was
+    held was cancelled before the guest entered and needs none."""
+    for name, boot, work, end, ok in (
+            # A first boot with a line and no banner, and a banner in the work with no line.
+            ("a second boot with no line", ENTERED, BANNER, "", False),
+            ("a second boot with no line, after a first with its banner", ENTERED + BANNER, BANNER, "", False),
+            ("a second boot with its line", ENTERED + BANNER, ENTERED + BANNER, "", True),
+            ("a second boot whose line follows its banner", ENTERED, BANNER + ENTERED, "", True),
+            ("a banner with no line at the end", ENTERED, "", BANNER, False),
+            # A restart held while the run ended is cancelled.
+            ("a restart that was held and cancelled", ENTERED, "", RESTART_MARKER + HELD, True),
+            ("the Kernarium marker of one", ENTERED, "", "Kernarium: " + RESTART_MARKER + HELD, True),
+            ("a restart that was held, released and nothing", ENTERED, "", RESTART_MARKER + HELD + RELEASED, False),
+            ("a restart that was held again after it was released", ENTERED, "",
+             RESTART_MARKER + HELD + RELEASED + HELD, True),
+            ("a restart that was released and then held", ENTERED, "",
+             RESTART_MARKER + RELEASED + HELD, True),
+            ("a restart that was held and its guest answered", ENTERED, "",
+             RESTART_MARKER + HELD + ANSWERED, False),
+            ("a restart that was held and half a line", ENTERED, "",
+             RESTART_MARKER + HELD + "Darwin AOT: entered rel", False),
+            ("a restart that was held and a banner", ENTERED, "", RESTART_MARKER + HELD + BANNER, False),
+            ("a restart that was not held", ENTERED, "", RESTART_MARKER, False),
+            ("a restart that was held and then entered", ENTERED, "",
+             RESTART_MARKER + HELD + RELEASED + ENTERED, True),
+            ("a cancelled restart after a restart that entered", ENTERED, "",
+             RESTART_MARKER + ENTERED + RESTART_MARKER + HELD, True),
+            ("a cancelled restart before a restart that did not enter", ENTERED, "",
+             RESTART_MARKER + HELD + RESTART_MARKER, False)):
+        with tempfile.TemporaryDirectory() as directory:
+            status, records, errors, ran = run_launch_suite(
+                suite, directory, ["DARWIN_UML_AOT=1"], at_boot=boot,
+                after_launch=(work,), at_power_off=end)
+        check((status == 0) == ok, f"{name}: status {status}: {errors}")
+    # A run that asked for none is only recorded.
+    with tempfile.TemporaryDirectory() as directory:
+        status, records, errors, ran = run_launch_suite(
+            suite, directory, ["DARWIN_UML_AOT=0"], at_boot=ENTERED, after_launch=(BANNER,))
+    check(status == 0, f"a run that asked for none was failed by a banner: {errors}")
+    # The record says how many restarts were cancelled.
+    result = suite.aot_start.record(True, ENTERED + RESTART_MARKER + HELD, True, ENTERED)
+    check(result["cancelled_restarts"] == 1 and result["restarts"] == 1 and result["expected_starts"] == 1
+          and result["entered"], f"a cancelled restart was not recorded as one: {result}")
+    # A restart with a line of the component begun (cut off) is a start that was entered.
+    result = suite.aot_start.record(True, ENTERED + RESTART_MARKER + HELD + "Darwin AOT: entered rel", True, ENTERED)
+    check(result["cancelled_restarts"] == 0 and result["expected_starts"] == 2 and result["undecided_start"] == 2
+          and not result["entered"], f"a restart that began its line was taken for a cancelled one: {result}")
+
+
+def run_with_a_fifo_console(suite, setting: str, keep_up: bool):
+    """The run on a console file that is a pipe whose reader reads nothing (or, when
+    `keep_up`, everything). Returns (the run hung, what run_launch_suite returned, what
+    the reader read)."""
+    with tempfile.TemporaryDirectory() as directory:
+        fifo = pathlib.Path(directory) / "fifo"
+        os.mkfifo(fifo)
+        reader = os.open(fifo, os.O_RDONLY | os.O_NONBLOCK)
+        read: list[bytes] = []
+        outcome: list = []
+        done = threading.Event()
+
+        def drain() -> None:
+            while not done.is_set():
+                try:
+                    chunk = os.read(reader, 1 << 16)
+                except BlockingIOError:
+                    chunk = b""
+                if chunk:
+                    read.append(chunk)
+                else:
+                    time.sleep(0.01)
+
+        filler = ENTERED + "[   1.000000][    T1] filler line of the guest console\n" * 8000
+        worker = threading.Thread(target=lambda: outcome.append(run_launch_suite(
+            suite, directory, [setting], at_boot=filler, console_path=fifo)), daemon=True)
+        with mock.patch.object(suite, "MIRROR_SECONDS", 20 if keep_up else 1):
+            if keep_up:
+                threading.Thread(target=drain, daemon=True).start()
+            worker.start()
+            worker.join(60)
+        hung = worker.is_alive()
+        time.sleep(0.2)
+        done.set()
+        os.close(reader)
+        return hung, (outcome[0] if outcome else None), b"".join(read)
+
+
+def test_the_console_copy_is_bounded_and_keeps_its_errors(suite) -> None:
+    """A full or stuck console file costs the run at most the bound and fails only a run that
+    asked, naming why; a console file that keeps up fails nothing."""
+    hung, outcome, _ = run_with_a_fifo_console(suite, "DARWIN_UML_AOT=1", keep_up=False)
+    check(not hung, "the copy to a console file nobody reads held the run for good")
+    status, records, errors, ran = outcome
+    check(status == 1 and "took no more within 1 seconds" in errors,
+          f"a run that asked was not failed by a stuck console file: {status} {errors[-300:]}")
+    hung, outcome, _ = run_with_a_fifo_console(suite, "DARWIN_UML_AOT=0", keep_up=False)
+    check(not hung and outcome[0] == 0 and len(outcome[1]) == 2,
+          f"a run that asked for none was failed by a stuck console file: {outcome}")
+    hung, outcome, read = run_with_a_fifo_console(suite, "DARWIN_UML_AOT=1", keep_up=True)
+    check(not hung and outcome[0] == 0, f"a console file that keeps up failed a run: {outcome}")
+    check(read.startswith(ENTERED.encode()) and len(read) > 100000,
+          f"the console file did not receive the run's console: {len(read)} bytes")
+
+
+def test_a_write_error_of_the_console_file_is_kept(suite) -> None:
+    full = OSError(errno.ENOSPC, "No space left on device")
+    for setting, asked in (("DARWIN_UML_AOT=1", True), ("DARWIN_UML_AOT=0", False)):
+        with tempfile.TemporaryDirectory() as directory, \
+                mock.patch.object(suite.os, "write", side_effect=full):
+            status, records, errors, ran = run_launch_suite(
+                suite, directory, [setting], at_boot=ENTERED, after_launch=("", ""))
+        check((status == 1) == asked and (not asked or "cannot be written" in errors),
+              f"{setting}: a console file that cannot be written gave {status}: {errors}")
+        check(len(records) == 2, f"{setting}: the launches did not run: {records}")
+    # A write error that comes after the boot is kept as well.
+    calls = []
+    real = suite.os.write
+
+    def fails_later(descriptor, data):
+        calls.append(1)
+        if len(calls) > 1:
+            raise full
+        return real(descriptor, data)
+
+    with tempfile.TemporaryDirectory() as directory, mock.patch.object(suite.os, "write", fails_later):
+        status, records, errors, ran = run_launch_suite(
+            suite, directory, ["DARWIN_UML_AOT=1"], at_boot=ENTERED, after_launch=(ENTERED, ENTERED))
+    check(status == 1 and "cannot be written" in errors, f"a later write error was lost: {status} {errors}")
+
+
+def test_the_copy_thread_ends_with_the_run_whatever_raised(suite) -> None:
+    before = set(threading.enumerate())
+    with tempfile.TemporaryDirectory() as directory:
+        try:
+            run_launch_suite(suite, directory, ["DARWIN_UML_AOT=1"], boot_raises=RuntimeError("boot check raised"))
+        except RuntimeError as error:
+            check("boot check raised" in str(error), f"another error: {error}")
+        else:
+            check(False, "the boot check's error was swallowed")
+    leaked = [thread for thread in threading.enumerate() if thread not in before and thread.is_alive()]
+    check(not leaked, f"the copy thread outlived the run: {leaked}")
+
+
 def test_a_capture_says_why_it_is_no_longer_what_the_launcher_wrote(suite) -> None:
     """The capture a run holds is judged, never the path another process can rotate: it
     names each way the file stopped holding what the launcher wrote."""
@@ -641,6 +800,38 @@ def test_a_capture_says_why_it_is_no_longer_what_the_launcher_wrote(suite) -> No
         with open(path, "ab") as handle:
             handle.write(b"foreign\n")
 
+    refusal = b"Darwin AOT: not entered: the launch states no release\n"
+    ordinary = b"#" * (len(refusal) - 1) + b"\n"
+
+    def overwrite(path, text):
+        with open(path, "r+b") as handle:
+            handle.seek(len(initial))
+            handle.write(text)
+
+    def read_then_rewritten(path, capture):
+        capture.file.write(refusal)
+        capture.file.flush()
+        capture.text()
+        overwrite(path, ordinary)
+
+    def read_rewritten_and_restored(path, capture):
+        read_then_rewritten(path, capture)
+        capture.text()
+        overwrite(path, refusal)
+
+    def rewritten_and_restored_unread(path, capture):
+        capture.file.write(refusal)
+        capture.file.flush()
+        capture.text()
+        overwrite(path, ordinary)
+        overwrite(path, refusal)
+
+    def ordinary_then_refusal(path, capture):
+        capture.file.write(ordinary)
+        capture.file.flush()
+        capture.text()
+        overwrite(path, refusal)
+
     def started_over(path, capture):
         with open(path, "r+b") as handle:
             handle.write(b"XX")
@@ -654,6 +845,10 @@ def test_a_capture_says_why_it_is_no_longer_what_the_launcher_wrote(suite) -> No
             ("a cut to what was judged", lambda path, capture: (capture.file.write(b"late\n"),
                                                                    capture.file.flush(),
                                                                    os.truncate(path, len(initial))), "appended to"),
+            ("an equal-length rewrite of what the run had read", read_then_rewritten, "were rewritten"),
+            ("the reversed rewrite (ordinary text made a refusal)", ordinary_then_refusal, "were rewritten"),
+            ("a rewrite that was read and then restored", read_rewritten_and_restored, "were rewritten"),
+            ("a rewrite that was restored before the run read again", rewritten_and_restored_unread, None),
             ("a removed file", lambda path, capture: os.unlink(path), "was removed"),
             ("a replaced file", replaced, "was replaced")):
         with tempfile.TemporaryDirectory() as directory:
@@ -707,6 +902,10 @@ def main() -> int:
     test_a_console_that_is_gone_fails_a_run_that_asked_and_raises_for_none(suite)
     test_every_start_the_console_shows_needs_its_own_line(suite)
     test_a_capture_says_why_it_is_no_longer_what_the_launcher_wrote(suite)
+    test_a_boot_belongs_to_its_own_evidence_and_a_decision_to_a_boot(suite)
+    test_the_console_copy_is_bounded_and_keeps_its_errors(suite)
+    test_a_write_error_of_the_console_file_is_kept(suite)
+    test_the_copy_thread_ends_with_the_run_whatever_raised(suite)
     print("android launch suite contract: ok")
     return 0
 

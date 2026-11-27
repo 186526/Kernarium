@@ -785,7 +785,9 @@ class Run:
             # not ask is recorded and never failed by the judgement.
             asked = andarium.aot_asked(self.settings) is True
             try:
-                self.summary["aot"] = andarium.aot_record(self.settings, transcript, final=True)
+                self.summary["aot"] = andarium.aot_record(
+                    self.settings, transcript, True,
+                    self.console.booted() if self.console is not None else "")
                 final_aot = andarium.aot_problem(self.summary["aot"])
                 if asked and lost is not None:
                     final_aot = (f"{andarium.AOT_SETTING}=1 asked for the translated libraries, and "
@@ -830,7 +832,7 @@ class Run:
             # the reason, instead of running a workload for hours.
             console.mark()
             aot = andarium.aot_problem(andarium.aot_record(
-                self.settings, console.transcript(), final=False))
+                self.settings, console.transcript(), False, console.booted()))
             if aot is not None:
                 self.problems.append(aot)
                 self.aot_reported = True

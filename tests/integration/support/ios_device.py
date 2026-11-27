@@ -289,6 +289,11 @@ class Console:
         if self._final is None:
             self._capture.mark()
 
+    def booted(self) -> str:
+        """The console as it was when the run marked it (the boot it waited for)."""
+        assert self._capture is not None
+        return self._capture.booted()
+
     def lost(self) -> str | None:
         """Why the console file no longer holds what the launch wrote, if it does not."""
         assert self._capture is not None

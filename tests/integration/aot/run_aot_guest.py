@@ -696,7 +696,7 @@ class Arm:
             if lost is not None:
                 raise Failure(f"{self.label}: DARWIN_UML_AOT=1 asked for the translated libraries, and the "
                               f"run cannot show it entered the blob: {lost}{launcher_tail(capture)}")
-            problem = aot_start.problem(aot_start.record(True, text, final),
+            problem = aot_start.problem(aot_start.record(True, text, final, capture.booted()),
                                         "DARWIN_UML_AOT=1 (the arm that asks for the component)")
             if problem is not None:
                 raise Failure(problem if not final else f"{self.label}: {problem}{launcher_tail(capture)}")

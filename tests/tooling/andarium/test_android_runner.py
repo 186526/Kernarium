@@ -569,7 +569,7 @@ class AndroidRunnerTests(unittest.TestCase):
             "asked": True, "entered": True, "release": "20261121-los24-r29",
             "blob_bytes": 391176192, "libraries": 60, "not_entered": None,
             "not_entered_start": None, "starts": 1, "restarts": 0, "expected_starts": 1,
-            "undecided_start": None, "cut_off": 0})
+            "undecided_start": None, "cut_off": 0, "cancelled_restarts": 0})
         self.assertIsNotNone(outcome.summary["workload"]["script"])
 
     def test_a_run_that_asks_for_them_and_does_not_enter_them_fails_with_the_reason(
@@ -719,6 +719,45 @@ class AndroidRunnerTests(unittest.TestCase):
         self.assertEqual(outcome.status, 1)
         self.assertIn("appended to", outcome.err)
 
+    def test_a_boot_after_the_one_the_run_waited_for_needs_its_own_line(self) -> None:
+        # The first boot's console has its line and no banner; a banner in the work is a boot.
+        outcome = self.fresh_aot_run("1", FAKE_AOT="second-boot")
+        self.assertEqual(outcome.status, 1)
+        self.assertIn("start 2 of 2", outcome.err)
+        # The reversed order: that boot's line comes first, and its banner after it.
+        outcome = self.fresh_aot_run("1", FAKE_AOT="second-boot-entered")
+        self.assertEqual(outcome.status, 0, outcome.err)
+        # A run that asked for none, or left it to the application, is only recorded.
+        for setting in ("0", None):
+            outcome = self.fresh_aot_run(setting, FAKE_AOT="second-boot")
+            self.assertEqual(outcome.status, 0, outcome.err)
+
+    def test_a_restart_that_was_held_and_ended_while_held_needs_no_line_and_no_other_does(self) -> None:
+        outcome = self.fresh_aot_run("1", FAKE_AOT="restart-held")
+        self.assertEqual(outcome.status, 0, outcome.err)
+        self.assertEqual(outcome.summary["aot"]["cancelled_restarts"], 1)
+        # Released, and so on its way to the guest: it needs its line.
+        for mode in ("restart-released", "restart-answered", "restart-answered-half", "restart-nothing"):
+            with self.subTest(mode=mode):
+                outcome = self.fresh_aot_run("1", FAKE_AOT=mode)
+                self.assertEqual(outcome.status, 1, outcome.err)
+                self.assertIn("start 2 of 2", outcome.err)
+        outcome = self.fresh_aot_run("1", FAKE_AOT="restart-half")
+        self.assertEqual(outcome.status, 1)
+        self.assertIn("is cut off", outcome.err)
+
+    def test_an_equal_length_rewrite_of_what_the_run_had_read_fails_a_run_that_asked(self) -> None:
+        # A refusal is read, and ordinary text of the same length is written over it.
+        outcome = self.fresh_aot_run("1", FAKE_AOT="restart-refused")
+        self.assertEqual(outcome.status, 1)
+        outcome = self.fresh_aot_run("1", FAKE_AOT="restart-refused", FAKE_CONSOLE_MEDDLE="rewrite")
+        self.assertEqual(outcome.status, 1)
+        self.assertIn("were rewritten", outcome.err)
+        # A run that asked for none is not failed by it.
+        for setting in ("0", None):
+            outcome = self.fresh_aot_run(setting, FAKE_AOT="restart-refused", FAKE_CONSOLE_MEDDLE="rewrite")
+            self.assertEqual(outcome.status, 0, outcome.err)
+
     def test_a_run_that_asked_for_none_is_not_failed_by_what_happens_to_its_console(self) -> None:
         for meddle in ("truncate", "replace", "append"):
             for setting in ("0", None):
@@ -729,10 +768,10 @@ class AndroidRunnerTests(unittest.TestCase):
     def test_a_judgement_that_cannot_be_made_fails_a_run_that_asked_and_only_notes_one_that_did_not(self) -> None:
         real = runner.andarium.aot_record
 
-        def failing(settings, transcript, final=True):
+        def failing(settings, transcript, final=True, booted=""):
             if final:
                 raise OSError("injected")
-            return real(settings, transcript, final)
+            return real(settings, transcript, final, booted)
 
         with mock.patch.object(runner.andarium, "aot_record", failing):
             asked = self.fresh_aot_run("1")

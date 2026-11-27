@@ -56,8 +56,10 @@ import json
 import os
 import pathlib
 import re
+import select
 import shutil
 import signal
+import stat
 import statistics
 import subprocess
 import sys
@@ -82,6 +84,8 @@ THREAD_PRIORITY = re.compile(r"\s(\d+)[A-Z]*\s+[\d:.]+\s+[\d:.]+\s*")
 POWER_OFF_SECONDS = 300
 LAUNCHER_STOP_SECONDS = 60
 KILL_SECONDS = 10
+# The longest the copy of the capture to the console file waits for the file, at the end.
+MIRROR_SECONDS = 5
 
 
 @dataclasses.dataclass(frozen=True)
@@ -235,11 +239,19 @@ class Guest:
         # it is judged by. The console file, opened for append because it may
         # hold earlier runs, keeps a copy of what the capture holds.
         self.capture = aot_start.Capture()
-        self.console = open(arguments.console, "ab")
+        # Written without ever blocking (a full or stuck console file is a pipe
+        # nobody reads, or a disk that is full): the copy waits at most
+        # MIRROR_SECONDS at the end of the run, and what it could not write, or
+        # could not write at all, is kept as the reason the console file is not
+        # the copy of what this run captured.
+        self.console = open(arguments.console, "ab", buffering=0)
+        os.set_blocking(self.console.fileno(), False)
         self.console_start = os.fstat(self.console.fileno()).st_size
         self.console_lost: str | None = None
+        self.mirror_error: str | None = None
         self.final: tuple[str, str | None] | None = None
         self._copied = 0
+        self._captured = 0
         self._copy_lock = threading.Lock()
         self._copy_stop = threading.Event()
         command = [sys.executable, str(BOOT),
@@ -267,26 +279,35 @@ class Guest:
         console file, and nothing another process does to it."""
         return self.capture.text()
 
-    def sync_console(self) -> None:
-        """Appends what the capture holds beyond what the console file has."""
+    def sync_console(self, give_up_at: float | None = None) -> None:
+        """Appends what the capture holds beyond what the console file has, as
+        far as the file takes it now, or until `give_up_at` (a monotonic time)
+        when one is given. A write error is kept (`mirror_error`) and the copy
+        goes no further."""
         with self._copy_lock:
             data = self.capture.read()
-            if len(data) > self._copied:
+            while self._copied < len(data) and self.mirror_error is None:
                 try:
-                    self.console.write(data[self._copied:])
-                    self.console.flush()
-                except (OSError, ValueError):
-                    return
-                self._copied = len(data)
+                    self._copied += os.write(self.console.fileno(), data[self._copied:self._copied + (1 << 16)])
+                except BlockingIOError:
+                    left = None if give_up_at is None else give_up_at - time.monotonic()
+                    if left is None or left <= 0:
+                        return
+                    select.select([], [self.console.fileno()], [], min(0.05, left))
+                except (OSError, ValueError) as error:
+                    self.mirror_error = f"the console file {self.arguments.console} cannot be written: {error}"
 
     def _copy_until_stopped(self) -> None:
         while not self._copy_stop.wait(0.5):
             self.sync_console()
 
     def console_problem(self) -> str | None:
-        """Why the console file no longer holds the copy this run made of its
-        capture: it was removed, replaced by another file, or cut."""
+        """Why the console file is not the copy this run made of its capture:
+        it could not be written, it was removed, replaced by another file, cut,
+        or did not take all of it within the bound."""
         path = self.arguments.console
+        if self.mirror_error is not None:
+            return self.mirror_error
         try:
             named = os.stat(path)
             held = os.fstat(self.console.fileno())
@@ -296,16 +317,22 @@ class Guest:
             return f"the console file {path} cannot be checked: {error}"
         if (named.st_dev, named.st_ino) != (held.st_dev, held.st_ino):
             return f"the console file {path} was replaced by another file"
-        if named.st_size < self.console_start + self._copied:
+        if stat.S_ISREG(named.st_mode) and named.st_size < self.console_start + self._copied:
             return f"the console file {path} was cut: it holds less than this run wrote"
+        if self._copied < self._captured:
+            return (f"the console file {path} holds {self._copied} of the {self._captured} bytes this run "
+                    f"wrote: it took no more within {MIRROR_SECONDS} seconds")
         return None
 
     def finish_console(self) -> None:
         """Ends the capture and the copy, once the launcher has ended: the run's
-        text, and why the console file is not the copy it made, if it is not."""
+        text, and why the console file is not the copy it made, if it is not.
+        The copy never waits longer than MIRROR_SECONDS, and its thread ends
+        here."""
         self._copy_stop.set()
-        self._copier.join(timeout=10)
-        self.sync_console()
+        self._copier.join(timeout=MIRROR_SECONDS)
+        self.sync_console(time.monotonic() + MIRROR_SECONDS)
+        self._captured = len(self.capture.read())
         self.console_lost = self.console_problem()
         with contextlib.suppress(OSError):
             self.console.close()
@@ -524,12 +551,14 @@ def run(arguments: argparse.Namespace) -> int:
 
     guest = Guest(arguments, environment)
     asked = aot_start.asked(environment.get("DARWIN_UML_AOT"))
-    boot_started = time.monotonic()
-    booted = guest.wait_booted(boot_started + 1200)
-    boot_seconds = round(time.monotonic() - boot_started, 1)
-    emulator_pid = guest.emulator_pid()
     status = None
     try:
+        # The boot is awaited inside the scope that ends the guest and its copy
+        # of the console, whatever the wait raises.
+        boot_started = time.monotonic()
+        booted = guest.wait_booted(boot_started + 1200)
+        boot_seconds = round(time.monotonic() - boot_started, 1)
+        emulator_pid = guest.emulator_pid()
         if not booted or emulator_pid is None:
             print(f"guest did not boot (pid {emulator_pid})", file=sys.stderr)
             return 1
@@ -568,7 +597,7 @@ def run(arguments: argparse.Namespace) -> int:
                     print(failure, file=sys.stderr)
                     return 1
                 # Whether they were entered at every start up to this launch.
-                record["aot"] = aot_start.record(asked, guest.console_text(), final=False)
+                record["aot"] = aot_start.record(asked, guest.console_text(), False, guest.capture.booted())
                 with arguments.output.open("a") as handle:
                     handle.write(json.dumps(record) + "\n")
                 print(json.dumps(record), flush=True)
@@ -601,7 +630,7 @@ def aot_failure(guest: Guest, asked: bool | None, final: bool = False) -> str | 
                     f"entered the blob: {lost}")
     else:
         text = guest.console_text()
-    return aot_start.problem(aot_start.record(asked, text, final), "DARWIN_UML_AOT=1")
+    return aot_start.problem(aot_start.record(asked, text, final, guest.capture.booted()), "DARWIN_UML_AOT=1")
 
 
 def build_parser() -> argparse.ArgumentParser:
