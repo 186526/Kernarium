@@ -137,7 +137,17 @@ does. Nothing here reads a real location. The test launcher
 `uml-darwin-gnss-test`, which no product links or installs, adds
 `silent:LAT,LON[,ALT[,ACC]]` (`test_source.hpp`): the `fixed:` fix reported
 once, at the guest's power-on, and then held as above, as a host that stands
-still is. The product launchers refuse that form.
+still is. The test launchers (this one and the Android
+`uml-darwin-android17-gnss-test`) also take
+`interrupted:LAT,LON,ALT,SPEED,COURSE[,GROUP]`: an approximate fix that carries
+an altitude, a speed and a course, as iOS gives one, that the source takes back
+once per power-on, between the two buffers of one epoch. The device asks its
+source once to make an epoch and once for each buffer it serves, so the source
+counts the queries of an epoch (a gap of 500 ms starts the next one) and
+answers the third of epoch `GROUP` (4 by default, the first epoch is 0) with no
+fix; it never reads the time to decide. It writes every query and power change
+to stderr, one line each, which is the evidence that a run's cut landed. The
+product launchers refuse both forms.
 
 ## Suspend
 
@@ -159,4 +169,7 @@ with synthetic fixes (`ctest -R '^(gnss|virtio-gnss)'`). `guest-gnss-receiver`
 suspend the guest enters by itself with the receiver closed and open, and
 `guest-gnss-holds-fix` (on the test launcher) that a host's one report
 (`silent:`) is still reported, with the epoch's time and the widened accuracy,
-more than a minute later.
+more than a minute later. `gnss-hal-interrupted` (unit) reads the interrupted
+source's cut through the real device and the guest HAL's parser and listener
+policy; `android-gnss-listener` (integration, opt-in) does it on an Android
+image.
