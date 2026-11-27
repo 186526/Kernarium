@@ -5,7 +5,9 @@
  * holds, and keeps the layout the generated code reads (tools/aot/rewrite.py).
  *
  * argv[1] is the directory of tools/aot, whose rewrite.py states the offsets
- * the table is held to. */
+ * the table is held to. The binder's own tables (real instances, the answer
+ * that follows the entry, the counters) are held to the scan only where the
+ * runtime has its test hooks (a diagnostics build). */
 #include "cpu/arm64/aot/aot_runtime.hpp"
 
 #if UML_AOT_DIAGNOSTICS
@@ -424,6 +426,7 @@ bool the_generator_states_the_offsets(const char *path)
 	return true;
 }
 
+#if UML_AOT_DIAGNOSTICS
 /* The binder's tables of real instances, sorted, up to the capacity: the
  * lookup a table answers with is the scan's, hits and refusals and the
  * counters alike. */
@@ -529,17 +532,13 @@ bool binder_tables_answer_like_the_scan()
 				asks.push_back(table.entries[at].low +
 					rng() % (table.entries[at].high - table.entries[at].low));
 		std::size_t native = 0, none = 0;
-#if UML_AOT_DIAGNOSTICS
 		namespace diag = aot::diagnostics;
 		diag::reset_stats();
-#endif
 		std::vector<aot::Target> got;
 		for (const auto address : asks)
 			got.push_back(table.lookup(&table, address));
-#if UML_AOT_DIAGNOSTICS
 		const auto after_find = diag::stats();
 		diag::reset_stats();
-#endif
 		for (std::size_t at = 0; at < asks.size(); ++at) {
 			const auto want = aot::lookup_by_scan(&table, asks[at]);
 			if (want.native != got[at].native || want.entry != got[at].entry) {
@@ -557,14 +556,12 @@ bool binder_tables_answer_like_the_scan()
 					asks[at] < want.entry->high &&
 					want.entry == table.find_by_scan(asks[at]));
 		}
-#if UML_AOT_DIAGNOSTICS
 		const auto after_scan = diag::stats();
 		/* The counters of the lookups: the same hits and the same refusals. */
 		require(after_find.cross_hits == after_scan.cross_hits);
 		require(after_find.cross_misses == after_scan.cross_misses);
 		require(after_find.cross_hits == native);
 		require(after_find.cross_misses == none);
-#endif
 		hits += native;
 		for (const auto address : asks)
 			if (table.find_by_scan(address) == nullptr)
@@ -596,6 +593,8 @@ bool binder_tables_answer_like_the_scan()
 	return true;
 }
 
+#endif // UML_AOT_DIAGNOSTICS
+
 } // namespace
 
 int main(int argc, char **argv)
@@ -606,8 +605,13 @@ int main(int argc, char **argv)
 	}
 	const bool ok = the_generator_states_the_offsets(argv[1]) &&
 		disjoint_tables_equal_the_scan() && tangled_tables_equal_the_scan() &&
-		neighbours_never_blur() && a_stale_hint_never_changes_an_answer() &&
-		binder_tables_answer_like_the_scan();
+		neighbours_never_blur() && a_stale_hint_never_changes_an_answer()
+#if UML_AOT_DIAGNOSTICS
+		/* The binder's own tables, with the lookup's tail and the counters,
+		 * need the diagnostics runtime's test hooks. */
+		&& binder_tables_answer_like_the_scan()
+#endif
+		;
 	if (!ok)
 		return 1;
 	std::printf("the cross-library lookup answers as the scan does\n");

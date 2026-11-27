@@ -1405,10 +1405,12 @@ void CrossTable::seal() noexcept
 	indexed = sound;
 }
 
+#if UML_AOT_DIAGNOSTICS
 Target lookup_by_scan(const CrossTable *table, std::uint64_t address) noexcept
 {
 	return answer_lookup(table, table->find_by_scan(address), address);
 }
+#endif
 
 #if UML_AOT_DIAGNOSTICS
 /* The refill thunk's call, with the instruction's slot (the thunk's T1,

@@ -302,10 +302,8 @@ static_assert(offsetof(CrossTable, refill) == 0 &&
 	offsetof(CrossTable, lookup) == 8 && offsetof(CrossTable, mops) == 16 &&
 	offsetof(CrossTable, cross) == 24);
 
-/* Rewritten code branches to an address outside its own library: the native
- * code of the verified instance that holds it and that instance's entry, or
- * none. The routine the table's `lookup` calls, and the plain scan it must
- * equal. */
+/* What the table's `lookup` answers when it scans every entry, the answer it
+ * must give whatever the hint holds (a diagnostics build only, for tests). */
 [[nodiscard]] Target lookup_by_scan(const CrossTable *table,
 	std::uint64_t address) noexcept;
 
