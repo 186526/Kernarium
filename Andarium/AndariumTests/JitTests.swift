@@ -1154,12 +1154,14 @@ struct StikDebugCallStatusTests {
 
     @Test func aCallWaitsUntilNinetySecondsAfterTheAsk() {
         var status = status()
-        #expect(status.askStikDebug(at: 10, stikDebugOpenable: true, homeShowing: true))
+        let asked = status.askStikDebug(at: 10, stikDebugOpenable: true, homeShowing: true)
+        #expect(asked)
         #expect(status.call == .waiting(until: 100))
         #expect(status.state == .waiting)
         // A status that waits offers no second call.
         #expect(!offered(status))
-        #expect(!status.askStikDebug(at: 11, stikDebugOpenable: true, homeShowing: true))
+        let asked2 = status.askStikDebug(at: 11, stikDebugOpenable: true, homeShowing: true)
+        #expect(!asked2)
         #expect(status.call == .waiting(until: 100))
     }
 
@@ -1167,14 +1169,16 @@ struct StikDebugCallStatusTests {
         let refused = [status(available: false), status(.forceGadgets), status(attached: true)]
         for before in refused {
             var status = before
-            #expect(!status.askStikDebug(at: 0, stikDebugOpenable: true, homeShowing: true))
+            let asked = status.askStikDebug(at: 0, stikDebugOpenable: true, homeShowing: true)
+            #expect(!asked)
             #expect(status == before)
         }
         // Where the state is Off, without StikDebug or off Home.
         for (openable, home) in [(false, true), (true, false)] {
             var status = self.status()
             let before = status
-            #expect(!status.askStikDebug(at: 0, stikDebugOpenable: openable, homeShowing: home))
+            let asked2 = status.askStikDebug(at: 0, stikDebugOpenable: openable, homeShowing: home)
+            #expect(!asked2)
             #expect(status == before)
         }
     }
@@ -1182,10 +1186,13 @@ struct StikDebugCallStatusTests {
     @Test func theWaitKeepsGoingUntilTheDeadlineAndThenTimesOut() {
         var status = status()
         status.askStikDebug(at: 0, stikDebugOpenable: true, homeShowing: true)
-        #expect(status.waited(at: 0, homeShowing: true) == .keepWaiting)
-        #expect(status.waited(at: 89.5, homeShowing: true) == .keepWaiting)
+        let waitResult = status.waited(at: 0, homeShowing: true)
+        #expect(waitResult == .keepWaiting)
+        let waitResult2 = status.waited(at: 89.5, homeShowing: true)
+        #expect(waitResult2 == .keepWaiting)
         #expect(status.state == .waiting)
-        #expect(status.waited(at: 90, homeShowing: true) == .over)
+        let waitResult3 = status.waited(at: 90, homeShowing: true)
+        #expect(waitResult3 == .over)
         #expect(status.call == .timedOut)
         #expect(status.state == .timedOut)
         // It is the state Off with a sentence: the next start runs on gadgets,
@@ -1193,7 +1200,8 @@ struct StikDebugCallStatusTests {
         #expect(!status.nextStartUsesJit)
         #expect(offered(status))
         // A look after the end finds nothing to wait for.
-        #expect(status.waited(at: 91, homeShowing: true) == .over)
+        let waitResult4 = status.waited(at: 91, homeShowing: true)
+        #expect(waitResult4 == .over)
         #expect(status.state == .timedOut)
     }
 
@@ -1202,7 +1210,8 @@ struct StikDebugCallStatusTests {
         status.askStikDebug(at: 0, stikDebugOpenable: true, homeShowing: true)
         status.read(debuggerAttached: true, guest: guest, memoryFitsGuest: false)
         #expect(status.state == .preparing)
-        #expect(status.waited(at: 3, homeShowing: true) == .debuggerAttached)
+        let waitResult = status.waited(at: 3, homeShowing: true)
+        #expect(waitResult == .debuggerAttached)
         #expect(status.call == .none)
         #expect(status.request(for: guest) == .prepare(guest))
         status.began(.prepare(guest))
@@ -1218,7 +1227,8 @@ struct StikDebugCallStatusTests {
         var status = status()
         status.askStikDebug(at: 0, stikDebugOpenable: true, homeShowing: true)
         status.read(debuggerAttached: true, guest: guest, memoryFitsGuest: false)
-        #expect(status.waited(at: 95, homeShowing: true) == .debuggerAttached)
+        let waitResult = status.waited(at: 95, homeShowing: true)
+        #expect(waitResult == .debuggerAttached)
         #expect(status.state == .preparing)
     }
 
@@ -1244,7 +1254,8 @@ struct StikDebugCallStatusTests {
         status.read(debuggerAttached: true, guest: guest, memoryFitsGuest: false)
         status.began(.prepare(guest))
         #expect(status.call == .none)
-        #expect(status.waited(at: 2, homeShowing: true) == .over)
+        let waitResult = status.waited(at: 2, homeShowing: true)
+        #expect(waitResult == .over)
         status.ended(.prepare(guest), with: .noDebugger)
         status.read(debuggerAttached: false, guest: guest, memoryFitsGuest: false)
         #expect(status.state == .off)
@@ -1253,14 +1264,16 @@ struct StikDebugCallStatusTests {
     @Test func aWaitEndsQuietlyWhenHomeIsNotShowingOrTheStatusCannotTakeTheMemory() {
         var away = status()
         away.askStikDebug(at: 0, stikDebugOpenable: true, homeShowing: true)
-        #expect(away.waited(at: 1, homeShowing: false) == .over)
+        let waitResult = away.waited(at: 1, homeShowing: false)
+        #expect(waitResult == .over)
         #expect(away.call == .none)
         #expect(away.state == .off)
 
         var failed = status()
         failed.askStikDebug(at: 0, stikDebugOpenable: true, homeShowing: true)
         failed.region = .failed
-        #expect(failed.waited(at: 1, homeShowing: true) == .over)
+        let waitResult2 = failed.waited(at: 1, homeShowing: true)
+        #expect(waitResult2 == .over)
         #expect(failed.call == .none)
     }
 
