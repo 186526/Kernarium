@@ -8,7 +8,8 @@ import Foundation
 /// it would walk on a stale result, or fail on a stale error. The ledger keeps an abandoned call outstanding, and a new
 /// chain that wants the same call waits for the late answer (which is drained, and counted) before it makes the call.
 /// The wait is bounded by the new chain's own deadline, and an entry no answer came for is forgotten after
-/// `expiry`, so a call Core Bluetooth never answers cannot hold a peripheral's discoveries back for ever.
+/// `expiry` (unless a chain waits for it: that chain's deadline ends the wait), so a call Core Bluetooth never answers
+/// cannot hold a peripheral's discoveries back for ever.
 public struct DiscoveryLedger<Token: Hashable> {
     public typealias Step = DiscoveryChain<Token>.Step
 
@@ -79,7 +80,9 @@ public struct DiscoveryLedger<Token: Hashable> {
     }
 
     private mutating func expire(_ now: UInt64) {
-        outstanding.removeAll { now >= $0.at && now - $0.at >= Self.expiry }
+        // A call a chain waits for is kept past the expiry: its late answer is that chain's to drain, and the chain's own
+        // deadline (the radio abandons it, and `cancelDeferred` follows) bounds the wait.
+        outstanding.removeAll { now >= $0.at && now - $0.at >= Self.expiry && $0.step != deferred }
         if let deferred, !outstanding.contains(where: { $0.step == deferred }) { self.deferred = nil }
     }
 }
