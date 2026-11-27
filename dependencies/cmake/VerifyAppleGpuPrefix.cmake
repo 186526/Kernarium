@@ -396,26 +396,47 @@ endfunction()
 
 # _verify_two_level_imports(<name>)
 # Checks that every import of a framework is bound to the library that exports
-# it. One bound by dynamic lookup (the flat namespace) makes dyld search the
-# export table of every loaded image when the framework loads, which costs a
-# start of the application hundreds of milliseconds for a few thousand of
-# them. nm reads the binary's symbol table, so no device and no run is needed.
+# it: the image is linked in the two-level namespace (MH_TWOLEVEL), and every
+# undefined symbol nm lists names its library. One bound by dynamic lookup or
+# by the flat namespace makes dyld search the export table of every loaded
+# image when the framework loads, which costs a start of the application
+# hundreds of milliseconds for a few thousand of them. otool and nm read the
+# binary's header and symbol table, so no device and no run is needed. The check
+# is positive: a line of another shape fails too, so that a change of nm's
+# wording cannot let a flat import pass.
 function(_verify_two_level_imports _name)
     set(_binary "${PREFIX}/Frameworks/${_name}.framework/${_name}")
+    execute_process(COMMAND "${_tool_otool}" -hv "${_binary}"
+        RESULT_VARIABLE _header_status OUTPUT_VARIABLE _header)
+    if(NOT _header_status EQUAL 0)
+        message(FATAL_ERROR
+            "Could not read the Mach-O header of ${_name}.framework")
+    endif()
+    if(NOT _header MATCHES "[ \t]TWOLEVEL([ \t\n]|$)")
+        message(FATAL_ERROR
+            "${_name}.framework is linked in the flat namespace (no "
+            "MH_TWOLEVEL)")
+    endif()
     execute_process(COMMAND "${_tool_nm}" -m -u "${_binary}"
         RESULT_VARIABLE _imports_status OUTPUT_VARIABLE _imports)
     if(NOT _imports_status EQUAL 0)
         message(FATAL_ERROR "Could not list the imports of ${_name}.framework")
     endif()
-    string(REGEX MATCHALL "[^\n]*\\(dynamically looked up\\)"
-        _flat_imports "${_imports}")
-    list(LENGTH _flat_imports _flat_count)
-    if(_flat_count GREATER 0)
-        list(GET _flat_imports 0 _first_flat_import)
-        string(STRIP "${_first_flat_import}" _first_flat_import)
+    string(REGEX MATCHALL "[^\n]+" _import_lines "${_imports}")
+    set(_unbound_imports)
+    foreach(_line IN LISTS _import_lines)
+        if(NOT _line MATCHES
+           "^[ \t]*\\(undefined\\) (weak )?external [^ \t]+ \\(from [^()]+\\)[ \t]*$")
+            list(APPEND _unbound_imports "${_line}")
+        endif()
+    endforeach()
+    list(LENGTH _unbound_imports _unbound_count)
+    if(_unbound_count GREATER 0)
+        list(GET _unbound_imports 0 _first_unbound_import)
+        string(STRIP "${_first_unbound_import}" _first_unbound_import)
         message(FATAL_ERROR
-            "${_name}.framework binds ${_flat_count} imports by dynamic "
-            "lookup, first: ${_first_flat_import}")
+            "${_name}.framework has ${_unbound_count} imports bound to no "
+            "library, first: ${_first_unbound_import}")
     endif()
 endfunction()
 

@@ -445,9 +445,11 @@ expect_framework_rejection \
 unset MINIMUM_OS
 
 # Every import is bound to the library that exports it: a symbol bound by
-# dynamic lookup (the flat namespace) makes dyld search every loaded image for
-# it when the framework loads. A fixture links one such symbol the way
-# -undefined dynamic_lookup does, and the diagnostic names it.
+# dynamic lookup or by the flat namespace makes dyld search every loaded image
+# for it when the framework loads. A fixture links one such symbol the way
+# -undefined dynamic_lookup does, and the diagnostic names it; another is
+# linked wholly in the flat namespace, where nm names no library and no
+# lookup, and is refused for lacking MH_TWOLEVEL.
 cat >"$TEST_ROOT/kosmickrisp-flat.c" <<'EOF'
 extern int uml_flat_namespace_import(void);
 void *vkGetInstanceProcAddr(void *instance, const char *name)
@@ -458,7 +460,7 @@ void *vkGetInstanceProcAddr(void *instance, const char *name)
 }
 EOF
 expect_framework_rejection \
-	"KosmicKrisp.framework binds 1 imports by dynamic lookup, first: (undefined) external _uml_flat_namespace_import (dynamically looked up)" \
+	"KosmicKrisp.framework has 1 imports bound to no library, first: (undefined) external _uml_flat_namespace_import (dynamically looked up)" \
 	KosmicKrisp "$TEST_ROOT/kosmickrisp-flat.c" -Wl,-undefined,dynamic_lookup
 cat >"$TEST_ROOT/mesa-egl-flat.c" <<'EOF'
 extern void *uml_mesa_gallium_fixture(void);
@@ -472,9 +474,22 @@ void *eglGetPlatformDisplay(unsigned platform, void *display, const long *attrib
 }
 EOF
 expect_framework_rejection \
-	"MesaEGL.framework binds 1 imports by dynamic lookup" \
+	"MesaEGL.framework has 1 imports bound to no library" \
 	MesaEGL "$TEST_ROOT/mesa-egl-flat.c" "$GALLIUM" \
 	-Wl,-undefined,dynamic_lookup
+cat >"$TEST_ROOT/kosmickrisp-wholly-flat.c" <<'EOF'
+#include <unistd.h>
+void *vkGetInstanceProcAddr(void *instance, const char *name)
+{
+    (void)instance;
+    (void)name;
+    return (void *)(long)getpid();
+}
+EOF
+expect_framework_rejection \
+	"KosmicKrisp.framework is linked in the flat namespace (no MH_TWOLEVEL)" \
+	KosmicKrisp "$TEST_ROOT/kosmickrisp-wholly-flat.c" \
+	-Wl,-flat_namespace -Wl,-undefined,suppress
 
 # Symbols and payloads.
 expect_framework_rejection \
