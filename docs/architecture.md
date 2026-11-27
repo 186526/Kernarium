@@ -192,6 +192,11 @@ E(v, G) = c(v, G) + x(v) + 4 MiB * v + E_rest
 c(v, G) = min(derive_budget(G, L), cap(v))      where L is set; derive_budget(G, L) alone otherwise
 ```
 
+Where L is set, a JIT run's cache budget is c(v, G) as well: the iOS runtime
+states it (`runtime::jit_cache_budget_for`) and a Mac launch that states no
+`--jit-cache-budget=` takes it; with no limit that default is half the guest's
+RAM.
+
 `cap(v)` is a table of the gadget cache's ceiling per vCPU count, and `x(v)` a
 table of the most the cache's charge (open accounts plus those asked to shed)
 exceeds its budget in an Android guest's burst: the cache sheds to `c(v, G)`,
