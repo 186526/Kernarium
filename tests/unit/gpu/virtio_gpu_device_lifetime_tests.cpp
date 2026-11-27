@@ -4043,9 +4043,10 @@ void theFencePollDeadlineOnlyMovesTowardsNow()
     using std::chrono::microseconds;
     FencePollDeadline deadline;
     const auto start = DeferredFences::Clock::now();
+    const auto program = [](std::intptr_t) {};
     require(deadline.needsBringingForward(start), "an unarmed timer is due");
 
-    deadline.armed(start, 1000);
+    deadline.arm(start, 1000, program);
     require(deadline.deadline() == start + microseconds(1000));
     require(deadline.needsBringingForward(start + microseconds(10)));
     require(deadline.needsBringingForward(start + microseconds(899)));
@@ -4060,13 +4061,13 @@ void theFencePollDeadlineOnlyMovesTowardsNow()
 
     /* A command every 30 us for a millisecond, the first of which brings the
      * tick forward: the tick stays where that left it. */
-    deadline.armed(start, 1000);
+    deadline.arm(start, 1000, program);
     std::optional<DeferredFences::Clock::time_point> first;
     unsigned arms = 0;
     for (auto now = start + microseconds(30); now < start + microseconds(1000);
          now += microseconds(30)) {
         if (deadline.needsBringingForward(now)) {
-            deadline.armed(now, 100);
+            deadline.arm(now, 100, program);
             ++arms;
             if (!first)
                 first = *deadline.deadline();
@@ -4076,6 +4077,31 @@ void theFencePollDeadlineOnlyMovesTowardsNow()
     }
     require(*first == start + microseconds(130));
     require(arms == 1, "the tick was armed again while it was due sooner");
+}
+
+/* The deadline is stamped before the timer is programmed, so a thread that
+ * is descheduled between the two leaves a stamp that is earlier than the
+ * kernel's deadline, never later: a tick that is due is then never taken for
+ * one that is not, and arming the timer again cannot cancel it. */
+void aTimerIsStampedBeforeItIsProgrammed()
+{
+    using std::chrono::microseconds;
+    FencePollDeadline deadline;
+    const auto start = DeferredFences::Clock::now();
+    std::optional<DeferredFences::Clock::time_point> stampedWhenProgrammed;
+    std::intptr_t programmed = 0;
+    deadline.arm(start, 1000, [&](std::intptr_t interval) {
+        stampedWhenProgrammed = deadline.deadline();
+        programmed = interval;
+    });
+    require(programmed == 1000);
+    require(stampedWhenProgrammed == start + microseconds(1000),
+            "the timer was programmed before its deadline was stamped");
+
+    /* The thread was held up for the whole interval between the stamp and
+     * the program: the tick is taken for one that is due, and is left. */
+    require(!deadline.needsBringingForward(start + microseconds(1000)),
+            "a due tick was taken for one that is not");
 }
 
 /* The server arms its fence timer after the device has run a command, so
@@ -4323,6 +4349,7 @@ int main()
     theFencePollStartsOverWhenTheFencesMove();
     aLookIsDueOnceTheFirstIntervalHasPassed();
     theFencePollDeadlineOnlyMovesTowardsNow();
+    aTimerIsStampedBeforeItIsProgrammed();
     deferredCommandsAllocateBeforeTheDeviceCommits();
     theFenceTimerKeepsItsKnote();
     resetRetiresEachExternalOwnerExactlyOnce();

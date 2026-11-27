@@ -9,6 +9,11 @@
 #include <stdexcept>
 #include <sys/event.h>
 #include <utility>
+#if UML_GPU_DEVICE_TESTING
+#include <functional>
+#include <mutex>
+#include <vector>
+#endif
 
 namespace uml::gpu {
 namespace {
@@ -248,6 +253,38 @@ void addFenceTimer(int queue)
     }
 }
 
+#if UML_GPU_DEVICE_TESTING
+namespace {
+
+std::mutex& fenceTimerObserversMutex()
+{
+    static std::mutex mutex;
+    return mutex;
+}
+
+std::vector<std::pair<int, std::function<void(std::intptr_t)>>>&
+    fenceTimerObservers()
+{
+    static std::vector<std::pair<int, std::function<void(std::intptr_t)>>>
+        observers;
+    return observers;
+}
+
+} // namespace
+
+void observeFenceTimer(
+    int queue, std::function<void(std::intptr_t)> observer)
+{
+    const std::lock_guard lock {fenceTimerObserversMutex()};
+    auto& observers = fenceTimerObservers();
+    std::erase_if(observers, [queue](const auto& entry) {
+        return entry.first == queue;
+    });
+    if (observer)
+        observers.emplace_back(queue, std::move(observer));
+}
+#endif
+
 void armFenceTimer(int queue, std::intptr_t microseconds)
 {
     /* Adding an existing knote modifies it and restarts its interval. */
@@ -255,6 +292,18 @@ void armFenceTimer(int queue, std::intptr_t microseconds)
             queue, EV_ADD | EV_ENABLE | EV_DISPATCH, microseconds)) {
         throw std::runtime_error("arming GPU fence timer failed");
     }
+#if UML_GPU_DEVICE_TESTING
+    std::function<void(std::intptr_t)> observer;
+    {
+        const std::lock_guard lock {fenceTimerObserversMutex()};
+        for (const auto& entry : fenceTimerObservers()) {
+            if (entry.first == queue)
+                observer = entry.second;
+        }
+    }
+    if (observer)
+        observer(microseconds);
+#endif
 }
 
 void cancelFenceTimer(int queue) noexcept

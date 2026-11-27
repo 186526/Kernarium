@@ -7,6 +7,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <vector>
 
@@ -34,12 +35,20 @@ class FencePollDeadline {
 public:
     using Clock = std::chrono::steady_clock;
 
-    /* The timer was armed to fire `microseconds` after `now`. The caller
-     * reads `now` after arming, so the deadline is never earlier than the
-     * kernel's. */
-    void armed(Clock::time_point now, std::intptr_t microseconds) noexcept
+    /* Stamps the deadline of a timer that fires `microseconds` after `now`,
+     * then runs `program(microseconds)`, which arms it. The stamp is made
+     * before the kernel starts the interval, so it is never later than the
+     * kernel's deadline: a tick that is due is never taken for one that is
+     * not, and a thread that is descheduled between the two costs the
+     * request for an earlier look at most the interval. */
+    template <typename Program>
+    void arm(
+        Clock::time_point now,
+        std::intptr_t microseconds,
+        Program&& program)
     {
         deadline_ = now + std::chrono::microseconds(microseconds);
+        program(microseconds);
     }
 
     /* A tick was delivered, or the timer was cancelled. */
@@ -263,6 +272,13 @@ private:
  * knote is added, only a broken queue fails to arm it. Arming a timer that
  * is already armed restarts its interval. */
 inline constexpr std::uintptr_t fenceTimerIdentifier = 1;
+#if UML_GPU_DEVICE_TESTING
+/* Test builds: `observer(microseconds)` runs for every arming of the fence
+ * timer on `queue`, whichever code arms it. An empty observer removes the
+ * queue's. */
+void observeFenceTimer(
+    int queue, std::function<void(std::intptr_t)> observer);
+#endif
 void addFenceTimer(int queue);
 void armFenceTimer(
     int queue, std::intptr_t microseconds = fencePollSchedule.front());

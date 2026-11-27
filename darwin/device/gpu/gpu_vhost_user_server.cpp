@@ -93,6 +93,11 @@ public:
             {.closeOnExec = true},
             "close-on-exec descriptor");
         addFenceTimer(eventQueue_.get());
+#if UML_GPU_DEVICE_TESTING
+        observeFenceTimer(eventQueue_.get(), [this](std::intptr_t microseconds) {
+            dependencies_.fenceTimerArmed(microseconds);
+        });
+#endif
         const int resizeDescriptor = display_.resizeEventDescriptor();
         if (resizeDescriptor >= 0) {
             struct kevent change {};
@@ -121,7 +126,13 @@ public:
 
     /* The ledger's observer reaches this device's queue from other threads,
      * so it goes before the queue does. */
-    ~GpuVhostUserDevice() override { gpu_.setMemoryWake({}); }
+    ~GpuVhostUserDevice() override
+    {
+        gpu_.setMemoryWake({});
+#if UML_GPU_DEVICE_TESTING
+        observeFenceTimer(eventQueue_.get(), {});
+#endif
+    }
 
     [[nodiscard]] const char* name() const noexcept override
     {
@@ -591,11 +602,12 @@ private:
      * that is armed. */
     void armPoll(std::intptr_t microseconds)
     {
-        armFenceTimer(eventQueue_.get(), microseconds);
-        pollDeadline_.armed(DeferredFences::Clock::now(), microseconds);
-#if UML_GPU_DEVICE_TESTING
-        dependencies_.fenceTimerArmed(microseconds);
-#endif
+        pollDeadline_.arm(
+            DeferredFences::Clock::now(),
+            microseconds,
+            [this](std::intptr_t interval) {
+                armFenceTimer(eventQueue_.get(), interval);
+            });
     }
 
     /* Has the poll timer fire within the first interval, unless it is due
