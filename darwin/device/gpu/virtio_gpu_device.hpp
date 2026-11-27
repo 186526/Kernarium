@@ -145,6 +145,13 @@ public:
         std::uint32_t contextId) noexcept;
     [[nodiscard]] int pollRenderer() noexcept;
     [[nodiscard]] bool rendererHasPendingWork() noexcept;
+    /* Whether the context runs on the Venus render server, whose fences
+     * retire per context, and not on the Virgl renderer, whose fences retire
+     * together. */
+    [[nodiscard]] bool isVenusContext(std::uint32_t contextId) const noexcept
+    {
+        return venusContexts_.contains(contextId);
+    }
     /* Idle guest contexts release what the host GL driver keeps for them
      * (VirglRenderer::trimIdleContexts): how long until the next could be
      * idle, and the call to make when that time has passed. */
