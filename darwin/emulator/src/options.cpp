@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "options.hpp"
 #include "guest_memory_argument.hpp"
+#include "platform/host_environment.hpp"
 #include "platform/host_topology.hpp"
 #include "runtime/guest_memory_budget.hpp"
 #include <algorithm>
@@ -518,8 +519,21 @@ EmulatorOptions prepare_emulator_options(
 	prepared.guest_cpus = guest_cpu_count(prepared.arguments);
 	prepared.guest_memory_bytes =
 		configured_guest_memory_bytes(prepared.arguments);
-	if (prepared.jit_cache_budget == 0)
-		prepared.jit_cache_budget = prepared.guest_memory_bytes / 2U;
+	if (prepared.jit_cache_budget == 0) {
+		/* Under a process limit (--memory-limit=, the variable or the
+		 * host's own) the JIT's cache is the gadget cache's budget, the
+		 * one the GPU budget counts and the iOS runtime passes
+		 * (runtime::jit_cache_budget_for). The limit is read as the run
+		 * will see it: the run publishes the option after this. */
+		const auto limit = static_cast<std::size_t>(
+			::uml::platform::prospective_process_memory_limit_bytes(
+				prepared.memory_limit_bytes));
+		prepared.jit_cache_budget = limit == 0 ?
+			prepared.guest_memory_bytes / 2U :
+			::uml::runtime::guest_memory::gadget_cache_budget(
+				prepared.guest_memory_bytes, limit,
+				prepared.guest_cpus);
+	}
 	return prepared;
 }
 

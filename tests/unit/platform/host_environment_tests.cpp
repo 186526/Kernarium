@@ -87,6 +87,11 @@ void theQuietReadDoesNotReportAMalformedVariableOrUseUpItsReport()
 	require(capturingStderr([] {
 		(void)platform::quiet_process_memory_limit_bytes();
 	}).empty(), "the quiet read reported a malformed variable");
+	/* The launch's read of the limit is as quiet, and before the first
+	 * reporting read it is the one that would use the report up. */
+	require(capturingStderr([] {
+		(void)platform::prospective_process_memory_limit_bytes(0);
+	}).empty(), "the launch's read reported a malformed variable");
 	const auto first = capturingStderr([] {
 		(void)platform::process_memory_limit_bytes();
 	});
@@ -153,6 +158,51 @@ void theLaunchStatesTheLimitByOptionOrVariable()
 	require(platform::configured_process_memory_limit_bytes() == 0);
 }
 
+/* A launch reads the limit its run will have before the run publishes the
+ * option: the option stated, else the variable, never the option an earlier
+ * run left published, and without any change. */
+void aLaunchReadsTheLimitItsRunWillHave()
+{
+	const LimitScope scope;
+	const auto host = platform::process_memory_limit_bytes();
+	if (host != 0) {
+		/* The host's own limit wins over anything stated. */
+		require(platform::prospective_process_memory_limit_bytes(0) ==
+			host);
+		require(platform::prospective_process_memory_limit_bytes(
+				1536 * mib) == host);
+		return;
+	}
+	require(platform::prospective_process_memory_limit_bytes(0) == 0);
+	require(platform::prospective_process_memory_limit_bytes(1536 * mib) ==
+		1536 * mib);
+
+	setVariable("2867");
+	require(platform::prospective_process_memory_limit_bytes(0) ==
+		2867 * mib);
+	require(platform::prospective_process_memory_limit_bytes(1536 * mib) ==
+		1536 * mib);
+
+	/* An option an earlier run published is not the next run's. */
+	platform::set_configured_process_memory_limit(2048 * mib);
+	require(platform::prospective_process_memory_limit_bytes(0) ==
+		2867 * mib);
+	require(platform::prospective_process_memory_limit_bytes(1536 * mib) ==
+		1536 * mib);
+	::unsetenv(platform::memory_limit_variable);
+	require(platform::prospective_process_memory_limit_bytes(0) == 0);
+
+	/* It publishes nothing. */
+	require(platform::configured_process_memory_limit_bytes() ==
+		2048 * mib);
+	platform::set_configured_process_memory_limit(0);
+	require(platform::configured_process_memory_limit_bytes() == 0);
+
+	/* A variable that names no whole number of MiB states nothing. */
+	setVariable("2867M");
+	require(platform::prospective_process_memory_limit_bytes(0) == 0);
+}
+
 void aHostWithoutALimitTakesTheStatedOne()
 {
 	const LimitScope scope;
@@ -189,6 +239,8 @@ int main()
 		{"the-hosts-own-limit-always-wins", theHostsOwnLimitAlwaysWins},
 		{"the-launch-states-the-limit-by-option-or-variable",
 			theLaunchStatesTheLimitByOptionOrVariable},
+		{"a-launch-reads-the-limit-its-run-will-have",
+			aLaunchReadsTheLimitItsRunWillHave},
 		{"a-host-without-a-limit-takes-the-stated-one",
 			aHostWithoutALimitTakesTheStatedOne},
 	};

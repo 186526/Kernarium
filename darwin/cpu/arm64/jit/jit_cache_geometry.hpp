@@ -25,7 +25,9 @@ class JitExecutor;
  * beyond the executors' caps is not allocated. The rule depends on the budget
  * and the executor count alone, so every platform splits the same way. The
  * whole budget defaults to half of guest
- * memory, which the emulator reads from the guest's own `mem=` argument.
+ * memory, which the emulator reads from the guest's own `mem=` argument, and
+ * under a process memory limit to the gadget cache's budget
+ * (runtime/guest_memory_budget.hpp).
  * `--jit-cache-budget=` overrides the whole budget and
  * `--jit-executor-cache-budget=` may lower the private per-executor cap.
  */
