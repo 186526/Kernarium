@@ -1200,7 +1200,8 @@ blocker in every one of them.
   system call's count, a written FPCR read again, an SME mode and an AArch32
   key left to the JIT, a pooled executor's choice) and
   `arm64-aot-jit-exclusive` the vCPUs that hold a reservation (an exclusive
-  pair the JIT does not fuse among them) or copy memory beside rewritten code.
+  pair the JIT does not fuse among them, and one the reservation bound has
+  cut, whose rest the JIT keeps) or copy memory beside rewritten code.
   `arm64-aot-binder-ring` holds the page states of a binder to its ring at
   three capacities, the instances a wrapping ring retires with the page slots
   and cross entries that named them, and the bytes its tables map to the
@@ -1452,10 +1453,11 @@ blocker in every one of them.
   rewritten instructions ran. Speed is printed, not judged.
 - `arm64-instruction-corpus` runs the generated A64 corpus through both
   engines; the special records (native SME, absent features, the SM = 0 family,
-  top-byte ignore, indirect-branch targets, compare-retry exclusives, native
-  floating-point traps) have their own `arm64-instruction-corpus-*` and
-  `arm64-absent-*` tests that re-derive them from their generators, and records
-  that need SME or FEAT_AFP/BF16 run only on a host that has them.
+  top-byte ignore, indirect-branch targets, compare-retry and long-reservation
+  exclusives, native floating-point traps) have their own
+  `arm64-instruction-corpus-*` and `arm64-absent-*` tests that re-derive them
+  from their generators, and records that need SME or FEAT_AFP/BF16 run only on
+  a host that has them.
   The runner also runs a case again, up to 16 attempts in all, when its
   program is a load, one store-exclusive that discards its status, CLREX and
   SVC in four straight-line words and the only difference from the pack is
@@ -2016,8 +2018,10 @@ the attribute tree and its handle order, reads, writes, a burst of writes withou
 response, a reliable write, descriptors, notifications, indications, service
 changes with rediscovery, the remote RSSI, a refused bond, a reconnect by
 `autoConnect`, classic discovery and a failing BR/EDR connect, Bluetooth switched
-off and on ten times, the Settings and Quick Settings surfaces, a screen that goes
-off with a subscription held, and the probe host's stream dropped and restarted.
+off and on ten times, the Settings and Quick Settings surfaces (each Settings
+page renders and none offers a "Pair new device" row, judged on the English
+`uiautomator dump`), a screen that goes off with a subscription held, and the
+probe host's stream dropped and restarted.
 The absent test boots without the argument and checks that the guest has no
 Bluetooth feature, HAL process, `bluetooth_manager` or adapter. The rows that
 need a debuggable image (killing the HAL) are not run on a user build, and

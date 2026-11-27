@@ -175,6 +175,10 @@ constexpr std::uint64_t jit_entry_budget = 4096;
 	return g_jit_executor ? jit_entry_budget : entry_budget;
 }
 constexpr std::uint64_t stub_offset = 0x4000'0000ULL;
+/* The stub's second sequence: ldxr x0, [x1], `cut_stub_padding` nops, br x2.
+ * More than the bound's 64 instructions. */
+constexpr std::uint32_t cut_stub = 0x100;
+constexpr unsigned cut_stub_padding = 400;
 /* Beyond the text of the largest library under test. */
 constexpr std::uint64_t arena_offset = 0x1000'0000ULL;
 constexpr std::size_t arena_pages = 12;
@@ -505,6 +509,15 @@ struct Environment final {
 		stub_backing.put32(0, system_call);
 		stub_backing.put32(4, 0xc85f7c20U);
 		stub_backing.put32(8, 0xd61f0040U);
+		/* And at `cut_stub`, the same with enough instructions between
+		 * the two for the JIT's reservation bound to clear the monitor
+		 * before the branch. */
+		stub_backing.put32(cut_stub, 0xc85f7c20U);
+		for (unsigned index = 0; index < cut_stub_padding; ++index)
+			stub_backing.put32(cut_stub + 4U + 4U * index,
+					   0xd503201fU);
+		stub_backing.put32(cut_stub + 4U + 4U * cut_stub_padding,
+				   0xd61f0040U);
 	}
 
 	/* Map the pages of the library that were left out. */
@@ -884,6 +897,46 @@ void warm_pages(StaticGuestMemory &memory, unsigned long generation,
 {
 	return drive_on(env.executor, env.memory, env.generation, env.bias,
 		arena, std::move(c), blocks, observer, false, on_fault);
+}
+
+/* The same, with the blocks of a case in one run of the executor, as the
+ * engine's loop makes it: a reservation ages from block to block, which a
+ * run per block never lets it do. */
+[[nodiscard]] Result drive_in_one_run(Environment &env, Arena &arena, Case c,
+	std::size_t blocks)
+{
+	c.cpu.pc = env.bias + c.pc_offset;
+	for (std::size_t i = 0; i < arena.total(); ++i)
+		if (i < c.kinds.size())
+			arena.set_kind(i, c.kinds[i]);
+	SplitMix fill{c.seed};
+	arena.fill(fill);
+	warm_pages(env.memory, env.generation, arena);
+	arm64::unmapped_code_note().clear();
+	Result r;
+	require(env.executor.begin_execution(env.generation, c.cpu.pc));
+	for (; r.blocks < blocks; ++r.blocks) {
+		std::size_t executed = 0;
+		const auto event = aot_runtime::enabled() ?
+			env.executor.run_aot_block(c.cpu, env.memory,
+				env.generation, executed) :
+			env.executor.run_block(c.cpu, env.memory,
+				env.generation, executed);
+		r.max_block = std::max(r.max_block, executed);
+		r.retired += executed;
+		r.last = event;
+		if (event == EngineEvent::continued ||
+		    event == EngineEvent::interrupt)
+			continue;
+		r.finished = event == EngineEvent::system_call;
+		break;
+	}
+	env.executor.end_execution();
+	arm64::restore_native_fp_environment(c.cpu);
+	c.cpu.access_fp_state();
+	r.cpu = c.cpu;
+	r.memory = arena.snapshot();
+	return r;
 }
 
 /* The case of a report, its fields in the order `--case` reads them
@@ -5838,6 +5891,39 @@ void an_entry_is_refused_while_a_reservation_is_held(
 	require(aot::stats().refusals[5] == 0);
 }
 
+/* The JIT's reservation bound clears a monitor that has outlived it, and the
+ * rest of that sequence is the engine's, as an open monitor's is: the
+ * sequence's store-exclusive must come before the slice ends, and rewritten
+ * code would charge the slice for its returns (jit_reservation_life.hpp). A
+ * load-exclusive, more than the bound's instructions and a branch into a
+ * library loop: nothing is entered after the cut, and the run is the
+ * engine's. */
+[[gnu::noinline]]
+void a_cut_sequence_is_not_entered(const LibraryImage &image)
+{
+	const auto bias = Fixture::bias;
+	Fixture ref{5651, image}, got{5652, image};
+	auto c = loop_case(79, bias, stub_offset + cut_stub, arena_base(bias));
+	c.cpu.registers[1] = arena_base(bias) + 0x40;
+	c.cpu.registers[2] = bias + 0x1000;
+	c.cpu.registers[3] = 5000;
+	c.kinds.assign(arena_pages + stack_pages, 2);
+	aot::set_enabled(false);
+	const auto want = drive_in_one_run(ref.env, ref.arena, c, max_blocks);
+	require(want.done());
+	aot::reset_stats();
+	aot::set_enabled(true);
+	const auto have = drive_in_one_run(got.env, got.arena, c, aot_max_blocks);
+	aot::set_enabled(false);
+	require(same(want, have, c));
+	const auto st = aot::stats();
+	std::fprintf(stderr, "cut sequence: %llu entries, %llu refused\n",
+		static_cast<unsigned long long>(st.enters),
+		static_cast<unsigned long long>(st.refusals[2]));
+	require(st.refusals[2] > 0, "the cut sequence was not refused");
+	require(st.enters == 0, "rewritten code ran after the bound's cut");
+}
+
 /* A PC in AArch32 key form is the JIT's own fault, as it is without rewritten
  * code, and nothing is looked up for it. */
 [[gnu::noinline]]
@@ -7965,6 +8051,7 @@ int main(int argc, char **argv)
 				image));
 			AOT_ROW(an_fpcr_write_enables_traps_for_the_next_instruction(image));
 			AOT_ROW(an_entry_is_refused_while_a_reservation_is_held(image));
+			AOT_ROW(a_cut_sequence_is_not_entered(image));
 			AOT_ROW(an_aarch32_key_is_never_entered(image));
 			AOT_ROW(a_reservation_and_a_long_copy_exclude_each_other(image));
 			AOT_ROW(a_pooled_executor_takes_the_choice_of_its_session(image));

@@ -108,7 +108,40 @@ scratch registers cannot take is a block of one semantic instruction.
 
 A CLREX ends its block, so the executor ends the vCPU's software reservation
 before the words after it run, and a fused run's end clears the monitor's key
-with its size.
+with its size. Both clear the evidence of a bound's cut as well, since the pair
+that ended there is not the one the cut ended.
+
+A software reservation ends at the first dispatch end that finds it older than
+four dispatches or 64 guest instructions (`jit_reservation_life.hpp`): a
+dispatch is one return to the executor, the one that ran the load-exclusive
+does not count, and a call or a return counts as the instructions it runs. The
+bound clears the monitor and ends the registration, and nothing else: a fused
+run's side exit still leaves the reservation open, which the recursive lock's
+second store-exclusive needs. A store-exclusive that runs after the bound
+cleared its reservation fails, and marks the load-exclusive's site in the
+vCPU's filter of sites the bound never cuts, which only grows. The cut leaves
+the rest of the attempt as it was before the bound: until the guest's next
+load-exclusive, store-exclusive or CLREX, or the end of the run, AOT code
+stays out of that vCPU (rewritten code charges tens of units per return, so a
+long pair would end its slice between the cut and its store-exclusive), and no
+other vCPU's stores are tracked. The cut attempt has spent its slice, so a
+store-exclusive that marks a site no store-exclusive had marked also ends the
+run, as a spent budget does (`JitExecutor::renewal_pending`, once for each of
+the filter's 256 bits in a vCPU's life), and the retry starts with a fresh
+slice. A pair longer than the bound therefore completes on its second attempt
+on a vCPU (a carrier that has not learned the site cuts once more), or at the
+first attempt after the slice ends that the code before the bound would also
+have met, whatever other tasks, signals or moves intervene; nothing is
+remembered across a slice's end. A pair longer than the bound whose own retry
+path can never fit a pair into one slice (a failure path that yields and backs
+off for most of a slice, or calls that rewritten code charges at tens of units
+before the pair) only ever completed at its first try, which the cut now
+spends, so it does not complete, and the renewal cannot change that.
+A reservation abandoned within its slice never runs a store-exclusive (a CLREX
+or another pair in between ends the evidence), so it is cut every time, and
+its vCPU runs the engine's blocks until its next exclusive or the end of the
+run. Only a reservation the executor opened in the run under way ages;
+a monitor a run is handed is left alone.
 
 ## Ahead-of-time code
 

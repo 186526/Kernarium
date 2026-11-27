@@ -175,12 +175,17 @@ public:
 		for (;;) {
 			/* An open exclusive monitor (the JIT records it in
 			 * exclusive_size, the gadget engine in exclusive_key) is the
-			 * engine's to complete. The rewritten code ignores the top
+			 * engine's to complete, and so is the rest of a sequence the
+			 * JIT's reservation bound has just cut (`cleared`): it is
+			 * charged as the engine charges it, which the sequence's
+			 * store-exclusive needs to come before the slice ends
+			 * (jit_reservation_life.hpp). The rewritten code ignores the top
 			 * address byte, as every Android process runs with, and keeps
 			 * SP 16-byte aligned, which the engine checks for every
 			 * SP-based access; a guest that has neither is the engine's
 			 * alone. */
-			if (cpu.exclusive_size != 0U || cpu.exclusive_key != 0U) {
+			if (cpu.exclusive_size != 0U || cpu.exclusive_key != 0U ||
+			    cpu.jit_reservation.cleared) {
 				note_refusal(Refusal::exclusive_monitor);
 #if UML_AOT_DIAGNOSTICS
 				give_up = diag::EngineReason::exclusive_monitor;
