@@ -126,6 +126,10 @@ public final class BluetoothSession: @unchecked Sendable {
     private let flushRounds: Int
     private let flushChunk: Int
 
+    /// The latest foreground state the owner submitted, which the gate reads on the queue before the block that carries
+    /// a state runs (a block queued behind others can run long after a later call replaced it).
+    private let submittedFront = SubmittedFront()
+
     // Touched only on `queue`.
     private var enabled = false
     private var running = false
@@ -204,6 +208,7 @@ public final class BluetoothSession: @unchecked Sendable {
         // The time of the call is the time of the edge: the block below can run long after it, when the application
         // was suspended right after leaving the front.
         let submitted = clock()
+        submittedFront.set(foreground)
         queue.async { [self] in
             self.enabled = enabled
             self.running = running
@@ -215,9 +220,10 @@ public final class BluetoothSession: @unchecked Sendable {
             self.foreground = foreground
             if enabled && running {
                 if !runActive { beginRun() }
-                if boot == nil { beginBoot() }
+                if boot == nil { beginBoot(bootedAt: time) }
                 if let boot {
-                    markBooted(boot)
+                    // Boot completed is dated at the call that said it, as the front edges are.
+                    markBooted(boot, at: time)
                     boot.gate.update(front: foreground, at: time)
                 }
             } else if runActive {
@@ -336,11 +342,12 @@ public final class BluetoothSession: @unchecked Sendable {
         case failed(Int32)
     }
 
-    private func beginBoot() {
+    private func beginBoot(bootedAt time: UInt64? = nil) {
         bootNumber += 1
         let now = clock()
         let radio = makeRadio()
-        let gate = BluetoothRadioGate(radio: radio, clock: clock)
+        let submitted = submittedFront
+        let gate = BluetoothRadioGate(radio: radio, clock: clock, latestFront: { submitted.value })
         let bridgeBox = WeakBoot()
         let bridge = BluetoothBridge(
             radio: gate, salt: identity.salt, clock: clock,
@@ -369,7 +376,7 @@ public final class BluetoothSession: @unchecked Sendable {
         totals.boot = bootNumber
         publishDirty = true
         if !foreground { gate.update(front: false, at: foregroundSince) }
-        markBooted(boot)
+        markBooted(boot, at: time)
         startAttemptIfDue(boot)
     }
 
@@ -382,6 +389,15 @@ public final class BluetoothSession: @unchecked Sendable {
     /// Posted work finds its boot through this, so the bridge does not hold the boot that holds it.
     private final class WeakBoot: @unchecked Sendable {
         weak var boot: Boot?
+    }
+
+    /// A value the owner's thread sets and the session's queue reads.
+    private final class SubmittedFront: @unchecked Sendable {
+        private let lock = NSLock()
+        private var front = true
+
+        func set(_ value: Bool) { lock.withLock { front = value } }
+        var value: Bool { lock.withLock { front } }
     }
 
     private func endBoot(_ boot: Boot) {
@@ -398,9 +414,11 @@ public final class BluetoothSession: @unchecked Sendable {
         publishDirty = true
     }
 
-    private func markBooted(_ boot: Boot) {
+    /// `time` is when the call that said boot completed was made (a block queued behind others runs long after it);
+    /// the window to reach the guest's HAL counts from it.
+    private func markBooted(_ boot: Boot, at time: UInt64? = nil) {
         guard booted, boot.bootedAt == nil else { return }
-        let now = clock()
+        let now = time ?? clock()
         boot.bootedAt = now
         if boot.firstRound, boot.stream == nil, boot.nextAttemptAt != nil {
             boot.giveUpAt = now &+ BluetoothLimits.connectGiveUp

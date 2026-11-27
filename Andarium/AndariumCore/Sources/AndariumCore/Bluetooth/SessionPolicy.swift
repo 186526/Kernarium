@@ -96,12 +96,18 @@ public struct BluetoothGateCounters: Equatable, Sendable {
 ///   where it learns of them (a queued edge can run long after it, in a suspended application). A need for the radio
 ///   that the bridge says while the application is away is held until it returns, and passed on then only if the
 ///   guest still wants something: the system's power alert is never raised from the background.
+/// - The edges keep their own times, but radio work (a scan start, a need for the radio, the bridge's reissued scan and
+///   connects) starts only while the latest state the owner submitted is in front too: a return that a later update
+///   already replaced is recorded (its time, the links the rule ended) and starts nothing.
 ///
 /// The owner calls every method on the radio's queue. It reports to the bridge from its own entries (`update`,
 /// `tick`), which are never inside a call of the bridge, and forwards the radio's events as they come.
 public final class BluetoothRadioGate: BluetoothRadio, BluetoothRadioEvents {
     private let radio: any BluetoothRadio
     private let clock: () -> UInt64
+    /// Whether the latest state the owner submitted is in front, read where it is asked for: a queued update can be
+    /// served long after a later one was submitted.
+    private let latestFront: () -> Bool
     /// The bridge; the gate holds it weakly (it holds the gate).
     public weak var events: (any BluetoothRadioEvents)?
 
@@ -135,11 +141,19 @@ public final class BluetoothRadioGate: BluetoothRadio, BluetoothRadioEvents {
     private var endedOperations: [RadioOperation] = []
     private static var endedKept: Int { 64 }
 
-    public init(radio: any BluetoothRadio, clock: @escaping () -> UInt64, inFront: Bool = true) {
+    public init(
+        radio: any BluetoothRadio, clock: @escaping () -> UInt64, inFront: Bool = true,
+        latestFront: @escaping () -> Bool = { true }
+    ) {
         self.radio = radio
         self.clock = clock
+        self.latestFront = latestFront
         self.policy = BluetoothSessionPolicy(inFront: inFront)
     }
+
+    /// Whether the radio may be asked to start work now: the application is in front, and no update that the owner
+    /// already submitted says it left again.
+    private var mayStart: Bool { policy.inFront && latestFront() }
 
     // MARK: The owner's entries
 
@@ -171,6 +185,9 @@ public final class BluetoothRadioGate: BluetoothRadio, BluetoothRadioEvents {
                 counters.longestAwayMilliseconds, Int(clamping: awayFor / BluetoothLimits.nanosecondsPerMillisecond))
             // Suspended past the limit with no timer: the links end before anything else happens.
             if limitReached, !ended { endLinks() }
+            // A later update already says the application is away again: this return is recorded, and starts
+            // nothing (the scan and the need wait for the return that stands).
+            guard mayStart else { return }
             let wasEnded = ended
             ended = false
             if wasEnded {
@@ -279,7 +296,7 @@ public final class BluetoothRadioGate: BluetoothRadio, BluetoothRadioEvents {
 
     /// Starts the scan the bridge wants, if the rules allow: in front, the radio on, the links not ended.
     private func resumeScan() {
-        guard wantsScan, policy.inFront, !ended, iosPower == .on, reportedPower == .on else { return }
+        guard wantsScan, mayStart, !ended, iosPower == .on, reportedPower == .on else { return }
         startScan()
     }
 
@@ -302,7 +319,7 @@ public final class BluetoothRadioGate: BluetoothRadio, BluetoothRadioEvents {
 
     public func radioNeeded() {
         // Away, the need waits for the return: the radio's manager (and the system's power alert) is made in front.
-        guard policy.inFront else {
+        guard mayStart else {
             needHeldWhileAway = true
             return
         }
@@ -318,7 +335,7 @@ public final class BluetoothRadioGate: BluetoothRadio, BluetoothRadioEvents {
             return
         }
         // Away, or ended by the away rule, the wish waits for the application's return.
-        guard policy.inFront, !ended else { return }
+        guard mayStart, !ended else { return }
         startScan()
     }
 

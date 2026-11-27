@@ -643,6 +643,195 @@ struct BluetoothSessionTests {
         rig.end()
     }
 
+    // MARK: An update a later one replaced
+
+    private func scanStarts(_ radio: SessionTestRadio) -> Int {
+        radio.inner.calls.filter { if case .scanning(true, _) = $0 { true } else { false } }.count
+    }
+
+    /// The owner's calls, as the application makes them while the queue is busy: submitted in order, served together.
+    private func submitWhileBusy(_ rig: SessionRig, _ states: [Bool], booted: Bool = false) {
+        rig.queue.suspend()
+        for foreground in states {
+            rig.session.update(enabled: true, running: true, booted: booted, foreground: foreground)
+        }
+        rig.queue.resume()
+        rig.settle()
+    }
+
+    @Test func aReturnTheNextUpdateAlreadyReplacedStartsNoScan() throws {
+        let rig = SessionRig(listening: true)
+        rig.configure = { radio in radio.powerOnNeed = .on }
+        rig.update()
+        rig.startGuest()
+        rig.scan(true)
+        rig.run(seconds: 2, step: 100)
+        let radio = try #require(rig.allRadios.first)
+        #expect(scanStarts(radio) == 1)
+        rig.update(foreground: false)
+        #expect(!radio.inner.scanning)
+        // Scanning is wanted and paused. The return and the leave that replaced it are served together.
+        submitWhileBusy(rig, [true, false])
+        rig.run(seconds: 2, step: 100)
+        #expect(scanStarts(radio) == 1)
+        #expect(!radio.inner.scanning)
+        #expect(radio.inner.neededCount == 1)
+        // The return that stands starts it, once.
+        rig.update(foreground: true)
+        rig.run(seconds: 2, step: 100)
+        #expect(scanStarts(radio) == 2)
+        #expect(radio.inner.scanning)
+        rig.end()
+    }
+
+    @Test func aReturnTheNextUpdateAlreadyReplacedForwardsNoNeedForTheFirstScan() throws {
+        let rig = SessionRig(listening: true)
+        rig.configure = { radio in radio.powerOnNeed = .on }
+        rig.update(foreground: false)
+        rig.startGuest()
+        rig.scan(true)
+        rig.run(seconds: 2, step: 100)
+        let radio = try #require(rig.allRadios.first)
+        #expect(radio.inner.neededCount == 0)
+        submitWhileBusy(rig, [true, false])
+        rig.run(seconds: 2, step: 100)
+        // The system's Bluetooth manager is not made, and nothing is scanned.
+        #expect(radio.inner.neededCount == 0)
+        #expect(scanStarts(radio) == 0)
+        #expect(rig.snapshot().gate.returns == 1)
+        rig.update(foreground: true)
+        rig.run(seconds: 2, step: 100)
+        #expect(radio.inner.neededCount == 1)
+        #expect(scanStarts(radio) == 1)
+        rig.end()
+    }
+
+    @Test func aLeaveAndTheReturnAfterItInTheSameBusyQueueRestartTheScanOnce() throws {
+        let rig = SessionRig(listening: true)
+        rig.configure = { radio in radio.powerOnNeed = .on }
+        rig.update()
+        rig.startGuest()
+        rig.scan(true)
+        rig.run(seconds: 2, step: 100)
+        let radio = try #require(rig.allRadios.first)
+        #expect(scanStarts(radio) == 1)
+        // The reversed order: the application is in front at the last word, so the radio works as it always did.
+        submitWhileBusy(rig, [false, true])
+        rig.run(seconds: 2, step: 100)
+        #expect(scanStarts(radio) == 2)
+        #expect(radio.inner.scanning)
+        #expect(radio.inner.neededCount == 1)
+        rig.end()
+    }
+
+    @Test func aReturnServedBeforeTheNextUpdateWasSubmittedStartsTheScanAsBefore() throws {
+        let rig = SessionRig(listening: true)
+        rig.configure = { radio in radio.powerOnNeed = .on }
+        rig.update()
+        rig.startGuest()
+        rig.scan(true)
+        rig.run(seconds: 2, step: 100)
+        let radio = try #require(rig.allRadios.first)
+        rig.update(foreground: false)
+        // The return is served, and only then does the application leave again: the scan starts, and stops.
+        rig.update(foreground: true)
+        rig.run(seconds: 2, step: 100)
+        #expect(radio.inner.scanning)
+        #expect(scanStarts(radio) == 2)
+        rig.update(foreground: false)
+        #expect(!radio.inner.scanning)
+        rig.end()
+    }
+
+    @Test func aReturnTheNextUpdateReplacedStillEndsTheLinksTheLimitEnded() throws {
+        let rig = SessionRig(listening: true)
+        let box = ScriptedPeripheral.box(key: BridgeRig.key(1))
+        rig.configure = { radio in
+            radio.powerOnNeed = .on
+            radio.add(box)
+        }
+        rig.update()
+        rig.startGuest()
+        rig.scan(true)
+        let handle = try #require(rig.connect(box.key))
+        rig.scan(false)
+        _ = rig.guest?.takeEvents()
+        rig.queue.suspend()
+        rig.session.update(enabled: true, running: true, booted: false, foreground: false)
+        rig.now += 600 * second
+        rig.session.update(enabled: true, running: true, booted: false, foreground: true)
+        rig.session.update(enabled: true, running: true, booted: false, foreground: false)
+        rig.queue.resume()
+        rig.settle()
+        var events: [BluetoothEvent] = []
+        rig.pump(seconds: 10) {
+            rig.guest?.drain()
+            events += rig.guest?.takeEvents() ?? []
+            return !BridgeRig.disconnections(events).isEmpty
+        }
+        // The submitted times stand: the link ended by the rule, and the bridge was not told the radio is on again.
+        #expect(BridgeRig.disconnections(events).map(\.0) == [handle])
+        #expect(rig.snapshot().gate.linksEndedByAwayRule == 1)
+        #expect(rig.snapshot().gate.longestAwayMilliseconds == 600_000)
+        #expect(rig.snapshot().gatePower == .off)
+        rig.end()
+    }
+
+    // MARK: The window to reach the HAL is the call's
+
+    @Test func aBootCompletedCallServedAfterTheWindowGivesTheOpenNoNewWindow() throws {
+        let rig = SessionRig(listening: true)
+        rig.holding.value = true
+        rig.update(booted: false)
+        #expect(rig.snapshot().connectAttempts == 1)
+        // Boot completed is said, and the queue serves it 61 s later (the application was suspended).
+        rig.queue.suspend()
+        rig.session.update(enabled: true, running: true, booted: true, foreground: true)
+        rig.now += 61 * second
+        rig.queue.resume()
+        rig.settle()
+        rig.completeHeldAttempts()
+        let snapshot = rig.snapshot()
+        #expect(snapshot.gaveUp)
+        #expect(snapshot.streamsOpened == 0)
+        #expect(!snapshot.streamOpen)
+        rig.end()
+    }
+
+    @Test func aBootCompletedCallServedInsideTheWindowKeepsTheRestOfIt() throws {
+        let rig = SessionRig(listening: true)
+        rig.holding.value = true
+        rig.update(booted: false)
+        rig.queue.suspend()
+        rig.session.update(enabled: true, running: true, booted: true, foreground: true)
+        rig.now += 59 * second
+        rig.queue.resume()
+        rig.settle()
+        #expect(!rig.snapshot().gaveUp)
+        // 59.5 s after the call: inside the window.
+        rig.now += 500 * BluetoothLimits.nanosecondsPerMillisecond
+        rig.completeHeldAttempts()
+        #expect(rig.snapshot().streamsOpened == 1)
+        rig.end()
+    }
+
+    @Test func anOpenThatEndsJustAfterTheWindowOfTheCallIsNotUsed() throws {
+        let rig = SessionRig(listening: true)
+        rig.holding.value = true
+        rig.update(booted: false)
+        rig.queue.suspend()
+        rig.session.update(enabled: true, running: true, booted: true, foreground: true)
+        rig.now += 59 * second
+        rig.queue.resume()
+        rig.settle()
+        // 60.5 s after the call: the window the call opened is over.
+        rig.now += 1_500 * BluetoothLimits.nanosecondsPerMillisecond
+        rig.completeHeldAttempts()
+        #expect(rig.snapshot().streamsOpened == 0)
+        #expect(rig.snapshot().gaveUp)
+        rig.end()
+    }
+
     // MARK: What the logs say
 
     @Test func logLinesCarryNoAddressSaltNameOrUuid() throws {
