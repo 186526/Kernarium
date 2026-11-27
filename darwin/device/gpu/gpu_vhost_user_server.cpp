@@ -306,6 +306,15 @@ public:
         return true;
     }
 
+    /* This worker also serves the renderer's fence timer and its commands. A
+     * guest that does not read its interrupts keeps its notifications pending
+     * and delays neither: the used entries are published, and the interrupt
+     * is written when the guest's descriptor takes it. */
+    [[nodiscard]] bool keepsBlockedNotificationsPending() const noexcept override
+    {
+        return true;
+    }
+
     // A submission can run for hundreds of milliseconds on the host.
     [[nodiscard]] bool answersKicksBeforeRunning() const noexcept override
     {

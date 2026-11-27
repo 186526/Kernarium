@@ -25,6 +25,9 @@
 #include <thread>
 #include <vector>
 
+#include <fcntl.h>
+#include <poll.h>
+
 namespace uml::gpu::testing {
 
 using protocol::GpuCommand;
@@ -112,11 +115,16 @@ public:
         return arms_;
     }
 
-    /* When the device ran each submission. */
+    /* When the device ran each submission, and when each one returned. */
     [[nodiscard]] std::vector<Clock::time_point> submitTimes() const
     {
         const std::lock_guard lock {logMutex_};
         return submitTimes_;
+    }
+    [[nodiscard]] std::vector<Clock::time_point> submitEnds() const
+    {
+        const std::lock_guard lock {logMutex_};
+        return submitEnds_;
     }
 
     /* The fences retire, once, from now on. */
@@ -210,6 +218,10 @@ public:
         const auto delay = submitDelay_.load(std::memory_order_acquire);
         if (delay > 0)
             std::this_thread::sleep_for(std::chrono::microseconds {delay});
+        {
+            const std::lock_guard lock {logMutex_};
+            submitEnds_.push_back(Clock::now());
+        }
         submissions_.fetch_add(1, std::memory_order_acq_rel);
         return 0;
     }
@@ -377,6 +389,7 @@ private:
     std::vector<Poll> polls_;
     std::vector<Arm> arms_;
     std::vector<Clock::time_point> submitTimes_;
+    std::vector<Clock::time_point> submitEnds_;
     std::vector<std::uint32_t> retiredContexts_;
     std::map<std::uint32_t, unsigned> busyReads_;
     std::function<void(std::size_t)> armHook_;
@@ -501,33 +514,100 @@ public:
     {
         while (called(0)) {}
     }
-    /* The guest stops reading its interrupt descriptor for the control
-     * queue: its pipe is filled until it takes no more, so the device's next
-     * notification would wait for `drainControlCalls()`. */
-    void fillControlCalls() const
+    /* The interrupt descriptor of `queue`, which the guest reads. */
+    [[nodiscard]] const Pipe& calls(std::uint32_t queue) const
     {
+        return (queue == controlQueue ? control_ : cursor_).call;
+    }
+    /* The guest stops reading its interrupt descriptor for `queue`: its pipe
+     * is filled until it takes no more, which is what a run of ordinary
+     * completions leaves there when nobody reads. Returns the bytes in it. */
+    [[nodiscard]] std::size_t fillCalls(std::uint32_t queue) const
+    {
+        const int descriptor = calls(queue).writeEnd.get();
+        require((::fcntl(descriptor, F_GETFL) & O_NONBLOCK) != 0,
+                "the device left the interrupt descriptor blocking");
         const std::uint64_t count = 1;
+        std::size_t written = 0;
         for (;;) {
-            pollfd output {.fd = control_.call.writeEnd.get(), .events = POLLOUT};
-            if (::poll(&output, 1, 0) != 1 || (output.revents & POLLOUT) == 0)
-                return;
-            if (::write(output.fd, &count, sizeof(count)) !=
-                static_cast<ssize_t>(sizeof(count))) {
-                return;
+            const auto result = ::write(descriptor, &count, sizeof(count));
+            if (result < 0 && errno == EINTR)
+                continue;
+            if (result != static_cast<ssize_t>(sizeof(count))) {
+                require(result < 0 && errno == EAGAIN);
+                return written;
             }
+            written += sizeof(count);
         }
     }
-    /* The guest reads every notification that is waiting. */
-    void drainControlCalls() const
+    /* The guest reads what `descriptor` holds, and whatever the device adds
+     * until it adds nothing for `quiet`, but for at least `atLeast` bytes
+     * within two seconds. Returns the bytes read. */
+    [[nodiscard]] static std::size_t readCalls(
+        int descriptor,
+        std::size_t atLeast,
+        std::chrono::milliseconds quiet = std::chrono::milliseconds {150})
     {
         std::array<std::uint8_t, 4096> sink {};
+        std::size_t total = 0;
+        const auto deadline =
+            std::chrono::steady_clock::now() + std::chrono::seconds {2};
         for (;;) {
-            pollfd input {.fd = control_.call.readEnd.get(), .events = POLLIN};
-            if (::poll(&input, 1, 0) != 1)
-                return;
-            if (::read(input.fd, sink.data(), sink.size()) <= 0)
-                return;
+            pollfd input {.fd = descriptor, .events = POLLIN};
+            const int ready = ::poll(&input, 1, static_cast<int>(quiet.count()));
+            if (ready == 1) {
+                const auto count = ::read(descriptor, sink.data(), sink.size());
+                require(count > 0);
+                total += static_cast<std::size_t>(count);
+                continue;
+            }
+            if (total >= atLeast || std::chrono::steady_clock::now() >= deadline)
+                return total;
         }
+    }
+    /* The guest installs a new interrupt descriptor for `queue`, and the old
+     * pipe stays open here, so a write to the descriptor it replaced shows
+     * in the pipe `calls()` no longer names. Returns the old pipe. */
+    [[nodiscard]] Pipe replaceCalls(std::uint32_t queue)
+    {
+        auto& channels = queue == controlQueue ? control_ : cursor_;
+        auto replaced = std::move(channels.call);
+        channels.call = makePipe();
+        const std::uint64_t index = queue;
+        const std::array callDescriptors {channels.call.writeEnd.get()};
+        sendRequestAndReadAcknowledgement(
+            socket_,
+            protocol::VhostRequest::setVringCall,
+            bytesOf(index),
+            callDescriptors);
+        return replaced;
+    }
+    /* The front-end stops `queue`, and the device answers with its base. */
+    void stop(std::uint32_t queue) const
+    {
+        const protocol::VringState state {.index = queue, .value = 0};
+        sendRequest(
+            socket_, protocol::VhostRequest::getVringBase, bytesOf(state), {}, false);
+        (void)readValueReply<protocol::VringState>(
+            socket_, protocol::VhostRequest::getVringBase);
+    }
+    /* The front-end gives up its ownership of the device. */
+    void resetOwner() const
+    {
+        sendRequestAndReadAcknowledgement(
+            socket_, protocol::VhostRequest::resetOwner, {});
+    }
+    /* The driver ends: the rings are disabled, and the GET_FEATURES of its
+     * teardown retires them. */
+    void endDriver() const
+    {
+        enableRings(false);
+        (void)getFeatures(socket_);
+    }
+    /* The guest closes the end of the pipe that it reads. */
+    void closeCalls(std::uint32_t queue)
+    {
+        (queue == controlQueue ? control_ : cursor_).call.readEnd.reset();
     }
 
 private:

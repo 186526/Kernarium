@@ -210,11 +210,22 @@ public:
      * answers wait on work that finishes by itself can look at that work
      * here and offer what finished through takeQueueCompletion(); the
      * transport publishes it before the request runs, so a request that takes
-     * long does not hold back the answers that were ready before it began,
-     * unless a notification would wait for the guest, when it publishes
-     * them after the request as for any other completion. Whether a
-     * completion is waiting. */
+     * long does not hold back the answers that were ready before it began.
+     * Returns whether a completion is waiting. */
     [[nodiscard]] virtual bool retireDueWork() { return false; }
+    /* Whether a notification that the guest's interrupt descriptor cannot
+     * take yet is kept pending for its queue and written when the
+     * descriptor takes it, instead of waited for. The used entries are
+     * published at once either way; a queue has one notification pending
+     * however many entries were published since. A device whose worker also
+     * serves the renderer's timers sets it, so that a guest which does not
+     * read its interrupts delays only its own. Every other device waits for
+     * the descriptor. A notification in-band always waits for the
+     * front-end. */
+    [[nodiscard]] virtual bool keepsBlockedNotificationsPending() const noexcept
+    {
+        return false;
+    }
     [[nodiscard]] virtual bool takeQueueCompletion(
         VhostUserQueueCompletion&)
     {

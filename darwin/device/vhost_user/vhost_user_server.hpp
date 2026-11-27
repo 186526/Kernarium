@@ -102,6 +102,12 @@ private:
         bool started {};
         bool polling {};
         bool callPolling {};
+        /* A notification the call descriptor has not taken yet, for a device
+         * that keeps them pending: one however many entries were published,
+         * with the bytes of its count already written when the descriptor
+         * took part of it. */
+        bool notificationPending {};
+        std::uint8_t notificationWritten {};
     };
 
     struct DescriptorSegment {
@@ -180,11 +186,15 @@ private:
     [[nodiscard]] std::size_t waitingBuffers(std::uint32_t index);
     void dispatchSharedMemoryActions();
     void drainQueueCompletions();
-    /* Whether the notifications of the queues that are running can all be
-     * written now, without waiting: each call descriptor takes a write, or
-     * its queue needs none. A queue notified in-band is never so, since its
-     * handshake waits for the front-end. */
-    [[nodiscard]] bool notificationsTakeNoWait() const;
+    /* Whether a queue that is running is notified in-band, whose handshake
+     * waits for the front-end. */
+    [[nodiscard]] bool notifiesInBand() const noexcept;
+    /* Writes the notification queue `index` has pending, as much as its call
+     * descriptor takes now; what it does not take stays pending. */
+    void flushNotification(std::uint32_t index);
+    /* Drops the notification queue `index` has pending, and the part of it
+     * already written, when the queue stops or its descriptor is replaced. */
+    void dropNotification(std::uint32_t index) noexcept;
     void signalPendingConfigChange();
     /* How long the main poll of serveConnection() may wait: until a stop
      * when nothing can need the loop but an event, and otherwise for the

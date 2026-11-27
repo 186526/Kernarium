@@ -1024,6 +1024,11 @@ followed, stay read and are refused when their available flags are reserved. A
 write to the control or backend-request socket that fails because the front-end
 closed its end (`EPIPE`, `ECONNRESET`, `ENOTCONN`) ends the connection without a
 failure report; a write to a queue's call descriptor that fails still reports. A
+notification that descriptor does not take makes the thread wait for it, except
+for the Virtio-GPU device, whose thread also serves the renderer's timers: the
+used entries are published, and the notification stays pending for the queue,
+one however many entries, until the descriptor takes output; a stop of the
+queue, a reset and a replaced descriptor drop it. A
 `VRING_KICK` is accepted whatever the state of the rings: a kick on a disabled
 ring is handled as that ring's buffers are, and a kick that asks for no
 acknowledgement gets none.

@@ -20,6 +20,8 @@
 #include <thread>
 #include <vector>
 
+#include <sys/resource.h>
+
 namespace uml::gpu::testing {
 namespace {
 
@@ -282,16 +284,53 @@ void aReadyFenceIsPublishedBeforeALongCommand()
     });
 }
 
-/* The look before a command must not wait for the guest. Fence 1 is held on
- * context 3 and fence 2 on context 4; one of them is ready at the look, the
- * other becomes ready during the command that follows; and the guest does
- * not read its interrupt descriptor, so a notification written then would
- * wait. The command must start without the guest reading anything, and when
- * it does read, every fence completes once. */
-void theLookBeforeACommandDoesNotWaitForTheGuest(bool firstIsReady)
+/* The one 8-byte count a notification writes to an interrupt descriptor. */
+constexpr std::size_t notificationSize = sizeof(std::uint64_t);
+
+/* The interrupt descriptor of one queue that the guest does not read for the
+ * whole of a test. */
+enum class Unread {
+    control,
+    cursor,
+};
+
+/* Whether `heads` are exactly the heads of the commands `expected`, in any
+ * order: each completed once. */
+[[nodiscard]] bool completedExactlyOnce(
+    const GpuGuest& guest,
+    std::size_t firstEntry,
+    std::vector<std::uint32_t> expected)
+{
+    std::vector<std::uint32_t> heads;
+    for (std::size_t entry = firstEntry; entry < firstEntry + expected.size(); ++entry)
+        heads.push_back(guest.controlUsedHead(entry));
+    std::sort(heads.begin(), heads.end());
+    std::sort(expected.begin(), expected.end());
+    return heads == expected;
+}
+
+/* Fence X is held on context 3 or 4 and fence Y on the other; the poll is at
+ * its longest interval. X is ready before a command of context 5 which takes
+ * three milliseconds of host time, Y while it runs, and the guest reads the
+ * interrupt descriptor of `unread` from the start of the test to its end:
+ * the pipe is full, so no notification can be written. The device keeps
+ * serving the renderer all the same: X is on the used ring when the command
+ * starts and Y soon after it ends, though the guest has not read anything.
+ * The control queue's guest then reads, and is notified once for all the
+ * entries; when it is the cursor queue's descriptor that is full, the control
+ * queue's guest is notified at once. */
+void aFenceBecomesReadyDuringALongCommand(Unread unread, bool firstIsReady)
 {
     const std::array<std::uint32_t, 3> virgl {3, 4, 5};
     withContexts(virgl, {}, [&](auto& renderer, auto& guest, auto created) {
+        const auto fullQueue =
+            unread == Unread::control ? controlQueue : cursorQueue;
+        guest.takeCalls();
+        const auto filled = guest.fillCalls(fullQueue);
+        require(filled >= 8U * notificationSize,
+                "the interrupt descriptor took too few notifications to be a "
+                "full one");
+
         const std::uint32_t readyContext = firstIsReady ? 3U : 4U;
         const std::uint32_t laterContext = firstIsReady ? 4U : 3U;
         std::atomic<std::size_t> commandNumber {~std::size_t {}};
@@ -301,11 +340,9 @@ void theLookBeforeACommandDoesNotWaitForTheGuest(bool firstIsReady)
                 posted.exchange(true)) {
                 return;
             }
-            /* The fence is ready from the next look, the guest's interrupt
-             * descriptor is full, and the command that arrives a third of a
-             * millisecond later takes three milliseconds of host time. */
+            /* X is ready from the next look, and the command that arrives a
+             * third of a millisecond later takes three milliseconds. */
             renderer.retireContext(readyContext);
-            guest.fillControlCalls();
             std::this_thread::sleep_for(std::chrono::microseconds {300});
             renderer.setSubmitDelay(std::chrono::milliseconds {3});
             commandNumber = guest.post(fencedSubmit(5, 9));
@@ -316,47 +353,243 @@ void theLookBeforeACommandDoesNotWaitForTheGuest(bool firstIsReady)
         guest.kickControl();
         awaitCondition([&] { return posted.load(); });
 
-        /* The command runs without the guest reading its descriptor. */
         const auto deadline = Clock::now() + std::chrono::milliseconds {200};
         while (renderer.submitTimes().size() < 3 && Clock::now() < deadline)
             std::this_thread::sleep_for(std::chrono::microseconds {100});
-        const bool started = renderer.submitTimes().size() >= 3;
-        const auto startedAt = started ? renderer.submitTimes()[2] : Clock::now();
-        /* The other fence is ready while the command runs. */
+        require(renderer.submitTimes().size() >= 3,
+                "the command did not start while the guest read nothing");
+        /* X was published by the look before the command ran, though its
+         * notification could not be written. */
+        require(guest.controlUsed() >= created + 1,
+                "the fence that was ready before the command was not on the "
+                "used ring when the command began");
+
+        /* Y is ready while the command runs, and is polled once it ends. */
         renderer.retireContext(laterContext);
-        const auto drainedAt = Clock::now();
-        guest.drainControlCalls();
-        require(started && startedAt < drainedAt,
-                "the look before a command waited for the guest to read its "
-                "interrupt descriptor");
+        const auto publishDeadline = Clock::now() + std::chrono::seconds {2};
+        while (guest.controlUsed() < created + 2 && Clock::now() < publishDeadline)
+            std::this_thread::sleep_for(std::chrono::microseconds {50});
+        const auto publishedAt = Clock::now();
+        require(guest.controlUsed() == created + 2,
+                "the fence that became ready during the command was never "
+                "on the used ring while the guest read nothing: the device "
+                "waited for the guest");
+        /* A tick polls it about two milliseconds after the command; the
+         * bound leaves room for a loaded host and not for a wait on the
+         * guest, which is not over until the guest reads. */
+        const auto commandEnded = renderer.submitEnds().at(2);
+        const auto late = std::chrono::duration_cast<Microseconds>(
+            publishedAt - commandEnded);
+        require(late.count() < 50'000,
+                "the fence that became ready during the command was on the "
+                "used ring long after the command ended");
+
+        if (unread == Unread::control) {
+            /* The guest reads again, and was owed one notification, however
+             * many entries the device published meanwhile. */
+            const auto read = GpuGuest::readCalls(
+                guest.calls(controlQueue).readEnd.get(),
+                filled + notificationSize);
+            require(read >= filled + notificationSize,
+                    "the guest was not notified once it read its descriptor");
+            require(read == filled + notificationSize,
+                    "the guest was notified more than once for the entries "
+                    "that were published while it did not read");
+        } else {
+            require(guest.called(500),
+                    "the guest was not notified of the control queue while "
+                    "the cursor queue's descriptor was full");
+        }
 
         /* Nothing is lost, and nothing is answered twice. */
         renderer.retireFences();
         awaitCondition([&] { return guest.controlUsed() == created + 3; });
-        std::vector<std::uint32_t> heads;
-        for (std::size_t entry = created; entry < created + 3U; ++entry)
-            heads.push_back(guest.controlUsedHead(entry));
-        std::sort(heads.begin(), heads.end());
-        std::vector<std::uint32_t> expected {
-            static_cast<std::uint32_t>(2U * first),
-            static_cast<std::uint32_t>(2U * second),
-            static_cast<std::uint32_t>(2U * commandNumber.load())};
-        std::sort(expected.begin(), expected.end());
-        require(heads == expected,
+        require(completedExactlyOnce(
+                    guest,
+                    created,
+                    {static_cast<std::uint32_t>(2U * first),
+                     static_cast<std::uint32_t>(2U * second),
+                     static_cast<std::uint32_t>(2U * commandNumber.load())}),
                 "a held command did not complete exactly once");
-        require(guest.called(500),
-                "the guest was not notified once it read its descriptor");
     });
 }
 
-void aReadyFenceDoesNotWaitForTheGuestsDescriptor()
+void aFullDescriptorHoldsNothingBackFirstReady()
 {
-    theLookBeforeACommandDoesNotWaitForTheGuest(true);
+    aFenceBecomesReadyDuringALongCommand(Unread::control, true);
 }
 
-void aLaterFenceDoesNotWaitForTheGuestsDescriptor()
+void aFullDescriptorHoldsNothingBackSecondReady()
 {
-    theLookBeforeACommandDoesNotWaitForTheGuest(false);
+    aFenceBecomesReadyDuringALongCommand(Unread::control, false);
+}
+
+/* The cursor queue's guest does not read either, and the control queue's
+ * fences are still published and notified. */
+void aFullCursorDescriptorHoldsNoControlFenceBackFirstReady()
+{
+    aFenceBecomesReadyDuringALongCommand(Unread::cursor, true);
+}
+
+void aFullCursorDescriptorHoldsNoControlFenceBackSecondReady()
+{
+    aFenceBecomesReadyDuringALongCommand(Unread::cursor, false);
+}
+
+/* Four commands complete one after the other while the guest reads nothing:
+ * all four are on the used ring, and the guest, when it reads, is notified
+ * once. */
+void manyCompletionsLeaveOneNotificationPending()
+{
+    const std::array<std::uint32_t, 1> virgl {3};
+    withContexts(virgl, {}, [](auto&, auto& guest, auto created) {
+        guest.takeCalls();
+        const auto filled = guest.fillCalls(controlQueue);
+        std::vector<std::uint32_t> heads;
+        for (std::size_t completed = 1; completed <= 4; ++completed) {
+            const auto number = guest.post(unfencedSubmit(3));
+            heads.push_back(static_cast<std::uint32_t>(2U * number));
+            guest.kickControl();
+            awaitCondition([&] { return guest.controlUsed() == created + completed; });
+        }
+        require(completedExactlyOnce(guest, created, heads),
+                "a command did not complete exactly once");
+        const auto read = GpuGuest::readCalls(
+            guest.calls(controlQueue).readEnd.get(), filled + notificationSize);
+        require(read >= filled + notificationSize,
+                "the guest was not notified once it read its descriptor");
+        require(read == filled + notificationSize,
+                "the guest was notified once for each of the entries that "
+                "were published while it did not read");
+    });
+}
+
+/* Runs `end` with a notification pending for the control queue, whose pipe is
+ * full, then lets the guest read the pipe that the device wrote to before.
+ * The notification was for the descriptor and the queue as they were: it is
+ * written neither to that pipe nor, when `end` replaces it, to the new one.
+ * `end` returns the pipe it replaced, if it did. */
+template <typename End>
+void anEndedNotificationIsNotWritten(End end)
+{
+    const std::array<std::uint32_t, 1> virgl {3};
+    withContexts(virgl, {}, [&](auto&, auto& guest, auto created) {
+        guest.takeCalls();
+        const auto filled = guest.fillCalls(controlQueue);
+        (void)guest.post(unfencedSubmit(3));
+        guest.kickControl();
+        awaitCondition([&] { return guest.controlUsed() == created + 1; });
+        /* The device has handled the kick, and has the notification to
+         * write when this is answered. */
+        settle(guest.socket());
+
+        const std::optional<Pipe> replaced = end(guest);
+        const int before = replaced ? replaced->readEnd.get()
+                                    : guest.calls(controlQueue).readEnd.get();
+        require(GpuGuest::readCalls(before, 0) == filled,
+                "a notification that was pending when the queue ended was "
+                "written to the descriptor it was pending for");
+        if (replaced) {
+            require(GpuGuest::readCalls(
+                        guest.calls(controlQueue).readEnd.get(), 0) == 0,
+                    "a notification that was pending when the descriptor was "
+                    "replaced was written to the new one");
+        }
+    });
+}
+
+/* The front-end gives the queue another interrupt descriptor. */
+void aReplacedDescriptorTakesNoPendingNotification()
+{
+    anEndedNotificationIsNotWritten([](GpuGuest& guest) {
+        return std::optional<Pipe> {guest.replaceCalls(controlQueue)};
+    });
+}
+
+/* The front-end stops the queue (GET_VRING_BASE). */
+void aStoppedQueueTakesNoPendingNotification()
+{
+    anEndedNotificationIsNotWritten([](GpuGuest& guest) {
+        guest.stop(controlQueue);
+        return std::optional<Pipe> {};
+    });
+}
+
+/* The front-end gives up the device (RESET_OWNER). */
+void aResetDeviceTakesNoPendingNotification()
+{
+    anEndedNotificationIsNotWritten([](GpuGuest& guest) {
+        guest.resetOwner();
+        return std::optional<Pipe> {};
+    });
+}
+
+/* The driver ends: its rings are disabled and retired. */
+void aRetiredRingTakesNoPendingNotification()
+{
+    anEndedNotificationIsNotWritten([](GpuGuest& guest) {
+        guest.endDriver();
+        return std::optional<Pipe> {};
+    });
+}
+
+/* The guest closes its end of the interrupt descriptor while a notification
+ * waits for it, which takes the connection down the way a failed write always
+ * has: the retry is a write to a descriptor nobody reads, which fails, and
+ * does not go on. */
+void aClosedDescriptorEndsTheConnection()
+{
+    const std::array<std::uint32_t, 1> virgl {3};
+    withContexts(virgl, {}, [](auto&, auto& guest, auto created) {
+        guest.takeCalls();
+        (void)guest.fillCalls(controlQueue);
+        (void)guest.post(unfencedSubmit(3));
+        guest.kickControl();
+        awaitCondition([&] { return guest.controlUsed() == created + 1; });
+        settle(guest.socket());
+        guest.closeCalls(controlQueue);
+        waitForConnectionClose(guest.socket());
+    });
+}
+
+/* How much processor time this process has used. */
+[[nodiscard]] std::chrono::microseconds processorTime()
+{
+    rusage usage {};
+    require(::getrusage(RUSAGE_SELF, &usage) == 0);
+    const auto micros = [](const timeval& value) {
+        return std::chrono::seconds {value.tv_sec} +
+            std::chrono::microseconds {value.tv_usec};
+    };
+    return std::chrono::duration_cast<std::chrono::microseconds>(
+        micros(usage.ru_utime) + micros(usage.ru_stime));
+}
+
+/* A notification the guest does not take waits for the descriptor to take
+ * output, and nothing else: with nothing held and nothing to read, the
+ * device uses no processor time while the guest reads nothing. */
+void anUnwrittenNotificationCostsNoWork()
+{
+    const std::array<std::uint32_t, 1> virgl {3};
+    withContexts(virgl, {}, [](auto&, auto& guest, auto created) {
+        guest.takeCalls();
+        const auto filled = guest.fillCalls(controlQueue);
+        (void)guest.post(unfencedSubmit(3));
+        guest.kickControl();
+        awaitCondition([&] { return guest.controlUsed() == created + 1; });
+        settle(guest.socket());
+        const auto before = processorTime();
+        std::this_thread::sleep_for(std::chrono::milliseconds {300});
+        const auto used = processorTime() - before;
+        require(used < std::chrono::milliseconds {60},
+                "the device kept working while a notification waited for a "
+                "descriptor that took nothing");
+        /* The retry is not lost for it. */
+        const auto read = GpuGuest::readCalls(
+            guest.calls(controlQueue).readEnd.get(), filled + notificationSize);
+        require(read == filled + notificationSize,
+                "the notification was not written once the guest read");
+    });
 }
 
 } // namespace
@@ -377,8 +610,17 @@ int main(int argc, char** argv)
         {"unfenced-submit-starts-over", anUnfencedSubmitStartsThePollOver},
         {"held-fence-starts-over", aFenceHeldWhileAnotherWaitsStartsThePollOver},
         {"ready-fence-before-long-command", aReadyFenceIsPublishedBeforeALongCommand},
-        {"look-does-not-wait-first-ready", aReadyFenceDoesNotWaitForTheGuestsDescriptor},
-        {"look-does-not-wait-second-ready", aLaterFenceDoesNotWaitForTheGuestsDescriptor},
+        {"full-call-socket-first-ready", aFullDescriptorHoldsNothingBackFirstReady},
+        {"full-call-socket-second-ready", aFullDescriptorHoldsNothingBackSecondReady},
+        {"full-cursor-socket-first-ready", aFullCursorDescriptorHoldsNoControlFenceBackFirstReady},
+        {"full-cursor-socket-second-ready", aFullCursorDescriptorHoldsNoControlFenceBackSecondReady},
+        {"one-notification-for-many-entries", manyCompletionsLeaveOneNotificationPending},
+        {"replaced-descriptor-drops-notification", aReplacedDescriptorTakesNoPendingNotification},
+        {"stopped-queue-drops-notification", aStoppedQueueTakesNoPendingNotification},
+        {"reset-device-drops-notification", aResetDeviceTakesNoPendingNotification},
+        {"retired-ring-drops-notification", aRetiredRingTakesNoPendingNotification},
+        {"closed-descriptor-ends-connection", aClosedDescriptorEndsTheConnection},
+        {"unwritten-notification-costs-no-work", anUnwrittenNotificationCostsNoWork},
     };
     try {
         for (const auto& test : cases) {

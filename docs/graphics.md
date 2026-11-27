@@ -51,10 +51,14 @@ Presentation:
   host work, a held command and a retirement start over at 100 us, a later tick
   coming forward to that and an earlier one staying. Before the device runs a
   command it looks at the held fences if 100 us have passed since the last
-  look, so a fence that is ready is answered ahead of a long command, unless
-  the guest's interrupt descriptor would make the notification wait: the
-  answer then goes out after the command, as any completion does. One poll
-  serves every Virgl context; each Venus context is polled itself.
+  look, so a fence that is ready is answered ahead of a long command. The
+  transport publishes the used entries at once and never waits for the guest
+  to read its interrupt descriptor: a notification the descriptor does not
+  take is kept pending for its queue, once however many entries were
+  published, and written when the descriptor takes it, while the thread
+  serves the renderer. A queue's stop, a reset and a replaced descriptor drop
+  it. One poll serves every Virgl context; each Venus context is polled
+  itself.
 - AppKit and UIKit share the Metal presentation layer. A Virgl scanout reaches
   the native display as the Metal texture Zink exported, when that texture
   holds exactly the scanout's source image; anything else takes the CPU
