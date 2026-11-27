@@ -8,9 +8,8 @@ import UIKit
 @testable import Andarium
 
 /// Home's Performance section as the application draws it and VoiceOver reads
-/// it: "120 Hz" where the screen can show it, JIT where a build can have it,
-/// the section when at least one of them is, and under the panel the note of
-/// JIT (which a section with no JIT row has none of). SwiftUI publishes its
+/// it: "120 Hz" where the screen can show it, JIT's status where a build can
+/// have it, and the section when at least one of them is. SwiftUI publishes its
 /// accessibility elements only while application accessibility is on (the
 /// Simulator preference `ApplicationAccessibilityEnabled`, as `Kernarium/
 /// scripts/run-ios-simulator-tests.sh` sets it).
@@ -21,6 +20,9 @@ struct HomePerformanceTests {
         name: "iPhone", processorCount: 6, memory: MemoryPolicy(maximumsMiB: [4096]), freeStorageBytes: 40_000_000_000
     )
     private let footnote = "Smoother motion, more battery use."
+    /// What VoiceOver reads for the JIT status while nothing is attached: the
+    /// state, then the one step.
+    private var jitOffLabel: String { JitStatus.State.off.look.spoken }
 
     /// A model with the two rows' conditions stated: a screen that shows 120
     /// frames a second or 60, and a build that has the JIT row or not.
@@ -71,16 +73,15 @@ struct HomePerformanceTests {
     /// The row of 120 Hz reads as its footnote and then the control's label.
     private var refreshLabel: String { "\(footnote), 120 Hz" }
 
-    @Test func bothRowsAreOneSectionWithTheNoteOfJitBeneathIt() async throws {
+    @Test func bothRowsAreOneSectionWithJitsStatusFirst() async throws {
         let lease = try await HostWindow.take()
         defer { lease.give() }
         let model = model(highRefresh: true, jit: true)
-        let all = try await labels(of: HomePerformanceSection(), model: model, expecting: model.jitStatus.footer, in: lease)
+        let all = try await labels(of: HomePerformanceSection(), model: model, expecting: jitOffLabel, in: lease)
         let header = try #require(all.firstIndex(of: "Performance"), "\(all)")
         let refresh = try #require(all.firstIndex(of: refreshLabel), "\(all)")
-        let jit = try #require(all.firstIndex(of: "JIT"), "\(all)")
-        let note = try #require(all.firstIndex(of: model.jitStatus.footer), "\(all)")
-        #expect(header < refresh && refresh < jit && jit < note, "the order is not Performance, 120 Hz, JIT, the note: \(all)")
+        let jit = try #require(all.firstIndex(of: jitOffLabel), "\(all)")
+        #expect(header < jit && jit < refresh, "the order is not Performance, JIT, 120 Hz: \(all)")
         #expect(all.filter { $0 == "Performance" }.count == 1, "one section: \(all)")
     }
 
@@ -88,19 +89,18 @@ struct HomePerformanceTests {
         let lease = try await HostWindow.take()
         defer { lease.give() }
         let model = model(highRefresh: false, jit: true)
-        let all = try await labels(of: HomePerformanceSection(), model: model, expecting: model.jitStatus.footer, in: lease)
-        #expect(all.contains("Performance") && all.contains("JIT"), "\(all)")
+        let all = try await labels(of: HomePerformanceSection(), model: model, expecting: jitOffLabel, in: lease)
+        #expect(all.contains("Performance") && all.contains(jitOffLabel), "\(all)")
         #expect(!all.contains { $0.contains("120 Hz") }, "a 60 Hz screen was offered 120 Hz: \(all)")
     }
 
-    @Test func withNoJitTheSectionHoldsTheHundredAndTwentyHertzRowAloneAndNoNote() async throws {
+    @Test func withNoJitTheSectionHoldsTheHundredAndTwentyHertzRowAlone() async throws {
         let lease = try await HostWindow.take()
         defer { lease.give() }
         let model = model(highRefresh: true, jit: false)
         let all = try await labels(of: HomePerformanceSection(), model: model, expecting: refreshLabel, in: lease)
         #expect(all.contains("Performance"), "\(all)")
-        #expect(!all.contains("JIT"), "a build with no JIT has the row: \(all)")
-        #expect(!all.contains(model.jitStatus.footer), "the note of JIT is there with no JIT row: \(all)")
+        #expect(!all.contains { $0.hasPrefix("JIT") }, "a build with no JIT has the row: \(all)")
     }
 
     @Test func withNeitherRowThereIsNoSection() async throws {
@@ -129,7 +129,7 @@ struct HomePerformanceTests {
         #expect(!all.contains { $0.contains("120 Hz") }, "Virtual machine still has the row: \(all)")
     }
 
-    @Test func theSwitchesKeepTheirStateAndTheirControl() async throws {
+    @Test func theHundredAndTwentyHertzSwitchKeepsItsStateAndJitHasNoSwitch() async throws {
         let lease = try await HostWindow.take()
         defer { lease.give() }
         let model = model(highRefresh: true, jit: true)
@@ -147,10 +147,44 @@ struct HomePerformanceTests {
             return try #require(found, "no \(label): \(nodes(in: controller.view).compactMap(\.accessibilityLabel))")
         }
         #expect(try await node(refreshLabel).accessibilityValue == "0")
-        #expect(try await node("JIT").accessibilityValue == "0")
         model.setHighRefresh(true)
-        model.setJit(true)
         #expect(try await node(refreshLabel).accessibilityValue == "1")
-        #expect(try await node("JIT").accessibilityValue == "1")
+        // JIT's status is no control: no value, and no switch of its own.
+        let jit = try await node(jitOffLabel)
+        #expect(jit.accessibilityValue == nil)
+        #expect(!nodes(in: controller.view).contains { $0 is UISwitch && ($0.accessibilityLabel ?? "").hasPrefix("JIT") })
+    }
+
+    /// A row with a step opens the project's wiki page, and VoiceOver reads it
+    /// as one link with a hint; a row without one is plain text.
+    @Test func aStatusWithAStepIsOneLinkAndOneWithoutIsPlainText() async throws {
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        let model = model(highRefresh: false, jit: true)
+        let controller = UIHostingController(rootView: HomePerformanceSection().environment(model).frame(width: 390))
+        lease.window.rootViewController = controller
+        func node(_ label: String) async throws -> NSObject {
+            var found: NSObject?
+            let deadline = ContinuousClock.now + .seconds(10)
+            repeat {
+                controller.view.setNeedsLayout()
+                controller.view.layoutIfNeeded()
+                found = nodes(in: controller.view).first { $0.accessibilityLabel == label }
+                if found == nil { try await Task.sleep(for: .milliseconds(50)) }
+            } while found == nil && ContinuousClock.now < deadline
+            return try #require(found, "no \(label): \(nodes(in: controller.view).compactMap(\.accessibilityLabel))")
+        }
+        let off = try await node(jitOffLabel)
+        #expect(off.accessibilityTraits.contains(.link))
+        #expect(!off.accessibilityTraits.contains(.button))
+        #expect(off.accessibilityHint == "Opens the JIT notes on GitHub.")
+        // A debugger prepares the memory for the guest.
+        let driver = try #require(model.driver as? StubDriver)
+        driver.debuggerAttached = true
+        model.prepareJitIfAttached()
+        await model.waitForJit()
+        let on = try await node(JitStatus.State.active.look.spoken)
+        #expect(!on.accessibilityTraits.contains(.link))
+        #expect((on.accessibilityHint ?? "").isEmpty)
     }
 }

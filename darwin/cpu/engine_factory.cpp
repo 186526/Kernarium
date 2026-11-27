@@ -145,6 +145,13 @@ JitMemoryStatus prepare_jit_memory(std::size_t total_bytes,
 		total_bytes, executors, per_executor_bytes);
 }
 
+bool jit_memory_prepared_for(std::size_t total_bytes,
+	unsigned executors, std::size_t per_executor_bytes) noexcept
+{
+	return arm64::jit_memory_prepared_for(
+		total_bytes, executors, per_executor_bytes);
+}
+
 bool jit_debugger_attached() noexcept
 {
 	return arm64::jit_debugger_attached();
