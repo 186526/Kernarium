@@ -1986,7 +1986,10 @@ iOS's own Settings page there keeps Apple's 储存空间. Chinese says 你 and w
 number keeps its space before its unit. Bug report and session record text, log
 lines and technical names stay English. Text shown on a card, an alert or an
 overlay passes `String.keepingTogether`, so a number stays with its unit and a
-short quoted Chinese or Japanese name is not cut across two lines.
+quoted Chinese or Japanese name is not cut across two lines (up to
+`String.quotedNameLimit` characters, the longest the catalogs carry, which
+`LineBreaksTests` checks against them). The note under a row's title is shown
+whole: the row grows to the lines a translation or a narrow window needs.
 
 `scripts/localization.py check` is the catalogs' gate. After a build with
 `SWIFT_EMIT_LOC_STRINGS=YES`, `scripts/localization.py sync --check

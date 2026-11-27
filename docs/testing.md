@@ -539,7 +539,9 @@ iOS's own prompt is seen on a device. `BluetoothSwitchTests` and
 `SendFeedbackBluetoothTests` (`andarium-core`) hold the saved choice, the
 access and the feedback line; `BluetoothRowUITests` of `AndariumPreviewUITests`
 show each state of the row and its alerts, and the accessibility audit covers the
-`home-bluetooth-*` screens.
+`home-bluetooth-*` screens. `OptionRowNoteTests` holds that a row's note is
+never cut to two lines, and `LineBreaksTests` reads the String Catalogs, so a
+quoted name longer than the rule keeps together fails there.
 
 The notice that Android asked for the location while Location is off is held
 by `LocationNoticeTests` and `LocationReportTests` (`AndariumCoreTests`: when
