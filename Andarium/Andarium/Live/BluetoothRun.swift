@@ -73,7 +73,7 @@ final class BluetoothRun {
         identity = nil
         snapshot = nil
         unconfirmedStarts = 0
-        // Before the runtime prepares the installation: the identity files as they are now, and whether the data disk is.
+        // Before the runtime prepares the installation: the identity files and the data disk as they are now.
         observation = requested ? IdentityObservation.read(identityFile: identityFile()) : nil
         return requested
     }

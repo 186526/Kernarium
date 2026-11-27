@@ -293,7 +293,7 @@ struct BluetoothControllerIdentityTests {
         #expect(again.bluetooth && again == guest)
     }
 
-    // MARK: Whether the start used the files
+    // MARK: Whether the start used the pair
 
     /// A start's preparation of the installation, as the test plays it: what the application saw before, and what the
     /// runtime then did to the files (it replaces a file, as it does, by a new file that takes the name).
@@ -305,10 +305,14 @@ struct BluetoothControllerIdentityTests {
         func put(_ text: String, at url: URL) throws {
             try Data(text.utf8).write(to: url, options: .atomic)
         }
+
+        func choose() -> ControllerIdentity.Choice {
+            ControllerIdentity.choose(identityFile: files.identity, before: before)
+        }
     }
 
     private func installation(
-        diskBefore: Bool, identityBefore: Bool = true, bluetoothBefore: Bool = true
+        diskBefore: Bool, identityBefore: Bool = true, bluetoothBefore: Bool = true, look: Bool = true
     ) throws -> StartRig {
         let (files, remove) = try directory()
         if identityBefore { try Data(identity().utf8).write(to: files.identity) }
@@ -316,7 +320,7 @@ struct BluetoothControllerIdentityTests {
         if diskBefore { try Data([0]).write(to: files.data) }
         try makeLock(files)
         var rig = StartRig(files: files, remove: remove)
-        rig.before = IdentityObservation.read(identityFile: files.identity)
+        if look { rig.before = IdentityObservation.read(identityFile: files.identity) }
         return rig
     }
 
@@ -328,6 +332,66 @@ struct BluetoothControllerIdentityTests {
             at: rig.files.bluetooth)
     }
 
+    /// What anything may do to a file without changing what it holds.
+    private func touch(_ url: URL) throws {
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_000_000)], ofItemAtPath: url.path)
+        try FileManager.default.setAttributes([.posixPermissions: 0o640], ofItemAtPath: url.path)
+    }
+
+    private func expectNew(_ choice: ControllerIdentity.Choice, _ message: Comment) {
+        guard case .installation(let values) = choice else {
+            Issue.record(message)
+            return
+        }
+        #expect(values.addressOctets == [0x0e, 0x11, 0x22, 0x33, 0x44, 0x55], message)
+    }
+
+    @Test func aDataDiskThatWasThereKeepsThePairThatIsStillThere() throws {
+        let rig = try installation(diskBefore: true)
+        defer { rig.remove() }
+        guard case .installation(let values) = rig.choose() else {
+            Issue.record("a healthy existing disk with an unchanged pair is the start's")
+            return
+        }
+        #expect(values.addressOctets == [0x0a, 0x51, 0x62, 0x73, 0x84, 0x95])
+        #expect(values.fromFile)
+        // The start grew the disk, which makes it another file: the pair is still the one the start kept.
+        try Data([0, 0]).write(to: rig.files.data, options: .atomic)
+        #expect(rig.choose() == .installation(values))
+        // Nothing else touched the files but their metadata.
+        try touch(rig.files.identity)
+        try touch(rig.files.bluetooth)
+        #expect(rig.choose() == .installation(values))
+    }
+
+    @Test func aPairReplacedAfterTheRuntimeReadItHasNoControllerForTheStart() throws {
+        // The runtime kept the pair that was there; another pair stands when the application reads.
+        let rig = try installation(diskBefore: true)
+        defer { rig.remove() }
+        try replaceBoth(rig)
+        #expect(rig.choose() == .unconfirmed)
+        // The same values in new files are the same pair, but not the files the start read.
+        let same = try installation(diskBefore: true)
+        defer { same.remove() }
+        try same.put(identity(), at: same.files.identity)
+        #expect(same.choose() == .unconfirmed)
+        // One file of the pair alone.
+        let one = try installation(diskBefore: true)
+        defer { one.remove() }
+        try one.put(bluetooth(address: "0e:11:22:33:44:55"), at: one.files.bluetooth)
+        #expect(one.choose() == .unconfirmed)
+    }
+
+    @Test func aPairReplacedBeforeTheApplicationLookedIsTheOneTheStartKept() throws {
+        // The reversed order of the same two events: the replacement came first, the look saw it, the runtime kept it.
+        let rig = try installation(diskBefore: true, look: false)
+        defer { rig.remove() }
+        try replaceBoth(rig)
+        var observed = rig
+        observed.before = IdentityObservation.read(identityFile: rig.files.identity)
+        expectNew(observed.choose(), "the pair that stood at the look and still stands is the start's")
+    }
+
     @Test func aNewDataDiskWhoseIdentityFileTheStartCouldNotReplaceHasNoControllerForTheStart() throws {
         // A usable pair of an earlier installation, a usable lock, and a start that made the disk and took new values
         // it could not save: the files are the old ones, and the guest must not read their address.
@@ -335,20 +399,40 @@ struct BluetoothControllerIdentityTests {
         defer { rig.remove() }
         try Data([0]).write(to: rig.files.data)
         #expect(ControllerIdentity.reading(identityFile: rig.files.identity) != nil)
-        #expect(ControllerIdentity.choose(identityFile: rig.files.identity, before: rig.before) == .unconfirmed)
+        #expect(rig.choose() == .unconfirmed)
     }
 
-    @Test func aNewDataDiskWhoseIdentityFileTheStartReplacedGivesTheNewPair() throws {
+    @Test func aChangeOfTheOldFilesMetadataOnlyIsNoEvidenceThatTheStartWroteThem() throws {
+        // Before the failed replacement, after it, and both: the files hold what they held.
+        for (before, after) in [(true, false), (false, true), (true, true)] {
+            let rig = try installation(diskBefore: false)
+            defer { rig.remove() }
+            if before { try touch(rig.files.identity) }
+            try Data([0]).write(to: rig.files.data)
+            if after {
+                try touch(rig.files.identity)
+                try touch(rig.files.bluetooth)
+            }
+            #expect(rig.choose() == .unconfirmed, "before: \(before), after: \(after)")
+        }
+    }
+
+    @Test func theSameValuesInNewFilesAreNoEvidenceThatTheStartWroteThem() throws {
+        // Files that took the names again with what they held: the replacement is not the runtime's new identity.
+        let rig = try installation(diskBefore: false)
+        defer { rig.remove() }
+        try Data([0]).write(to: rig.files.data)
+        try rig.put(identity(), at: rig.files.identity)
+        try rig.put(bluetooth(), at: rig.files.bluetooth)
+        #expect(rig.choose() == .unconfirmed)
+    }
+
+    @Test func aNewDataDiskWhoseFilesTheStartReplacedGivesTheNewPair() throws {
         let rig = try installation(diskBefore: false)
         defer { rig.remove() }
         try Data([0]).write(to: rig.files.data)
         try replaceBoth(rig)
-        guard case .installation(let values) = ControllerIdentity.choose(identityFile: rig.files.identity, before: rig.before) else {
-            Issue.record("the new pair is the start's")
-            return
-        }
-        #expect(values.addressOctets == [0x0e, 0x11, 0x22, 0x33, 0x44, 0x55])
-        #expect(values.fromFile)
+        expectNew(rig.choose(), "the new pair is the start's")
     }
 
     @Test func aNewDataDiskWithNoFilesBeforeAndANewPairAfterGivesTheNewPair() throws {
@@ -356,42 +440,86 @@ struct BluetoothControllerIdentityTests {
         defer { rig.remove() }
         try Data([0]).write(to: rig.files.data)
         try replaceBoth(rig)
-        #expect(ControllerIdentity.choose(identityFile: rig.files.identity, before: rig.before) != .unconfirmed)
-        if case .runOnly = ControllerIdentity.choose(identityFile: rig.files.identity, before: rig.before) {
-            Issue.record("a usable pair the start wrote is the start's")
-        }
-    }
-
-    @Test func aDataDiskThatWasThereKeepsTheFilesThatAreStillUsable() throws {
-        let rig = try installation(diskBefore: true)
-        defer { rig.remove() }
-        guard case .installation(let values) = ControllerIdentity.choose(identityFile: rig.files.identity, before: rig.before) else {
-            Issue.record("the runtime keeps a valid identity of a disk it finds")
-            return
-        }
-        #expect(values.addressOctets == [0x0a, 0x51, 0x62, 0x73, 0x84, 0x95])
-        // And the files the start replaced under a disk that was there are the start's too.
-        try replaceBoth(rig)
-        guard case .installation(let replaced) = ControllerIdentity.choose(identityFile: rig.files.identity, before: rig.before) else {
-            Issue.record("the new pair is the start's")
-            return
-        }
-        #expect(replaced.addressOctets == [0x0e, 0x11, 0x22, 0x33, 0x44, 0x55])
+        expectNew(rig.choose(), "a usable pair the start wrote is the start's")
     }
 
     @Test func aNewDiskWhoseBluetoothFileAloneChangedIsNotTheStartsEither() throws {
-        // The other order of the two writes: Bluetooth values bound to the old serial, the identity file untouched.
+        // The runtime makes a new identity for a new disk: a pair under the old identity file is not its work.
         let rig = try installation(diskBefore: false)
         defer { rig.remove() }
         try Data([0]).write(to: rig.files.data)
         try rig.put(bluetooth(address: "0e:11:22:33:44:55"), at: rig.files.bluetooth)
-        #expect(ControllerIdentity.choose(identityFile: rig.files.identity, before: rig.before) == .unconfirmed)
+        #expect(rig.choose() == .unconfirmed)
+    }
+
+    @Test func aDiskThatWasThereWhoseBluetoothFileTheStartMadeGivesThePair() throws {
+        let rig = try installation(diskBefore: true, bluetoothBefore: false)
+        defer { rig.remove() }
+        try rig.put(bluetooth(address: "0e:11:22:33:44:55"), at: rig.files.bluetooth)
+        expectNew(rig.choose(), "the values the start made for the identity it kept are the start's")
+        // And a damaged file it replaced.
+        let damaged = try installation(diskBefore: true)
+        defer { damaged.remove() }
+        try damaged.put("{}", at: damaged.files.bluetooth)
+        var again = damaged
+        again.before = IdentityObservation.read(identityFile: damaged.files.identity)
+        try again.put(bluetooth(address: "0e:11:22:33:44:55"), at: again.files.bluetooth)
+        expectNew(again.choose(), "the replaced file is the start's")
+    }
+
+    @Test func aDirectoryThatCouldNotBeLookedAtBeforeTheStartGivesNoControllerForIt() throws {
+        try #require(getuid() != 0)
+        for diskBefore in [true, false] {
+            let rig = try installation(diskBefore: diskBefore, look: false)
+            defer { rig.remove() }
+            let directory = rig.files.directory.path
+            try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: directory)
+            var unreadable = rig
+            unreadable.before = IdentityObservation.read(identityFile: rig.files.identity)
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory)
+            #expect(unreadable.before?.complete == false)
+            #expect(unreadable.choose() == .unconfirmed, "disk before: \(diskBefore)")
+        }
+    }
+
+    @Test func aFileThatCouldNotBeOpenedBeforeTheStartGivesNoControllerForIt() throws {
+        try #require(getuid() != 0)
+        let rig = try installation(diskBefore: true, look: false)
+        defer { rig.remove() }
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: rig.files.identity.path)
+        var unreadable = rig
+        unreadable.before = IdentityObservation.read(identityFile: rig.files.identity)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: rig.files.identity.path)
+        #expect(unreadable.before?.identity == .unknown)
+        #expect(unreadable.choose() == .unconfirmed)
+    }
+
+    @Test func aDirectoryThatCannotBeLookedAtAfterTheStartHasTheRunsOwnValues() throws {
+        try #require(getuid() != 0)
+        let rig = try installation(diskBefore: true)
+        defer { rig.remove() }
+        let directory = rig.files.directory.path
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: directory)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory) }
+        #expect(rig.choose() == .runOnly)
     }
 
     @Test func noObservationBeforeTheStartIsNoEvidenceForAUsablePair() throws {
+        let rig = try installation(diskBefore: true, look: false)
+        defer { rig.remove() }
+        #expect(rig.choose() == .unconfirmed)
+    }
+
+    @Test func aLookThatChangedWhileTheFilesWereReadIsNoEvidence() throws {
         let rig = try installation(diskBefore: true)
         defer { rig.remove() }
-        #expect(ControllerIdentity.choose(identityFile: rig.files.identity, before: nil) == .unconfirmed)
+        var before = try #require(rig.before)
+        before.stable = false
+        #expect(!IdentityObservation.startUsedThePair(before: before, now: IdentityObservation.read(identityFile: rig.files.identity)))
+        var now = IdentityObservation.read(identityFile: rig.files.identity)
+        #expect(IdentityObservation.startUsedThePair(before: rig.before!, now: now))
+        now.stable = false
+        #expect(!IdentityObservation.startUsedThePair(before: rig.before!, now: now))
     }
 
     @Test func aPairThatIsNotUsableIsTheRunsOwnWhateverWasObserved() throws {
@@ -399,19 +527,21 @@ struct BluetoothControllerIdentityTests {
         defer { rig.remove() }
         try Data([0]).write(to: rig.files.data)
         try rig.put("{}", at: rig.files.bluetooth)
-        #expect(ControllerIdentity.choose(identityFile: rig.files.identity, before: rig.before) == .runOnly)
+        #expect(rig.choose() == .runOnly)
         #expect(ControllerIdentity.choose(identityFile: rig.files.identity, before: nil) == .runOnly)
     }
 
-    @Test func aNameThatCannotBeLookedAtHasNoStamp() throws {
+    @Test func aNameThatCannotBeLookedAtIsUnknownAndAMissingOneIsAbsent() throws {
         let missing = URL(fileURLWithPath: "/nonexistent-\(UUID().uuidString)/identity.json")
         let observed = IdentityObservation.read(identityFile: missing)
-        #expect(observed == IdentityObservation(dataDiskExisted: false, identity: nil, bluetooth: nil))
-        // A start that makes the files of a directory that could not be looked at before has written them.
-        let rig = try installation(diskBefore: false, identityBefore: false, bluetoothBefore: false)
+        #expect(observed.dataDisk == .absent && observed.identity == .absent && observed.bluetooth == .absent)
+        #expect(observed.pair == nil && observed.complete)
+        // A start that makes the files of a directory that was not there before has written them.
+        let rig = try installation(diskBefore: false, identityBefore: false, bluetoothBefore: false, look: false)
         defer { rig.remove() }
-        #expect(!IdentityObservation.startUsedTheFiles(before: observed, now: IdentityObservation.read(identityFile: rig.files.identity)))
-        try rig.put(identity(), at: rig.files.identity)
-        #expect(IdentityObservation.startUsedTheFiles(before: observed, now: IdentityObservation.read(identityFile: rig.files.identity)))
+        try replaceBoth(rig)
+        var fresh = rig
+        fresh.before = observed
+        expectNew(fresh.choose(), "a pair that the start made is the start's")
     }
 }

@@ -103,6 +103,23 @@ struct BluetoothRunTests {
         run.end()
     }
 
+    @Test func aPairReplacedAfterTheStartReadItGivesTheRunNoControllerAndTheReportCountsIt() throws {
+        let (files, remove) = try installation(dataDisk: true)
+        defer { remove() }
+        let run = BluetoothRun(
+            identityFile: { files.identity }, authorization: { .allowedAlways }, simulator: false)
+        #expect(run.begin(switchOn: true, releaseOffers: true))
+        // The runtime kept the pair that was there; another one took the names before the application read.
+        try Self.identityText(serial: "f9e8d7c6b5a40312").write(to: files.identity, atomically: true, encoding: .utf8)
+        try Self.bluetoothText(serial: "f9e8d7c6b5a40312", address: "0e:11:22:33:44:55").write(
+            to: files.bluetooth, atomically: true, encoding: .utf8)
+        run.runStarted()
+        #expect(controllerAddresses(run).isEmpty)
+        #expect(String(decoding: run.reportEntry(switchOn: true, releaseOffers: true).data, as: UTF8.self)
+            .contains("identity not confirmed: 1"))
+        run.end()
+    }
+
     @Test func aRunAsksOnlyWithEveryConditionIncludingAnAllowedDeviceThatIsNotTheSimulator() {
         #expect(!run(simulator: true).begin(switchOn: true, releaseOffers: true))
         #expect(!run(authorization: .denied).begin(switchOn: true, releaseOffers: true))
