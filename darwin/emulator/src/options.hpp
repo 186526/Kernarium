@@ -42,9 +42,13 @@ struct EmulatorOptions final {
 	std::vector<std::string> arguments;
 	::uml::runtime::ExecutionEngine engine{
 		::uml::runtime::ExecutionEngine::automatic};
-	/* Whole-process budget for translated-code caches. Zero selects half of
-	 * guest memory, which is what the guest's own mem= argument reports;
-	 * --jit-cache-budget= overrides it. Each executor's cache is capped
+	/* Whole-process budget for translated-code caches, read only by a run
+	 * on the JIT. --jit-cache-budget= states it. Otherwise it is half of
+	 * guest memory, which is what the guest's own mem= argument reports,
+	 * and under a process memory limit (--memory-limit=,
+	 * UML_MEMORY_LIMIT_MIB or the host's own) the gadget cache's budget at
+	 * the vCPU count, the figure the iOS runtime states
+	 * (runtime::jit_cache_budget_for). Each executor's cache is capped
 	 * separately; a budget beyond the caps is not allocated
 	 * (cpu/arm64/jit/jit_cache_geometry.hpp).
 	 */

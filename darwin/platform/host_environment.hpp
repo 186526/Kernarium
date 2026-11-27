@@ -60,4 +60,12 @@ void set_configured_process_memory_limit(std::uint64_t bytes) noexcept;
  * prepared for a guest. */
 [[nodiscard]] std::uint64_t quiet_process_memory_limit_bytes() noexcept;
 
+/* The figure process_memory_limit_bytes() gives while a run states `option`
+ * (zero for none) as its launch option, which the run publishes only once it
+ * owns the process: the host's own limit, else `option`, else the variable. It
+ * reads the figure quietly and never the option an earlier run published, so a
+ * launch can derive what its run will derive before the run starts. */
+[[nodiscard]] std::uint64_t prospective_process_memory_limit_bytes(
+	std::uint64_t option) noexcept;
+
 } // namespace uml::platform
