@@ -246,6 +246,15 @@ struct ScreenAreaSheetTests {
         elements.first { $0.label.hasPrefix("\(name), ") }
     }
 
+    /// The sheet's Save button, the node VoiceOver reaches. Before iOS 27 the bar hosts a button in a view
+    /// that has the label too and is no accessibility element, ahead of the button itself
+    /// (`ResolutionScreenTests` reads its bar the same way); that view never says Save is dimmed.
+    private static func save(in elements: [Element]) throws -> Element {
+        try #require(
+            elements.first { $0.label == "Save" && ($0.node.isAccessibilityElement || $0.node is UIControl) },
+            "no accessibility element is labelled Save: \(elements.map { "\(type(of: $0.node)) \($0.label)" })")
+    }
+
     /// A display with a housing lists three choices, each with its line; the one in force is ticked; the whole
     /// screen is dimmed with its own line where the release carries no helper.
     @Test func aDisplayWithAHousingListsThreeChoicesAndDimsTheWholeScreenWithoutTheHelper() async throws {
@@ -306,14 +315,14 @@ struct ScreenAreaSheetTests {
         let wholeOnPad = try #require(Self.choice(elements, "Whole screen"))
         #expect(wholeOnPad.node.accessibilityActivate())
         try await Task.sleep(for: .milliseconds(300))
-        var save = try #require(try await padSheet.settled().first { $0.label == "Save" })
+        var save = try Self.save(in: await padSheet.settled())
         #expect(save.traits.contains(.notEnabled), "nothing to save: the tick did not change")
         // Picking the safe area saves it; the pad then ticks it.
         let safeOnPad = try #require(Self.choice(elements, "Safe area"))
         #expect(safeOnPad.node.accessibilityActivate())
         try await Task.sleep(for: .milliseconds(300))
         elements = try await padSheet.settled()
-        save = try #require(elements.first { $0.label == "Save" })
+        save = try Self.save(in: elements)
         #expect(!save.traits.contains(.notEnabled))
         #expect(save.node.accessibilityActivate())
         try await Task.sleep(for: .milliseconds(500))
@@ -327,7 +336,7 @@ struct ScreenAreaSheetTests {
         elements = try await islandSheet.settled()
         #expect(try #require(Self.choice(elements, "Whole screen")).node.accessibilityActivate())
         try await Task.sleep(for: .milliseconds(300))
-        save = try #require(try await islandSheet.settled().first { $0.label == "Save" })
+        save = try Self.save(in: await islandSheet.settled())
         #expect(save.node.accessibilityActivate())
         try await Task.sleep(for: .milliseconds(500))
         #expect(island.screenArea == .whole)
@@ -350,7 +359,7 @@ struct ScreenAreaSheetTests {
         elements = try await sheet.settled()
         let whole = try #require(Self.choice(elements, "Whole screen"), "\(elements.map(\.label))")
         #expect(whole.traits.contains(.selected), "the pick stays ticked")
-        let save = try #require(elements.first { $0.label == "Save" })
+        let save = try Self.save(in: elements)
         #expect(!save.traits.contains(.notEnabled), "it is a change from what the sheet opened with")
         #expect(save.node.accessibilityActivate())
         try await Task.sleep(for: .milliseconds(500))
@@ -374,7 +383,7 @@ struct ScreenAreaSheetTests {
         #expect(whole.node.accessibilityActivate())
         try await Task.sleep(for: .milliseconds(300))
         elements = try await sheet.settled()
-        let save = try #require(elements.first { $0.label == "Save" })
+        let save = try Self.save(in: elements)
         #expect(save.traits.contains(.notEnabled), "nothing was picked, so there is nothing to save")
         #expect(model.screenArea == .bottom)
     }
@@ -391,11 +400,11 @@ struct ScreenAreaSheetTests {
         #expect(try #require(Self.choice(elements, "Safe area")).node.accessibilityActivate())
         try await Task.sleep(for: .milliseconds(300))
         elements = try await sheet.settled()
-        #expect(!(try #require(elements.first { $0.label == "Save" })).traits.contains(.notEnabled), "the safe area is a pick")
+        #expect(!(try Self.save(in: elements)).traits.contains(.notEnabled), "the safe area is a pick")
         #expect(try #require(Self.choice(elements, "Whole screen")).node.accessibilityActivate())
         try await Task.sleep(for: .milliseconds(300))
         elements = try await sheet.settled()
-        let save = try #require(elements.first { $0.label == "Save" })
+        let save = try Self.save(in: elements)
         #expect(save.traits.contains(.notEnabled), "back at what the inner display showed: nothing to save")
         #expect(model.screenArea == .bottom)
     }
@@ -409,7 +418,7 @@ struct ScreenAreaSheetTests {
         defer { sheet.end() }
         let elements = try await sheet.settled()
         #expect(try #require(Self.choice(elements, "Extend to bottom")).traits.contains(.selected))
-        let save = try #require(elements.first { $0.label == "Save" })
+        let save = try Self.save(in: elements)
         #expect(save.traits.contains(.notEnabled))
         #expect(model.screenArea == .whole)
     }
