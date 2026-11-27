@@ -21,6 +21,7 @@ import io
 from pathlib import Path
 import re
 import stat
+import subprocess
 import sys
 import tempfile
 import time
@@ -937,6 +938,257 @@ class B13Tests(unittest.TestCase):
         guest.pids = {}
         with self.assertRaisesRegex(runner.Failure, "no pid to compare"):
             self.run_row(guest)
+
+
+# What `uiautomator dump` writes of a screen (the shell prints the command's own line first, then the file).
+SETTINGS = "com.android.settings"
+DUMP_HEADER = "UI hierchary dumped to: /data/local/tmp/bluetooth-surfaces.xml\n"
+
+
+def dump_of(texts: list[str], package: str = SETTINGS, descriptions: list[str] | None = None) -> str:
+    """A dump of one window: a frame, then a node for each text and each description."""
+    nodes = "".join(
+        f'<node index="{index}" text="{text}" resource-id="android:id/title" class="android.widget.TextView" '
+        f'package="{package}" content-desc="" checkable="false" clickable="false" bounds="[0,0][10,10]" />'
+        for index, text in enumerate(texts))
+    nodes += "".join(
+        f'<node index="{index}" text="" resource-id="" class="android.view.View" package="{package}" '
+        f'content-desc="{text}" clickable="true" bounds="[0,0][10,10]" />' for index, text in enumerate(descriptions or []))
+    return (DUMP_HEADER + "<?xml version='1.0' encoding='UTF-8' standalone='yes' ?><hierarchy rotation=\"0\">"
+            f'<node index="0" text="" resource-id="" class="android.widget.FrameLayout" package="{package}" '
+            f'content-desc="" bounds="[0,0][1080,2400]">{nodes}</node></hierarchy>')
+
+
+# Connected devices as a guest with Bluetooth that omits the row shows it, and as one that still offers the row does.
+CONNECTED_DEVICES = ["Connected devices", "Connection preferences", "Bluetooth, Android Auto", "Cast"]
+CONNECTED_DEVICES_WITH_ROW = ["Connected devices", "Pair new device", "Connection preferences", "Bluetooth, Android Auto"]
+BLUETOOTH_PAGE = ["Bluetooth", "Use Bluetooth", "Device name", "Bluetooth is on"]
+BLUETOOTH_PAGE_WITH_ROW = ["Bluetooth", "Use Bluetooth", "Pair new device", "Device name"]
+LAUNCHER = ["Phone", "Messages", "Chrome", "Camera"]
+CRASH_DIALOG = ["Settings keeps stopping", "App info", "Close app"]
+
+
+class UiDumpTests(unittest.TestCase):
+    def test_the_nodes_of_a_dump_with_the_shells_own_line_before_it(self) -> None:
+        nodes = runner.parse_ui_dump(dump_of(["Connected devices", "Cast"], descriptions=["Navigate up"]))
+        self.assertEqual([(node.package, node.text, node.description) for node in nodes if node.text or node.description],
+                         [(SETTINGS, "Connected devices", ""), (SETTINGS, "Cast", ""), (SETTINGS, "", "Navigate up")])
+
+    def test_output_that_is_not_a_dump_is_a_failure_and_never_an_empty_page(self) -> None:
+        for output in ("", "ERROR: could not get idle state.\n", "uiautomator: not found\n",
+                       "<?xml version='1.0' ?><hierarchy rotation=\"0\"><node text=\"x\"",
+                       "<?xml version='1.0' ?><html></html>"):
+            with self.assertRaises(runner.Failure, msg=output):
+                runner.parse_ui_dump(output)
+
+    def test_a_page_that_offers_the_pairing_row_is_found_in_text_or_description(self) -> None:
+        for texts, descriptions in ((CONNECTED_DEVICES_WITH_ROW, None), (BLUETOOTH_PAGE_WITH_ROW, None),
+                                    (CONNECTED_DEVICES, ["Pair new device"]), (["  pair   NEW device "], None)):
+            nodes = runner.parse_ui_dump(dump_of(texts, descriptions=descriptions))
+            self.assertTrue(runner.pairing_entries(nodes), msg=(texts, descriptions))
+
+    def test_a_page_without_the_row_offers_none_whatever_else_it_says_of_pairing(self) -> None:
+        for texts in (CONNECTED_DEVICES, BLUETOOTH_PAGE, ["Bluetooth is off. Turn it on to pair new devices", "Pair new devices",
+                                                           "New device pairing", "Pair"]):
+            self.assertEqual(runner.pairing_entries(runner.parse_ui_dump(dump_of(texts))), [], msg=texts)
+
+    def test_a_page_rendered_when_settings_shows_more_than_a_title(self) -> None:
+        for texts in (CONNECTED_DEVICES, BLUETOOTH_PAGE, CONNECTED_DEVICES_WITH_ROW):
+            self.assertIsNone(runner.render_problem(runner.parse_ui_dump(dump_of(texts))))
+        nodes = runner.parse_ui_dump(dump_of(["Bluetooth", "Use Bluetooth", "  "], descriptions=["Navigate up"]))
+        self.assertIsNone(runner.render_problem(nodes))
+
+    def test_a_dump_that_is_not_a_rendered_settings_page_is_named(self) -> None:
+        empty = runner.parse_ui_dump("<?xml version='1.0' ?><hierarchy rotation=\"0\" />")
+        self.assertEqual(empty, [])
+        self.assertIn("no node", runner.render_problem(empty))
+        self.assertIn("1 text", runner.render_problem(runner.parse_ui_dump(dump_of(["Connected devices"]))))
+        self.assertIn("0 text", runner.render_problem(runner.parse_ui_dump(dump_of(["", " "]))))
+        self.assertIn("com.google.android.apps.nexuslauncher",
+                      runner.render_problem(runner.parse_ui_dump(dump_of(LAUNCHER, "com.google.android.apps.nexuslauncher"))))
+        self.assertIn("android", runner.render_problem(runner.parse_ui_dump(dump_of(CRASH_DIALOG, "android"))))
+        # The same words twice are one text.
+        self.assertIn("1 text", runner.render_problem(runner.parse_ui_dump(dump_of(["Bluetooth", "Bluetooth", "bluetooth"]))))
+
+    def test_the_start_of_an_activity_that_did_not_start_is_a_refusal(self) -> None:
+        self.assertIn("unable to resolve", runner.start_refusal(
+            "Error: Activity not started, unable to resolve Intent { act=android.settings.BLUETOOTH_SETTINGS }"))
+        self.assertIn("does not exist", runner.start_refusal(
+            "Starting: Intent { cmp=com.android.settings/.X }\nError type 3\nError: Activity class {com.android.settings/X} does not exist."))
+        self.assertIsNone(runner.start_refusal("Starting: Intent { act=android.settings.BLUETOOTH_SETTINGS }\n"))
+        self.assertIsNone(runner.start_refusal(
+            "Starting: Intent { cmp=com.android.settings/.Settings$ErrorReportActivity }\n"
+            "Warning: Activity not started, its current task has been brought to the front\n"))
+
+    def test_the_pages_of_the_row_are_the_patchs_and_the_title_is_the_stock_english_one(self) -> None:
+        patch = (REPOSITORY / "android/lineage-24/patches/projects/p0009/series/"
+                 "Settings-omit-unavailable-Bluetooth-controls.patch").read_text()
+        for page, start in runner.SETTINGS_PAGES:
+            for name in re.findall(r"Settings\$\w+", start):
+                self.assertIn(name, patch, msg=page)
+        self.assertEqual(runner.PAIRING_ENTRY, "Pair new device")
+        self.assertIn('"Pair new device" rows', (REPOSITORY / "android/lineage-24/README.md").read_text().replace("\n", " "))
+        # The three pages are what a boot with Bluetooth enables, and the intent is the first page's.
+        self.assertEqual([page for page, _ in runner.SETTINGS_PAGES][1:], ["Connected devices", "Bluetooth"])
+        self.assertIn("android.settings.BLUETOOTH_SETTINGS", runner.SETTINGS_PAGES[0][1])
+
+
+class SurfaceGuest(FakeGuest):
+    """A guest whose Settings starts the pages of a table: each page's dumps are those the platform would give, in turn
+    (a string is a dump, an `Exception` is a command that failed)."""
+
+    def __init__(self, bluetooth: bool, pages: dict[str, list[str]], locale: str = "en-US",
+                 absent: tuple[str, ...] = ()) -> None:
+        super().__init__(states=[app_state()])
+        self.bluetooth = bluetooth
+        self.pages = {key: list(value) for key, value in pages.items()}
+        self.locale = locale
+        self.absent = absent
+        self.current = ""
+        self.commands: list[str] = []
+        self.pids = {"com.android.systemui": 700}
+        self.dumps_taken: dict[str, int] = {}
+
+    def adb_run(self, *arguments: str, timeout: float = 0):
+        command = arguments[-1]
+        self.commands.append(command)
+        if command.startswith("am start -a "):
+            key = "intent"
+        elif command.startswith("am start -n 'com.android.settings/"):
+            key = "Connected devices" if "ConnectedDeviceDashboardActivity" in command else "Bluetooth"
+        else:
+            return subprocess.CompletedProcess(arguments, 0, "Starting: Intent { }\n", "")
+        if key in self.absent or (key == "intent" and "intent" not in self.pages):
+            text = ("Error: Activity not started, unable to resolve Intent { act=android.settings.BLUETOOTH_SETTINGS }"
+                    if key == "intent" else "Error type 3\nError: Activity class {x} does not exist.")
+            return subprocess.CompletedProcess(arguments, 0, text, "")
+        self.current = key
+        return subprocess.CompletedProcess(arguments, 0, "Starting: Intent { }\n", "")
+
+    def shell(self, command: str, timeout: float = 0) -> str:
+        self.commands.append(command)
+        if command == "dumpsys window":
+            return f"  mCurrentFocus=Window{{abc u0 {SETTINGS}/{SETTINGS}.Settings$Page}}\n"
+        return super().shell(command, timeout)
+
+    def try_shell(self, command: str, timeout: float = 0) -> str:
+        self.commands.append(command)
+        if command.startswith("getprop persist.sys.locale"):
+            return self.locale + "\n"
+        if command.startswith("getprop"):
+            return ""
+        if "uiautomator dump" in command:
+            taken = self.dumps_taken.get(self.current, 0)
+            self.dumps_taken[self.current] = taken + 1
+            queue = self.pages[self.current]
+            item = queue[min(taken, len(queue) - 1)]
+            if isinstance(item, Exception):
+                raise item
+            return item
+        return super().try_shell(command, timeout)
+
+
+def surface_row(guest: SurfaceGuest) -> str:
+    session = make_session(guest)
+    with mock.patch.object(runner.time, "sleep", lambda seconds: None):
+        return runner.surfaces(session)
+
+
+GOOD_PAGES = {"intent": [dump_of(CONNECTED_DEVICES)], "Connected devices": [dump_of(CONNECTED_DEVICES)],
+              "Bluetooth": [dump_of(BLUETOOTH_PAGE)]}
+
+
+class SurfaceRowTests(unittest.TestCase):
+    def test_the_pages_of_a_guest_with_bluetooth_render_and_offer_no_pairing_row(self) -> None:
+        guest = SurfaceGuest(True, GOOD_PAGES)
+        detail = surface_row(guest)
+        for words in ("English guest (en-US)", "the Bluetooth settings intent", "Connected devices (", "Bluetooth (",
+                      "shows 4 texts and no 'Pair new device' row", "quick settings expanded", "System UI pid 700"):
+            self.assertIn(words, detail)
+        # Each page is opened in a Settings process of its own, and each is dumped once when the dump is good.
+        self.assertEqual(sum(command.startswith("am force-stop com.android.settings") for command in guest.commands), 3)
+        self.assertEqual(guest.dumps_taken, {"intent": 1, "Connected devices": 1, "Bluetooth": 1})
+
+    def test_the_row_fails_where_the_controller_offers_the_pairing_row(self) -> None:
+        # What a guest with Bluetooth shows when the Settings change is not in its image: the row is on the page.
+        for page, with_row in (("Connected devices", CONNECTED_DEVICES_WITH_ROW), ("Bluetooth", BLUETOOTH_PAGE_WITH_ROW),
+                               ("intent", CONNECTED_DEVICES_WITH_ROW)):
+            pages = {**GOOD_PAGES, page: [dump_of(with_row)]}
+            name = "the Bluetooth settings intent" if page == "intent" else page
+            with self.assertRaisesRegex(runner.Failure, rf"{name} offers the row 'Pair new device'"):
+                surface_row(SurfaceGuest(True, pages))
+
+    def test_a_row_seen_in_the_first_dump_is_not_cured_by_a_second(self) -> None:
+        pages = {**GOOD_PAGES, "Connected devices": [dump_of(CONNECTED_DEVICES_WITH_ROW), dump_of(CONNECTED_DEVICES)]}
+        guest = SurfaceGuest(True, pages)
+        with self.assertRaisesRegex(runner.Failure, "offers the row"):
+            surface_row(guest)
+        self.assertEqual(guest.dumps_taken["Connected devices"], 1)
+
+    def test_a_missing_or_empty_dump_is_a_failure_after_one_retry(self) -> None:
+        for bad in (DUMP_HEADER, "ERROR: could not get idle state.\n", "", "<?xml version='1.0' ?><hierarchy rotation=\"0\" />",
+                    dump_of(["Connected devices"]), dump_of(LAUNCHER, "com.google.android.apps.nexuslauncher"),
+                    dump_of(CRASH_DIALOG, "android")):
+            guest = SurfaceGuest(True, {**GOOD_PAGES, "Connected devices": [bad]})
+            with self.assertRaisesRegex(runner.Failure, "Connected devices did not render"):
+                surface_row(guest)
+            self.assertEqual(guest.dumps_taken["Connected devices"], runner.UI_DUMP_ATTEMPTS, msg=bad)
+        self.assertEqual(runner.UI_DUMP_ATTEMPTS, 2)
+
+    def test_a_dump_the_platform_refused_once_is_taken_again(self) -> None:
+        for first in ("ERROR: could not get idle state.\n", dump_of(["Connected devices"])):
+            pages = {**GOOD_PAGES, "Connected devices": [first, dump_of(CONNECTED_DEVICES)]}
+            guest = SurfaceGuest(True, pages)
+            self.assertIn("Connected devices (", surface_row(guest))
+            self.assertEqual(guest.dumps_taken["Connected devices"], 2)
+
+    def test_a_dump_that_never_ends_is_a_failure_of_the_row(self) -> None:
+        pages = {**GOOD_PAGES, "Bluetooth": [subprocess.TimeoutExpired("uiautomator", 60)]}
+        with self.assertRaises(subprocess.TimeoutExpired):
+            surface_row(SurfaceGuest(True, pages))
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output), mock.patch.object(runner.time, "sleep", lambda seconds: None):
+            rows = runner.run_rows(make_session(SurfaceGuest(True, pages)), (("B11", runner.row_b11),), None)
+        self.assertEqual([(row.name, row.status) for row in rows], [("B11", "failed")])
+
+    def test_a_page_the_platform_has_nothing_to_start_fails_on_a_guest_with_bluetooth(self) -> None:
+        for page, name in (("Connected devices", "Connected devices"), ("Bluetooth", "Bluetooth"), ("intent", "the Bluetooth")):
+            guest = SurfaceGuest(True, GOOD_PAGES, absent=(page,))
+            with self.assertRaisesRegex(runner.Failure, rf"Settings has no {name}"):
+                surface_row(guest)
+
+    def test_a_guest_that_does_not_speak_english_cannot_be_judged(self) -> None:
+        for locale in ("de-DE", "zh-CN", ""):
+            with self.assertRaisesRegex(runner.Failure, "English title"):
+                surface_row(SurfaceGuest(True, GOOD_PAGES, locale=locale))
+        self.assertIn("English guest (en-GB)", surface_row(SurfaceGuest(True, GOOD_PAGES, locale="en-GB")))
+
+    def test_a_guest_without_bluetooth_has_no_page_and_nothing_is_dumped(self) -> None:
+        guest = SurfaceGuest(False, {"Connected devices": [], "Bluetooth": []})
+        detail = surface_row(guest)
+        self.assertIn("no Bluetooth page in Settings", detail)
+        self.assertEqual(guest.dumps_taken, {})
+        self.assertFalse(any("Settings$" in command for command in guest.commands))
+        # The same guest says nothing of the language: there is no title to judge.
+        self.assertFalse(any(command.startswith("getprop") for command in guest.commands))
+
+    def test_a_guest_without_bluetooth_whose_page_opens_is_judged_for_the_row_too(self) -> None:
+        guest = SurfaceGuest(False, {"intent": [dump_of(CONNECTED_DEVICES)]})
+        self.assertIn("shows 4 texts and no 'Pair new device' row", surface_row(guest))
+        with self.assertRaisesRegex(runner.Failure, "offers the row"):
+            surface_row(SurfaceGuest(False, {"intent": [dump_of(CONNECTED_DEVICES_WITH_ROW)]}))
+
+    def test_the_old_checks_still_hold(self) -> None:
+        fatal = SurfaceGuest(True, GOOD_PAGES)
+        fatal.log = LOG_HEADER + "11-27 20:00:00.000  500  500 E AndroidRuntime: FATAL EXCEPTION: main\n" \
+                                 "11-27 20:00:00.001  500  500 E AndroidRuntime: Process: com.android.settings, PID: 500\n"
+        with self.assertRaisesRegex(runner.Failure, "fatal lines"):
+            surface_row(fatal)
+        restarted = SurfaceGuest(True, GOOD_PAGES)
+        seen = iter([700, 701])
+        restarted.pid_of = lambda name: next(seen)  # type: ignore[method-assign]
+        with self.assertRaisesRegex(runner.Failure, "System UI restarted"):
+            surface_row(restarted)
 
 
 if __name__ == "__main__":
