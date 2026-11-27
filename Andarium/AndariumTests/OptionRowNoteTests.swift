@@ -13,8 +13,8 @@ import UIKit
     /// The height of a row `width` points wide whose note says `note`, in the
     /// language's locale.
     private func height(of note: String, width: CGFloat, language: String = "en") -> CGFloat {
-        let row = OptionRow(title: "Bluetooth", symbol: BluetoothRow.symbol, detail: note) {
-            Toggle("Bluetooth", isOn: .constant(false)).labelsHidden()
+        let row = OptionRow(title: "Bluetooth LE", detail: note, asset: BluetoothRow.iconAsset) {
+            Toggle("Bluetooth LE", isOn: .constant(false)).labelsHidden()
         }
         let controller = UIHostingController(
             rootView: row.frame(width: width).environment(\.locale, Locale(identifier: language)))

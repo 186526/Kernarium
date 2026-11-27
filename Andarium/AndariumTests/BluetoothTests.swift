@@ -312,9 +312,72 @@ struct BluetoothWordsTests {
         let texts = [BluetoothWords.note] + all.compactMap { BluetoothWords.alert(for: $0)?.message }
         for text in texts { #expect(!text.contains("'"), "\(text)") }
     }
+}
 
-    @Test func theSymbolExistsOnTheOSFloor() {
-        #expect(UIImage(systemName: BluetoothRow.symbol) != nil)
+/// The row's icon is the Bluetooth mark, drawn as a template image of the asset catalog (`BluetoothMark`), not a
+/// symbol: it is white in the tile like the symbols of the other rows.
+@MainActor
+struct BluetoothMarkTests {
+    private let host = HostDevice(
+        name: "iPhone", processorCount: 6, memory: MemoryPolicy(maximumsMiB: [4096]), freeStorageBytes: 40_000_000_000
+    )
+
+    /// The pixels of `view` drawn at four pixels to the point, as RGBA bytes with their width and height.
+    private func pixels<V: View>(of view: V) throws -> (bytes: [UInt8], width: Int, height: Int) {
+        let renderer = ImageRenderer(content: view)
+        renderer.scale = 4
+        let image = try #require(renderer.cgImage)
+        var bytes = [UInt8](repeating: 0, count: image.width * image.height * 4)
+        let context = try #require(CGContext(
+            data: &bytes, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: image.width * 4,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        return (bytes, image.width, image.height)
+    }
+
+    private func isWhite(_ pixels: (bytes: [UInt8], width: Int, height: Int), x: Int, y: Int) -> Bool {
+        let at = (y * pixels.width + x) * 4
+        return pixels.bytes[at] > 230 && pixels.bytes[at + 1] > 230 && pixels.bytes[at + 2] > 230 && pixels.bytes[at + 3] > 230
+    }
+
+    @Test func theMarkIsATemplateImageOfTheAssetCatalog() {
+        #expect(BluetoothRow.iconAsset == "BluetoothMark")
+        let image = UIImage(named: BluetoothRow.iconAsset)
+        #expect(image != nil)
+        #expect(image?.renderingMode == .alwaysTemplate)
+    }
+
+    /// The tile (30 points square, drawn at 120 pixels) holds the rune in white: its spine through the middle from the
+    /// top to the bottom, the points on the right where the diagonals turn, and nothing at the corners.
+    @Test func theTileDrawsTheRuneInWhite() throws {
+        let drawn = try pixels(of: IconTile(asset: BluetoothRow.iconAsset, glyphSize: BluetoothRow.iconHeight, color: .black))
+        #expect(drawn.width == 120 && drawn.height == 120)
+        let middle = 60
+        #expect(isWhite(drawn, x: middle, y: 60), "the spine at the middle")
+        #expect(isWhite(drawn, x: middle, y: 60 - 24), "the spine above the middle")
+        #expect(isWhite(drawn, x: middle, y: 60 + 24), "the spine below the middle")
+        #expect(!isWhite(drawn, x: middle - 18, y: 60), "nothing left of the spine at the crossing")
+        #expect(!isWhite(drawn, x: 6, y: 6) && !isWhite(drawn, x: 113, y: 113), "the corners are the tile's")
+        var white = 0
+        for y in 0..<drawn.height { for x in 0..<drawn.width where isWhite(drawn, x: x, y: y) { white += 1 } }
+        let share = Double(white) / Double(drawn.width * drawn.height)
+        #expect(share > 0.04 && share < 0.2, "the rune covers \(share) of the tile")
+    }
+
+    /// The Bluetooth row's own tile shows the rune: the row is 16 points in from the left and the tile is centred in it.
+    @Test func theBluetoothRowShowsTheRuneInItsTile() throws {
+        let model = AppModel(
+            guest: Guest.fresh(on: host), host: host,
+            system: SystemInfo(
+                version: "17", release: "r2", kernel: "Linux 6.18", architecture: "arm64, 4 KiB pages", appVersion: "1"),
+            capabilities: .device, createRequirementBytes: 1)
+        model.bluetoothOffered = true
+        model.bluetoothAccess = .allowed
+        let drawn = try pixels(of: BluetoothRow().environment(model).frame(width: 390))
+        let centreX = (16 + 15) * 4, centreY = drawn.height / 2
+        #expect(isWhite(drawn, x: centreX, y: centreY), "the spine at the middle of the tile")
+        #expect(isWhite(drawn, x: centreX, y: centreY - 24), "the spine above")
+        #expect(!isWhite(drawn, x: centreX - 18, y: centreY), "nothing left of the spine at the crossing")
     }
 }
 

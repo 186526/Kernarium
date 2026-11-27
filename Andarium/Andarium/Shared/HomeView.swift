@@ -456,15 +456,19 @@ struct IconTile: View {
     }
 
     private let glyph: Glyph
+    private let glyphSize: CGFloat
     let color: Color
 
     init(symbol: String, color: Color = .accentColor) {
         glyph = .symbol(symbol)
+        glyphSize = 16
         self.color = color
     }
 
-    init(asset: String, color: Color = .accentColor) {
+    /// `glyphSize` is the side of the square the image is fitted in.
+    init(asset: String, glyphSize: CGFloat = 16, color: Color = .accentColor) {
         glyph = .asset(asset)
+        self.glyphSize = glyphSize
         self.color = color
     }
 
@@ -486,7 +490,7 @@ struct IconTile: View {
             Image(name)
                 .resizable()
                 .scaledToFit()
-                .frame(width: 16, height: 16)
+                .frame(width: glyphSize, height: glyphSize)
                 .foregroundStyle(.white)
         }
     }

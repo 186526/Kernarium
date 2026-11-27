@@ -95,18 +95,29 @@ struct SectionNote: View {
 /// carries the title as its label, followed by the line under it.
 struct OptionRow<Control: View>: View {
     let title: String
-    let symbol: String
+    /// The tile's glyph: an SF Symbol, unless `asset` names an image.
+    var symbol: String?
     var detail: String?
     /// What the line under the title does when it is touched; the line then
     /// reads as a button. None leaves it plain text.
     var detailAction: (() -> Void)?
     /// The capability is off and unreachable: the tile and the words dim.
     var dimmed = false
+    /// A template image of the asset catalog drawn in place of a symbol, at
+    /// `assetHeight` points (`IconTile(asset:glyphSize:)`).
+    var asset: String?
+    var assetHeight: CGFloat = 16
     @ViewBuilder var control: Control
+
+    private var tile: IconTile {
+        let color: Color = dimmed ? .gray : .accentColor
+        if let asset { return IconTile(asset: asset, glyphSize: assetHeight, color: color) }
+        return IconTile(symbol: symbol ?? "", color: color)
+    }
 
     var body: some View {
         HStack(spacing: 12) {
-            IconTile(symbol: symbol, color: dimmed ? .gray : .accentColor)
+            tile
                 .opacity(dimmed ? 0.55 : 1)
             VStack(alignment: .leading, spacing: 1) {
                 // A long title (a translation) wraps rather than being cut.
@@ -490,15 +501,19 @@ struct CameraRow: View {
 struct BluetoothRow: View {
     @Environment(AppModel.self) private var model
 
-    /// There is no Bluetooth glyph in SF Symbols; the antenna with waves
-    /// reads as a wireless radio.
-    static let symbol = "antenna.radiowaves.left.and.right"
+    /// The Bluetooth mark, drawn from its geometry as a template image of the
+    /// asset catalog (`BluetoothMark.imageset`): SF Symbols has no public
+    /// glyph for it. It is 18 points tall in the tile, which is the size and
+    /// weight of the neighbouring symbols.
+    static let iconAsset = "BluetoothMark"
+    static let iconHeight: CGFloat = 18
 
     var body: some View {
         let access = model.bluetoothAccess
         OptionRow(
-            title: BluetoothWords.title, symbol: Self.symbol,
-            detail: BluetoothWords.detail(for: access), dimmed: access.refuses
+            title: BluetoothWords.title,
+            detail: BluetoothWords.detail(for: access), dimmed: access.refuses,
+            asset: Self.iconAsset, assetHeight: Self.iconHeight
         ) {
             Toggle(BluetoothWords.title, isOn: Binding(
                 get: { model.bluetoothShownOn },
