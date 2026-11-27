@@ -394,6 +394,31 @@ function(_verify_framework _name)
     endif()
 endfunction()
 
+# _verify_two_level_imports(<name>)
+# Checks that every import of a framework is bound to the library that exports
+# it. One bound by dynamic lookup (the flat namespace) makes dyld search the
+# export table of every loaded image when the framework loads, which costs a
+# start of the application hundreds of milliseconds for a few thousand of
+# them. nm reads the binary's symbol table, so no device and no run is needed.
+function(_verify_two_level_imports _name)
+    set(_binary "${PREFIX}/Frameworks/${_name}.framework/${_name}")
+    execute_process(COMMAND "${_tool_nm}" -m -u "${_binary}"
+        RESULT_VARIABLE _imports_status OUTPUT_VARIABLE _imports)
+    if(NOT _imports_status EQUAL 0)
+        message(FATAL_ERROR "Could not list the imports of ${_name}.framework")
+    endif()
+    string(REGEX MATCHALL "[^\n]*\\(dynamically looked up\\)"
+        _flat_imports "${_imports}")
+    list(LENGTH _flat_imports _flat_count)
+    if(_flat_count GREATER 0)
+        list(GET _flat_imports 0 _first_flat_import)
+        string(STRIP "${_first_flat_import}" _first_flat_import)
+        message(FATAL_ERROR
+            "${_name}.framework binds ${_flat_count} imports by dynamic "
+            "lookup, first: ${_first_flat_import}")
+    endif()
+endfunction()
+
 foreach(_framework IN LISTS _gl_frameworks)
     set(_binary "${PREFIX}/Frameworks/${_framework}.framework/${_framework}")
     file(GLOB_RECURSE _framework_payload LIST_DIRECTORIES false
@@ -491,11 +516,13 @@ foreach(_framework IN LISTS _gl_frameworks)
                 "MesaEGL.framework does not export the EGL platform bootstrap")
         endif()
     endif()
+    _verify_two_level_imports(${_framework})
 endforeach()
 
 if(NOT _software)
     set(_binary "${PREFIX}/Frameworks/KosmicKrisp.framework/KosmicKrisp")
-    _verify_framework(KosmicKrisp SYSTEM "Metal|QuartzCore")
+    _verify_framework(KosmicKrisp
+        SYSTEM "CoreFoundation|CoreGraphics|Foundation|Metal|QuartzCore")
     execute_process(COMMAND "${_tool_nm}" -gU "${_binary}"
         RESULT_VARIABLE _export_status OUTPUT_VARIABLE _exports)
     if(NOT _export_status EQUAL 0 OR
@@ -510,6 +537,7 @@ if(NOT _software)
         message(FATAL_ERROR
             "KosmicKrisp.framework contains a dynamic-loader fallback")
     endif()
+    _verify_two_level_imports(KosmicKrisp)
     file(READ
         "${PREFIX}/Frameworks/KosmicKrisp.framework/Modules/module.modulemap"
         _module_map)

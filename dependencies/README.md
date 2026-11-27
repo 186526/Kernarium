@@ -124,7 +124,12 @@ software variant. The format-4 platform contract sets
 `gl_provider=zink-kosmickrisp` and `vk_provider=venus-kosmickrisp`. Prefix and
 runtime verification require exactly that provider set and reject a second
 Vulkan provider, an ambient loader, a `dlopen` or `dlsym` import in the
-renderer or KosmicKrisp, or a duplicate framework copy. Venus codecs are
+renderer or KosmicKrisp, or a duplicate framework copy. Prefix verification
+also rejects a framework that binds an import by dynamic lookup (the flat
+namespace): dyld would search every loaded image for each such symbol when the
+framework loads. KosmicKrisp links the system frameworks it uses by name and
+defines the optional Vulkan entrypoints it does not implement as NULL at link
+time, in a second link of the library. Venus codecs are
 generated from the authenticated SDK registry at build time and are never
 installed payload.
 

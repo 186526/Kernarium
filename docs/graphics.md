@@ -587,6 +587,8 @@ These are the run-time guarantees of the host KosmicKrisp driver as this
 project's Mesa series patches it; the series and its regression suites are in
 [`../dependencies/README.md`](../dependencies/README.md).
 
+- The driver library binds every import to the library that exports it, so
+  loading it searches no loaded image for a symbol.
 - The driver never hands Metal a texture view it cannot make, because Metal
   answers one with an assertion that ends the process. Such a view fails with
   `VK_ERROR_OUT_OF_DEVICE_MEMORY`; a 3D view of a non-3D image is made as the
