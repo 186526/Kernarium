@@ -1198,9 +1198,12 @@ address space holds, so this is a fallback.
   `CameraGuestTests` boots one through this runtime on the synthetic camera and
   reads the vendor SKU, the camera IDs and the lens cover of a live and a
   blocked session.
-- **Bluetooth switch.** Bluetooth is a per-guest switch under Capabilities on
-  Home, after Camera and before Haptics; it is off for a new guest and for one
-  stored before. The row exists only in a build that has Bluetooth
+- **Bluetooth LE switch.** Bluetooth LE is a per-guest switch under Capabilities
+  on Home, after Camera and before Haptics; it is off for a new guest and for one
+  stored before. Its tile shows the Bluetooth mark, a template image of the
+  asset catalog (`BluetoothMark.imageset`, a stroke drawn from the mark's
+  geometry: SF Symbols has no public glyph for it), where the other rows show
+  symbols. The row exists only in a build that has Bluetooth
   (`BluetoothFeature.compiledIn`, the Debug-only `ANDARIUM_BLUETOOTH` of
   [Configurations](#configurations)) and only for a release that names it
   (`ReleaseBootOptions.bluetooth`). iOS is asked only when the person turns it

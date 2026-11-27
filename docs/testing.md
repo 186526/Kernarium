@@ -539,7 +539,9 @@ iOS's own prompt is seen on a device. `BluetoothSwitchTests` and
 `SendFeedbackBluetoothTests` (`andarium-core`) hold the saved choice, the
 access and the feedback line; `BluetoothRowUITests` of `AndariumPreviewUITests`
 show each state of the row and its alerts, and the accessibility audit covers the
-`home-bluetooth-*` screens. `OptionRowNoteTests` holds that a row's note is
+`home-bluetooth-*` screens. `BluetoothMarkTests` draws the row's tile and
+finds the mark in it, and `SymbolNamesTests` (`andarium-core`) reads the
+sources and finds no Bluetooth SF Symbol named. `OptionRowNoteTests` holds that a row's note is
 never cut to two lines, and `LineBreaksTests` reads the String Catalogs, so a
 quoted name longer than the rule keeps together fails there.
 
