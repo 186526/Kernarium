@@ -213,6 +213,25 @@ public enum BluetoothLimits {
     /// What an advertisement can hold: a legacy advertising PDU's data.
     public static let advertisingData = 31
 
+    // MARK: The radio and the session (the application's side of the seam)
+
+    /// A connect is held while the previous connect or connection of its peripheral is being ended, at most this long
+    /// from the cancel (Core Bluetooth may say nothing at all).
+    public static let radioEndWait: UInt64 = 2 * nanosecondsPerSecond
+    /// A discovery chain that has not ended by then is abandoned and answered failed.
+    public static let radioChainTimeout: UInt64 = discoveryTimeout
+    /// A connect for a peripheral is made no sooner than this after its previous connect or cancel, and the radio
+    /// makes at most `radioConnectsPerSecond` of them in any second, in all peripherals together.
+    public static let radioConnectSpacing: UInt64 = nanosecondsPerSecond
+    public static let radioConnectsPerSecond = 8
+    /// Away from the front this long ends every link, measured on the monotonic clock.
+    public static let awayLimit: UInt64 = 180 * nanosecondsPerSecond
+    /// The session's attempts to reach the guest's HAL: one every `connectAttemptInterval`, each bounded by
+    /// `connectAttemptBound` milliseconds, until `connectGiveUp` after the boot completed.
+    public static let connectAttemptInterval: UInt64 = 250 * nanosecondsPerMillisecond
+    public static let connectAttemptBoundMilliseconds = 1000
+    public static let connectGiveUp: UInt64 = 60 * nanosecondsPerSecond
+
     // MARK: Memory
 
     /// What the controller's own accounting may reach with every bound full.

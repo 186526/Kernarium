@@ -408,6 +408,19 @@ reads, as Debug does. A launch that sets no `ANDARIUM_` or
 - [Send feedback](#send-feedback) is carried by Release and Debug alike when
   the receiver is in the ignored `Config/Feedback.local.xcconfig`; an archive
   made without it has none, and its Info is the plain button.
+- Bluetooth for the guest ([Bluetooth controller](#runtime)) is compiled into
+  Debug builds only: `BLUETOOTH_CONDITION` in `Config/Andarium.xcconfig` is
+  `ANDARIUM_BLUETOOTH` there and empty in Release, and every Core Bluetooth
+  file of `Live/` sits under that condition. The `Andarium` target's Debug
+  configuration alone carries `NSBluetoothAlwaysUsageDescription` (a
+  placeholder text, with no String Catalog entry until a release ships the
+  feature); `AndariumPreview`'s Debug configuration inherits the condition but
+  has no `Live/` code and no usage key. `check-release-archive.py` refuses
+  an archive whose Info.plist has `NSBluetoothAlwaysUsageDescription` or
+  `NSBluetoothPeripheralUsageDescription`, or whose executable, embedded
+  framework or dylib beside the executable loads `CoreBluetooth.framework`
+  (strong or weak), until its `BLUETOOTH_SHIPS` constant says the feature
+  ships.
 
 An archive is made after the steps of [Build](#build), with
 `xcodebuild -project Andarium/Andarium.xcodeproj -scheme Andarium archive`.
@@ -1054,10 +1067,57 @@ address space holds, so this is a fallback.
   asks for no wake while no link, scan or procedure is open. The radio itself
   is the application's; the package's
   `ScriptedRadio` (in `AndariumCoreTestSupport`) is a room of virtual
-  peripherals for tests. The application does not start any of it. The
-  package's test-only `andarium-bluetooth-probe` runs the controller and the
-  bridge over a scripted radio against a TCP port that the macOS launcher's
-  `--vsock-forward` points at the guest's stream.
+  peripherals for tests. The package's test-only `andarium-bluetooth-probe`
+  runs the controller and the bridge over a scripted radio against a TCP port
+  that the macOS launcher's `--vsock-forward` points at the guest's stream.
+
+  A Debug build of the application on a device runs it
+  (`ANDARIUM_BLUETOOTH`, [Configurations](#configurations)), for a run that
+  asks for it: the guest's Bluetooth switch is on, iOS allows Bluetooth, the
+  Android release offers it (`ReleaseBootOptions.bluetooth`) and this is not
+  the Simulator, which has no radio and never makes a central manager
+  (`BluetoothStart`). `BluetoothSession` is the run's one object: each boot
+  gets its own radio, gate, bridge, controller and stream, and its counters
+  and the run's totals are what the bug report says. The first round of
+  attempts to open the guest's stream starts with the boot, tries every
+  250 ms and gives up 60 s after boot completed (one log line; an open that
+  succeeds later is closed); a stream that closes is reopened after the
+  controller's backoff (0.5 s, doubling to 8 s), at 250 ms for 60 s and then
+  every 8 s, and the third violation close of a run ends all connecting for it
+  (a later boot still has its own counters). `CoreBluetoothRadio` is the radio, central role only:
+  the central manager is made at the first `radioNeeded` with iOS's power
+  alert on, no state restoration and no background mode, and a link iOS ends
+  stays ended (it never reconnects a peripheral). A connection callback of a
+  peripheral object the radio replaced is dropped (`PeripheralTable.isKept`).
+  The decisions Core
+  Bluetooth's callbacks make hard (which operation a callback answers, what
+  holds a connect back, what an id names, where a discovery stands) are the
+  package's pure types (`RadioAttribution`, `RadioAttributes`,
+  `DiscoveryChain`), tested without Core Bluetooth; `AndariumCore` never
+  imports it. `BluetoothRadioGate` scans only while Andarium is in front, holds
+  a first need for the radio until the return (the system's power alert is
+  never raised from the background; a return that a later update already
+  replaced starts nothing, and the check of the latest state the owner
+  submitted and the call that starts the work are one step, which the owner's
+  next submission waits for), and an absence of 180 s (the monotonic clock, which counts through sleep) ends
+  every link and pending connect: the guest hears the disconnections and
+  keeps its pending creates, and the return issues the scan and each pending
+  connect once (`BluetoothSessionPolicy`). The
+  controller's address and the salt are the installation's when the
+  runtime's Bluetooth file and identity file pass every rule of its reader
+  and the files show this start used them (`IdentityObservation`, seen before
+  the runtime prepares the installation and after: on a data disk that was
+  there, the same files hold the same pair; otherwise the values differ from
+  what was there, in files that replaced the old ones); they are made for the
+  run alone when no usable pair is saved, and a start whose files are not
+  shown to be the start's (a name that could not be looked at, a pair replaced
+  after the runtime read it, a new disk that kept the old pair) has no
+  controller, which the report counts (`ControllerIdentity.choose`). They are
+  masked in logs and reports like the other identifiers. The bug report
+  carries `andarium/bluetooth.txt` (`BluetoothReport`): the switch, iOS's
+  access, what the release offers, whether the run asked, and the counters of
+  the session, controller, bridge, gate and radio, as fixed words and
+  numbers.
 - **Location.** Location is a per-guest switch under Capabilities on Home,
   off for a new guest and for one stored before. iOS is asked, for
   when-in-use access, only when the person turns it on; Andarium has no

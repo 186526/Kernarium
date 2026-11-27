@@ -248,6 +248,7 @@ struct AppEntry {
             model.rootAvailable = carried?.root != nil
             // "Start in safe mode" is offered only where the image turns the argument on.
             model.rootSafeModeAvailable = carried?.root != nil && carried?.bootOptions.safeMode == true
+            runtime.bluetoothOffered = carried?.bootOptions.bluetooth == true
             model.driver = runtime
             // A start with root that the last session's record shows ended
             // before Android booted was found before there was a driver.

@@ -318,6 +318,10 @@ public struct AttributeTree: Equatable, Sendable {
 /// - O6. No connection the bridge did not ask for (no automatic reconnection).
 /// - O7. Holds, attribution, adoption and spacing are a pure type of this module, tested without
 ///   Core Bluetooth.
+///
+/// The answer to a read, a write with response or a change of notifications comes under the `AttributeID` it was
+/// asked by, also after a rediscovery has given that attribute a new one: the bridge frees the place of a request it
+/// retired on that answer.
 public protocol BluetoothRadio: AnyObject {
     /// The guest uses Bluetooth. If there is no central manager, the radio creates one (with the power
     /// alert, E3) and reports its power. Idempotent; its only answer is `radioPower`.

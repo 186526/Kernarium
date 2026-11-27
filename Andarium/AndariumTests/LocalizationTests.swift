@@ -93,22 +93,101 @@ struct LocalizationTests {
         #expect(Self.notesEveryLanguageKeeps.isSubset(of: Set(notes)))
     }
 
+    /// The one permission key a Debug build that carries the Bluetooth radio has with no catalog entry: its text is a
+    /// placeholder that waits for its review. No release carries the key, and no other key takes the exemption.
+    static let bluetoothKey = "NSBluetoothAlwaysUsageDescription"
+    static let placeholder = "PLACEHOLDER (Debug builds only"
+
+    /// What is wrong with the permission texts of an Info.plist and one language's `InfoPlist.strings`: every
+    /// usage-description key reads differently in the language, except `bluetoothKey` where (and only where) the
+    /// radio is compiled in, which must be there with the placeholder as its text; elsewhere the key is absent and no
+    /// text is a placeholder.
+    static func permissionProblems(
+        info: [String: Any], strings: [String: String], language: String, bluetoothCompiledIn: Bool
+    ) -> [String] {
+        var problems: [String] = []
+        let all = info.keys.filter { $0.hasPrefix("NS") && $0.hasSuffix("UsageDescription") }.sorted()
+        let isPlaceholder = { (key: String) in (info[key] as? String)?.hasPrefix(placeholder) ?? false }
+        if bluetoothCompiledIn {
+            if info[bluetoothKey] == nil {
+                problems.append("a build that carries the radio has no \(bluetoothKey)")
+            } else if !isPlaceholder(bluetoothKey) {
+                problems.append("\(bluetoothKey) is no placeholder (it has no catalog entry yet)")
+            }
+        } else if info[bluetoothKey] != nil {
+            problems.append("a build that carries no radio has \(bluetoothKey)")
+        }
+        let exempt: Set<String> = bluetoothCompiledIn ? [bluetoothKey] : []
+        let keys = all.filter { !exempt.contains($0) }
+        if keys.isEmpty { problems.append("no permission text") }
+        for key in keys {
+            guard let english = info[key] as? String else {
+                problems.append("\(key) is no text")
+                continue
+            }
+            if isPlaceholder(key) { problems.append("\(key) is a placeholder: only \(bluetoothKey) may be") }
+            guard let value = strings[key] else {
+                problems.append("\(language) has no \(key)")
+                continue
+            }
+            if value.isEmpty || value == english { problems.append("\(language) shows \(key) in English") }
+        }
+        return problems
+    }
+
+    static var bluetoothCompiledIn: Bool {
+        #if ANDARIUM_BLUETOOTH
+        true
+        #else
+        false
+        #endif
+    }
+
     /// Each permission text of the Info.plist reads differently in each
     /// language: the Info.plist's own value is the English text, and the
-    /// language's `InfoPlist.strings` must hold another.
+    /// language's `InfoPlist.strings` must hold another. The Bluetooth key of a
+    /// Debug build that carries the radio is the one exception (see
+    /// `permissionProblems`).
     @Test(arguments: LocalizationTests.languages)
     func thePermissionTextsAreTranslated(language: String) throws {
         let path = try #require(Bundle.main.path(
             forResource: "InfoPlist", ofType: "strings", inDirectory: nil, forLocalization: language))
         let strings = try #require(NSDictionary(contentsOfFile: path) as? [String: String])
         let info = try #require(Bundle.main.infoDictionary)
-        let keys = info.keys.filter { $0.hasPrefix("NS") && $0.hasSuffix("UsageDescription") }.sorted()
-        try #require(!keys.isEmpty)
-        for key in keys {
-            let english = try #require(info[key] as? String, "\(key) is no text")
-            let value = try #require(strings[key], "\(language) has no \(key)")
-            #expect(!value.isEmpty && value != english, "\(language) shows \(key) in English")
+        #expect(
+            Self.permissionProblems(info: info, strings: strings, language: language, bluetoothCompiledIn: Self.bluetoothCompiledIn)
+                == [])
+    }
+
+    /// The exemption is that key's alone, and only where the radio is compiled in: no other key, and no build
+    /// without the radio, can take it.
+    @Test func onlyTheBluetoothKeyOfABuildWithTheRadioMayBeAPlaceholder() {
+        let placeholder = Self.placeholder + ", not reviewed): text"
+        let camera = "NSCameraUsageDescription"
+        let translated = [camera: "Kamera", "NSMicrophoneUsageDescription": "Mikrofon"]
+        let plain: [String: Any] = [camera: "Camera", "NSMicrophoneUsageDescription": "Microphone"]
+        func problems(_ info: [String: Any], compiled: Bool) -> [String] {
+            Self.permissionProblems(info: info, strings: translated, language: "de", bluetoothCompiledIn: compiled)
         }
+        // Without the radio: nothing is exempt.
+        #expect(problems(plain, compiled: false).isEmpty)
+        #expect(!problems(plain.merging([Self.bluetoothKey: placeholder]) { $1 }, compiled: false).isEmpty)
+        #expect(!problems(plain.merging([camera: placeholder]) { $1 }, compiled: false).isEmpty)
+        // With it: the Bluetooth key is there, and is the placeholder, and the others are translated.
+        let withRadio = plain.merging([Self.bluetoothKey: placeholder]) { $1 }
+        #expect(problems(withRadio, compiled: true).isEmpty)
+        #expect(!problems(plain, compiled: true).isEmpty)
+        #expect(!problems(plain.merging([Self.bluetoothKey: "Bluetooth"]) { $1 }, compiled: true).isEmpty)
+        // Another key with a placeholder is no exception, whether or not the radio is compiled in.
+        #expect(!problems(withRadio.merging([camera: placeholder]) { $1 }, compiled: true).isEmpty)
+        // A key that is not translated is found.
+        let untranslated = Self.permissionProblems(
+            info: withRadio, strings: [camera: "Camera"], language: "de", bluetoothCompiledIn: true)
+        #expect(untranslated.contains { $0.contains("NSMicrophoneUsageDescription") })
+        let english = Self.permissionProblems(
+            info: withRadio, strings: [camera: "Camera", "NSMicrophoneUsageDescription": "x"], language: "de",
+            bluetoothCompiledIn: true)
+        #expect(english.contains { $0.contains(camera) && $0.contains("English") })
     }
 
     /// Words the store screenshot review settled: Traditional Chinese says

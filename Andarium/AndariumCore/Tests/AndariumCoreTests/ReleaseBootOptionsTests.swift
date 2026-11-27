@@ -23,6 +23,19 @@ struct ReleaseBootOptionsTests {
         #expect(ReleaseBootOptions.safeModeName == "safe_mode")
     }
 
+    @Test func aReleaseThatNamesBluetoothOffersItAndTheTwoNamesAreIndependent() {
+        #expect(ReleaseBootOptions.bluetoothName == "bluetooth")
+        #expect(ReleaseBootOptions(manifest: manifest(["bluetooth"])) == ReleaseBootOptions(bluetooth: true))
+        #expect(ReleaseBootOptions(manifest: manifest(["safe_mode", "bluetooth"])) == ReleaseBootOptions(safeMode: true, bluetooth: true))
+        #expect(!ReleaseBootOptions(manifest: manifest(["safe_mode"])).bluetooth)
+        for options in [["Bluetooth"], ["bluetooth "], ["blue_tooth"], ["ble"]] {
+            #expect(!ReleaseBootOptions(manifest: manifest(options)).bluetooth, "options \(options)")
+        }
+        #expect(!ReleaseBootOptions(manifest: manifest(nil)).bluetooth)
+        #expect(!ReleaseBootOptions(manifest: manifest(["bluetooth", "bluetooth"])).bluetooth)
+        #expect(ReleaseBootOptions().bluetooth == false)
+    }
+
     @Test func aReleaseWithoutTheListOrTheSectionOrAManifestOfNoUseSupportsNothing() {
         #expect(!ReleaseBootOptions(manifest: manifest(nil)).safeMode)
         #expect(!ReleaseBootOptions(manifest: manifest(nil, android: false)).safeMode)

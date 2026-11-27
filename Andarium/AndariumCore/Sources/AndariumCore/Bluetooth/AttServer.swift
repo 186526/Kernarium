@@ -311,6 +311,9 @@ final class AttServer {
         current = nil
         // What waited past its 30 seconds ends the link instead of starting.
         if expire() { return }
+        // The request held a place among the link's radio operations until it answered: a rediscovery that waited
+        // for one is asked again now.
+        askForDiscovery()
         while current == nil, !queue.isEmpty {
             let next = queue.removeFirst()
             begin(next.pdu, received: next.received)
@@ -351,6 +354,9 @@ final class AttServer {
         current?.step = .responding
         current?.deadline = nil
         host.attSend(pdu, kind: .response)
+        // The request has left the radio steps (a read, a write or a subscription that answered or failed): the place
+        // it held is free for a rediscovery that waited for one.
+        askForDiscovery()
     }
 
     private func fail(_ opcode: UInt8, _ handle: UInt16, _ code: UInt8) {
