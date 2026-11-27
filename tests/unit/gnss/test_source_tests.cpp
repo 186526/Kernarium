@@ -235,6 +235,35 @@ void interruptedRecordsEveryQueryAndPowerChangeAsTheRunnerReadsThem()
             "GNSS test source: power on at 1794318330000 ms");
 }
 
+void interruptedForwardsTheGroupOfTheForm()
+{
+    // GROUP names the epoch whose second buffer is withdrawn; without it, the default.
+    struct Case final {
+        const char* form;
+        unsigned group;
+    };
+    for (const Case& test : {
+             Case {"interrupted:35.5,139.5,40,2,90,1", 1},
+             Case {"interrupted:35.5,139.5,40,2,90,2", 2},
+             Case {"interrupted:35.5,139.5,40,2,90,7", 7},
+             Case {"interrupted:35.5,139.5,40,2,90", uml::gnss::defaultCutGroup}}) {
+        auto source = make(test.form);
+        source->powerChanged(true, start);
+        std::int64_t now = start;
+        std::vector<unsigned> withdrawn;
+        for (unsigned group = 0; group < 9; ++group) {
+            for (unsigned index = 0; index < 3; ++index) {
+                now += index == 0 ? 1000 * 1'000'000LL : 2'000'000LL;
+                if (!source->latest(now).has_value()) {
+                    withdrawn.push_back(group);
+                    require(index == 2);
+                }
+            }
+        }
+        require(withdrawn == std::vector<unsigned> {test.group});
+    }
+}
+
 } // namespace
 
 int main()
@@ -252,6 +281,7 @@ int main()
          interruptedDecidesByOrderWithinAGroupAndNotByTime},
         {"interrupted-starts-a-group-at-the-gap", interruptedStartsAGroupAtTheGapAndTheCountAgain},
         {"interrupted-cuts-once-more-after-a-power-cycle", interruptedCutsOnceAgainAfterAPowerCycle},
+        {"interrupted-forwards-the-group-of-the-form", interruptedForwardsTheGroupOfTheForm},
         {"interrupted-records-every-query-and-power-change",
          interruptedRecordsEveryQueryAndPowerChangeAsTheRunnerReadsThem},
     };

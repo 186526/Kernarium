@@ -42,18 +42,22 @@ namespace uml::gnss {
  * the epoch. It answers the third query of group `cutGroup` (the second
  * buffer, after the first was served) with no fix, once per power-on. The
  * device then ends the epoch it holds with no fix, makes a new one (a fourth
- * query, and two more for its buffers), and the guest has been given the front
- * of an approximate epoch, with its altitude, speed and course, and the
- * no-fix sentence that closes it.
+ * query) and serves its first buffer unasked; the guest's next buffer is the
+ * fifth query. The guest has been given the front of an approximate epoch,
+ * with its altitude, speed and course, and the no-fix sentence that closes it.
  *
  * The decision counts queries within a group and takes no time but the gap that
  * separates two epochs, so a slow host cannot move the cut within an epoch.
- * What a stall can do is split a group, or add a query to it; it then does not
- * land in the second buffer, and the record shows it: every query is recorded
- * with its group, its index and its answer, one line each (recordLine), and
- * whoever reads the record judges that the groups before the cut hold three
- * queries each and the cut group six. The first group of a power-on holds three
- * or four, depending on the order of the transport's first events. */
+ * What a stall can do is split a group, or add a query to it, or merge the
+ * queries of two epoch timers into one group (a timer that runs 500 ms late
+ * lands within the gap of the next one); the cut then does not land in the
+ * second buffer of an epoch the guest has begun to read, and the record shows
+ * it: every query is recorded with its group, its index, its time and its
+ * answer, one line each (recordLine). Whoever reads the record judges that the
+ * groups before the cut hold three queries each, the cut group five (fix, fix,
+ * withdrawn, fix, fix) and that every group begins within a fraction of the
+ * gap of its period after the power-on. The first group of a power-on holds
+ * three or four, depending on the order of the transport's first events. */
 inline constexpr std::int64_t groupGapNs = 500'000'000;
 inline constexpr unsigned defaultCutGroup = 4;
 

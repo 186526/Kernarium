@@ -17,6 +17,7 @@
 #include "test_source.hpp"
 #include "watchdog.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <memory>
@@ -241,6 +242,56 @@ void aPowerCycleStartsANewRunOfEpochsThatCutsOnceMore()
     require(withdrawals == 2);
 }
 
+/* What the runner's judgement of the record must not take for the cut: the epoch timer of epoch 3 runs 600 ms late
+ * and the next on time, so the two epochs' queries (make, retire, make) fall in one group of three, and the epoch the
+ * source then withdraws the position from has had nothing delivered. The answers are those of a real cut, fix, fix,
+ * withdrawn, fix, fix, and no epoch is torn: an image without the listener policy would pass it as well. The record's
+ * times are what tell the two apart. */
+void aStallThatMergesTwoTimersGivesTheAnswersOfACutAndNoTornEpoch()
+{
+    Run run(4);
+    const auto t0 = run.guest.now;
+    run.guest.power(true);
+    run.hal.drain(run.guest);
+    for (unsigned epoch = 1; epoch <= 2; ++epoch)
+        run.epoch();
+    // Timer 3 late (3.6 s), timer 4 on time (4.0 s): the guest reads nothing between them.
+    run.guest.now = t0 + 3'600'000'000LL;
+    run.guest.serve();
+    run.guest.now = t0 + 4'000'000'000LL;
+    run.guest.serve();
+    // Timer 5 (5.0 s) finds the epoch of timer 4 untaken, replaces it, and the guest's first buffer is the withdrawn
+    // query with delivered_ == 0.
+    run.guest.now = t0 + 5'000'000'000LL;
+    run.guest.serve();
+    run.hal.drain(run.guest);
+    for (unsigned epoch = 6; epoch <= 8; ++epoch) {
+        run.guest.now = t0 + static_cast<std::int64_t>(epoch) * second;
+        run.hal.next(run.guest);
+    }
+
+    require(run.record.answers(3) == "fff");
+    require(run.record.answers(4) == "ffwff");
+    // Nothing was torn: no epoch the parser ended with no fix, so a listener policy that passed such an epoch as
+    // written would have had nothing to leak.
+    for (const auto& epoch : run.hal.parsed)
+        require(epoch.position.fix_class != nmea::FixClass::none);
+    // The record shows the stall: group 3 begins 600 ms after its second and its queries lie 400 ms apart.
+    const auto base = t0 / 1'000'000;
+    long long start = -1;
+    long long latest = 0;
+    for (const auto& query : run.record.queries()) {
+        if (query.group != 3)
+            continue;
+        if (start < 0)
+            start = query.utcMs - base;
+        else
+            latest = std::max(latest, query.gapMs);
+    }
+    require(start - 3000 > uml::gnss::groupGapNs / 1'000'000);
+    require(latest == 400);
+}
+
 } // namespace
 
 int main()
@@ -257,6 +308,8 @@ int main()
          aStallBetweenTheBuffersMovesTheCutAndTheRecordShowsIt},
         {"a-power-cycle-starts-a-new-run-that-cuts-once-more",
          aPowerCycleStartsANewRunOfEpochsThatCutsOnceMore},
+        {"a-stall-that-merges-two-timers-gives-the-answers-and-no-tear",
+         aStallThatMergesTwoTimersGivesTheAnswersOfACutAndNoTornEpoch},
     };
     return uml::testing::runNamedTests(tests);
 }
