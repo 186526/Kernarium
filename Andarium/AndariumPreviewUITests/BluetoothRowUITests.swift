@@ -108,7 +108,7 @@ final class BluetoothRowUITests: XCTestCase {
         let bluetooth = bluetoothSwitch("home-capabilities", in: app)
         XCTAssertEqual(value(bluetooth), "0", "Bluetooth starts off")
         // VoiceOver hears the note and then the title, as it does for the other rows.
-        XCTAssertEqual(bluetooth.label, "\(Self.note), Bluetooth", "the switch's label is \(bluetooth.label)")
+        XCTAssertEqual(bluetooth.label, "\(Self.note), Bluetooth LE", "the switch's label is \(bluetooth.label)")
         XCTAssertTrue(text(Self.note, in: app).exists, "the note under the title is missing")
     }
 
@@ -137,7 +137,7 @@ final class BluetoothRowUITests: XCTestCase {
         XCTAssertEqual(value(bluetooth), "0")
         XCTAssertTrue(text(Self.denied, in: app).exists, "the reason is missing")
         XCTAssertFalse(text(Self.note, in: app).exists, "the note stays under a refusal")
-        XCTAssertEqual(bluetooth.label, "\(Self.denied), Bluetooth", "the switch's label is \(bluetooth.label)")
+        XCTAssertEqual(bluetooth.label, "\(Self.denied), Bluetooth LE", "the switch's label is \(bluetooth.label)")
     }
 
     @MainActor
@@ -162,7 +162,7 @@ final class BluetoothRowUITests: XCTestCase {
         let bluetooth = bluetoothSwitch("home-bluetooth-restricted", in: app)
         XCTAssertEqual(value(bluetooth), "0")
         XCTAssertTrue(text(Self.restricted, in: app).exists, "the reason is missing")
-        XCTAssertEqual(bluetooth.label, "\(Self.restricted), Bluetooth", "the switch's label is \(bluetooth.label)")
+        XCTAssertEqual(bluetooth.label, "\(Self.restricted), Bluetooth LE", "the switch's label is \(bluetooth.label)")
 
         let explained = launch("home-bluetooth-restricted-alert")
         let alert = explained.alerts["Bluetooth is restricted"]
@@ -185,7 +185,7 @@ final class BluetoothRowUITests: XCTestCase {
         let bluetooth = bluetoothSwitch("home-bluetooth-unavailable", in: app)
         XCTAssertEqual(value(bluetooth), "0")
         XCTAssertTrue(text(Self.unavailable, in: app).exists, "the note is missing")
-        XCTAssertEqual(bluetooth.label, "\(Self.unavailable), Bluetooth", "the switch's label is \(bluetooth.label)")
+        XCTAssertEqual(bluetooth.label, "\(Self.unavailable), Bluetooth LE", "the switch's label is \(bluetooth.label)")
         // Disabled: a tap on its control turns nothing on and raises no alert.
         tapControl(of: bluetooth)
         Thread.sleep(forTimeInterval: 1)

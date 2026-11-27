@@ -3490,29 +3490,6 @@
         }
       }
     },
-    "Bluetooth" : {
-      "comment" : "The row under Capabilities that lets the virtual machine use Bluetooth Low Energy devices.",
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Bluetooth"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "蓝牙"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "藍牙"
-          }
-        }
-      }
-    },
     "Bluetooth is restricted" : {
       "localizations" : {
         "ja" : {
@@ -3553,6 +3530,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "此裝置上的藍牙受到限制。開啟此開關會說明原因。"
+          }
+        }
+      }
+    },
+    "Bluetooth LE" : {
+      "comment" : "The row under Capabilities that lets the virtual machine use Bluetooth Low Energy devices. LE stands for Low Energy.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bluetooth LE"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "低功耗蓝牙"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "低功耗藍牙"
           }
         }
       }
@@ -14091,7 +14091,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此设备的设置（例如“屏幕时间”或描述文件）不允许App使用蓝牙，因此Andarium无法共享蓝牙。"
+            "value" : "此设备的设置（例如“屏幕使用时间”或描述文件）不允许App使用蓝牙，因此Andarium无法共享蓝牙。"
           }
         },
         "zh-Hant" : {

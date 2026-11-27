@@ -252,8 +252,8 @@ struct BluetoothFlowTests {
 struct BluetoothWordsTests {
     private let all: [BluetoothAccess] = [.unavailable, .notDetermined, .restricted, .denied, .allowed]
 
-    @Test func theRowIsTitledBluetoothAndTheNoteMentionsPairing() {
-        #expect(BluetoothWords.title == "Bluetooth")
+    @Test func theRowIsTitledBluetoothLEAndTheNoteMentionsPairing() {
+        #expect(BluetoothWords.title == "Bluetooth LE")
         #expect(BluetoothWords.note == "Only Bluetooth Low Energy devices that don\u{2019}t need pairing.")
     }
 
@@ -374,7 +374,7 @@ struct BluetoothOfferTests {
 }
 
 /// The Bluetooth row as VoiceOver finds it in the section: after Camera and before Haptics, one switch read as
-/// "Bluetooth" with its note, and a hint only where the switch will explain instead of turning on.
+/// "Bluetooth LE" with its note, and a hint only where the switch will explain instead of turning on.
 @MainActor
 @Suite(.serialized)
 struct BluetoothRowAccessibilityTests {
@@ -421,7 +421,7 @@ struct BluetoothRowAccessibilityTests {
         let drawn = await eventually {
             controller.view.setNeedsLayout()
             controller.view.layoutIfNeeded()
-            found = nodes(in: controller.view).filter { ($0.accessibilityLabel ?? "").hasSuffix("Bluetooth") }
+            found = nodes(in: controller.view).filter { ($0.accessibilityLabel ?? "").hasSuffix("Bluetooth LE") }
             return !found.isEmpty
         }
         try #require(drawn, "the row has no accessibility node")
@@ -437,7 +437,7 @@ struct BluetoothRowAccessibilityTests {
             controller.view.setNeedsLayout()
             controller.view.layoutIfNeeded()
             found = nodes(in: controller.view).compactMap(\.accessibilityLabel)
-            return found.contains { $0.hasSuffix("Bluetooth") } && found.contains("Haptics")
+            return found.contains { $0.hasSuffix("Bluetooth LE") } && found.contains("Haptics")
         }
         try #require(drawn, "the section's labels: \(found)")
         return found
@@ -449,7 +449,7 @@ struct BluetoothRowAccessibilityTests {
         let all = model(.notDetermined)
         all.hapticsAvailable = true
         let found = try await labels(of: all, in: lease)
-        let order = ["Location", "Microphone", "Camera", "\(BluetoothWords.note), Bluetooth", "Haptics"]
+        let order = ["Location", "Microphone", "Camera", "\(BluetoothWords.note), Bluetooth LE", "Haptics"]
         let at = order.map { found.firstIndex(of: $0) }
         #expect(!at.contains(nil), "\(found)")
         #expect(at.compactMap { $0 } == at.compactMap { $0 }.sorted(), "\(found)")
@@ -479,7 +479,7 @@ struct BluetoothRowAccessibilityTests {
         ]
         for (access, note) in notes {
             let found = try await bluetoothNodes(of: model(access), in: lease)
-            #expect(found.contains { $0.accessibilityLabel == "\(note), Bluetooth" }, "\(access): \(found.map(\.accessibilityLabel))")
+            #expect(found.contains { $0.accessibilityLabel == "\(note), Bluetooth LE" }, "\(access): \(found.map(\.accessibilityLabel))")
         }
     }
 }

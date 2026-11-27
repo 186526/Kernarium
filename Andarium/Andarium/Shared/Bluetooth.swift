@@ -74,8 +74,10 @@ final class BluetoothController {
 /// VoiceOver adds. They are one place so the text can change without touching
 /// the logic.
 enum BluetoothWords {
-    static let title = String(localized: "Bluetooth")
-    /// The line under Bluetooth while it can be used, on or off.
+    /// The row's name: Bluetooth Low Energy, so that nobody takes the row for
+    /// the classic Bluetooth of speakers and headphones.
+    static let title = String(localized: "Bluetooth LE")
+    /// The line under the row's title while it can be used, on or off.
     static let note = String(localized: "Only Bluetooth Low Energy devices that don\u{2019}t need pairing.")
     static let denied = String(localized: "Not allowed in Settings")
     static let restricted = String(localized: "Restricted on this device")

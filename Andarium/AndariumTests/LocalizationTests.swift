@@ -74,10 +74,10 @@ struct LocalizationTests {
     /// language): the English text, and what each language says.
     private static let bluetoothWords: [(english: String, translations: [String: String])] = [
         // 2
-        ("Bluetooth",
-         ["ja": "Bluetooth",
-          "zh-Hans": "蓝牙",
-          "zh-Hant": "藍牙"]),
+        ("Bluetooth LE",
+         ["ja": "Bluetooth LE",
+          "zh-Hans": "低功耗蓝牙",
+          "zh-Hant": "低功耗藍牙"]),
         // 3a
         ("Only Bluetooth Low Energy devices that don\u{2019}t need pairing.",
          ["ja": "ペアリング不要のBluetooth Low Energyデバイスのみ使用できます。",
@@ -126,7 +126,7 @@ struct LocalizationTests {
         // 12
         ("This device\u{2019}s settings, such as Screen Time or a profile, do not let apps use Bluetooth, so Andarium cannot share it.",
          ["ja": "このデバイスの設定（“スクリーンタイム”やプロファイルなど）でアプリによるBluetoothの使用が許可されていないため、AndariumはBluetoothを共有できません。",
-          "zh-Hans": "此设备的设置（例如“屏幕时间”或描述文件）不允许App使用蓝牙，因此Andarium无法共享蓝牙。",
+          "zh-Hans": "此设备的设置（例如“屏幕使用时间”或描述文件）不允许App使用蓝牙，因此Andarium无法共享蓝牙。",
           "zh-Hant": "此裝置的設定（例如「螢幕使用時間」或描述檔）不允許App使用藍牙，因此Andarium無法分享藍牙。"]),
     ]
 
@@ -179,12 +179,12 @@ struct LocalizationTests {
     /// The permission key of Bluetooth, which only a build that has Bluetooth carries.
     static let bluetoothKey = "NSBluetoothAlwaysUsageDescription"
 
-    /// The owner's approved text of iOS's Bluetooth prompt, in each language.
+    /// The text of iOS's Bluetooth prompt, in each language: it names the row, "Bluetooth LE".
     static let bluetoothPermissionText: [String: String] = [
-        "en": "Andarium uses Bluetooth only when you turn on Bluetooth, so that apps in the virtual machine can use it.",
-        "ja": "Andariumは、“Bluetooth”をオンにしたときだけBluetoothを使用し、仮想マシン内のアプリが使えるようにします。",
-        "zh-Hans": "只有在你开启“蓝牙”时，Andarium才会使用蓝牙，以供虚拟机中的应用使用。",
-        "zh-Hant": "只有在你開啟「藍牙」時，Andarium才會使用藍牙，以供虛擬機器中的應用程式使用。",
+        "en": "Andarium uses Bluetooth only when you turn on Bluetooth LE, so that apps in the virtual machine can use it.",
+        "ja": "Andariumは、“Bluetooth LE”をオンにしたときだけBluetoothを使用し、仮想マシン内のアプリが使えるようにします。",
+        "zh-Hans": "只有在你开启“低功耗蓝牙”时，Andarium才会使用蓝牙，以供虚拟机中的应用使用。",
+        "zh-Hant": "只有在你開啟「低功耗藍牙」時，Andarium才會使用藍牙，以供虛擬機器中的應用程式使用。",
     ]
 
     /// What is wrong with the permission texts of an Info.plist and one language's `InfoPlist.strings`: every
