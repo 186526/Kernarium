@@ -75,13 +75,9 @@ struct JitReservationLife final {
 	/* The site of the reservation the bound last cleared. */
 	std::uint64_t cleared_site{};
 	/* A filter of the sites whose reservation outlived the bound and was
-	 * then completed by its store-exclusive. Bits are only ever set. */
+	 * then followed by its store-exclusive or by the end of the slice.
+	 * Bits are only ever set. */
 	std::array<std::uint64_t, 4> long_sites{};
-	/* Where the run that last ended in a tick resumes: its address-space
-	 * generation, thread (TLS) and PC (note_resumable_exit). */
-	std::uint64_t resume_generation{};
-	std::uint64_t resume_tls{};
-	std::uint64_t resume_pc{};
 	/* The executor opened the reservation held now, in the run that is
 	 * under way. A monitor a run began with, or one a host test supplied,
 	 * is not the executor's to age. */
@@ -89,12 +85,9 @@ struct JitReservationLife final {
 	/* The load-exclusive ended the current dispatch: its reservation has not
 	 * aged yet. */
 	bool fresh{};
-	/* The bound cleared a reservation and no load-exclusive or
-	 * store-exclusive has run since. */
+	/* The bound cleared a reservation in the run under way, and no
+	 * load-exclusive, store-exclusive, CLREX or tick has run since. */
 	bool cleared{};
-	/* The run that last ended did so in a tick with the clearing above
-	 * still unanswered, so the run that resumes it keeps the evidence. */
-	bool resume{};
 };
 
 struct alignas(16) VectorRegister final {

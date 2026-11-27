@@ -114,12 +114,11 @@ void JitExecutor::Implementation::end_execution() noexcept {
     (void)darwin_uml_static_vm_execution_context_end(execution_context_);
 }
 
-void JitExecutor::Implementation::note_resumable_exit(
-    CpuState &cpu, unsigned long generation) noexcept {
-  /* A run that never reached a block selected no vCPU and changed nothing:
-   * what an earlier tick recorded still stands. */
+void JitExecutor::Implementation::note_tick(CpuState &cpu) noexcept {
+  /* A run that never reached a block selected no vCPU and cut nothing, and
+   * a clearing an earlier run left is not this run's. */
   if (current_cpu_ == &cpu)
-    arm64::note_resumable_exit(cpu, generation);
+    arm64::note_tick(cpu);
 }
 
 [[nodiscard]] bool JitExecutor::Implementation::preempted() const noexcept { return preempted_; }
@@ -221,10 +220,9 @@ void JitExecutor::end_execution() noexcept {
     implementation_->end_execution();
 }
 
-void JitExecutor::note_resumable_exit(CpuState &cpu,
-                                      unsigned long generation) noexcept {
+void JitExecutor::note_tick(CpuState &cpu) noexcept {
   if (implementation_ != nullptr)
-    implementation_->note_resumable_exit(cpu, generation);
+    implementation_->note_tick(cpu);
 }
 
 Event JitExecutor::run_block(CpuState &cpu, StaticGuestMemory &memory,

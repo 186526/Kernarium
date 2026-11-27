@@ -119,14 +119,18 @@ bound clears the monitor and ends the registration, and nothing else: a fused
 run's side exit still leaves the reservation open, which the recursive lock's
 second store-exclusive needs. A store-exclusive that runs after the bound
 cleared its reservation fails, and marks the load-exclusive's site in the
-vCPU's filter of sites the bound never cuts, which only grows; an abandoned
-reservation never runs one (a CLREX or another pair in between ends the
-evidence), so it is cut every time. The evidence survives a tick, an
-instruction-budget or interrupt exit that the kernel resumes at the same PC in
-the same thread and address space, because a long pair under AOT code spends
-its dispatch budget there; any other entry drops it. Only a reservation the
-executor opened in the run under way ages; a monitor a run is handed is left
-alone.
+vCPU's filter of sites the bound never cuts, which only grows. So does the end
+of the slice (an instruction-budget or interrupt exit) after a cut that no
+exclusive, CLREX or entry has answered: a long pair under AOT code spends its
+dispatch budget on returns, so its slice ends between the cut and its
+store-exclusive, and nothing about the task that comes back is known, so the
+mark is made at the tick. A site marked either way runs as it did before the
+bound, so a pair completes on its second attempt on each vCPU it visits,
+whatever other tasks, signals or moves intervene. A reservation abandoned
+within its slice never runs a store-exclusive or ends a slice with its cut
+pending (a CLREX or another pair in between ends the evidence), so it is cut
+every time. Only a reservation the executor opened in the run under way ages;
+a monitor a run is handed is left alone.
 
 ## Ahead-of-time code
 

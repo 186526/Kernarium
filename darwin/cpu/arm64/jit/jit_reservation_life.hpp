@@ -34,35 +34,29 @@
  * the executor opened itself in the run under way ages: a monitor a run was
  * handed (a host test's) is left as it is.
  *
- * Progress: a sequence that succeeds without the bound must still succeed. If
- * a store-exclusive runs after the bound has cleared its reservation and
- * before any other exclusive, the guest was completing a sequence the bound
- * is too short for, so the site of its load-exclusive joins `long_sites`, and
- * a reservation opened at a site in the set is never cleared by the bound. The
- * set only ever grows (bits are never cleared, a collision only exempts more
- * sites) and lives in the vCPU's CpuState, which no executor, guest entry or
- * other vCPU's sequence resets. A sequence the bound cuts therefore fails once
- * at most, then runs exactly as it did before the bound; a reservation that is
- * abandoned never reaches a store-exclusive, so it never joins the set and the
- * bound keeps cutting it.
- *
- * The evidence of a cut (`cleared`) answers the next store-exclusive only
- * while the guest is still inside the sequence the cut ended. It ends at a
- * load-exclusive (a new sequence), at a guest entry (the entry cleared the
- * monitor, so the store-exclusive's failure says nothing about the bound), and
- * where the guest clears its monitor itself: a CLREX, or the store-exclusive
- * of a fused run, whose generated code clears `cleared` with the monitor. One
- * entry is not a guest entry: a tick (an instruction-budget or interrupt exit)
- * that the kernel resumes at the same PC, in the same address space and thread,
- * with nothing else run on the vCPU between. A long sequence under AOT code
- * spends its dispatch budget there (a return through AOT code is charged tens
- * of units), so a tick between the cut and the store-exclusive is routine, and
- * dropping the evidence would fail every retry the same way. The tick records
- * where it will resume (note_resumable_exit), and the next run keeps the
- * evidence only if it begins there (begin_reservation_run). A resume that
- * does not match, a signal's handler or another thread among them, is a guest
- * entry. Keeping evidence wrongly only exempts a site, which is what an open
- * reservation did before the bound.
+ * Progress: a sequence that completes without the bound must still complete,
+ * whatever runs between its slices. A reservation opened at a site in
+ * `long_sites` is never cleared by the bound, so an attempt there runs
+ * exactly as it did before the bound: its reservation stays open, AOT code
+ * stays out, and its slice ends where it always ended. A site joins the set
+ * on the first of two things the executor sees after a cut and before the
+ * guest's next exclusive, CLREX or entry (`cleared` is that window):
+ * - a store-exclusive runs: the guest was completing a sequence the bound is
+ *   too short for;
+ * - the slice ends (a tick: an instruction-budget or interrupt exit). A
+ *   sequence under AOT code is charged tens of units per return once the cut
+ *   lets AOT in, so its slice ends between the cut and its store-exclusive,
+ *   and the entry that resumes it clears the monitor. Whether the same task
+ *   comes back, on this vCPU or another, behind other tasks or signals, is
+ *   not known and not needed: the site is marked here, at the tick.
+ * One attempt that reaches the cut on a vCPU is therefore enough there, and a
+ * task that is moved between vCPUs needs one on each. The set only ever grows
+ * (bits are never cleared, a collision only exempts more sites) and lives in
+ * the vCPU's CpuState, which no executor, guest entry or other vCPU's
+ * sequence resets. The price is the abandoned reservation that a tick ends
+ * before the guest's next exclusive: its site is exempt from then on and
+ * costs what it cost before the bound. A reservation abandoned within its
+ * slice, which is the lock stub's, is still cut every time.
  */
 
 namespace uml::cpu::arm64 {
@@ -90,6 +84,15 @@ struct FilterBit final {
   constexpr std::size_t ceiling = std::numeric_limits<std::uint32_t>::max();
   return static_cast<std::uint32_t>(std::min<std::size_t>(
       ceiling, static_cast<std::size_t>(value) + amount));
+}
+
+/* The unanswered clearing, if any, is answered: its site joins the set. */
+constexpr void answer_clearing(JitReservationLife &life) noexcept {
+  if (!life.cleared)
+    return;
+  life.cleared = false;
+  const auto bit = filter_bit(life.cleared_site);
+  life.long_sites[bit.word] |= bit.mask;
 }
 
 } // namespace reservation_life_detail
@@ -122,36 +125,14 @@ constexpr void note_reservation_opened(CpuState &cpu,
 /* A store-exclusive ran. When the bound had cleared the reservation it
  * belonged to, the guest was completing a sequence longer than the bound. */
 constexpr void note_store_exclusive(CpuState &cpu) noexcept {
-  auto &life = cpu.jit_reservation;
-  if (!life.cleared)
-    return;
-  life.cleared = false;
-  const auto bit = reservation_life_detail::filter_bit(life.cleared_site);
-  life.long_sites[bit.word] |= bit.mask;
+  reservation_life_detail::answer_clearing(cpu.jit_reservation);
 }
 
-/* A run ended in a tick, which the kernel resumes where it stopped. Records
- * where, and whether the bound's clearing is still unanswered, for the run
- * that begins there. */
-constexpr void note_resumable_exit(CpuState &cpu,
-                                   std::uint64_t generation) noexcept {
-  auto &life = cpu.jit_reservation;
-  life.resume = life.cleared;
-  life.resume_generation = generation;
-  life.resume_tls = cpu.tls;
-  life.resume_pc = cpu.pc;
-}
-
-/* A run begins in `generation`: it opened no reservation yet, and the
- * clearing of an earlier run answers only if that run's tick resumes here. */
-constexpr void begin_reservation_run(CpuState &cpu,
-                                     std::uint64_t generation) noexcept {
-  auto &life = cpu.jit_reservation;
-  const bool resumed = life.resume && life.resume_generation == generation &&
-                       life.resume_tls == cpu.tls && life.resume_pc == cpu.pc;
-  life.resume = false;
-  life.open = false;
-  life.cleared = life.cleared && resumed;
+/* The slice ended in a tick with the clearing still unanswered: the sequence
+ * the bound cut is long, or was abandoned for a long run. Either way the
+ * bound leaves its site alone from now on. */
+constexpr void note_tick(CpuState &cpu) noexcept {
+  reservation_life_detail::answer_clearing(cpu.jit_reservation);
 }
 
 /* A dispatch that retired `retired` guest instructions ended with the

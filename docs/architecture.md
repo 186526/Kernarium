@@ -521,8 +521,10 @@ at the first dispatch end that finds it more than four dispatches or 64 guest
 instructions old, counted from its load-exclusive, so a pair the guest
 abandoned stops costing every vCPU its store tracking and its AOT code. That
 is a failure the architecture allows: a store-exclusive that then runs fails
-once, and its load-exclusive's site is never cut again, so a longer sequence
-completes on its retry (`cpu/arm64/jit/jit_reservation_life.hpp`;
+once, and its load-exclusive's site is never cut again (a store-exclusive or
+the end of the slice after the cut marks it), so a longer sequence completes
+on its retry, whichever tasks run between its slices
+(`cpu/arm64/jit/jit_reservation_life.hpp`;
 `arm64-exclusive-progress`,
 `arm64-exclusive-events`, `arm64-jit-exclusive_completion`,
 `arm64-jit-reservation_alias`, `arm64-jit-exclusive_run_fetch`,

@@ -82,11 +82,11 @@ public:
 	[[nodiscard]] bool begin_execution(unsigned long generation,
 					   std::uint64_t guest_pc);
 	void end_execution() noexcept;
-	/* The run ended in a tick (an instruction-budget or interrupt exit)
-	 * that the kernel resumes at cpu.pc, in the same thread and
-	 * generation: the reservation bound keeps its evidence across that
-	 * resume (jit_reservation_life.hpp). */
-	void note_resumable_exit(CpuState &cpu, unsigned long generation) noexcept;
+	/* The run ended in a tick (an instruction-budget or interrupt exit),
+	 * which the kernel answers with an entry: the reservation bound
+	 * leaves the site of a cut it has not seen answered alone from then on
+	 * (jit_reservation_life.hpp). */
+	void note_tick(CpuState &cpu) noexcept;
 	[[nodiscard]] ::uml::cpu::EngineEvent run_block(
 		CpuState &cpu, ::uml::memory::StaticGuestMemory &memory,
 		unsigned long generation, std::size_t &executed);
