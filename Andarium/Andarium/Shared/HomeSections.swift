@@ -129,10 +129,11 @@ struct OptionRow<Control: View>: View {
                         .buttonStyle(.plain)
                         .accessibilityIdentifier("option-detail-button")
                     } else {
+                        // The note is shown whole, however many lines a
+                        // translation or a narrow window gives it.
                         Text(detail)
                             .font(.footnote)
                             .foregroundStyle(.secondary)
-                            .lineLimit(2)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
