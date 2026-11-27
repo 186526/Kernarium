@@ -26,6 +26,10 @@ public struct PeripheralTable<Object: AnyObject> {
 
     public func object(for key: PeerKey) -> Object? { entries[key]?.object }
 
+    /// The object a cancel is made on: the one a callback of the system named when there is one (the connection it
+    /// reports stands on that object, which a newer object under the same key may have replaced), else the kept one.
+    public func cancelTarget(for key: PeerKey, callback: Object?) -> Object? { callback ?? entries[key]?.object }
+
     /// What `remember` did: whether the key has an object now, and the objects that left the table for it (the radio
     /// lets go of each: its delegate, what it holds under its key).
     public struct Remembered {

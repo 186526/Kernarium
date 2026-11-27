@@ -276,7 +276,7 @@ nonisolated final class CoreBluetoothRadio: NSObject, @unchecked Sendable, Bluet
                 // The link is the bridge's no more: what its ids named is gone.
                 attributes.peerEnded(peer)
                 writeLengths[peer] = nil
-                if let peripheral = sightings.object(for: peer) ?? callbackPeripheral {
+                if let peripheral = sightings.cancelTarget(for: peer, callback: callbackPeripheral) {
                     manager?.cancelPeripheralConnection(peripheral)
                 }
             case .startChain(let peer):
@@ -316,6 +316,8 @@ nonisolated final class CoreBluetoothRadio: NSObject, @unchecked Sendable, Bluet
         for dropped in result.dropped {
             dropped.object.delegate = nil
             writeLengths[dropped.key] = nil
+            // Its calls were its own: nothing answers them on the next object.
+            ledgers[dropped.key] = nil
         }
         facts.peripheralsEvicted = sightings.evicted
         if result.kept { peripheral.delegate = self }
