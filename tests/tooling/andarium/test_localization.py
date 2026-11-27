@@ -410,6 +410,49 @@ class CheckTests(unittest.TestCase):
             f'"settings": {{ "INFOPLIST_KEY_NSCameraUsageDescription": "Camera." }} }} ] }}')
         self.assertEqual(self.problems(), [])
 
+    DEBUG_TEXT = "Andarium uses Bluetooth only when you turn on Bluetooth."
+
+    def with_debug_only_key(self, text: str = DEBUG_TEXT, entry_text: str | None = DEBUG_TEXT) -> None:
+        """The project sets a permission text for the Debug configuration alone; the catalog has its entry."""
+        self.tree.project = self.tree.project.replace(
+            '    "INFOPLIST_KEY_NSMicrophoneUsageDescription"',
+            f'    "INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription[config=Debug]": "{text}",\n'
+            '    "INFOPLIST_KEY_NSMicrophoneUsageDescription"')
+        if entry_text is not None:
+            self.tree.files["InfoPlist"]["strings"]["NSBluetoothAlwaysUsageDescription"] = {"localizations": {
+                "en": unit(entry_text), **{lang: unit(f"{lang}: 蓝牙") for lang in LANGS}}}
+
+    def test_a_permission_text_of_one_configuration_needs_its_entry_too(self) -> None:
+        self.with_debug_only_key()
+        self.assertEqual(self.problems(), [])
+        self.with_debug_only_key(entry_text=None)
+        del self.tree.files["InfoPlist"]["strings"]["NSBluetoothAlwaysUsageDescription"]
+        self.assertFinds("has no entry for NSBluetoothAlwaysUsageDescription")
+
+    def test_a_permission_entry_that_differs_from_the_text_of_one_configuration(self) -> None:
+        self.with_debug_only_key(entry_text="Something else.")
+        self.assertFinds("NSBluetoothAlwaysUsageDescription differs from the project's text")
+
+    def test_every_text_a_key_has_must_be_the_catalogs_english(self) -> None:
+        # The key is set for every configuration, and again for one with another text.
+        self.tree.project = self.tree.project.replace(
+            '    "INFOPLIST_KEY_NSMicrophoneUsageDescription"',
+            '    "INFOPLIST_KEY_NSMicrophoneUsageDescription[config=Debug]": "Another text.",\n'
+            '    "INFOPLIST_KEY_NSMicrophoneUsageDescription"')
+        self.assertFinds("NSMicrophoneUsageDescription differs from the project's text")
+
+    def test_a_catalog_entry_for_a_key_no_configuration_sets_is_refused(self) -> None:
+        self.with_debug_only_key()
+        self.tree.project = self.tree.project.replace(
+            f'    "INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription[config=Debug]": "{self.DEBUG_TEXT}",\n', "")
+        self.assertFinds("NSBluetoothAlwaysUsageDescription is not a permission text of the Andarium target")
+
+    def test_a_permission_text_of_one_configuration_in_another_target_is_not_expected(self) -> None:
+        self.tree.project = self.tree.project.replace(
+            '"settings": {} } ] }',
+            '"settings": { "INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription[config=Debug]": "Text." } } ] }')
+        self.assertEqual(self.problems(), [])
+
     def test_a_whats_new_note_without_an_entry(self) -> None:
         self.tree.whats_new[0]["entries"].append({"title": "More", "points": ["A new point"]})
         self.assertFinds("has no entry for the note 'A new point'")

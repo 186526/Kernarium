@@ -412,9 +412,10 @@ reads, as Debug does. A launch that sets no `ANDARIUM_` or
   Debug builds only: `BLUETOOTH_CONDITION` in `Config/Andarium.xcconfig` is
   `ANDARIUM_BLUETOOTH` there and empty in Release, and every Core Bluetooth
   file of `Live/` sits under that condition. The `Andarium` target's Debug
-  configuration alone carries `NSBluetoothAlwaysUsageDescription` (a
-  placeholder text, with no String Catalog entry until a release ships the
-  feature); `AndariumPreview`'s Debug configuration inherits the condition but
+  configuration alone carries `NSBluetoothAlwaysUsageDescription` (the prompt's
+  text, with its translations in `InfoPlist.xcstrings`; `scripts/localization.py`
+  reads a key set for one configuration as a permission text of the target);
+  `AndariumPreview`'s Debug configuration inherits the condition but
   has no `Live/` code and no usage key. `check-release-archive.py` refuses
   an archive whose Info.plist has `NSBluetoothAlwaysUsageDescription` or
   `NSBluetoothPeripheralUsageDescription`, or whose executable, embedded
@@ -1222,6 +1223,30 @@ address space holds, so this is a fallback.
   `CameraGuestTests` boots one through this runtime on the synthetic camera and
   reads the vendor SKU, the camera IDs and the lens cover of a live and a
   blocked session.
+- **Bluetooth LE switch.** Bluetooth LE is a per-guest switch under Capabilities
+  on Home, after Camera and before Haptics; it is off for a new guest and for one
+  stored before. Its tile shows the Bluetooth mark, a template image of the
+  asset catalog (`BluetoothMark.imageset`, a stroke drawn from the mark's
+  geometry: SF Symbols has no public glyph for it), where the other rows show
+  symbols. The row exists only in a build that has Bluetooth
+  (`BluetoothFeature.compiledIn`, the Debug-only `ANDARIUM_BLUETOOTH` of
+  [Configurations](#configurations)) and only for a release that names it
+  (`ReleaseBootOptions.bluetooth`). iOS is asked only when the person turns it
+  on, by a Core Bluetooth manager made for the question with the power alert
+  off and let go as it answers (`SystemBluetoothSource`); reading the access,
+  at launch, whenever Andarium becomes active and as a start reads it, asks
+  nothing and makes none. The switch is read once, when the guest starts, and
+  asks the runtime for Bluetooth only while it is on and iOS allows it (the
+  start rule of the [Bluetooth controller](#runtime)). The row is dimmed and
+  says why when iOS refuses or the device restricts Bluetooth, and turning it
+  on then explains why and, for a refusal, offers Settings; access the person
+  gives there turns the switch they tapped on when Andarium is active again.
+  Where the device has no Bluetooth (the Simulator, which never makes a
+  manager) the row is off and disabled with a note and keeps the person's
+  choice. The preview shows each state (`-screen home-bluetooth-on`, `-denied`,
+  `-restricted`, `-unavailable`, `-alert`, `-restricted-alert` and
+  `-not-offered`). The information block of a feedback mail ends with a line
+  for it, in English.
 - **Root.** Root is a per-guest switch in a section of its own on Home, after
   Capabilities (`RootSection`; the guest's `RootState`, off for a new guest and
   for one stored before). Home shows only while Android is stopped, so a change
@@ -2004,7 +2029,10 @@ iOS's own Settings page there keeps Apple's 储存空间. Chinese says 你 and w
 number keeps its space before its unit. Bug report and session record text, log
 lines and technical names stay English. Text shown on a card, an alert or an
 overlay passes `String.keepingTogether`, so a number stays with its unit and a
-short quoted Chinese or Japanese name is not cut across two lines.
+quoted Chinese or Japanese name is not cut across two lines (up to
+`String.quotedNameLimit` characters, the longest the catalogs carry, which
+`LineBreaksTests` checks against them). The note under a row's title is shown
+whole: the row grows to the lines a translation or a narrow window needs.
 
 `scripts/localization.py check` is the catalogs' gate. After a build with
 `SWIFT_EMIT_LOC_STRINGS=YES`, `scripts/localization.py sync --check

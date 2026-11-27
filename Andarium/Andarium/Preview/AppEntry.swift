@@ -151,6 +151,10 @@ struct AppEntry {
         "home-camera-restricted": "capabilities", "home-camera-unavailable": "capabilities",
         "home-camera-alert": "capabilities", "home-camera-restricted-alert": "capabilities",
         "home-camera-ask": "capabilities",
+        "home-bluetooth-on": "capabilities", "home-bluetooth-denied": "capabilities",
+        "home-bluetooth-restricted": "capabilities", "home-bluetooth-unavailable": "capabilities",
+        "home-bluetooth-alert": "capabilities", "home-bluetooth-restricted-alert": "capabilities",
+        "home-bluetooth-not-offered": "capabilities",
         "home-backup": "backup",
         "home-jit-off": "performance", "home-jit-preparing": "performance", "home-jit-active": "performance",
         "home-jit-reopen": "performance", "home-jit-failed": "performance",
@@ -260,6 +264,10 @@ struct AppEntry {
         // screen states another access (and `-systemCamera` reads the
         // Simulator's own).
         model.cameraAccess = .notDetermined
+        // The mock release names Bluetooth, which iOS has not been asked about, in a build that has it; a screen
+        // states another access, or a release without it (`home-bluetooth-not-offered`).
+        model.bluetoothOffered = BluetoothFeature.offered(byRelease: screen != "home-bluetooth-not-offered")
+        model.bluetoothAccess = .notDetermined
         if voiceOver {
             model.voiceOverRunning = { true }
             // The Simulator's VoiceOver is off and reports no end of a sentence.
@@ -404,6 +412,15 @@ struct AppEntry {
             model.cameraAccess = .restricted
         case "home-camera-unavailable":
             model.cameraAccess = .unavailable
+        case "home-bluetooth-on":
+            model.guest?.bluetooth = true
+            model.bluetoothAccess = .allowed
+        case "home-bluetooth-denied", "home-bluetooth-alert":
+            model.bluetoothAccess = .denied
+        case "home-bluetooth-restricted", "home-bluetooth-restricted-alert":
+            model.bluetoothAccess = .restricted
+        case "home-bluetooth-unavailable":
+            model.bluetoothAccess = .unavailable
         case "busy-create":
             model.busy = BusyState(title: String(localized: "Creating virtual machine"), detail: String(localized: "Setting up Andarium with \(Formats.size(gib: 16))."), progress: 0.42)
         case "busy-erase":
@@ -882,6 +899,8 @@ struct AppEntry {
             model.permissionPrompt = .location
         case "home-camera-alert", "home-camera-restricted-alert", "home-camera-ask":
             model.setCamera(true)
+        case "home-bluetooth-alert", "home-bluetooth-restricted-alert":
+            model.setBluetooth(true)
         case "erase":
             model.confirmingErase = true
         case "info", "info-acknowledgements", "info-license", "info-license-gpl", "whatsnew-info",
