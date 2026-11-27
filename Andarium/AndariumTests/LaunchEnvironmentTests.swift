@@ -98,6 +98,34 @@ struct LaunchEnvironmentTests {
         #expect(AppEntry.isPersonsLaunch(overrides: overrides, environment: environment))
     }
 
+    #if ANDARIUM_BLUETOOTH && DEBUG
+    @Test func theBluetoothReportPeriodIsWholeSecondsFromFiveToSixHundredAndAnythingElseIsNoSetting() {
+        #expect(BluetoothReportLaunch.environmentName == "ANDARIUM_BLUETOOTH_REPORT_SECONDS")
+        func stated(_ word: String) -> Duration? {
+            BluetoothReportLaunch.stated(in: ["ANDARIUM_BLUETOOTH_REPORT_SECONDS": word])
+        }
+        for (word, seconds) in [("5", 5), ("6", 6), ("30", 30), ("599", 599), ("600", 600), ("05", 5)] {
+            #expect(stated(word) == .seconds(seconds), "\(word)")
+        }
+        for word in [
+            "", "4", "0", "-5", "601", "1000", "5.5", "10.0", "1e1", "0x10", " 10", "10 ", "ten", "NaN", "inf",
+            "99999999999999999999",
+        ] {
+            #expect(stated(word) == nil, "\(word)")
+        }
+        #expect(BluetoothReportLaunch.stated(in: [:]) == nil)
+        #expect(BluetoothReportLaunch.stated(in: ["ANDARIUM_THERMAL_STATE": "30"]) == nil)
+    }
+
+    @Test func aLaunchThatOnlyStatesTheBluetoothReportIsStillThePersonsLaunch() {
+        // The report only prints: it changes nothing the person sees or keeps.
+        let environment = ["ANDARIUM_BLUETOOTH_REPORT_SECONDS": "30"]
+        let overrides = LaunchOverrides(environment: environment, processorCount: 4)
+        #expect(overrides.isEmpty)
+        #expect(AppEntry.isPersonsLaunch(overrides: overrides, environment: environment))
+    }
+    #endif
+
     @MainActor
     @Test func theModelOfASilencedLaunchPlaysNoHapticsAndKeepsTheChoice() {
         let entry = AppEntry.fromArguments()

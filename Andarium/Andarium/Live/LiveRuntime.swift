@@ -136,6 +136,11 @@ final class LiveRuntime: RuntimeDriver {
         // place that reads Core Bluetooth's authorization).
         authorization: { [unowned self] in model?.bluetoothAccess.authorization ?? .notDetermined })
     #endif
+    #if ANDARIUM_BLUETOOTH && DEBUG
+    /// The run's Bluetooth report on the console, for a harness launch that states its period
+    /// (`ANDARIUM_BLUETOOTH_REPORT_SECONDS`); a launch that states none has no loop and prints nothing.
+    let bluetoothReportConsole: BluetoothReportConsole
+    #endif
     /// The game controllers iOS has connected, as HID devices in the guest.
     /// Their rumble plays on `hapticPlayer`, which a controller has whether or
     /// not the device has a Taptic Engine.
@@ -313,6 +318,9 @@ final class LiveRuntime: RuntimeDriver {
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) {
         self.jitDebugger = JitDebugger(environment: environment)
+        #if ANDARIUM_BLUETOOTH && DEBUG
+        bluetoothReportConsole = BluetoothReportConsole(period: BluetoothReportLaunch.stated(in: environment))
+        #endif
         self.thermalOpener = thermalOpener
         self.model = model
         self.keyboardMouse = keyboardMouse ?? KeyboardMouse.live(supportsMouse: model.host.supportsPointer) {
@@ -392,6 +400,11 @@ final class LiveRuntime: RuntimeDriver {
         // Bluetooth is read once, when the guest starts, as the camera is: reading the access asks nothing and makes
         // no manager.
         model.bluetooth = BluetoothController(model: model, source: SystemBluetoothSource())
+        #endif
+        #if ANDARIUM_BLUETOOTH && DEBUG
+        bluetoothReportConsole.report = { [weak self] in
+            self?.bluetoothReportEntry().map { String(decoding: $0.data, as: UTF8.self) }
+        }
         #endif
         kernarium_runtime_loader_set_camera_state_handler { @Sendable [weak model] state in
             MainActor.assumeIsolated { model?.cameraCaptureChanged(Self.cameraCapture(runtimeState: state)) }
@@ -1353,6 +1366,10 @@ final class LiveRuntime: RuntimeDriver {
         shuttingDown = false
         spaceAlertOpen = false
         motion.stop()
+        #if ANDARIUM_BLUETOOTH && DEBUG
+        // The last report, from what the run still holds: before the Bluetooth ends.
+        bluetoothReportConsole.end()
+        #endif
         #if ANDARIUM_BLUETOOTH
         bluetooth.end()
         #endif
@@ -1644,6 +1661,9 @@ final class LiveRuntime: RuntimeDriver {
     private func updateBluetooth() {
         #if ANDARIUM_BLUETOOTH
         bluetooth.update(running: normalRun, booted: reachedBootCompleted, foreground: active && !holdsGuestStill)
+        #endif
+        #if ANDARIUM_BLUETOOTH && DEBUG
+        bluetoothReportConsole.update(normalRun: normalRun)
         #endif
     }
 
