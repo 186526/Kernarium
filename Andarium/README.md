@@ -1396,7 +1396,9 @@ address space holds, so this is a fallback.
   stand-in debugger does). A harness launch states its engine:
   `ANDARIUM_JIT=0` or `KERNARIUM_EXECUTION_ENGINE=gadgets` keeps the gadgets and
   tells an attached debugger to leave, and `ANDARIUM_JIT=1` requires the JIT and
-  logs why when a start ran without it. The JIT compiles every process's code
+  logs why when a start ran without it. Every start states the engine it runs
+  on to the runtime, so `KERNARIUM_EXECUTION_ENGINE=jit` asks for nothing
+  beyond what a debugger prepared. The JIT compiles every process's code
   again for itself
   ([cold code](../darwin/cpu/arm64/jit/README.md#cold-code)), so an Android
   guest's boot, application launches and background work run several times
