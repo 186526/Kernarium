@@ -829,9 +829,11 @@ TLB and `StaticGuestMemory::fetch`.
   the guess is wrong. Every guess is checked against its entry, and a table
   whose ranges overlap or are empty is scanned in order, so the answer is the
   first entry of the table that holds the address whatever the guess was. The
-  table belongs to one executor thread, which rebuilds and reads it; the
-  generated code reads only its first members and the answered entry's bias
-  and page states (`tools/aot/rewrite.py`).
+  table belongs to one executor, and one thread at a time uses that
+  executor and so rebuilds and reads the table; a pool's release and claim
+  order the hand-over to another thread. The generated code reads only its
+  first members and the answered entry's bias and page states
+  (`tools/aot/rewrite.py`).
 - Binding: the framework stores the SHA-256 of every guest page it stands
   for, whole and untruncated. A mapped text page authorizes native execution
   only after its own SHA-256 equals the stored one, made at the first entry

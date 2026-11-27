@@ -221,9 +221,12 @@ struct Target final {
  * page-crossing thunks (tools/aot/rewrite.py: XTAB_*); `count` and
  * `entries` follow, and everything after `entries` is the host's alone.
  *
- * One table belongs to one binder and so to one executor thread: that thread
- * rebuilds it (Binder::cross) and the rewritten code it runs reads it, never
- * at the same time and never from another thread. */
+ * One table belongs to one binder and so to one executor, and one thread uses
+ * that executor at a time: it rebuilds the table (Binder::cross) and the
+ * rewritten code it runs reads it, never at the same time. An executor
+ * returned to a pool may be borrowed by another thread with its hint
+ * intact; the pool's release and claim order that hand-over, and a hint is
+ * only a guess that find() verifies. */
 struct CrossTable final {
 	/* The instances of one address space the table holds; one more is left
 	 * to the engine. The hint names an entry in a byte. */
