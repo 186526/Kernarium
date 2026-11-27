@@ -353,6 +353,30 @@ void test_aot_release_option()
 		!contains(options, stated) && contains(options, "ip=dhcp"),
 		"--aot-release= was not consumed as the release a launch boots");
 
+	/* A staged unsigned proof states the digest of the manifest it was staged
+	 * from as a fourth word, which a release that states none leaves out. */
+	const std::string as_built(64, 'b');
+	const auto staged = uml::emulator::aot_release_argument(
+		"unsigned-proof-x1", manifest, system, as_built);
+	require(staged == "--aot-release=unsigned-proof-x1," + manifest + "," +
+		system + "," + as_built, "the staged release is not the argument's form");
+	const char *staged_arguments[]{"uml-test", staged.c_str()};
+	options = uml::emulator::prepare_emulator_options(
+		2, staged_arguments, "/tmp/rootfs.erofs");
+	require(options.valid && options.aot_release_stated &&
+		options.aot_as_built_stated &&
+		options.aot_manifest_sha256[0] == 0xaa &&
+		options.aot_system_sha256[0] == 0 &&
+		options.aot_as_built_manifest_sha256[0] == 0xbb &&
+		options.aot_as_built_manifest_sha256[31] == 0xbb &&
+		!contains(options, staged),
+		"the staged-from digest was not consumed with the release");
+	const char *plain[]{"uml-test", stated.c_str()};
+	options = uml::emulator::prepare_emulator_options(
+		2, plain, "/tmp/rootfs.erofs");
+	require(options.valid && !options.aot_as_built_stated,
+		"a release that states no staged-from digest stated one");
+
 	const char *twice[]{"uml-test", stated.c_str(), stated.c_str()};
 	require(!uml::emulator::prepare_emulator_options(
 		3, twice, "/tmp/rootfs.erofs").valid,
@@ -368,6 +392,10 @@ void test_aot_release_option()
 		"--aot-release=id," + std::string(63, 'a') + "g," + system,
 		"--aot-release=id," + manifest,
 		"--aot-release=id," + manifest + "," + system + ",x",
+		"--aot-release=id," + manifest + "," + system + "," + as_built.substr(1),
+		"--aot-release=id," + manifest + "," + system + "," + std::string(64, 'B'),
+		"--aot-release=id," + manifest + "," + system + "," + as_built + ",x",
+		"--aot-release=id," + manifest + "," + system + ",",
 		"--aot-release=" + std::string(65, 'x') + "," + manifest + "," + system}) {
 		const char *arguments[]{"uml-test", bad.c_str()};
 		require(!uml::emulator::prepare_emulator_options(
@@ -376,6 +404,9 @@ void test_aot_release_option()
 	}
 	require(uml::emulator::aot_release_argument("id", "ab", system).empty(),
 		"a short digest made an argument");
+	require(uml::emulator::aot_release_argument(
+		"id", manifest, system, "ab").empty(),
+		"a short staged-from digest made an argument");
 }
 
 void test_memory_limit_option()

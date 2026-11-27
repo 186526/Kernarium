@@ -740,15 +740,34 @@ TLB and `StaticGuestMemory::fetch`.
   of the system partition; the launcher (macOS and iOS) reads the same three
   values from the verified release it boots (`Storage::releaseIdentity()`) and
   states them to the emulator (`--aot-release=`). Selection compares them
-  before anything else: another release, a proof or test image, an updated
-  image whose blob is stale, or a launch that states none (a Linux guest, a
-  release with no identity, or a boot request with `android_aot_disabled`) runs
+  before anything else: another release, a proof or test image that is not
+  the one the blob was made from (a staged unsigned proof that commits to
+  its disk has two acceptable manifest digests, that of its own bytes and
+  that of the proof as built, and the launch states both; staging records
+  the second only after it hashed and verified the staged copy of the disk,
+  with that digest beside it (`proof_staging.staged_disk_sha256`), and both
+  readers honour it only where that digest, the producer's and the layout's
+  are one, so a directory staged without the check is named by its own bytes;
+  a staged proof whose recorded disk digest the layout contradicts, because
+  guest/ was refreshed with another disk, has no identity at all and states
+  none; the line names both when neither is the blob's), an
+  updated image whose blob is stale, or a launch that states none (a Linux
+  guest, a release with no identity, or a boot request with
+  `android_aot_disabled`) runs
   without the component under `auto` and fails
-  UNSUPPORTED under `on`, and allocates no AOT state. Only a launcher that
-  attaches an Android release states the release; the Linux launcher refuses
-  `--aot-release=` on its command line. The tests of a build with
-  `UML_AOT_DIAGNOSTICS` select it without a stated release; a product has no
-  such entry.
+  UNSUPPORTED under `on`, and allocates no AOT state. Each start writes one
+  line to stderr that says which it was: `Darwin AOT: entered release <ID>
+  (blob <n> bytes, <n> libraries)`, or `Darwin AOT: not entered:` and the
+  reason (turned off by the launch or the environment, the blob not valid, no
+  release stated, the release ID, the manifest digest or the system digest
+  differing with the digests to 12 hex digits, or a session that already runs
+  without it); a launch that insists on it (`on`) adds that it does not start,
+  and a build without the component says it has none, never the JIT's cache
+  budget. The line holds public values only, in every configuration. Only a
+  launcher that attaches an Android release states the release; the Linux
+  launcher refuses `--aot-release=` on its command line. The tests of a build
+  with `UML_AOT_DIAGNOSTICS` select it without a stated release; a product has
+  no such entry.
 - JIT host: the series runs in `JitExecutor::run_block` after the single-step
   and trapped-FP checks and before the block lookup, for a guest outside an
   SME mode, and charges at most the JIT's own chain limit (4096 instructions)

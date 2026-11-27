@@ -286,7 +286,20 @@ with no record is refused.
 A developer build can stage an unsigned proof image instead
 (`stage-system-image.py --release DIR --unsigned-proof`), whose manifest stays
 a proof's, completed from the tracked image line and the accepted Android
-kernel, and which a Release archive refuses. The
+kernel, and which a Release archive refuses. A proof image runs with its own
+private AOT artifact, the one `tools/aot/release_artifact.py build --release
+DIR` makes from the proof as built, or from the staged directory: a proof
+that commits to its disk (`producer.system_disk_sha256`) is staged with the
+digest of the proof as built, recorded only after the staged copy of the disk
+was hashed and verified (`proof_staging.staged_disk_sha256`), and its launch
+accepts either manifest digest; a directory staged without that record is
+named by its own manifest alone, and one whose recorded disk digest the layout
+contradicts (`guest/` refreshed with another disk) is named by nothing, so no
+artifact matches it.
+`--aot-artifact DIR` compares the artifact, its blob's own header included,
+with the staged release before anything is staged and refuses another's, and
+an artifact that does not match is reported at the start (`Darwin AOT: not
+entered:`). The
 application starts it only on a fresh or isolated guest instance
 (`ANDARIUM_GUEST_INSTANCE`): a guest with data of another system cannot start
 until it is erased, and nor can a guest made from a proof start another system.
@@ -2011,7 +2024,10 @@ reaches the guest as heat. `ANDARIUM_HEAT_LIMIT` (`1` or `0`) states
 Settings' "When hot" for the run: `0` tells the guest nothing of the heat.
 `ANDARIUM_HIGH_REFRESH` (`1` or `0`) states Home's "120 Hz" for the run.
 `ANDARIUM_AOT` (`1` or `0`) states Home's AOT row for the run, which keeps
-nothing. A UI test's probe session (`ANDARIUM_INPUT_PROBE`) that states the thermal state
+nothing; `run_ios_device_android.py` fails a run that states `1` when the
+console's `Darwin AOT:` line says the blob was not entered, at the guest's
+boot and again for the whole run, where every start needs a line of its own and
+a console that was truncated or replaced after the boot check fails the run. A UI test's probe session (`ANDARIUM_INPUT_PROBE`) that states the thermal state
 runs the thermal session against a stand-in for the guest's HAL, and its log
 says what the guest would be told (`heat told <severity>`).
 `ANDARIUM_FOLLOW_ORIENTATION` (`1` or `0`) states whether the guest follows the
