@@ -339,8 +339,7 @@ NativeKernelLayout reserve_native_kernel_window(
 	 * hinted window; a window the host places by itself can lie above it.
 	 *
 	 * A Simulator process has a Mac's address space, not a device's: it
-	 * keeps the geometry's address as its hint, so where its window lands
-	 * does not depend on what that Mac's map leaves free in the envelope.
+	 * keeps the geometry's address as its hint.
 	 *
 	 * Nothing inside the window is released while it lives, not even for
 	 * the kernel image: Darwin prefers a freshly freed range for its next
