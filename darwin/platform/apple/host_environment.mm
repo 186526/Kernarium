@@ -49,7 +49,11 @@ std::uint64_t parse_memory_limit_mib(const char *text) noexcept
 	return mib * mebibyte;
 }
 
-std::uint64_t configured_process_memory_limit_bytes() noexcept
+namespace {
+
+/* The limit a launch states, and with `report` the once-only line on stderr for
+ * a variable that names no whole number of MiB. */
+std::uint64_t configured_limit(bool report) noexcept
 {
 	if (const auto stated = option_limit_bytes.load(std::memory_order_relaxed);
 	    stated != 0)
@@ -58,7 +62,7 @@ std::uint64_t configured_process_memory_limit_bytes() noexcept
 	if (text == nullptr || *text == '\0')
 		return 0;
 	const auto bytes = parse_memory_limit_mib(text);
-	if (bytes == 0) {
+	if (bytes == 0 && report) {
 		static std::atomic<bool> reported{false};
 		if (!reported.exchange(true))
 			std::fprintf(stderr,
@@ -67,6 +71,13 @@ std::uint64_t configured_process_memory_limit_bytes() noexcept
 				memory_limit_variable, text);
 	}
 	return bytes;
+}
+
+} // namespace
+
+std::uint64_t configured_process_memory_limit_bytes() noexcept
+{
+	return configured_limit(true);
 }
 
 void set_configured_process_memory_limit(std::uint64_t bytes) noexcept
@@ -78,6 +89,12 @@ bool process_memory_limit_is_virtual() noexcept
 {
 	return os_memory_limit_bytes() == 0 &&
 		configured_process_memory_limit_bytes() != 0;
+}
+
+std::uint64_t quiet_process_memory_limit_bytes() noexcept
+{
+	return resolve_process_memory_limit(
+		os_memory_limit_bytes(), configured_limit(false));
 }
 
 std::uint64_t process_memory_limit_bytes() noexcept

@@ -66,6 +66,10 @@ SETTING_NAME = re.compile(r"(?:KERNARIUM|ANDARIUM)_[A-Z0-9_]+")
 # application's own switch is the setting's absence.
 HAPTICS_SETTING = "ANDARIUM_HAPTICS"
 HAPTICS_OFF = "0"
+# What tells a Debug build that the debugger attached to it serves the JIT's
+# request: lldb would stop at the request and never serve it, so a Debug build
+# asks only when this says "1" (a Release build asks unless it says "0").
+JIT_DEBUGGER_SETTING = "ANDARIUM_JIT_DEBUGGER"
 SLOT_PORT_VARIABLE = slot_ports.SLOT_PORT_VARIABLE
 
 # A launch clears every inherited setting of either family, because one would
@@ -168,9 +172,14 @@ def settings_for(
     host_port: int,
     disk_size_gib: int | None = None,
     haptics: bool = False,
+    jit_debugger: bool = False,
     extra: Mapping[str, str] | None = None,
 ) -> dict[str, str]:
     """The application settings for one run, without the child prefix.
+
+    ``jit_debugger`` says the run's debugger is the stand-in that serves the
+    JIT's request: a Debug build then asks it (``JIT_DEBUGGER_SETTING``)
+    unless the caller's own ``extra`` setting says otherwise.
 
     The runtime's authorization setting is off because nobody is at the
     screen to answer the prompt; ``host_forward`` keeps that on loopback.
@@ -201,6 +210,11 @@ def settings_for(
         # selection stays "auto".
         settings["KERNARIUM_EXECUTION_ENGINE"] = "auto"
         settings["ANDARIUM_JIT"] = "1"
+    else:
+        # Andarium turns the JIT on by itself when a debugger is attached, so a
+        # run that measures the gadgets says so and keeps them whatever is
+        # attached; the application tells an attached debugger to leave.
+        settings["ANDARIUM_JIT"] = "0"
     if erase:
         settings["ANDARIUM_ERASE"] = "1"
     if disk_size_gib is not None:
@@ -216,6 +230,8 @@ def settings_for(
         if name in settings:
             raise AndariumError(f"{name} is set by the runner's own options")
         settings[name] = value
+    if jit_debugger:
+        settings.setdefault(JIT_DEBUGGER_SETTING, "1")
     return settings
 
 

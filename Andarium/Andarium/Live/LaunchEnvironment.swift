@@ -29,18 +29,6 @@ extension LaunchOverrides {
     }
 }
 
-extension JitPreference {
-    /// What a harness launch states about the JIT: "1" asks for the JIT
-    /// engine, "0" for the gadget engine, and anything else is no setting.
-    static func stated(in environment: [String: String]) -> Bool? {
-        switch environment["ANDARIUM_JIT"] {
-        case "1"?: true
-        case "0"?: false
-        default: nil
-        }
-    }
-}
-
 /// The thermal state a harness launch states instead of iOS's, for the
 /// Simulator (which reports nominal) and for automation: `nominal`, `fair`,
 /// `serious` or `critical` in `ANDARIUM_THERMAL_STATE`. Anything else is no
@@ -202,7 +190,7 @@ extension AppEntry {
     /// or the thermal state or the heat limit or the 120 Hz display included, or runs under XCTest is a
     /// harness's.
     static func isPersonsLaunch(overrides: LaunchOverrides, environment: [String: String]) -> Bool {
-        overrides.isEmpty && JitPreference.stated(in: environment) == nil
+        overrides.isEmpty && JitLaunchPolicy.stated(in: environment) == nil
             && ThermalOverride.stated(in: environment) == nil
             && HeatLimitLaunch.stated(in: environment) == nil
             && HighRefreshLaunch.stated(in: environment) == nil
@@ -212,6 +200,21 @@ extension AppEntry {
             && environment[OldAppsProbeLaunch.environmentName] == nil
             && environment[AndroidAppsProbeLaunch.environmentName] == nil
             && environment["XCTestConfigurationFilePath"] == nil
+    }
+
+    /// Whether the launch removes the value earlier versions stored for the
+    /// JIT switch (`RetiredJitSwitch`). Only a person's own launch does, and
+    /// one that says nothing of the engine, the JIT, the debugger that serves
+    /// it or the haptics: a harness launch, the standalone debugger helper's
+    /// included, leaves the value, so that a version run after it finds the
+    /// choice the person made.
+    static func removesRetiredJitSwitch(overrides: LaunchOverrides, environment: [String: String]) -> Bool {
+        let harnessSettings = [
+            JitLaunchPolicy.jitSetting, JitLaunchPolicy.engineSetting, JitDebugger.servesSetting,
+            HapticsLaunch.environmentName,
+        ]
+        return isPersonsLaunch(overrides: overrides, environment: environment)
+            && harnessSettings.allSatisfy { environment[$0] == nil }
     }
 
     /// How Home's AOT row begins for a launch: the person's last choice for

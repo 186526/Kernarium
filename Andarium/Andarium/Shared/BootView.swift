@@ -145,7 +145,7 @@ struct BootView: View {
             steps[0] = Step(title: steps[0].title, detail: detail, seconds: 0)
         }
         if model.preparingJit {
-            steps[0] = Step(title: steps[0].title, detail: JitStatus.preparing, seconds: 0)
+            steps[0] = Step(title: steps[0].title, detail: JitStatusLook.preparing.title, seconds: 0)
         }
         // A start with root that puts the Magisk app in the guest has one more
         // step, after Startup; no other start does (`RootAppStep`).
@@ -244,21 +244,6 @@ struct BootView: View {
                     Image(systemName: Self.noteSymbol(kind))
                         .foregroundStyle(Color.accentColor)
                         .accessibilityHidden(true)
-                }
-                .padding(16)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .modifier(BootPanel(dimmed: dimmed, radius: 22))
-            }
-
-            if let sentence = model.jitLastStart?.fallbackSentence {
-                Label {
-                    Text(sentence)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                } icon: {
-                    Image(systemName: "bolt.slash.fill")
-                        .foregroundStyle(Color.accentColor)
                 }
                 .padding(16)
                 .frame(maxWidth: .infinity, alignment: .leading)

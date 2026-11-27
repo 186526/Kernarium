@@ -103,9 +103,10 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--memory-mib", type=int, default=1536)
     parser.add_argument("--engine", choices=("gadgets", "jit"),
                         default="gadgets",
-                        help="jit turns on Andarium's JIT setting; the guest "
-                        "runs on the JIT only where a debugger prepares its "
-                        "memory (--jit-debugger), on gadgets otherwise")
+                        help="jit requires Andarium's JIT; the guest runs on "
+                        "it only where a debugger prepares its memory "
+                        "(--jit-debugger), on gadgets otherwise. gadgets "
+                        "keeps the gadgets whatever is attached")
     parser.add_argument(
         "--jit-debugger", choices=("stand-in", "none"),
         help="stand-in launches the application stopped and serves its "
@@ -114,7 +115,7 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
         "nothing, which with --engine jit shows the fall back to gadgets. "
         "The default is stand-in with --engine jit and none otherwise; "
         "stand-in with --engine gadgets shows the application letting an "
-        "attached debugger go when the JIT is off",
+        "attached debugger go when the run keeps the gadgets",
     )
     parser.add_argument("--disk-size-gib", type=int,
                         help="the guest storage capacity")
@@ -686,6 +687,23 @@ def wait_for_runtime_return(console: ios_device.Console, timeout: int,
             )
         time.sleep(interval)
 
+def run_settings(options: argparse.Namespace, host_port: int) -> dict[str, str]:
+    """The application's launch settings for one run. With the stand-in
+    debugger a Debug build is told that the debugger serves the JIT's request
+    (a setting of the caller's own wins)."""
+    return andarium.settings_for(
+        start=options.start,
+        erase=options.erase,
+        cpus=options.cpus,
+        memory_mib=options.memory_mib,
+        engine=options.engine,
+        host_port=host_port,
+        disk_size_gib=options.disk_size_gib,
+        haptics=options.haptics,
+        jit_debugger=options.jit_debugger == "stand-in",
+        extra=parse_settings(options.setting),
+    )
+
 
 @dataclass
 class Run:
@@ -901,17 +919,7 @@ def main(argv: list[str] | None = None) -> int:
             options.host_port if options.host_port is not None
             else andarium.host_port_from_slot(os.environ)
         )
-        settings = andarium.settings_for(
-            start=options.start,
-            erase=options.erase,
-            cpus=options.cpus,
-            memory_mib=options.memory_mib,
-            engine=options.engine,
-            host_port=host_port,
-            disk_size_gib=options.disk_size_gib,
-            haptics=options.haptics,
-            extra=parse_settings(options.setting),
-        )
+        settings = run_settings(options, host_port)
         artifact.mkdir(parents=True, exist_ok=False)
     except (andarium.AndariumError, OSError, ValueError, KeyError) as error:
         print(f"run_ios_device_android.py: {error}", file=sys.stderr)
