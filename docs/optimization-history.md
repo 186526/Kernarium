@@ -615,6 +615,12 @@ often a fast path is taken before assuming its cost is the thing to reduce.
 | --- | --- |
 | Replace direct Python/Cairo window drawing with C++ GPU composition | Accepted. Cache glyphs and scene geometry, animate through shader parameters and publish complete EGL/GBM frames; unchanged progress needs no redraw, and status polling stays separate from animation cadence. |
 
+## Library load
+
+| Attempt | Disposition and lesson |
+| --- | --- |
+| Bind every import of the KosmicKrisp library to the library that exports it | Accepted. The library was linked with dynamic lookup, so its 3038 imports (system symbols of frameworks it never named, and the optional entrypoints the driver does not implement, which stay undefined and read as NULL) each made dyld search every loaded image: a cold load took about 190 ms on a Mac and most of the runtime load on a phone. The frameworks are linked by name and a probe link names the entrypoints to define as NULL in the real link; the load takes about 1.5 ms. A flat-namespace import costs a search of the loaded images per symbol, so prefix verification rejects one. |
+
 ## Layout-sensitive cleanups
 
 Cleanups that move data layout on the dispatch path were held back until
