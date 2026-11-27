@@ -403,8 +403,8 @@ discovery stands: `BluetoothRadioAttributionTests`,
 and when, one item at a time from a posted pass; the peripherals it keeps and the
 late answer of an abandoned discovery call: `BluetoothPeripheralTableTests`,
 `BluetoothDiscoveryLedgerTests`), the away rule and the gate
-(`BluetoothSessionPolicyTests`), the controller's identity and the start rule
-(`BluetoothControllerIdentityTests`), the session's connect loop, backoff, away
+(`BluetoothSessionPolicyTests`), the controller's identity, whether the start
+used its files, and the start rule (`BluetoothControllerIdentityTests`), the session's connect loop, backoff, away
 rule, third-violation stop and snapshot over a socketpair guest and a scripted
 radio on a fake clock (`BluetoothSessionTests`), how snapshots and opens are
 coalesced and what the radio keeps of what a remote device lists

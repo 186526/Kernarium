@@ -1081,13 +1081,18 @@ address space holds, so this is a fallback.
   `DiscoveryChain`), tested without Core Bluetooth; `AndariumCore` never
   imports it. `BluetoothRadioGate` scans only while Andarium is in front, holds
   a first need for the radio until the return (the system's power alert is
-  never raised from the background), and an absence of 180 s (the monotonic clock, which counts through sleep) ends
+  never raised from the background; a return that a later update already
+  replaced starts nothing), and an absence of 180 s (the monotonic clock, which counts through sleep) ends
   every link and pending connect: the guest hears the disconnections and
   keeps its pending creates, and the return issues the scan and each pending
   connect once (`BluetoothSessionPolicy`). The
   controller's address and the salt are the installation's when the
   runtime's Bluetooth file and identity file pass every rule of its reader
-  (`ControllerIdentity`), and otherwise are made for the run alone; they are
+  and this start used them (the data disk was there, or the start wrote the
+  identity file: `IdentityObservation`, seen before the runtime prepares the
+  installation); they are made for the run alone when no usable pair is saved,
+  and a start that cannot show which has no controller, which the report
+  counts (`ControllerIdentity.choose`). They are
   masked in logs and reports like the other identifiers. The bug report
   carries `andarium/bluetooth.txt` (`BluetoothReport`): the switch, iOS's
   access, what the release offers, whether the run asked, and the counters of
