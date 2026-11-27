@@ -88,6 +88,10 @@ struct JitReservationLife final {
 	 * load-exclusive, store-exclusive or CLREX has run since. AOT code stays
 	 * out while it stands. */
 	bool cleared{};
+	/* A store-exclusive marked a site that no store-exclusive had marked, in
+	 * the run under way: the engine's loop ends the run at the next return
+	 * from translated code, so that the retry starts with a fresh slice. */
+	bool renew{};
 };
 
 struct alignas(16) VectorRegister final {

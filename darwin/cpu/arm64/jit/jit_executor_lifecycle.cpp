@@ -82,8 +82,10 @@ JitExecutor::Implementation::Implementation(
 }
 
 JitExecutor::Implementation::~Implementation() {
-  if (current_cpu_ != nullptr)
+  if (current_cpu_ != nullptr) {
     arm64::restore_native_fp_environment(*current_cpu_);
+    note_run_end(*current_cpu_);
+  }
   release_current_reservation();
   unregister_jit_store_participant(store_participant_);
   darwin_uml_static_vm_execution_context_destroy(execution_context_);
@@ -108,10 +110,11 @@ void JitExecutor::Implementation::end_execution() noexcept {
   prepared_memory_ = nullptr;
   /* A clearing by the bound ends with its run: the entry that follows
    * cleared the monitor, so the next store-exclusive's failure is the
-   * entry's, and AOT code is out only until then. */
+   * entry's, and AOT code is out only until then. The run a renewal was
+   * asked for has ended, so the ask is answered. */
   if (current_cpu_ != nullptr) {
     arm64::restore_native_fp_environment(*current_cpu_);
-    current_cpu_->jit_reservation.cleared = false;
+    note_run_end(*current_cpu_);
   }
   release_current_reservation();
   current_cpu_ = nullptr;

@@ -124,10 +124,19 @@ the rest of the attempt as it was before the bound: until the guest's next
 load-exclusive, store-exclusive or CLREX, or the end of the run, AOT code
 stays out of that vCPU (rewritten code charges tens of units per return, so a
 long pair would end its slice between the cut and its store-exclusive), and no
-other vCPU's stores are tracked. A pair longer than the bound therefore
-completes on its second attempt on a vCPU, or at the first attempt after the
-slice ends that the code before the bound would also have met, whatever other
-tasks, signals or moves intervene; nothing is remembered across a slice's end.
+other vCPU's stores are tracked. The cut attempt has spent its slice, so a
+store-exclusive that marks a site no store-exclusive had marked also ends the
+run, as a spent budget does (`JitExecutor::renewal_pending`, once for each of
+the filter's 256 bits in a vCPU's life), and the retry starts with a fresh
+slice. A pair longer than the bound therefore completes on its second attempt
+on a vCPU (a carrier that has not learned the site cuts once more), or at the
+first attempt after the slice ends that the code before the bound would also
+have met, whatever other tasks, signals or moves intervene; nothing is
+remembered across a slice's end. A pair longer than the bound whose own retry
+path can never fit a pair into one slice (a failure path that yields and backs
+off for most of a slice, or calls that rewritten code charges at tens of units
+before the pair) only ever completed at its first try, which the cut now
+spends, so it does not complete, and the renewal cannot change that.
 A reservation abandoned within its slice never runs a store-exclusive (a CLREX
 or another pair in between ends the evidence), so it is cut every time, and
 its vCPU runs the engine's blocks until its next exclusive or the end of the

@@ -52,10 +52,27 @@
  * lives in the vCPU's CpuState, which no executor, guest entry or other
  * vCPU's sequence resets. A sequence the bound cuts therefore completes at
  * its second attempt on a vCPU, or at the first attempt after the slice ends
- * the code before the bound would also have met. The price is AOT code kept
- * out from the cut of an abandoned reservation to the guest's next exclusive
- * or entry, on that vCPU alone: no other vCPU's stores are tracked, and no
- * site becomes exempt without a store-exclusive.
+ * the code before the bound would also have met.
+ *
+ * The cut attempt has spent the slice it ran in, and the retry would start in
+ * what is left of it, meet the slice's end inside the pair, and then run the
+ * tail as rewritten code charges it, which can leave it there for good. So a
+ * store-exclusive that marks a site that none had marked also asks for a
+ * renewal (`renew`: JitExecutor::renewal_pending, which the engine's loop
+ * answers at its next return from translated code, as for a spent budget),
+ * and the retry starts with a fresh slice. That is one early end of a slice
+ * for each of the filter's 256 bits a vCPU gains in its life, and none for a
+ * store-exclusive that marks nothing.
+ *
+ * Limit: a pair longer than the bound whose own retry path can never fit a
+ * pair into one slice (a failure path that yields and backs off for most of a
+ * slice, or calls that rewritten code charges at tens of units before the
+ * pair) only ever completed at its first attempt, which the cut now spends:
+ * such a guest does not complete, and the renewal cannot change that.
+ *
+ * The price is AOT code kept out from the cut of an abandoned reservation to
+ * the guest's next exclusive or entry, on that vCPU alone: no other vCPU's
+ * stores are tracked, and no site becomes exempt without a store-exclusive.
  */
 
 namespace uml::cpu::arm64 {
@@ -120,7 +137,19 @@ constexpr void note_store_exclusive(CpuState &cpu) noexcept {
     return;
   life.cleared = false;
   const auto bit = reservation_life_detail::filter_bit(life.cleared_site);
+  /* The bit is new, so this happens at most once for each of the filter's
+   * 256 bits in a vCPU's life: the cut attempt has spent the slice it ran
+   * in, and the retry starts with a fresh one. */
+  if ((life.long_sites[bit.word] & bit.mask) == 0U)
+    life.renew = true;
   life.long_sites[bit.word] |= bit.mask;
+}
+
+/* The run on this vCPU is over, or the executor left it: a clearing by the
+ * bound and an ask for a renewal end with the run. */
+constexpr void note_run_end(CpuState &cpu) noexcept {
+  cpu.jit_reservation.cleared = false;
+  cpu.jit_reservation.renew = false;
 }
 
 /* A dispatch that retired `retired` guest instructions ended with the

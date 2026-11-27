@@ -620,8 +620,11 @@ void JitExecutor::Implementation::select_cpu(CpuState &cpu) noexcept {
   if (current_cpu_ == &cpu)
     return;
   pending_indirect_ = {};
-  if (current_cpu_ != nullptr)
+  if (current_cpu_ != nullptr) {
     arm64::restore_native_fp_environment(*current_cpu_);
+    /* The run on the vCPU left ends here, as end_execution ends it. */
+    note_run_end(*current_cpu_);
+  }
   release_current_reservation();
   current_cpu_ = &cpu;
   /* A run begins here with no exclusive monitor the executor opened (the

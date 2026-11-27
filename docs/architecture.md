@@ -525,7 +525,10 @@ once, and its load-exclusive's site is never cut again (the store-exclusive
 after the cut marks it), so a longer sequence completes on its retry,
 whichever tasks run between its slices: AOT code stays out of the rest of a
 cut attempt, so the retry meets the slice ends the code before the bound met
-and no others (`cpu/arm64/jit/jit_reservation_life.hpp`;
+and no others, and the store-exclusive that marks a new site ends the run as
+a spent budget does, so that the retry starts with a fresh slice (a guest
+whose own retry path cannot fit a pair into one slice is the one case the
+renewal does not close; `cpu/arm64/jit/jit_reservation_life.hpp`;
 `arm64-exclusive-progress`,
 `arm64-exclusive-events`, `arm64-jit-exclusive_completion`,
 `arm64-jit-reservation_alias`, `arm64-jit-exclusive_run_fetch`,
