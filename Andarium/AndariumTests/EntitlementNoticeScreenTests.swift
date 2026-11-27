@@ -51,25 +51,61 @@ struct EntitlementNoticeScreenTests {
         return nil
     }
 
-    private func element(containing text: String, in node: NSObject, depth: Int = 0) -> NSObject? {
-        if let label = node.accessibilityLabel, label.contains(text) { return node }
-        guard depth < 64 else { return nil }
+    /// Every accessibility node under `node`, in tree order.
+    private func nodes(in node: NSObject, depth: Int = 0) -> [NSObject] {
+        guard depth < 64 else { return [] }
         var children = (node.accessibilityElements ?? []).compactMap { $0 as? NSObject }
         if let view = node as? UIView { children += view.subviews }
-        for child in children {
-            if let found = element(containing: text, in: child, depth: depth + 1) { return found }
-        }
-        return nil
+        return [node] + children.flatMap { nodes(in: $0, depth: depth + 1) }
+    }
+
+    private func element(containing text: String, in node: NSObject) -> NSObject? {
+        nodes(in: node).first { $0.accessibilityLabel?.contains(text) == true }
     }
 
     /// Every accessibility label under `node`, for a message that says what a screen did show.
-    private func labels(in node: NSObject, depth: Int = 0) -> [String] {
-        var found = node.accessibilityLabel.map { [$0] } ?? []
-        guard depth < 64 else { return found }
-        var children = (node.accessibilityElements ?? []).compactMap { $0 as? NSObject }
-        if let view = node as? UIView { children += view.subviews }
-        for child in children { found += labels(in: child, depth: depth + 1) }
-        return found
+    private func labels(in node: NSObject) -> [String] { nodes(in: node).compactMap(\.accessibilityLabel) }
+
+    /// A custom action named How to fix, on any node under `node`.
+    private func howToFixAction(in node: NSObject) -> UIAccessibilityCustomAction? {
+        nodes(in: node).lazy.compactMap { $0.accessibilityCustomActions?.first { $0.name == "How to fix" } }.first
+    }
+
+    /// Whether anything under `node` offers How to fix, in a label or as a custom action.
+    private func offersHowToFix(in node: NSObject) -> Bool {
+        element(containing: "How to fix", in: node) != nil || howToFixAction(in: node) != nil
+    }
+
+    /// The card with `title` and how it offers How to fix to VoiceOver. Before iOS 27 the card is one
+    /// element whose label is its title and words and whose custom action is its button
+    /// (`AppUpdateNoticeTests` reads the update card so); from iOS 27 the button's words are in a label.
+    @MainActor private struct Card {
+        let node: NSObject
+        let action: UIAccessibilityCustomAction?
+        let fixLabel: NSObject?
+
+        var offersHowToFix: Bool { action != nil || fixLabel != nil }
+
+        /// What VoiceOver's user does to take How to fix: the custom action from the actions menu, or
+        /// the activation of the element that says it.
+        func activateHowToFix() -> Bool {
+            if let action { return action.actionHandler?(action) ?? false }
+            return (fixLabel ?? node).accessibilityActivate()
+        }
+    }
+
+    /// The card titled `title` under `root`, once it is up and offers How to fix; nil until then.
+    private func card(titled title: String, in root: NSObject) -> Card? {
+        guard let node = element(containing: title, in: root) else { return nil }
+        let card = Card(
+            node: node, action: node.accessibilityCustomActions?.first { $0.name == "How to fix" },
+            fixLabel: element(containing: "How to fix", in: root))
+        return card.offersHowToFix ? card : nil
+    }
+
+    /// What a screen did show of the card, for a message: the labels and the custom actions' names.
+    private func showed(_ node: NSObject) -> String {
+        "labels \(labels(in: node)), custom actions \(nodes(in: node).compactMap { $0.accessibilityCustomActions?.map(\.name) })"
     }
 
     /// Waits up to ten seconds for what `look` finds.
@@ -135,12 +171,12 @@ struct EntitlementNoticeScreenTests {
         let lease = try await HostWindow.take()
         defer { lease.give() }
         let controller = home(model, in: lease)
-        let fix = await eventually { element(containing: "How to fix", in: controller.view) }
-        if fix == nil { Issue.record("Home showed: \(labels(in: controller.view))") }
-        let found = try #require(fix, "Home shows How to fix: is application accessibility on in this Simulator?")
-        #expect(element(containing: title, in: controller.view) != nil, "the card's title reads \(title)")
+        let shown = await eventually { card(titled: title, in: controller.view) }
+        let found = try #require(
+            shown,
+            "Home shows the card titled \(title) with How to fix: is application accessibility on in this Simulator? Home showed \(showed(controller.view))")
         #expect(button(labelled: "Dismiss", in: controller.view) == nil, "the card has no close button")
-        #expect(found.accessibilityActivate())
+        #expect(found.activateHowToFix())
         #expect(opened == [EntitlementNotice.guideURL(in: InfoSheet.projectURL)], "How to fix reaches the model and the page")
         let start = try #require(button(labelled: "Start", in: controller.view), "Start is on Home")
         #expect(!start.accessibilityTraits.contains(.notEnabled), "Start stays possible")
@@ -153,7 +189,7 @@ struct EntitlementNoticeScreenTests {
         let start = await eventually { button(labelled: "Start", in: controller.view) }
         try #require(start != nil, "Home is up: is application accessibility on in this Simulator?")
         try await Task.sleep(for: .milliseconds(500))
-        #expect(element(containing: "How to fix", in: controller.view) == nil)
+        #expect(!offersHowToFix(in: controller.view))
         #expect(element(containing: "Installed without", in: controller.view) == nil)
     }
 
@@ -164,12 +200,12 @@ struct EntitlementNoticeScreenTests {
         let lease = try await HostWindow.take()
         defer { lease.give() }
         let controller = home(model, in: lease)
-        let fix = await eventually { element(containing: "How to fix", in: controller.view) }
-        if fix == nil { Issue.record("Welcome showed: \(labels(in: controller.view))") }
-        let found = try #require(fix, "Welcome shows How to fix: is application accessibility on in this Simulator?")
-        #expect(element(containing: "Installed without two memory capabilities", in: controller.view) != nil)
+        let shown = await eventually { card(titled: "Installed without two memory capabilities", in: controller.view) }
+        let found = try #require(
+            shown,
+            "Welcome shows the card with How to fix: is application accessibility on in this Simulator? Welcome showed \(showed(controller.view))")
         #expect(button(labelled: "Dismiss", in: controller.view) == nil, "the card has no close button")
-        #expect(found.accessibilityActivate())
+        #expect(found.activateHowToFix())
         #expect(opened == [EntitlementNotice.guideURL(in: InfoSheet.projectURL)])
         let setUp = try #require(button(labelled: "Set up virtual machine", in: controller.view))
         #expect(!setUp.accessibilityTraits.contains(.notEnabled), "setting up stays possible")
@@ -182,7 +218,8 @@ struct EntitlementNoticeScreenTests {
         let setUp = await eventually { button(labelled: "Set up virtual machine", in: controller.view) }
         try #require(setUp != nil, "Welcome is up: is application accessibility on in this Simulator?")
         try await Task.sleep(for: .milliseconds(500))
-        #expect(element(containing: "How to fix", in: controller.view) == nil)
+        #expect(!offersHowToFix(in: controller.view))
+        #expect(element(containing: "Installed without", in: controller.view) == nil)
     }
 
     /// A place shorter than the card (Welcome on the cover of a folding phone)
@@ -216,7 +253,7 @@ struct EntitlementNoticeScreenTests {
         lease.window.rootViewController = controller
         controller.view.layoutIfNeeded()
         try await Task.sleep(for: .milliseconds(500))
-        #expect(element(containing: "How to fix", in: controller.view) == nil)
+        #expect(!offersHowToFix(in: controller.view))
         #expect(element(containing: "Installed without", in: controller.view) == nil)
     }
 }
