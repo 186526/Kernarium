@@ -19,6 +19,8 @@ final class BridgeRig {
     let clock = RigClock()
     let posts = RigPosts()
     let radio: ScriptedRadio
+    /// The radio gate between the bridge and the radio, in a rig made with `gated`.
+    let gate: BluetoothRadioGate?
     let bridge: BluetoothBridge
     let controller: HciController
     static let salt = [UInt8](repeating: 0x5a, count: 32)
@@ -44,18 +46,32 @@ final class BridgeRig {
 
     /// `radioPower` is what the radio reported before the guest's stream opened (the rig's radio says `on` at
     /// once); `unknown` is a radio that has not reported, and says `radioOnNeed` when the bridge says it is needed.
-    init(open: Bool = true, radioPower: RadioPower = .on, radioOnNeed: RadioPower? = nil) {
+    init(
+        open: Bool = true, radioPower: RadioPower = .on, radioOnNeed: RadioPower? = nil, gated: Bool = false,
+        whileFront: ((() -> Void) -> Bool)? = nil
+    ) {
         let clock = self.clock
         let posts = self.posts
         radio = ScriptedRadio(clock: { clock.now })
         radio.powerOnNeed = radioOnNeed
+        let admit: (() -> Void) -> Bool = whileFront ?? { call in
+            call()
+            return true
+        }
+        gate = gated ? BluetoothRadioGate(radio: radio, clock: { clock.now }, whileFront: admit) : nil
         bridge = BluetoothBridge(
-            radio: radio, salt: BridgeRig.salt, clock: { clock.now }, post: { work in posts.items.append(work) })
+            radio: gate ?? radio, salt: BridgeRig.salt, clock: { clock.now }, post: { work in posts.items.append(work) })
         controller = HciController(
             address: BridgeRig.localAddress, link: bridge, clock: { clock.now }, random: { Array(repeating: 7, count: $0) })
         bridge.events = controller
-        radio.events = bridge
-        if radioPower != .unknown { bridge.radioPower(radioPower) }
+        if let gate {
+            gate.attach(bridge)
+            radio.events = gate
+            if radioPower != .unknown { gate.radioPower(radioPower) }
+        } else {
+            radio.events = bridge
+            if radioPower != .unknown { bridge.radioPower(radioPower) }
+        }
         controller.onClose = { [unowned self] in closes.append($0) }
         if open {
             controller.streamOpened()
@@ -104,6 +120,7 @@ final class BridgeRig {
                 moved = true
                 posts.items.removeFirst()()
             }
+            gate?.tick()
             controller.tick()
             bridge.tick()
             if readOutput, drain() { moved = true }

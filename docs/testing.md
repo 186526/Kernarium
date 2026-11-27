@@ -417,7 +417,22 @@ trap paths, which run as exit tests (`BluetoothBridgeTrapTests`) under a guard
 (`ExitTestGuardTests`: an exit-test child that fell through to a normal run
 ends, and the suite refuses to run while an environment variable named `S`,
 `SW`, `SWT` or `SWT_...` is set, which this Xcode's Swift Testing takes for
-its own); the session record's stall, network, storage and camera slots (a camera's mounting and
+its own); the Bluetooth radio's decisions without Core Bluetooth (which operation
+a callback answers, what holds a connect back, what an id names and where a
+discovery stands: `BluetoothRadioAttributionTests`,
+`BluetoothRadioAttributesTests`, `BluetoothRadioDeliveryTests`: what the radio says
+and when, one item at a time from a posted pass; the peripherals it keeps and the
+late answer of an abandoned discovery call: `BluetoothPeripheralTableTests`,
+`BluetoothDiscoveryLedgerTests`; which object's callback a connection belongs to:
+`BluetoothRadioCallbackTests`; what the guest sees around a link's end, at every
+position of the radio's passes: `BluetoothRadioBoundaryTests`), the away rule and the gate
+(`BluetoothSessionPolicyTests`), the controller's identity, whether the start
+used its files, and the start rule (`BluetoothControllerIdentityTests`), the session's connect loop, backoff, away
+rule, third-violation stop and snapshot over a socketpair guest and a scripted
+radio on a fake clock (`BluetoothSessionTests`), how snapshots and opens are
+coalesced and what the radio keeps of what a remote device lists
+(`BluetoothSnapshotMailboxTests`, `BluetoothBoundedSmallestTests`), and the bug
+report's golden text (`BluetoothReportTests`); the session record's stall, network, storage and camera slots (a camera's mounting and
 connection lines and its failed stills) against the golden slots there, which
 `runtime-stall-record` and `runtime-session-record` check the runtime's writers
 against, and that the record quotes no identity value (`runtime-session-record`);
@@ -535,7 +550,23 @@ Camera is off, drawn in a window) play iOS's
 permission with a fake and open no camera;
 the Simulator has no camera and `simctl privacy` cannot grant or revoke one, so
 the denied, restricted and absent states are shown by the preview
-(`-systemCamera` asks the Simulator's own permission).
+(`-systemCamera` asks the Simulator's own permission). The Bluetooth setting's
+hosted tests (`BluetoothFlowTests`, `BluetoothWordsTests` and
+`BluetoothOfferTests` of `AndariumTests`, `BluetoothRowAccessibilityTests` for
+the row's order, label and hints in the accessibility tree, and in Debug
+`BluetoothSystemSourceTests`) play iOS's permission with a fake, check each
+word in every language (`LocalizationTests`, which also holds the prompt's
+text), and never make a Bluetooth manager: the
+Simulator's source answers `unavailable` for the access and for a question, so
+iOS's own prompt is seen on a device. `BluetoothSwitchTests` and
+`SendFeedbackBluetoothTests` (`andarium-core`) hold the saved choice, the
+access and the feedback line; `BluetoothRowUITests` of `AndariumPreviewUITests`
+show each state of the row and its alerts, and the accessibility audit covers the
+`home-bluetooth-*` screens. `BluetoothMarkTests` draws the row's tile and
+finds the mark in it, and `SymbolNamesTests` (`andarium-core`) reads the
+sources and finds no Bluetooth SF Symbol named. `OptionRowNoteTests` holds that a row's note is
+never cut to two lines, and `LineBreaksTests` reads the String Catalogs, so a
+quoted name longer than the rule keeps together fails there.
 
 The notice that Android asked for the location while Location is off is held
 by `LocationNoticeTests` and `LocationReportTests` (`AndariumCoreTests`: when
@@ -645,6 +676,11 @@ page, no close button, Start possible, none in a session or in the Simulator),
 `platform-process-entitlements` the decision over every combination of the
 system's measurements and the signature's keys and the reader of the
 signature's blob.
+`BluetoothHostFeatureTests` hold the boot request's Bluetooth bit (only a run
+that asked for Bluetooth sets it), `BluetoothReportModelTests` the bug report's
+Bluetooth entry on a fake driver, and `BluetoothMappingTests` Core Bluetooth's
+value types against the seam's (the radio's mapping on real values, with no
+radio; compiled in Debug only, the configuration that has `ANDARIUM_BLUETOOTH`).
 `HomeMenuTests` (Home's toolbar menu) exist with Send feedback, and
 `HomePlainInfoTests` (the plain Info button) only without it
 ([Home toolbar menu](../Andarium/README.md#home-toolbar-menu)).
@@ -974,7 +1010,9 @@ feedback's installation picker, in its order), the copy-mode document pickers
 (`andarium-document-pickers`), what any archive of Release must satisfy
 beyond its embedded artifacts (`andarium-release-archive`: the profile link to
 X, the Send feedback receiver, the build host's paths and debug map, test bundles and linked test
-support) and the stand-in
+support, and Bluetooth: the usage keys and a strong or weak CoreBluetooth load
+command in the executable, a framework or a dylib beside the executable, until
+the script's constant says the feature ships) and the stand-in
 debugger that serves the JIT's request for executable memory on a device
 (`andarium-ios-jit-debugger`). The JIT's region route has host tests that run
 on macOS (`arm64-jit-debugger-region`, `arm64-jit-debugger-request` for a

@@ -315,6 +315,50 @@ struct BluetoothBridgeDatabaseChangeTests {
         for index in [0, 29, 30, 39] { #expect(cccd(rig, link, UInt16(0x0d + 3 * index)) == [0x0b, 1, 0]) }
     }
 
+    @Test func aRediscoveryThatWaitsBehindTheReadInServiceIsAskedWhenThatReadAnswers() {
+        let rig = BridgeRig()
+        let peripheral = ScriptedPeripheral(
+            key: BridgeRig.key(26), name: "Behind",
+            services: [.init(uuid: BluetoothUUID(short: 0x1234), characteristics: characteristics(1, base: 0x3000, properties: 0x12))])
+        let link = rig.link(peripheral)
+        _ = rig.request(link.handle, [0x04, 0x01, 0x00, 0x01, 0x00])
+        // Thirty-one reads are each retired by a change of the database: the radio holds their answers, and each holds
+        // its place among the link's radio operations until it answers.
+        let places = BluetoothLimits.radioOperationsPerLink - 1
+        for _ in 0..<places {
+            rig.radio.latency = 600 * second
+            rig.sendPDU(link.handle, channel: L2capChannel.att, [0x0a, 0x0c, 0x00])
+            rig.radio.latency = 0
+            rig.radio.changeDatabase(peripheral.key) { _ in }
+            rig.settle()
+            #expect(rig.take(link.handle) == [[0x01, 0x0a, 0x0c, 0x00, 0x0e]])
+        }
+        #expect(rig.radio.operationsOut == places)
+        // The guest reads again, and the radio takes five seconds to answer: the read in service is the thirty-second.
+        rig.radio.latency = 5 * second
+        rig.sendPDU(link.handle, channel: L2capChannel.att, [0x0a, 0x0c, 0x00])
+        #expect(rig.radio.operationsOut == BluetoothLimits.radioOperationsPerLink)
+        // The database changes: no place is free for the rediscovery, so it waits.
+        rig.radio.latency = 0
+        rig.radio.clearCalls()
+        rig.radio.changeDatabase(peripheral.key) { _ in }
+        rig.advance(milliseconds: 1_000)
+        #expect(discoveries(rig, peripheral.key) == 0)
+        // The read answers, with no subscription change and no retired answer (those come in ten minutes): its place is
+        // free, and the rediscovery is asked.
+        rig.advance(milliseconds: 4_100)
+        #expect(rig.take(link.handle).first?.first == 0x0b)
+        #expect(discoveries(rig, peripheral.key) == 1)
+        #expect(rig.radio.peakOperationsOut <= BluetoothLimits.radioOperationsPerLink)
+        // Its answer rebuilds the table, and the guest's next request is served.
+        rig.advance(milliseconds: 1_000)
+        #expect(rig.request(link.handle, [0x0a, 0x0c, 0x00])?.first == 0x0b)
+        rig.radio.latency = 0
+        rig.advance(milliseconds: 700_000)
+        #expect(rig.radio.operationsOut == 0)
+        #expect(rig.bridge.linkCount == 1)
+    }
+
     @Test func theLateErrorOfARetiredRestoreDoesNotEndTheLinkOfTheTableThatStands() {
         let rig = BridgeRig()
         let peripheral = ScriptedPeripheral(
