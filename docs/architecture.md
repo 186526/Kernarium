@@ -822,6 +822,18 @@ TLB and `StaticGuestMemory::fetch`.
 - Units: each library is a self-contained unit of the framework. Branches
   between libraries mapped in one address space stay in rewritten code when
   the target page is verified (below); any other target leaves to the engine.
+  The host resolves such a branch in the executor's cross table, which holds
+  the instances of the entered address space (128 at most, sorted by address;
+  one more is the engine's): a guess per 256 KiB of address names the entry
+  that last answered there, and a binary search over the table answers when
+  the guess is wrong. Every guess is checked against its entry, and a table
+  whose ranges overlap or are empty is scanned in order, so the answer is the
+  first entry of the table that holds the address whatever the guess was. The
+  table belongs to one executor, and one thread at a time uses that
+  executor and so rebuilds and reads the table; a pool's release and claim
+  order the hand-over to another thread. The generated code reads only its
+  first members and the answered entry's bias and page states
+  (`tools/aot/rewrite.py`).
 - Binding: the framework stores the SHA-256 of every guest page it stands
   for, whole and untruncated. A mapped text page authorizes native execution
   only after its own SHA-256 equals the stored one, made at the first entry

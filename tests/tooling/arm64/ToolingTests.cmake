@@ -87,6 +87,16 @@ uml_add_tooling_test(
     TIMEOUT 300)
 set_tests_properties(arm64-aot-register-fields PROPERTIES SKIP_RETURN_CODE 77)
 
+# The cross table's offsets in the header (the compiler holds them to the real
+# layout) against the displacements the rewriter's emitted code loads its
+# members and the answered entry from.
+uml_add_tooling_test(
+    NAME arm64-aot-cross-table-layout
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/arm64/test_aot_cross_table_layout.py
+    LABELS cpu
+    TIMEOUT 60)
+
 # The product compilation of the AOT runtime holds none of the counters,
 # report or test switches that a diagnostics build composes in separately.
 if(TARGET uml_arm64_aot_runtime)
