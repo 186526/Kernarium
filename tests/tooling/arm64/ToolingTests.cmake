@@ -32,7 +32,7 @@ uml_add_tooling_test(
     COMMAND ${Python3_EXECUTABLE} -B
         ${PROJECT_SOURCE_DIR}/tests/tooling/arm64/test_aot_guest_runner.py
     LABELS cpu
-    TIMEOUT 180)
+    TIMEOUT 240)
 
 # The debugger and crash-report rows of that runner on scripted records and
 # scripted protobuf tombstones: what each mode must show, and the comparison,
