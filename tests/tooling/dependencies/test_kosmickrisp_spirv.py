@@ -6,6 +6,7 @@ from __future__ import annotations
 __import__("sys").dont_write_bytecode = True
 
 import base64
+import hashlib
 import importlib.util
 from pathlib import Path
 import shutil
@@ -45,6 +46,19 @@ def spirv_module(entry_points: list[str]) -> bytes:
     return struct.pack(f"<{len(words)}I", *words)
 
 
+def literal_lines(payload: bytes) -> list[str]:
+    """Encode PAYLOAD as the lines of a 'GIT binary patch' literal."""
+    packed = zlib.compress(payload)
+    lines = [f"literal {len(payload)}"]
+    for offset in range(0, len(packed), 52):
+        chunk = packed[offset : offset + 52]
+        length = chr(ord("A") + len(chunk) - 1) if len(chunk) <= 26 else chr(
+            ord("a") + len(chunk) - 27)
+        chunk += b"\0" * (-len(chunk) % 4)
+        lines.append(length + base64.b85encode(chunk).decode())
+    return lines
+
+
 def instruction(opcode: int, *operands: int) -> list[int]:
     return [(len(operands) + 1) << 16 | opcode, *operands]
 
@@ -56,12 +70,17 @@ def name_operands(target: int, text: str) -> list[int]:
 
 
 def division_module(*, dividend: int, divisor_is_constant: bool,
-                    width: int = 32) -> bytes:
+                    width: int = 32, entry_points: list[str] = ()) -> bytes:
     """A module with one function named poly_u32_checked_mul that holds one
     OpUDiv of a constant of the given value by a constant or by a value the
-    compiler does not know (a function parameter)."""
+    compiler does not know (a function parameter), and the given entry
+    points."""
     type_id, constant, divisor, function, result, parameter = 1, 2, 3, 4, 5, 6
     words = [generator.SPIRV_MAGIC, 0x00010400, 0, 8, 0]
+    for index, name in enumerate(entry_points):
+        # Entry point ids stay clear of the ids the division uses.
+        words += instruction(generator.OP_ENTRY_POINT, 6, 100 + index,
+                             *name_operands(0, name)[1:])
     words += instruction(generator.OP_TYPE_INT, type_id, width, 0)
     words += instruction(generator.OP_CONSTANT, type_id, constant, dividend)
     words += instruction(generator.OP_CONSTANT, type_id, divisor, 4)
@@ -111,6 +130,36 @@ class Fixture:
             if fields[0] == kind and fields[2] == name:
                 return line + "\n"
         raise AssertionError(f"record has no {kind} row for {name}")
+
+    def embed_libkk(self, blob: bytes) -> None:
+        """Make BLOB the libkk.spv the embed topic carries, with the patch's
+        index line and the record's blob and SHA-256 rows to match, so that
+        only what the blob holds can make the check refuse it."""
+        path = "src/kosmickrisp/libkk/libkk.spv"
+        patch = self.root / ("dependencies/patches/mesa/"
+                             "kosmickrisp-embed-LLVM-free-build-shaders.patch")
+        lines = patch.read_text(encoding="utf-8").split("\n")
+        header = lines.index(f"diff --git a/{path} b/{path}")
+        index = next(i for i in range(header, len(lines))
+                     if lines[i].startswith("index "))
+        start = next(i for i in range(index, len(lines))
+                     if lines[i].startswith("literal "))
+        end = start
+        while lines[end]:
+            end += 1
+        lines[index] = f"index {'0' * 40}..{generator.git_blob_id(blob)}"
+        lines[start:end] = literal_lines(blob)
+        patch.write_text("\n".join(lines), encoding="utf-8")
+        for kind, value in (("blob", generator.git_blob_id(blob)),
+                            ("sha256", hashlib.sha256(blob).hexdigest())):
+            row = self.record_row(kind, path)
+            old = row.split("\t")[3].strip()
+            self.edit("dependencies/kosmickrisp-spirv/record.tsv", row,
+                      row.replace(old, value))
+
+    def kernels(self) -> list[str]:
+        return [line.split("\t")[2] for line in self.record.read_text().splitlines()
+                if line.startswith("kernel\tlibkk\t")]
 
     def last_writer(self, path: str) -> tuple[str, str]:
         """Return (patch path, index line) of the last topic writing PATH."""
@@ -186,6 +235,30 @@ class KosmicKrispSpirvGuardTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("libkk.spv", result.stderr)
 
+    def test_blob_that_divides_the_maximum_is_rejected(self) -> None:
+        # The check reads the blobs the series embeds, so this goes through
+        # check() itself and not only through the scanner: the blob is whole
+        # and recorded, and the one thing wrong with it is the division.
+        self.fixture.embed_libkk(division_module(
+            dividend=0xFFFFFFFF, divisor_is_constant=False,
+            entry_points=self.fixture.kernels()))
+        result = self.fixture.check()
+        self.assertNotEqual(result.returncode, 0, "a dividing blob was accepted")
+        self.assertIn("poly_u32_checked_mul divides the 32-bit maximum by a "
+                      "run-time value 1 time", result.stderr)
+        problems = [line for line in result.stderr.splitlines()
+                    if line.startswith("  ")]
+        self.assertEqual(len(problems), 1, result.stderr)
+
+    def test_blob_that_divides_by_a_constant_is_accepted(self) -> None:
+        # The same blob with a divisor the compiler folds passes, which shows
+        # the fixture is consistent and the division is what is refused.
+        self.fixture.embed_libkk(division_module(
+            dividend=0xFFFFFFFF, divisor_is_constant=True,
+            entry_points=self.fixture.kernels()))
+        result = self.fixture.check()
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_toolchain_change_requires_regeneration(self) -> None:
         self.fixture.edit("dependencies/kosmickrisp-spirv/toolchain.tsv",
                           "\t19.1.6-1\t", "\t19.1.7-1\t")
@@ -242,15 +315,8 @@ class KosmicKrispSpirvParserTest(unittest.TestCase):
 
     def test_binary_literal_round_trips(self) -> None:
         payload = bytes(range(256)) * 3
-        packed = zlib.compress(payload)
-        lines = [f"literal {len(payload)}"]
-        for offset in range(0, len(packed), 52):
-            chunk = packed[offset : offset + 52]
-            length = chr(ord("A") + len(chunk) - 1) if len(chunk) <= 26 else chr(
-                ord("a") + len(chunk) - 27)
-            chunk += b"\0" * (-len(chunk) % 4)
-            lines.append(length + base64.b85encode(chunk).decode())
-        self.assertEqual(generator.decode_literal(lines, "fixture"), payload)
+        self.assertEqual(
+            generator.decode_literal(literal_lines(payload), "fixture"), payload)
 
     def test_depfile_rejects_foreign_absolute_inputs(self) -> None:
         with tempfile.TemporaryDirectory() as scratch:
