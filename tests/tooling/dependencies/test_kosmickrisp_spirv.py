@@ -45,6 +45,34 @@ def spirv_module(entry_points: list[str]) -> bytes:
     return struct.pack(f"<{len(words)}I", *words)
 
 
+def instruction(opcode: int, *operands: int) -> list[int]:
+    return [(len(operands) + 1) << 16 | opcode, *operands]
+
+
+def name_operands(target: int, text: str) -> list[int]:
+    raw = text.encode() + b"\0"
+    raw += b"\0" * (-len(raw) % 4)
+    return [target, *struct.unpack(f"<{len(raw) // 4}I", raw)]
+
+
+def division_module(*, dividend: int, divisor_is_constant: bool,
+                    width: int = 32) -> bytes:
+    """A module with one function named poly_u32_checked_mul that holds one
+    OpUDiv of a constant of the given value by a constant or by a value the
+    compiler does not know (a function parameter)."""
+    type_id, constant, divisor, function, result, parameter = 1, 2, 3, 4, 5, 6
+    words = [generator.SPIRV_MAGIC, 0x00010400, 0, 8, 0]
+    words += instruction(generator.OP_TYPE_INT, type_id, width, 0)
+    words += instruction(generator.OP_CONSTANT, type_id, constant, dividend)
+    words += instruction(generator.OP_CONSTANT, type_id, divisor, 4)
+    words += instruction(generator.OP_NAME, *name_operands(function,
+                                                           "poly_u32_checked_mul"))
+    words += instruction(generator.OP_FUNCTION, type_id, function, 0, 7)
+    words += instruction(generator.OP_UDIV, type_id, result, constant,
+                         divisor if divisor_is_constant else parameter)
+    return struct.pack(f"<{len(words)}I", *words)
+
+
 class Fixture:
     def __init__(self, scratch: Path) -> None:
         self.root = scratch / "root"
@@ -189,6 +217,21 @@ class KosmicKrispSpirvParserTest(unittest.TestCase):
                          ["libkk_one", "libkk_two"])
         with self.assertRaises(generator.SpirvError):
             generator.entry_points(module[:-4], "truncated")
+
+    def test_a_division_of_the_maximum_by_a_run_time_value_is_found(self) -> None:
+        module = division_module(dividend=0xFFFFFFFF, divisor_is_constant=False)
+        self.assertEqual(generator.max_divisions(module, "fixture"),
+                         {"poly_u32_checked_mul": 1})
+
+    def test_other_divisions_are_not_the_overflow_test(self) -> None:
+        # A constant divisor folds; another dividend, or another width, is
+        # not the test of a 32-bit product.
+        for module in (
+            division_module(dividend=0xFFFFFFFF, divisor_is_constant=True),
+            division_module(dividend=0xFFFFFFFE, divisor_is_constant=False),
+            division_module(dividend=0xFFFFFFFF, divisor_is_constant=False, width=16),
+        ):
+            self.assertEqual(generator.max_divisions(module, "fixture"), {})
 
     def test_every_kernel_macro_is_recognised(self) -> None:
         text = ("KERNEL(1)\nlibkk_a(uint x)\n{}\n"
