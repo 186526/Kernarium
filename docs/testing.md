@@ -314,7 +314,27 @@ fakes, so no device is needed. A device run keeps the phone's haptics off
 `run_ios_device_android.py`, `ipad-automation.py launch` and `activate` (which
 refuses to start a stopped Andarium without it) and `ios_jit_debugger.py`,
 leaves the switch to the person. Kernarium plays no haptics. A device run
-starts with at least five free slots of JetsamEvent reports and of each tested
+that asks for the translated libraries (`--setting ANDARIUM_AOT=1`) fails as
+soon as the guest has booted when the emulator's line about the component
+(`Darwin AOT:`) says it was not entered, and again at the end, over the console
+the run captured itself: every start of the run (each announced restart, and
+each kernel banner after the boot the run waited for, is one) needs a whole line
+of its own that says it was entered, a line cut off fails, and so does a console
+that was truncated, replaced, appended to or rewritten (bytes already read
+included) since the boot check; a restart the runtime held ("the restarted
+guest waits" with no "may boot" after it) and the run ended while held was
+cancelled before the guest entered and needs none; only a whole line counts, so
+a guest line that carries the words does not.
+Every summary records whether it was (`aot`); `run_aot_guest.py` holds its
+component arm to the same lines, judged after the residency is sampled and the
+launcher has ended, and `tests/perf/android_launch_suite.py` (which judges a
+private capture of its launcher's output, copied to `--console` without ever
+blocking, for at most a few seconds at the end, and never the file at that path)
+records the state in its output and fails a run that asked
+(`--env DARWIN_UML_AOT=1`; nothing stated only records) and did not enter, or
+whose console file is removed, replaced, cut, cannot be written or did not take
+all of the capture. A
+device run starts with at least five free slots of JetsamEvent reports and of each tested
 process's crash reports, since iOS drops the next report once a kind is full:
 otherwise the
 [preflight](../tests/integration/support/ios_device_reports.py) copies the
@@ -996,6 +1016,20 @@ log, so both belong on a volume with ownership enabled, and `--launchd-log`
 names the log); `stop --force` ends the watch before the host. The printed job
 asks for interactive scheduling, and a running watch holds an idle-sleep
 assertion (never a display one) and logs any turn of its loop that starts late.
+The watch stamps its record every few seconds: `status` shows `stuck` for a
+running watch whose stamp is more than two minutes old, and a command then goes
+to the host without waiting for it. A watchdog thread of the watch, started
+before it opens its lock, dumps the stacks of all threads to its log and starts
+the same watch again (it adopts the host that serves) when the loop, or the
+start, does not turn for ten minutes, and gives up with status 9 after three
+starts in an hour; SIGUSR1 dumps the stacks of a running watch; `status` lists
+a watch process that holds no lock a minute after it started (`starting`). The
+stamps are judged on the monotonic clock (a sleep of the Mac is not a stuck
+watch), the watchdog's own steps cannot be held by a stalled log, and a watch
+told to end leaves within a bound that the job's `ExitTimeOut` and `stop
+--force` wait for. `status` says `serving` by the heartbeat and shows the age of
+the last command the host answered (`last_answer_age_s`); a host that hangs
+while it beats is found by commands that time out.
 The `kernarium-ipad-automation-watch` and
 `kernarium-ipad-automation-watch-process` tooling tests, each registered as
 shards that run side by side (`-shard1` and on), run the real script against
@@ -1102,12 +1136,20 @@ blocker in every one of them.
   component and no tables; a restart in the process decides again, so a
   release the blob no longer fits runs on the engine; a session that ran
   without the component keeps it off until it ends, and the next session, in
-  the same process, chooses afresh, for the release it states), each case in a
+  the same process, chooses afresh, for the release it states), and each
+  start's one line says which it was and why (the cases state every reason,
+  the blob that is not valid included), each case in a
   process of its own; `runtime-release-reselects-aot` (a build with the
   component) boots the test kernel, powers it off, releases its guest, and
   checks that the next session can take the component;
   `emulator-options` holds the `--aot=` and `--aot-release=` parsing and
-  `android-release-identity` the launcher's reading of the release identity.
+  `android-release-identity` the launcher's reading of the release identity,
+  which `andarium-release-identity-readers` holds to the Python reader of
+  the staging tools on one table of manifests and the edits of the layout
+  they are read with, the layout file read as strictly by both
+  (`tests/support/android/release_identity_cases.txt`);
+  `runtime-no-component-budget` (a build without the component) holds a
+  refused `on` to its own reason.
   The same differential binary runs against the JIT executor
   (`--executor jit`): `arm64-aot-differential-jit` runs the fixture library
   with every row, `arm64-aot-jit-boundary` the rows of the JIT host (the entry
@@ -1127,7 +1169,7 @@ blocker in every one of them.
   the JIT's alone), and `runtime-unfunded-budget-refuses-aot-on`,
   `runtime-unfunded-budget-is-jit-alone` and
   `runtime-gadgets-take-aot-whatever-the-jit-budget` hold the launch to the
-  same decision.
+  same decision, and the first two its line.
   `aot-archive-switch` (tooling) selects the accepted artifact for each Apple
   product on an installed fixture under both values of the descriptor's
   archive switch, and fails a module whose yes/no predicate is turned round.

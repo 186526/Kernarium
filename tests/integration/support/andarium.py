@@ -8,8 +8,10 @@ builds: ``ANDARIUM_START`` starts the guest without Home, the runtime's own
 ``KERNARIUM_*`` settings size it, and a loopback forward publishes the
 guest's adbd for ``iproxy``. The guest boots the system the application
 carries, and nothing is written into the container. The module also reads
-the console lines a run is judged by: the runtime's result and the thermal
-state at the start and the end.
+the console lines a run is judged by: the runtime's result, the thermal
+state at the start and the end, and whether the ahead-of-time component was
+entered (a run that asks for it with ``ANDARIUM_AOT=1`` and does not get it
+fails, with the reason the emulator gave).
 
 A device run keeps the phone silent: ``settings_for`` states
 ``ANDARIUM_HAPTICS=0``, so the application plays none of the guest's haptics
@@ -26,6 +28,7 @@ from dataclasses import dataclass
 import pathlib
 import re
 
+import aot_start
 import ios_device
 import slot_ports
 
@@ -40,6 +43,11 @@ THERMAL_STATE = re.compile(
     r"state=(nominal|fair|serious|critical) uptime=([0-9]+(?:\.[0-9]+)?)"
 )
 ADB_AUTH_OFF_LINE = "Kernarium: ADB authorization is off for this launch"
+# Home's AOT row for a launch (Andarium/Andarium/Live/LaunchEnvironment.swift):
+# "1" asks for the translated libraries and "0" for none; the launch states the
+# release it boots and the emulator's selection stays `automatic`, which falls
+# back to the engine, with the line aot_start reads, when the blob does not fit it.
+AOT_SETTING = "ANDARIUM_AOT"
 # The application reports losing and regaining focus, which a system alert
 # (iOS asking for local network access) causes until a person answers it.
 APPLICATION_ACTIVE_LINE = "Andarium: application active"
@@ -105,6 +113,31 @@ def require_adb_authorization_off(transcript: str) -> None:
             "installed build is the release runtime, whose first adb "
             "connection waits for a prompt nobody answers"
         )
+
+
+def aot_asked(settings: Mapping[str, str]) -> bool | None:
+    """Whether the launch asks for the translated libraries (True), for none
+    (False) or leaves it to the application's own switch (None)."""
+    return aot_start.asked(settings.get(AOT_SETTING))
+
+
+def aot_record(settings: Mapping[str, str], transcript: str, final: bool = True,
+               booted: str = "") -> dict[str, object]:
+    """What a run asked of the ahead-of-time component and what the console
+    says it got at each start (a restart is another start), so that every
+    result records whether it was entered. `final` is for a console that will
+    not grow: every start it shows then needs its own complete line. `booted`
+    is the console as the run read it when the guest had booted: a boot after
+    it is another start."""
+    return aot_start.record(aot_asked(settings), transcript, final, booted)
+
+
+def aot_problem(record: Mapping[str, object]) -> str | None:
+    """The message of a run that asked for the translated libraries and did
+    not enter them at every start: it measures nothing of what it asked to
+    measure, so it fails. A run that asked for none, or left it to the
+    application, is not judged by the line."""
+    return aot_start.problem(record, f"{AOT_SETTING}=1")
 
 
 def host_port_from_slot(environment: Mapping[str, str]) -> int:
