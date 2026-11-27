@@ -1963,7 +1963,7 @@ struct StikDebugCallModelTests {
         var rigged: Rig? = rig()
         let pacer = rigged!.pacer
         pacer.holds = true
-        weak var weakModel = rigged!.model
+        weak let weakModel = rigged!.model
         rigged!.model.turnOnJit()
         await until { pacer.sleepers == 1 }
         rigged = nil
