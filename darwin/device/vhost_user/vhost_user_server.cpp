@@ -2481,14 +2481,8 @@ void VhostUserServer::serveConnection(
                 }
                 if (events == 0)
                     continue;
+                /* Output, or a peer that closed, which the write reports. */
                 flushNotification(index);
-                /* A descriptor that reports an error and still takes no
-                 * write would be polled again at once. */
-                if (queues_[index].notificationPending &&
-                    (events & (POLLERR | POLLHUP)) != 0) {
-                    throw std::runtime_error(
-                        "vhost-user call descriptor failed");
-                }
             }
             for (std::uint32_t index = 0; index < queues_.size(); ++index) {
                 const auto events = descriptors[index + 1U].revents;
