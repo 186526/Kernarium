@@ -621,6 +621,78 @@ class BluetoothArchive(Libraries):
             self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
 
+class TwoLevelImports(Libraries):
+    """An embedded binary binds every import to the library that exports it: one linked in the flat
+    namespace, or one with an import bound by dynamic lookup, makes dyld search every loaded image for
+    its imports at the start of the application."""
+
+    IMPORTS_LIBSYSTEM = "#include <unistd.h>\nint fixture(void) { return (int)getpid(); }\n"
+    IMPORTS_NOTHING_THAT_EXISTS = "int uml_unresolved_import(void);\nint fixture(void) { return uml_unresolved_import(); }\n"
+    IMPORTS_WEAKLY = (
+        "extern int uml_unresolved_weak_import(void) __attribute__((weak));\n"
+        "int fixture(void) { return uml_unresolved_weak_import ? uml_unresolved_weak_import() : 0; }\n")
+    FLAT = "is linked in the flat namespace (no MH_TWOLEVEL)"
+
+    @classmethod
+    def two_level(cls) -> Path:
+        return cls.build("two-level", cls.IMPORTS_LIBSYSTEM)
+
+    @classmethod
+    def flat(cls) -> Path:
+        return cls.build("flat", cls.IMPORTS_LIBSYSTEM, "-Wl,-flat_namespace", "-Wl,-undefined,suppress")
+
+    @classmethod
+    def looked_up(cls) -> Path:
+        return cls.build("looked-up", cls.IMPORTS_NOTHING_THAT_EXISTS, "-Wl,-undefined,dynamic_lookup")
+
+    @classmethod
+    def looked_up_weakly(cls) -> Path:
+        return cls.build("looked-up-weakly", cls.IMPORTS_WEAKLY, "-Wl,-undefined,dynamic_lookup")
+
+    @staticmethod
+    def listing(*command: str) -> str:
+        return subprocess.run(["xcrun", *command], check=True, stdin=subprocess.DEVNULL, capture_output=True,
+                              text=True, timeout=120).stdout
+
+    def test_the_fixtures_are_what_they_claim_to_be(self) -> None:
+        self.assertRegex(self.listing("otool", "-hv", str(self.two_level())), r"\bTWOLEVEL\b")
+        self.assertNotRegex(self.listing("otool", "-hv", str(self.flat())), r"\bTWOLEVEL\b")
+        self.assertRegex(self.listing("otool", "-hv", str(self.looked_up())), r"\bTWOLEVEL\b")
+        self.assertIn("(dynamically looked up)", self.listing("nm", "-m", "-u", str(self.looked_up())))
+        self.assertIn("(from libSystem)", self.listing("nm", "-m", "-u", str(self.two_level())))
+
+    def test_a_two_level_binary_passes_as_the_executable_and_as_a_framework(self) -> None:
+        self.passes(self.bundle(self.two_level()))
+        self.passes(self.bundle(self.build("clean", CLEAN), framework=self.two_level()))
+
+    def test_a_binary_linked_in_the_flat_namespace_is_refused_in_the_executable_and_in_a_framework(self) -> None:
+        self.refuses(self.bundle(self.flat()), f"Andarium: {self.FLAT}")
+        self.refuses(self.bundle(self.build("clean", CLEAN), framework=self.flat()),
+                     f"Runtime.framework/Runtime: {self.FLAT}")
+
+    def test_an_import_bound_by_dynamic_lookup_is_refused_by_name_in_the_executable_and_in_a_framework(self) -> None:
+        self.refuses(self.bundle(self.looked_up()), "Andarium: binds 1 imports by dynamic lookup, first: _uml_unresolved_import")
+        self.refuses(self.bundle(self.build("clean", CLEAN), framework=self.looked_up()),
+                     "Runtime.framework/Runtime: binds 1 imports by dynamic lookup, first: _uml_unresolved_import")
+
+    def test_a_weak_import_bound_by_dynamic_lookup_is_refused_too(self) -> None:
+        self.assertIn("weak", self.listing("nm", "-m", "-u", str(self.looked_up_weakly())))
+        self.refuses(self.bundle(self.looked_up_weakly()),
+                     "Andarium: binds 1 imports by dynamic lookup, first: _uml_unresolved_weak_import")
+
+    def test_a_dylib_beside_the_executable_is_read_too(self) -> None:
+        # A debug build of the application keeps its code in Andarium.debug.dylib.
+        for name, library, expect in (("flat", self.flat(), self.FLAT),
+                                      ("looked up", self.looked_up(), "binds 1 imports by dynamic lookup")):
+            with self.subTest(name):
+                app = self.bundle(self.build("clean", CLEAN))
+                shutil.copyfile(library, app / "Andarium.debug.dylib")
+                self.refuses(app, f"Andarium.debug.dylib: {expect}")
+        app = self.bundle(self.build("clean", CLEAN))
+        shutil.copyfile(self.two_level(), app / "Andarium.debug.dylib")
+        self.passes(app)
+
+
 class UniversalBinaries(Libraries):
     """A universal binary is read one architecture at a time, in either layout, and what the check
     cannot read is refused by name."""
