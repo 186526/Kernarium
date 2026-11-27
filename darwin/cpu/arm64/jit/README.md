@@ -227,7 +227,8 @@ cmake --workflow --preset check-unit
 ```
 
 The JIT's tests run on macOS, which also runs the iOS region route on a host
-variant of the owner (`arm64-jit-debugger-region`, `arm64-jit-memory-preparation`):
+variant of the owner (`arm64-jit-debugger-region`, `arm64-jit-debugger-footprint`,
+`arm64-jit-memory-preparation`):
 `ctest -R '^arm64-jit-'` (the AArch32 ones
 are `arm64-jit-a32-*` and `arm64-jit-executor-paths`). Instruction coverage is
 in [`docs/a64-instruction-coverage.md`](../../../../docs/a64-instruction-coverage.md)

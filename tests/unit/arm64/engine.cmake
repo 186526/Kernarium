@@ -261,6 +261,21 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
         WITHOUT_HARNESS
         OBJECTS $<TARGET_OBJECTS:uml_cpu_executable_memory_region_test>
                 $<TARGET_OBJECTS:uml_arm64_jit_arena_region_test>)
+    # What that region costs the process: its entries in the footprint at
+    # preparation and while eight executors fill their arenas (the process
+    # holds the region once), and the kernel that refuses to give the alias's
+    # entries back, or unwires the pages with them (the region works, is
+    # wired, charged twice and says so once).
+    uml_add_arm64_unit_test(jit_debugger_footprint
+        NAME arm64-jit-debugger-footprint WITHOUT_HARNESS
+        OBJECTS $<TARGET_OBJECTS:uml_cpu_executable_memory_region_test>
+                $<TARGET_OBJECTS:uml_arm64_jit_arena_region_test>)
+    uml_add_unit_test(NAME arm64-jit-debugger-footprint-refused
+        COMMAND uml_arm64_jit_debugger_footprint_tests refused)
+    uml_add_unit_test(NAME arm64-jit-debugger-footprint-refused-later
+        COMMAND uml_arm64_jit_debugger_footprint_tests refused-later)
+    uml_add_unit_test(NAME arm64-jit-debugger-footprint-unwired
+        COMMAND uml_arm64_jit_debugger_footprint_tests unwired)
     # The request to the debugger when none serves it: the breakpoint is
     # stepped over, P_TRACED is read right before it, and a trap that is not a
     # request goes on.
