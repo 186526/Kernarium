@@ -276,8 +276,9 @@ constinit Window window;
  * those of a range released. A range is inaccessible during the two calls that
  * do it, so only the thread that owns the range and writes none of it
  * meanwhile may: each arena's range has one writer at a time, and a page it
- * gives back lies behind its write position. A kernel that refuses leaves the
- * region as it was, charged twice.
+ * gives back lies behind its write position. A kernel that refuses, or that
+ * unwires the pages with the entries (the first call is checked and the pages
+ * are wired again), leaves the region charged twice.
  *
  * The debugger reads x0 and x1 as 40 bits, so the region lies below 1 TiB.
  * The process is released from its CS_KILL flag while a debugger is attached
@@ -301,6 +302,7 @@ std::atomic<bool> test_sends_requests{false};
 std::atomic<bool (*)() noexcept> test_traced_probe{nullptr};
 std::atomic<void (*)(void *, std::size_t) noexcept> test_blessing{nullptr};
 std::atomic<bool> test_refuses_retirement{false};
+std::atomic<bool> test_unwires_on_retirement{false};
 #endif
 
 /* How a request to the debugger came back. */
@@ -625,9 +627,23 @@ public:
 		 * refuses leaves the region as it is, charged twice. */
 		switch (drop_entries(writable, size)) {
 		case Retired::done:
+			/* The wire belongs to the mapping on a kernel that keeps it. One
+			 * that dropped it with the entries leaves the pages to be
+			 * reclaimed and their blessing lost: wire them again, entries
+			 * and all, and stop giving entries back. */
+			if (!wired(writable, size)) {
+				stop_retiring("giving the writable mapping's entries back "
+					      "unwired it, so it is wired again and the region is "
+					      "charged twice in the footprint");
+				if (mlock(writable, size) != 0) {
+					note("the region could not be wired again", true);
+					give_back(executable, writable, size);
+					return RegionStatus::failed;
+				}
+			}
 			break;
 		case Retired::refused:
-			stop_retiring();
+			stop_retiring(kept_note);
 			break;
 		case Retired::lost:
 			note("the writable mapping could not be made writable again");
@@ -702,7 +718,7 @@ public:
 		case Retired::done:
 			return;
 		case Retired::refused:
-			stop_retiring();
+			stop_retiring(kept_note);
 			return;
 		case Retired::lost:
 			/* A range no thread can write would fault the next writer, and
@@ -807,13 +823,45 @@ private:
 		return true;
 	}
 
-	/* The kernel refused to drop entries: the region goes on as it is and
-	 * says so once. */
-	void stop_retiring() noexcept
+	static constexpr const char *kept_note =
+		"the kernel keeps the writable mapping's page-table entries, so the "
+		"region is charged twice in the footprint";
+
+	/* Dropping entries does not work here: the region goes on as it is and
+	 * says why once. */
+	void stop_retiring(const char *why) noexcept
 	{
 		if (retiring_.exchange(false))
-			note("the writable mapping keeps its page-table entries, so the "
-			     "region is charged twice in the footprint");
+			note(why);
+	}
+
+	/* Whether every page of the `size` bytes at `start` lies in a mapping that
+	 * holds a wire. */
+	[[nodiscard]] static bool wired(const std::byte *start,
+		std::size_t size) noexcept
+	{
+		auto cursor = reinterpret_cast<vm_address_t>(start);
+		const auto end = cursor + size;
+		natural_t depth = 0;
+		while (cursor < end) {
+			auto address = cursor;
+			vm_size_t length = 0;
+			vm_region_submap_info_data_64_t information{};
+			mach_msg_type_number_t count = VM_REGION_SUBMAP_INFO_COUNT_64;
+			if (vm_region_recurse_64(mach_task_self(), &address, &length,
+				    &depth,
+				    reinterpret_cast<vm_region_recurse_info_t>(&information),
+				    &count) != KERN_SUCCESS)
+				return false;
+			if (information.is_submap) {
+				++depth;
+				continue;
+			}
+			if (address > cursor || information.user_wired_count == 0)
+				return false;
+			cursor = address + length;
+		}
+		return true;
 	}
 
 	/* Makes `size` bytes of the writable mapping inaccessible and writable
@@ -826,6 +874,8 @@ private:
 #if UML_JIT_MEMORY_REGION_TEST
 		if (test_refuses_retirement.load())
 			return Retired::refused;
+		if (test_unwires_on_retirement.load())
+			(void)munlock(alias, size);
 #endif
 		const auto address = reinterpret_cast<vm_address_t>(alias);
 		if (vm_protect(mach_task_self(), address, size, FALSE,
@@ -891,6 +941,11 @@ void set_blessing(void (*bless)(void *, std::size_t) noexcept) noexcept
 void refuse_retirement(bool refuse) noexcept
 {
 	test_refuses_retirement.store(refuse);
+}
+
+void unwire_on_retirement(bool unwire) noexcept
+{
+	test_unwires_on_retirement.store(unwire);
 }
 
 int request(std::uint64_t command) noexcept

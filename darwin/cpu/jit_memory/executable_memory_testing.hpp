@@ -32,6 +32,11 @@ void set_blessing(void (*bless)(void *executable, std::size_t bytes) noexcept)
  * kernel (false). */
 void refuse_retirement(bool refuse) noexcept;
 
+/* Whether the owner's call that gives the writable mapping's page-table
+ * entries back also drops the mapping's wire, as a kernel that unwires an
+ * inaccessible range would. */
+void unwire_on_retirement(bool unwire) noexcept;
+
 /* One request through the production path, with the command in x16: 0
  * answered, 1 no debugger, 2 timed out, 3 unanswered while a debugger is still
  * attached. */

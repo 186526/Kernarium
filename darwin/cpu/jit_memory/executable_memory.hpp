@@ -79,7 +79,7 @@ void invalidate_instruction_cache(void *code, std::size_t size);
  * the range inaccessible and writable again, which takes the alias's entries
  * away and leaves the pages wired. A page written later costs its entry again.
  * It does nothing on macOS, and when the kernel refuses (the region stays as it
- * is and says so once).
+ * is, charged twice, and says so once).
  *
  * The range is inaccessible for the length of the call: the caller must own it
  * and must not write any of its pages, nor may another thread, until the call

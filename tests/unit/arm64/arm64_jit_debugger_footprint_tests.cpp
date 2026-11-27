@@ -33,14 +33,16 @@
  * kernel keeps (TASK_VM_INFO), the wired bytes the way the application counts
  * them, and the protections of both mappings.
  *
- * The program runs one of three scenarios, each in a process of its own because
+ * The program runs one of four scenarios, each in a process of its own because
  * a process prepares one region:
  *   retired        the default: the region costs its size once, at preparation
  *                  and while eight executors fill and reset their arenas;
  *   refused        the kernel refuses to give the alias's entries back: the
  *                  region works, costs twice, and says so once;
  *   refused-later  the kernel refuses after the preparation: the same, from the
- *                  first arena page that would have been given back. */
+ *                  first arena page that would have been given back;
+ *   unwired        the kernel takes the wire with the entries: the owner wires
+ *                  the region again, which costs twice, and says so once. */
 namespace {
 
 namespace jit_memory = ::uml::cpu::jit_memory;
@@ -63,7 +65,7 @@ constexpr std::size_t link_capacity = 8000;
 /* How many times an executor fills its code arena before the measurement. */
 constexpr unsigned fills_per_executor = 12;
 
-enum class Scenario { retired, refused, refused_later };
+enum class Scenario { retired, refused, refused_later, unwired };
 
 [[nodiscard]] std::uint64_t footprint()
 {
@@ -331,6 +333,7 @@ int run(Scenario scenario)
 	measure.base_wired = wired_bytes();
 	hooks::set_blessing(touch_every_page);
 	hooks::refuse_retirement(scenario == Scenario::refused);
+	hooks::unwire_on_retirement(scenario == Scenario::unwired);
 
 	require(jit_memory::prepare_debugger_region(region_bytes) ==
 			jit_memory::RegionStatus::ready,
@@ -347,7 +350,7 @@ int run(Scenario scenario)
 	}
 	const auto prepared = measure.charged();
 	measure.require_wired_and_protected();
-	if (scenario == Scenario::refused) {
+	if (scenario == Scenario::refused || scenario == Scenario::unwired) {
 		/* The double charge this fix removes: the proof that the test sees it. */
 		require(prepared >= region_bytes + region_bytes / 2U,
 			"a refused region is not charged twice: the kernel no longer "
@@ -426,6 +429,7 @@ int run(Scenario scenario)
 		require(lines == 0, "a healthy region wrote a diagnostic");
 		break;
 	case Scenario::refused:
+	case Scenario::unwired:
 		require(steady >= region_bytes + region_bytes / 2U &&
 				released >= region_bytes + region_bytes / 2U,
 			"a refused region lost its charge");
@@ -450,6 +454,8 @@ int main(int argc, char **argv)
 			scenario = Scenario::refused;
 		else if (argc > 1 && std::strcmp(argv[1], "refused-later") == 0)
 			scenario = Scenario::refused_later;
+		else if (argc > 1 && std::strcmp(argv[1], "unwired") == 0)
+			scenario = Scenario::unwired;
 		else if (argc > 1)
 			return std::fprintf(stderr, "unknown scenario %s\n", argv[1]),
 			       EXIT_FAILURE;
