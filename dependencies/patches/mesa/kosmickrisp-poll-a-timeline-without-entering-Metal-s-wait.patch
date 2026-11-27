@@ -60,7 +60,7 @@ index 9796a7cd193ad9483e489864b8313145b5b30736..2b0db853fb91617e3fd57975a3e0e171
         * Periodically observe device loss without changing their deadline. */
        timeout_ms = MIN2(timeout_ms, 100);
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index 18364786043374ea97cad2568fe4e560555a0c9b..1554d630882babce3e5b273a672e66172a3b2136 100644
+index d42aaf0a7ecc9a5fe0190938e1bc8a7708431882..354a5e5aae67a2d6877d9b4f5e0d94cd371280da 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
 @@ -584,6 +584,21 @@ if with_tests

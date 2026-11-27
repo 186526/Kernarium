@@ -161,7 +161,9 @@ regenerates it on an arm64 Debian host with the packages pinned in
 rewrites [`kosmickrisp-spirv/record.tsv`](kosmickrisp-spirv/record.tsv). The
 `dependency-kosmickrisp-spirv` tooling test fails when a topic changes its
 inputs without a regeneration; amend the blobs into the embed topic and
-regenerate the series.
+regenerate the series. It also fails when a blob divides the 32-bit maximum
+by a run-time value (`KK_WORKAROUND_22`): a device kernel tests the overflow
+of a product with the high word instead.
 
 ## Patch maintenance
 
