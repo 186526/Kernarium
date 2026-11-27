@@ -82,11 +82,10 @@ body:
     id: jit
     attributes:
       label: JIT
-      description: On Home, look at the JIT switch under Performance. If it is on but JIT could not be used, the boot screen says Started without JIT. If JIT is on, say how you opened Andarium in the next box.
+      description: On Home, look at the JIT status at the top of Performance. If it says JIT is on, say how you opened Andarium in the next box.
       options:
         - JIT is off
-        - JIT is on, and Android started with it
-        - JIT is on, but the boot screen said Started without JIT
+        - JIT is on
         - I do not know
     validations:
       required: true
@@ -95,7 +94,7 @@ body:
     attributes:
       label: Settings you changed
       description: |
-        Everything that is not at its default. On Home these are the Virtual machine options (CPUs, memory, resolution), Capabilities, Performance (JIT, AOT, 120 Hz) and Root.
+        Everything that is not at its default. On Home these are the Virtual machine options (CPUs, memory, resolution), Capabilities, Performance (AOT, 120 Hz) and Root.
         If JIT is on, say how you opened Andarium, for example StikDebug with the universal script.
         Write "none" if you changed nothing.
     validations:
