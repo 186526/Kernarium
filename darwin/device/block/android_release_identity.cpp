@@ -319,8 +319,15 @@ bool validDigest(std::string_view digest)
  * own `producer.system_disk_sha256` and the layout's system disk digest are
  * one. A directory staged without the rule (an earlier revision's stager
  * recorded the as-built digest with no disk check) has no such record, and
- * its alternate digest is ignored. */
+ * its alternate digest is ignored.
+ *
+ * A staged proof that records a whole-disk digest (the producer's or
+ * staging's) that the layout's contradicts is not the system it was staged
+ * with (guest/ was refreshed with another disk afterwards): it has no
+ * identity, neither the alternate digest nor its own bytes, so no artifact
+ * matches it. Nothing hashes the disk at launch. */
 struct StagedProofDigest {
+	bool contradicted{};
 	bool present{};
 	std::string digest;
 };
@@ -334,17 +341,23 @@ StagedProofDigest stagedProofDigest(std::string_view text, std::string_view id,
 	    !id.starts_with(proofIdPrefix))
 		return {};
 	const auto staging = Scanner{text}.object("proof_staging");
-	const auto producer = Scanner{text}.object("producer");
-	if (!staging || !producer)
+	if (!staging)
 		return {};
+	const auto producer = Scanner{text}.object("producer");
 	const auto stagedDisk = Scanner{*staging}.member("staged_disk_sha256");
-	const auto producerDisk = Scanner{*producer}.member("system_disk_sha256");
-	if (!stagedDisk || *stagedDisk != producerDisk || *stagedDisk != layoutDisk)
+	const auto producerDisk =
+		producer ? Scanner{*producer}.member("system_disk_sha256")
+			 : std::nullopt;
+	if ((stagedDisk && *stagedDisk != layoutDisk) ||
+	    (producerDisk && *producerDisk != layoutDisk))
+		return {true, false, {}};
+	if (!producer || !stagedDisk || *stagedDisk != producerDisk ||
+	    *stagedDisk != layoutDisk)
 		return {};
 	auto digest = Scanner{*staging}.member("original_manifest_sha256");
 	if (!digest)
 		return {};
-	return {true, std::move(*digest)};
+	return {false, true, std::move(*digest)};
 }
 
 } // namespace
@@ -402,7 +415,8 @@ std::optional<ReleaseIdentity> readReleaseIdentity(
 		const auto stated = stagedProofDigest(
 			std::string_view{bytes.data(), bytes.size()}, *id,
 			layout.systemDiskSha256);
-		if (stated.present && !validDigest(stated.digest))
+		if (stated.contradicted ||
+		    (stated.present && !validDigest(stated.digest)))
 			return std::nullopt;
 		const auto &system = layout.systemPartition("system");
 		if (!validDigest(system.sha256))

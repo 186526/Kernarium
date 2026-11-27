@@ -748,7 +748,9 @@ TLB and `StaticGuestMemory::fetch`.
   with that digest beside it (`proof_staging.staged_disk_sha256`), and both
   readers honour it only where that digest, the producer's and the layout's
   are one, so a directory staged without the check is named by its own bytes;
-  the line names both when neither is the blob's), an
+  a staged proof whose recorded disk digest the layout contradicts, because
+  guest/ was refreshed with another disk, has no identity at all and states
+  none; the line names both when neither is the blob's), an
   updated image whose blob is stale, or a launch that states none (a Linux
   guest, a release with no identity, or a boot request with
   `android_aot_disabled`) runs

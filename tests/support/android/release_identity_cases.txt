@@ -428,7 +428,114 @@ end
 
 # A staged proof's as-built digest counts only when staging recorded it by its rule:
 # the staged disk's digest, the producer's own and the layout's are one. A directory
-# staged by an earlier revision's stager has no such record.
+# staged by an earlier revision's stager has no such record. A staged proof that
+# records a whole-disk digest (the producer's or staging's) that the layout's
+# contradicts has no identity at all (its guest directory was refreshed with another
+# disk after staging): neither the alternate digest nor its own bytes name it.
+
+# The eight rows of the review: the stager (the earlier one records no staged disk), a
+# producer commitment present or absent, and the layout's whole-disk digest as staged
+# or as another disk's.
+
+case stager-earlier-commitment-present-layout-matches
+expect unsigned-proof-x1 -
+manifest
+{"producer": {"system_disk_sha256": "@DISK@"}, "acceptance": "unsigned-proof", "release_id": "unsigned-proof-x1", "proof_staging": {"original_manifest_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}
+end
+
+case stager-earlier-commitment-present-layout-differs
+expect none
+replace "sha256": "@DISK@" ==> "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+manifest
+{"producer": {"system_disk_sha256": "@DISK@"}, "acceptance": "unsigned-proof", "release_id": "unsigned-proof-x1", "proof_staging": {"original_manifest_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}
+end
+
+case stager-earlier-commitment-absent-layout-matches
+expect unsigned-proof-x1 -
+manifest
+{"producer": {}, "acceptance": "unsigned-proof", "release_id": "unsigned-proof-x1", "proof_staging": {"original_manifest_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}
+end
+
+case stager-earlier-commitment-absent-layout-differs
+expect unsigned-proof-x1 -
+replace "sha256": "@DISK@" ==> "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+manifest
+{"producer": {}, "acceptance": "unsigned-proof", "release_id": "unsigned-proof-x1", "proof_staging": {"original_manifest_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}
+end
+
+case stager-now-commitment-present-layout-matches
+expect unsigned-proof-x1 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+manifest
+{"producer": {"system_disk_sha256": "@DISK@"}, "acceptance": "unsigned-proof", "release_id": "unsigned-proof-x1", "proof_staging": {"staged_disk_sha256": "@DISK@", "original_manifest_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}
+end
+
+case stager-now-commitment-present-layout-differs
+expect none
+replace "sha256": "@DISK@" ==> "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+manifest
+{"producer": {"system_disk_sha256": "@DISK@"}, "acceptance": "unsigned-proof", "release_id": "unsigned-proof-x1", "proof_staging": {"staged_disk_sha256": "@DISK@", "original_manifest_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}
+end
+
+case stager-now-commitment-absent-layout-matches
+expect unsigned-proof-x1 -
+manifest
+{"acceptance": "unsigned-proof", "release_id": "unsigned-proof-x1", "producer": {}, "proof_staging": {"derived": []}}
+end
+
+case stager-now-commitment-absent-layout-differs
+expect unsigned-proof-x1 -
+replace "sha256": "@DISK@" ==> "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+manifest
+{"acceptance": "unsigned-proof", "release_id": "unsigned-proof-x1", "producer": {}, "proof_staging": {"derived": []}}
+end
+
+# The same, edited after staging (a whitespace edit changes the manifest's own bytes).
+
+case stager-now-commitment-present-layout-differs-edited
+expect none
+replace "sha256": "@DISK@" ==> "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+manifest
+{ "producer" : {"system_disk_sha256" : "@DISK@"} , "acceptance" : "unsigned-proof" , "release_id" : "unsigned-proof-x1" , "proof_staging" : {"staged_disk_sha256" : "@DISK@" , "original_manifest_sha256" : "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"} }
+end
+
+# Either record alone contradicts, and so does an unstaged commitment's partner.
+
+case staged-disk-alone-contradicts-the-layout
+expect none
+replace "sha256": "@DISK@" ==> "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+manifest
+{"acceptance": "unsigned-proof", "release_id": "unsigned-proof-x1", "proof_staging": {"staged_disk_sha256": "@DISK@", "original_manifest_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}
+end
+
+case producer-alone-contradicts-a-staged-proof
+expect none
+replace "sha256": "@DISK@" ==> "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+manifest
+{"producer": {"system_disk_sha256": "@DISK@"}, "acceptance": "unsigned-proof", "release_id": "unsigned-proof-x1", "proof_staging": {"derived": []}}
+end
+
+case producer-commitment-is-no-digest
+expect none
+manifest
+{"producer": {"system_disk_sha256": "xyz"}, "acceptance": "unsigned-proof", "release_id": "unsigned-proof-x1", "proof_staging": {"derived": []}}
+end
+
+# A proof as built (no staging), or a release that is no proof, is named by its own bytes
+# whatever its layout says.
+
+case proof-as-built-with-a-commitment-the-layout-contradicts
+expect unsigned-proof-x1 -
+replace "sha256": "@DISK@" ==> "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+manifest
+{"producer": {"system_disk_sha256": "@DISK@"}, "acceptance": "unsigned-proof", "release_id": "unsigned-proof-x1"}
+end
+
+case accepted-release-with-a-commitment-the-layout-contradicts
+expect r1 -
+replace "sha256": "@DISK@" ==> "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+manifest
+{"release_id": "r1", "producer": {"system_disk_sha256": "@DISK@"}, "proof_staging": {"staged_disk_sha256": "@DISK@"}}
+end
 
 case legacy-statement-without-staged-disk
 expect unsigned-proof-x1 -
@@ -443,19 +550,19 @@ manifest
 end
 
 case staged-disk-differs-from-producer
-expect unsigned-proof-x1 -
+expect none
 manifest
 {"producer": {"system_disk_sha256": "@DISK@"}, "acceptance": "unsigned-proof", "release_id": "unsigned-proof-x1", "proof_staging": {"staged_disk_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "original_manifest_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}
 end
 
 case producer-differs-from-layout
-expect unsigned-proof-x1 -
+expect none
 manifest
 {"producer": {"system_disk_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}, "acceptance": "unsigned-proof", "release_id": "unsigned-proof-x1", "proof_staging": {"staged_disk_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "original_manifest_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}
 end
 
 case layout-differs-from-staged-disk
-expect unsigned-proof-x1 -
+expect none
 replace "sha256": "@DISK@" ==> "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 manifest
 {"producer": {"system_disk_sha256": "@DISK@"}, "acceptance": "unsigned-proof", "release_id": "unsigned-proof-x1", "proof_staging": {"staged_disk_sha256": "@DISK@", "original_manifest_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}
@@ -492,7 +599,7 @@ manifest
 end
 
 case staged-disk-upper-case
-expect unsigned-proof-x1 -
+expect none
 manifest
 {"producer": {"system_disk_sha256": "@DISK@"}, "acceptance": "unsigned-proof", "release_id": "unsigned-proof-x1", "proof_staging": {"staged_disk_sha256": "@DISK_UPPER@", "original_manifest_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}
 end
@@ -739,6 +846,44 @@ end
 case layout-guid-upper-case
 expect none
 replace "unique_guid": "478179da-858a-572c-8130-e31643d17cd4" ==> "unique_guid": "478179DA-858a-572c-8130-e31643d17cd4"
+manifest
+{"release_id": "r-test.1"}
+end
+
+# A GUID is 8-4-4-4-12 lower-case digits with a dash only between the groups: a dash that
+# stands for a digit pair is refused, wherever it stands.
+
+case layout-disk-guid-first-pair-is-dashes
+expect none
+replace "disk_guid": "358779df-968e-55bb-b626-1c9aea73298d" ==> "disk_guid": "--8779df-968e-55bb-b626-1c9aea73298d"
+manifest
+{"release_id": "r-test.1"}
+end
+
+case layout-disk-guid-last-pair-is-dashes
+expect none
+replace "disk_guid": "358779df-968e-55bb-b626-1c9aea73298d" ==> "disk_guid": "358779df-968e-55bb-b626-1c9aea7329--"
+manifest
+{"release_id": "r-test.1"}
+end
+
+case layout-disk-guid-a-middle-pair-is-dashes
+expect none
+replace "disk_guid": "358779df-968e-55bb-b626-1c9aea73298d" ==> "disk_guid": "358779df-968e---bb-b626-1c9aea73298d"
+manifest
+{"release_id": "r-test.1"}
+end
+
+case layout-unique-guid-first-pair-is-dashes
+expect none
+replace "unique_guid": "478179da-858a-572c-8130-e31643d17cd4" ==> "unique_guid": "--8179da-858a-572c-8130-e31643d17cd4"
+manifest
+{"release_id": "r-test.1"}
+end
+
+case layout-data-disk-guid-last-pair-is-dashes
+expect none
+replace "disk_guid": "6917c8fc-d2af-5438-8fec-68f845a8d595" ==> "disk_guid": "6917c8fc-d2af-5438-8fec-68f845a8d5--"
 manifest
 {"release_id": "r-test.1"}
 end

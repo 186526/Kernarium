@@ -1136,14 +1136,13 @@ class AotTests(unittest.TestCase):
         del legacy["proof_staging"]["staged_disk_sha256"]
         broken = json.loads(text)
         broken["proof_staging"]["staged_disk_sha256"] = "dd" * 32
+        broken["producer"]["system_disk_sha256"] = "dd" * 32
         for index, (label, digest, named, content) in enumerate((
                 ("as built", "ab" * 32, ["release_id"], text),
                 ("staged file", own, ["release_id"], text),
                 ("another manifest", "cc" * 32, ["release_id", "release_manifest_sha256"], text),
                 ("as built by the earlier stager", "ab" * 32, ["release_id", "release_manifest_sha256"],
-                 json.dumps(legacy)),
-                ("as built with a staged disk that is not the layout's", "ab" * 32,
-                 ["release_id", "release_manifest_sha256"], json.dumps(broken)))):
+                 json.dumps(legacy)))):
             with self.subTest(label):
                 self.blob = aot_blob(digest, filler=index + 1)
                 self.bound = {"release_id": RELEASE_ID, "release_manifest_sha256": digest,
@@ -1154,6 +1153,15 @@ class AotTests(unittest.TestCase):
                 result = self.run_check()
                 self.fails(result, "was not made from the packaged system",
                            f"{', '.join(named)} differ", "an unsigned proof image")
+        # A staged disk that is not the layout's contradicts it: the proof has no identity at all
+        # (neither digest names it), so the packaged blob cannot be compared with it.
+        self.blob = aot_blob("ab" * 32, filler=9)
+        self.bound = {"release_id": RELEASE_ID, "release_manifest_sha256": "ab" * 32,
+                      "system_partition_sha256": AOT_SYSTEM_SHA256}
+        self.accept("yes")
+        self.package_aot()
+        write(self.fixture.app / "andarium-system", "release-manifest.json", json.dumps(broken))
+        self.fails(self.run_check(), "cannot be compared with the packaged system", "contradicts")
         # The same manifest that does not state it is named by its own bytes alone.
         del manifest["proof_staging"]
         self.blob = aot_blob("ab" * 32)

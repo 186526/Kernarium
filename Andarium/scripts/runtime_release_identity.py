@@ -24,7 +24,9 @@ beside the as-built one. A statement counts when that digest, the proof's own
 chain staging checked; a directory staged without it (by an earlier revision's
 stager, which recorded the as-built digest with no disk check) has none, and
 its alternate digest is ignored: it is restaged, or booted with the artifact
-made from it.
+made from it. A staged proof that records a whole-disk digest (the producer's
+or staging's) that the layout's contradicts, because guest/ was refreshed with
+another disk after staging, has no identity at all: no artifact matches it.
 
 The manifest is read by the same algorithm as the launcher's: a scanner that
 walks the document without decoding it, so a document, key or string that the
@@ -593,16 +595,23 @@ def _staged_as_built(text: str, release_id: str, layout_disk: str) -> str | None
     """The digest of the manifest a staged unsigned proof was staged from, when
     its manifest states one under staging's rule (see the module's text); None
     when it states none or does not state it by that rule. A statement that is
-    no digest is an error."""
+    no digest is an error, and so is a staged proof that records a whole-disk
+    digest (the producer's or staging's) that the layout's contradicts: the
+    directory was refreshed with another disk after staging, so the proof
+    has no identity, neither the alternate digest nor its own bytes."""
     if _Scanner(text).member("acceptance") != UNSIGNED_PROOF or not release_id.startswith(PROOF_ID_PREFIX):
         return None
     staging = _Scanner(text).object("proof_staging")
-    producer = _Scanner(text).object("producer")
-    if staging is None or producer is None:
+    if staging is None:
         return None
+    producer = _Scanner(text).object("producer")
     staged_disk = _Scanner(staging).member(STAGED_DISK_MEMBER)
-    producer_disk = _Scanner(producer).member(PRODUCER_DISK_MEMBER)
-    if staged_disk is None or staged_disk != producer_disk or staged_disk != layout_disk:
+    producer_disk = _Scanner(producer).member(PRODUCER_DISK_MEMBER) if producer is not None else None
+    for recorded in (staged_disk, producer_disk):
+        if recorded is not None and recorded != layout_disk:
+            raise IdentityError(
+                "the proof records a whole-disk digest that the partition layout contradicts")
+    if producer is None or staged_disk is None or staged_disk != producer_disk or staged_disk != layout_disk:
         return None
     stated = _Scanner(staging).member(AS_BUILT_MEMBER)
     if stated is None:

@@ -42,8 +42,10 @@ std::optional<std::string_view> topLevelObject(std::string_view text,
  * `layout` describes. Empty when the manifest cannot be read, is not a
  * regular file of at most 4 MiB, states no valid top-level release_id, or
  * states a staged-from digest that is no digest, or the layout has no digest
- * for the system partition: a release without an identity gets no
- * ahead-of-time code. */
+ * for the system partition, or it is a staged unsigned proof that records a
+ * whole-disk digest (`producer.system_disk_sha256` or
+ * `proof_staging.staged_disk_sha256`) that the layout's system disk digest
+ * contradicts: a release without an identity gets no ahead-of-time code. */
 std::optional<ReleaseIdentity> readReleaseIdentity(
 	const std::filesystem::path &release, const Layout &layout) noexcept;
 

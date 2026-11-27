@@ -293,7 +293,9 @@ that commits to its disk (`producer.system_disk_sha256`) is staged with the
 digest of the proof as built, recorded only after the staged copy of the disk
 was hashed and verified (`proof_staging.staged_disk_sha256`), and its launch
 accepts either manifest digest; a directory staged without that record is
-named by its own manifest alone.
+named by its own manifest alone, and one whose recorded disk digest the layout
+contradicts (`guest/` refreshed with another disk) is named by nothing, so no
+artifact matches it.
 `--aot-artifact DIR` compares the artifact, its blob's own header included,
 with the staged release before anything is staged and refuses another's, and
 an artifact that does not match is reported at the start (`Darwin AOT: not
