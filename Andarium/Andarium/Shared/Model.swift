@@ -660,11 +660,12 @@ final class AppModel {
         stikDebugOpening = Task { [weak self] in
             let opened = await link.open(url)
             guard let self, !Task.isCancelled, self.stikDebugGeneration == generation, !opened else { return }
+            let standing = self.jit.call
             self.jit.stikDebugDidNotOpen()
             self.stikDebugPoll?.cancel()
-            self.announceTimeout(from: before)
+            self.announceTimeout(from: standing)
         }
-        startStikDebugPoll()
+        if applicationActive { startStikDebugPoll() }
     }
     /// The poll of the wait: one at most, which holds the model only while it
     /// looks, never across its sleep.

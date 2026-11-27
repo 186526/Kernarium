@@ -1897,6 +1897,22 @@ struct StikDebugCallModelTests {
         #expect(r.model.jitStatus.state == .timedOut)
     }
 
+    /// A refusal that comes after the deadline has ended the wait is no second
+    /// timeout: VoiceOver is not told again.
+    @Test func aRefusalThatComesAfterTheTimeoutIsNotAnnouncedAgain() async {
+        let r = rig()
+        let said = Announcements()
+        r.model.announcer = { text, _, _ in said.texts.append(text) }
+        r.stik.hangs = true
+        r.model.turnOnJit()
+        await until { r.model.jitStatus.state == .timedOut }
+        #expect(said.texts == [JitStatusLook.timedOut.spoken])
+        r.stik.answer(false)
+        await settle()
+        #expect(r.model.jitStatus.state == .timedOut)
+        #expect(said.texts.count == 1, "said \(said.texts)")
+    }
+
     /// A return after the deadline, with the call still unanswered, ends the
     /// wait at the first look.
     @Test func aReturnAfterTheDeadlineEndsTheWaitAtTheFirstLookWhateverTheSystemSaid() async {
