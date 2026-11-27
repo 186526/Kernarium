@@ -182,9 +182,18 @@ void ExecutableArena::retire_completed() noexcept
 
 void ExecutableArena::reset() noexcept
 {
+	/* A fill that ends before the next one would pass it leaves its pages
+	 * charged, so those written since the last retirement go now. A fill of
+	 * less than a chunk has none to give back and makes no call. The arena
+	 * owns the whole host page that holds used_: the allocation is whole
+	 * pages. */
+	if (retired_ != 0 && used_ > retired_) {
+		const auto end = (used_ + jit_memory::host_page_bytes - 1U) &
+			~(jit_memory::host_page_bytes - 1U);
+		jit_memory::retire_written_pages(
+			static_cast<std::byte *>(mapping_) + retired_, end - retired_);
+	}
 	used_ = 0;
-	/* Pages from here on are written again, and the pages not yet retired
-	 * are in the range the next chunk covers. */
 	retired_ = 0;
 }
 

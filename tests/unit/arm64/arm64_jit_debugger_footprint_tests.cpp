@@ -20,6 +20,7 @@
 #include <cstring>
 #include <exception>
 #include <functional>
+#include <memory>
 #include <random>
 #include <string>
 #include <thread>
@@ -62,6 +63,9 @@ constexpr std::size_t single_bytes = 2U * granule;
 /* Records of one executor's link table: a fill of the code arena makes about
  * four thousand blocks. */
 constexpr std::size_t link_capacity = 8000;
+/* The finished bytes an arena lets gather before it gives their entries back:
+ * the constant of jit_arena.cpp. */
+constexpr std::size_t arena_chunk = 256U * kib;
 /* How many times an executor fills its code arena before the measurement. */
 constexpr unsigned fills_per_executor = 12;
 
@@ -297,6 +301,60 @@ void run_executor(unsigned index, std::barrier<> &filled,
 	/* The blocks written before the measurement still run. */
 }
 
+/* Stores 1 KiB blocks of code until the arena holds `bytes` of them. */
+void fill_to(jit::ExecutableArena &arena, std::size_t bytes)
+{
+	std::vector<std::uint32_t> words;
+	constant(words, 5, 253);
+	for (std::size_t stored = 0; stored < bytes; stored += kib) {
+		void *code = arena.store(words);
+		require(code != nullptr && call(code) == 5,
+			"the arena did not take a block");
+	}
+}
+
+/* One arena filled and reset again and again, each fill ending a chunk earlier
+ * than the last, as the JIT's resets do when a link table or a tracked store
+ * fills first: a page written by a fill that no later fill passes is charged
+ * until the arena goes unless the reset gives it back. Returns what the
+ * footprint grew by. */
+[[nodiscard]] std::uint64_t grown_by_partial_resets()
+{
+	const auto before = footprint();
+	jit::ExecutableArena arena{8U * mib};
+	require(arena.valid(), "no arena for the partial resets");
+	for (std::size_t chunks = 32; chunks != 0; --chunks) {
+		fill_to(arena, chunks * arena_chunk - kib);
+		arena.reset();
+	}
+	return footprint() - before;
+}
+
+/* Many arenas written to just under a chunk, which gives none a call of its
+ * own, then released: what they hold before, and what is left after. */
+struct Released {
+	std::uint64_t written{};
+	std::uint64_t left{};
+};
+
+[[nodiscard]] Released written_then_released()
+{
+	const auto before = footprint();
+	Released result;
+	{
+		std::vector<std::unique_ptr<jit::ExecutableArena>> arenas;
+		for (unsigned index = 0; index != 32; ++index) {
+			arenas.push_back(
+				std::make_unique<jit::ExecutableArena>(arena_chunk));
+			require(arenas.back()->valid(), "no arena to release");
+			fill_to(*arenas.back(), arena_chunk - 16U * kib);
+		}
+		result.written = footprint() - before;
+	}
+	result.left = footprint() - before;
+	return result;
+}
+
 [[nodiscard]] std::size_t lines_with(std::FILE *file, const char *text)
 {
 	std::rewind(file);
@@ -340,6 +398,9 @@ int run(Scenario scenario)
 		"the region was not prepared");
 	require(jit_memory::prepared_region_bytes() == region_bytes,
 		"the region has another size");
+	/* The preparation asked the kernel once. */
+	require(hooks::retirement_attempts() == 1,
+		"the preparation did not ask the kernel exactly once");
 	{
 		void *first = jit_memory::allocate(granule);
 		require(first != nullptr, "no first granule");
@@ -362,6 +423,7 @@ int run(Scenario scenario)
 			"a prepared region is charged more than once");
 	}
 
+	const auto attempts_before_stage = hooks::retirement_attempts();
 	if (scenario == Scenario::refused_later)
 		hooks::refuse_retirement(true);
 
@@ -399,6 +461,30 @@ int run(Scenario scenario)
 		thread.join();
 	const auto released = measure.charged();
 	measure.require_wired_and_protected();
+	const auto attempts_after_stage = hooks::retirement_attempts();
+
+	/* What the arenas leave behind when they reset before they fill and when
+	 * they go, and whether a kernel that stopped refusing is asked again. */
+	std::uint64_t reset_growth = 0;
+	Released gone;
+	switch (scenario) {
+	case Scenario::retired:
+		reset_growth = grown_by_partial_resets();
+		gone = written_then_released();
+		break;
+	case Scenario::refused_later:
+		/* The kernel refuses no more: the owner has stopped asking. */
+		hooks::refuse_retirement(false);
+		[[fallthrough]];
+	case Scenario::refused:
+	case Scenario::unwired: {
+		jit::ExecutableArena arena{4U * mib};
+		require(arena.valid(), "no arena after the refusal");
+		fill_to(arena, 4U * mib - kib);
+		break;
+	}
+	}
+	measure.require_wired_and_protected();
 
 	std::fflush(stderr);
 	require(dup2(saved_stderr, STDERR_FILENO) >= 0, "restoring stderr");
@@ -406,10 +492,18 @@ int run(Scenario scenario)
 	const auto notices = lines_with(diagnostics, "charged twice");
 	const auto lines = lines_with(diagnostics, "Kernarium: JIT memory:");
 	std::printf("region %zu MiB: charged %.2f MiB prepared, %.2f MiB with %u "
-		    "executors' arenas filled, %.2f MiB after they went\n",
+		    "executors' arenas filled, %.2f MiB after they went; the kernel "
+		    "was asked %u times\n",
 		region_bytes / mib, static_cast<double>(prepared) / mib,
 		static_cast<double>(steady) / mib, executors,
-		static_cast<double>(released) / mib);
+		static_cast<double>(released) / mib, hooks::retirement_attempts());
+	if (scenario == Scenario::retired)
+		std::printf("partial resets grew the footprint by %.2f MiB; %.2f MiB "
+			    "written by arenas under a chunk, %.2f MiB left after "
+			    "they went\n",
+			static_cast<double>(reset_growth) / mib,
+			static_cast<double>(gone.written) / mib,
+			static_cast<double>(gone.left) / mib);
 
 	/* The tolerance is a quarter of the region. A page written through the
 	 * alias holds its entry until its writer's chunk is complete, which is at
@@ -427,6 +521,16 @@ int run(Scenario scenario)
 		require(released < region_bytes + tolerance,
 			"released arenas leave the alias's entries behind");
 		require(lines == 0, "a healthy region wrote a diagnostic");
+		/* A reset gives the pages of a fill that no later fill passes back,
+		 * so the footprint grows by about the last chunk and not by what
+		 * the fills left: 8 MiB without it. */
+		require(reset_growth < mib,
+			"arenas that reset early leave charged pages behind");
+		/* Thirty-two arenas hold 7.5 MiB of written pages, none of them given
+		 * back by a call of its own: release gives them back. */
+		require(gone.written >= 6U * mib,
+			"the arenas' written pages were not charged");
+		require(gone.left < mib, "release leaves charged pages behind");
 		break;
 	case Scenario::refused:
 	case Scenario::unwired:
@@ -435,10 +539,23 @@ int run(Scenario scenario)
 			"a refused region lost its charge");
 		require(notices == 1 && lines == 1,
 			"a refusal is not reported once");
+		/* Only the preparation asked, and nothing asked again. */
+		require(hooks::retirement_attempts() == 1,
+			"the owner asked a kernel that refused again");
 		break;
 	case Scenario::refused_later:
+		/* The pages the executors wrote keep their entries. */
+		require(steady >= region_bytes + region_bytes / 2U,
+			"a refusal did not leave the written pages charged");
 		require(notices == 1 && lines == 1,
 			"a refusal is not reported once");
+		/* The first refusal, and the one call each other executor already
+		 * inside the owner could make before it stopped them. */
+		require(attempts_after_stage > attempts_before_stage &&
+				attempts_after_stage <= attempts_before_stage + executors,
+			"the owner went on asking a kernel that refused");
+		require(hooks::retirement_attempts() == attempts_after_stage,
+			"the owner asked again once the kernel stopped refusing");
 		break;
 	}
 	return EXIT_SUCCESS;

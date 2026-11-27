@@ -37,6 +37,10 @@ void refuse_retirement(bool refuse) noexcept;
  * inaccessible range would. */
 void unwire_on_retirement(bool unwire) noexcept;
 
+/* How many times the owner has asked the kernel to give the writable mapping's
+ * entries back, whether the call was refused or not. */
+[[nodiscard]] unsigned retirement_attempts() noexcept;
+
 /* One request through the production path, with the command in x16: 0
  * answered, 1 no debugger, 2 timed out, 3 unanswered while a debugger is still
  * attached. */

@@ -277,8 +277,8 @@ constinit Window window;
  * do it, so only the thread that owns the range and writes none of it
  * meanwhile may: each arena's range has one writer at a time, and a page it
  * gives back lies behind its write position. A kernel that refuses, or that
- * unwires the pages with the entries (the first call is checked and the pages
- * are wired again), leaves the region charged twice.
+ * unwires the pages with the entries (only the preparation's call is checked,
+ * and the pages are wired again then), leaves the region charged twice.
  *
  * The debugger reads x0 and x1 as 40 bits, so the region lies below 1 TiB.
  * The process is released from its CS_KILL flag while a debugger is attached
@@ -303,6 +303,7 @@ std::atomic<bool (*)() noexcept> test_traced_probe{nullptr};
 std::atomic<void (*)(void *, std::size_t) noexcept> test_blessing{nullptr};
 std::atomic<bool> test_refuses_retirement{false};
 std::atomic<bool> test_unwires_on_retirement{false};
+std::atomic<unsigned> test_retirement_attempts{0};
 #endif
 
 /* How a request to the debugger came back. */
@@ -625,28 +626,30 @@ public:
 		/* No thread holds an address of the alias before the region is ready,
 		 * so nothing writes while its pages are inaccessible. A kernel that
 		 * refuses leaves the region as it is, charged twice. */
-		switch (drop_entries(writable, size)) {
+		kern_return_t failure = KERN_SUCCESS;
+		switch (drop_entries(writable, size, failure)) {
 		case Retired::done:
 			/* The wire belongs to the mapping on a kernel that keeps it. One
 			 * that dropped it with the entries leaves the pages to be
 			 * reclaimed and their blessing lost: wire them again, entries
-			 * and all, and stop giving entries back. */
+			 * and all, and stop giving entries back. This is the only place
+			 * the wire is checked; the later calls are not. */
 			if (!wired(writable, size)) {
-				stop_retiring("giving the writable mapping's entries back "
-					      "unwired it, so it is wired again and the region is "
-					      "charged twice in the footprint");
 				if (mlock(writable, size) != 0) {
 					note("the region could not be wired again", true);
 					give_back(executable, writable, size);
 					return RegionStatus::failed;
 				}
+				stop_retiring("giving the writable mapping's entries back "
+					      "unwired it, so it is wired again and the region is "
+					      "charged twice in the footprint");
 			}
 			break;
 		case Retired::refused:
 			stop_retiring(kept_note);
 			break;
 		case Retired::lost:
-			note("the writable mapping could not be made writable again");
+			note_lost(failure);
 			give_back(executable, writable, size);
 			return RegionStatus::failed;
 		}
@@ -713,8 +716,9 @@ public:
 			return;
 		begin = base_ + first * region_granule;
 		auto *const end = base_ + last * region_granule;
+		kern_return_t failure = KERN_SUCCESS;
 		switch (drop_entries(begin + delta_,
-			static_cast<std::size_t>(end - begin))) {
+			static_cast<std::size_t>(end - begin), failure)) {
 		case Retired::done:
 			return;
 		case Retired::refused:
@@ -724,7 +728,7 @@ public:
 			/* A range no thread can write would fault the next writer, and
 			 * that is a crash in a guest that nothing can tell from this
 			 * one. */
-			note("the writable mapping could not be made writable again");
+			note_lost(failure);
 			std::abort();
 		}
 	}
@@ -869,9 +873,10 @@ private:
 	 * leaves each page wired. The caller owns the range: a thread that writes
 	 * it meanwhile faults. */
 	[[nodiscard]] static Retired drop_entries(std::byte *alias,
-		std::size_t size) noexcept
+		std::size_t size, kern_return_t &failure) noexcept
 	{
 #if UML_JIT_MEMORY_REGION_TEST
+		test_retirement_attempts.fetch_add(1);
 		if (test_refuses_retirement.load())
 			return Retired::refused;
 		if (test_unwires_on_retirement.load())
@@ -884,11 +889,21 @@ private:
 		/* The same call that made the range writable before, on a range
 		 * that is still mapped: a second attempt is for a call the kernel
 		 * interrupted, which does not happen. */
-		for (int attempt = 0; attempt != 3; ++attempt)
-			if (vm_protect(mach_task_self(), address, size, FALSE,
-				    VM_PROT_READ | VM_PROT_WRITE) == KERN_SUCCESS)
+		for (int attempt = 0; attempt != 3; ++attempt) {
+			failure = vm_protect(mach_task_self(), address, size, FALSE,
+				VM_PROT_READ | VM_PROT_WRITE);
+			if (failure == KERN_SUCCESS)
 				return Retired::done;
+		}
 		return Retired::lost;
+	}
+
+	static void note_lost(kern_return_t failure) noexcept
+	{
+		std::fprintf(stderr,
+			"Kernarium: JIT memory: the writable mapping could not be made "
+			"writable again (kern_return_t %d)\n",
+			static_cast<int>(failure));
 	}
 
 	/* A region the debugger blessed and the process cannot use. */
@@ -946,6 +961,11 @@ void refuse_retirement(bool refuse) noexcept
 void unwire_on_retirement(bool unwire) noexcept
 {
 	test_unwires_on_retirement.store(unwire);
+}
+
+unsigned retirement_attempts() noexcept
+{
+	return test_retirement_attempts.load();
 }
 
 int request(std::uint64_t command) noexcept

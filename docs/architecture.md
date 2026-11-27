@@ -383,8 +383,9 @@ the owner gives the alias's entries back (`retire_written_pages`: its pages go
 inaccessible and writable again, wired throughout) after the preparation, for
 the finished pages of an arena as it fills (the arena's one writer, 256 KiB at
 a time) and for a range released, which holds the region in the footprint once;
-a kernel that refuses, or takes the wire with the entries (the owner wires the
-pages again), leaves it charged twice and says so once.
+a kernel that refuses, or takes the wire with the entries (the preparation's
+call is checked, and the owner wires the pages again), leaves it charged twice
+and says so once.
 The region is sized from the process's JIT cache budget, which is the gadget
 cache's term of the guest memory budget (executors times the arena, the tracked
 store and the single-instruction arena), so the GPU budget and the memory limit

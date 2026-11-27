@@ -1020,9 +1020,9 @@ debugger that serves the JIT's request for executable memory on a device
 (`andarium-ios-jit-debugger`). The JIT's region route has host tests that run
 on macOS (`arm64-jit-debugger-region`, `arm64-jit-debugger-request` for a
 request no debugger serves, `arm64-jit-memory-preparation`, and
-`arm64-jit-debugger-footprint` with its `-refused` and `-refused-later`
-variants: what the region costs the process, at preparation and while eight
-executors fill their arenas); a run on a device needs a debugger, so
+`arm64-jit-debugger-footprint` with its `-refused`, `-refused-later` and
+`-unwired` variants: what the region costs the process, at preparation, while
+eight executors fill their arenas, across partial resets and after release); a run on a device needs a debugger, so
 `run_ios_device_android.py --engine jit` is its lane.
 
 ### UI automation on a device
