@@ -18,6 +18,7 @@ __import__("sys").dont_write_bytecode = True
 import atexit
 import hashlib
 import json
+import os
 import pathlib
 import shutil
 import subprocess
@@ -52,6 +53,8 @@ def parse_cases(path: pathlib.Path = CASES) -> list[dict]:
         elif line.startswith("replace "):
             old, new = line[8:].split(" ==> ")
             current["replaces"].append((old, new))
+        elif line == "layout-link":
+            current["link"] = True
         elif line.startswith("manifest-hex "):
             current["manifest"] = bytes.fromhex(line[13:])
         elif line == "manifest":
@@ -84,6 +87,10 @@ def system_digest(layout_text: str) -> str:
     return next(item["sha256"] for item in layout["system_disk"]["partitions"] if item["name"] == "system")
 
 
+def disk_digest(layout_text: str) -> str:
+    return json.loads(layout_text)["system_disk"]["sha256"]
+
+
 class ReleaseIdentityReaderTests(unittest.TestCase):
     def setUp(self):
         self._scratch = tempfile.TemporaryDirectory()
@@ -91,18 +98,30 @@ class ReleaseIdentityReaderTests(unittest.TestCase):
         self.root = pathlib.Path(self._scratch.name)
         self.layout_text = (layout_template() / "guest/partition-layout.json").read_text()
         self.system = system_digest(self.layout_text)
+        self.disk = disk_digest(self.layout_text)
+
+    def stand_in(self, text: str) -> str:
+        """The table's placeholders: the unedited layout's digests."""
+        return (text.replace("@SYSTEM_UPPER@", self.system.upper()).replace("@SYSTEM@", self.system)
+                .replace("@DISK_UPPER@", self.disk.upper()).replace("@DISK@", self.disk))
+
+    def manifest(self, case: dict) -> bytes:
+        return self.stand_in(case["manifest"].decode("latin-1")).encode("latin-1")
 
     def release(self, case: dict) -> pathlib.Path:
         directory = self.root / case["name"]
         (directory / "guest").mkdir(parents=True)
         layout = self.layout_text
         for old, new in case["replaces"]:
-            old = old.replace("@SYSTEM@", self.system)
-            new = new.replace("@SYSTEM_UPPER@", self.system.upper()).replace("@SYSTEM@", self.system)
+            old, new = self.stand_in(old), self.stand_in(new)
             self.assertIn(old, layout, f"{case['name']}: the layout has no {old}")
             layout = layout.replace(old, new, 1)
-        (directory / "guest/partition-layout.json").write_text(layout)
-        (directory / "release-manifest.json").write_bytes(case["manifest"])
+        if case.get("link"):
+            (directory / "layout-text.json").write_bytes(layout.encode("utf-8"))
+            (directory / "guest/partition-layout.json").symlink_to("../layout-text.json")
+        else:
+            (directory / "guest/partition-layout.json").write_bytes(layout.encode("utf-8"))
+        (directory / "release-manifest.json").write_bytes(self.manifest(case))
         return directory
 
     def test_the_table_is_not_empty_and_names_its_cases_once(self):
@@ -122,7 +141,7 @@ class ReleaseIdentityReaderTests(unittest.TestCase):
                 identity = reader.read_identity(directory)
                 release_id, as_built = case["expect"]
                 self.assertEqual(identity["release_id"], release_id)
-                self.assertEqual(identity["release_manifest_sha256"], hashlib.sha256(case["manifest"]).hexdigest())
+                self.assertEqual(identity["release_manifest_sha256"], hashlib.sha256(self.manifest(case)).hexdigest())
                 self.assertEqual(identity["system_partition_sha256"], self.system)
                 self.assertEqual(identity[reader.AS_BUILT_KEY], as_built)
 
@@ -140,6 +159,28 @@ class ReleaseIdentityReaderTests(unittest.TestCase):
         self.assertEqual(reader.manifest_digests(plain), (plain["release_manifest_sha256"],))
         self.assertEqual(reader.differing(plain, {**plain, "release_manifest_sha256": built}),
                          ["release_manifest_sha256"])
+
+    def test_a_file_that_cannot_be_read_is_the_readers_own_error_not_an_os_error(self):
+        by_name = {case["name"]: case for case in parse_cases()}
+        for name in ("release-manifest.json", "guest/partition-layout.json"):
+            for how in ("unreadable", "a directory", "missing", "too large"):
+                with self.subTest(name, how=how):
+                    directory = self.release({**by_name["plain-release"], "name": f"{name}-{how}".replace("/", "-")})
+                    path = directory / name
+                    if how == "unreadable":
+                        path.chmod(0)
+                        self.addCleanup(path.chmod, 0o644)
+                        if os.access(path, os.R_OK):
+                            self.skipTest("the file is readable whatever its mode (running as root)")
+                    elif how == "a directory":
+                        path.unlink()
+                        path.mkdir()
+                    elif how == "missing":
+                        path.unlink()
+                    else:
+                        path.write_bytes(b" " * ((4 << 20) + 1))
+                    with self.assertRaises(reader.IdentityError):
+                        reader.read_identity(directory)
 
     def test_the_other_parts_still_have_to_match(self):
         by_name = {case["name"]: case for case in parse_cases()}

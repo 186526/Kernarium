@@ -195,8 +195,10 @@ def check_release(release: Path, manifest: dict, accepted: dict[str, str] | None
     check_layout(release)
 
 
-def check_layout(release: Path, read=read_json) -> dict:
-    """Checks the system disk against its partition layout; returns the layout."""
+def check_layout(release: Path, read=read_json, hash_disk: bool = True) -> dict:
+    """Checks the system disk against its partition layout; returns the layout.
+    `hash_disk` is false for the first look at a proof, whose disk is hashed
+    where it is staged (verify_staged_disk)."""
     layout = read(release / PARTITION_LAYOUT)
     if layout.get("schema_version") != LAYOUT_SCHEMA:
         raise StageError(f"the partition layout is not schema {LAYOUT_SCHEMA}")
@@ -205,7 +207,7 @@ def check_layout(release: Path, read=read_json) -> dict:
         raise StageError("the partition layout has no system_disk")
     if (release / SYSTEM_DISK).stat().st_size != system.get("size_bytes"):
         raise StageError("the system disk does not match the size in the partition layout")
-    if sha256_of(release / SYSTEM_DISK) != system.get("sha256"):
+    if hash_disk and sha256_of(release / SYSTEM_DISK) != system.get("sha256"):
         raise StageError("the system disk does not match the sha256 in the partition layout")
     return layout
 
@@ -272,10 +274,12 @@ def tracked_line(acceptance: Path, image_metadata: Path, kernel_descriptor: Path
     return line
 
 
-def check_proof(release: Path, manifest: dict, line: dict, original_sha256: str) -> dict:
-    """Checks an unsigned proof image; returns the manifest to stage. `original_sha256`
-    is the digest of the manifest's own bytes, which the staged manifest states
-    only when the proof commits to its disk (below).
+def check_proof(release: Path, manifest: dict, line: dict) -> dict:
+    """Checks an unsigned proof image's manifest and files for what can be told
+    before they are staged; returns the manifest to stage, not yet sealed. The
+    system disk is hashed and verified where it is staged, the copy that gets
+    published (verify_staged_disk), and the staged manifest states the manifest
+    it was staged from (`seal_proof`) only after that.
 
     A proof is checked for what it can be checked for. What a signed release is
     checked for (check_release, and install-release.py when it is installed)
@@ -363,23 +367,11 @@ def check_proof(release: Path, manifest: dict, line: dict, original_sha256: str)
     # The runtime's reader refuses a command line with no word in it.
     if not (release / COMMAND_LINE).read_text(encoding="utf-8", errors="replace").split():
         raise StageError("the proof's kernel command line is empty")
-    layout = check_layout(release, read_strict_json)
-    # The proof's own record of the disk's digest, where it carries one (the
-    # producer section's), is a second statement beside the layout's.
-    recorded = producer.get("system_disk_sha256")
-    if recorded is not None and recorded != layout["system_disk"]["sha256"]:
-        raise StageError("the system disk does not match the sha256 the proof's producer recorded")
-    # The disk's GPT and every partition's sha256, as the installer checks a
-    # signed release. The tracked disk policy is not enforced (it is for a
-    # release the tracked tree builds; a proof may come from another revision).
-    verified = subprocess.run(
-        [sys.executable, "-B", str(DISK_TOOL), "verify", "--layout", str(release / PARTITION_LAYOUT),
-         "--disk", str(release / SYSTEM_DISK), "--hash"],
-        capture_output=True, text=True, check=False, stdin=subprocess.DEVNULL,
-    )
-    if verified.returncode != 0:
-        detail = (verified.stderr.strip() or verified.stdout.strip()).splitlines()
-        raise StageError(f"the system disk does not match its partition layout: {detail[-1] if detail else 'no reason given'}")
+    # The disk is hashed on the staged copy, against the layout's digest and
+    # the proof's own record of it, where it carries one (the producer section's:
+    # a second statement beside the layout's), with the GPT and every partition's
+    # sha256 as the installer checks a signed release (verify_staged_disk).
+    check_layout(release, read_strict_json, hash_disk=False)
 
     # Not checked, because a proof cannot satisfy them or no consumer needs
     # them (proof_notes lists each): the signature (a proof is built from AOSP
@@ -400,17 +392,53 @@ def check_proof(release: Path, manifest: dict, line: dict, original_sha256: str)
             staged[section][key] = value
             derived.append(f"{section}.{key}")
     staged["proof_staging"] = {"derived": derived, "from": line["sources"]}
-    # An AOT artifact is made from the proof as built and records its manifest's
-    # digest. The staged manifest names that digest only where the proof as
-    # built commits to the whole system disk and the run just verified the disk
-    # against it: the producer's digest equals the layout's (above), and `verify
-    # --hash` hashed the disk and every partition against the layout. Without
-    # the commitment, nothing ties the staged disk to the proof as built, so the
-    # proof is named by its own bytes and an artifact made from the staged
-    # directory is the one it boots with.
-    if recorded is not None:
-        staged["proof_staging"]["original_manifest_sha256"] = original_sha256
     return staged
+
+
+def verify_staged_disk(staged: Path, recorded: str | None) -> str:
+    """Hashes and verifies the system disk where it is staged, the copy that gets
+    published, so that what is verified is what is published: the disk against
+    the layout's digest and size, the proof's own record of the digest (the
+    producer's, `recorded`) where it has one, and the GPT and every partition's
+    sha256 as the installer checks a signed release. The tracked disk policy is
+    not enforced (it is for a release the tracked tree builds; a proof may come
+    from another revision). Returns the disk's digest."""
+    layout = check_layout(staged, read_strict_json)
+    digest = layout["system_disk"]["sha256"]
+    if recorded is not None and recorded != digest:
+        raise StageError("the system disk does not match the sha256 the proof's producer recorded")
+    verified = subprocess.run(
+        [sys.executable, "-B", str(DISK_TOOL), "verify", "--layout", str(staged / PARTITION_LAYOUT),
+         "--disk", str(staged / SYSTEM_DISK), "--hash"],
+        capture_output=True, text=True, check=False, stdin=subprocess.DEVNULL,
+    )
+    if verified.returncode != 0:
+        detail = (verified.stderr.strip() or verified.stdout.strip()).splitlines()
+        raise StageError(f"the system disk does not match its partition layout: {detail[-1] if detail else 'no reason given'}")
+    return digest
+
+
+def seal_proof(staged: dict, original_sha256: str, recorded: str | None):
+    """The step of staging that completes a proof's manifest once its files are
+    staged: it verifies the staged disk (verify_staged_disk) and returns the
+    manifest's bytes. An AOT artifact is made from the proof as built and
+    records that manifest's digest, so the staged manifest names it
+    (`proof_staging.original_manifest_sha256`) only where the proof as built
+    commits to the whole system disk and the disk that is published was just
+    verified against it, and records that disk's digest beside it
+    (`staged_disk_sha256`), the record the readers of a release's identity
+    require (runtime_release_identity.py). Without the commitment, nothing ties
+    the staged disk to the proof as built, so the proof is named by its own
+    bytes and an artifact made from the staged directory is the one it boots
+    with. A directory staged without this step has no such record, and its
+    alternate digest is ignored."""
+    def seal(scratch: Path) -> bytes:
+        digest = verify_staged_disk(scratch, recorded)
+        if recorded is not None:
+            staged["proof_staging"]["original_manifest_sha256"] = original_sha256
+            staged["proof_staging"]["staged_disk_sha256"] = digest
+        return (json.dumps(staged, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    return seal
 
 
 def revision_note(manifest: dict) -> str:
@@ -480,10 +508,12 @@ def copy(source: Path, destination: Path) -> None:
 
 
 def stage(release: Path, output: Path, manifest: bytes | None = None, extra: list[str] = (),
-          check=None) -> None:
+          check=None, seal=None) -> None:
     """Stages the release's files and the `extra` ones (its root files, only at their
     two canonical paths); `manifest` stands for the manifest's bytes. The staged
-    copy is checked before it replaces the output: its root files verify, and
+    copy is checked before it replaces the output: its root files verify, `seal`,
+    given the staged directory, returns the manifest's final bytes (it verifies
+    the staged files first, so what is verified is what is published), and
     `check`, given the staged directory, does not raise."""
     for relative in extra:
         if not is_root_destination(relative):
@@ -503,6 +533,8 @@ def stage(release: Path, output: Path, manifest: bytes | None = None, extra: lis
                 verify_root_files(scratch)
             except StageError as error:
                 raise StageError(f"the staged root files do not verify: {error}") from error
+        if seal is not None:
+            (scratch / MANIFEST).write_bytes(seal(scratch))
         if check is not None:
             check(scratch)
         previous = None
@@ -576,6 +608,7 @@ def main(argv: list[str] | None = None) -> int:
 
     notes: list[str] = []
     root_files: list[str] = []
+    seal = None
     try:
         accepted = None
         release = arguments.release
@@ -599,9 +632,10 @@ def main(argv: list[str] | None = None) -> int:
                     f"{manifest.get('acceptance')!r}: stage an accepted release without it")
             line = tracked_line(arguments.acceptance, IMAGE_METADATA, KERNEL_DESCRIPTOR)
             manifest = parse_object(manifest_bytes, MANIFEST, strict=True)
-            staged = check_proof(release, manifest, line, hashlib.sha256(manifest_bytes).hexdigest())
+            staged = check_proof(release, manifest, line)
             staged_manifest = (json.dumps(staged, indent=2, sort_keys=True) + "\n").encode("utf-8")
-            notes = proof_notes(manifest, staged)
+            seal = seal_proof(staged, hashlib.sha256(manifest_bytes).hexdigest(),
+                              manifest["producer"].get("system_disk_sha256"))
         elif is_proof:
             raise StageError(
                 "the release is an unsigned proof image, which only a developer build stages: "
@@ -609,13 +643,15 @@ def main(argv: list[str] | None = None) -> int:
         else:
             check_release(release, manifest, accepted)
         root_files = check_root(release, manifest)
-        if notes and root_files:
-            notes.append("root files: checked against the proof's own init_boot and the APK, as a release's are")
         check = None
         if arguments.aot_artifact is not None:
             def check(staged_directory: Path, artifact: Path = arguments.aot_artifact) -> None:
                 check_aot_artifact(artifact, staged_directory)
-        stage(release, arguments.output, staged_manifest, root_files, check)
+        stage(release, arguments.output, staged_manifest, root_files, check, seal)
+        if seal is not None:
+            notes = proof_notes(manifest, staged)
+            if root_files:
+                notes.append("root files: checked against the proof's own init_boot and the APK, as a release's are")
     except StageError as error:
         fail(str(error))
     with_root = " with Magisk root files" if root_files else ""

@@ -84,6 +84,21 @@ void testTopLevelString()
 		"an escaped backslash ended a string early");
 	require(member("{\"k\" : \"v\" , \"z\" : false }", "k") == "v",
 		"spaces around the members were not skipped");
+	/* An escaped spelling of the wanted key is the key repeated. */
+	require(member("{\"k_x\": \"a\", \"k\\u005fx\": \"b\"}", "k_x") == std::nullopt,
+		"an escaped duplicate of the key, after it, was read past");
+	require(member("{\"k\\u005fx\": \"b\", \"k_x\": \"a\"}", "k_x") == std::nullopt,
+		"an escaped duplicate of the key, before it, was read past");
+	require(member("{\"k_x\": \"a\", \"k\\u005Fx\": 7}", "k_x") == std::nullopt,
+		"an escaped duplicate with another value type was read past");
+	require(member("{\"k_x\": \"a\", \"k\\u00e9x\": \"b\"}", "k_x") == "a",
+		"an escape that is no ASCII was taken for the key");
+	require(member("{\"k_x\": \"a\", \"k\\/x\": \"b\"}", "k_x") == "a",
+		"an escaped slash was taken for the key's underscore");
+	require(member("{\"k_x\": \"a\", \"k\\u00\": \"b\"}", "k_x") == "a",
+		"an escape cut off by the key's end was taken for the key");
+	require(member("{\"k_x\": \"a\", \"k\\u00zz\": \"b\"}", "k_x") == "a",
+		"an escape with no hexadecimal digits was taken for the key");
 }
 
 std::string sha256Hex(std::string_view text)
@@ -125,6 +140,12 @@ void testTopLevelObject()
 			std::string_view{"{ \"k\" : 1 }"},
 		"spaces around the members were not skipped");
 	require(object("{}", "o") == std::nullopt, "an empty object had a member");
+	require(object("{\"o_x\": {}, \"o\\u005fx\": {}}", "o_x") == std::nullopt,
+		"an escaped duplicate of the object's key, after it, was read past");
+	require(object("{\"o\\u005fx\": {}, \"o_x\": {}}", "o_x") == std::nullopt,
+		"an escaped duplicate of the object's key, before it, was read past");
+	require(object("{\"o_x\": {}, \"o\\u00e9x\": {}}", "o_x") == std::string_view{"{}"},
+		"an escape that is no ASCII was taken for the object's key");
 }
 
 /* An unsigned proof that staging completed states the manifest it was staged
@@ -134,10 +155,14 @@ void testTopLevelObject()
 void testStagedProofIdentity(const fs::path &directory, const android::Layout &layout)
 {
 	const std::string original = sha256Hex("the proof as built");
+	/* Staged by staging's rule: the staged disk's digest, the proof's own and
+	 * the layout's are one. */
 	const std::string proof =
 		"{\"acceptance\": \"unsigned-proof\", \"release_id\": "
-		"\"unsigned-proof-x1\", \"proof_staging\": {\"derived\": [], "
-		"\"original_manifest_sha256\": \"" + original + "\"}}\n";
+		"\"unsigned-proof-x1\", \"producer\": {\"system_disk_sha256\": \"" +
+		layout.systemDiskSha256 + "\"}, \"proof_staging\": {\"derived\": [], "
+		"\"staged_disk_sha256\": \"" + layout.systemDiskSha256 +
+		"\", \"original_manifest_sha256\": \"" + original + "\"}}\n";
 	write(directory / "release-manifest.json", proof);
 	auto result = android::readReleaseIdentity(directory, layout);
 	require(result.has_value(), "a staged proof gave no identity");
@@ -146,6 +171,18 @@ void testStagedProofIdentity(const fs::path &directory, const android::Layout &l
 		"a staged proof was not named by its own bytes");
 	require(result->asBuiltManifestSha256 == original,
 		"a staged proof did not state the manifest it was staged from");
+
+	/* An earlier revision's stager recorded the as-built digest with no disk
+	 * check, and no record of it: its alternate digest is ignored. */
+	const std::string legacy =
+		"{\"acceptance\": \"unsigned-proof\", \"release_id\": "
+		"\"unsigned-proof-x1\", \"proof_staging\": {\"derived\": [], "
+		"\"original_manifest_sha256\": \"" + original + "\"}}\n";
+	write(directory / "release-manifest.json", legacy);
+	result = android::readReleaseIdentity(directory, layout);
+	require(result && result->manifestSha256 == sha256Hex(legacy) &&
+			result->asBuiltManifestSha256.empty(),
+		"a staged proof with no disk record kept its alternate digest");
 
 	/* A proof as built, with no staging, is its own bytes alone. */
 	const std::string built =
@@ -161,6 +198,7 @@ void testStagedProofIdentity(const fs::path &directory, const android::Layout &l
 struct SharedCase {
 	std::string name;
 	bool identity{true};
+	bool link{};
 	std::string id;
 	std::string asBuilt;
 	std::vector<std::pair<std::string, std::string>> replaces;
@@ -215,6 +253,8 @@ std::vector<SharedCase> readSharedCases(const fs::path &path)
 			const auto arrow = both.find(" ==> ");
 			cases.back().replaces.emplace_back(
 				both.substr(0, arrow), both.substr(arrow + 5));
+		} else if (line == "layout-link") {
+			cases.back().link = true;
 		} else if (line.starts_with("manifest-hex ")) {
 			cases.back().manifest = fromHex(line.substr(13));
 		} else if (line == "manifest") {
@@ -247,6 +287,24 @@ void upper(std::string &text)
 			character = static_cast<char>(character - 'a' + 'A');
 }
 
+/* The table's placeholders: the unedited layout's digests. */
+void standIn(std::string &text, std::string_view system, std::string_view disk)
+{
+	auto systemUpper = std::string{system};
+	auto diskUpper = std::string{disk};
+	upper(systemUpper);
+	upper(diskUpper);
+	for (const auto &[mark, value] : {
+		     std::pair<std::string_view, std::string_view>{"@SYSTEM_UPPER@", systemUpper},
+		     std::pair<std::string_view, std::string_view>{"@SYSTEM@", system},
+		     std::pair<std::string_view, std::string_view>{"@DISK_UPPER@", diskUpper},
+		     std::pair<std::string_view, std::string_view>{"@DISK@", disk}}) {
+		for (auto at = text.find(mark); at != std::string::npos;
+		     at = text.find(mark))
+			text.replace(at, mark.size(), value);
+	}
+}
+
 /* Every manifest of the shared table has the identity it expects here, as the
  * tools' reader gives the same one (tests/tooling/andarium/
  * test_release_identity_readers.py). */
@@ -255,9 +313,9 @@ void testSharedCases(const fs::path &directory, const fs::path &fixtureRoot,
 {
 	const auto layoutPath = fixtureRoot / "release" / android::releaseLayout;
 	const auto layoutText = readText(layoutPath);
-	const auto system = android::readLayout(layoutPath).systemPartition("system").sha256;
-	auto systemUpper = system;
-	upper(systemUpper);
+	const auto unedited = android::readLayout(layoutPath);
+	const auto system = unedited.systemPartition("system").sha256;
+	const auto disk = unedited.systemDiskSha256;
 
 	const auto cases = readSharedCases(table);
 	require(cases.size() > 50, "the shared table has too few cases");
@@ -266,24 +324,23 @@ void testSharedCases(const fs::path &directory, const fs::path &fixtureRoot,
 		for (const auto &[old, replacement] : item.replaces) {
 			auto from = old;
 			auto to = replacement;
-			for (auto *text : {&from, &to}) {
-				for (const auto &[mark, value] : {
-					     std::pair<std::string_view, std::string_view>{
-						     "@SYSTEM_UPPER@", systemUpper},
-					     std::pair<std::string_view, std::string_view>{
-						     "@SYSTEM@", system}}) {
-					for (auto at = text->find(mark); at != std::string::npos;
-					     at = text->find(mark))
-						text->replace(at, mark.size(), value);
-				}
-			}
+			standIn(from, system, disk);
+			standIn(to, system, disk);
 			edited = replaceFirst(edited, from, to);
 		}
+		auto manifest = item.manifest;
+		standIn(manifest, system, disk);
 		write(directory / "edited-layout.json", edited);
-		write(directory / "release-manifest.json", item.manifest);
+		write(directory / "release-manifest.json", manifest);
+		auto layoutFile = directory / "edited-layout.json";
+		if (item.link) {
+			layoutFile = directory / "layout-link.json";
+			fs::remove(layoutFile);
+			fs::create_symlink("edited-layout.json", layoutFile);
+		}
 		std::optional<android::Layout> layout;
 		try {
-			layout = android::readLayout(directory / "edited-layout.json");
+			layout = android::readLayout(layoutFile);
 		} catch (const std::exception &) {
 		}
 		const auto identity = layout
@@ -296,7 +353,7 @@ void testSharedCases(const fs::path &directory, const fs::path &fixtureRoot,
 		}
 		require(identity.has_value(), where + "no identity was read");
 		require(identity->id == item.id, where + "the ID differs");
-		require(identity->manifestSha256 == sha256Hex(item.manifest),
+		require(identity->manifestSha256 == sha256Hex(manifest),
 			where + "the manifest digest is not that of its bytes");
 		require(identity->systemSha256 == system,
 			where + "the system digest is not the layout's");

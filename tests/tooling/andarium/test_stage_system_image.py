@@ -886,6 +886,118 @@ def rooted_release(root: pathlib.Path, *, proof: bool = False, edit=None) -> pat
     return release
 
 
+def flip_a_vendor_byte(directory: pathlib.Path) -> None:
+    """Changes the vendor image inside the system disk, as a rebuild that keeps the GPT and
+    the system partition would; the layout and the manifest stand."""
+    layout = json.loads((directory / "guest/partition-layout.json").read_text())
+    vendor = next(item for item in layout["system_disk"]["partitions"] if item["name"] == "vendor")
+    disk = directory / "guest/system.img"
+    data = bytearray(disk.read_bytes())
+    data[vendor["start_bytes"] + 11] ^= 0x5A
+    disk.write_bytes(bytes(data))
+
+
+class StagedDiskIsThePublishedDiskTests(unittest.TestCase):
+    """What staging verifies is what it publishes. The proof's disk is hashed and verified on
+    the copy in the scratch output, before the output is replaced, and the as-built digest is
+    recorded from that verification alone: a rebuild that replaces the source disk while
+    staging runs cannot get a disk staged that nothing verified."""
+
+    def setUp(self):
+        self._scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(self._scratch.cleanup)
+        self.root = pathlib.Path(self._scratch.name)
+        self.output = self.root / "out/andarium-system"
+        spec = importlib.util.spec_from_file_location("stage_published_disk", SCRIPT)
+        self.module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.module)
+        self.proof = make_proof(self.root / "proofs")
+
+    def stage(self, proof=None):
+        with mock.patch("sys.stdout"), mock.patch("sys.stderr"):
+            self.module.main(["--release", str(proof or self.proof), "--unsigned-proof", "--output", str(self.output)])
+
+    def swapping(self, when: str):
+        """A copy that changes the source disk just before ("before") or just after ("after")
+        it is copied: the moment a rebuild replaces the file."""
+        real_copy = self.module.copy
+        proof = self.proof
+
+        def copy(source, destination):
+            if source.name == "system.img" and when == "before":
+                flip_a_vendor_byte(proof)
+            real_copy(source, destination)
+            if source.name == "system.img" and when == "after":
+                flip_a_vendor_byte(proof)
+        return mock.patch.object(self.module, "copy", copy)
+
+    def published(self) -> dict:
+        return json.loads((self.output / "release-manifest.json").read_text())
+
+    def test_a_disk_replaced_between_the_first_look_and_the_copy_is_not_published(self):
+        with self.swapping("before"), self.assertRaises(SystemExit) as raised:
+            self.stage()
+        self.assertIn("does not match", str(raised.exception))
+        self.assertFalse(self.output.exists())
+        self.assertEqual(sorted(path.name for path in self.output.parent.iterdir()), [])
+
+    def test_a_disk_replaced_after_the_copy_leaves_the_verified_copy_published(self):
+        with self.swapping("after"):
+            self.stage()
+        disk = sha256_of_file(self.output / "guest/system.img")
+        self.assertNotEqual(disk, sha256_of_file(self.proof / "guest/system.img"))
+        staging = self.published()["proof_staging"]
+        self.assertEqual(staging["staged_disk_sha256"], disk)
+        self.assertEqual(self.published()["producer"]["system_disk_sha256"], disk)
+        self.assertEqual(runtime_release_identity.read_identity(self.output)[runtime_release_identity.AS_BUILT_KEY],
+                         staging["original_manifest_sha256"])
+
+    def test_the_recorded_digests_are_those_of_the_published_disk(self):
+        self.stage()
+        staging = self.published()["proof_staging"]
+        disk = sha256_of_file(self.output / "guest/system.img")
+        self.assertEqual(staging["staged_disk_sha256"], disk)
+        self.assertEqual(staging["original_manifest_sha256"], sha256_of_file(self.proof / "release-manifest.json"))
+
+    def test_a_proof_with_no_commitment_records_neither_digest(self):
+        proof = make_proof(self.root / "uncommitted", digest=False)
+        self.stage(proof)
+        staging = self.published()["proof_staging"]
+        self.assertNotIn("staged_disk_sha256", staging)
+        self.assertNotIn("original_manifest_sha256", staging)
+
+    def test_a_failed_verification_of_the_staged_copy_keeps_the_previous_output(self):
+        self.stage()
+        before = {path.name: path.read_bytes() for path in self.output.rglob("*") if path.is_file()}
+        failing = mock.patch.object(self.module, "verify_staged_disk", side_effect=self.module.StageError("injected"))
+        with failing, self.assertRaises(SystemExit) as raised:
+            self.stage()
+        self.assertIn("injected", str(raised.exception))
+        self.assertEqual({path.name: path.read_bytes() for path in self.output.rglob("*") if path.is_file()}, before)
+        self.assertEqual(sorted(path.name for path in self.output.parent.iterdir()), ["andarium-system"])
+
+    def test_the_artifact_check_sees_the_sealed_manifest(self):
+        # --aot-artifact compares the artifact with the staged directory as it will be published,
+        # the sealed manifest included: an artifact of the proof as built binds only through it.
+        artifact = real_artifact(self.root / "artifact", self.proof)
+        with mock.patch("sys.stdout"), mock.patch("sys.stderr"):
+            self.module.main(["--release", str(self.proof), "--unsigned-proof", "--output", str(self.output),
+                              "--aot-artifact", str(artifact)])
+        self.assertTrue((self.output / "release-manifest.json").exists())
+
+    def test_a_directory_the_previous_revision_staged_is_named_by_its_own_bytes_alone(self):
+        # That stager recorded the as-built digest with no disk check and no record of one:
+        # the directory has to be restaged, and until it is its alternate digest is ignored.
+        self.stage()
+        manifest = self.published()
+        del manifest["proof_staging"]["staged_disk_sha256"]
+        (self.output / "release-manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
+        identity = runtime_release_identity.read_identity(self.output)
+        self.assertIsNone(identity[runtime_release_identity.AS_BUILT_KEY])
+        built = release_artifact.release_identity(self.proof)
+        self.assertEqual(runtime_release_identity.differing(identity, built), ["release_manifest_sha256"])
+
+
 class RootFilesTests(unittest.TestCase):
     """A release's Magisk root files are staged beside its disk, checked first."""
 

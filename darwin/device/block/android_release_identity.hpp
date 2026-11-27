@@ -20,7 +20,10 @@ namespace uml::android {
  * built (`proof_staging.original_manifest_sha256`), the file an artifact of
  * the proof is made from: `asBuiltManifestSha256` holds it, and a blob that
  * names it is as welcome as one that names the staged file. No other
- * manifest can state one. */
+ * manifest can state one, and a proof's statement counts only when staging
+ * recorded it under its rule (staging verified the disk it staged: the
+ * record `proof_staging.staged_disk_sha256` equals the proof's own
+ * `producer.system_disk_sha256` and the layout's system disk digest). */
 struct ReleaseIdentity {
 	std::string id;
 	std::string manifestSha256;

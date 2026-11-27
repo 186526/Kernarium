@@ -290,7 +290,10 @@ kernel, and which a Release archive refuses. A proof image runs with its own
 private AOT artifact, the one `tools/aot/release_artifact.py build --release
 DIR` makes from the proof as built, or from the staged directory: a proof
 that commits to its disk (`producer.system_disk_sha256`) is staged with the
-digest of the proof as built, and its launch accepts either manifest digest.
+digest of the proof as built, recorded only after the staged copy of the disk
+was hashed and verified (`proof_staging.staged_disk_sha256`), and its launch
+accepts either manifest digest; a directory staged without that record is
+named by its own manifest alone.
 `--aot-artifact DIR` compares the artifact, its blob's own header included,
 with the staged release before anything is staged and refuses another's, and
 an artifact that does not match is reported at the start (`Darwin AOT: not

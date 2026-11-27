@@ -1122,7 +1122,8 @@ blocker in every one of them.
   `emulator-options` holds the `--aot=` and `--aot-release=` parsing and
   `android-release-identity` the launcher's reading of the release identity,
   which `andarium-release-identity-readers` holds to the Python reader of
-  the staging tools on one table of manifests
+  the staging tools on one table of manifests and the edits of the layout
+  they are read with, the layout file read as strictly by both
   (`tests/support/android/release_identity_cases.txt`);
   `runtime-no-component-budget` (a build without the component) holds a
   refused `on` to its own reason.
