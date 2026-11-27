@@ -911,6 +911,28 @@ class AndroidRunnerTests(unittest.TestCase):
             options = runner.parse_arguments(["--device", DEVICE, *arguments])
             self.assertEqual(options.jit_debugger, debugger, arguments)
 
+    def test_the_stand_in_debugger_is_told_to_a_debug_build_by_default(
+            self) -> None:
+        def settings(*arguments: str) -> dict[str, str]:
+            options = runner.parse_arguments(
+                ["--device", DEVICE, *arguments])
+            return runner.run_settings(options, 21100)
+
+        # A Debug build asks a debugger only when told it serves the request.
+        for arguments in (["--engine", "jit"],
+                          ["--engine", "gadgets", "--jit-debugger",
+                           "stand-in"]):
+            self.assertEqual(
+                settings(*arguments)["ANDARIUM_JIT_DEBUGGER"], "1", arguments)
+        # No stand-in: nothing is stated, and a caller's own setting wins.
+        self.assertNotIn("ANDARIUM_JIT_DEBUGGER", settings())
+        self.assertNotIn(
+            "ANDARIUM_JIT_DEBUGGER",
+            settings("--engine", "jit", "--jit-debugger", "none"))
+        self.assertEqual(
+            settings("--engine", "jit", "--setting",
+                     "ANDARIUM_JIT_DEBUGGER=0")["ANDARIUM_JIT_DEBUGGER"], "0")
+
 
     def short_apps(self, limit: int = 2) -> str:
         """A manifest whose only application waits `limit` s for its marker."""

@@ -82,6 +82,9 @@ public:
               dotsPerInch)
         , hasEdid_(dotsPerInch != 0)
         , eventQueue_(::kqueue())
+#if UML_GPU_DEVICE_TESTING
+        , dependencies_(dependencies)
+#endif
     {
         if (eventQueue_.get() < 0)
             throw std::runtime_error("creating GPU event queue failed");
@@ -90,6 +93,11 @@ public:
             {.closeOnExec = true},
             "close-on-exec descriptor");
         addFenceTimer(eventQueue_.get());
+#if UML_GPU_DEVICE_TESTING
+        observeFenceTimer(eventQueue_.get(), [this](std::intptr_t microseconds) {
+            dependencies_.fenceTimerArmed(microseconds);
+        });
+#endif
         const int resizeDescriptor = display_.resizeEventDescriptor();
         if (resizeDescriptor >= 0) {
             struct kevent change {};
@@ -118,7 +126,13 @@ public:
 
     /* The ledger's observer reaches this device's queue from other threads,
      * so it goes before the queue does. */
-    ~GpuVhostUserDevice() override { gpu_.setMemoryWake({}); }
+    ~GpuVhostUserDevice() override
+    {
+        gpu_.setMemoryWake({});
+#if UML_GPU_DEVICE_TESTING
+        observeFenceTimer(eventQueue_.get(), {});
+#endif
+    }
 
     [[nodiscard]] const char* name() const noexcept override
     {
@@ -222,8 +236,8 @@ public:
         /* Holding the command once the device has run it must not fail. */
         if (mayDefer)
             fences_.reserveDefer();
-        if (mayDefer && fences_.empty())
-            armFenceTimer(eventQueue_.get());
+        /* Fences held already have the poll timer running. */
+        const bool pollRunning = !fences_.empty();
 
         auto result = gpu_.processWithDeferredFence(
             request, cursorQueue, requestId, responseCapacity);
@@ -234,8 +248,13 @@ public:
             const bool held = !fences_.empty();
             fences_.forgetContext(*result.destroyedContextId);
             if (held)
-                armFenceTimer(eventQueue_.get());
+                bringPollForward();
         }
+        /* A command that hands the host work may be what a held fence waits
+         * for, so a fence is likely to retire soon after it. */
+        const bool handedWork = result.fence.has_value() ||
+            (isSubmit3d(cursorQueue, request) &&
+             answeredOk(result.response));
         if (result.fence) {
             if (!mayDefer)
                 throw std::runtime_error("invalid deferred GPU fence");
@@ -245,11 +264,27 @@ public:
                 std::move(result.response),
                 *result.fence,
                 DeferredFences::Clock::now());
+        }
+        if (handedWork && !fences_.empty()) {
+            /* The poll starts once the fence is held: a timer armed before
+             * the device ran the command would spend its first interval on
+             * the host's own encoding of that command, which the fence is not
+             * waiting for yet. Every command that hands the host work starts
+             * the intervals over, and brings a tick that is due later than
+             * the first interval forward to it; a tick due sooner stays, so
+             * that no run of commands can put a completion off. */
+            fences_.restartBackoff();
+            if (pollRunning)
+                bringPollForward();
+            else
+                armPoll(fences_.nextPollMicroseconds());
+        }
+        if (result.fence) {
             armIdleTrimTimer();
             return {.action = uml::virtio::VhostUserQueueAction::defer};
         }
         if (fences_.empty() && gpu_.rendererHasPendingWork())
-            armFenceTimer(eventQueue_.get());
+            bringPollForward();
         armIdleTrimTimer();
         return {
             .action = uml::virtio::VhostUserQueueAction::complete,
@@ -271,6 +306,15 @@ public:
         return true;
     }
 
+    /* This worker also serves the renderer's fence timer and its commands. A
+     * guest that does not read its interrupts keeps its notifications pending
+     * and delays neither: the used entries are published, and the interrupt
+     * is written when the guest's descriptor takes it. */
+    [[nodiscard]] bool keepsBlockedNotificationsPending() const noexcept override
+    {
+        return true;
+    }
+
     // A submission can run for hundreds of milliseconds on the host.
     [[nodiscard]] bool answersKicksBeforeRunning() const noexcept override
     {
@@ -288,6 +332,7 @@ public:
     void reset() noexcept override
     {
         cancelFenceTimer(eventQueue_.get());
+        pollDeadline_.disarmed();
         fences_.clear();
         gpu_.reset();
         configChangePending_ = false;
@@ -379,6 +424,8 @@ public:
         }
         if (!fenceTimerReady)
             return;
+        /* A dispatched timer is disabled once it has fired. */
+        pollDeadline_.disarmed();
         if (fences_.empty()) {
             /* A guest thread blocked on a query result spins on the buffer
              * the renderer fills and issues no further commands, so no fence
@@ -389,25 +436,33 @@ public:
             if (gpu_.pollRenderer() != 0)
                 throw std::runtime_error("polling GPU fences failed");
             if (gpu_.rendererHasPendingWork())
-                armFenceTimer(eventQueue_.get());
+                armPoll(fencePollSchedule.front());
             return;
         }
 
-        /* A Virgl context retires through the renderer-wide fence scan, so
-         * one poll drains every Virgl context. A Venus context owns its own
-         * render-server timeline and retires only when it is polled itself,
-         * so each distinct pending context needs its own poll. */
-        fences_.forEachContext([this](std::uint32_t contextId) {
-            if (gpu_.pollContextFences(contextId) != 0)
-                throw std::runtime_error("polling GPU fences failed");
-        });
-        fences_.retire(
-            DeferredFences::Clock::now(),
-            [this](const DeferredFence& fence) {
-                return gpu_.contextFenceStatus(fence);
-            });
-        if (!fences_.empty() || gpu_.rendererHasPendingWork())
-            armFenceTimer(eventQueue_.get());
+        (void)pollHeldFences(DeferredFences::Clock::now(), true);
+        if (!fences_.empty())
+            armPoll(fences_.nextPollMicroseconds());
+        else if (gpu_.rendererHasPendingWork())
+            armPoll(fencePollSchedule.front());
+    }
+
+    /* A command is about to run, and it may run for long. If a look at the
+     * held fences is due, a fence that is ready is completed and published
+     * before it, as the tick that the command would delay would have. A look
+     * that finds every fence busy leaves the poll's intervals as they are;
+     * one that retires a fence starts them over. */
+    [[nodiscard]] bool retireDueWork() override
+    {
+        if (fences_.empty())
+            return false;
+        const auto now = DeferredFences::Clock::now();
+        if (!fences_.lookDue(now))
+            return false;
+        const bool retired = pollHeldFences(now, false);
+        if (retired && !fences_.empty())
+            bringPollForward();
+        return fences_.hasCompletion();
     }
 
     [[nodiscard]] bool takeQueueCompletion(
@@ -525,6 +580,71 @@ public:
     }
 
 private:
+    /* Looks at the held fences once: polls the renderer for them, and
+     * completes those it has retired. A Virgl context retires through the
+     * renderer-wide fence scan, so one poll drains every Virgl context. A
+     * Venus context owns its own render-server timeline and retires only
+     * when it is polled itself, so each distinct pending Venus context needs
+     * its own poll. `backOff` is a tick of the poll timer, which waits longer
+     * after a look that finds everything busy. Whether a fence retired. */
+    bool pollHeldFences(DeferredFences::Clock::time_point now, bool backOff)
+    {
+        bool polledVirgl = false;
+        fences_.forEachContext([this, &polledVirgl](std::uint32_t contextId) {
+            if (!gpu_.isVenusContext(contextId)) {
+                if (polledVirgl)
+                    return;
+                polledVirgl = true;
+            }
+            if (gpu_.pollContextFences(contextId) != 0)
+                throw std::runtime_error("polling GPU fences failed");
+        });
+        return fences_.retire(
+            now,
+            [this](const DeferredFence& fence) {
+                return gpu_.contextFenceStatus(fence);
+            },
+            backOff);
+    }
+
+    /* Arms the poll timer to fire `microseconds` from now, restarting a timer
+     * that is armed. */
+    void armPoll(std::intptr_t microseconds)
+    {
+        pollDeadline_.arm(
+            DeferredFences::Clock::now(),
+            microseconds,
+            [this](std::intptr_t interval) {
+                armFenceTimer(eventQueue_.get(), interval);
+            });
+    }
+
+    /* Has the poll timer fire within the first interval, unless it is due
+     * sooner already: arming it again would restart it and put its tick off. */
+    void bringPollForward()
+    {
+        if (pollDeadline_.needsBringingForward(DeferredFences::Clock::now()))
+            armPoll(fencePollSchedule.front());
+    }
+
+    [[nodiscard]] static bool isSubmit3d(
+        bool cursorQueue, std::span<const std::uint8_t> request) noexcept
+    {
+        if (cursorQueue || request.size() < sizeof(protocol::GpuControlHeader))
+            return false;
+        return loadUnaligned<protocol::GpuControlHeader>(request.data()).type ==
+            static_cast<std::uint32_t>(protocol::GpuCommand::submit3d);
+    }
+
+    [[nodiscard]] static bool answeredOk(
+        const std::vector<std::uint8_t>& response) noexcept
+    {
+        if (response.size() < sizeof(protocol::GpuControlHeader))
+            return false;
+        return loadUnaligned<protocol::GpuControlHeader>(response.data()).type ==
+            static_cast<std::uint32_t>(protocol::GpuResponse::okNoData);
+    }
+
     /* Arms the evaluation of the memory report, unless it is armed already.
      * Any thread: the ledger's observer calls it when graphics memory changes
      * while the guest is subscribed. A burst of changes costs one evaluation,
@@ -676,6 +796,11 @@ private:
     bool idleTrimTimerArmed_ {};
     UniqueDescriptor eventQueue_;
     DeferredFences fences_;
+    /* When the fence poll timer is due, as this thread last programmed it. */
+    FencePollDeadline pollDeadline_;
+#if UML_GPU_DEVICE_TESTING
+    testing::VirtioGpuDeviceDependencies& dependencies_;
+#endif
 };
 
 } // namespace

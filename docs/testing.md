@@ -193,7 +193,8 @@ disable, `vhost-user-backend-wait` the budget of the wait for a backend
 request's acknowledgement and the end of the main socket during it, in time the
 test moves, and
 `gpu-device-suspend-held-fence` the Virtio-GPU device's fenced command across
-one, on a renderer the test controls. A driver path that only a
+one, on a renderer the test controls; `gpu-device-fence-poll` when that device
+polls the fences it holds. A driver path that only a
 misbehaving device reaches, such as a device that was reset during a suspend
 (`guest-video-camera-reset`) or is late to stop a stream
 (`guest-video-camera-slow-clear`, `guest-video-camera-slow-stop`), is reached by
