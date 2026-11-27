@@ -631,9 +631,11 @@ void VhostUserServer::retireHeldRequests() noexcept
  * when their flags are reserved. */
 void VhostUserServer::retireDisabledRings() noexcept
 {
-    for (auto& queue : queues_) {
-        if (!queue.enabled)
-            queue.started = false;
+    for (std::uint32_t index = 0; index < queues_.size(); ++index) {
+        if (!queues_[index].enabled) {
+            queues_[index].started = false;
+            dropNotification(index);
+        }
     }
 }
 
@@ -948,6 +950,11 @@ void VhostUserServer::signalQueue(std::uint32_t index)
     if (index >= queues_.size())
         throw std::runtime_error("invalid vhost-user completion queue");
     if (queues_[index].callDescriptor.get() >= 0) {
+        if (device_->keepsBlockedNotificationsPending()) {
+            queues_[index].notificationPending = true;
+            flushNotification(index);
+            return;
+        }
         constexpr std::uint64_t completionCount = 1;
         writeExact(
             WriteTarget::descriptor,
@@ -1400,6 +1407,61 @@ void VhostUserServer::drainQueueCompletions()
     }
 }
 
+bool VhostUserServer::notifiesInBand() const noexcept
+{
+    return std::any_of(queues_.begin(), queues_.end(), [](const Queue& queue) {
+        return queue.started && queue.callDescriptor.get() < 0 &&
+            !queue.callPolling;
+    });
+}
+
+void VhostUserServer::flushNotification(std::uint32_t index)
+{
+    auto& queue = queues_[index];
+    if (!queue.notificationPending)
+        return;
+    const int descriptor = queue.callDescriptor.get();
+    if (descriptor < 0) {
+        dropNotification(index);
+        return;
+    }
+    constexpr std::uint64_t completionCount = 1;
+    const auto* bytes =
+        reinterpret_cast<const std::uint8_t*>(&completionCount);
+    while (queue.notificationPending) {
+        const auto count = ::write(
+            descriptor,
+            bytes + queue.notificationWritten,
+            sizeof(completionCount) - queue.notificationWritten);
+        if (count < 0) {
+            if (errno == EINTR)
+                continue;
+            /* The guest has not read what it was sent. The descriptor's
+             * entry in the main poll set wakes the loop when it takes more;
+             * nothing else retries, so a guest that never reads costs no
+             * work. */
+            if (errno == EAGAIN || errno == EWOULDBLOCK)
+                return;
+            throwWriteFailure(
+                WriteTarget::descriptor, "vhost-user write failed", errno);
+        }
+        if (count == 0)
+            throw std::runtime_error("short vhost-user write");
+        queue.notificationWritten = static_cast<std::uint8_t>(
+            queue.notificationWritten + count);
+        if (queue.notificationWritten == sizeof(completionCount)) {
+            queue.notificationWritten = 0;
+            queue.notificationPending = false;
+        }
+    }
+}
+
+void VhostUserServer::dropNotification(std::uint32_t index) noexcept
+{
+    queues_[index].notificationPending = false;
+    queues_[index].notificationWritten = 0;
+}
+
 void VhostUserServer::publishHeldCompletions(std::uint32_t index)
 {
     bool published = false;
@@ -1726,6 +1788,14 @@ void VhostUserServer::processQueue(std::uint32_t index)
                 break;
         }
 
+        /* Answers that were ready before this request began go out before
+         * it runs, however long it takes. A queue notified in-band waits for
+         * the front-end's handshake, which this does not start: the device
+         * keeps what it retired, and the drain that follows the request
+         * publishes it as it always did. */
+        if (device_->retireDueWork() && !notifiesInBand())
+            drainQueueCompletions();
+
         const auto requestId = allocateRequestId();
         PendingRequest accepted {
             .requestId = requestId,
@@ -2012,9 +2082,10 @@ void VhostUserServer::handleMessage(
          * object that may refer to guest memory before disabling the rings.
          */
         resetDeviceState();
-        for (auto& queue : queues_) {
-            queue.started = false;
-            queue.enabled = false;
+        for (std::uint32_t index = 0; index < queues_.size(); ++index) {
+            queues_[index].started = false;
+            queues_[index].enabled = false;
+            dropNotification(index);
         }
         break;
     case protocol::VhostRequest::setSlaveRequestFd:
@@ -2079,6 +2150,7 @@ void VhostUserServer::handleMessage(
             .value = queues_[state.index].lastAvailable,
         };
         queues_[state.index].started = false;
+        dropNotification(state.index);
         sendReply(
             socket,
             message.header,
@@ -2175,6 +2247,8 @@ void VhostUserServer::handleMessage(
             (!noDescriptor && message.descriptors.size() != 1)) {
             throw std::runtime_error("invalid SET_VRING_CALL");
         }
+        /* What was pending was for the descriptor being replaced. */
+        dropNotification(static_cast<std::uint32_t>(index));
         if (noDescriptor) {
             queues_[index].callDescriptor.reset();
             queues_[index].callPolling = true;
@@ -2301,9 +2375,10 @@ void VhostUserServer::serveConnection(
             slot = nullptr;
         }
     } stopRegistration {connectionStopRequested_, *device_, stopRequested};
-    std::vector<pollfd> descriptors(queues_.size() + 3U);
+    std::vector<pollfd> descriptors(queues_.size() * 2U + 3U);
     const std::size_t deviceEventIndex = queues_.size() + 1U;
     const std::size_t gateWakeIndex = queues_.size() + 2U;
+    const std::size_t callIndex = queues_.size() + 3U;
     frontendDescriptor_ = ownedConnection.get();
     try {
         while (!stopRequested.load(std::memory_order_acquire)) {
@@ -2353,6 +2428,18 @@ void VhostUserServer::serveConnection(
                     .revents = 0,
                 };
             }
+            /* A notification the guest has not taken waits for its
+             * descriptor to take output. */
+            for (std::size_t index = 0; index < queues_.size(); ++index) {
+                const auto& queue = queues_[index];
+                descriptors[callIndex + index] = {
+                    .fd = queue.notificationPending
+                        ? queue.callDescriptor.get()
+                        : -1,
+                    .events = POLLOUT,
+                    .revents = 0,
+                };
+            }
             descriptors[deviceEventIndex] = {
                 .fd = device_->eventDescriptor(),
                 .events = POLLIN,
@@ -2385,6 +2472,17 @@ void VhostUserServer::serveConnection(
                 // A control message can replace queue descriptors. Rebuild the
                 // poll set before interpreting any queue events from this pass.
                 continue;
+            }
+            for (std::uint32_t index = 0; index < queues_.size(); ++index) {
+                const auto events = descriptors[callIndex + index].revents;
+                if ((events & POLLNVAL) != 0) {
+                    throw std::runtime_error(
+                        "invalid vhost-user call descriptor");
+                }
+                if (events == 0)
+                    continue;
+                /* Output, or a peer that closed, which the write reports. */
+                flushNotification(index);
             }
             for (std::uint32_t index = 0; index < queues_.size(); ++index) {
                 const auto events = descriptors[index + 1U].revents;

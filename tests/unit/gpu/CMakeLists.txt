@@ -875,6 +875,16 @@ if(TARGET uml_gpu_service)
         LIBRARIES uml_gpu_server_device_test_variant
         INCLUDES ${_uml_gpu_device_directory} ${CMAKE_CURRENT_SOURCE_DIR}
         UNIT_DIRECTORY)
+
+    # When the device polls the fences it holds for a guest: the timer starts
+    # once the fence is held, backs off while it stays busy, and a Virgl poll
+    # serves every Virgl context.
+    uml_add_gpu_unit_test(gpu-device-fence-poll
+        uml_gpu_device_fence_poll_tests
+        gpu_fence_poll_tests.cpp
+        LIBRARIES uml_gpu_server_device_test_variant
+        INCLUDES ${_uml_gpu_device_directory} ${CMAKE_CURRENT_SOURCE_DIR}
+        UNIT_DIRECTORY)
 endif()
 
 if(TARGET uml_gpu_display)
