@@ -41,6 +41,7 @@ import json
 import os
 import pathlib
 import re
+import secrets
 import shutil
 import subprocess
 import sys
@@ -73,8 +74,34 @@ DEFAULT_SECONDS = 14
 EPOCH_SENTENCES = 6
 #: Two queries of one epoch are closer than this, and two epochs a second apart (test_source.hpp groupGapNs).
 GROUP_GAP_MS = 500
-#: A power session starts a little after the probe's listeners do, never before them.
-SESSION_SLACK_MS = 2000
+#: The device makes an epoch once a period (VirtioGnssDevice::Options::period), counted from the power-on.
+PERIOD_MS = 1000
+#: How far an epoch's first query may lie from its period's time, the power-on being the reckoning. A timer is exact to
+#: ten milliseconds or so (the controls: 4 to 10 ms), and two timers merge into one group only when the earlier is
+#: more than GROUP_GAP_MS late (the later is on time: they are PERIOD_MS - lateness apart, and a gap under
+#: GROUP_GAP_MS puts their queries in one group), so a bound under GROUP_GAP_MS rules every merge out.
+GROUP_START_TOLERANCE_MS = 400
+#: The queries of one epoch (make, buffer 1, buffer 2, and the new epoch's) follow each other at once (0 to 1 ms in the
+#: controls); a gap this long inside a group is a stall that the cut must not be judged across.
+IN_GROUP_GAP_MS = 250
+#: The first group of a power-on holds the epoch made at the power-on and the guest's buffers, and sometimes the
+#: retirement the transport's first event runs.
+FIRST_GROUP_QUERIES = (3, 4)
+#: The probe's listeners last `seconds` from its last begin. The receiver's session lasts as long, a little less when
+#: the power-on lags the begin (0 to 1 s in the controls) and never much more; and it must be shorter than the span
+#: before the cut (MIN_CUT_GROUP periods), or a session that began before the probe's last begin could have had its
+#: cut before the begin.
+SESSION_SLACK_MS = 1500
+SESSION_LAG_MS = 2500
+#: The probe ends its listeners as it writes its result and the runner reads the result within a poll of that, so the
+#: receiver's power-off lies this close to the window's end: before it by a poll and the adb round trip, after it by the
+#: moment the removal of the listeners takes to reach the host.
+END_BEFORE_MS = 5000
+END_AFTER_MS = 2000
+#: The cut falls this long after the probe's last begin, at the least.
+CUT_MARGIN_MS = 1000
+#: The smallest cut group that leaves room for a session's slack before the cut.
+MIN_CUT_GROUP = 2
 #: The receiver's power-off follows the probe's last listener's removal by a moment.
 CLOSE_WAIT_SECONDS = 20
 
@@ -161,36 +188,82 @@ class Evidence:
 
     def describe(self) -> str:
         return (f"the receiver's last power session ({self.duration_ms} ms; {self.earlier} earlier ones of the probe's "
-                f"restarts are not the result's) had the source withdraw the fix at query {self.withdrawn.number} (group "
+                f"restarts withdrew nothing) had the source withdraw the fix at query {self.withdrawn.number} (group "
                 f"{self.withdrawn.group}, index {self.withdrawn.index}, {self.withdrawn.utc_ms - self.on_ms} ms after "
                 f"the power-on); the {self.before} groups before it hold three queries each, its own {self.cut_queries} "
                 f"(fix, fix, withdrawn, then the device's new epoch made and its last buffer), and the next group "
-                f"{self.after}")
+                f"{self.after}; every epoch began within {GROUP_START_TOLERANCE_MS} ms of its period")
+
+
+def check_timing(groups: dict[int, list[Query]], session: Session, cut_group: int) -> None:
+    """The record's times say that no stall merged or stretched an epoch, or NoCut. The answers alone do not: a timer
+    that runs more than GROUP_GAP_MS late makes one group of its queries and the next timer's (make, retire, make, the
+    same three queries an epoch of three has), and the guest then has taken nothing of the epoch the source withdraws
+    the position from, so no epoch is torn and the cut is the pattern with nothing proved. Epochs begin PERIOD_MS apart
+    from the power-on, and the queries of one epoch follow each other at once."""
+    first = groups[0]
+    if len(first) not in FIRST_GROUP_QUERIES:
+        raise NoCut(f"the first group holds {len(first)} queries, not {' or '.join(map(str, FIRST_GROUP_QUERIES))}")
+    if not 0 <= first[0].utc_ms - session.on_ms <= IN_GROUP_GAP_MS:
+        raise NoCut(f"the first query came {first[0].utc_ms - session.on_ms} ms after the power-on")
+    for number in range(0, cut_group + 2):
+        queries = groups.get(number, [])
+        if not queries:
+            raise NoCut(f"group {number} is missing from the record")
+        late = queries[0].utc_ms - first[0].utc_ms - number * PERIOD_MS
+        if abs(late) > GROUP_START_TOLERANCE_MS:
+            raise NoCut(f"group {number} began {late:+d} ms from its period's time ({number * PERIOD_MS} ms after the "
+                        f"first query), more than {GROUP_START_TOLERANCE_MS} ms: a stalled timer may have merged two "
+                        "epochs, and the cut would then be in an epoch the guest had taken nothing of")
+        for query in queries[1:]:
+            if query.gap_ms > IN_GROUP_GAP_MS:
+                raise NoCut(f"query {query.number} of group {number} came {query.gap_ms} ms after the one before, "
+                            f"more than {IN_GROUP_GAP_MS} ms: the epoch was stalled")
 
 
 def cut_evidence(sessions: list[Session], window_ms: tuple[int, int], cut_group: int, seconds: int) -> Evidence:
     """The record of the cut in the session the probe's result is of, or NoCut with what is missing. `window_ms` is
-    the host's time between the probe's launch and its result, `cut_group` the group the source was asked to cut and
-    `seconds` how long the probe listens.
+    the host's time from just before the probe's launch to the reading of its result, `cut_group` the group the source
+    was asked to cut and `seconds` how long the probe listens.
 
-    The probe begins again whenever its activity is created again, and each begin ends the receiver's session and starts
-    another one, so the window can hold several sessions; only the last one's listeners made the result (the probe
-    resets its counts at each begin), and it must have lasted no longer than the probe listens, or it began before the
-    probe's last begin and part of what the record shows was not heard. The device asks the source once to make an epoch
-    and once for each of its buffers, so the third query of an epoch of three, in a run of epochs of three, is the second
-    buffer's: the cut that leaves the guest the front of an approximate epoch and the no-fix sentence that closes it. The
-    device then makes the next epoch (a fourth query, which it answers) and serves its first buffer unasked, so the
-    queries of the cut group are fix, fix, withdrawn, fix and fix: the new epoch's make and the guest's next buffer."""
-    inside = [session for session in sessions if window_ms[0] <= session.on_ms <= window_ms[1]]
+    The probe begins again whenever its activity is created again (and resets what it saw: its leak flags too), each
+    begin ends the receiver's session and starts another one, so only the last session's listeners made the result. An
+    earlier session that withdrew the position proves nothing about the result: the probe may have been given a leak in
+    it and have lost it at the restart, so such a run is NoCut (it is run again). The last session must be the log's
+    last, ended near the window's end, and lasted about as long as the probe listens, which puts its start at the
+    probe's last begin; the cut must lie in the window and after that begin.
+
+    The device asks the source once to make an epoch and once for each of its buffers, so the third query of an epoch
+    of three, in a run of epochs of three, is the second buffer's: the cut that leaves the guest the front of an
+    approximate epoch and the no-fix sentence that closes it. The device then makes the next epoch (a fourth query,
+    which it answers) and serves its first buffer unasked, so the queries of the cut group are fix, fix, withdrawn, fix
+    and fix: the new epoch's make and the guest's next buffer. The times then show that no stall changed that (check_timing)."""
+    started, ended = window_ms
+    overlapping = [session for session in sessions
+                   if session.on_ms <= ended and (session.off_ms is None or session.off_ms >= started)]
+    inside = [session for session in overlapping if session.on_ms >= started]
     if not inside:
         raise NoCut("the receiver was not powered on in the probe's window")
     session = inside[-1]
+    if session is not sessions[-1]:
+        raise NoCut("a power session of the receiver began after the one the probe's result is of, or the log ends "
+                    "before it: what the probe heard last is not shown")
     if session.off_ms is None:
         raise NoCut("the receiver's last power session had not ended when the record was read")
+    for earlier in overlapping:
+        if earlier is not session and any(query.withdrawn for query in earlier.queries):
+            raise NoCut(f"the receiver's power session from {earlier.on_ms - started:+d} ms to "
+                        f"{'?' if earlier.off_ms is None else format(earlier.off_ms - started, '+d')} ms (the probe's "
+                        "launch being 0) withdrew the position before the probe's last listeners: the probe forgets "
+                        "what it saw at each restart, so a leak in it would not show")
     duration = session.off_ms - session.on_ms
-    if duration > seconds * 1000 + SESSION_SLACK_MS:
-        raise NoCut(f"the receiver's last power session lasted {duration} ms, longer than the probe's {seconds} s: it "
-                    "began before the probe's last listeners and part of it was not heard")
+    if duration > seconds * 1000 + SESSION_SLACK_MS or duration < seconds * 1000 - SESSION_LAG_MS:
+        raise NoCut(f"the receiver's last power session lasted {duration} ms, not about the probe's {seconds} s: it "
+                    "began before the probe's last listeners and part of it was not heard, or it ended early")
+    if not ended - END_BEFORE_MS <= session.off_ms <= ended + END_AFTER_MS:
+        raise NoCut(f"the receiver's last power session ended {session.off_ms - ended:+d} ms from the end of the "
+                    f"probe's window, not within {-END_BEFORE_MS} to {END_AFTER_MS} ms: it is not the one the probe's "
+                    "result ended")
     if not any(query.withdrawn for query in session.queries):
         raise NoCut("the record has no withdrawn query in the receiver's last power session: the host never took the "
                     f"position back in what the probe heard ({len(inside) - 1} earlier sessions in the window)")
@@ -202,9 +275,14 @@ def cut_evidence(sessions: list[Session], window_ms: tuple[int, int], cut_group:
         raise NoCut(f"the withdrawn query is index {cut.index} of group {cut.group}, not the third (the second buffer's)")
     if cut.group != cut_group:
         raise NoCut(f"the withdrawn query is in group {cut.group}, not the group {cut_group} the source was given")
-    groups = groups_of(session)
-    if cut.group < 2:
+    if cut.group < MIN_CUT_GROUP:
         raise NoCut(f"the cut is in group {cut.group}: no run of epochs of three queries came before it")
+    began = session.off_ms - seconds * 1000
+    if not began + CUT_MARGIN_MS <= cut.utc_ms <= ended:
+        raise NoCut(f"the withdrawn query came {cut.utc_ms - ended:+d} ms from the end of the probe's window and "
+                    f"{cut.utc_ms - began:+d} ms after the probe's last begin: it must lie in the window, at least "
+                    f"{CUT_MARGIN_MS} ms after the begin")
+    groups = groups_of(session)
     for number in range(1, cut.group):
         queries = groups.get(number, [])
         if len(queries) != 3 or any(query.withdrawn for query in queries):
@@ -219,6 +297,10 @@ def cut_evidence(sessions: list[Session], window_ms: tuple[int, int], cut_group:
     following = groups.get(cut.group + 1, [])
     if len(following) != 3 or any(query.withdrawn for query in following):
         raise NoCut(f"the group after the cut holds {len(following)} queries, not the three of a complete epoch")
+    if following[-1].utc_ms > ended:
+        raise NoCut(f"the epoch after the cut ended {following[-1].utc_ms - ended:+d} ms from the end of the probe's "
+                    "window: the probe may not have been given it")
+    check_timing(groups, session, cut.group)
     return Evidence(session.on_ms, duration, len(inside) - 1, cut, cut.group - 1, len(groups[cut.group]),
                     len(following))
 
@@ -358,8 +440,18 @@ def prepare_probe(guest: Guest, apk: pathlib.Path) -> None:
     guest.adb_run("shell", "wm dismiss-keyguard")
 
 
+def new_run_id() -> str:
+    """An identity only this run's probe launch carries: the result the runner reads must name it."""
+    return f"gnss-{secrets.token_hex(6)}"
+
+
 def run_probe(guest: Guest, run_id: str, seconds: int) -> tuple[dict, tuple[int, int]]:
-    """One run of the probe, and the host's milliseconds before it started and after its result was read."""
+    """One run of the probe, and the host's milliseconds before it started and after its result was read. A result an
+    earlier run left in the probe's files (an `--instance` keeps them, and so does an update of the package) is deleted
+    first, and the one read must carry `run_id`, which no earlier run had."""
+    removed = guest.adb_run("shell", f"run-as {PACKAGE} rm -f files/result.json files/result.json.new")
+    if removed.returncode != 0:
+        raise Failure(f"the probe's earlier result could not be removed: {removed.stdout.strip()[-300:]}")
     started = int(time.time() * 1000)
     guest.shell(f"am start -n {ACTIVITY} --es expect approximate --es run_id {run_id} --ed lat {LATITUDE} "
                 f"--ed lon {LONGITUDE} --ei seconds {seconds}")
@@ -371,7 +463,8 @@ def run_probe(guest: Guest, run_id: str, seconds: int) -> tuple[dict, tuple[int,
         result = guest.adb_run("exec-out", f"run-as {PACKAGE} cat files/result.json")
         text = result.stdout
         if result.returncode == 0 and f'"run_id":"{run_id}"' in text.replace(" ", ""):
-            return parse_result(text, run_id), (started, int(time.time() * 1000))
+            ended = int(time.time() * 1000)
+            return parse_result(text, run_id), (started, ended)
     raise Failure(f"run {run_id}: the probe wrote no result in {seconds + RESULT_SLACK_SECONDS} s: {text[:200]!r}")
 
 
@@ -428,8 +521,10 @@ def main(argv: list[str] | None = None) -> int:
     if not options.probe_apk or not options.probe_apk.is_file():
         print("run_android_gnss_listener.py: --probe-apk is required and must be the built application", file=sys.stderr)
         return 2
-    if options.cut_group < 2 or options.seconds < options.cut_group + 4 or options.cpus <= 0 or options.boot_timeout <= 0:
-        print("run_android_gnss_listener.py: the cut group is at least 2 and the probe outlasts it by four seconds",
+    if (options.cut_group < MIN_CUT_GROUP or options.seconds < options.cut_group + 4 or options.cpus <= 0
+            or options.boot_timeout <= 0):
+        print(f"run_android_gnss_listener.py: the cut group is at least {MIN_CUT_GROUP} and the probe outlasts it by four "
+              "seconds",
               file=sys.stderr)
         return 2
     adb = shutil.which(options.adb) or options.adb
@@ -442,7 +537,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         guest = start_guest(options, adb, private)
         prepare_probe(guest, options.probe_apk)
-        result, window = run_probe(guest, "gnss", options.seconds)
+        result, window = run_probe(guest, new_run_id(), options.seconds)
         sessions = read_record(guest, window[0])
         evidence: Evidence | None = None
         no_cut: str | None = None

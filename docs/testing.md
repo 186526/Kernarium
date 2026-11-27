@@ -1563,8 +1563,10 @@ policy see it. `android-gnss-listener` (integration) registers when
 the release on `uml-darwin-android17-gnss-test`, which no product has, and the
 probe's listeners must be given neither the altitude nor the speed of the
 approximate fix in any sentence, and the epochs after the cut. It passes only
-with the source's own record of the cut in that run, and an image that gives a
-listener an epoch with no fix as written fails it.
+with the source's own record of that run: one power session in the probe's
+window, with the cut in it, every epoch on its period and no earlier session
+that took the position back. An image that gives a listener an epoch with no
+fix as written fails it.
 `android-gnss-test-launcher` (integration) checks that only the test launcher
 takes `interrupted:` and holds the source's code, and `android17-gnss-listener-runner`
 (tooling) runs the record's and the result's judgements and a scripted run.
