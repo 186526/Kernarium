@@ -2010,8 +2010,10 @@ the attribute tree and its handle order, reads, writes, a burst of writes withou
 response, a reliable write, descriptors, notifications, indications, service
 changes with rediscovery, the remote RSSI, a refused bond, a reconnect by
 `autoConnect`, classic discovery and a failing BR/EDR connect, Bluetooth switched
-off and on ten times, the Settings and Quick Settings surfaces, a screen that goes
-off with a subscription held, and the probe host's stream dropped and restarted.
+off and on ten times, the Settings and Quick Settings surfaces (each Settings
+page renders and none offers a "Pair new device" row, judged on the English
+`uiautomator dump`), a screen that goes off with a subscription held, and the
+probe host's stream dropped and restarted.
 The absent test boots without the argument and checks that the guest has no
 Bluetooth feature, HAL process, `bluetooth_manager` or adapter. The rows that
 need a debuggable image (killing the HAL) are not run on a user build, and

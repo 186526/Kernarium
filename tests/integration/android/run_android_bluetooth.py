@@ -29,7 +29,9 @@ The rows, each reported on its own so that one boot shows every difference (the 
 - B9 the HAL killed (needs a userdebug image: not run on a user build);
 - B10 the probe drops the stream: Bluetooth is back on after the reconnect;
 - B11 Settings and the Quick Settings Bluetooth surfaces open on both boots (``on`` and ``absent``) without a
-  crash;
+  crash, and the Settings pages of a guest with Bluetooth (the Bluetooth settings intent, Connected devices and
+  Bluetooth) render and offer no "Pair new device" row: the controller refuses pairing, so the row has nothing to
+  offer. Each page is judged on its ``uiautomator dump`` (an empty or missing dump is a failure) in English;
 - B12 (``--mode memory``) the guest's cost: the property absent against present, three boots each, at boot completed
   plus 60 s idle with the adapter on and again during a 60 s scan;
 - B13 the guest autosuspends (screen off, no wakelock) with a subscription held and resumes: values arrive after
@@ -69,6 +71,7 @@ import tempfile
 import threading
 import time
 import uuid as uuid_module
+import xml.etree.ElementTree as xml_tree
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 
@@ -116,6 +119,26 @@ PROBE_FOCUS = f"{PROBE_PACKAGE}/{PROBE_PACKAGE}.BluetoothActivity"
 PROBE_ACTION = f"{PROBE_PACKAGE}.COMMAND"
 PROBE_PERMISSIONS = (
     "android.permission.BLUETOOTH_SCAN", "android.permission.BLUETOOTH_CONNECT", "android.permission.ACCESS_FINE_LOCATION")
+SETTINGS_PACKAGE = "com.android.settings"
+#: The title of the pairing row of Settings' Bluetooth page (the string `bluetooth_pairing_pref_title`) and of its
+#: Connected devices page, in English. The runner has no way to read a string of the Settings package by its name from a
+#: guest, so row B11 judges these words and requires an English guest.
+PAIRING_ENTRY = "Pair new device"
+#: The pages of the row, each started in a fresh Settings process: the intent the Bluetooth surfaces were opened by,
+#: and the two components of the pages the boot with Bluetooth enables (the activities' names are the patch's).
+SETTINGS_PAGES = (
+    ("the Bluetooth settings intent", "-a android.settings.BLUETOOTH_SETTINGS"),
+    ("Connected devices", f"-n '{SETTINGS_PACKAGE}/{SETTINGS_PACKAGE}.Settings$ConnectedDeviceDashboardActivity'"),
+    ("Bluetooth", f"-n '{SETTINGS_PACKAGE}/{SETTINGS_PACKAGE}.Settings$BluetoothDashboardActivity'"),
+)
+UI_DUMP_PATH = "/data/local/tmp/bluetooth-surfaces.xml"
+#: A dump is taken twice at most: the platform answers that it has no idle state while a page still animates.
+UI_DUMP_ATTEMPTS = 2
+UI_DUMP_GAP_SECONDS = 4
+UI_DUMP_SECONDS = 60
+PAGE_SETTLE_SECONDS = 3
+#: A page of Settings that rendered shows more than its title.
+PAGE_TEXTS = 3
 HAL_NAME = "android.hardware.bluetooth-service.andarium"
 BLUETOOTH_ARGUMENT = "androidboot.kernarium.bluetooth=1"
 BLUETOOTH_PROCESS = "com.android.bluetooth"
@@ -132,6 +155,10 @@ CLASSIC_ADDRESS = "11:22:33:44:55:66"
 
 class Failure(RuntimeError):
     pass
+
+
+class PageAbsent(Failure):
+    """A Settings page the platform has nothing to start for."""
 
 
 def long_uuid(short: str) -> str:
@@ -496,6 +523,73 @@ def require_log_buffers(log: str) -> str:
 def parse_focus(text: str) -> str | None:
     found = re.search(r"mCurrentFocus=Window\{\S+ \S+ ([^\s}]+)\}", text)
     return found[1] if found else None
+
+
+@dataclass(frozen=True)
+class UiNode:
+    """What one node of a `uiautomator dump` says: its window's package, its text and its description."""
+    package: str
+    text: str
+    description: str
+
+
+def parse_ui_dump(output: str) -> list[UiNode]:
+    """The nodes of `uiautomator dump` as the shell printed it (the command's own words and then the file). Output with
+    no XML, or XML that is not a hierarchy, is a Failure: an empty or missing dump says nothing about a page."""
+    start = output.find("<?xml")
+    if start < 0:
+        start = output.find("<hierarchy")
+    if start < 0:
+        raise Failure(f"uiautomator printed no interface dump: {output.strip()[-200:] or 'no output'}")
+    document = output[start:]
+    end = document.rfind("</hierarchy>")
+    if end >= 0:
+        document = document[:end + len("</hierarchy>")]
+    try:
+        root = xml_tree.fromstring(document)
+    except xml_tree.ParseError as error:
+        raise Failure(f"the interface dump is not XML: {error}") from error
+    if root.tag != "hierarchy":
+        raise Failure(f"the interface dump is a <{root.tag}>, not a hierarchy")
+    return [UiNode(node.get("package", ""), node.get("text", ""), node.get("content-desc", ""))
+            for node in root.iter("node")]
+
+
+def normalized(text: str) -> str:
+    return " ".join(text.split()).casefold()
+
+
+def pairing_entries(nodes: list[UiNode]) -> list[UiNode]:
+    """The nodes whose whole text or description is the pairing row's title (the English one)."""
+    wanted = normalized(PAIRING_ENTRY)
+    return [node for node in nodes if wanted in (normalized(node.text), normalized(node.description))]
+
+
+def render_problem(nodes: list[UiNode]) -> str | None:
+    """None when the nodes are a rendered Settings page: a window of the Settings package with more than a title. A dump
+    with no node, one of another window (the launcher, a crash dialog) or of a page with nothing on it is not."""
+    if not nodes:
+        return "the dump has no node"
+    settings = [node for node in nodes if node.package == SETTINGS_PACKAGE]
+    if not settings:
+        shown = sorted({node.package for node in nodes if node.package})
+        return f"no Settings window in the dump (it shows {', '.join(shown)[:120] or 'no package'})"
+    texts = {normalized(value) for node in settings for value in (node.text, node.description) if value.strip()}
+    if len(texts) < PAGE_TEXTS:
+        return f"the Settings window shows {len(texts)} text(s), fewer than {PAGE_TEXTS}"
+    return None
+
+
+def page_texts(nodes: list[UiNode]) -> int:
+    return len({normalized(value) for node in nodes if node.package == SETTINGS_PACKAGE
+                for value in (node.text, node.description) if value.strip()})
+
+
+def start_refusal(output: str) -> str | None:
+    """What `am start` said when it did not start the activity (an intent nothing resolves, a class that does not
+    exist), or None."""
+    found = re.search(r"(?:unable to resolve|does not exist|\bError\b[^\n]*)", output)
+    return output.strip()[-200:] if found else None
 
 
 def selinux_denials(text: str, domain: str = "hal_bluetooth_default") -> list[str]:
@@ -1610,22 +1704,77 @@ def row_b9(session: Session) -> str:
     return f"HAL {pid} killed, new HAL {session.hal_pid()}, adapter ON again after {seconds:.0f} s"
 
 
+def guest_locale(guest: Guest) -> str:
+    """The language the guest shows: the persisted locale, else the product's."""
+    for name in ("persist.sys.locale", "ro.product.locale"):
+        value = guest.try_shell(f"getprop {name}").strip()
+        if value:
+            return value
+    return ""
+
+
+def settings_page(guest: Guest, page: str, start: str) -> str:
+    """Starts one Settings page in a fresh Settings process and judges what it shows by its `uiautomator dump`: a
+    window of Settings with more than its title, and no pairing row. PageAbsent when the platform has nothing to start;
+    a Failure for a page that rendered nothing or offers the row. The dump is taken twice at most, and a dump that has
+    the row fails at once."""
+    guest.shell(f"am force-stop {SETTINGS_PACKAGE}")
+    opened = guest.adb_run("shell", f"am start {start}")
+    refusal = start_refusal(opened.stdout)
+    if opened.returncode != 0 or refusal:
+        raise PageAbsent(refusal or f"am start exited {opened.returncode}")
+    wait_until(f"{page} opening", PROBE_SECONDS,
+               lambda: None if (parse_focus(guest.shell("dumpsys window")) or "").startswith(f"{SETTINGS_PACKAGE}/")
+               else f"the focus is {parse_focus(guest.shell('dumpsys window'))}", guest)
+    focus = parse_focus(guest.shell("dumpsys window"))
+    time.sleep(PAGE_SETTLE_SECONDS)
+    problem: str | None = "no dump taken"
+    nodes: list[UiNode] = []
+    for attempt in range(UI_DUMP_ATTEMPTS):
+        if attempt:
+            time.sleep(UI_DUMP_GAP_SECONDS)
+        try:
+            nodes = parse_ui_dump(guest.try_shell(
+                f"rm -f {UI_DUMP_PATH}; uiautomator dump {UI_DUMP_PATH} 2>&1; cat {UI_DUMP_PATH} 2>/dev/null; "
+                f"rm -f {UI_DUMP_PATH}", timeout=UI_DUMP_SECONDS))
+        except Failure as failure:
+            nodes, problem = [], str(failure)
+            continue
+        if pairing_entries(nodes):
+            raise Failure(f"{page} offers the row '{PAIRING_ENTRY}' ({page_texts(nodes)} texts, focus {focus})")
+        problem = render_problem(nodes)
+        if problem is None:
+            break
+    if problem is not None:
+        raise Failure(f"{page} did not render ({focus}): {problem}")
+    return f"{page} ({focus}) shows {page_texts(nodes)} texts and no '{PAIRING_ENTRY}' row"
+
+
 def surfaces(session: Session) -> str:
-    """Settings' Bluetooth page and the Quick Settings panel open without a crash. A guest without Bluetooth has no
-    Bluetooth page: the intent resolves to nothing there, and that is the page's absence."""
+    """Settings' Bluetooth pages and the Quick Settings panel open without a crash. A guest without Bluetooth has no
+    Bluetooth page: the intent resolves to nothing there, and that is the page's absence. On a guest with Bluetooth the
+    Bluetooth settings intent, the Connected devices page and the Bluetooth page each render, and none offers a
+    'Pair new device' row, which the controller (Low Energy, central only, pairing refused) has nothing to offer. The
+    pages are judged by their English title: the guest's language is read first and must be English."""
     guest = session.g
     systemui = guest.pid_of("com.android.systemui")
-    opened = guest.adb_run("shell", "am start -a android.settings.BLUETOOTH_SETTINGS")
-    resolved = opened.returncode == 0 and "unable to resolve" not in opened.stdout
-    focus = None
-    if resolved:
-        wait_until("Settings opening", PROBE_SECONDS,
-                   lambda: None if (parse_focus(guest.shell("dumpsys window")) or "").startswith("com.android.settings/")
-                   else f"the focus is {parse_focus(guest.shell('dumpsys window'))}", guest)
-        focus = parse_focus(guest.shell("dumpsys window"))
-        time.sleep(3)
-    elif guest.bluetooth:
-        raise Failure(f"Settings has no Bluetooth page: {opened.stdout.strip()[-200:]}")
+    judged: list[str] = []
+    opened_any = False
+    if guest.bluetooth:
+        locale = guest_locale(guest)
+        if not locale.lower().startswith("en"):
+            raise Failure(f"the row judges the English title '{PAIRING_ENTRY}', and the guest's language is "
+                          f"{locale or 'unreadable'}")
+        judged.append(f"English guest ({locale})")
+    for index, (page, start) in enumerate(SETTINGS_PAGES):
+        if index and not guest.bluetooth:
+            break
+        try:
+            judged.append(settings_page(guest, page, start))
+            opened_any = True
+        except PageAbsent as absent:
+            if guest.bluetooth:
+                raise Failure(f"Settings has no {page} page: {absent}") from absent
     guest.shell("cmd statusbar expand-settings")
     time.sleep(3)
     guest.shell("cmd statusbar collapse")
@@ -1637,7 +1786,7 @@ def surfaces(session: Session) -> str:
         raise Failure("the log has fatal lines: " + " | ".join(fatals[:3]))
     if systemui is not None and after != systemui:
         raise Failure(f"System UI restarted ({systemui} -> {after})")
-    page = f"Settings page opened at {focus}" if resolved else "no Bluetooth page in Settings"
+    page = "; ".join(judged) if opened_any else "no Bluetooth page in Settings"
     return f"{page}, quick settings expanded, System UI pid {after}"
 
 
