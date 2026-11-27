@@ -75,6 +75,8 @@ using ::uml::memory::StaticGuestMemory;
 constexpr std::uint64_t code_base = 0x4f00'0000;
 constexpr std::size_t page_size = DARWIN_UML_GUEST_PAGE_SIZE;
 constexpr std::size_t execution_limit = 64;
+/* The most entries a case may take: its own and the renewals of its run. */
+constexpr unsigned renewal_entries = 8;
 constexpr unsigned long generation = 0x10000;
 constexpr std::array<char, 8> pack_magic{'U', 'M', 'L', 'A',
                                          '6', '4', 'C', '\0'};
@@ -1143,7 +1145,19 @@ public:
     outcome.cpu.defer_fp_load(saved.data(), initial.fpcr, initial.fpsr,
                               ~std::uint32_t{0});
     outcome.cpu.vectors = {};
-    const auto result = run_engine(lane, outcome.cpu, memory, execution_limit);
+    auto result = run_engine(lane, outcome.cpu, memory, execution_limit);
+    /* An engine may end a run before its budget so that the next starts with
+     * a fresh one (the JIT does after the store-exclusive that learned a
+     * site, jit_reservation_life.hpp), and the runtime enters again at once.
+     * The guest sees nothing of it, so the case goes on, a bounded number of
+     * times. */
+    for (unsigned entry = 1; entry < renewal_entries &&
+         result.reason == ::uml::cpu::ExitReason::instruction_budget &&
+         result.retired_instructions < execution_limit; ++entry) {
+      const auto retired = result.retired_instructions;
+      result = run_engine(lane, outcome.cpu, memory, execution_limit);
+      result.retired_instructions += retired;
+    }
     if (outcome.cpu.fp_dirty)
       saved = outcome.cpu.vectors;
     outcome.cpu.fpcr = outcome.cpu.effective_fpcr();

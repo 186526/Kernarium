@@ -217,6 +217,14 @@
       "script": "tools/arm64-tests/control-target-corpus.py",
       "sha256": "e435a94c8d535dae9f5875d3280a8c62f0da89bb0db2e644d843e5a43b14c978"
     },
+    "exclusive_lifetime": {
+      "abandoned_cases": 2,
+      "call_cases": 2,
+      "cases": 6,
+      "chain_cases": 2,
+      "script": "tools/arm64-tests/exclusive-lifetime-corpus.py",
+      "sha256": "14111344e932c9b72343d380dff619740e240903cd9103fef05d1f7530b1a7e7"
+    },
     "exclusive_mismatch": {
       "cases": 8,
       "match_cases": 4,
@@ -784,7 +792,8 @@
     "arm64-tbi-memory.jsonl",
     "arm64-tbi-equivalence.jsonl",
     "arm64-control-target.jsonl",
-    "arm64-exclusive-mismatch.jsonl"
+    "arm64-exclusive-mismatch.jsonl",
+    "arm64-exclusive-lifetime.jsonl"
   ],
   "records": [
     {
@@ -4518,6 +4527,10 @@
     {
       "name": "arm64-exclusive-mismatch/4k",
       "file": "arm64-exclusive-mismatch.jsonl"
+    },
+    {
+      "name": "arm64-exclusive-lifetime/4k",
+      "file": "arm64-exclusive-lifetime.jsonl"
     }
   ]
 }

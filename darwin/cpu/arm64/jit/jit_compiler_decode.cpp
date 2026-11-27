@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "jit_compiler.hpp"
+#include "jit_reservation_life.hpp"
 
 #include "cpu/arm64/detail/bfloat_dot.hpp"
 #include "cpu/arm64/detail/bfloat_matrix.hpp"
@@ -359,6 +360,9 @@ JitCompiler::Action JitCompiler::emit_instruction(std::uint32_t instruction, std
       emitter_.store_x(8, 15, offsetof(CpuState, exclusive_value2));
       emitter_.store_x(8, 15, offsetof(CpuState, exclusive_version));
       emitter_.store_w(8, 15, offsetof(CpuState, exclusive_size));
+      /* The guest abandoned its pair, so a store-exclusive after this is
+       * not the one a cut of the bound ended. */
+      emitter_.store_b(31, 15, reservation_cleared_offset);
       /* The monitor is over: the block ends here, so that the executor, which
        * ends the vCPU's reservation when a block returns, does so before the
        * code after the CLREX runs, and not as the store-tracked variant the

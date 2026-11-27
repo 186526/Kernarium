@@ -145,7 +145,10 @@ private:
       CpuState &cpu, StaticGuestMemory &memory, std::size_t &executed);
   void select_cpu(CpuState &cpu) noexcept;
   void release_current_reservation() noexcept;
-  void reconcile_reservation(CpuState &cpu) noexcept;
+  /* Called at every dispatch end, with the guest instructions the dispatch
+   * retired: registers or ends the vCPU's software reservation, and clears
+   * one that has outlived its bound (jit_reservation_life.hpp). */
+  void reconcile_reservation(CpuState &cpu, std::size_t retired) noexcept;
   [[nodiscard]] bool fetch_instruction(StaticGuestMemory &memory,
                                        std::uint64_t pc,
                                        std::uint32_t &instruction);

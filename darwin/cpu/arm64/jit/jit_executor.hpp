@@ -101,6 +101,15 @@ public:
 		CpuState &cpu, ::uml::memory::StaticGuestMemory &memory,
 		unsigned long generation, std::size_t &executed);
 	[[nodiscard]] bool preempted() const noexcept;
+	/* Whether the run of `cpu` should end at this return from translated
+	 * code, as a spent budget does, so that the next begins with a fresh
+	 * slice: a store-exclusive has just marked a site that none had marked
+	 * (jit_reservation_life.hpp). Answered from the state, with no call, as
+	 * it is asked at every block. */
+	[[nodiscard]] bool renewal_pending(const CpuState &cpu) const noexcept
+	{
+		return cpu.jit_reservation.renew;
+	}
 	/* While set, every run_block retires at most one guest instruction. */
 	void set_single_step(bool enabled) noexcept;
 	[[nodiscard]] std::uint64_t fault_address() const noexcept;
