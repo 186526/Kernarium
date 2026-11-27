@@ -153,12 +153,16 @@ enum {
  * record; the runtime reads it only from a request whose struct_size covers
  * it.
  *
- * use_jit asks for the JIT engine in place of the gadget engine for this boot
- * (runtime API 30), on a runtime that has one and has been through
- * prepare_jit for this request's guest memory and vCPU count with a result of
- * KERNARIUM_RUNTIME_JIT_READY. A boot that asks for it when that is not so
- * runs on gadgets, with a line on stderr: an engine never fails a boot. The
- * runtime reads it only from a request whose struct_size covers it.
+ * use_jit states the engine of this boot, a KERNARIUM_RUNTIME_ENGINE_ value
+ * (runtime API 30; the gadget statement, API 49). JIT asks for the JIT engine
+ * in place of the gadget engine, on a runtime that has one and has been
+ * through prepare_jit for this request's guest memory and vCPU count with a
+ * result of KERNARIUM_RUNTIME_JIT_READY. GADGETS asks for the gadget engine.
+ * A request that states either starts from the gadget engine, whatever
+ * KERNARIUM_EXECUTION_ENGINE says, and a JIT statement when that is not so
+ * runs on gadgets: an engine never fails a boot. UNSTATED, and a request
+ * whose struct_size does not cover the field, leave the engine to
+ * KERNARIUM_EXECUTION_ENGINE and the build's default, as before.
  *
  * android_host_features says what the host has that an Android guest is to
  * find (runtime API 31): a mask of the KERNARIUM_RUNTIME_ANDROID_HOST_ bits
@@ -261,6 +265,16 @@ typedef struct kernarium_runtime_boot {
     uint32_t android_root;
     uint32_t android_safe_mode;
 } kernarium_runtime_boot;
+
+/* The value of kernarium_runtime_boot.use_jit. */
+enum {
+    /* The request states no engine; the environment selects it. */
+    KERNARIUM_RUNTIME_ENGINE_UNSTATED = 0,
+    /* The JIT engine, when its memory is ready; the gadgets otherwise. */
+    KERNARIUM_RUNTIME_ENGINE_JIT = 1,
+    /* The gadget engine. */
+    KERNARIUM_RUNTIME_ENGINE_GADGETS = 2,
+};
 
 /* What a launch's host GPU budget comes to, as the runtime evaluates it for
  * the boot request it receives. */
