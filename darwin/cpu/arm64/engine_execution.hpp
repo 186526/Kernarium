@@ -190,15 +190,6 @@ template<typename Entry, bool PollCallback, typename Executor>
 		 * boundary also normalizes it before exporting a task frame, but the
 		 * common engine contract must be stable for host callers too. */
 		arm64::restore_native_fp_environment(request.cpu);
-		/* A tick ends the slice: the kernel answers it with an entry, and
-		 * which task comes back, and where, is not known here. An executor
-		 * that learns from the end of a slice (the JIT's reservation
-		 * bound) is told. Every other exit is a guest entry's own business. */
-		if (reason == ExitReason::instruction_budget ||
-			reason == ExitReason::interrupt) {
-			if constexpr (requires { executor.note_tick(request.cpu); })
-				executor.note_tick(request.cpu);
-		}
 		return ExecutionResult{
 			.reason = reason,
 			.retired_instructions = retired,

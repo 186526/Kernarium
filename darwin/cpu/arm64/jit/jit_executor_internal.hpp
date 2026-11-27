@@ -60,7 +60,6 @@ public:
   [[nodiscard]] bool begin_execution(unsigned long generation,
                                      std::uint64_t guest_pc);
   void end_execution() noexcept;
-  void note_tick(CpuState &cpu) noexcept;
   [[nodiscard]] Event run_block(CpuState &cpu, StaticGuestMemory &memory,
                                 unsigned long generation,
                                 std::size_t &executed);

@@ -119,17 +119,19 @@ bound clears the monitor and ends the registration, and nothing else: a fused
 run's side exit still leaves the reservation open, which the recursive lock's
 second store-exclusive needs. A store-exclusive that runs after the bound
 cleared its reservation fails, and marks the load-exclusive's site in the
-vCPU's filter of sites the bound never cuts, which only grows. So does the end
-of the slice (an instruction-budget or interrupt exit) after a cut that no
-exclusive, CLREX or entry has answered: a long pair under AOT code spends its
-dispatch budget on returns, so its slice ends between the cut and its
-store-exclusive, and nothing about the task that comes back is known, so the
-mark is made at the tick. A site marked either way runs as it did before the
-bound, so a pair completes on its second attempt on each vCPU it visits,
-whatever other tasks, signals or moves intervene. A reservation abandoned
-within its slice never runs a store-exclusive or ends a slice with its cut
-pending (a CLREX or another pair in between ends the evidence), so it is cut
-every time. Only a reservation the executor opened in the run under way ages;
+vCPU's filter of sites the bound never cuts, which only grows. The cut leaves
+the rest of the attempt as it was before the bound: until the guest's next
+load-exclusive, store-exclusive or CLREX, or the end of the run, AOT code
+stays out of that vCPU (rewritten code charges tens of units per return, so a
+long pair would end its slice between the cut and its store-exclusive), and no
+other vCPU's stores are tracked. A pair longer than the bound therefore
+completes on its second attempt on a vCPU, or at the first attempt after the
+slice ends that the code before the bound would also have met, whatever other
+tasks, signals or moves intervene; nothing is remembered across a slice's end.
+A reservation abandoned within its slice never runs a store-exclusive (a CLREX
+or another pair in between ends the evidence), so it is cut every time, and
+its vCPU runs the engine's blocks until its next exclusive or the end of the
+run. Only a reservation the executor opened in the run under way ages;
 a monitor a run is handed is left alone.
 
 ## Ahead-of-time code

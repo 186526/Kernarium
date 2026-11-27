@@ -75,8 +75,7 @@ struct JitReservationLife final {
 	/* The site of the reservation the bound last cleared. */
 	std::uint64_t cleared_site{};
 	/* A filter of the sites whose reservation outlived the bound and was
-	 * then followed by its store-exclusive or by the end of the slice.
-	 * Bits are only ever set. */
+	 * then followed by its store-exclusive. Bits are only ever set. */
 	std::array<std::uint64_t, 4> long_sites{};
 	/* The executor opened the reservation held now, in the run that is
 	 * under way. A monitor a run began with, or one a host test supplied,
@@ -86,7 +85,8 @@ struct JitReservationLife final {
 	 * aged yet. */
 	bool fresh{};
 	/* The bound cleared a reservation in the run under way, and no
-	 * load-exclusive, store-exclusive, CLREX or tick has run since. */
+	 * load-exclusive, store-exclusive or CLREX has run since. AOT code stays
+	 * out while it stands. */
 	bool cleared{};
 };
 

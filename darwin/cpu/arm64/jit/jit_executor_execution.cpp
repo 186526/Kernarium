@@ -625,11 +625,8 @@ void JitExecutor::Implementation::select_cpu(CpuState &cpu) noexcept {
   release_current_reservation();
   current_cpu_ = &cpu;
   /* A run begins here with no exclusive monitor the executor opened (the
-   * entry cleared it), so a clearing by the bound in an earlier run is not
-   * what the next store-exclusive fails on, and a monitor the run was
-   * handed is never aged. */
+   * entry cleared it), so a monitor the run was handed is never aged. */
   cpu.jit_reservation.open = false;
-  cpu.jit_reservation.cleared = false;
 }
 
 void JitExecutor::Implementation::release_current_reservation() noexcept {

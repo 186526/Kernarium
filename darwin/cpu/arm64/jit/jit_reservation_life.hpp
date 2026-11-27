@@ -35,28 +35,27 @@
  * handed (a host test's) is left as it is.
  *
  * Progress: a sequence that completes without the bound must still complete,
- * whatever runs between its slices. A reservation opened at a site in
- * `long_sites` is never cleared by the bound, so an attempt there runs
- * exactly as it did before the bound: its reservation stays open, AOT code
- * stays out, and its slice ends where it always ended. A site joins the set
- * on the first of two things the executor sees after a cut and before the
- * guest's next exclusive, CLREX or entry (`cleared` is that window):
- * - a store-exclusive runs: the guest was completing a sequence the bound is
- *   too short for;
- * - the slice ends (a tick: an instruction-budget or interrupt exit). A
- *   sequence under AOT code is charged tens of units per return once the cut
- *   lets AOT in, so its slice ends between the cut and its store-exclusive,
- *   and the entry that resumes it clears the monitor. Whether the same task
- *   comes back, on this vCPU or another, behind other tasks or signals, is
- *   not known and not needed: the site is marked here, at the tick.
- * One attempt that reaches the cut on a vCPU is therefore enough there, and a
- * task that is moved between vCPUs needs one on each. The set only ever grows
- * (bits are never cleared, a collision only exempts more sites) and lives in
- * the vCPU's CpuState, which no executor, guest entry or other vCPU's
- * sequence resets. The price is the abandoned reservation that a tick ends
- * before the guest's next exclusive: its site is exempt from then on and
- * costs what it cost before the bound. A reservation abandoned within its
- * slice, which is the lock stub's, is still cut every time.
+ * whatever runs between its slices. A cut leaves the rest of the attempt as it
+ * was before the bound: `cleared` stands from the cut until a load-exclusive,
+ * a store-exclusive, a CLREX, the end of a fused run or the next entry
+ * answers it, and while it stands AOT code stays out, as an open reservation
+ * kept it out. The attempt's slice is charged as it was then (AOT code is
+ * charged tens of units per return, so the returns of a long sequence under
+ * it would end the slice between the cut and its store-exclusive), and no
+ * slice end falls between the cut and the store-exclusive that the code
+ * before the bound did not have, whatever other tasks, signals or carriers do
+ * between slices. A store-exclusive that runs while `cleared` stands proves
+ * the sequence longer than the bound and marks the site in `long_sites`. A
+ * reservation opened at a site in the set is never cleared by the bound, so
+ * an attempt there runs exactly as it did before the bound. The set only ever
+ * grows (bits are never cleared, a collision only exempts more sites) and
+ * lives in the vCPU's CpuState, which no executor, guest entry or other
+ * vCPU's sequence resets. A sequence the bound cuts therefore completes at
+ * its second attempt on a vCPU, or at the first attempt after the slice ends
+ * the code before the bound would also have met. The price is AOT code kept
+ * out from the cut of an abandoned reservation to the guest's next exclusive
+ * or entry, on that vCPU alone: no other vCPU's stores are tracked, and no
+ * site becomes exempt without a store-exclusive.
  */
 
 namespace uml::cpu::arm64 {
@@ -84,15 +83,6 @@ struct FilterBit final {
   constexpr std::size_t ceiling = std::numeric_limits<std::uint32_t>::max();
   return static_cast<std::uint32_t>(std::min<std::size_t>(
       ceiling, static_cast<std::size_t>(value) + amount));
-}
-
-/* The unanswered clearing, if any, is answered: its site joins the set. */
-constexpr void answer_clearing(JitReservationLife &life) noexcept {
-  if (!life.cleared)
-    return;
-  life.cleared = false;
-  const auto bit = filter_bit(life.cleared_site);
-  life.long_sites[bit.word] |= bit.mask;
 }
 
 } // namespace reservation_life_detail
@@ -125,14 +115,12 @@ constexpr void note_reservation_opened(CpuState &cpu,
 /* A store-exclusive ran. When the bound had cleared the reservation it
  * belonged to, the guest was completing a sequence longer than the bound. */
 constexpr void note_store_exclusive(CpuState &cpu) noexcept {
-  reservation_life_detail::answer_clearing(cpu.jit_reservation);
-}
-
-/* The slice ended in a tick with the clearing still unanswered: the sequence
- * the bound cut is long, or was abandoned for a long run. Either way the
- * bound leaves its site alone from now on. */
-constexpr void note_tick(CpuState &cpu) noexcept {
-  reservation_life_detail::answer_clearing(cpu.jit_reservation);
+  auto &life = cpu.jit_reservation;
+  if (!life.cleared)
+    return;
+  life.cleared = false;
+  const auto bit = reservation_life_detail::filter_bit(life.cleared_site);
+  life.long_sites[bit.word] |= bit.mask;
 }
 
 /* A dispatch that retired `retired` guest instructions ended with the

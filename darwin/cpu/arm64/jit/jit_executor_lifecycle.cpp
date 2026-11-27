@@ -106,19 +106,17 @@ void JitExecutor::Implementation::end_execution() noexcept {
   thread_cells_ = {};
   pending_indirect_ = {};
   prepared_memory_ = nullptr;
-  if (current_cpu_ != nullptr)
+  /* A clearing by the bound ends with its run: the entry that follows
+   * cleared the monitor, so the next store-exclusive's failure is the
+   * entry's, and AOT code is out only until then. */
+  if (current_cpu_ != nullptr) {
     arm64::restore_native_fp_environment(*current_cpu_);
+    current_cpu_->jit_reservation.cleared = false;
+  }
   release_current_reservation();
   current_cpu_ = nullptr;
   if (execution_context_ != nullptr)
     (void)darwin_uml_static_vm_execution_context_end(execution_context_);
-}
-
-void JitExecutor::Implementation::note_tick(CpuState &cpu) noexcept {
-  /* A run that never reached a block selected no vCPU and cut nothing, and
-   * a clearing an earlier run left is not this run's. */
-  if (current_cpu_ == &cpu)
-    arm64::note_tick(cpu);
 }
 
 [[nodiscard]] bool JitExecutor::Implementation::preempted() const noexcept { return preempted_; }
@@ -218,11 +216,6 @@ bool JitExecutor::begin_execution(unsigned long generation,
 void JitExecutor::end_execution() noexcept {
   if (implementation_ != nullptr)
     implementation_->end_execution();
-}
-
-void JitExecutor::note_tick(CpuState &cpu) noexcept {
-  if (implementation_ != nullptr)
-    implementation_->note_tick(cpu);
 }
 
 Event JitExecutor::run_block(CpuState &cpu, StaticGuestMemory &memory,

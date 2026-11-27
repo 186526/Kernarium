@@ -13,13 +13,12 @@
  *   load and the store) completes untouched;
  * - progress: a sequence longer than the bound, or with a long call in it,
  *   fails once and then completes, and a reservation that is only ever
- *   abandoned is cut every time;
+ *   abandoned is cut every time, a tick after its cut included;
  * - a guest exit, a quantum boundary and a signal inside the window never
- *   carry an age or a clearing into the next entry, while a tick (an
- *   instruction-budget or interrupt exit) after a cut marks its site, so
- *   that a long pair whose slice ends at the cut completes under every
- *   schedule of other tasks, signals and carriers, through the engine's own
- *   loop;
+ *   carry an age or a clearing into the next entry, and a long pair whose
+ *   slices end inside it (before the cut or at it, by interrupt or by
+ *   instruction budget) completes under every schedule of other tasks,
+ *   signals and carriers between the slices, through the engine's own loop;
  * - a CLREX and the store-exclusive of a fused run end the evidence of a cut
  *   as they end the monitor, and a guest that leaves the entry after every
  *   failed store keeps what it learned;
@@ -674,48 +673,6 @@ void the_rule_at_its_edges()
 	arm64::note_store_exclusive(cpu);
 	require(!arm64::reservation_site_is_long(cpu.jit_reservation, other));
 
-	/* A tick (the end of the slice) with a clearing still unanswered
-	 * answers it as a store-exclusive does: the site joins the set. A tick
-	 * with nothing to answer marks nothing, and nor does a second one. */
-	arm64::CpuState ticked{};
-	ticked.exclusive_size = 4;
-	ticked.exclusive_key = 0x40;
-	arm64::note_reservation_opened(ticked, site);
-	require(!arm64::age_reservation(ticked, 0));
-	require(arm64::age_reservation(ticked, 1000U));
-	require(!arm64::reservation_site_is_long(ticked.jit_reservation, site));
-	arm64::note_tick(ticked);
-	require(!ticked.jit_reservation.cleared &&
-		arm64::reservation_site_is_long(ticked.jit_reservation, site),
-		"a tick after a cut left the site to be cut again");
-	arm64::CpuState quiet{};
-	arm64::note_tick(quiet);
-	require(!arm64::reservation_site_is_long(quiet.jit_reservation, 0) &&
-		quiet.jit_reservation.long_sites == decltype(
-			quiet.jit_reservation.long_sites){},
-		"a tick with no clearing marked a site");
-	arm64::CpuState open_at_the_tick{};
-	open_at_the_tick.exclusive_size = 4;
-	open_at_the_tick.exclusive_key = 0x40;
-	arm64::note_reservation_opened(open_at_the_tick, site);
-	arm64::note_tick(open_at_the_tick);
-	require(!arm64::reservation_site_is_long(
-		open_at_the_tick.jit_reservation, site),
-		"a tick marked the site of a reservation that was never cut");
-	/* A load-exclusive after the cut ends its evidence before a tick can
-	 * answer it. */
-	arm64::CpuState replaced{};
-	replaced.exclusive_size = 4;
-	replaced.exclusive_key = 0x40;
-	arm64::note_reservation_opened(replaced, site);
-	require(!arm64::age_reservation(replaced, 0));
-	require(arm64::age_reservation(replaced, 1000U));
-	replaced.exclusive_size = 4;
-	replaced.exclusive_key = 0x40;
-	arm64::note_reservation_opened(replaced, other);
-	arm64::note_tick(replaced);
-	require(!arm64::reservation_site_is_long(replaced.jit_reservation, site),
-		"a tick answered a clearing that a later sequence replaced");
 	std::printf("the counting rule at its edges\n");
 }
 
@@ -1056,6 +1013,8 @@ void a_clearing_does_not_outlive_its_run(unsigned long generation)
 		(void)session.dispatch();
 	}
 	session.end();
+	require(!session.cpu().jit_reservation.cleared,
+		"a clearing outlived its run");
 	uml::runtime::clear_entry_monitor(session.cpu());
 	session.cpu().pc = region.base() + stray;
 	session.begin();
@@ -1146,89 +1105,66 @@ enum class Tick { interrupt, budget };
 	return result.retired_instructions;
 }
 
-/* A run that a tick ends after the bound cut the reservation and before its
- * store-exclusive: the tick marks the site, so the retry completes at its
- * second attempt, as it does when nothing ends the slice. A long sequence
- * under AOT code ticks there at every attempt, since each return the cut lets
- * in is charged tens of units. */
-void a_tick_after_the_cut_exempts_the_site(Isa isa, Tick tick,
+enum class Where { before_the_cut, after_the_cut };
+
+/* A tick inside the pair, before the cut or after it, is no evidence of
+ * anything: the entry that follows cleared the monitor, the store-exclusive
+ * fails on that, and the bound cuts the next attempt again, as it does an
+ * abandoned reservation. The loop still completes, at the third attempt: the
+ * cut's own store-exclusive marks the site, and the attempt after it runs as
+ * the code before the bound ran. */
+void a_tick_inside_the_pair_is_no_evidence(Isa isa, Tick tick, Where where,
 					   unsigned long generation)
 {
-	const auto budget = tick == Tick::budget
+	const auto budget = tick == Tick::budget && where == Where::after_the_cut
 		? budget_at_the_cut(isa, generation + 0x1000UL) : 0U;
 	Region region{generation, code_base};
 	write(region, isa, retry_loop(isa, 200));
 	region.put32(data_offset, 0);
 	Session session{isa, region};
 	const auto site = session.site(isa == Isa::t32 ? 2U : 4U);
+	const auto poll = where == Where::before_the_cut ? while_open
+							 : after_the_cut;
 	const auto first = tick == Tick::interrupt
-		? session.run(unbounded, after_the_cut)
-		: session.run(budget);
+		? session.run(unbounded, poll)
+		: session.run(where == Where::before_the_cut ? 2U : budget);
 	require(first.reason == (tick == Tick::interrupt
 		? uml::cpu::ExitReason::interrupt
 		: uml::cpu::ExitReason::instruction_budget));
 	const auto &life = session.cpu().jit_reservation;
-	require(!session.open() && session.attempts() == 1 &&
-		data_word(region) == 0,
-		"the run did not end between the cut and the store");
-	require(!life.cleared, "a tick left the clearing unanswered");
-	require(arm64::reservation_site_is_long(life, site),
-		"a tick after a cut left the site to be cut again");
-	const auto second = session.run(unbounded);
-	require(second.reason == uml::cpu::ExitReason::system_call);
-	require(session.status() == 0 && data_word(region) == stored_value);
-	require(session.attempts() == 2,
-		"a retry after a tick took more than one failure");
-	std::printf("%s %s tick after the cut exempts the site\n", name(isa),
-		    name(tick));
-}
-
-/* A tick before the cut is no evidence of anything: the entry that follows
- * cleared the monitor, the store-exclusive fails on that, and the bound cuts
- * the next attempt. The loop still completes, at the third attempt. */
-void a_tick_before_the_cut_is_no_evidence(Isa isa, Tick tick,
-					  unsigned long generation)
-{
-	Region region{generation, code_base};
-	write(region, isa, retry_loop(isa, 200));
-	region.put32(data_offset, 0);
-	Session session{isa, region};
-	const auto first = tick == Tick::interrupt
-		? session.run(unbounded, while_open)
-		: session.run(2);
-	require(first.reason == (tick == Tick::interrupt
-		? uml::cpu::ExitReason::interrupt
-		: uml::cpu::ExitReason::instruction_budget));
-	require(session.open() && !session.cpu().jit_reservation.cleared,
-		"the run did not end inside the window, before the cut");
-	require(!arm64::reservation_site_is_long(
-		session.cpu().jit_reservation,
-		session.site(isa == Isa::t32 ? 2U : 4U)),
-		"a tick before the cut marked a site");
+	require(session.attempts() == 1 && data_word(region) == 0 &&
+		session.open() == (where == Where::before_the_cut),
+		"the run did not end inside the pair");
+	require(!life.cleared, "a clearing outlived its run");
+	require(!arm64::reservation_site_is_long(life, site),
+		"a tick inside the pair marked a site");
 	const auto second = session.run(unbounded);
 	require(second.reason == uml::cpu::ExitReason::system_call);
 	require(session.status() == 0 && data_word(region) == stored_value);
 	require(session.attempts() == 3,
-		"a tick before the cut took other than three attempts");
-	std::printf("%s %s tick before the cut completes in three attempts\n",
-		    name(isa), name(tick));
+		"a tick inside the pair took other than three attempts");
+	std::printf("%s %s tick %s the cut completes in three attempts\n",
+		    name(isa), name(tick),
+		    where == Where::before_the_cut ? "before" : "after");
 }
 
 /* What the kernel does between the end of a slice and the resumption of the
  * task, which the executor cannot know: another task's entry on the carrier,
- * a signal's handler, the task coming back on another carrier, and whether
- * the first slice ended before the cut. */
+ * a signal's handler, the task coming back on another carrier, and where the
+ * slices end inside the pair. */
 struct Schedule final {
 	bool other_task{};
 	bool signal{};
 	bool carrier{};
+	/* The slices end before the cut, not at it. */
 	bool early{};
-	/* The first slice ends in an instruction-budget exit at the cut,
-	 * not an interrupt. */
+	/* ... in an instruction-budget exit, not an interrupt. */
 	bool budget{};
 	/* The move to the other carrier comes first, then the signal, then
 	 * the other task. */
 	bool reversed{};
+	/* Two slices end inside the pair, not one. */
+	bool twice{};
 };
 
 /* The architectural state of a task, which the kernel loads into whichever
@@ -1256,12 +1192,13 @@ void move_task(Session &from, Session &to)
 		: isa == Isa::a32 ? a32::svc : t32::svc;
 }
 
-/* A long pair that is cut and ends its slice at the cut, as one under AOT
- * code does, completes under every schedule of what the kernel does at the
- * end of the slice, within one attempt on each carrier it visits and one more.
- * Before the tick marked the site, another task's entry or a move to another
- * carrier at every slice end left it failing for good, which the code before
- * the bound completed at its first attempt. */
+/* A long pair whose slices end inside it completes under every schedule of
+ * what the kernel does at the end of a slice, within the attempts of the
+ * slices that ended inside it, one on each carrier it visits, and one more:
+ * the cut's own store-exclusive marks the site, and the attempt after it runs
+ * as the code before the bound ran, so it needs no more than the code before
+ * the bound needed. Nothing is carried across a slice's end, so nothing of
+ * what comes between can matter. */
 void a_long_pair_completes_under_every_schedule(Isa isa, Schedule schedule,
 						unsigned long generation)
 {
@@ -1281,12 +1218,15 @@ void a_long_pair_completes_under_every_schedule(Isa isa, Schedule schedule,
 	{
 		const bool bits[]{schedule.other_task, schedule.signal,
 				  schedule.carrier, schedule.early,
-				  schedule.budget, schedule.reversed};
+				  schedule.budget, schedule.reversed,
+				  schedule.twice};
 		for (std::size_t index = 0; index < std::size(bits); ++index)
 			label[index] = bits[index] ? '1' : '0';
 	}
-	const auto first_budget = schedule.budget
+	const auto cut_budget = schedule.budget && !schedule.early
 		? budget_at_the_cut(isa, generation + 0x1000UL) : 0U;
+	const unsigned ticked = schedule.twice ? 2U : 1U;
+	constexpr std::size_t free_slice = 20000;
 	std::array<std::unique_ptr<Session>, 2> carriers{
 		std::make_unique<Session>(isa, region),
 		std::make_unique<Session>(isa, region)};
@@ -1312,14 +1252,17 @@ void a_long_pair_completes_under_every_schedule(Isa isa, Schedule schedule,
 		if (slices >= 12)
 			std::printf("%s schedule %s\n", name(isa), label);
 		require(slices < 12, "a long pair never completed");
-		const auto result = slices == 0 && schedule.budget
-			? at->run(first_budget)
-			: at->run(unbounded,
-				  slices == 0 && schedule.early ? while_open
-								: after_the_cut);
+		const bool tick = slices < ticked;
+		/* A slice nothing ends is long enough for the pair and its
+		 * retries, and ends in a failure of the test when it is not. */
+		const auto result = !tick ? at->run(free_slice)
+			: schedule.budget
+				? at->run(schedule.early ? 2U : cut_budget)
+				: at->run(unbounded, schedule.early ? while_open
+								    : after_the_cut);
 		if (result.reason == uml::cpu::ExitReason::system_call)
 			break;
-		require(result.reason == (slices == 0 && schedule.budget
+		require(result.reason == (schedule.budget || !tick
 			? uml::cpu::ExitReason::instruction_budget
 			: uml::cpu::ExitReason::interrupt));
 		const auto resume_at = at->cpu().pc;
@@ -1341,8 +1284,7 @@ void a_long_pair_completes_under_every_schedule(Isa isa, Schedule schedule,
 		at->cpu().pc = resume_at;
 	}
 	require(at->status() == 0 && data_word(region) == stored_value);
-	const unsigned limit = (schedule.carrier ? 2U : 1U) + 1U +
-			       (schedule.early ? 1U : 0U);
+	const unsigned limit = ticked + 2U;
 	if (at->attempts() > limit)
 		std::printf("%s schedule %s: %llu attempts, at most %u "
 			    "expected\n",
@@ -1350,18 +1292,18 @@ void a_long_pair_completes_under_every_schedule(Isa isa, Schedule schedule,
 			    static_cast<unsigned long long>(at->attempts()),
 			    limit);
 	require(at->attempts() <= limit,
-		"a long pair took more attempts than carriers it visited");
+		"a long pair took more attempts than its slices and one cut");
 	std::printf("%s long pair under the schedule %s completes in %llu "
 		    "attempts\n",
 		    name(isa), label,
 		    static_cast<unsigned long long>(at->attempts()));
 }
 
-/* A reservation at a site the tick exempted is what an open reservation was
- * before the bound: a write by another vCPU between the load-exclusive and
- * the store-exclusive, of the value that is there already included, still
- * fails the store-exclusive. Without `learn` the pair is short and the bound
- * never touches it, which is the control. */
+/* A reservation at a site that a store-exclusive marked is what an open
+ * reservation was before the bound: a write by another vCPU between the
+ * load-exclusive and the store-exclusive, of the value that is there already
+ * included, still fails the store-exclusive. Without `learn` the pair is
+ * short and the bound never touches it, which is the control. */
 void a_write_in_an_exempt_pair_is_noticed(Isa isa, unsigned long generation,
 					  bool learn = true)
 {
@@ -1397,14 +1339,15 @@ void a_write_in_an_exempt_pair_is_noticed(Isa isa, unsigned long generation,
 	};
 	std::thread holder{[&] {
 		Session session{isa, region, holder_entry};
-		/* The cut and the tick that follows it mark the site. */
+		/* The cut and the store-exclusive after it mark the site. */
 		if (learn) {
-			require(session.run(unbounded, after_the_cut).reason ==
-				uml::cpu::ExitReason::interrupt);
+			require(session.run(unbounded).reason ==
+				uml::cpu::ExitReason::system_call);
+			require(session.status() == 1);
 			require(arm64::reservation_site_is_long(
 					session.cpu().jit_reservation,
 					session.site(holder_entry)),
-				"the tick after the cut did not mark the site");
+				"the store after the cut did not mark the site");
 			session.cpu().pc = session.site(holder_entry);
 			uml::runtime::clear_entry_monitor(session.cpu());
 		}
@@ -1447,65 +1390,26 @@ void a_write_in_an_exempt_pair_is_noticed(Isa isa, unsigned long generation,
 		    learn ? "exempt" : "short");
 }
 
-/* The price of the rule, pinned: an abandoned reservation that a tick ends
- * before the guest's next exclusive leaves its site exempt, and a later
- * abandonment there stays open as it did before the bound. */
-void an_abandoned_site_after_a_tick_stays_open(unsigned long generation)
+/* The price of marking only at a store-exclusive, pinned: an abandoned
+ * reservation is cut again after a tick, however often it ends in one, and
+ * its site is never exempt. */
+void an_abandoned_site_is_cut_after_a_tick(unsigned long generation)
 {
 	Region region{generation, code_base};
 	write(region, Isa::a64, abandoned(Isa::a64, 200));
 	Session session{Isa::a64, region};
-	require(session.run(unbounded, after_the_cut).reason ==
-		uml::cpu::ExitReason::interrupt);
-	require(arm64::reservation_site_is_long(session.cpu().jit_reservation,
-						session.site(0)));
-	session.cpu().pc = session.site(0);
-	uml::runtime::clear_entry_monitor(session.cpu());
-	session.begin();
-	(void)run_to_svc(session);
-	require(session.open() && !session.cpu().jit_reservation.cleared,
-		"the exempt site was cut");
-	session.end();
-	std::printf("an abandoned site after a tick stays open\n");
-}
-
-bool always(void *) noexcept
-{
-	return true;
-}
-
-/* An interrupt pending as a run begins ends it before any block runs, which
- * changes nothing of what the run before left: a clearing the guest's SVC
- * left behind is not answered by it, and does not become evidence for the
- * run after it. */
-void an_interrupt_before_any_block_changes_nothing(unsigned long generation)
-{
-	Region region{generation, code_base};
-	write(region, Isa::a64, abandoned(Isa::a64, 200));
-	const auto stray =
-		static_cast<std::uint32_t>(abandoned(Isa::a64, 200).size() * 4U);
-	region.put32(stray, a64::stxr);
-	region.put32(stray + 4U, a64::svc);
-	region.changed(stray, 8);
-	Session session{Isa::a64, region};
-	require(session.run(unbounded).reason ==
-		uml::cpu::ExitReason::system_call);
-	require(session.cpu().jit_reservation.cleared,
-		"the first run did not leave a clearing behind");
-	session.cpu().pc = region.base() + stray;
-	const auto idle = session.run(unbounded, always);
-	require(idle.reason == uml::cpu::ExitReason::interrupt &&
-		idle.retired_instructions == 0);
-	require(!arm64::reservation_site_is_long(session.cpu().jit_reservation,
-						 session.site(0)),
-		"a run that ran nothing answered a clearing it did not make");
-	require(session.run(unbounded).reason ==
-		uml::cpu::ExitReason::system_call);
-	require(session.status() == 1);
-	require(!arm64::reservation_site_is_long(session.cpu().jit_reservation,
-						 session.site(0)),
-		"a clearing of an earlier run marked a site");
-	std::printf("an interrupt before any block changes nothing\n");
+	for (unsigned tick = 0; tick < 3; ++tick) {
+		require(session.run(unbounded, after_the_cut).reason ==
+			uml::cpu::ExitReason::interrupt,
+			"an abandoned reservation was not cut");
+		require(!session.open() &&
+			!arm64::reservation_site_is_long(
+				session.cpu().jit_reservation, session.site(0)),
+			"a tick after an abandonment exempted its site");
+		session.cpu().pc = session.site(0);
+	}
+	require(active_reservations() == 0);
+	std::printf("an abandoned site is cut after a tick\n");
 }
 
 /* A CLREX ends the evidence of a cut as it ends the monitor: a
@@ -1757,30 +1661,25 @@ int main(int argc, char **)
 		a_long_sequence_completes(isa, 100, generation++);
 		abandonment_is_cut_every_time(isa, generation++);
 		a_signal_inside_the_window(isa, generation++);
-		a_tick_after_the_cut_exempts_the_site(isa, Tick::interrupt,
-						      generation++);
-		a_tick_after_the_cut_exempts_the_site(isa, Tick::budget,
-						      generation++);
-		a_tick_before_the_cut_is_no_evidence(isa, Tick::interrupt,
-						     generation++);
-		a_tick_before_the_cut_is_no_evidence(isa, Tick::budget,
-						     generation++);
-		for (unsigned bits = 0; bits < 64; ++bits) {
+		for (const auto tick : {Tick::interrupt, Tick::budget})
+			for (const auto where :
+			     {Where::before_the_cut, Where::after_the_cut})
+				a_tick_inside_the_pair_is_no_evidence(
+					isa, tick, where, generation++);
+		for (unsigned bits = 0; bits < 128; ++bits) {
 			const Schedule schedule{
 				.other_task = (bits & 1U) != 0U,
 				.signal = (bits & 2U) != 0U,
 				.carrier = (bits & 4U) != 0U,
 				.early = (bits & 8U) != 0U,
 				.budget = (bits & 16U) != 0U,
-				.reversed = (bits & 32U) != 0U};
+				.reversed = (bits & 32U) != 0U,
+				.twice = (bits & 64U) != 0U};
 			const auto kinds = (schedule.other_task ? 1U : 0U) +
 					   (schedule.signal ? 1U : 0U) +
 					   (schedule.carrier ? 1U : 0U);
-			/* An early first slice ends before the cut, so there
-			 * is no budget to measure; one thing between the
-			 * slices has no order. */
-			if ((schedule.early && schedule.budget) ||
-			    (schedule.reversed && kinds < 2U))
+			/* One thing between the slices has no order. */
+			if (schedule.reversed && kinds < 2U)
 				continue;
 			a_long_pair_completes_under_every_schedule(
 				isa, schedule, generation++);
@@ -1793,8 +1692,7 @@ int main(int argc, char **)
 	}
 	for (const auto isa : {Isa::a64, Isa::a32})
 		a_fused_run_ends_the_evidence(isa, generation++);
-	an_abandoned_site_after_a_tick_stays_open(generation++);
-	an_interrupt_before_any_block_changes_nothing(generation++);
+	an_abandoned_site_is_cut_after_a_tick(generation++);
 	a_long_sequence_completes(Isa::a64, 1500, generation++);
 	for (const auto isa : {Isa::a64, Isa::a32}) {
 		a_call_between_load_and_store(isa, 3, 1, generation++);
