@@ -13,7 +13,9 @@ namespace uml::cpu::arm64::jit::detail {
 /* The arm64 JIT's block store, link tables and literal patching, over memory
  * from cpu/jit_memory. The gadget engines do not include or call this.
  * Instructions are written at the arena's writable address and execute at its
- * mapping; the arena never writes the mapping itself.
+ * mapping; the arena never writes the mapping itself. One thread at a time
+ * stores into an arena (its executor's), which is what lets the arena give
+ * the writable mapping's entries for its finished pages back as it fills.
  */
 class ExecutableArena final {
 public:
@@ -75,6 +77,16 @@ private:
 	std::byte *writable_{};
 	std::size_t used_{};
 	std::size_t size_{};
+	/* The arena's pages below this offset have been retired, in the sense of
+	 * jit_memory::retire_written_pages: the writable mapping holds no entry for
+	 * them. Never above the last whole page below used_. */
+	std::size_t retired_{};
+
+	/* Retires the whole pages the arena has finished with, once a chunk of
+	 * them has gathered. The arena is the only writer of its pages, and the
+	 * next store begins at or after used_, so a page below it is not written
+	 * again until reset. */
+	void retire_completed() noexcept;
 };
 
 } // namespace uml::cpu::arm64::jit::detail

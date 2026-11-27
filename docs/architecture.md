@@ -378,6 +378,12 @@ the owner proves them by running a stub in the first and the last granule under
 a fault guard, and wires the region through the alias. It serves allocations
 from the region in 16 KiB granules; the JIT arena writes through
 `writable_alias` and publishes the instruction cache at the executable address.
+The kernel charges the process for every page-table entry that maps a page, so
+the owner gives the alias's entries back (`retire_written_pages`: its pages go
+inaccessible and writable again, wired throughout) after the preparation, for
+the finished pages of an arena as it fills (the arena's one writer, 256 KiB at
+a time) and for a range released, which holds the region in the footprint once;
+a kernel that refuses leaves it charged twice and says so once.
 The region is sized from the process's JIT cache budget, which is the gadget
 cache's term of the guest memory budget (executors times the arena, the tracked
 store and the single-instruction arena), so the GPU budget and the memory limit
