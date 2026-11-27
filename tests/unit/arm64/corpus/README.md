@@ -333,6 +333,23 @@ authors the `arm64-exclusive-mismatch` record (the X and W forms, with and
 without acquire/release, taking the mismatch and the match), and
 `arm64-instruction-corpus-exclusive-mismatch` re-derives it.
 
+## Long-reservation exclusive cases
+
+A pair may have branches and a call between its load-exclusive and its
+store-exclusive, and a reservation may be abandoned for a pair elsewhere, so
+an engine that bounds how long it keeps a reservation open must still complete
+a pair that outlasts the bound: it may fail the store-exclusive once, never
+forever, and the loop ends only at the runner's instruction limit.
+[`exclusive-lifetime-corpus.py`](../../../../tools/arm64-tests/exclusive-lifetime-corpus.py)
+authors the `arm64-exclusive-lifetime` record (a branch chain, a call and an
+abandoned reservation, in the X form and the W form with acquire/release), and
+`arm64-instruction-corpus-exclusive-lifetime` re-derives it. The limit of 64
+instructions keeps the cases short of an instruction bound; the unit test
+`arm64-jit-reservation_life` has the longer pairs. The record shows that a pair
+completes on every engine, not that an engine learned anything to do it: a
+first attempt that succeeds passes, so the unit test is the one that fails an
+engine that never remembers a site.
+
 ## 16 KiB retirement
 
 The guest has 4 KiB pages only, but the producer export ran both page
