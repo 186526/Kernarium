@@ -18,8 +18,9 @@ error); ``FAKE_REPORT_LIST`` (``fail``, ``garbage``) and ``FAKE_REPORT_COPY``
 (``fail``, ``short``, ``rename``) break the listing and the copy, and a failure
 prints an invented report name on stderr. Other ``FAKE_*`` variables choose a
 failure: ADB (``never-ready``), CONSOLE (``silent`` after power off), AUTH
-(``missing`` line), FOCUS (``alert`` or ``stuck``), GUEST (``dies``) and
-LOCKED. ``FAKE_LAUNCH_STATES`` lists the launch state of each ``am start -W``
+(``missing`` line), AOT (``other-release``: the component is not entered;
+``silent``: no line about it), FOCUS (``alert`` or ``stuck``), GUEST (``dies``)
+and LOCKED. ``FAKE_LAUNCH_STATES`` lists the launch state of each ``am start -W``
 in order (COLD when the list ends or names none): HOT prints no
 ``Displayed`` line, as a launch that resumes a running activity does on the
 guest, NONE prints no ``LaunchState`` line, and NOMARK reports COLD but logs
@@ -32,6 +33,7 @@ touches a device.
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import pathlib
@@ -209,6 +211,33 @@ def launch(arguments: list[str]) -> int:
     if os.environ.get("FAKE_AUTH") != "missing":
         print("Kernarium: ADB authorization is off for this launch",
               flush=True)
+    aot = os.environ.get("FAKE_AOT")
+    # A device console ends its lines with a carriage return and a line feed.
+    ending = "\r\n" if os.environ.get("FAKE_CONSOLE_EOL") == "crlf" else "\n"
+
+    def say(line: str) -> None:
+        sys.stdout.write(line + ending)
+        sys.stdout.flush()
+
+    if aot != "silent":
+        # The emulator's line about the component at its start: a launch that
+        # asks for none states no release; FAKE_AOT=other-release is a blob the
+        # booted release does not fit; FAKE_AOT=restart-refused enters it at the
+        # start and has the guest restarted, with another start's line, once
+        # the workload has run.
+        if environment.get("ANDARIUM_AOT") == "0":
+            say("Darwin AOT: not entered: the launch states no release")
+        elif aot == "other-release":
+            say("Darwin AOT: not entered: manifest digest differs "
+                "(blob 0123456789ab, booted ba9876543210)")
+        else:
+            say("Darwin AOT: entered release 20261121-los24-r29 "
+                "(blob 391176192 bytes, 60 libraries)")
+    if os.environ.get("FAKE_GUEST_LINE"):
+        # The guest's own console is relayed into the same stream: a line that
+        # carries the emulator's words behind the kernel's timestamp is the guest's.
+        say("[   12.345678][    T1] init: Darwin AOT: entered release 20261121-los24-r29 "
+            "(blob 391176192 bytes, 60 libraries)")
     focus = os.environ.get("FAKE_FOCUS")
     if focus:
         print("Andarium: application inactive", flush=True)
@@ -218,8 +247,22 @@ def launch(arguments: list[str]) -> int:
     if os.environ.get("FAKE_GUEST") == "dies":
         print("Andarium: runtime returned 1", flush=True)
         return 0
+    restarted = False
+    rewrite = None
     while not (STATE / "poweroff").exists():
+        if not restarted and (STATE / "workload-ran").exists():
+            restarted = True
+            rewrite = after_the_work(aot, say)
         time.sleep(0.02)
+    if rewrite is not None:
+        # The run is reading the console while it waits for the runtime's end:
+        # another process then writes ordinary text, of the same length, over
+        # what it has read.
+        time.sleep(1.0)
+        path, begin, end = rewrite
+        with open(path, "r+b") as handle:
+            handle.seek(begin)
+            handle.write(b"#" * (end - begin - 1) + b"\n")
     if os.environ.get("FAKE_CONSOLE") == "silent":
         while True:
             time.sleep(0.1)
@@ -227,6 +270,66 @@ def launch(arguments: list[str]) -> int:
           flush=True)
     print("Andarium: runtime returned 0", flush=True)
     return 0
+
+
+RESTART_MARKER = "guest restarting (command 'shell', restart 1)"
+ENTERED_LINE = "Darwin AOT: entered release 20261121-los24-r29 (blob 391176192 bytes, 60 libraries)"
+BANNER_LINE = "[    9.000000][    T0] Linux version 6.18.1 (kernarium@host) #1 SMP"
+HELD_LINE = ("Kernarium: the restarted guest waits until the application releases its GPU "
+             "requests or resumes the guest")
+RELEASED_LINE = "Kernarium: the restarted guest may boot"
+ANSWERED_LINE = "Kernarium: restart 1: the new guest's console answers"
+
+
+def after_the_work(aot: str | None, say):
+    """What the console shows once the measured work has run (FAKE_AOT):
+    ``restart-refused`` another start's line that refuses the blob;
+    ``restart-nothing`` the launcher's restart marker and nothing after it;
+    ``restart-half`` the marker and half a line; ``restart-entered`` the marker and
+    a line that enters it; ``restart-held`` the marker and the runtime's line that the
+    restarted guest waits (a restart the run ended while it was held),
+    ``restart-released`` and then that it may boot, ``restart-answered`` the marker and
+    that the new guest's console answers, with ``-half`` half a word of the line;
+    ``second-boot`` a kernel banner and no line, ``second-boot-entered`` a line and a
+    banner. FAKE_CONSOLE_MEDDLE then does what another process
+    may to the console file this tool's output goes to: ``truncate`` cuts out
+    what was written just now, ``replace`` rotates the file away and leaves one
+    that holds what it held before, ``append`` writes a refusal to it, and ``rewrite``
+    (returned to the caller, which does it once the run has been reading) writes
+    ordinary text of the same length over what was written just now."""
+    path = fcntl.fcntl(1, fcntl.F_GETPATH, b"\0" * 1024).split(b"\0", 1)[0].decode()
+    before = os.fstat(1).st_size
+    snapshot = pathlib.Path(path).read_bytes()
+    lines = {
+        "restart-refused": ["Darwin AOT: not entered: the launch states no release"],
+        "restart-nothing": [RESTART_MARKER],
+        "restart-entered": [RESTART_MARKER, ENTERED_LINE],
+        "restart-held": [RESTART_MARKER, HELD_LINE],
+        "restart-released": [RESTART_MARKER, HELD_LINE, RELEASED_LINE],
+        "restart-answered": [RESTART_MARKER, HELD_LINE, RELEASED_LINE, ANSWERED_LINE],
+        "restart-answered-half": [RESTART_MARKER, HELD_LINE, RELEASED_LINE, ANSWERED_LINE],
+        "second-boot": [BANNER_LINE],
+        "second-boot-entered": [ENTERED_LINE, BANNER_LINE],
+        "restart-half": [RESTART_MARKER],
+    }.get(aot or "", [])
+    for line in lines:
+        say(line)
+    if aot in ("restart-half", "restart-answered-half"):
+        sys.stdout.write("Darwin AOT: entered rel" if aot == "restart-half" else "Darwin AO")
+        sys.stdout.flush()
+    meddle = os.environ.get("FAKE_CONSOLE_MEDDLE")
+    if meddle == "truncate":
+        os.ftruncate(1, before)
+    elif meddle == "replace":
+        os.rename(path, path + ".rotated")
+        pathlib.Path(path).write_bytes(snapshot)
+    elif meddle == "append":
+        # Longer than what this tool writes after it, so that it is not written over.
+        with open(path, "ab") as handle:
+            handle.write(("Darwin AOT: not entered: " + "x" * 400 + "\n").encode())
+    elif meddle == "rewrite" and lines:
+        return path, before, os.fstat(1).st_size
+    return None
 
 
 def terminate() -> None:
@@ -372,6 +475,8 @@ def shell(text: str) -> int:
     elif text in ("reboot -p", "svc power shutdown"):
         (STATE / "poweroff").write_text(text)
     elif text.startswith("sh /data/local/tmp/"):
+        (STATE / "workload-ran").write_text(text)
+        time.sleep(0.5)
         print("workload ran")
         print(f"ANDARIUM_SCRIPT_EXIT:{os.environ.get('FAKE_SCRIPT_EXIT', 0)}")
     elif text.startswith(("am start -W -n ", "am start -S -W -n ")):

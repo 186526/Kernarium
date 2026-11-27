@@ -18,16 +18,20 @@ inline constexpr std::size_t default_jit_executor_cache_budget =
 inline constexpr std::size_t maximum_jit_executor_cache_budget =
 	256U * 1024U * 1024U;
 
-/* --aot-release=ID,MANIFEST,SYSTEM: the Android release a launch boots, as its
- * own files state it (its ID and the SHA-256, in lowercase hex, of its manifest
- * and of its system partition). The launcher that attaches the release states
- * it (device/block: Storage::releaseIdentity); a launch with none boots no
- * Android release, and the ahead-of-time component stays off. */
+/* --aot-release=ID,MANIFEST,SYSTEM[,AS_BUILT]: the Android release a launch
+ * boots, as its own files state it (its ID and the SHA-256, in lowercase hex,
+ * of its manifest and of its system partition; and, for a staged unsigned
+ * proof, of the manifest it was staged from). The launcher that attaches the
+ * release states it (device/block: Storage::releaseIdentity); a launch with
+ * none boots no Android release, and the ahead-of-time component stays off. */
 inline constexpr std::string_view aot_release_prefix{"--aot-release="};
 
-/* The argument that states a release; empty for an identity that is not one. */
+/* The argument that states a release; empty for an identity that is not one.
+ * `as_built_sha256` is empty for every release but a staged proof that states
+ * one. */
 [[nodiscard]] std::string aot_release_argument(std::string_view id,
-	std::string_view manifest_sha256, std::string_view system_sha256);
+	std::string_view manifest_sha256, std::string_view system_sha256,
+	std::string_view as_built_sha256 = {});
 
 /*
  * Kernel command-line policy is shared by every composition root.  Keeping
@@ -81,6 +85,8 @@ struct EmulatorOptions final {
 	std::string aot_release_id;
 	std::array<std::uint8_t, 32> aot_manifest_sha256{};
 	std::array<std::uint8_t, 32> aot_system_sha256{};
+	bool aot_as_built_stated{};
+	std::array<std::uint8_t, 32> aot_as_built_manifest_sha256{};
 	std::size_t guest_memory_bytes{};
 	unsigned guest_cpus{1};
 	/* Whether the engines ignore the top byte of a data address. On for every
