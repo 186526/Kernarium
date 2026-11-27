@@ -165,8 +165,11 @@ if args[:3] == ["devicectl", "device", "copy"] and len(args) > 3:
         sys.exit(1)
     if args[3] == "from":
         source = os.path.join(container, sources[0])
-        if "/outbox/" in sources[0] and os.path.exists(
-                os.path.join(root, "refuse-outbox-read")):
+        flag = os.path.join(root, "refuse-outbox-read")
+        if "/outbox/" in sources[0] and os.path.exists(flag):
+            import time
+            with open(flag) as handle:
+                time.sleep(float(handle.read().strip() or 0))
             print("ERROR: the device service did not answer")
             sys.exit(1)
         if not os.path.isfile(source):
@@ -532,12 +535,13 @@ class FakeDevice:
         elif path.exists():
             path.unlink()
 
-    def refuse_outbox_reads(self, flag: bool) -> None:
-        """The device service fails every read of a command's result, and says
-        nothing of whether the result is there (the heartbeat still reads)."""
+    def refuse_outbox_reads(self, flag: bool, delay: float = 0) -> None:
+        """The device service fails every read of a command's result, after
+        `delay` s, and says nothing of whether the result is there (the
+        heartbeat still reads)."""
         path = self.root / "refuse-outbox-read"
         if flag:
-            path.write_text("")
+            path.write_text(str(delay))
         elif path.exists():
             path.unlink()
 

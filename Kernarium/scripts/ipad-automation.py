@@ -208,12 +208,19 @@ its heartbeat can be read; the ping does not go through the watch's gate, waits
 60 s from when it is in the host's inbox, and asks the host to do nothing (no
 application and no UI is touched; the cost is two copies through devicectl). It
 must be on its way within 30 s (the read of the host's state and the copy
-together): a ping that is not is not sent, and says nothing of the host. Two pings in a row that a beating host
-did not answer, while no other command was, make it hung, which is replaced as
-a host that ran one command too long is; a ping that could not be copied into
-the container says nothing of the host. `status` has `last_answer_age_s`, and a
-host a running watch follows that answered nothing for 21 minutes (two asks and
-a wait) with nothing in flight is not serving.
+together): a ping that is not is not sent, and says nothing of the host. A
+ping is not answered only when a read of its result, made after its wait, gets
+"no such file" from the device service (a slow read of the heartbeat that ate
+the wait, or a read that failed or timed out, decides nothing). Two such pings
+in a row that a beating host did not answer, while no other command was, make
+it hung, which is replaced as a host that ran one command too long is; a ping
+that could not be copied into the container, or whose result could not be read,
+says nothing of the host, and when the pings say nothing for 15 minutes (no
+answer and no miss between) the watch ends as for a heartbeat it cannot read
+(status 7, cannot-observe), replacing nothing. `status` has `last_answer_age_s`,
+and a host a running watch follows that answered nothing for 21 minutes (two
+asks and a wait) with no command of a lane in flight (the watch's own ping is
+not one) is not serving.
 
 The host's test run records no video of the screen and keeps no attachments: a
 host runs for hours, and Xcode's defaults would store a recording of whatever
@@ -383,6 +390,10 @@ WATCH_PING_WAIT = 60
 # then is not sent, and says nothing of the host.
 WATCH_PING_SETUP = 30
 WATCH_PING_RETRY = 30
+# The read of the answer that a ping that was not answered ends with, made
+# after its wait: only a device that says "no such file" to it makes the ping a
+# miss.
+WATCH_PING_LAST_READ = 30
 WATCH_PING_FAILURES = 2
 # Set in the environment of a watch that started itself again: the times of the
 # starts in the last WATCH_REEXEC_WINDOW.
@@ -1479,21 +1490,24 @@ def answered_since(options, nonce, asked, asked_mono, mono):
     return number(asked) and when >= asked
 
 
-def live_senders(options):
-    """How many senders are waiting for a command's result now."""
+def live_senders(options, count_watch=True):
+    """How many senders are waiting for a command's result now; the watch's
+    own ping is one unless `count_watch` is false."""
     try:
         names = os.listdir(inflight_directory(options))
     except OSError:
         return 0
     return sum(1 for name in names
-               if name.endswith(".json") and inflight_limit(options, name[:-5]))
+               if name.endswith(".json") and inflight_limit(options, name[:-5])
+               and (count_watch or not read_json(
+                   inflight_directory(options) / name).get("watch")))
 
 
 def answer_window():
     """How long a host a watch serves may go without answering a command
     before `status` stops calling it serving: two asks that failed and the wait
     of the last."""
-    return 2 * WATCH_PING_EVERY + 60
+    return 2 * WATCH_PING_EVERY + WATCH_PING_WAIT
 
 
 def unanswered_reason(options, state, answered, now, mono=None):
@@ -1514,7 +1528,9 @@ def unanswered_reason(options, state, answered, now, mono=None):
     if followed is None:
         return None
     silent = followed if answered is None else min(answered, followed)
-    if silent <= answer_window() or live_senders(options):
+    # The watch's own ping is in flight for a minute of every ninety whenever
+    # its answers cannot be read: it is no reason to call the host serving.
+    if silent <= answer_window() or live_senders(options, count_watch=False):
         return None
     return (f"the host's heartbeat advances, but no command was answered for "
             f"{silent:.0f} s (the watch asks one after {WATCH_PING_EVERY} s "
@@ -1571,12 +1587,14 @@ class Inflight:
     is hung and one it has not is not. A sender that ended leaves a file that
     its process's start time shows is stale."""
 
-    def __init__(self, options, ident, limit):
+    def __init__(self, options, ident, limit, watch=False):
         self.options = options
         self.path = inflight_directory(options) / f"{ident}.json"
         instance = process_instance(os.getpid())
         self.data = {"pid": os.getpid(), "limit": limit,
                      "start": instance[0] if instance else ""}
+        if watch:  # the watch's own ping: it is not a lane's command
+            self.data["watch"] = True
 
     def __enter__(self):
         state_dir(self.options)
@@ -1626,7 +1644,10 @@ def send(options, command, timeout, clock=None, *, gate=True, cancelled=None,
     not sent (PushFailed, which says nothing of the host). The ping is
     answered "no" only by a device that said, every time it was asked, that
     the result is not there: a read of it that timed out or failed otherwise
-    ends the ping as PushFailed too. Any other command goes on waiting."""
+    ends the ping as PushFailed too, and after its wait one more read of the
+    result is made, which only the device saying "no such file" makes a miss
+    of it (whatever came before: a slow read of the heartbeat that ate the
+    wait, a failed read). Any other command goes on waiting."""
     clock = clock or CLOCK
     if gate:
         wait_for_replacement(options, clock)
@@ -1649,7 +1670,7 @@ def send(options, command, timeout, clock=None, *, gate=True, cancelled=None,
     if setup is not None and not host:
         raise PushFailed(f"{command['op']} was not sent: the host's state "
                          "cannot be read")
-    with Inflight(options, ident, timeout + slack), \
+    with Inflight(options, ident, timeout + slack, watch=not gate), \
             tempfile.TemporaryDirectory() as scratch:
         scratch = pathlib.Path(scratch)
         body = scratch / f"{ident}.json"
@@ -1668,6 +1689,22 @@ def send(options, command, timeout, clock=None, *, gate=True, cancelled=None,
             return max(1, min(60, deadline - clock.monotonic()))
 
         result = scratch / "result.json"
+
+        def answered():
+            reply = json.loads(read_file(result))
+            record_answer(options, host, clock.time(), clock.monotonic())
+            if "file" in reply:
+                attachment = scratch / reply["file"]
+                try:
+                    copied = pull(options, f"{CHANNEL}/outbox/{reply['file']}",
+                                  attachment, 120)
+                except PullUnknown:
+                    copied = False
+                if not copied:
+                    raise NoHost("the host wrote an attachment that cannot be copied")
+                reply["data"] = read_file(attachment)
+            return reply
+
         next_check = clock.monotonic() + SEND_LIVENESS_EVERY
         while clock.monotonic() < deadline:
             if cancelled is not None and cancelled():
@@ -1687,19 +1724,7 @@ def send(options, command, timeout, clock=None, *, gate=True, cancelled=None,
                         f"say whether the host answered ({error})") from None
                 got = False
             if got:
-                reply = json.loads(read_file(result))
-                record_answer(options, host, clock.time(), clock.monotonic())
-                if "file" in reply:
-                    attachment = scratch / reply["file"]
-                    try:
-                        copied = pull(options, f"{CHANNEL}/outbox/{reply['file']}",
-                                      attachment, 120)
-                    except PullUnknown:
-                        copied = False
-                    if not copied:
-                        raise NoHost("the host wrote an attachment that cannot be copied")
-                    reply["data"] = read_file(attachment)
-                return reply
+                return answered()
             if cancelled is not None and cancelled():
                 # Told to end during the read: that is not a wait that ran out.
                 raise NoHost(f"{command['op']} was cancelled")
@@ -1718,6 +1743,24 @@ def send(options, command, timeout, clock=None, *, gate=True, cancelled=None,
                                  "because it may have run")
                 next_check = clock.monotonic() + SEND_LIVENESS_EVERY
             clock.sleep(0.5)
+        if setup is not None:
+            # What happened before the wait ended (a slow read of the
+            # heartbeat that ate it, a read that failed) decides nothing: the
+            # ping was not answered only if the device, asked once more now,
+            # says there is no result. Told to end meanwhile, it ends so.
+            if cancelled is not None and cancelled():
+                raise NoHost(f"{command['op']} was cancelled")
+            try:
+                got = pull(options, f"{CHANNEL}/outbox/{ident}.json", result,
+                           WATCH_PING_LAST_READ)
+            except PullUnknown as error:
+                raise PushFailed(
+                    f"{command['op']} has no verdict: the device did not say "
+                    f"whether the host answered ({error})") from None
+            if got:
+                return answered()
+            if cancelled is not None and cancelled():
+                raise NoHost(f"{command['op']} was cancelled")
     raise NoAnswer(f"no result for {command['op']} within {timeout} s")
 
 
@@ -2769,6 +2812,11 @@ class Pinger:
         # host was first followed, and again whenever it answered. A sleep of
         # the Mac does not make a ping due.
         self.base = None
+        # When the first of the pings that said nothing of the host (a read the
+        # device did not answer, a heartbeat that could not be read) was
+        # asked, with no answer and no miss since: a host whose answers cannot
+        # be read for as long as WATCH_UNKNOWN_LIMIT is not known to serve.
+        self.unknown_since = None
 
     def clear(self):
         """What was held against the host is not: a command was answered
@@ -2777,6 +2825,14 @@ class Pinger:
         self.first_asked = None
         self.first_asked_mono = None
         self.pending = None
+        self.unknown_since = None
+
+    def unknown_for(self):
+        """For how long the pings have said nothing of the host, in seconds
+        (0 when they have not)."""
+        if self.unknown_since is None:
+            return 0
+        return self.watch.clock.monotonic() - self.unknown_since
 
     def reset(self):
         """The host answered, or the verdict about it did not stand: the
@@ -2807,6 +2863,12 @@ class Pinger:
         watch = self.watch
         clock = watch.clock
         state = observer.state
+        if self.unknown_since is not None and (
+                state.get("command") or live_senders(watch.options)):
+            # A command is being served: its answer, when it comes, is the
+            # evidence, and what the pings could not read before is not held
+            # against the host meanwhile.
+            self.unknown_since = None
         if (observer.unknown_since is not None or observer.beat is None
                 or state.get("finished") or state.get("command")):
             return False
@@ -2835,8 +2897,11 @@ class Pinger:
         except NoAnswer as error:
             watch.say(f"the host did not answer a ping: {error}")
             self.pending = (nonce, beat, asked, clock.monotonic(), asked_mono)
+            self.unknown_since = None  # the device said there is no answer
         except NoHost as error:
             watch.say(f"a ping says nothing of the host: {error}")
+            if self.unknown_since is None and not watch.stop.is_set():
+                self.unknown_since = asked_mono
         else:
             self.reset()
         finally:
@@ -3033,6 +3098,17 @@ class Watch:
             self.blind_said = True
         elif blind == 0:
             self.blind_said = False
+        silent = self.pinger.unknown_for()
+        if silent >= WATCH_UNKNOWN_LIMIT:
+            # The heartbeat reads, and the answers to the watch's pings
+            # cannot: the host is neither known to serve nor to be hung, and
+            # it is left as it is, as when nothing can be read at all.
+            return self.give_up(
+                CANNOT_OBSERVE,
+                f"the host beats, but whether it answers a command could not "
+                f"be read for {silent:.0f} s, so it is not known whether it "
+                "serves; nothing was replaced",
+                EXIT_WATCH_CANNOT_OBSERVE)
         return None
 
     def settle_last_launch(self):

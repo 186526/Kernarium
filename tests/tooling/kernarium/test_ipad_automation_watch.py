@@ -4553,8 +4553,26 @@ class PingerTests(unittest.TestCase):
         # takes that long and then fails without saying; ("cancel", seconds)
         # is a slow read during which the watch is told to end.
         self.outcomes: list[tuple] = []
+        # The first read of the heartbeat after the command was pushed takes
+        # this long (it eats the wait), and tells the watch to end if asked.
+        self.slow_read_once: float | None = None
+        self.slow_ready: float | None = None
+        self.stop_in_slow_read = False
+        # The read of the result that is made once the wait has ended: it
+        # fails without saying, or tells the watch to end.
+        self.fail_last_read = False
+        self.stop_in_last_read = False
+        self.late_pulls = 0
+        # Every read of a result takes this long and then fails without
+        # saying (a device service that does not answer).
+        self.always_unknown: float | None = None
 
         def host_state(options, timeout=60):
+            if self.slow_ready is not None:
+                self.clock.advance(self.slow_ready)
+                self.slow_ready = None
+                if self.stop_in_slow_read:
+                    self.watch.stop.set()
             self.clock.advance(self.read_cost)
             if self.unreadable:
                 return None
@@ -4565,11 +4583,22 @@ class PingerTests(unittest.TestCase):
             self.push_timeouts.append(timeout)
             self.clock.advance(self.push_cost)
             self.pushed_at = self.clock.monotonic()
+            self.slow_ready = self.slow_read_once
 
         def pull(options, source, destination, timeout=60):
             if "outbox/" not in source:
                 return False
             self.pulls += 1
+            if self.always_unknown is not None:
+                self.clock.advance(self.always_unknown)
+                raise automation.PullUnknown("devicectl timed out after 60 s")
+            if (self.pushed_at is not None and self.clock.monotonic()
+                    - self.pushed_at >= automation.WATCH_PING_WAIT):
+                self.late_pulls += 1
+                if self.fail_last_read:
+                    raise automation.PullUnknown("devicectl timed out after 30 s")
+                if self.stop_in_last_read:
+                    self.watch.stop.set()
             if self.outcomes:
                 outcome = self.outcomes.pop(0)
                 if outcome[0] != "missing":
@@ -4714,6 +4743,118 @@ class PingerTests(unittest.TestCase):
         self.assertIsNotNone(self.pinger.pending)
         self.assertIsNone(self.turn(5))
         self.assertEqual(self.pinger.failures, 1)
+
+    def test_a_slow_read_of_the_heartbeat_that_ate_the_wait_is_not_a_miss(self) -> None:
+        # Rule: the reviewer's sequence, three times in a row. The host answers
+        # at 10.5 s; the read of the heartbeat that the sender makes at 10 s
+        # takes 49.6 s and the wait ends meanwhile. The read of the result
+        # that follows the wait finds the answer: no failure, no verdict.
+        self.answers_after = 10.5
+        self.slow_read_once = 49.6
+        for _ in range(3):
+            self.assertIsNone(self.turn(601))
+            self.assertIsNone(self.pinger.pending)
+            self.assertEqual(self.pinger.failures, 0)
+        self.assertEqual(self.late_pulls, 3)
+        self.assertIsNone(self.watch.observer.verdict)
+        self.assertEqual(automation.read_json(
+            automation.answered_path(self.options))["nonce"], "host-a")
+
+    def test_a_slow_heartbeat_read_does_not_hide_a_host_that_does_not_answer(self) -> None:
+        # Rule: the same slow read, and the host answers nothing: the read after
+        # the wait gets "no such file" from the device, which is a miss, and two
+        # of them with a beating host are the verdict.
+        self.slow_read_once = 49.6
+        self.assertIsNone(self.turn(601))
+        self.assertIsNotNone(self.pinger.pending)
+        self.assertEqual(self.late_pulls, 1)
+        self.assertIsNone(self.turn(5))
+        self.assertEqual(self.pinger.failures, 1)
+        self.assertIsNone(self.turn(31))
+        self.assertEqual(self.late_pulls, 2)
+        reason = self.turn(5)
+        self.assertIn("answered none of 2 pings", reason)
+        self.assertTrue(self.watch.observer.verdict["unanswered"])
+
+    def test_a_last_read_that_fails_gives_no_verdict(self) -> None:
+        # Rule: the read after the wait timed out: the ping is unknown, as a
+        # failed push is, and the wait for its answer is not held against the
+        # host.
+        self.fail_last_read = True
+        self.assertIsNone(self.turn(601))
+        self.assertEqual(self.late_pulls, 1)
+        self.assertIsNone(self.pinger.pending)
+        self.assertEqual(self.pinger.failures, 0)
+        self.assertIsNotNone(self.pinger.unknown_since)
+
+    def test_a_watch_told_to_end_during_the_slow_read_at_the_deadline_is_not_a_miss(self) -> None:
+        # Rule: the heartbeat read that outlasts the wait is the one during
+        # which the watch is told to end: the ping ends as cancelled, and
+        # makes no last read.
+        self.slow_read_once = 49.6
+        self.stop_in_slow_read = True
+        self.assertIsNone(self.turn(601))
+        self.assertTrue(self.watch.stop.is_set())
+        self.assertEqual(self.late_pulls, 0)
+        self.assertIsNone(self.pinger.pending)
+        self.assertEqual(self.pinger.failures, 0)
+
+    def test_a_watch_told_to_end_during_the_last_read_is_not_a_miss(self) -> None:
+        # Rule: the last read says "no such file" while the watch was told to
+        # end: that is not a miss either.
+        self.stop_in_last_read = True
+        self.assertIsNone(self.turn(601))
+        self.assertEqual(self.late_pulls, 1)
+        self.assertTrue(self.watch.stop.is_set())
+        self.assertIsNone(self.pinger.pending)
+        self.assertEqual(self.pinger.failures, 0)
+
+    def test_pings_that_stay_unknown_end_the_watch_by_the_cannot_observe_path(self) -> None:
+        # Rule: a host that beats whose answers cannot be read is neither known
+        # to serve nor to be hung. For as long as the watch's limit for what it
+        # cannot observe, it asks again and replaces nothing; then it ends the
+        # way a watch that cannot read the heartbeat does.
+        self.always_unknown = 20
+        self.assertIsNone(self.turn(601))
+        self.assertGreater(self.pinger.unknown_for(), 0)
+        code = None
+        for _ in range(60):
+            self.assertIsNone(self.watch.watch_blind())
+            self.assertIsNone(self.turn(31))
+            self.assertIsNone(self.watch.observer.verdict)
+            if self.pinger.unknown_for() >= automation.WATCH_UNKNOWN_LIMIT:
+                code = self.watch.watch_blind()
+                break
+        self.assertEqual(code, automation.EXIT_WATCH_CANNOT_OBSERVE)
+        record = automation.read_watch_record(self.options)
+        self.assertEqual(record["state"], automation.CANNOT_OBSERVE)
+        self.assertIn("nothing was replaced", record["detail"])
+        self.assertEqual(self.pinger.failures, 0)
+
+    def test_an_answer_a_miss_or_a_command_ends_the_count_of_unknown_pings(self) -> None:
+        # Rule: the count runs from the first ping that said nothing of the
+        # host, and ends with an answer, with a miss the device confirmed, and
+        # while a command is served on the host.
+        self.always_unknown = 20
+        self.assertIsNone(self.turn(601))
+        self.assertIsNotNone(self.pinger.unknown_since)
+        self.always_unknown = None
+        self.assertIsNone(self.turn(31))  # the device says "no such file": a miss
+        self.assertIsNone(self.pinger.unknown_since)
+        self.always_unknown = 20
+        self.assertIsNone(self.turn(100))
+        self.assertIsNotNone(self.pinger.unknown_since)
+        self.watch.observer.state["command"] = "long-op"
+        self.assertIsNone(self.pinger.step())
+        self.assertIsNone(self.pinger.unknown_since)
+        del self.watch.observer.state["command"]
+        self.always_unknown = 20
+        self.assertIsNone(self.turn(100))
+        self.assertIsNotNone(self.pinger.unknown_since)
+        self.always_unknown = None
+        self.answers_after = 1
+        self.assertIsNone(self.turn(601))  # answered
+        self.assertIsNone(self.pinger.unknown_since)
 
     def test_a_watch_told_to_end_during_the_read_of_an_answer_is_not_a_miss(self) -> None:
         # Rule: the read that outlasts the wait while the watch is told to end
@@ -4874,6 +5015,32 @@ class MonotonicStampTests(unittest.TestCase):
             self.assertEqual(watch.recheck(verdict), "the host answered a command since")
             # A verdict with no monotonic stamp is judged on wall time.
             self.assertIsNone(watch.recheck(dict(verdict, asked_mono=None)))
+
+    def test_status_does_not_count_the_watchs_own_ping_as_a_sender(self) -> None:
+        # Rule: the watch's ping is in flight for most of the time when the
+        # answers of the host cannot be read: it is no reason for `status` to
+        # call the host serving after the answer window. A command of a lane in
+        # flight still is.
+        options = self.options("watch")
+        now, mono = self.clock.time(), self.clock.monotonic()
+        state = {"nonce": "h", "time": now}
+        self.record(state=automation.WATCHING, host="h", host_at=now - 1500,
+                    host_mono=mono - 1500)
+        with mock.patch.object(automation, "watcher_pid", lambda o: 1):
+            with automation.Inflight(options, "own-ping", 60, watch=True):
+                self.assertEqual(automation.live_senders(options), 1)
+                self.assertEqual(automation.live_senders(options, count_watch=False), 0)
+                reason = automation.unanswered_reason(options, state, None, now, mono)
+                self.assertIsNotNone(reason)
+                self.assertIn("no command was answered", reason)
+            with automation.Inflight(options, "lane-command", 60):
+                self.assertIsNone(automation.unanswered_reason(
+                    options, state, None, now, mono))
+                with automation.Inflight(options, "own-ping", 60, watch=True):
+                    self.assertIsNone(automation.unanswered_reason(
+                        options, state, None, now, mono))
+            self.assertIn("no command was answered", automation.unanswered_reason(
+                options, state, None, now, mono))
 
     def test_an_answer_stamped_by_another_boot_is_compared_on_wall_time(self) -> None:
         # Rule: a monotonic stamp larger than the clock now was written before
