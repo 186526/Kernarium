@@ -3,6 +3,7 @@
 #include "jit_executor_internal.hpp"
 #include "jit_exclusive_run.hpp"
 
+#include "jit_reservation_life.hpp"
 #include "jit_semantic_reservation.hpp"
 
 #include "cpu/arm64/detail/floating_exception.hpp"
@@ -340,7 +341,7 @@ template <bool Aot>
                               chain.indirect_source_pc, cpu, generation,
                               code_changes);
     if (deferred_exclusive == 0U)
-      reconcile_reservation(cpu);
+      reconcile_reservation(cpu, executed);
     return event;
   };
 
@@ -379,8 +380,9 @@ template <bool Aot>
     event = run_deferred_exclusive_instruction(cpu, deferred_exclusive,
                                                exclusive_executed);
     executed = retired_prefix + exclusive_executed;
+    /* Without a deferred instruction the block's own run reconciled. */
+    reconcile_reservation(cpu, executed);
   }
-  reconcile_reservation(cpu);
   return event;
 }
 
@@ -497,7 +499,7 @@ void JitExecutor::Implementation::clear_tracked_store_cache() noexcept {
       (decision.committed_fpsr &
        arm64::detail::fpsr_exception_cumulative_mask);
   cpu = isolated;
-  reconcile_reservation(cpu);
+  reconcile_reservation(cpu, executed);
   return event;
 }
 
@@ -610,7 +612,7 @@ JitExecutor::Implementation::store_single_translation(
                                                exclusive_executed);
     executed = retired_prefix + exclusive_executed;
   }
-  reconcile_reservation(cpu);
+  reconcile_reservation(cpu, executed);
   return event;
 }
 
@@ -622,6 +624,12 @@ void JitExecutor::Implementation::select_cpu(CpuState &cpu) noexcept {
     arm64::restore_native_fp_environment(*current_cpu_);
   release_current_reservation();
   current_cpu_ = &cpu;
+  /* A run begins here with no exclusive monitor the executor opened (the
+   * entry cleared it), so a clearing by the bound in an earlier run is not
+   * what the next store-exclusive fails on, and a monitor the run was
+   * handed is never aged. */
+  cpu.jit_reservation.open = false;
+  cpu.jit_reservation.cleared = false;
 }
 
 void JitExecutor::Implementation::release_current_reservation() noexcept {
@@ -634,11 +642,16 @@ void JitExecutor::Implementation::release_current_reservation() noexcept {
   end_jit_reservation(*current_cpu_);
 }
 
-void JitExecutor::Implementation::reconcile_reservation(CpuState &cpu) noexcept {
+void JitExecutor::Implementation::reconcile_reservation(
+    CpuState &cpu, std::size_t retired) noexcept {
   if (cpu.exclusive_size != 0) {
-    store_participant_.reservation_cpu.store(
-        &cpu, std::memory_order_seq_cst);
-    return;
+    /* An open reservation ages by this dispatch. One past its bound is
+     * cleared and ended below, as a store-exclusive's end of it is. */
+    if (!age_reservation(cpu, retired)) {
+      store_participant_.reservation_cpu.store(
+          &cpu, std::memory_order_seq_cst);
+      return;
+    }
   }
   if (store_participant_.reservation_cpu.load(
           std::memory_order_seq_cst) != &cpu)

@@ -157,7 +157,7 @@ JitExecutor::Implementation::translate_a32_single(
   auto event = *published;
   if (deferred_exclusive != 0U)
     event = run_deferred_a32_exclusive(cpu, deferred_exclusive, executed);
-  reconcile_reservation(cpu);
+  reconcile_reservation(cpu, executed);
   return event;
 }
 
@@ -346,7 +346,7 @@ JitExecutor::Implementation::translate_a32_single(
       record_pending_indirect(chain.indirect_miss, chain.indirect_source_pc,
                               cpu, generation, sequences.code_changes);
     if (deferred_exclusive == 0U)
-      reconcile_reservation(cpu);
+      reconcile_reservation(cpu, executed);
     return event;
   };
 
@@ -372,9 +372,11 @@ JitExecutor::Implementation::translate_a32_single(
      * own translation. */
     return run_a32_single(cpu, memory, executed);
   }
-  if (deferred_exclusive != 0U)
+  /* Without a deferred instruction the block's own run reconciled. */
+  if (deferred_exclusive != 0U) {
     event = run_deferred_a32_exclusive(cpu, deferred_exclusive, executed);
-  reconcile_reservation(cpu);
+    reconcile_reservation(cpu, executed);
+  }
   return event;
 }
 

@@ -303,7 +303,8 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
             exclusive_completion
             exclusive_run_fetch
             exclusive_run_runtime
-            exclusive_run_contention)
+            exclusive_run_contention
+            reservation_life)
         set(_jit_test_objects ${UML_ARM64_RUNTIME_TEST_OBJECTS})
         if(JIT_TEST STREQUAL "cache_validation")
             set(_jit_test_objects ${UML_ARM64_RUNTIME_DIAGNOSTIC_TEST_OBJECTS})

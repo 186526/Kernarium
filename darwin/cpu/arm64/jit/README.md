@@ -110,6 +110,19 @@ A CLREX ends its block, so the executor ends the vCPU's software reservation
 before the words after it run, and a fused run's end clears the monitor's key
 with its size.
 
+A software reservation ends at the first dispatch end that finds it older than
+four dispatches or 64 guest instructions (`jit_reservation_life.hpp`): a
+dispatch is one return to the executor, the one that ran the load-exclusive
+does not count, and a call or a return counts as the instructions it runs. The
+bound clears the monitor and ends the registration, and nothing else: a fused
+run's side exit still leaves the reservation open, which the recursive lock's
+second store-exclusive needs. A store-exclusive that runs after the bound
+cleared its reservation fails, and marks the load-exclusive's site in the
+vCPU's filter of sites the bound never cuts, which only grows; an abandoned
+reservation never runs one, so it is cut every time. Only a reservation the
+executor opened in the run under way ages; a monitor a run is handed is left
+alone.
+
 ## Ahead-of-time code
 
 A64 dispatch runs the AOT series of entries

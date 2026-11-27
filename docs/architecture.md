@@ -504,11 +504,18 @@ Only a host interruption of a natively fused pair fails its store-exclusive,
 never systematically, so a loop that meets the architecture's progress
 conditions makes progress. The monitor ends at a store-exclusive, a CLREX, an exception and a
 store to the reserved granule; a store of the guest's own to another granule
-leaves it standing, as on hardware (`arm64-exclusive-progress`,
+leaves it standing, as on hardware. The JIT's software reservation also ends
+at the first dispatch end that finds it more than four dispatches or 64 guest
+instructions old, counted from its load-exclusive, so a pair the guest
+abandoned stops costing every vCPU its store tracking and its AOT code. That
+is a failure the architecture allows: a store-exclusive that then runs fails
+once, and its load-exclusive's site is never cut again, so a longer sequence
+completes on its retry (`jit/jit_reservation_life.hpp`;
+`arm64-exclusive-progress`,
 `arm64-exclusive-events`, `arm64-jit-exclusive_completion`,
 `arm64-jit-reservation_alias`, `arm64-jit-exclusive_run_fetch`,
 `arm64-jit-exclusive_run_runtime`, `arm64-jit-exclusive_run_contention`,
-`arm64-jit-a32-exclusive`,
+`arm64-jit-reservation_life`, `arm64-jit-a32-exclusive`,
 `guest-exclusive-progress-gadgets`/`-jit`).
 
 Both engines complete WFE and WFI at once and treat SEV and SEVL as no-ops, so
