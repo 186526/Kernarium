@@ -108,7 +108,8 @@ scratch registers cannot take is a block of one semantic instruction.
 
 A CLREX ends its block, so the executor ends the vCPU's software reservation
 before the words after it run, and a fused run's end clears the monitor's key
-with its size.
+with its size. Both clear the evidence of a bound's cut as well, since the pair
+that ended there is not the one the cut ended.
 
 A software reservation ends at the first dispatch end that finds it older than
 four dispatches or 64 guest instructions (`jit_reservation_life.hpp`): a
@@ -119,7 +120,11 @@ run's side exit still leaves the reservation open, which the recursive lock's
 second store-exclusive needs. A store-exclusive that runs after the bound
 cleared its reservation fails, and marks the load-exclusive's site in the
 vCPU's filter of sites the bound never cuts, which only grows; an abandoned
-reservation never runs one, so it is cut every time. Only a reservation the
+reservation never runs one (a CLREX or another pair in between ends the
+evidence), so it is cut every time. The evidence survives a tick, an
+instruction-budget or interrupt exit that the kernel resumes at the same PC in
+the same thread and address space, because a long pair under AOT code spends
+its dispatch budget there; any other entry drops it. Only a reservation the
 executor opened in the run under way ages; a monitor a run is handed is left
 alone.
 

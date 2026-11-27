@@ -60,6 +60,7 @@ public:
   [[nodiscard]] bool begin_execution(unsigned long generation,
                                      std::uint64_t guest_pc);
   void end_execution() noexcept;
+  void note_resumable_exit(CpuState &cpu, unsigned long generation) noexcept;
   [[nodiscard]] Event run_block(CpuState &cpu, StaticGuestMemory &memory,
                                 unsigned long generation,
                                 std::size_t &executed);
@@ -143,7 +144,7 @@ private:
   void clear_tracked_store_cache() noexcept;
   [[nodiscard]] Event run_floating_exception_mode(
       CpuState &cpu, StaticGuestMemory &memory, std::size_t &executed);
-  void select_cpu(CpuState &cpu) noexcept;
+  void select_cpu(CpuState &cpu, unsigned long generation) noexcept;
   void release_current_reservation() noexcept;
   /* Called at every dispatch end, with the guest instructions the dispatch
    * retired: registers or ends the vCPU's software reservation, and clears

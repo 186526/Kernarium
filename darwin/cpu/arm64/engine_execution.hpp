@@ -190,6 +190,18 @@ template<typename Entry, bool PollCallback, typename Executor>
 		 * boundary also normalizes it before exporting a task frame, but the
 		 * common engine contract must be stable for host callers too. */
 		arm64::restore_native_fp_environment(request.cpu);
+		/* A tick is resumed by the kernel where it stopped: an executor
+		 * that keeps a fact across that (the JIT's reservation bound) is
+		 * told where. Every other exit is a guest entry's own business. */
+		if (reason == ExitReason::instruction_budget ||
+			reason == ExitReason::interrupt) {
+			if constexpr (requires {
+				executor.note_resumable_exit(
+					request.cpu, request.generation);
+			})
+				executor.note_resumable_exit(
+					request.cpu, request.generation);
+		}
 		return ExecutionResult{
 			.reason = reason,
 			.retired_instructions = retired,

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "jit_executor_internal.hpp"
+#include "jit_reservation_life.hpp"
 
 #include <algorithm>
 
@@ -113,6 +114,14 @@ void JitExecutor::Implementation::end_execution() noexcept {
     (void)darwin_uml_static_vm_execution_context_end(execution_context_);
 }
 
+void JitExecutor::Implementation::note_resumable_exit(
+    CpuState &cpu, unsigned long generation) noexcept {
+  /* A run that never reached a block selected no vCPU and changed nothing:
+   * what an earlier tick recorded still stands. */
+  if (current_cpu_ == &cpu)
+    arm64::note_resumable_exit(cpu, generation);
+}
+
 [[nodiscard]] bool JitExecutor::Implementation::preempted() const noexcept { return preempted_; }
 
 [[nodiscard]] std::uint64_t JitExecutor::Implementation::fault_address() const noexcept {
@@ -210,6 +219,12 @@ bool JitExecutor::begin_execution(unsigned long generation,
 void JitExecutor::end_execution() noexcept {
   if (implementation_ != nullptr)
     implementation_->end_execution();
+}
+
+void JitExecutor::note_resumable_exit(CpuState &cpu,
+                                      unsigned long generation) noexcept {
+  if (implementation_ != nullptr)
+    implementation_->note_resumable_exit(cpu, generation);
 }
 
 Event JitExecutor::run_block(CpuState &cpu, StaticGuestMemory &memory,

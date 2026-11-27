@@ -174,7 +174,7 @@ JitExecutor::Implementation::translate_a32_single(
   executed = 0;
   floating_point_syndrome_ = 0;
   tlb_.fault_alignment = 0;
-  select_cpu(cpu);
+  select_cpu(cpu, generation);
   const auto sequences =
       darwin_uml_static_vm_execution_context_sequences(execution_context_);
   preempted_ = sequences.execution_interrupt != 0;

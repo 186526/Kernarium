@@ -52,7 +52,7 @@ template <bool Aot>
   executed = 0;
   floating_point_syndrome_ = 0;
   tlb_.fault_alignment = 0;
-  select_cpu(cpu);
+  select_cpu(cpu, generation);
   const auto sequences =
       darwin_uml_static_vm_execution_context_sequences(execution_context_);
   preempted_ = sequences.execution_interrupt != 0;
@@ -616,7 +616,8 @@ JitExecutor::Implementation::store_single_translation(
   return event;
 }
 
-void JitExecutor::Implementation::select_cpu(CpuState &cpu) noexcept {
+void JitExecutor::Implementation::select_cpu(
+    CpuState &cpu, unsigned long generation) noexcept {
   if (current_cpu_ == &cpu)
     return;
   pending_indirect_ = {};
@@ -626,10 +627,9 @@ void JitExecutor::Implementation::select_cpu(CpuState &cpu) noexcept {
   current_cpu_ = &cpu;
   /* A run begins here with no exclusive monitor the executor opened (the
    * entry cleared it), so a clearing by the bound in an earlier run is not
-   * what the next store-exclusive fails on, and a monitor the run was
-   * handed is never aged. */
-  cpu.jit_reservation.open = false;
-  cpu.jit_reservation.cleared = false;
+   * what the next store-exclusive fails on, unless a tick resumed this run
+   * where it stopped, and a monitor the run was handed is never aged. */
+  begin_reservation_run(cpu, generation);
 }
 
 void JitExecutor::Implementation::release_current_reservation() noexcept {

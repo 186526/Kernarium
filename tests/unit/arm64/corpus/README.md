@@ -345,7 +345,10 @@ authors the `arm64-exclusive-lifetime` record (a branch chain, a call and an
 abandoned reservation, in the X form and the W form with acquire/release), and
 `arm64-instruction-corpus-exclusive-lifetime` re-derives it. The limit of 64
 instructions keeps the cases short of an instruction bound; the unit test
-`arm64-jit-reservation_life` has the longer pairs.
+`arm64-jit-reservation_life` has the longer pairs. The record shows that a pair
+completes on every engine, not that an engine learned anything to do it: a
+first attempt that succeeds passes, so the unit test is the one that fails an
+engine that never remembers a site.
 
 ## 16 KiB retirement
 

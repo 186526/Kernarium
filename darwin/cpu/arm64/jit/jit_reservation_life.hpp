@@ -45,6 +45,24 @@
  * at most, then runs exactly as it did before the bound; a reservation that is
  * abandoned never reaches a store-exclusive, so it never joins the set and the
  * bound keeps cutting it.
+ *
+ * The evidence of a cut (`cleared`) answers the next store-exclusive only
+ * while the guest is still inside the sequence the cut ended. It ends at a
+ * load-exclusive (a new sequence), at a guest entry (the entry cleared the
+ * monitor, so the store-exclusive's failure says nothing about the bound), and
+ * where the guest clears its monitor itself: a CLREX, or the store-exclusive
+ * of a fused run, whose generated code clears `cleared` with the monitor. One
+ * entry is not a guest entry: a tick (an instruction-budget or interrupt exit)
+ * that the kernel resumes at the same PC, in the same address space and thread,
+ * with nothing else run on the vCPU between. A long sequence under AOT code
+ * spends its dispatch budget there (a return through AOT code is charged tens
+ * of units), so a tick between the cut and the store-exclusive is routine, and
+ * dropping the evidence would fail every retry the same way. The tick records
+ * where it will resume (note_resumable_exit), and the next run keeps the
+ * evidence only if it begins there (begin_reservation_run). A resume that
+ * does not match, a signal's handler or another thread among them, is a guest
+ * entry. Keeping evidence wrongly only exempts a site, which is what an open
+ * reservation did before the bound.
  */
 
 namespace uml::cpu::arm64 {
@@ -84,6 +102,12 @@ struct FilterBit final {
   return (life.long_sites[bit.word] & bit.mask) != 0U;
 }
 
+/* The byte of CpuState that generated code stores zero to where the guest
+ * clears its monitor (a CLREX, the end of a fused run). */
+inline constexpr std::size_t reservation_cleared_offset =
+    offsetof(CpuState, jit_reservation) +
+    offsetof(JitReservationLife, cleared);
+
 /* A load-exclusive at `site` opened a reservation. It ends the dispatch it
  * ran in, which does not age it. */
 constexpr void note_reservation_opened(CpuState &cpu,
@@ -104,6 +128,30 @@ constexpr void note_store_exclusive(CpuState &cpu) noexcept {
   life.cleared = false;
   const auto bit = reservation_life_detail::filter_bit(life.cleared_site);
   life.long_sites[bit.word] |= bit.mask;
+}
+
+/* A run ended in a tick, which the kernel resumes where it stopped. Records
+ * where, and whether the bound's clearing is still unanswered, for the run
+ * that begins there. */
+constexpr void note_resumable_exit(CpuState &cpu,
+                                   std::uint64_t generation) noexcept {
+  auto &life = cpu.jit_reservation;
+  life.resume = life.cleared;
+  life.resume_generation = generation;
+  life.resume_tls = cpu.tls;
+  life.resume_pc = cpu.pc;
+}
+
+/* A run begins in `generation`: it opened no reservation yet, and the
+ * clearing of an earlier run answers only if that run's tick resumes here. */
+constexpr void begin_reservation_run(CpuState &cpu,
+                                     std::uint64_t generation) noexcept {
+  auto &life = cpu.jit_reservation;
+  const bool resumed = life.resume && life.resume_generation == generation &&
+                       life.resume_tls == cpu.tls && life.resume_pc == cpu.pc;
+  life.resume = false;
+  life.open = false;
+  life.cleared = life.cleared && resumed;
 }
 
 /* A dispatch that retired `retired` guest instructions ended with the
