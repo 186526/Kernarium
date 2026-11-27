@@ -158,6 +158,7 @@ struct AppEntry {
         "home-backup": "backup",
         "home-jit-off": "performance", "home-jit-preparing": "performance", "home-jit-active": "performance",
         "home-jit-reopen": "performance", "home-jit-failed": "performance",
+        "home-jit-turn-on": "performance", "home-jit-waiting": "performance", "home-jit-timeout": "performance",
         "home-performance": "performance", "home-performance-on": "performance",
         "home-background": "background", "home-background-pause": "background",
         "home-background-picture": "background",
@@ -384,6 +385,12 @@ struct AppEntry {
             model.playJit(.needsReopen)
         case "home-jit-failed":
             model.playJit(.failed)
+        case "home-jit-turn-on":
+            model.playJit(.off, stikDebugOpenable: true)
+        case "home-jit-waiting":
+            model.playJit(.waiting)
+        case "home-jit-timeout":
+            model.playJit(.timedOut, stikDebugOpenable: true)
         case "home-mic-on":
             model.guest?.microphone = true
             model.microphoneState = .granted
