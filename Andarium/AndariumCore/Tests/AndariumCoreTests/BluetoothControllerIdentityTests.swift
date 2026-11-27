@@ -292,4 +292,126 @@ struct BluetoothControllerIdentityTests {
         let again = try JSONDecoder().decode(Guest.self, from: JSONEncoder().encode(guest))
         #expect(again.bluetooth && again == guest)
     }
+
+    // MARK: Whether the start used the files
+
+    /// A start's preparation of the installation, as the test plays it: what the application saw before, and what the
+    /// runtime then did to the files (it replaces a file, as it does, by a new file that takes the name).
+    private struct StartRig {
+        let files: InstanceFiles
+        let remove: () -> Void
+        var before: IdentityObservation?
+
+        func put(_ text: String, at url: URL) throws {
+            try Data(text.utf8).write(to: url, options: .atomic)
+        }
+    }
+
+    private func installation(
+        diskBefore: Bool, identityBefore: Bool = true, bluetoothBefore: Bool = true
+    ) throws -> StartRig {
+        let (files, remove) = try directory()
+        if identityBefore { try Data(identity().utf8).write(to: files.identity) }
+        if bluetoothBefore { try Data(bluetooth().utf8).write(to: files.bluetooth) }
+        if diskBefore { try Data([0]).write(to: files.data) }
+        try makeLock(files)
+        var rig = StartRig(files: files, remove: remove)
+        rig.before = IdentityObservation.read(identityFile: files.identity)
+        return rig
+    }
+
+    /// What the runtime writes for a new identity: its own serial number and address, and Bluetooth values bound to it.
+    private func replaceBoth(_ rig: StartRig, serial newSerial: String = "f9e8d7c6b5a40312") throws {
+        try rig.put(identity(serial: newSerial), at: rig.files.identity)
+        try rig.put(
+            bluetooth(owner: newSerial, address: "0e:11:22:33:44:55", salt: String(repeating: "5a", count: 32)),
+            at: rig.files.bluetooth)
+    }
+
+    @Test func aNewDataDiskWhoseIdentityFileTheStartCouldNotReplaceHasNoControllerForTheStart() throws {
+        // A usable pair of an earlier installation, a usable lock, and a start that made the disk and took new values
+        // it could not save: the files are the old ones, and the guest must not read their address.
+        let rig = try installation(diskBefore: false)
+        defer { rig.remove() }
+        try Data([0]).write(to: rig.files.data)
+        #expect(ControllerIdentity.reading(identityFile: rig.files.identity) != nil)
+        #expect(ControllerIdentity.choose(identityFile: rig.files.identity, before: rig.before) == .unconfirmed)
+    }
+
+    @Test func aNewDataDiskWhoseIdentityFileTheStartReplacedGivesTheNewPair() throws {
+        let rig = try installation(diskBefore: false)
+        defer { rig.remove() }
+        try Data([0]).write(to: rig.files.data)
+        try replaceBoth(rig)
+        guard case .installation(let values) = ControllerIdentity.choose(identityFile: rig.files.identity, before: rig.before) else {
+            Issue.record("the new pair is the start's")
+            return
+        }
+        #expect(values.addressOctets == [0x0e, 0x11, 0x22, 0x33, 0x44, 0x55])
+        #expect(values.fromFile)
+    }
+
+    @Test func aNewDataDiskWithNoFilesBeforeAndANewPairAfterGivesTheNewPair() throws {
+        let rig = try installation(diskBefore: false, identityBefore: false, bluetoothBefore: false)
+        defer { rig.remove() }
+        try Data([0]).write(to: rig.files.data)
+        try replaceBoth(rig)
+        #expect(ControllerIdentity.choose(identityFile: rig.files.identity, before: rig.before) != .unconfirmed)
+        if case .runOnly = ControllerIdentity.choose(identityFile: rig.files.identity, before: rig.before) {
+            Issue.record("a usable pair the start wrote is the start's")
+        }
+    }
+
+    @Test func aDataDiskThatWasThereKeepsTheFilesThatAreStillUsable() throws {
+        let rig = try installation(diskBefore: true)
+        defer { rig.remove() }
+        guard case .installation(let values) = ControllerIdentity.choose(identityFile: rig.files.identity, before: rig.before) else {
+            Issue.record("the runtime keeps a valid identity of a disk it finds")
+            return
+        }
+        #expect(values.addressOctets == [0x0a, 0x51, 0x62, 0x73, 0x84, 0x95])
+        // And the files the start replaced under a disk that was there are the start's too.
+        try replaceBoth(rig)
+        guard case .installation(let replaced) = ControllerIdentity.choose(identityFile: rig.files.identity, before: rig.before) else {
+            Issue.record("the new pair is the start's")
+            return
+        }
+        #expect(replaced.addressOctets == [0x0e, 0x11, 0x22, 0x33, 0x44, 0x55])
+    }
+
+    @Test func aNewDiskWhoseBluetoothFileAloneChangedIsNotTheStartsEither() throws {
+        // The other order of the two writes: Bluetooth values bound to the old serial, the identity file untouched.
+        let rig = try installation(diskBefore: false)
+        defer { rig.remove() }
+        try Data([0]).write(to: rig.files.data)
+        try rig.put(bluetooth(address: "0e:11:22:33:44:55"), at: rig.files.bluetooth)
+        #expect(ControllerIdentity.choose(identityFile: rig.files.identity, before: rig.before) == .unconfirmed)
+    }
+
+    @Test func noObservationBeforeTheStartIsNoEvidenceForAUsablePair() throws {
+        let rig = try installation(diskBefore: true)
+        defer { rig.remove() }
+        #expect(ControllerIdentity.choose(identityFile: rig.files.identity, before: nil) == .unconfirmed)
+    }
+
+    @Test func aPairThatIsNotUsableIsTheRunsOwnWhateverWasObserved() throws {
+        let rig = try installation(diskBefore: false)
+        defer { rig.remove() }
+        try Data([0]).write(to: rig.files.data)
+        try rig.put("{}", at: rig.files.bluetooth)
+        #expect(ControllerIdentity.choose(identityFile: rig.files.identity, before: rig.before) == .runOnly)
+        #expect(ControllerIdentity.choose(identityFile: rig.files.identity, before: nil) == .runOnly)
+    }
+
+    @Test func aNameThatCannotBeLookedAtHasNoStamp() throws {
+        let missing = URL(fileURLWithPath: "/nonexistent-\(UUID().uuidString)/identity.json")
+        let observed = IdentityObservation.read(identityFile: missing)
+        #expect(observed == IdentityObservation(dataDiskExisted: false, identity: nil, bluetooth: nil))
+        // A start that makes the files of a directory that could not be looked at before has written them.
+        let rig = try installation(diskBefore: false, identityBefore: false, bluetoothBefore: false)
+        defer { rig.remove() }
+        #expect(!IdentityObservation.startUsedTheFiles(before: observed, now: IdentityObservation.read(identityFile: rig.files.identity)))
+        try rig.put(identity(), at: rig.files.identity)
+        #expect(IdentityObservation.startUsedTheFiles(before: observed, now: IdentityObservation.read(identityFile: rig.files.identity)))
+    }
 }

@@ -12,7 +12,8 @@ import Foundation
 /// member twice, its `serialno` is the identity file's, the address is six octets that are locally administered and
 /// unicast and not `02:00:00:00:00:00`, and the salt is 64 hexadecimal digits, not all zero. A start that could not take
 /// the installation's lock (`identity.lock` beside the identity file is no regular file) took values it did not save:
-/// the files are then not the start's. Otherwise (no file, a damaged or foreign one, a start whose identity was not
+/// the files are then not the start's, and neither are files that a new data disk's start did not write (the start used
+/// new values it could not save, and the files are another installation's: no controller then). Otherwise (no file, a damaged or foreign one, a start whose identity was not
 /// saved, a run that stated identity values the application cannot read) the run's values are made from the system's
 /// random bytes. They live in memory for the run only: they are never written, logged or sent, and the run's
 /// `GuestIdentifiers` carries them so the start log's masks take them out.
@@ -43,6 +44,29 @@ public struct ControllerIdentity: Equatable, Sendable {
         // A salt of zeros is no salt (the runtime refuses it too).
         if salt.allSatisfy({ $0 == 0 }) { salt[0] = 1 }
         return ControllerIdentity(address: HciAddress.randomLocal(using: random), salt: Array(salt.prefix(32)), fromFile: false)
+    }
+
+    /// What a run's controller has, and whether the run may have a controller at all.
+    public enum Choice: Equatable, Sendable {
+        /// The installation's values, and this start used them.
+        case installation(ControllerIdentity)
+        /// The files hold no usable pair: the run's own values.
+        case runOnly
+        /// The files hold a usable pair and nothing says this start used it (a new data disk whose identity file the
+        /// start did not write, or no observation made before the start): the pair may be another installation's, so
+        /// there is no controller for this start.
+        case unconfirmed
+    }
+
+    /// The installation's values when this start used them (`IdentityObservation`), the run's own when no usable pair
+    /// is saved, and nothing when a usable pair is saved that this start may not have used. `before` is what the
+    /// application saw before the start, nil when it saw none.
+    public static func choose(identityFile: URL, before: IdentityObservation?) -> Choice {
+        guard let saved = reading(identityFile: identityFile) else { return .runOnly }
+        guard let before, IdentityObservation.startUsedTheFiles(before: before, now: .read(identityFile: identityFile)) else {
+            return .unconfirmed
+        }
+        return .installation(saved)
     }
 
     /// The installation's values, or nil unless every rule above holds.

@@ -189,6 +189,23 @@ struct BluetoothReportTests {
         #expect(text.contains("radio: iOS access when it was created: none\n"))
     }
 
+    @Test func aRunWithAStartThatHadNoControllerSaysSoAndOtherRunsKeepTheirText() {
+        let text = BluetoothReport.text(
+            .init(
+                switchOn: true, authorization: .allowedAlways, releaseOffers: true, requested: true, session: nil,
+                unconfirmedStarts: 1))
+        #expect(text == """
+            bluetooth switch: on
+            iOS bluetooth access: allowed
+            Android release offers bluetooth: yes
+            this run asked for bluetooth: yes
+            starts without bluetooth, identity not confirmed: 1
+            bluetooth session in this run: none
+
+            """)
+        #expect(!BluetoothReport.text(input()).contains("identity not confirmed"))
+    }
+
     @Test func everyAccessAndPowerHasItsOwnWords() {
         let accesses: [BluetoothAuthorization] = [.notDetermined, .restricted, .denied, .allowedAlways]
         let access = accesses.map {
