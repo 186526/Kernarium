@@ -170,4 +170,53 @@ struct BluetoothRadioDeliveryTests {
         #expect(rig.radio.connectCalls.count == 3)
         #expect(rig.bridge.counters.radioStale == 0)
     }
+
+    /// The guest's create to a peer the radio heard, issued and not yet answered.
+    private func pendingCreate(_ rig: AttributionRig, _ key: PeerKey) {
+        rig.radio.hear(key)
+        rig.settle()
+        _ = rig.takeEvents()
+        rig.send(
+            .command(opcode: 0x200d, parameters: BluetoothRig.createConnection(peer: BridgeRig.address(of: key))))
+        rig.settle()
+        _ = rig.takeEvents()
+    }
+
+    @Test(arguments: [0, 1, 62, 63, 64, 65, 130])
+    func aConnectSuccessThatWaitsWhenItsDisconnectArrivesIsAFailedCreateWhereverThePassesEnd(advertisements: Int) {
+        let rig = AttributionRig()
+        let key = BridgeRig.key(1)
+        pendingCreate(rig, key)
+        // The advertisements wait ahead, then the connect succeeds and its link is lost before the radio's pass runs:
+        // with 63 ahead the success is the last item of the first pass and the disconnection the first of the next,
+        // where the bridge would have published a handle for a link that is gone.
+        for _ in 0..<advertisements { rig.radio.hear(BridgeRig.key(9)) }
+        rig.radio.didConnect(key)
+        rig.radio.didDisconnect(key, .connectionTimeout)
+        rig.settle()
+        let events = rig.takeEvents()
+        #expect(events.compactMap(BridgeRig.connectionHandle).isEmpty, "a handle was published")
+        #expect(BridgeRig.disconnections(events).isEmpty)
+        #expect(rig.bridge.counters.radioStale == 0)
+        // The create failed, and the bridge asks again as it does for any failed connect.
+        rig.advance(seconds: 1)
+        #expect(rig.radio.connectCalls.count == 2)
+    }
+
+    @Test func aSuccessThePassAlreadySaidAndTheDisconnectionThatFollowsAreBothTheGuestsToSee() {
+        let rig = AttributionRig()
+        let key = BridgeRig.key(2)
+        pendingCreate(rig, key)
+        for _ in 0..<63 { rig.radio.hear(BridgeRig.key(9)) }
+        rig.radio.didConnect(key)
+        // Only the first pass runs: it says the 63 advertisements and the success, and the link is lost after that.
+        rig.radio.queue.items.removeFirst()()
+        rig.radio.didDisconnect(key, .connectionTimeout)
+        rig.settle()
+        let events = rig.takeEvents()
+        let handles = events.compactMap(BridgeRig.connectionHandle)
+        #expect(handles.count == 1)
+        #expect(BridgeRig.disconnections(events).map(\.0) == handles)
+        #expect(rig.bridge.counters.radioStale == 0)
+    }
 }

@@ -129,6 +129,44 @@ struct BluetoothRadioAttributionTests {
         #expect(rig.attribution.counters.connectsIssued == 1)
     }
 
+    @Test func aSuccessThatWaitsToBeSaidIsAFailedCreateWhenItsDisconnectComes() {
+        var rig = Rig()
+        _ = rig.attribution.connect(peer(1), op(1), state: .disconnected)
+        _ = rig.attribution.didConnect(peer(1))
+        _ = rig.attribution.didDisconnect(peer(1), .connectionTimeout, state: .disconnected)
+        #expect(rig.attribution.takeReports() == [.connectFailed(peer(1), op(1), .connectionTimeout)])
+        // A disconnection that says no reason is a failure all the same.
+        _ = rig.attribution.connect(peer(2), op(2), state: .disconnected)
+        _ = rig.attribution.didConnect(peer(2))
+        _ = rig.attribution.didDisconnect(peer(2), nil, state: .disconnected)
+        #expect(rig.attribution.takeReports() == [.connectFailed(peer(2), op(2), .connectionFailed)])
+    }
+
+    @Test func aSuccessAlreadySaidIsFollowedByItsDisconnection() {
+        var rig = Rig()
+        _ = rig.attribution.connect(peer(1), op(1), state: .disconnected)
+        _ = rig.attribution.didConnect(peer(1))
+        #expect(rig.attribution.takeReports() == [.connected(peer(1), op(1))])
+        _ = rig.attribution.didDisconnect(peer(1), .connectionTimeout, state: .disconnected)
+        #expect(rig.attribution.takeReports() == [.disconnected(peer(1), op(1), .connectionTimeout)])
+    }
+
+    @Test func theSuccessOfAnotherPeerOrOfTheSamePeersLaterConnectIsNotWithdrawn() {
+        var rig = Rig()
+        _ = rig.attribution.connect(peer(1), op(1), state: .disconnected)
+        _ = rig.attribution.connect(peer(2), op(2), state: .disconnected)
+        _ = rig.attribution.didConnect(peer(1))
+        _ = rig.attribution.didConnect(peer(2))
+        _ = rig.attribution.didDisconnect(peer(1), .connectionTimeout, state: .disconnected)
+        // The success of the other peer keeps its place; the first peer's create failed.
+        #expect(rig.attribution.takeReports() == [.connected(peer(2), op(2)), .connectFailed(peer(1), op(1), .connectionTimeout)])
+        // The same peer connects again after the failure: its success is its own.
+        _ = rig.attribution.connect(peer(1), op(3), state: .disconnected)
+        _ = rig.wait(1.5)
+        _ = rig.attribution.didConnect(peer(1))
+        #expect(rig.attribution.takeReports() == [.connected(peer(1), op(3))])
+    }
+
     @Test func aDidConnectNobodyOwnsIsEndedByTheRadioAndReportsNothing() {
         var rig = Rig()
         #expect(rig.attribution.didConnect(peer(1)) == [.cancelPeripheralConnection(peer(1))])

@@ -176,11 +176,13 @@ final class AttributionRig {
 
     init() {
         let clock = self.clock
-        let posts = self.posts
         radio = AttributionRadio(clock: clock)
+        // One queue for the radio's passes and the bridge's posted work, in the order they were posted, as the
+        // session's queue has them: what the bridge posts while a pass runs runs before the pass that follows.
+        let queue = radio.queue
         gate = BluetoothRadioGate(radio: radio, clock: { clock.now })
         bridge = BluetoothBridge(
-            radio: gate, salt: BridgeRig.salt, clock: { clock.now }, post: { work in posts.items.append(work) })
+            radio: gate, salt: BridgeRig.salt, clock: { clock.now }, post: { work in queue.items.append(work) })
         controller = HciController(
             address: BridgeRig.localAddress, link: bridge, clock: { clock.now }, random: { Array(repeating: 7, count: $0) })
         bridge.events = controller
