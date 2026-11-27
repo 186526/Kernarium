@@ -294,6 +294,10 @@ protocol RuntimeDriver: AnyObject, OldAppsSource, AndroidAppsSource {
     #endif
     /// Whether a debugger that serves the JIT is attached to Andarium now.
     func jitDebuggerAttached() -> Bool
+    /// Whether the executable memory prepared for this process holds a guest
+    /// of `shape`, so that a start of it runs on the JIT. It asks no debugger
+    /// and never blocks.
+    func jitMemoryFits(_ shape: JitShape) -> Bool
     /// Prepares the JIT's executable memory for `shape` when `wanted`, or
     /// tells an attached debugger to leave when not, and says how it came
     /// out. It takes the seconds the debugger takes and never blocks the main

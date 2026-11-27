@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "cpu/arm64/aot/aot_runtime.hpp"
 #include "cpu/arm64/aot/aot_cross_access.hpp"
+#include "cpu/arm64/aot/aot_start_line.hpp"
 
 #include "cpu/arm64/aot/shared_verdicts.hpp"
 #include "cpu/arm64/detail/memory_copy_set.hpp"
@@ -13,6 +14,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <span>
@@ -307,10 +309,7 @@ namespace {
  * digests are the ones its header names. */
 [[nodiscard]] bool made_from(const ::uml::cpu::AotRelease &booted) noexcept
 {
-	const auto own = header_release();
-	return !own.id.empty() && own.id == booted.id &&
-		own.manifest_sha256 == booted.manifest_sha256 &&
-		own.system_sha256 == booted.system_sha256;
+	return start_line::made_from(header_release(), booted);
 }
 
 /* The identity of one 4 KiB page (tools/aot/rewrite.py: page_digest). */
@@ -1114,11 +1113,15 @@ constexpr std::uint32_t no_library = 0xffffffffU;
 /* On unless DARWIN_UML_AOT is "0": the component is the default wherever a
  * product carries it, and the environment is the switch a test or a
  * measurement uses to compare against the engine alone. */
-[[nodiscard]] bool environment_enabled() noexcept
+[[nodiscard]] bool environment_turned_off() noexcept
 {
 	const char *value = std::getenv("DARWIN_UML_AOT");
-	const bool off = value != nullptr && value[0] == '0' && value[1] == '\0';
-	return !off && directory().valid;
+	return value != nullptr && value[0] == '0' && value[1] == '\0';
+}
+
+[[nodiscard]] bool environment_enabled() noexcept
+{
+	return !environment_turned_off() && directory().valid;
 }
 
 /* Rewritten code asks for the TLB entry of a page it missed (see the refill
@@ -1397,23 +1400,69 @@ Footprint footprint() noexcept
 		sizeof(VerdictTable)};
 }
 
+namespace {
+
+/* What a start knows when it takes its decision, for its line. */
+[[nodiscard]] start_line::Facts facts_of(::uml::cpu::AotSelection selection,
+	const ::uml::cpu::AotRelease *release, std::string_view forced_off,
+	bool valid) noexcept
+{
+	start_line::Facts facts;
+	facts.selection = selection;
+	facts.forced_off = forced_off;
+	facts.environment_off = environment_turned_off();
+	facts.valid = valid;
+	if (valid)
+		facts.blob = header_release();
+	facts.booted = release;
+	return facts;
+}
+
+/* The line of a start whose decision select() has taken: the blob is entered
+ * (`wanted`), or the reason it is not. */
+void say_decided(bool wanted, const start_line::Facts &facts) noexcept
+{
+	start_line::Line line;
+	if (wanted)
+		start_line::say_entered(line, facts.blob.id,
+			static_cast<std::uint64_t>(uml_aot_blob_end - uml_aot_blob),
+			directory().libraries);
+	else
+		start_line::say_not_entered(line, facts);
+	line.emit();
+}
+
+/* The line of a start that does not enter the blob and does not start
+ * either, for a launch that insists on it. */
+void say_refused(const start_line::Facts &facts) noexcept
+{
+	start_line::Line line;
+	start_line::say_not_entered(line, facts, true);
+	line.emit();
+}
+
+} // namespace
+
 bool select(::uml::cpu::AotSelection selection,
-	const ::uml::cpu::AotRelease *release) noexcept
+	const ::uml::cpu::AotRelease *release,
+	std::string_view forced_off) noexcept
 {
 	using ::uml::cpu::AotSelection;
 	/* A blob that is not valid, or was made from another release than the
 	 * one booted, is never entered: not under `automatic`, and a launch that
 	 * insists on it does not start. */
-	const bool fits = directory().valid && release != nullptr &&
-		made_from(*release);
+	const bool valid = directory().valid;
+	const bool fits = valid && release != nullptr && made_from(*release);
 	bool wanted = false;
 	switch (selection) {
 	case AotSelection::automatic:
 		wanted = fits && environment_enabled();
 		break;
 	case AotSelection::on:
-		if (!fits)
+		if (!fits) {
+			say_refused(facts_of(selection, release, forced_off, valid));
 			return false;
+		}
 		wanted = true;
 		break;
 	case AotSelection::off:
@@ -1437,15 +1486,27 @@ bool select(::uml::cpu::AotSelection selection,
 			if (wanted)
 				start_reporter();
 #endif
+			say_decided(wanted, facts_of(selection, release, forced_off, valid));
 			return true;
 		}
-		if ((state != 0) == wanted)
+		if ((state != 0) == wanted) {
+			say_decided(wanted, facts_of(selection, release, forced_off, valid));
 			return true;
-		if (wanted)
-			return selection != AotSelection::on;
+		}
+		if (wanted) {
+			/* The session ran without the component and keeps doing so. */
+			const bool kept = selection != AotSelection::on;
+			start_line::Line line;
+			start_line::say_not_entered(line,
+				facts_of(selection, release, forced_off, valid), !kept);
+			line.emit();
+			return kept;
+		}
 		if (g_state.compare_exchange_weak(state, 0,
-			    std::memory_order_relaxed))
+			    std::memory_order_relaxed)) {
+			say_decided(wanted, facts_of(selection, release, forced_off, valid));
 			return true;
+		}
 	}
 }
 

@@ -298,13 +298,21 @@ final class LiveRuntime: RuntimeDriver {
     private var thermalObserver: NSObjectProtocol?
     /// The sink of the run's console; a test sets its own.
     var console: ConsoleSink?
+    /// The debugger side of the JIT, as the launch's environment sets it.
+    private let jitDebugger: JitDebugger
+    #if DEBUG
+    /// The engine the last launch stated to the runtime (a test reads it).
+    private(set) var statedEngine: StartEngine?
+    #endif
 
     init(
         model: AppModel, storage: TwoDiskStorage, marker: PauseMarker, keyStore: AdbKeyStore = AdbKeyStore(),
         sessionRecord: URL? = nil, cameraDirectory: URL? = nil,
         freeSpace: @escaping @Sendable () -> UInt64 = { AppEntry.freeStorageBytes() },
-        keyboardMouse: KeyboardMouse? = nil, thermalOpener: (any GuestStreamOpener)? = nil
+        keyboardMouse: KeyboardMouse? = nil, thermalOpener: (any GuestStreamOpener)? = nil,
+        environment: [String: String] = ProcessInfo.processInfo.environment
     ) {
+        self.jitDebugger = JitDebugger(environment: environment)
         self.thermalOpener = thermalOpener
         self.model = model
         self.keyboardMouse = keyboardMouse ?? KeyboardMouse.live(supportsMouse: model.host.supportsPointer) {
@@ -644,17 +652,21 @@ final class LiveRuntime: RuntimeDriver {
 
     /// Whether the guest boots on the JIT (`AppModel.startOnJit`).
     private func prepareJit(for run: PendingRun) async -> Bool {
-        guard let model, model.jitAvailable else { return false }
+        guard let model else { return false }
         return await model.startOnJit(
             JitShape(memoryMiB: run.guest.memoryMiB, processorCount: run.guest.cores))
     }
 
     func jitDebuggerAttached() -> Bool {
-        JitDebugger.attached()
+        jitDebugger.attached()
+    }
+
+    func jitMemoryFits(_ shape: JitShape) -> Bool {
+        jitDebugger.memoryFits(shape)
     }
 
     func prepareJit(wanted: Bool, shape: JitShape) async -> JitAnswer {
-        await JitDebugger.prepare(wanted: wanted, shape: shape, flavor: Self.androidFlavor)
+        await jitDebugger.prepare(wanted: wanted, shape: shape, flavor: Self.androidFlavor)
     }
 
     private func preparingDisk(_ fraction: Double) {
@@ -676,6 +688,9 @@ final class LiveRuntime: RuntimeDriver {
     /// device, whether the guest boots on the JIT engine.
     private struct StartExtras: Sendable {
         var jit = false
+        /// The engine this start runs on: what the record names and the
+        /// runtime is told.
+        var engine: StartEngine { StartEngine(jit: jit) }
         /// What the start does about the translated libraries. It has no
         /// default, so that a start cannot forget to ask the row.
         var translatedLibraries: TranslatedLibrariesStart
@@ -817,11 +832,17 @@ final class LiveRuntime: RuntimeDriver {
         // runtime's record of the session, for a bug report to say.
         if let sessionRecord {
             StartRecord(
-                translatedLibraries: extras.translatedLibraries.word, engine: extras.jit ? .jit : .gadgets,
+                translatedLibraries: extras.translatedLibraries.word, engine: extras.engine.record,
                 processID: Int(getpid()), at: Date())
                 .write(to: sessionRecord.deletingLastPathComponent().appendingPathComponent(BugReportAttachments.startRecord))
         }
         print("Andarium: AOT \(extras.translatedLibraries.word.rawValue)")
+        // The start's one engine decision is stated to the runtime in
+        // `runGuest` (`use_jit`), whatever `KERNARIUM_EXECUTION_ENGINE` says, so
+        // that the emulator is never asked for a JIT nothing prepared.
+        #if DEBUG
+        statedEngine = extras.engine
+        #endif
         // The run occupies its thread for the guest's whole life and the GPU
         // service reaches the main queue while it starts, so it must not be
         // the main thread. It owns a thread outright rather than a place on
@@ -908,8 +929,9 @@ final class LiveRuntime: RuntimeDriver {
                                 // The translated libraries need the release stated to the
                                 // emulator; a person who turned them off keeps it out.
                                 request.android_aot_disabled = aotDisabled(for: extras.translatedLibraries)
-                                // The JIT engine, once its memory is prepared; gadgets otherwise.
-                                request.use_jit = extras.jit ? 1 : 0
+                                // The engine this start runs on, stated either way: the JIT
+                                // once its memory is prepared, the gadgets otherwise.
+                                request.use_jit = extras.engine.statement
                                 // The release's Magisk-patched ramdisk, or its own.
                                 request.android_root = rootBoot ? 1 : 0
                                 // The run's first boot starts in Android's safe mode (API 47).

@@ -125,6 +125,12 @@ public final class BluetoothSession: @unchecked Sendable {
     /// source).
     private let flushRounds: Int
     private let flushChunk: Int
+    /// Withdraws the attempt that waits behind an open that is out: a boot that ended has no use for it.
+    private let cancelAttempts: @Sendable () -> Void
+
+    /// The latest foreground state the owner submitted, which the gate acts on from the queue before the block that
+    /// carries a state runs (a block queued behind others can run long after a later call replaced it).
+    private let submittedFront = SubmittedFront()
 
     // Touched only on `queue`.
     private var enabled = false
@@ -166,15 +172,17 @@ public final class BluetoothSession: @unchecked Sendable {
         self.init(
             identity: identity, queue: queue, clock: clock, log: log, makeRadio: makeRadio,
             timer: BluetoothSessionLiveTimer(queue: queue, clock: clock),
-            attempt: { completion in single.request(completion) }, snapshots: snapshots)
+            attempt: { completion in single.request(completion) }, snapshots: snapshots,
+            cancelAttempts: { single.withdrawWaiting() })
     }
 
     init(
         identity: ControllerIdentity, queue: DispatchQueue, clock: @escaping @Sendable () -> UInt64, log: @escaping Log,
         makeRadio: @escaping @Sendable () -> any BluetoothSessionRadio, timer: BluetoothSessionTimer,
         attempt: @escaping Attempt, snapshots: @escaping @Sendable (BluetoothSessionSnapshot) -> Void,
-        flushRounds: Int = 256, flushChunk: Int = 16 * 1024
+        flushRounds: Int = 256, flushChunk: Int = 16 * 1024, cancelAttempts: @escaping @Sendable () -> Void = {}
     ) {
+        self.cancelAttempts = cancelAttempts
         self.flushRounds = flushRounds
         self.flushChunk = flushChunk
         self.identity = identity
@@ -191,6 +199,7 @@ public final class BluetoothSession: @unchecked Sendable {
     deinit {
         timer.cancel()
         // The owner ends a run with `update`; a session dropped before then still lets go of what it holds.
+        cancelAttempts()
         if let boot {
             queue.async { boot.teardown() }
         }
@@ -204,6 +213,7 @@ public final class BluetoothSession: @unchecked Sendable {
         // The time of the call is the time of the edge: the block below can run long after it, when the application
         // was suspended right after leaving the front.
         let submitted = clock()
+        submittedFront.set(foreground)
         queue.async { [self] in
             self.enabled = enabled
             self.running = running
@@ -215,9 +225,10 @@ public final class BluetoothSession: @unchecked Sendable {
             self.foreground = foreground
             if enabled && running {
                 if !runActive { beginRun() }
-                if boot == nil { beginBoot() }
+                if boot == nil { beginBoot(bootedAt: time) }
                 if let boot {
-                    markBooted(boot)
+                    // Boot completed is dated at the call that said it, as the front edges are.
+                    markBooted(boot, at: time)
                     boot.gate.update(front: foreground, at: time)
                 }
             } else if runActive {
@@ -336,11 +347,12 @@ public final class BluetoothSession: @unchecked Sendable {
         case failed(Int32)
     }
 
-    private func beginBoot() {
+    private func beginBoot(bootedAt time: UInt64? = nil) {
         bootNumber += 1
         let now = clock()
         let radio = makeRadio()
-        let gate = BluetoothRadioGate(radio: radio, clock: clock)
+        let submitted = submittedFront
+        let gate = BluetoothRadioGate(radio: radio, clock: clock, whileFront: { submitted.whileFront($0) })
         let bridgeBox = WeakBoot()
         let bridge = BluetoothBridge(
             radio: gate, salt: identity.salt, clock: clock,
@@ -369,7 +381,7 @@ public final class BluetoothSession: @unchecked Sendable {
         totals.boot = bootNumber
         publishDirty = true
         if !foreground { gate.update(front: false, at: foregroundSince) }
-        markBooted(boot)
+        markBooted(boot, at: time)
         startAttemptIfDue(boot)
     }
 
@@ -384,6 +396,24 @@ public final class BluetoothSession: @unchecked Sendable {
         weak var boot: Boot?
     }
 
+    /// A value the owner's thread sets and the session's queue acts on: a call made while the latest state is in front
+    /// holds the next `set` until it returns, so the owner's leave lands before the check or after the call. The lock
+    /// is recursive (a radio that answers from inside a call reaches the gate again on the same thread).
+    private final class SubmittedFront: @unchecked Sendable {
+        private let lock = NSRecursiveLock()
+        private var front = true
+
+        func set(_ value: Bool) { lock.withLock { front = value } }
+
+        func whileFront(_ call: () -> Void) -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            guard front else { return false }
+            call()
+            return true
+        }
+    }
+
     private func endBoot(_ boot: Boot) {
         // The counters of the boot are the run's last word on it (the terminal snapshot is made after the boot is gone).
         var facts = BootFacts(boot)
@@ -393,14 +423,18 @@ public final class BluetoothSession: @unchecked Sendable {
         lastBoot = facts
         learn(boot.radio.statistics.facts)
         boot.teardown()
+        // The boot's attempt that waits behind an open is not made: its answer would find the boot gone.
+        cancelAttempts()
         if self.boot === boot { self.boot = nil }
         totals.streamOpen = false
         publishDirty = true
     }
 
-    private func markBooted(_ boot: Boot) {
+    /// `time` is when the call that said boot completed was made (a block queued behind others runs long after it);
+    /// the window to reach the guest's HAL counts from it.
+    private func markBooted(_ boot: Boot, at time: UInt64? = nil) {
         guard booted, boot.bootedAt == nil else { return }
-        let now = clock()
+        let now = time ?? clock()
         boot.bootedAt = now
         if boot.firstRound, boot.stream == nil, boot.nextAttemptAt != nil {
             boot.giveUpAt = now &+ BluetoothLimits.connectGiveUp

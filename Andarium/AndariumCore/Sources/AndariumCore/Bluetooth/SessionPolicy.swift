@@ -96,12 +96,21 @@ public struct BluetoothGateCounters: Equatable, Sendable {
 ///   where it learns of them (a queued edge can run long after it, in a suspended application). A need for the radio
 ///   that the bridge says while the application is away is held until it returns, and passed on then only if the
 ///   guest still wants something: the system's power alert is never raised from the background.
+/// - The edges keep their own times, but radio work (a scan start, a need for the radio, the bridge's reissued scan and
+///   connects) starts only while the latest state the owner submitted is in front too: a return that a later update
+///   already replaced is recorded (its time, the links the rule ended) and starts nothing. The check of that state and
+///   the call that starts the work are one step: the owner's next submission waits for the call, so none lands between
+///   them.
 ///
 /// The owner calls every method on the radio's queue. It reports to the bridge from its own entries (`update`,
 /// `tick`), which are never inside a call of the bridge, and forwards the radio's events as they come.
 public final class BluetoothRadioGate: BluetoothRadio, BluetoothRadioEvents {
     private let radio: any BluetoothRadio
     private let clock: () -> UInt64
+    /// Runs the call it is given when the latest state the owner submitted is in front, and says whether it did; the
+    /// owner's next submission waits until the call returns. A queued update can be served long after a later one was
+    /// submitted, and the application can leave while the gate decides: the check and the call are one step.
+    private let whileFront: (() -> Void) -> Bool
     /// The bridge; the gate holds it weakly (it holds the gate).
     public weak var events: (any BluetoothRadioEvents)?
 
@@ -135,11 +144,26 @@ public final class BluetoothRadioGate: BluetoothRadio, BluetoothRadioEvents {
     private var endedOperations: [RadioOperation] = []
     private static var endedKept: Int { 64 }
 
-    public init(radio: any BluetoothRadio, clock: @escaping () -> UInt64, inFront: Bool = true) {
+    public init(
+        radio: any BluetoothRadio, clock: @escaping () -> UInt64, inFront: Bool = true,
+        whileFront: @escaping (() -> Void) -> Bool = { call in
+            call()
+            return true
+        }
+    ) {
         self.radio = radio
         self.clock = clock
+        self.whileFront = whileFront
         self.policy = BluetoothSessionPolicy(inFront: inFront)
     }
+
+    /// Whether the radio may be asked to start work now: the application is in front, and no update that the owner
+    /// already submitted says it left again. A look only: the call that starts work is made through `startingCall`.
+    private var mayStart: Bool { policy.inFront && whileFront({}) }
+
+    /// Makes a call that starts radio work (a scan, the system's manager), in the same step as the check that the
+    /// application is in front by the latest state the owner submitted. Says whether the call was made.
+    private func startingCall(_ call: () -> Void) -> Bool { policy.inFront && whileFront(call) }
 
     // MARK: The owner's entries
 
@@ -171,6 +195,9 @@ public final class BluetoothRadioGate: BluetoothRadio, BluetoothRadioEvents {
                 counters.longestAwayMilliseconds, Int(clamping: awayFor / BluetoothLimits.nanosecondsPerMillisecond))
             // Suspended past the limit with no timer: the links end before anything else happens.
             if limitReached, !ended { endLinks() }
+            // A later update already says the application is away again: this return is recorded, and starts
+            // nothing (the scan and the need wait for the return that stands).
+            guard mayStart else { return }
             let wasEnded = ended
             ended = false
             if wasEnded {
@@ -188,7 +215,8 @@ public final class BluetoothRadioGate: BluetoothRadio, BluetoothRadioEvents {
         guard needHeldWhileAway else { return }
         needHeldWhileAway = false
         if stillWanted?() ?? true {
-            radio.radioNeeded()
+            // An update that left meanwhile keeps the need held for the return that stands.
+            if !startingCall({ radio.radioNeeded() }) { needHeldWhileAway = true }
         } else {
             needWithdrawn?()
         }
@@ -279,7 +307,7 @@ public final class BluetoothRadioGate: BluetoothRadio, BluetoothRadioEvents {
 
     /// Starts the scan the bridge wants, if the rules allow: in front, the radio on, the links not ended.
     private func resumeScan() {
-        guard wantsScan, policy.inFront, !ended, iosPower == .on, reportedPower == .on else { return }
+        guard wantsScan, mayStart, !ended, iosPower == .on, reportedPower == .on else { return }
         startScan()
     }
 
@@ -291,22 +319,21 @@ public final class BluetoothRadioGate: BluetoothRadio, BluetoothRadioEvents {
             scanRetryAt = (scanStarts.first ?? now) &+ BluetoothLimits.nanosecondsPerSecond
             return
         }
-        scanRetryAt = nil
-        scanStarts.append(now)
-        counters.scanStartsMade += 1
-        radioScanning = true
-        radio.setScanning(true, allowDuplicates: wantsDuplicates)
+        // An update that left meanwhile starts nothing, and counts nothing: the return that stands starts the scan.
+        _ = startingCall {
+            scanRetryAt = nil
+            scanStarts.append(now)
+            counters.scanStartsMade += 1
+            radioScanning = true
+            radio.setScanning(true, allowDuplicates: wantsDuplicates)
+        }
     }
 
     // MARK: BluetoothRadio (the bridge's calls)
 
     public func radioNeeded() {
         // Away, the need waits for the return: the radio's manager (and the system's power alert) is made in front.
-        guard policy.inFront else {
-            needHeldWhileAway = true
-            return
-        }
-        radio.radioNeeded()
+        if !startingCall({ radio.radioNeeded() }) { needHeldWhileAway = true }
     }
 
     public func setScanning(_ on: Bool, allowDuplicates: Bool) {
@@ -318,7 +345,7 @@ public final class BluetoothRadioGate: BluetoothRadio, BluetoothRadioEvents {
             return
         }
         // Away, or ended by the away rule, the wish waits for the application's return.
-        guard policy.inFront, !ended else { return }
+        guard mayStart, !ended else { return }
         startScan()
     }
 

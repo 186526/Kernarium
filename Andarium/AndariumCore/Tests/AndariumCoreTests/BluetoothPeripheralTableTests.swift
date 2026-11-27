@@ -89,4 +89,20 @@ struct BluetoothPeripheralTableTests {
         #expect(result.kept && result.dropped.isEmpty)
         #expect(table.object(for: key(1)) === fresh)
     }
+
+    @Test func aCancelIsMadeOnTheObjectTheCallbackNamedEvenWhenANewerOneIsKept() {
+        var table = PeripheralTable<Peripheral>()
+        let old = Peripheral()
+        let new = Peripheral()
+        _ = table.remember(old, for: key(1), at: 1, limit: 4, isIdle: idle)
+        _ = table.remember(new, for: key(1), at: 2, limit: 4, isIdle: idle)
+        #expect(table.object(for: key(1)) === new)
+        // A connection of the old object arrives with nobody to want it: it is ended on the object it stands on.
+        #expect(table.cancelTarget(for: key(1), callback: old) === old)
+        // A cancel the bridge asked for names no callback: the kept object.
+        #expect(table.cancelTarget(for: key(1), callback: nil) === new)
+        // A peripheral the radio keeps none of is ended on the callback's.
+        #expect(table.cancelTarget(for: key(2), callback: old) === old)
+        #expect(table.cancelTarget(for: key(2), callback: nil) == nil)
+    }
 }

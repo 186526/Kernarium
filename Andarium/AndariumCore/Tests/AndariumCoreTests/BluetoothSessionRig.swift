@@ -46,8 +46,21 @@ final class SessionTestRadio: BluetoothSessionRadio {
     private(set) var releases = 0
     var activity: (() -> Void)?
     var statistics = RadioStatistics()
+    /// Runs once, inside the next call that starts radio work (a scan start or the need for the radio), before the
+    /// call reaches the scripted radio.
+    let insideStart: SessionLocked<(@Sendable () -> Void)?>
 
-    init(clock: @escaping () -> UInt64) { inner = ScriptedRadio(clock: clock) }
+    init(clock: @escaping () -> UInt64, insideStart: SessionLocked<(@Sendable () -> Void)?> = SessionLocked(nil)) {
+        inner = ScriptedRadio(clock: clock)
+        self.insideStart = insideStart
+    }
+
+    private func runInsideStart() {
+        if let hook = insideStart.modify({ hook -> (@Sendable () -> Void)? in
+            defer { hook = nil }
+            return hook
+        }) { hook() }
+    }
 
     var events: (any BluetoothRadioEvents)? {
         get { inner.events }
@@ -63,8 +76,15 @@ final class SessionTestRadio: BluetoothSessionRadio {
         inner.events = nil
     }
 
-    func radioNeeded() { inner.radioNeeded() }
-    func setScanning(_ on: Bool, allowDuplicates: Bool) { inner.setScanning(on, allowDuplicates: allowDuplicates) }
+    func radioNeeded() {
+        runInsideStart()
+        inner.radioNeeded()
+    }
+
+    func setScanning(_ on: Bool, allowDuplicates: Bool) {
+        if on { runInsideStart() }
+        inner.setScanning(on, allowDuplicates: allowDuplicates)
+    }
     func connect(_ peer: PeerKey, _ operation: RadioOperation) { inner.connect(peer, operation) }
     func cancelConnect(_ peer: PeerKey, _ operation: RadioOperation) { inner.cancelConnect(peer, operation) }
     func disconnect(_ peer: PeerKey, _ operation: RadioOperation) { inner.disconnect(peer, operation) }
@@ -200,16 +220,34 @@ final class SessionRig: @unchecked Sendable {
     private(set) var guest: SessionGuest?
     /// What each new radio is given before the controller uses it.
     var configure: (ScriptedRadio) -> Void = { _ in }
+    /// How many times the session withdrew the attempt that waits behind an open.
+    let attemptsWithdrawn = SessionLocked<Int>(0)
+    /// Runs once, the next time the session's queue reads the clock (the owner's call lands while the gate decides).
+    let atNextQueueClockRead = SessionLocked<(@Sendable () -> Void)?>(nil)
+    /// Runs once, inside the next call that starts radio work (the owner's call lands while the gate's call is made).
+    let insideNextStart = SessionLocked<(@Sendable () -> Void)?>(nil)
+    private static let onQueue = DispatchSpecificKey<Bool>()
 
     init(listening: Bool = false, flushRounds: Int = 256, flushChunk: Int = 16 * 1024) {
         self.listening.value = listening
         let clockValue = self.clockValue
-        let clock: @Sendable () -> UInt64 = { clockValue.value }
+        let atRead = atNextQueueClockRead
+        let insideStart = insideNextStart
+        queue.setSpecific(key: SessionRig.onQueue, value: true)
+        let clock: @Sendable () -> UInt64 = {
+            if DispatchQueue.getSpecific(key: SessionRig.onQueue) == true,
+                let hook = atRead.modify({ hook -> (@Sendable () -> Void)? in
+                    defer { hook = nil }
+                    return hook
+                })
+            { hook() }
+            return clockValue.value
+        }
         session = BluetoothSession(
             identity: SessionRig.identity, queue: queue, clock: clock,
             log: { [logs] line in logs.modify { $0.append(line) } },
             makeRadio: { [unowned self] in
-                let radio = SessionTestRadio(clock: clock)
+                let radio = SessionTestRadio(clock: clock, insideStart: insideStart)
                 configure(radio.inner)
                 radios.modify { $0.append(radio) }
                 return radio
@@ -224,7 +262,8 @@ final class SessionRig: @unchecked Sendable {
                 }
             },
             snapshots: { [snapshots] snapshot in snapshots.modify { $0.append(snapshot) } },
-            flushRounds: flushRounds, flushChunk: flushChunk)
+            flushRounds: flushRounds, flushChunk: flushChunk,
+            cancelAttempts: { [attemptsWithdrawn] in attemptsWithdrawn.modify { $0 += 1 } })
     }
 
     var now: UInt64 {

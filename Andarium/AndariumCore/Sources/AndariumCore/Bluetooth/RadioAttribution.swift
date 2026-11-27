@@ -193,6 +193,9 @@ public struct RadioAttribution {
     /// An event of the radio's own (not a decision of this type) that waits in order with the reports. The power and
     /// an advertisement are not a link's; the rest are, and are withdrawn with the link.
     public mutating func post(_ event: RadioEvent) {
+        // An event of a link is about nothing once the link is over: the power has left `on`, or the disconnection that
+        // ends it waits to be said (the bridge ends the link with that item, and one behind it would count as stale).
+        if let peer = event.linkPeer, !on || disconnectionWaits(peer) { return }
         outgoing.append(.event(event))
     }
 
@@ -457,7 +460,16 @@ public struct RadioAttribution {
                 peripheral.heldDiscovery = nil
                 say(.discovered(peer, waiting, .failure(.peripheralDisconnected)))
             }
-            if let owner = peripheral.owner { say(.disconnected(peer, owner, error)) }
+            if let owner = peripheral.owner {
+                if withdrawConnected(peer, owner) {
+                    // The success was never told (it waits behind other items, or the pass that carries it has not
+                    // run), and the bridge would publish a handle for a link that has ended before the next pass
+                    // says so: the create fails instead, and nothing says it connected.
+                    say(.connectFailed(peer, owner, error ?? .connectionFailed))
+                } else {
+                    say(.disconnected(peer, owner, error))
+                }
+            }
             peripheral.owner = nil
             peripheral.phase = .idle
         case .ending:
@@ -622,6 +634,16 @@ public struct RadioAttribution {
             guard case .report(let report) = item else { return false }
             return report.operation == operation
         }
+    }
+
+    /// Withdraws the success of a connect that waits to be said; whether there was one.
+    private mutating func withdrawConnected(_ peer: PeerKey, _ operation: RadioOperation) -> Bool {
+        guard let index = outgoing.firstIndex(where: { item in
+            if case .report(.connected(let waiting, let waitingOperation)) = item { return waiting == peer && waitingOperation == operation }
+            return false
+        }) else { return false }
+        outgoing.remove(at: index)
+        return true
     }
 
     /// Withdraws what waits to be said of a peer's link: its discovery reports and the events of its attributes.

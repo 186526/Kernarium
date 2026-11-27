@@ -33,6 +33,10 @@ final class BluetoothRun {
     /// Whether this run asked the runtime for the Bluetooth host feature: fixed at the start, and still its fact after
     /// the run ended (the bug report of a run that has ended says what the run asked).
     private(set) var requested = false
+    /// What the identity files were before the runtime's start prepared the installation, and the starts of this run
+    /// that had no Bluetooth because nothing said the start used what the files hold.
+    private var observation: IdentityObservation?
+    private var unconfirmedStarts = 0
     private let authorization: () -> BluetoothAuthorization
     private let simulator: Bool
 
@@ -68,14 +72,29 @@ final class BluetoothRun {
             simulator: simulator)
         identity = nil
         snapshot = nil
+        unconfirmedStarts = 0
+        // Before the runtime prepares the installation: the identity files and the data disk as they are now.
+        observation = requested ? IdentityObservation.read(identityFile: identityFile()) : nil
         return requested
     }
 
     /// The runtime has prepared the installation (the guest's display exists): the identity is read once, and the
     /// session is made.
     func runStarted() {
-        guard requested, session == nil else { return }
-        let identity = ControllerIdentity.reading(identityFile: identityFile()) ?? ControllerIdentity.runOnly()
+        guard requested, session == nil, unconfirmedStarts == 0 else { return }
+        let identity: ControllerIdentity
+        switch ControllerIdentity.choose(identityFile: identityFile(), before: observation) {
+        case .installation(let values):
+            identity = values
+        case .runOnly:
+            identity = ControllerIdentity.runOnly()
+        case .unconfirmed:
+            // A usable pair is saved and nothing says this start used it: it may be another installation's, and the
+            // guest would read its address. No controller for this start, and it is counted.
+            unconfirmedStarts += 1
+            BluetoothLog.write("bluetooth: the start's identity is not confirmed, no bluetooth for this start")
+            return
+        }
         self.identity = identity
         let queue = self.queue
         let mailbox = self.mailbox
@@ -123,7 +142,7 @@ final class BluetoothRun {
         BluetoothReport.entry(
             .init(
                 switchOn: switchOn, authorization: authorization(), releaseOffers: releaseOffers,
-                requested: requested, session: snapshot))
+                requested: requested, session: snapshot, unconfirmedStarts: unconfirmedStarts))
     }
 }
 

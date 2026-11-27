@@ -5,7 +5,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define KERNARIUM_RUNTIME_API_VERSION 48U
+/* The loader takes this number and no other: 49 reads every nonzero use_jit as
+ * a request for the JIT, which 51 no longer does (KERNARIUM_RUNTIME_ENGINE_). */
+#define KERNARIUM_RUNTIME_API_VERSION 51U
 
 #if defined(__OBJC__)
 @class MTKView;
@@ -153,12 +155,16 @@ enum {
  * record; the runtime reads it only from a request whose struct_size covers
  * it.
  *
- * use_jit asks for the JIT engine in place of the gadget engine for this boot
- * (runtime API 30), on a runtime that has one and has been through
- * prepare_jit for this request's guest memory and vCPU count with a result of
- * KERNARIUM_RUNTIME_JIT_READY. A boot that asks for it when that is not so
- * runs on gadgets, with a line on stderr: an engine never fails a boot. The
- * runtime reads it only from a request whose struct_size covers it.
+ * use_jit states the engine of this boot, a KERNARIUM_RUNTIME_ENGINE_ value
+ * (runtime API 30; the gadget statement, API 51). JIT asks for the JIT engine
+ * in place of the gadget engine, on a runtime that has one and has been
+ * through prepare_jit for this request's guest memory and vCPU count with a
+ * result of KERNARIUM_RUNTIME_JIT_READY. GADGETS asks for the gadget engine.
+ * A request that states either starts from the gadget engine, whatever
+ * KERNARIUM_EXECUTION_ENGINE says, and a JIT statement when that is not so
+ * runs on gadgets: an engine never fails a boot. UNSTATED, and a request
+ * whose struct_size does not cover the field, leave the engine to
+ * KERNARIUM_EXECUTION_ENGINE and the build's default, as before.
  *
  * android_host_features says what the host has that an Android guest is to
  * find (runtime API 31): a mask of the KERNARIUM_RUNTIME_ANDROID_HOST_ bits
@@ -261,6 +267,16 @@ typedef struct kernarium_runtime_boot {
     uint32_t android_root;
     uint32_t android_safe_mode;
 } kernarium_runtime_boot;
+
+/* The value of kernarium_runtime_boot.use_jit. */
+enum {
+    /* The request states no engine; the environment selects it. */
+    KERNARIUM_RUNTIME_ENGINE_UNSTATED = 0,
+    /* The JIT engine, when its memory is ready; the gadgets otherwise. */
+    KERNARIUM_RUNTIME_ENGINE_JIT = 1,
+    /* The gadget engine. */
+    KERNARIUM_RUNTIME_ENGINE_GADGETS = 2,
+};
 
 /* What a launch's host GPU budget comes to, as the runtime evaluates it for
  * the boot request it receives. */
@@ -375,6 +391,19 @@ enum {
  * ends, and a run that does not use it carries it beside its own cache. */
 typedef int (*kernarium_runtime_prepare_jit_function)(
     int enable,
+    uint32_t guest_memory_mib,
+    uint32_t guest_processor_count);
+
+/* Whether prepare_jit with these arguments and a nonzero `enable` would answer
+ * KERNARIUM_RUNTIME_JIT_READY without asking a debugger (runtime API 49): the
+ * executable memory this process prepared holds what a guest of
+ * `guest_memory_mib` and `guest_processor_count` needs, and the budget is the
+ * one already published or none is. Returns 1 for yes and 0 for no, which is
+ * also the answer before any preparation, for a build that cannot make
+ * executable memory, and for a zero memory or vCPU count. It reads and changes
+ * nothing, so any thread may call it at any time, and it never blocks: an
+ * application asks it where it shows whether the next start can use the JIT. */
+typedef int (*kernarium_runtime_jit_matches_prepared_function)(
     uint32_t guest_memory_mib,
     uint32_t guest_processor_count);
 
@@ -1313,6 +1342,7 @@ typedef struct kernarium_runtime_api {
         set_audio_activity_callback;
     kernarium_runtime_set_audio_background_function set_audio_background;
     kernarium_runtime_get_audio_activity_function get_audio_activity;
+    kernarium_runtime_jit_matches_prepared_function jit_matches_prepared;
 } kernarium_runtime_api;
 
 #if defined(__GNUC__)

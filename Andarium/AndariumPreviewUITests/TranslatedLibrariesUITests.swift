@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import XCTest
 
-/// Home's AOT row in the Simulator preview: shown, between "120 Hz" and JIT in
-/// the Performance section, in a build that carries the translated-code
+/// Home's AOT row in the Simulator preview: shown, below JIT's status and
+/// "120 Hz" in the Performance section, in a build that carries the translated-code
 /// framework (the preview plays one with `-screen home-aot`), absent from one
 /// that does not (`home`), on by default, turned off and on again, and working
 /// the same while the next start runs on the JIT engine, which uses the
@@ -28,7 +28,7 @@ final class TranslatedLibrariesUITests: XCTestCase {
     /// Scrolls Home until `element` is on screen and still: a row below the fold of a phone is drawn from
     /// the first frame, but a scroll brings it into reach. On a small screen (a folding phone's cover) a swipe
     /// is a page, more than the whole range Home scrolls, so a row that is hittable can lie under Start's bar,
-    /// where a touch starts Android, or be scrolled past (Home's notes change height with the JIT's). The
+    /// where a touch starts Android, or be scrolled past (Home's rows change height with their state). The
     /// row counts when it ends above Start and has not moved for half a second; it is brought there by a
     /// drag of the distance it is off.
     @MainActor
@@ -110,18 +110,18 @@ final class TranslatedLibrariesUITests: XCTestCase {
     }
 
     @MainActor
-    func testTheRowIsBetweenTheHundredAndTwentyHertzRowAndJit() {
+    func testTheRowIsBelowJitAndTheHundredAndTwentyHertzRow() {
         // A 12.9- or 13-inch iPad at its native size, its default, is not offered 120 Hz
         // (`AppModel.highRefreshOffered`); at 1.5 every Simulator's display is.
         let app = launch("home-aot", ["-displayScale", "1.5"])
         let toggle = app.switches[Self.identifier].firstMatch
         reveal(toggle, in: app)
         let refresh = app.switches["home-high-refresh-switch"].firstMatch
-        let jit = app.switches["JIT"].firstMatch
+        let jit = app.descendants(matching: .any)["home-jit-status"].firstMatch
         XCTAssertTrue(refresh.exists, "the 120 Hz row is missing")
         XCTAssertTrue(jit.exists, "the JIT row is missing")
         XCTAssertLessThan(refresh.frame.maxY, toggle.frame.minY, "the AOT row is not below 120 Hz")
-        XCTAssertLessThan(toggle.frame.maxY, jit.frame.minY, "the AOT row is not above the JIT row")
+        XCTAssertLessThan(jit.frame.maxY, refresh.frame.minY, "the JIT status is not above 120 Hz")
         // Each setting is its own group, with its note beneath the panel.
         let refreshNote = text("Smoother motion, more battery use.", in: app)
         let aotNote = text(Self.note, in: app)
@@ -129,10 +129,8 @@ final class TranslatedLibrariesUITests: XCTestCase {
         XCTAssertTrue(
             refresh.frame.maxY < refreshNote.frame.minY && refreshNote.frame.maxY < toggle.frame.minY,
             "the 120 Hz note is not between its switch and the AOT switch")
-        XCTAssertTrue(
-            toggle.frame.maxY < aotNote.frame.minY && aotNote.frame.maxY < jit.frame.minY,
-            "the AOT note is not between its switch and the JIT switch")
-        // One section: a single Performance heading above the three rows.
+        XCTAssertTrue(toggle.frame.maxY < aotNote.frame.minY, "the AOT note is not below its switch")
+        // One section: a single Performance heading above the three groups.
         XCTAssertEqual(app.staticTexts.matching(identifier: "Performance").count, 1)
     }
 
@@ -157,10 +155,10 @@ final class TranslatedLibrariesUITests: XCTestCase {
         let app = launch("home-aot-jit")
         let toggle = app.switches[Self.identifier].firstMatch
         reveal(toggle, in: app)
-        // The screen has the JIT on and a debugger attached, so the next start
+        // The screen has the JIT prepared for the guest, so the next start
         // runs on it; the row says what it says with the JIT off.
-        let jit = app.switches["JIT"].firstMatch
-        XCTAssertEqual(value(jit), "1", "the JIT is not on in this screen")
+        let jit = app.descendants(matching: .any)["home-jit-status"].firstMatch
+        XCTAssertEqual(jit.label, "JIT is on", "the JIT is not on in this screen")
         XCTAssertTrue(text(Self.note, in: app).waitForExistence(timeout: 10), "the note is missing while JIT is on")
         XCTAssertEqual(toggle.label, "\(Self.title), \(Self.note)", "the switch's label is \(toggle.label)")
         XCTAssertTrue(toggle.isEnabled, "the switch is dimmed while the start runs on the JIT")
@@ -169,6 +167,6 @@ final class TranslatedLibrariesUITests: XCTestCase {
         // The switch turns off and on again with the JIT on.
         turn(toggle, to: "0", "a tap did not turn AOT off while the start runs on the JIT")
         turn(toggle, to: "1", "a tap did not turn it back on while the start runs on the JIT")
-        XCTAssertEqual(value(jit), "1", "the AOT switch changed the JIT row")
+        XCTAssertEqual(jit.label, "JIT is on", "the AOT switch changed the JIT status")
     }
 }

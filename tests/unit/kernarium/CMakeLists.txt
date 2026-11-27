@@ -33,6 +33,16 @@ uml_add_unit_test(NAME kernarium-key-wake
     COMMAND uml_kernarium_key_wake_tests
     LABELS kernarium)
 
+# Which engine a boot request starts from: an application that states its
+# engine owns the choice, and the environment's selection is the fallback of a
+# request that states none.
+add_executable(uml_kernarium_engine_tests engine_tests.cpp)
+target_include_directories(uml_kernarium_engine_tests PRIVATE
+    ${PROJECT_SOURCE_DIR}/Kernarium/Runtime)
+uml_add_unit_test(NAME kernarium-engine
+    COMMAND uml_kernarium_engine_tests
+    LABELS kernarium)
+
 # The run loop of a launch that boots a restarting guest again, with a
 # recording machine in place of the guest.
 add_executable(uml_kernarium_restart_loop_tests restart_loop_tests.cpp)

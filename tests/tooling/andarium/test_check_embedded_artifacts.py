@@ -18,6 +18,7 @@ from __future__ import annotations
 __import__("sys").dont_write_bytecode = True
 
 import gzip
+import hashlib
 import importlib.util
 import json
 import os
@@ -228,11 +229,35 @@ class Fixture:
     def layout(disk: bytes) -> dict:
         import hashlib
 
+        # A whole layout of the smallest geometry the launcher's reader takes: the packaged
+        # system's identity is read through it, with every refusal it has. Only the disk's digest
+        # and the system partition's matter to these tests; the size is the layout's own.
+        file_type = "0fc63daf-8483-4772-8e79-3d69d8477de4"
+        partitions = [
+            {"name": name, "start_bytes": 20480 + 4096 * index, "size_bytes": 4096, "image_bytes": 4096,
+             "sha256": digest, "type_guid": file_type, "unique_guid": f"00000000-0000-4000-8000-00000000000{index}"}
+            for index, (name, digest) in enumerate(
+                (("init_boot", "11" * 32), ("recovery", "22" * 32), ("system", AOT_SYSTEM_SHA256)))
+        ]
         return {
-            "schema_version": 2,
+            "schema_version": 2, "sector_size": 512,
             "system_disk": {
-                "size_bytes": len(disk), "sha256": hashlib.sha256(disk).hexdigest(),
-                "partitions": [{"name": "system", "sha256": AOT_SYSTEM_SHA256}],
+                "size_bytes": 53248, "sha256": hashlib.sha256(disk).hexdigest(), "alignment_bytes": 4096,
+                "partition_entry_count": 128, "disk_guid": "00000000-0000-4000-8000-0000000000ff",
+                "partitions": partitions,
+            },
+            "data_disk": {
+                "layout_version": 1, "alignment_bytes": 1048576, "partition_entry_count": 128,
+                "disk_guid": "00000000-0000-4000-8000-0000000000fe", "trailing_free_bytes": 1048576,
+                "capacity_gib": {"minimum": 4, "default": 8, "maximum": 128},
+                "partitions": [
+                    {"name": "misc", "start_bytes": 1048576, "size_bytes": 1048576, "type_guid": file_type,
+                     "unique_guid": "00000000-0000-4000-8000-0000000000a0"},
+                    {"name": "metadata", "start_bytes": 2097152, "size_bytes": 16777216, "type_guid": file_type,
+                     "unique_guid": "00000000-0000-4000-8000-0000000000a1"},
+                    {"name": "userdata", "start_bytes": 67108864, "size_bytes": None, "type_guid": file_type,
+                     "unique_guid": "00000000-0000-4000-8000-0000000000a2"},
+                ],
             },
         }
 
@@ -1090,6 +1115,62 @@ class AotTests(unittest.TestCase):
         result = self.run_check()
         self.passes(result)
         self.assertIn("the packaged AOT blob is made from the packaged system", result.stdout)
+
+    def test_a_staged_proof_is_compared_by_both_manifests_it_is_named_by(self) -> None:
+        # A proof is refused in an archive in any case; the blob comparison is the
+        # launcher's, so a proof is named as the launcher names it: by the manifest
+        # staging completed and by the one it was staged from, whose digest the staged
+        # manifest records under staging's rule (the disk it verified is the producer's
+        # and the layout's). Here only the ID differs from the blob (the proof has its
+        # own), so a blob that names either digest has only the ID named; a third does
+        # not match, and neither does the as-built digest of a manifest staged without
+        # that rule (the earlier stager recorded it with no check of the staged disk).
+        disk = hashlib.sha256(DISK).hexdigest()
+        manifest = self.fixture.proof_manifest()
+        manifest["producer"] = {"system_disk_sha256": disk}
+        manifest["proof_staging"] = {"derived": [], "from": [], "staged_disk_sha256": disk,
+                                     "original_manifest_sha256": "ab" * 32}
+        text = json.dumps(manifest)
+        own = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        legacy = json.loads(text)
+        del legacy["proof_staging"]["staged_disk_sha256"]
+        broken = json.loads(text)
+        broken["proof_staging"]["staged_disk_sha256"] = "dd" * 32
+        broken["producer"]["system_disk_sha256"] = "dd" * 32
+        for index, (label, digest, named, content) in enumerate((
+                ("as built", "ab" * 32, ["release_id"], text),
+                ("staged file", own, ["release_id"], text),
+                ("another manifest", "cc" * 32, ["release_id", "release_manifest_sha256"], text),
+                ("as built by the earlier stager", "ab" * 32, ["release_id", "release_manifest_sha256"],
+                 json.dumps(legacy)))):
+            with self.subTest(label):
+                self.blob = aot_blob(digest, filler=index + 1)
+                self.bound = {"release_id": RELEASE_ID, "release_manifest_sha256": digest,
+                              "system_partition_sha256": AOT_SYSTEM_SHA256}
+                self.accept("yes")
+                self.package_aot()
+                write(self.fixture.app / "andarium-system", "release-manifest.json", content)
+                result = self.run_check()
+                self.fails(result, "was not made from the packaged system",
+                           f"{', '.join(named)} differ", "an unsigned proof image")
+        # A staged disk that is not the layout's contradicts it: the proof has no identity at all
+        # (neither digest names it), so the packaged blob cannot be compared with it.
+        self.blob = aot_blob("ab" * 32, filler=9)
+        self.bound = {"release_id": RELEASE_ID, "release_manifest_sha256": "ab" * 32,
+                      "system_partition_sha256": AOT_SYSTEM_SHA256}
+        self.accept("yes")
+        self.package_aot()
+        write(self.fixture.app / "andarium-system", "release-manifest.json", json.dumps(broken))
+        self.fails(self.run_check(), "cannot be compared with the packaged system", "contradicts")
+        # The same manifest that does not state it is named by its own bytes alone.
+        del manifest["proof_staging"]
+        self.blob = aot_blob("ab" * 32)
+        self.bound = {"release_id": RELEASE_ID, "release_manifest_sha256": "ab" * 32,
+                      "system_partition_sha256": AOT_SYSTEM_SHA256}
+        self.accept("yes")
+        self.package_aot()
+        write(self.fixture.app / "andarium-system", "release-manifest.json", json.dumps(manifest))
+        self.fails(self.run_check(), "release_id, release_manifest_sha256 differ")
 
     def test_a_packaged_system_that_is_a_link_is_not_read_for_the_blob(self) -> None:
         # The Android check reports the link, and the blob's release is not then read

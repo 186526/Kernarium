@@ -725,24 +725,39 @@ public:
 			::uml::runtime::AotRelease release{
 				.id = prepared.aot_release_id,
 				.manifest_sha256 = prepared.aot_manifest_sha256,
-				.system_sha256 = prepared.aot_system_sha256};
+				.system_sha256 = prepared.aot_system_sha256,
+				.has_as_built = prepared.aot_as_built_stated,
+				.as_built_manifest_sha256 =
+					prepared.aot_as_built_manifest_sha256};
 			/* A JIT run's cache budget must fund the component's tables as
 			 * well as the JIT's caches (the geometry takes them out of the
 			 * budget, and the memory a device prepared for it fits): where
 			 * it cannot, the run is the JIT's alone, and a launch that
-			 * insists on the component does not start. */
+			 * insists on the component does not start. A build without the
+			 * component has no tables to fund: select_aot gives its own
+			 * reason, and the budget is not blamed. */
 			auto aot = prepared.aot;
-			if (runtime_.execution_engine() ==
+			std::string_view forced_off;
+			if (::uml::runtime::aot_in_build() &&
+			    runtime_.execution_engine() ==
 				    ::uml::runtime::ExecutionEngine::jit &&
 			    !::uml::runtime::translation_cache_funds_aot(
 				    prepared.jit_cache_budget, prepared.guest_cpus,
 				    prepared.jit_executor_cache_budget)) {
-				if (aot == ::uml::runtime::AotSelection::on)
+				if (aot == ::uml::runtime::AotSelection::on) {
+					std::fputs("Darwin AOT: not entered: the JIT's "
+						   "cache budget leaves no room for it; the "
+						   "launch asked for it and does not start\n",
+						stderr);
 					return -UML_EMULATOR_UNSUPPORTED;
+				}
 				aot = ::uml::runtime::AotSelection::off;
+				forced_off = "the JIT's cache budget leaves no room "
+					     "for it";
 			}
 			if (!::uml::runtime::select_aot(aot,
-				    prepared.aot_release_stated ? &release : nullptr))
+				    prepared.aot_release_stated ? &release : nullptr,
+				    forced_off))
 				return -UML_EMULATOR_UNSUPPORTED;
 		}
 		/* The settings the whole process keeps, published only once the run owns

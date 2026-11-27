@@ -9,6 +9,7 @@
 #endif
 #include "KernariumConsoleInput.hpp"
 #include "KernariumConsoleOutput.hpp"
+#include "KernariumEngine.hpp"
 #include "KernariumGpuHold.hpp"
 #include "KernariumGuestTimeZone.hpp"
 #include "KernariumHostFeatures.hpp"
@@ -1527,6 +1528,9 @@ struct GuestRequest final {
 #endif
     /* Where the run records how the session ended, empty for nowhere. */
     std::string sessionRecordPath;
+    /* The engine the request stated (use_jit, kernarium::engine), or zero for
+     * a request that leaves it to the environment. */
+    std::uint32_t statedEngine {};
     /* The JIT cache budget of a run on the JIT engine, in bytes, or zero for
      * the gadget engine. Only a request that asked for the JIT, on a runtime
      * that has one and found its executable memory ready, sets it. */
@@ -1926,7 +1930,9 @@ private:
         auto& arguments = boot->arguments;
         arguments = {
             "uml-kernarium",
-            std::string {"--execution-engine="} + selectedExecutionEngine(),
+            std::string {"--execution-engine="} +
+                kernarium::engine::starting(
+                    request_.statedEngine, selectedExecutionEngine),
             std::string {"--guest-hibernation="} + selectedGuestHibernation(),
             "mem=" + std::to_string(request_.guestMemoryMiB) + "M",
             "ncpus=" + std::to_string(request_.guestProcessorCount),
@@ -2477,10 +2483,12 @@ int runtimeRun(
         request.guestMemoryMiB = guestMemoryMiB;
         request.guestProcessorCount = guestProcessorCount;
         if (boot->struct_size >=
-                bootSizeBeforeJit + sizeof(boot->use_jit) &&
-            boot->use_jit != 0)
-            request.jitCacheBudget =
-                readyJitCacheBudget(guestMemoryMiB, guestProcessorCount);
+            bootSizeBeforeJit + sizeof(boot->use_jit)) {
+            request.statedEngine = boot->use_jit;
+            if (kernarium::engine::asksForJit(boot->use_jit))
+                request.jitCacheBudget =
+                    readyJitCacheBudget(guestMemoryMiB, guestProcessorCount);
+        }
 #if KERNARIUM_RUNTIME_ANDROID_GUEST
         /* A bit the runtime has no row for is dropped, because a feature
          * never fails a boot: the guest finds the others and not that one. */
@@ -3626,6 +3634,20 @@ int runtimePrepareJit(
     return KERNARIUM_RUNTIME_JIT_FAILED;
 }
 
+int runtimeJitMatchesPrepared(
+    std::uint32_t guestMemoryMiB,
+    std::uint32_t guestProcessorCount)
+{
+    if (guestMemoryMiB == 0 || guestProcessorCount == 0)
+        return 0;
+    return uml::runtime::jit_memory_prepared_for(
+               static_cast<std::size_t>(guestMemoryMiB) * mebibyte,
+               guestProcessorCount,
+               uml::emulator::default_jit_executor_cache_budget)
+        ? 1
+        : 0;
+}
+
 const kernarium_runtime_api runtimeApi {
     .abi_version = KERNARIUM_RUNTIME_API_VERSION,
     .struct_size = sizeof(kernarium_runtime_api),
@@ -3671,6 +3693,7 @@ const kernarium_runtime_api runtimeApi {
     .set_audio_activity_callback = runtimeSetAudioActivityCallback,
     .set_audio_background = runtimeSetAudioBackground,
     .get_audio_activity = runtimeGetAudioActivity,
+    .jit_matches_prepared = runtimeJitMatchesPrepared,
 };
 
 } // namespace

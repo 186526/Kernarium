@@ -8,12 +8,12 @@ import UIKit
 @testable import Andarium
 
 /// Home's AOT row as the application draws it: the second row of the
-/// Performance section, below "120 Hz" where that is offered and above JIT;
-/// there only in a build that carries the translated-code framework; its
-/// switch is the person's choice (on for a fresh model); and it works the same
-/// while the next start runs on the JIT engine, which uses the translated code
-/// as the gadget engine does. What a start states to the runtime follows the
-/// same facts.
+/// Performance section, below JIT's status and "120 Hz" where that is offered;
+/// there only in a build that carries the translated-code framework;
+/// its switch is the person's choice (on for a fresh model); and it works the
+/// same while the next start runs on the JIT engine, which uses the translated
+/// code as the gadget engine does. What a start states to the runtime follows
+/// the same facts.
 @MainActor
 @Suite(.serialized)
 struct TranslatedLibrariesRowTests {
@@ -92,6 +92,29 @@ struct TranslatedLibrariesRowTests {
         return found
     }
 
+    /// The node of the JIT status once it is there: its label starts with the
+    /// state's title.
+    private func jitRow(in view: UIView) async -> NSObject? {
+        var found: NSObject?
+        let deadline = ContinuousClock.now + .seconds(10)
+        repeat {
+            view.setNeedsLayout()
+            view.layoutIfNeeded()
+            found = nodes(in: view).first { ($0.accessibilityLabel ?? "").hasPrefix("JIT is") }
+            if found != nil { break }
+            try? await Task.sleep(for: .milliseconds(50))
+        } while ContinuousClock.now < deadline
+        return found
+    }
+
+    /// A debugger is attached and has prepared the memory for the guest: the
+    /// next start runs on the JIT.
+    private func makeJitActive(_ model: AppModel, _ driver: StubDriver) async {
+        driver.debuggerAttached = true
+        model.prepareJitIfAttached()
+        await model.waitForJit()
+    }
+
     /// Hosts the section the rows are in, on the application's window at a
     /// phone's width. A section that is not there draws nothing, so the caller
     /// says how many switches to wait for, and an absent one is given the time
@@ -127,48 +150,44 @@ struct TranslatedLibrariesRowTests {
     @Test func theRowIsThereOnlyInABuildThatCarriesTheLibraries() async throws {
         let lease = try await HostWindow.take()
         defer { lease.give() }
-        // The JIT row alone: no framework, no row.
-        _ = try await hosted(fixture(carried: false).model, switches: 1, in: lease)
-        // With the framework, a second switch is there, above JIT's.
-        let carried = try await hosted(fixture(carried: true).model, switches: 2, in: lease)
+        // The JIT status alone: it has no switch, and no framework means no row.
+        _ = try await hosted(fixture(carried: false).model, switches: 0, in: lease)
+        // With the framework, a switch is there, below JIT's status.
+        let carried = try await hosted(fixture(carried: true).model, switches: 1, in: lease)
         let control = try #require(switches(in: carried.view).first)
         #expect(control.isOn)
         #expect(control.isEnabled)
     }
 
-    @Test func theRowIsAboveJitInTheSameSection() async throws {
+    @Test func theRowIsBelowJitInTheSameSection() async throws {
         let lease = try await HostWindow.take()
         defer { lease.give() }
         let (model, _) = fixture(carried: true)
-        model.jitOn = true
-        model.jitDebuggerAttached = false
-        let controller = try await hosted(model, switches: 2, in: lease)
-        let all = switches(in: controller.view)
-        // JIT's switch is on (the person asked for it) and AOT's, on by
-        // default, is above it: the Performance section draws both, so the AOT
-        // row is a row of that section.
-        #expect(all.map(\.isOn) == [true, true])
-        let frames = all.map { $0.convert($0.bounds, to: controller.view) }
-        #expect(frames[0].maxY < frames[1].minY, "the AOT switch is not above the JIT switch")
-        // They are in one panel: the same width and trailing edge.
-        #expect(abs(frames[0].maxX - frames[1].maxX) < 1)
+        let controller = try await hosted(model, switches: 1, in: lease)
+        let aot = try #require(switches(in: controller.view).first)
+        // The AOT switch, on by default, is below JIT's status: the
+        // Performance section draws both, so the AOT row is a row of that
+        // section.
+        #expect(aot.isOn)
+        let jit = try #require(await jitRow(in: controller.view), "no JIT status")
+        #expect(jit.accessibilityFrame.maxY < aot.accessibilityFrame.minY, "the AOT switch is not below the JIT status")
     }
 
-    @Test func theRowIsBetweenTheHundredAndTwentyHertzRowAndJit() async throws {
+    @Test func theRowIsBelowJitAndTheHundredAndTwentyHertzRow() async throws {
         let lease = try await HostWindow.take()
         defer { lease.give() }
         let (model, _) = fixture(carried: true, highRefresh: true)
-        model.jitOn = true
-        model.jitDebuggerAttached = false
         model.translatedLibrariesOn = false
-        let controller = try await hosted(model, switches: 3, in: lease)
+        let controller = try await hosted(model, switches: 2, in: lease)
         let all = switches(in: controller.view)
-        // "120 Hz" is off at first, AOT is off here, JIT is on: the order is
-        // the section's, whatever the states.
-        #expect(all.map(\.isOn) == [false, false, true], "120 Hz, AOT, JIT")
+        // "120 Hz" is off at first and AOT is off here: the order is the
+        // section's, whatever the states, with JIT's status above both.
+        #expect(all.map(\.isOn) == [false, false], "120 Hz, AOT")
         let frames = all.map { $0.convert($0.bounds, to: controller.view) }
-        #expect(frames[0].maxY < frames[1].minY && frames[1].maxY < frames[2].minY, "\(frames)")
+        #expect(frames[0].maxY < frames[1].minY, "\(frames)")
         #expect(frames.allSatisfy { abs($0.maxX - frames[0].maxX) < 1 }, "one panel: \(frames)")
+        let jit = try #require(await jitRow(in: controller.view), "no JIT status")
+        #expect(jit.accessibilityFrame.maxY < all[0].accessibilityFrame.minY, "JIT is not above 120 Hz")
     }
 
     @Test func aBuildWithoutAJitHasTheRowAloneInTheSection() async throws {
@@ -195,14 +214,14 @@ struct TranslatedLibrariesRowTests {
         defer { lease.give() }
         let (model, _) = fixture(carried: true)
         let before = model.guest
-        let controller = try await hosted(model, switches: 2, in: lease)
+        let controller = try await hosted(model, switches: 1, in: lease)
         var control = try #require(switches(in: controller.view).first)
         control.setOn(false, animated: false)
         control.sendActions(for: .valueChanged)
         #expect(await eventually { !model.translatedLibrariesOn })
         // It changes nothing in the guest or in the JIT until a start.
         #expect(model.guest == before)
-        #expect(!model.jitOn)
+        #expect(model.jitStatus.state == .off)
 
         control = try #require(switches(in: controller.view).first)
         #expect(!control.isOn)
@@ -216,7 +235,7 @@ struct TranslatedLibrariesRowTests {
         defer { lease.give() }
         let (model, _) = fixture(carried: true)
         model.translatedLibrariesOn = false
-        let controller = try await hosted(model, switches: 2, in: lease)
+        let controller = try await hosted(model, switches: 1, in: lease)
         #expect(try #require(switches(in: controller.view).first).isOn == false)
     }
 
@@ -224,11 +243,10 @@ struct TranslatedLibrariesRowTests {
         let lease = try await HostWindow.take()
         defer { lease.give() }
         let (model, driver) = fixture(carried: true)
-        driver.debuggerAttached = true
-        // The JIT is wanted and a debugger is attached: the next start runs on it.
-        model.jitOn = true
-        model.jitDebuggerAttached = true
-        let controller = try await hosted(model, switches: 2, in: lease)
+        // A debugger prepared the memory for the guest: the next start runs on it.
+        await makeJitActive(model, driver)
+        #expect(model.jitStatus.state == .active)
+        let controller = try await hosted(model, switches: 1, in: lease)
         let control = try #require(switches(in: controller.view).first)
         #expect(control.isEnabled)
         #expect(control.isOn)
@@ -245,21 +263,18 @@ struct TranslatedLibrariesRowTests {
         control.setOn(false, animated: false)
         control.sendActions(for: .valueChanged)
         #expect(await eventually { !model.translatedLibrariesOn })
-        #expect(model.jitOn, "the AOT switch changed the JIT")
+        #expect(model.jitStatus.state == .active, "the AOT switch changed the JIT")
         #expect(!model.translatedLibrariesStart().statesRelease)
         control.setOn(true, animated: false)
         control.sendActions(for: .valueChanged)
         #expect(await eventually { model.translatedLibrariesOn })
 
         // The JIT off, or no debugger to prepare it: the same row.
-        model.jitOn = false
+        model.jit.region = .unprepared
+        #expect(model.jitStatus.state == .off)
         #expect(await eventually { switches(in: controller.view).first?.isEnabled == true })
         let again = await aotRow(in: controller.view, expecting: note)
         #expect(Set(again.compactMap(\.accessibilityLabel)) == [note], "\(again.map(\.accessibilityLabel))")
-        model.jitOn = true
-        driver.debuggerAttached = false
-        model.refreshJit()
-        #expect(await eventually { switches(in: controller.view).first?.isEnabled == true })
     }
 
     /// The accessibility labels under `view`, in the order the nodes come.
@@ -273,12 +288,9 @@ struct TranslatedLibrariesRowTests {
         let lease = try await HostWindow.take()
         defer { lease.give() }
         let (model, driver) = fixture(carried: true, highRefresh: true)
-        driver.debuggerAttached = true
-        model.jitOn = true
-        model.jitDebuggerAttached = true
-        let controller = try await hosted(model, switches: 3, in: lease)
-        let ready = JitStatus.ready
-        #expect(await eventually { labels(in: controller.view).contains(ready) })
+        await makeJitActive(model, driver)
+        let controller = try await hosted(model, switches: 2, in: lease)
+        #expect(await eventually { labels(in: controller.view).contains("JIT is on") })
         let all = labels(in: controller.view)
         #expect(all.filter { $0 == "Performance" }.count == 1, "one heading: \(all)")
         // Voice Control matches the names as they are on the screen.
@@ -292,55 +304,48 @@ struct TranslatedLibrariesRowTests {
         let header = try #require(all.firstIndex(of: "Performance"), "\(all)")
         let refresh = try #require(all.firstIndex { $0.hasSuffix(", 120 Hz") }, "\(all)")
         let aot = try #require(all.firstIndex { $0.hasPrefix("AOT, ") }, "\(all)")
-        let jit = try #require(all.firstIndex(of: "JIT"), "\(all)")
-        let note = try #require(all.firstIndex(of: ready), "\(all)")
-        #expect(header < refresh && refresh < aot && aot < jit && jit < note, "heading, 120 Hz, AOT, JIT, its note: \(all)")
-        // The three switches are in three panels: more than a row apart.
+        let jit = try #require(all.firstIndex(of: "JIT is on"), "\(all)")
+        #expect(header < jit && jit < refresh && refresh < aot, "heading, JIT, 120 Hz, AOT: \(all)")
+        // The two switches are in two panels: more than a row apart.
         let frames = switches(in: controller.view).map { $0.convert($0.bounds, to: controller.view) }
-        #expect(frames[1].minY - frames[0].maxY > 40 && frames[2].minY - frames[1].maxY > 40, "\(frames)")
+        #expect(frames[1].minY - frames[0].maxY > 40, "\(frames)")
     }
 
     @Test func onASixtyHertzScreenThereIsNoHundredAndTwentyHertzGroupOrNote() async throws {
         let lease = try await HostWindow.take()
         defer { lease.give() }
         let (model, _) = fixture(carried: true)
-        let controller = try await hosted(model, switches: 2, in: lease)
+        let controller = try await hosted(model, switches: 1, in: lease)
         #expect(await eventually { labels(in: controller.view).contains { $0.hasPrefix("AOT, ") } })
         let all = labels(in: controller.view)
         #expect(!all.contains(HighRefreshWords.note), "the 120 Hz note is there on a 60 Hz screen: \(all)")
         #expect(!all.contains { $0.contains("120 Hz") }, "the 120 Hz group is there on a 60 Hz screen: \(all)")
     }
 
-    @Test func theReadyNoteIsDrawnOnlyWhileJitIsOn() async throws {
+    @Test func theJitStatusFollowsTheDebuggerWhileTheAotRowStaysAsItIs() async throws {
         let lease = try await HostWindow.take()
         defer { lease.give() }
         let (model, driver) = fixture(carried: true)
-        driver.debuggerAttached = true
-        model.jitDebuggerAttached = true
-        model.jitOn = false
-        let controller = try await hosted(model, switches: 2, in: lease)
-        #expect(await eventually { labels(in: controller.view).contains("JIT") })
-        try? await Task.sleep(for: .milliseconds(400))
-        #expect(!labels(in: controller.view).contains(JitStatus.ready), "the ready line is under a JIT switch that is off")
-        model.jitOn = true
-        #expect(await eventually { labels(in: controller.view).contains(JitStatus.ready) })
-        model.jitOn = false
-        #expect(await eventually { !labels(in: controller.view).contains(JitStatus.ready) })
+        let controller = try await hosted(model, switches: 1, in: lease)
+        #expect(await eventually { labels(in: controller.view).contains { $0.hasPrefix("JIT is off") } })
+        let note = "AOT, Translated system libraries run faster. Turn off only to troubleshoot."
+        #expect(Set(await aotRow(in: controller.view, expecting: note).compactMap(\.accessibilityLabel)) == [note])
+        await makeJitActive(model, driver)
+        #expect(await eventually { labels(in: controller.view).contains("JIT is on") })
+        #expect(Set(await aotRow(in: controller.view, expecting: note).compactMap(\.accessibilityLabel)) == [note])
     }
 
-    @Test func aStartThatFellBackLeavesTheRowAloneWhileTheNoteUnderJitSaysSo() {
+    @Test func aStartThatCouldNotUseTheJitLeavesTheLibrariesChoiceAlone() {
         let (model, driver) = fixture(carried: true)
         driver.debuggerAttached = true
-        model.jitOn = true
-        model.jitDebuggerAttached = true
-        #expect(model.jitStatus.footer == JitStatus.ready)
+        model.jit.region = .prepared
         #expect(model.translatedLibrariesStart().word == .on)
-        // A debugger that came late, and a start that ran without the JIT: the
-        // note under the JIT row says so, and the row's choice is what it was.
-        model.jitLastStart = .failed
-        #expect(model.jitStatus.footer == JitAnswer.failed.fallbackSentence)
+        // A debugger that failed, and the guest changed after it prepared: the
+        // choice of the libraries is what it was.
+        model.jit.region = .failed
+        #expect(model.jitStatus.state == .failed)
         #expect(model.translatedLibrariesStart().word == .on)
-        model.jitLastStart = nil
+        model.jit.region = .unprepared
         #expect(model.translatedLibrariesStart().word == .on)
     }
 
@@ -353,8 +358,7 @@ struct TranslatedLibrariesRowTests {
         carried.setTranslatedLibraries(false)
         #expect(field(carried) == 1)
         // Both engines use them: the JIT being on leaves the choice as it is.
-        carried.jitOn = true
-        carried.jitDebuggerAttached = true
+        carried.jit.region = .prepared
         #expect(field(carried) == 1)
         carried.setTranslatedLibraries(true)
         #expect(field(carried) == 0)

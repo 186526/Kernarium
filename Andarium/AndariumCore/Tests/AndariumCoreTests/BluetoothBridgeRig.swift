@@ -46,12 +46,19 @@ final class BridgeRig {
 
     /// `radioPower` is what the radio reported before the guest's stream opened (the rig's radio says `on` at
     /// once); `unknown` is a radio that has not reported, and says `radioOnNeed` when the bridge says it is needed.
-    init(open: Bool = true, radioPower: RadioPower = .on, radioOnNeed: RadioPower? = nil, gated: Bool = false) {
+    init(
+        open: Bool = true, radioPower: RadioPower = .on, radioOnNeed: RadioPower? = nil, gated: Bool = false,
+        whileFront: ((() -> Void) -> Bool)? = nil
+    ) {
         let clock = self.clock
         let posts = self.posts
         radio = ScriptedRadio(clock: { clock.now })
         radio.powerOnNeed = radioOnNeed
-        gate = gated ? BluetoothRadioGate(radio: radio, clock: { clock.now }) : nil
+        let admit: (() -> Void) -> Bool = whileFront ?? { call in
+            call()
+            return true
+        }
+        gate = gated ? BluetoothRadioGate(radio: radio, clock: { clock.now }, whileFront: admit) : nil
         bridge = BluetoothBridge(
             radio: gate ?? radio, salt: BridgeRig.salt, clock: { clock.now }, post: { work in posts.items.append(work) })
         controller = HciController(

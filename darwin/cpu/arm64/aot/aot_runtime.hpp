@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <string_view>
 #include <type_traits>
 
 /* Ahead-of-time native code for the Android image's own arm64 libraries
@@ -53,9 +54,19 @@ namespace uml::cpu::arm64::aot {
  * without the component does not turn it on, so `automatic` runs on the
  * engine. False when it cannot be kept: `on` for a framework whose blob is not
  * valid, for a release it does not fit, or in a session that already runs
- * without it. */
+ * without it.
+ *
+ * Each call writes one line to stderr, so that a blob that is present and not
+ * entered says so: "Darwin AOT: entered release <ID> (blob <n> bytes, <n>
+ * libraries)", or "Darwin AOT: not entered: <reason>" (turned off by the
+ * launch setting or the environment; the blob not valid; no release stated;
+ * the release ID, the manifest digest or the system digest differs, the digests
+ * to 12 hex digits; the session already runs without it). `forced_off` is the
+ * launch's own reason for passing `off` where the person did not. The line
+ * carries the release's public values only, no path. */
 [[nodiscard]] bool select(::uml::cpu::AotSelection selection,
-	const ::uml::cpu::AotRelease *release) noexcept;
+	const ::uml::cpu::AotRelease *release,
+	std::string_view forced_off = {}) noexcept;
 
 /* The end of a session: Android's clean power-off, whose guest was released to
  * the process, so that no executor of it exists. The next session's select()

@@ -52,6 +52,17 @@ public final class SingleFlightOpener: @unchecked Sendable {
         }
     }
 
+    /// Drops the request that waits, which is answered nil: the boot it was for has ended. An open that runs is not
+    /// called off, and its descriptor goes to the request it ran for (which finds its boot gone and closes it); no
+    /// further open is made for a boot that is over.
+    public func withdrawWaiting() {
+        let dropped = lock.withLock {
+            defer { waiting = nil }
+            return waiting
+        }
+        dropped?(nil)
+    }
+
     private func work() {
         while true {
             let descriptor = open()

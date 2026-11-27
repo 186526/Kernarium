@@ -54,4 +54,10 @@ void set_configured_process_memory_limit(std::uint64_t bytes) noexcept;
  * neither exists. One task_info call. */
 [[nodiscard]] std::uint64_t process_memory_limit_bytes() noexcept;
 
+/* The same figure, read without the once-only line that a variable naming no
+ * whole number of mebibytes prints (and without using up its one report), for
+ * a question that must change nothing, such as whether the JIT's memory is
+ * prepared for a guest. */
+[[nodiscard]] std::uint64_t quiet_process_memory_limit_bytes() noexcept;
+
 } // namespace uml::platform

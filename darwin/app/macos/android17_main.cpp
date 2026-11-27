@@ -381,7 +381,7 @@ std::vector<std::string> boot_command_line(
 	if (const auto identity = storage.releaseIdentity())
 		if (auto argument = uml::emulator::aot_release_argument(
 			    identity->id, identity->manifestSha256,
-			    identity->systemSha256);
+			    identity->systemSha256, identity->asBuiltManifestSha256);
 		    !argument.empty())
 			forwarded.push_back(std::move(argument));
 	std::vector<std::string_view> launcher_prefixes{

@@ -156,7 +156,8 @@ struct AppEntry {
         "home-bluetooth-alert": "capabilities", "home-bluetooth-restricted-alert": "capabilities",
         "home-bluetooth-not-offered": "capabilities",
         "home-backup": "backup",
-        "home-jit": "performance", "home-jit-no-debugger": "performance", "home-jit-fallback": "performance",
+        "home-jit-off": "performance", "home-jit-preparing": "performance", "home-jit-active": "performance",
+        "home-jit-reopen": "performance", "home-jit-failed": "performance",
         "home-performance": "performance", "home-performance-on": "performance",
         "home-background": "background", "home-background-pause": "background",
         "home-background-picture": "background",
@@ -370,18 +371,19 @@ struct AppEntry {
         case "home-aot-off":
             model.translatedLibrariesOn = false
         case "home-aot-jit":
-            // JIT is on and a debugger is attached, so the next start runs on it;
-            // the AOT row is the same as with JIT off.
-            model.jitOn = true
-        case "home-jit":
-            model.jitOn = true
-        case "home-jit-no-debugger":
-            model.jitOn = true
-            model.previewJitDebugger = false
-        case "home-jit-fallback":
-            model.jitOn = true
-            model.previewJitDebugger = false
-            model.jitLastStart = .noDebugger
+            // JIT is active, so the next start runs on it; the AOT row is the
+            // same as with JIT off.
+            model.playJit(.active)
+        case "home-jit-off":
+            model.playJit(.off)
+        case "home-jit-preparing":
+            model.playJit(.preparing)
+        case "home-jit-active":
+            model.playJit(.active)
+        case "home-jit-reopen":
+            model.playJit(.needsReopen)
+        case "home-jit-failed":
+            model.playJit(.failed)
         case "home-mic-on":
             model.guest?.microphone = true
             model.microphoneState = .granted
@@ -472,13 +474,8 @@ struct AppEntry {
             // The same notice over an earlier step, as a start stuck on the disk shows it.
             slowBoot(stage: 2, seconds: 184)
         case "boot-jit":
-            model.jitOn = true
             model.preparingJit = true
             boot(.normal, stage: 0, seconds: 3)
-        case "boot-jit-fallback":
-            model.jitOn = true
-            model.jitLastStart = .noDebugger
-            boot(.normal, stage: 1, seconds: 4)
         case "session", "session-closed-left", "session-tip", "session-tip-left", "session-open", "session-keyboard", "session-stats",
              "session-power", "session-setup", "session-off", "session-left", "session-volume",
              "session-graphics-notice", "session-edges-notice", "session-thermal-notice", "session-network-cellular",

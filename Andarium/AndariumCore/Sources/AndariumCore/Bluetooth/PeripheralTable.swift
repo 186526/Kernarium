@@ -26,6 +26,15 @@ public struct PeripheralTable<Object: AnyObject> {
 
     public func object(for key: PeerKey) -> Object? { entries[key]?.object }
 
+    /// Whether a callback of the system about `object` is the callback of the object the radio kept under `key`. A
+    /// callback of another object (one the table replaced when nothing used it, or let go of) is that object's own: it
+    /// says nothing of the connection the kept object has, which the radio asked for and the attribution follows.
+    public func isKept(_ object: Object, for key: PeerKey) -> Bool { entries[key]?.object === object }
+
+    /// The object a cancel is made on: the one a callback of the system named when there is one (the connection it
+    /// reports stands on that object, which a newer object under the same key may have replaced), else the kept one.
+    public func cancelTarget(for key: PeerKey, callback: Object?) -> Object? { callback ?? entries[key]?.object }
+
     /// What `remember` did: whether the key has an object now, and the objects that left the table for it (the radio
     /// lets go of each: its delegate, what it holds under its key).
     public struct Remembered {

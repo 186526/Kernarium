@@ -54,10 +54,46 @@ struct BluetoothDiscoveryLedgerTests {
         var ledger = Ledger()
         _ = ledger.issue(.discoverServices, at: 0)
         #expect(ledger.issue(.discoverServices, at: Ledger.expiry - 1) == .deferred)
+        // The chain that waited was abandoned (its deadline came): the call expires as any other.
+        ledger.cancelDeferred()
         #expect(ledger.issue(.discoverServices, at: Ledger.expiry) == .now)
         var again = Ledger()
         for token in 0..<100 { _ = again.issue(.discoverCharacteristics(token), at: UInt64(token)) }
         #expect(again.outstandingCount <= Ledger.kept)
+    }
+
+    @Test func aLateAnswerAfterTheExpiryIsTheWaitingChainsToDrainAndNotItsAnswer() {
+        var ledger = Ledger()
+        // The call was made at 0 and its chain abandoned at 20 s; the next chain wants it at 59 s and waits.
+        #expect(ledger.issue(.discoverServices, at: 0) == .now)
+        #expect(ledger.issue(.discoverServices, at: 59 * second) == .deferred)
+        // The error comes at 61 s, past the expiry and inside the waiting chain's own deadline.
+        #expect(ledger.callback(.discoverServices, at: 61 * second) == .drained(issue: .discoverServices))
+        #expect(ledger.drained == 1)
+        // The call the chain made then is answered as its own.
+        #expect(ledger.callback(.discoverServices, at: 62 * second) == .chain)
+        #expect(ledger.isEmpty)
+    }
+
+    @Test func aCallAWaitingChainWaitsForIsForgottenOnceTheChainIsAbandoned() {
+        var ledger = Ledger()
+        _ = ledger.issue(.discoverServices, at: 0)
+        #expect(ledger.issue(.discoverServices, at: 59 * second) == .deferred)
+        // Nothing answers, and the waiting chain's deadline (20 s after its start) ends it.
+        #expect(ledger.issue(.discoverCharacteristics(1), at: 100 * second) == .now)
+        #expect(ledger.outstandingCount == 2)
+        ledger.cancelDeferred()
+        #expect(ledger.issue(.discoverServices, at: 101 * second) == .now)
+        #expect(ledger.outstandingCount == 2)
+        // The late answer of the forgotten call is nobody's call to drain.
+        #expect(ledger.callback(.discoverServices, at: 102 * second) == .chain)
+    }
+
+    @Test func theAnswerBeforeTheExpiryIsDrainedAsBefore() {
+        var ledger = Ledger()
+        _ = ledger.issue(.discoverServices, at: 0)
+        #expect(ledger.issue(.discoverServices, at: 59 * second) == .deferred)
+        #expect(ledger.callback(.discoverServices, at: Ledger.expiry - 1) == .drained(issue: .discoverServices))
     }
 
     /// The chain and the ledger as the Live radio uses them: the abandoned chain's late answer, an error of the

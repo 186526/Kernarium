@@ -14,6 +14,7 @@
 
 #include <cctype>
 #include <cstdint>
+#include <cstdio>
 #include <utility>
 
 namespace uml::cpu {
@@ -69,13 +70,29 @@ bool translation_cache_funds_aot(std::size_t total_bytes,
 		total_bytes, executors, per_executor_bytes);
 }
 
-bool select_aot(AotSelection selection, const AotRelease *release) noexcept
+bool aot_in_build() noexcept
 {
 #if UML_AOT
-	return arm64::aot::select(selection, release);
+	return true;
+#else
+	return false;
+#endif
+}
+
+bool select_aot(AotSelection selection, const AotRelease *release,
+	std::string_view forced_off) noexcept
+{
+#if UML_AOT
+	return arm64::aot::select(selection, release, forced_off);
 #else
 	(void)release;
-	return selection != AotSelection::on;
+	(void)forced_off;
+	if (selection != AotSelection::on)
+		return true;
+	std::fputs("Darwin AOT: not entered: this build has no ahead-of-time "
+		   "component; the launch asked for it and does not start\n",
+		stderr);
+	return false;
 #endif
 }
 
@@ -125,6 +142,13 @@ JitMemoryStatus prepare_jit_memory(std::size_t total_bytes,
 	unsigned executors, std::size_t per_executor_bytes) noexcept
 {
 	return arm64::prepare_jit_memory(
+		total_bytes, executors, per_executor_bytes);
+}
+
+bool jit_memory_prepared_for(std::size_t total_bytes,
+	unsigned executors, std::size_t per_executor_bytes) noexcept
+{
+	return arm64::jit_memory_prepared_for(
 		total_bytes, executors, per_executor_bytes);
 }
 

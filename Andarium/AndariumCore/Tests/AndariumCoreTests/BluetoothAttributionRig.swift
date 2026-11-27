@@ -157,7 +157,17 @@ final class AttributionRadio: BluetoothRadio {
     }
 
     func write(_ peer: PeerKey, _ attribute: AttributeID, _ value: [UInt8], withResponse: Bool) {}
-    func setNotify(_ peer: PeerKey, _ characteristic: AttributeID, _ on: Bool) {}
+    func setNotify(_ peer: PeerKey, _ characteristic: AttributeID, _ on: Bool) {
+        // The answer is an event of the link, said from the queue.
+        outbox.attribution.post(.notifyState(peer, characteristic, nil))
+        outbox.schedule()
+    }
+
+    /// A value the peer notified, as Core Bluetooth says it.
+    func notify(_ peer: PeerKey, _ attribute: AttributeID, _ value: [UInt8]) {
+        outbox.attribution.post(.value(peer, attribute, .success(value)))
+        outbox.schedule()
+    }
     func readRSSI(_ peer: PeerKey) {}
     func canSendWriteWithoutResponse(_ peer: PeerKey) -> Bool { true }
     func maximumWriteLength(_ peer: PeerKey, withResponse: Bool) -> Int { 20 }
@@ -173,14 +183,24 @@ final class AttributionRig {
     let controller: HciController
     private var hostReader = BluetoothHostFrameReader()
     private(set) var events: [BluetoothEvent] = []
+    /// What the guest received, in the order the stream carried it: the events, and the ATT PDUs by handle.
+    enum Received: Equatable {
+        case event(BluetoothEvent)
+        case att(handle: UInt16, pdu: [UInt8])
+    }
+    private(set) var received: [Received] = []
+    /// Whether the guest reads its stream (a guest that reads late finds the output waiting).
+    var guestReads = true
 
     init() {
         let clock = self.clock
-        let posts = self.posts
         radio = AttributionRadio(clock: clock)
+        // One queue for the radio's passes and the bridge's posted work, in the order they were posted, as the
+        // session's queue has them: what the bridge posts while a pass runs runs before the pass that follows.
+        let queue = radio.queue
         gate = BluetoothRadioGate(radio: radio, clock: { clock.now })
         bridge = BluetoothBridge(
-            radio: gate, salt: BridgeRig.salt, clock: { clock.now }, post: { work in posts.items.append(work) })
+            radio: gate, salt: BridgeRig.salt, clock: { clock.now }, post: { work in queue.items.append(work) })
         controller = HciController(
             address: BridgeRig.localAddress, link: bridge, clock: { clock.now }, random: { Array(repeating: 7, count: $0) })
         bridge.events = controller
@@ -230,16 +250,34 @@ final class AttributionRig {
 
     @discardableResult
     func drain() -> Bool {
+        guard guestReads else { return false }
         var any = false
         while controller.outputByteCount > 0 {
             any = true
             let bytes = controller.peekOutput(maxBytes: 1000)
             controller.consumeOutput(bytes.count)
             for frame in hostReader.feed(bytes).frames {
-                if case .event(let code, let parameters) = frame { events.append(BluetoothEvent(code: code, parameters: parameters)) }
+                switch frame {
+                case .event(let code, let parameters):
+                    let event = BluetoothEvent(code: code, parameters: parameters)
+                    events.append(event)
+                    received.append(.event(event))
+                case .acl(let handleAndFlags, let data):
+                    // One fragment holds a whole ATT PDU at the default MTU.
+                    guard data.count >= 4, UInt16(data[2]) | UInt16(data[3]) << 8 == L2capChannel.att else { continue }
+                    received.append(.att(handle: handleAndFlags & 0x0fff, pdu: Array(data[4...])))
+                default:
+                    break
+                }
             }
         }
         return any
+    }
+
+    /// What the guest received since the last call, in order.
+    func takeReceived() -> [Received] {
+        defer { received.removeAll() }
+        return received
     }
 
     @discardableResult

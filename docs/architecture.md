@@ -379,12 +379,24 @@ store and the single-instruction arena), so the GPU budget and the memory limit
 do not move; a process prepares it once, for the guest memory and vCPU count of
 its first run. Only the iOS device product compiles it
 (`UML_IOS_DEBUGGER_JIT`). A start that cannot have the JIT runs on gadgets and
-says why; it never fails. Andarium asks for the preparation through
-runtime API 30 (`prepare_jit`, `use_jit`) as it opens, because StikDebug spins
-until it is served and is ended by the system within a minute; the region then
-sits wired until the process ends, and a run that does not use it (the JIT is
-off, or the guest changed after it was prepared) carries it beside its own
-cache, which the run's GPU budget plan counts as engine memory.
+says why; it never fails. Andarium states the engine of every start to the
+runtime in `use_jit` (the JIT or the gadgets, runtime API 51), so `KERNARIUM_EXECUTION_ENGINE`
+never selects the engine of one of its starts. Andarium asks for the preparation through
+runtime API 30 (`prepare_jit`, `use_jit`) as soon as a debugger is attached
+(when it opens, when it becomes active with Home showing, and at a start),
+because StikDebug spins until it is served and is ended by the system within a
+minute; there is no switch, and the status Home shows is read from the process.
+The region then sits wired until the process ends, and a run that does not use
+it (the guest changed after it was prepared) carries it beside its own cache,
+which the run's GPU budget plan counts as engine memory. Whether the region
+holds the guest as it is is a query that changes nothing and takes no lock
+(`jit_matches_prepared`, runtime API 49): the region holds a guest when the
+gadget cache budget derived for it, under the process's memory limit, equals
+the prepared one. That budget stops growing with the guest's memory once the
+guest holds four times the cap of its vCPU count's cache, and the limit clamps
+it as well, so above those a change of memory alone keeps the region valid.
+A change of memory that alters the derived budget, and any change of vCPU
+count, makes both the query and a start refuse the region.
 
 The owner reads `P_TRACED` right before every request and sends the `brk` from a
 thread that has `SIGTRAP` unblocked, under a process-wide `SIGTRAP` handler that
@@ -740,15 +752,34 @@ TLB and `StaticGuestMemory::fetch`.
   of the system partition; the launcher (macOS and iOS) reads the same three
   values from the verified release it boots (`Storage::releaseIdentity()`) and
   states them to the emulator (`--aot-release=`). Selection compares them
-  before anything else: another release, a proof or test image, an updated
-  image whose blob is stale, or a launch that states none (a Linux guest, a
-  release with no identity, or a boot request with `android_aot_disabled`) runs
+  before anything else: another release, a proof or test image that is not
+  the one the blob was made from (a staged unsigned proof that commits to
+  its disk has two acceptable manifest digests, that of its own bytes and
+  that of the proof as built, and the launch states both; staging records
+  the second only after it hashed and verified the staged copy of the disk,
+  with that digest beside it (`proof_staging.staged_disk_sha256`), and both
+  readers honour it only where that digest, the producer's and the layout's
+  are one, so a directory staged without the check is named by its own bytes;
+  a staged proof whose recorded disk digest the layout contradicts, because
+  guest/ was refreshed with another disk, has no identity at all and states
+  none; the line names both when neither is the blob's), an
+  updated image whose blob is stale, or a launch that states none (a Linux
+  guest, a release with no identity, or a boot request with
+  `android_aot_disabled`) runs
   without the component under `auto` and fails
-  UNSUPPORTED under `on`, and allocates no AOT state. Only a launcher that
-  attaches an Android release states the release; the Linux launcher refuses
-  `--aot-release=` on its command line. The tests of a build with
-  `UML_AOT_DIAGNOSTICS` select it without a stated release; a product has no
-  such entry.
+  UNSUPPORTED under `on`, and allocates no AOT state. Each start writes one
+  line to stderr that says which it was: `Darwin AOT: entered release <ID>
+  (blob <n> bytes, <n> libraries)`, or `Darwin AOT: not entered:` and the
+  reason (turned off by the launch or the environment, the blob not valid, no
+  release stated, the release ID, the manifest digest or the system digest
+  differing with the digests to 12 hex digits, or a session that already runs
+  without it); a launch that insists on it (`on`) adds that it does not start,
+  and a build without the component says it has none, never the JIT's cache
+  budget. The line holds public values only, in every configuration. Only a
+  launcher that attaches an Android release states the release; the Linux
+  launcher refuses `--aot-release=` on its command line. The tests of a build
+  with `UML_AOT_DIAGNOSTICS` select it without a stated release; a product has
+  no such entry.
 - JIT host: the series runs in `JitExecutor::run_block` after the single-step
   and trapped-FP checks and before the block lookup, for a guest outside an
   SME mode, and charges at most the JIT's own chain limit (4096 instructions)
@@ -1024,6 +1055,11 @@ followed, stay read and are refused when their available flags are reserved. A
 write to the control or backend-request socket that fails because the front-end
 closed its end (`EPIPE`, `ECONNRESET`, `ENOTCONN`) ends the connection without a
 failure report; a write to a queue's call descriptor that fails still reports. A
+notification that descriptor does not take makes the thread wait for it, except
+for the Virtio-GPU device, whose thread also serves the renderer's timers: the
+used entries are published, and the notification stays pending for the queue,
+one however many entries, until the descriptor takes output; a stop of the
+queue, a reset and a replaced descriptor drop it. A
 `VRING_KICK` is accepted whatever the state of the rings: a kick on a disabled
 ring is handled as that ring's buffers are, and a kick that asks for no
 acknowledgement gets none.

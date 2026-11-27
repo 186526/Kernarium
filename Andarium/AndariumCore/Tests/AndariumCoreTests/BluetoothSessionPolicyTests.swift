@@ -261,6 +261,104 @@ struct BluetoothSessionPolicyTests {
         #expect(scanStarts(rig) == 1)
     }
 
+    /// The latest state the owner submitted, as the gate's admission sees it: the owner's leave can land at the n-th
+    /// admission (the gate asks before every start of radio work and before the calls that follow a return).
+    private final class SubmittedFrontStub {
+        var front = true
+        private(set) var admissions = 0
+        var leaveAtAdmission: Int?
+        var atLeave: (() -> Void)?
+
+        func whileFront(_ call: () -> Void) -> Bool {
+            admissions += 1
+            if admissions == leaveAtAdmission {
+                front = false
+                atLeave?()
+            }
+            guard front else { return false }
+            call()
+            return true
+        }
+    }
+
+    /// One return after a scan was wanted away, with the owner's leave landing at admission `leaveAt` (or at none):
+    /// what the radio was asked for by then, and what it was asked for in the end.
+    private func returnWithALeave(at leaveAt: Int?) -> (admissions: Int, atLeave: (needs: Int, starts: Int)?, needs: Int, starts: Int) {
+        let stub = SubmittedFrontStub()
+        let rig = BridgeRig(radioPower: .unknown, radioOnNeed: .on, gated: true, whileFront: { stub.whileFront($0) })
+        let gate = rig.gate!
+        gate.update(front: false)
+        rig.scan(true)
+        rig.advance(milliseconds: 5_000)
+        stub.leaveAtAdmission = leaveAt.map { stub.admissions + $0 }
+        var atLeave: (needs: Int, starts: Int)?
+        stub.atLeave = { atLeave = (rig.radio.neededCount, self.scanStarts(rig)) }
+        let before = stub.admissions
+        gate.update(front: true)
+        rig.settle()
+        rig.advance(milliseconds: 1_100)
+        return (stub.admissions - before, atLeave, rig.radio.neededCount, scanStarts(rig))
+    }
+
+    @Test func aLeaveLandingAtAnyAdmissionOfAReturnStartsNothingMoreAndTheReturnThatStandsStartsOnce() throws {
+        let admissions = returnWithALeave(at: nil).admissions
+        // The return asks before the return itself, before the scan it resumes, and before the need it passes on.
+        #expect(admissions >= 3)
+        for leaveAt in 1...admissions {
+            let stub = SubmittedFrontStub()
+            let rig = BridgeRig(radioPower: .unknown, radioOnNeed: .on, gated: true, whileFront: { stub.whileFront($0) })
+            let gate = try #require(rig.gate)
+            gate.update(front: false)
+            rig.scan(true)
+            rig.advance(milliseconds: 5_000)
+            var atLeave: (needs: Int, starts: Int)?
+            stub.leaveAtAdmission = stub.admissions + leaveAt
+            stub.atLeave = { atLeave = (rig.radio.neededCount, scanStarts(rig)) }
+            gate.update(front: true)
+            rig.settle()
+            let landed = try #require(atLeave, "the leave landed at admission \(leaveAt)")
+            // Nothing is started once the leave was submitted, wherever it landed.
+            #expect(rig.radio.neededCount == landed.needs, "at admission \(leaveAt)")
+            #expect(scanStarts(rig) == landed.starts, "at admission \(leaveAt)")
+            // The leave is served, and a return that stands passes the need on once and starts the scan.
+            gate.update(front: false)
+            rig.settle()
+            rig.advance(milliseconds: 1_100)
+            stub.front = true
+            stub.leaveAtAdmission = nil
+            gate.update(front: true)
+            rig.settle()
+            #expect(rig.radio.neededCount == 1, "at admission \(leaveAt)")
+            #expect(scanStarts(rig) == landed.starts + 1, "at admission \(leaveAt)")
+        }
+    }
+
+    @Test func aNeedTheBridgeSaysAfterALeaveWasSubmittedWaitsForTheReturnThatStands() {
+        let stub = SubmittedFrontStub()
+        let rig = BridgeRig(radioPower: .unknown, radioOnNeed: .on, gated: true, whileFront: { stub.whileFront($0) })
+        let gate = rig.gate!
+        // In front by the gate's own state, away by the owner's latest: the leave is submitted and not yet served.
+        stub.front = false
+        rig.scan(true)
+        rig.advance(milliseconds: 5_000)
+        #expect(rig.radio.neededCount == 0)
+        #expect(scanStarts(rig) == 0)
+        gate.update(front: false)
+        rig.settle()
+        stub.front = true
+        gate.update(front: true)
+        rig.settle()
+        #expect(rig.radio.neededCount == 1)
+        #expect(scanStarts(rig) == 1)
+    }
+
+    @Test func aReturnWithNoLeaveAsksForTheRadioOnceAndStartsTheScanOnce() {
+        let result = returnWithALeave(at: nil)
+        #expect(result.atLeave == nil)
+        #expect(result.needs == 1)
+        #expect(result.starts == 1)
+    }
+
     // MARK: Scan starts
 
     @Test func frontAndAwayToggledTwentyTimesInASecondMakeAtMostTwoScanStartsASecond() throws {
