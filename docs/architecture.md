@@ -383,7 +383,8 @@ says why; it never fails. Andarium states the engine of every start to the
 runtime in `use_jit` (the JIT or the gadgets, runtime API 51), so `KERNARIUM_EXECUTION_ENGINE`
 never selects the engine of one of its starts. Andarium asks for the preparation through
 runtime API 30 (`prepare_jit`, `use_jit`) as soon as a debugger is attached
-(when it opens, when it becomes active with Home showing, and at a start),
+(when it opens, when it becomes active with Home showing, at a start, and every
+half second for at most 90 seconds after Home's "Turn on JIT" opened StikDebug),
 because StikDebug spins until it is served and is ended by the system within a
 minute; there is no switch, and the status Home shows is read from the process.
 The region then sits wired until the process ends, and a run that does not use

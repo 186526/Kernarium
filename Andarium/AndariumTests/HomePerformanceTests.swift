@@ -187,4 +187,81 @@ struct HomePerformanceTests {
         #expect(!on.accessibilityTraits.contains(.link))
         #expect((on.accessibilityHint ?? "").isEmpty)
     }
+
+    /// StikDebug as the system would answer for it: installed, and nothing is
+    /// opened.
+    private var stikDebugInstalled: StikDebugLink {
+        StikDebugLink(canOpen: { true }, open: { _ in true }, bundleIdentifier: { "com.example.app" }, processIdentifier: { 1 })
+    }
+
+    /// The row where StikDebug can be opened: "Turn on JIT" under the status,
+    /// as one button, beside the status as it was; the waiting words with no
+    /// control while a call waits; and the timeout's sentence with the control
+    /// again. Where StikDebug cannot be opened the row is as it was.
+    @Test func whereStikDebugCanBeOpenedTheRowOffersTurnOnJitAndShowsTheWaitAndTheTimeout() async throws {
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        let control = JitStatusLook.turnOn
+        let section = HomePerformanceSection()
+
+        // No StikDebug: the row alone.
+        let plain = self.model(highRefresh: false, jit: true)
+        let without = try await labels(of: section, model: plain, expecting: jitOffLabel, in: lease)
+        #expect(!without.contains(control), "a control without StikDebug: \(without)")
+
+        // StikDebug: the status, and the control as a button.
+        let model = self.model(highRefresh: false, jit: true)
+        model.stikDebug = stikDebugInstalled
+        let controller = UIHostingController(rootView: section.environment(model).frame(width: 390))
+        lease.window.rootViewController = controller
+        func node(_ label: String) async throws -> NSObject {
+            var found: NSObject?
+            let deadline = ContinuousClock.now + .seconds(10)
+            repeat {
+                controller.view.setNeedsLayout()
+                controller.view.layoutIfNeeded()
+                found = nodes(in: controller.view).first { $0.accessibilityLabel == label }
+                if found == nil { try await Task.sleep(for: .milliseconds(50)) }
+            } while found == nil && ContinuousClock.now < deadline
+            return try #require(found, "no \(label): \(nodes(in: controller.view).compactMap(\.accessibilityLabel))")
+        }
+        func labelsNow() -> [String] {
+            controller.view.setNeedsLayout()
+            controller.view.layoutIfNeeded()
+            return nodes(in: controller.view).compactMap(\.accessibilityLabel)
+        }
+        let button = try await node(control)
+        #expect(button.accessibilityTraits.contains(.button))
+        #expect(labelsNow().contains(jitOffLabel), "the status is gone: \(labelsNow())")
+
+        // Waiting: the words, no control, and nothing to follow to the wiki.
+        let waitingLabel = JitStatus.State.waiting.look.spoken
+        model.jit.call = .waiting(until: .greatestFiniteMagnitude)
+        let waiting = try await node(waitingLabel)
+        #expect(!waiting.accessibilityTraits.contains(.link))
+        let whileWaiting = labelsNow()
+        #expect(!whileWaiting.contains(control), "a control while waiting: \(whileWaiting)")
+        #expect(!whileWaiting.contains(jitOffLabel), "the off row while waiting: \(whileWaiting)")
+
+        // Timed out: the sentence under JIT is off, and the control again.
+        let timeoutLabel = JitStatus.State.timedOut.look.spoken
+        #expect(timeoutLabel == "JIT is off, StikDebug did not respond. Try again.")
+        model.jit.call = .timedOut
+        let timedOut = try await node(timeoutLabel)
+        #expect(!timedOut.accessibilityTraits.contains(.link))
+        _ = try await node(control)
+        #expect(!labelsNow().contains(waitingLabel))
+    }
+
+    /// The control is offered on Home only: a guest that runs or boots has
+    /// none, whatever the status says.
+    @Test func theControlIsNotInTheRowWhileAGuestRuns() async throws {
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        let model = model(highRefresh: false, jit: true)
+        model.stikDebug = stikDebugInstalled
+        model.phase = .running(.normal)
+        let all = try await labels(of: HomePerformanceSection(), model: model, expecting: jitOffLabel, in: lease)
+        #expect(!all.contains(JitStatusLook.turnOn), "\(all)")
+    }
 }

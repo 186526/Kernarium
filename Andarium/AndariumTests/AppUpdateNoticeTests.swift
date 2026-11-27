@@ -492,11 +492,12 @@ struct AppUpdateNoticeTests {
     /// `FollowXRowTests` is with its handle; a build without them has no keys
     /// and this test has nothing to read.
     @Test(.enabled(if: Bundle.main.object(forInfoDictionaryKey: UpdateConfiguration.hostKey) != nil))
-    func theBuildNamesTheArrangedAddressAndTheOriginalIdentifierAndAsksAboutBothTools() throws {
+    func theBuildNamesTheArrangedAddressAndTheOriginalIdentifierAndAsksAboutTheToolsItOffers() throws {
         let info = try #require(Bundle.main.infoDictionary)
         let configuration = try #require(UpdateConfiguration(info: info), "UPDATE_SOURCE_PATH=/source.json is not on the line")
         #expect(configuration.address.absoluteString == "https://example.com/source.json")
         #expect(info[UpdateConfiguration.appIdentifierKey] as? String == info["CFBundleIdentifier"] as? String)
-        #expect((info["LSApplicationQueriesSchemes"] as? [String])?.sorted() == ["altstore", "sidestore"])
+        // The two tools the notice offers, and StikDebug for Home's JIT control.
+        #expect((info["LSApplicationQueriesSchemes"] as? [String])?.sorted() == ["altstore", "sidestore", "stikdebug"])
     }
 }

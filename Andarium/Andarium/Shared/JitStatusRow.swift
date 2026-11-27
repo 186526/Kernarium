@@ -3,9 +3,10 @@
 import SwiftUI
 
 // Home's JIT status, the row of the Performance section where the JIT switch
-// was. This file is self-contained: it needs only HomeGroup and
+// was. This file is self-contained: it needs only HomeGroup, RowDivider and
 // InfoSheet.projectURL, and the words in the `JIT` table. `JitStatus.State`
-// maps to one `JitStatusLook` (`JitStatus.look`).
+// maps to one `JitStatusLook` (`JitStatus.look`); the control that calls
+// StikDebug is a second row of the group, beside the look and not part of it.
 
 /// One state of Home's JIT status: everything the row draws.
 struct JitStatusLook: Equatable, Sendable {
@@ -77,6 +78,27 @@ extension JitStatusLook {
             localized: "Close Andarium, then open it from StikDebug with the universal script.", table: "JIT",
             comment: "Under JIT is off on Home: a debugger was attached but JIT could not be prepared. StikDebug is another project's name, and \"universal script\" is the name StikDebug gives its script: keep both in English in every language."),
         opensGuide: true)
+
+    /// Home called StikDebug and waits for it to attach and serve; the app
+    /// comes back to the front by itself.
+    static let waiting = JitStatusLook(
+        symbol: "bolt.fill", tone: .working,
+        title: String(
+            localized: "Waiting for StikDebug", table: "JIT",
+            comment: "Home's JIT status after the person tapped Turn on JIT, while StikDebug is opened and attaches. StikDebug is another project's name and stays as it is."))
+
+    /// The call got no debugger in 90 seconds, or StikDebug could not be
+    /// opened: JIT is off, and the control is offered again beneath.
+    static let timedOut = JitStatusLook(
+        symbol: "exclamationmark.triangle.fill", tone: .attention, title: offTitle,
+        step: String(
+            localized: "StikDebug did not respond. Try again.", table: "JIT",
+            comment: "Under JIT is off on Home, after Turn on JIT got no answer from StikDebug in time or StikDebug could not be opened. StikDebug is another project's name and stays as it is."))
+
+    /// The control under the status where Home offers the call.
+    static let turnOn = String(
+        localized: "Turn on JIT", table: "JIT",
+        comment: "The button under JIT is off on Home that opens StikDebug, which then turns JIT on for Andarium. JIT and StikDebug are names and stay as they are.")
 
     /// The JIT page of the project's wiki, opened as the sideloading page is.
     static let guidePage = "wiki/JIT"
@@ -175,22 +197,52 @@ struct JitStatusRow: View {
         .frame(minHeight: 54)
         .contentShape(.rect)
     }
+}
 
-    /// A list cell's press: the row darkens while it is held.
-    private struct PressedRowStyle: ButtonStyle {
-        func makeBody(configuration: Configuration) -> some View {
-            configuration.label
-                .background(configuration.isPressed ? Color(.systemFill) : .clear, in: .rect(cornerRadius: 26))
+/// A list cell's press: the row darkens while it is held.
+private struct PressedRowStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .background(configuration.isPressed ? Color(.systemFill) : .clear, in: .rect(cornerRadius: 26))
+    }
+}
+
+/// The control under the status where Home offers the call: one action row
+/// whose words start where the title's do.
+struct JitTurnOnRow: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Text(JitStatusLook.turnOn)
+                .foregroundStyle(Color.accentColor)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.leading, 42)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .frame(minHeight: 48)
+                .contentShape(.rect)
         }
+        .buttonStyle(PressedRowStyle())
+        .accessibilityIdentifier("home-jit-turn-on")
     }
 }
 
 /// The JIT group of Home's Performance section: the row in its own panel,
-/// with nothing beneath it.
+/// with nothing beneath it but the control where Home offers one (`turnOn`).
 struct JitStatusGroup: View {
     let look: JitStatusLook
+    /// What "Turn on JIT" does; nil where Home offers no control.
+    var turnOn: (() -> Void)?
 
     var body: some View {
-        HomeGroup { JitStatusRow(look: look) } footer: { EmptyView() }
+        HomeGroup {
+            JitStatusRow(look: look)
+            if let turnOn {
+                RowDivider()
+                JitTurnOnRow(action: turnOn)
+            }
+        } footer: { EmptyView() }
     }
 }
