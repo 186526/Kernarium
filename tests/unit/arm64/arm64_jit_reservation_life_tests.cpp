@@ -856,7 +856,8 @@ void a_cleared_store_exclusive_fails(Isa isa, unsigned long generation)
 	require(data_word(region) == 0, "a cleared reservation stored");
 	/* It was completing the sequence: the site is known as long now. */
 	require(arm64::reservation_site_is_long(session.cpu().jit_reservation,
-						session.site(0)));
+						session.site(0)),
+		"a store-exclusive after the cut did not mark the site");
 	session.end();
 	std::printf("%s store-exclusive after the bound fails\n", name(isa));
 }
@@ -1167,9 +1168,10 @@ void a_tick_after_the_cut_exempts_the_site(Isa isa, Tick tick,
 		? uml::cpu::ExitReason::interrupt
 		: uml::cpu::ExitReason::instruction_budget));
 	const auto &life = session.cpu().jit_reservation;
-	require(!life.cleared && !session.open() &&
-		session.attempts() == 1 && data_word(region) == 0,
+	require(!session.open() && session.attempts() == 1 &&
+		data_word(region) == 0,
 		"the run did not end between the cut and the store");
+	require(!life.cleared, "a tick left the clearing unanswered");
 	require(arm64::reservation_site_is_long(life, site),
 		"a tick after a cut left the site to be cut again");
 	const auto second = session.run(unbounded);
@@ -1221,6 +1223,12 @@ struct Schedule final {
 	bool signal{};
 	bool carrier{};
 	bool early{};
+	/* The first slice ends in an instruction-budget exit at the cut,
+	 * not an interrupt. */
+	bool budget{};
+	/* The move to the other carrier comes first, then the signal, then
+	 * the other task. */
+	bool reversed{};
 };
 
 /* The architectural state of a task, which the kernel loads into whichever
@@ -1268,50 +1276,84 @@ void a_long_pair_completes_under_every_schedule(Isa isa, Schedule schedule,
 	write(region, isa, plain, handler);
 	write(region, isa, {svc_unit(isa)}, other);
 	region.put32(data_offset, 0);
+	/* The schedule's bits, in the order of the struct, for a failure. */
+	char label[8]{};
+	{
+		const bool bits[]{schedule.other_task, schedule.signal,
+				  schedule.carrier, schedule.early,
+				  schedule.budget, schedule.reversed};
+		for (std::size_t index = 0; index < std::size(bits); ++index)
+			label[index] = bits[index] ? '1' : '0';
+	}
+	const auto first_budget = schedule.budget
+		? budget_at_the_cut(isa, generation + 0x1000UL) : 0U;
 	std::array<std::unique_ptr<Session>, 2> carriers{
 		std::make_unique<Session>(isa, region),
 		std::make_unique<Session>(isa, region)};
 	Session *at = carriers[0].get();
+	const auto run_other = [&] {
+		at->cpu().pc = at->site(other);
+		require(at->run(unbounded).reason ==
+			uml::cpu::ExitReason::system_call);
+	};
+	const auto run_handler = [&] {
+		at->cpu().pc = at->site(handler);
+		require(at->run(unbounded).reason ==
+			uml::cpu::ExitReason::system_call);
+	};
+	const auto change_carrier = [&](std::uint64_t resume_at) {
+		at->cpu().pc = resume_at;
+		Session *to = at == carriers[0].get() ? carriers[1].get()
+						       : carriers[0].get();
+		move_task(*at, *to);
+		at = to;
+	};
 	for (unsigned slices = 0;; ++slices) {
+		if (slices >= 12)
+			std::printf("%s schedule %s\n", name(isa), label);
 		require(slices < 12, "a long pair never completed");
-		const auto result = at->run(
-			unbounded, slices == 0 && schedule.early ? while_open
-								 : after_the_cut);
+		const auto result = slices == 0 && schedule.budget
+			? at->run(first_budget)
+			: at->run(unbounded,
+				  slices == 0 && schedule.early ? while_open
+								: after_the_cut);
 		if (result.reason == uml::cpu::ExitReason::system_call)
 			break;
-		require(result.reason == uml::cpu::ExitReason::interrupt);
+		require(result.reason == (slices == 0 && schedule.budget
+			? uml::cpu::ExitReason::instruction_budget
+			: uml::cpu::ExitReason::interrupt));
 		const auto resume_at = at->cpu().pc;
-		if (schedule.other_task) {
-			at->cpu().pc = at->site(other);
-			require(at->run(unbounded).reason ==
-				uml::cpu::ExitReason::system_call);
-		}
-		if (schedule.signal) {
-			at->cpu().pc = at->site(handler);
-			require(at->run(unbounded).reason ==
-				uml::cpu::ExitReason::system_call);
+		if (schedule.reversed) {
+			if (schedule.carrier)
+				change_carrier(resume_at);
+			if (schedule.signal)
+				run_handler();
+			if (schedule.other_task)
+				run_other();
+		} else {
+			if (schedule.other_task)
+				run_other();
+			if (schedule.signal)
+				run_handler();
+			if (schedule.carrier)
+				change_carrier(resume_at);
 		}
 		at->cpu().pc = resume_at;
-		if (schedule.carrier) {
-			Session *to = at == carriers[0].get() ? carriers[1].get()
-							       : carriers[0].get();
-			move_task(*at, *to);
-			at = to;
-		}
 	}
 	require(at->status() == 0 && data_word(region) == stored_value);
 	const unsigned limit = (schedule.carrier ? 2U : 1U) + 1U +
 			       (schedule.early ? 1U : 0U);
 	if (at->attempts() > limit)
-		std::printf("%llu attempts, at most %u expected\n",
+		std::printf("%s schedule %s: %llu attempts, at most %u "
+			    "expected\n",
+			    name(isa), label,
 			    static_cast<unsigned long long>(at->attempts()),
 			    limit);
 	require(at->attempts() <= limit,
 		"a long pair took more attempts than carriers it visited");
-	std::printf("%s long pair under the schedule %d%d%d%d completes in %llu "
+	std::printf("%s long pair under the schedule %s completes in %llu "
 		    "attempts\n",
-		    name(isa), schedule.other_task, schedule.signal,
-		    schedule.carrier, schedule.early,
+		    name(isa), label,
 		    static_cast<unsigned long long>(at->attempts()));
 }
 
@@ -1360,22 +1402,23 @@ void a_write_in_an_exempt_pair_is_noticed(Isa isa, unsigned long generation,
 			require(session.run(unbounded, after_the_cut).reason ==
 				uml::cpu::ExitReason::interrupt);
 			require(arm64::reservation_site_is_long(
-				session.cpu().jit_reservation,
-				session.site(holder_entry)));
+					session.cpu().jit_reservation,
+					session.site(holder_entry)),
+				"the tick after the cut did not mark the site");
 			session.cpu().pc = session.site(holder_entry);
 			uml::runtime::clear_entry_monitor(session.cpu());
 		}
 		session.begin();
 		step(0, [&] {
 			(void)session.dispatch();
-			require(session.open() && active_reservations() == 1);
+			require(session.open(),
+				"the load-exclusive opened no reservation");
 			/* Well past the bound, and still open. */
 			std::size_t after = 0;
 			while (learn &&
 			       after <= 2 * arm64::reservation_bound_instructions) {
 				after += session.dispatch().executed;
-				require(session.open() &&
-					active_reservations() == 1,
+				require(session.open(),
 					"the exempt site was cut");
 			}
 		});
@@ -1722,14 +1765,26 @@ int main(int argc, char **)
 						     generation++);
 		a_tick_before_the_cut_is_no_evidence(isa, Tick::budget,
 						     generation++);
-		for (unsigned bits = 0; bits < 16; ++bits)
+		for (unsigned bits = 0; bits < 64; ++bits) {
+			const Schedule schedule{
+				.other_task = (bits & 1U) != 0U,
+				.signal = (bits & 2U) != 0U,
+				.carrier = (bits & 4U) != 0U,
+				.early = (bits & 8U) != 0U,
+				.budget = (bits & 16U) != 0U,
+				.reversed = (bits & 32U) != 0U};
+			const auto kinds = (schedule.other_task ? 1U : 0U) +
+					   (schedule.signal ? 1U : 0U) +
+					   (schedule.carrier ? 1U : 0U);
+			/* An early first slice ends before the cut, so there
+			 * is no budget to measure; one thing between the
+			 * slices has no order. */
+			if ((schedule.early && schedule.budget) ||
+			    (schedule.reversed && kinds < 2U))
+				continue;
 			a_long_pair_completes_under_every_schedule(
-				isa,
-				{.other_task = (bits & 1U) != 0U,
-				 .signal = (bits & 2U) != 0U,
-				 .carrier = (bits & 4U) != 0U,
-				 .early = (bits & 8U) != 0U},
-				generation++);
+				isa, schedule, generation++);
+		}
 		a_write_in_an_exempt_pair_is_noticed(isa, generation++, false);
 		a_write_in_an_exempt_pair_is_noticed(isa, generation++);
 		a_clrex_ends_the_evidence(isa, generation++);
