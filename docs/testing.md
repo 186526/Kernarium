@@ -402,7 +402,9 @@ discovery stands: `BluetoothRadioAttributionTests`,
 `BluetoothRadioAttributesTests`, `BluetoothRadioDeliveryTests`: what the radio says
 and when, one item at a time from a posted pass; the peripherals it keeps and the
 late answer of an abandoned discovery call: `BluetoothPeripheralTableTests`,
-`BluetoothDiscoveryLedgerTests`), the away rule and the gate
+`BluetoothDiscoveryLedgerTests`; which object's callback a connection belongs to:
+`BluetoothRadioCallbackTests`; what the guest sees around a link's end, at every
+position of the radio's passes: `BluetoothRadioBoundaryTests`), the away rule and the gate
 (`BluetoothSessionPolicyTests`), the controller's identity, whether the start
 used its files, and the start rule (`BluetoothControllerIdentityTests`), the session's connect loop, backoff, away
 rule, third-violation stop and snapshot over a socketpair guest and a scripted
