@@ -219,4 +219,33 @@ struct BluetoothRadioDeliveryTests {
         #expect(BridgeRig.disconnections(events).map(\.0) == handles)
         #expect(rig.bridge.counters.radioStale == 0)
     }
+
+    @Test func aRefusalMadeBehindALinksDisconnectionIsNotAStaleEventAtTheBridge() {
+        let rig = AttributionRig()
+        let key = BridgeRig.key(4)
+        guard let handle = rig.connect(key) else {
+            Issue.record("the link was not made")
+            return
+        }
+        // The loss waits to be said; the guest's read, made before the bridge heard of it, is refused by the radio.
+        rig.radio.didDisconnect(key, .connectionTimeout)
+        rig.radio.read(key, AttributeID(raw: 1))
+        rig.settle()
+        #expect(rig.bridge.counters.radioStale == 0)
+        #expect(BridgeRig.disconnections(rig.takeEvents()).map(\.0) == [handle])
+    }
+
+    @Test func aRefusalMadeAfterThePowerLeftIsNotAStaleEventAtTheBridgeEither() {
+        let rig = AttributionRig()
+        let key = BridgeRig.key(5)
+        guard let handle = rig.connect(key) else {
+            Issue.record("the link was not made")
+            return
+        }
+        rig.radio.powerOff()
+        rig.radio.read(key, AttributeID(raw: 1))
+        rig.settle()
+        #expect(rig.bridge.counters.radioStale == 0)
+        #expect(BridgeRig.disconnections(rig.takeEvents()).map(\.0) == [handle])
+    }
 }

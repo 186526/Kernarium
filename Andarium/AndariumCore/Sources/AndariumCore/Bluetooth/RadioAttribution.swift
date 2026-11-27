@@ -193,6 +193,9 @@ public struct RadioAttribution {
     /// An event of the radio's own (not a decision of this type) that waits in order with the reports. The power and
     /// an advertisement are not a link's; the rest are, and are withdrawn with the link.
     public mutating func post(_ event: RadioEvent) {
+        // An event of a link is about nothing once the link is over: the power has left `on`, or the disconnection that
+        // ends it waits to be said (the bridge ends the link with that item, and one behind it would count as stale).
+        if let peer = event.linkPeer, !on || disconnectionWaits(peer) { return }
         outgoing.append(.event(event))
     }
 
