@@ -218,9 +218,28 @@ struct Target final {
 /* What rewritten code asks the host for, and the libraries it may branch to
  * without leaving: the instances of the entered address space. The first
  * four members are called by the generated refill, lookup, MOPS and
- * page-crossing thunks (tools/aot/rewrite.py: XTAB_*). */
+ * page-crossing thunks (tools/aot/rewrite.py: XTAB_*); `count` and
+ * `entries` follow, and everything after `entries` is the host's alone.
+ *
+ * One table belongs to one binder and so to one executor thread: that thread
+ * rebuilds it (Binder::cross) and the rewritten code it runs reads it, never
+ * at the same time and never from another thread. */
 struct CrossTable final {
-	static constexpr std::size_t capacity = 64;
+	/* The instances of one address space the table holds; one more is left
+	 * to the engine. The hint names an entry in a byte. */
+	static constexpr std::size_t capacity = 128;
+	static_assert(capacity < 255);
+	/* A lookup's guess is kept per 2^hint_shift bytes of address, folded to
+	 * 2^hint_bits slots. */
+	static constexpr unsigned hint_shift = 18;
+	static constexpr unsigned hint_bits = 9;
+	static constexpr std::size_t hint_slots = std::size_t{1} << hint_bits;
+	[[nodiscard]] static constexpr std::size_t hint_slot(
+		std::uint64_t address) noexcept
+	{
+		return static_cast<std::size_t>((address >> hint_shift) ^
+			(address >> (hint_shift + hint_bits))) & (hint_slots - 1);
+	}
 	using Entry = CrossEntry;
 	/* Fill the TLB entry of an access: `address` is the address the probe
 	 * formed (the last byte of an access of more than one byte) and `code`
@@ -252,7 +271,43 @@ struct CrossTable final {
 		std::uint64_t *extra) noexcept;
 	std::uint64_t count{};
 	std::array<Entry, capacity> entries{};
+
+	/* The host's lookup of the entry that holds `address`. Both answer the
+	 * first entry of the table whose [low, high) holds it, or null. */
+	[[nodiscard]] const Entry *find(std::uint64_t address) const noexcept;
+	/* The scan over every entry in order: what find() must equal, and what
+	 * it does for a table it cannot index. */
+	[[nodiscard]] const Entry *find_by_scan(
+		std::uint64_t address) const noexcept;
+	/* Make `entries`[0, `count`), written in any order, the table: sort them
+	 * by their low addresses and decide whether find() may index them. Call
+	 * after every change to them. */
+	void seal() noexcept;
+
+	/* Set by seal(): the entries are not empty and none overlaps the next,
+	 * so at most one holds any address (the first one then is that one) and
+	 * the nearest entry at or below an address is the only one that can. */
+	bool indexed{};
+	/* A guess for each slot of the address: the entry that last held an
+	 * address of it. Only a guess: find() uses one only when it is below
+	 * `count` and its entry holds the address, so that what an older table
+	 * left in a slot cannot change an answer, and it learns a slot only
+	 * from the answer of the search that found it. */
+	mutable std::array<std::uint8_t, hint_slots> hint{};
 };
+static_assert(std::is_standard_layout_v<CrossTable>);
+/* The generated thunks read the first four members, and the entry the host
+ * answers with, by these offsets (tools/aot/rewrite.py). */
+static_assert(offsetof(CrossTable, refill) == 0 &&
+	offsetof(CrossTable, lookup) == 8 && offsetof(CrossTable, mops) == 16 &&
+	offsetof(CrossTable, cross) == 24);
+
+/* Rewritten code branches to an address outside its own library: the native
+ * code of the verified instance that holds it and that instance's entry, or
+ * none. The routine the table's `lookup` calls, and the plain scan it must
+ * equal. */
+[[nodiscard]] Target lookup_by_scan(const CrossTable *table,
+	std::uint64_t address) noexcept;
 
 /* The libraries an address space has mapped, identified by the digest of
  * their code pages. Each text page is hashed (SHA-256) and the hash compared

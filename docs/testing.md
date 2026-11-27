@@ -1204,7 +1204,12 @@ blocker in every one of them.
   `arm64-aot-binder-ring` holds the page states of a binder to its ring at
   three capacities, the instances a wrapping ring retires with the page slots
   and cross entries that named them, and the bytes its tables map to the
-  charge a JIT run's budget pays; `arm64-jit-cache-geometry` holds that charge
+  charge a JIT run's budget pays; `arm64-aot-cross-table` holds the cross
+  table's lookup to the scan over its entries (every edge of every entry and
+  random addresses, tables of 1 to 129 instances, overlapping and empty
+  entries, a table rebuilt over the guesses of an older one, and in a
+  diagnostics tree the hit and miss counters), the capacity to 128, and the
+  table's offsets and size to what `tools/aot/rewrite.py` reads; `arm64-jit-cache-geometry` holds that charge
   to its formula and to the budget that funds it (the 64-vCPU default guest is
   the JIT's alone), and `runtime-unfunded-budget-refuses-aot-on`,
   `runtime-unfunded-budget-is-jit-alone` and
