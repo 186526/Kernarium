@@ -51,7 +51,9 @@ Presentation:
   host work, a held command and a retirement start over at 100 us, a later tick
   coming forward to that and an earlier one staying. Before the device runs a
   command it looks at the held fences if 100 us have passed since the last
-  look, so a fence that is ready is answered ahead of a long command. One poll
+  look, so a fence that is ready is answered ahead of a long command, unless
+  the guest's interrupt descriptor would make the notification wait: the
+  answer then goes out after the command, as any completion does. One poll
   serves every Virgl context; each Venus context is polled itself.
 - AppKit and UIKit share the Metal presentation layer. A Virgl scanout reaches
   the native display as the Metal texture Zink exported, when that texture
