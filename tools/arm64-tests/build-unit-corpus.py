@@ -1624,6 +1624,8 @@ def metadata(corpus: Corpus, pack: bytes) -> dict[str, bytes]:
            if "control_target" in corpus.meta else {}),
         **({"exclusive_mismatch": corpus.meta["exclusive_mismatch"]}
            if "exclusive_mismatch" in corpus.meta else {}),
+        **({"exclusive_lifetime": corpus.meta["exclusive_lifetime"]}
+           if "exclusive_lifetime" in corpus.meta else {}),
         **({"retired_16k": corpus.meta["retired_16k"]}
            if "retired_16k" in corpus.meta else {}),
         **({"invalid_encoding": corpus.meta["invalid_encoding"]}
@@ -1832,6 +1834,13 @@ def check(options: argparse.Namespace) -> int:
             (REPOSITORY / mismatch["script"]).read_bytes()) != \
             mismatch["sha256"]:
         stale.append(mismatch["script"] + " (not the compare-retry "
+                     "exclusive records' script)")
+    # And the long-reservation exclusive records.
+    lifetime = corpus.meta.get("exclusive_lifetime")
+    if lifetime is not None and sha256(
+            (REPOSITORY / lifetime["script"]).read_bytes()) != \
+            lifetime["sha256"]:
+        stale.append(lifetime["script"] + " (not the long-reservation "
                      "exclusive records' script)")
     if stale:
         fail("stale corpus files: " + ", ".join(stale))

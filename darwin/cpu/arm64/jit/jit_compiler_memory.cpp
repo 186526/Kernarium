@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "jit_compiler.hpp"
+#include "jit_reservation_life.hpp"
 
 #include "cpu/arm64/detail/sm0_vector_length.hpp"
 
@@ -153,11 +154,14 @@ void JitCompiler::emit_misalignment_check(unsigned address, std::size_t alignmen
  * ordinary store of the guest's own leaves it standing (see the monitor
  * contract in docs/architecture.md); reservation versions fail a
  * store-exclusive that a store to the reserved granule has beaten. The key
- * goes with the size: a monitor with no size holds no key.
+ * goes with the size: a monitor with no size holds no key. The evidence of
+ * a cut of the reservation bound goes with it: a pair that ended here is not
+ * the one the cut ended (jit_reservation_life.hpp).
  */
 void JitCompiler::clear_local_exclusive_monitor() {
     emitter_.store_b(31, 15, offsetof(CpuState, exclusive_size));
     emitter_.store_x(31, 15, offsetof(CpuState, exclusive_key));
+    emitter_.store_b(31, 15, reservation_cleared_offset);
   }
 
 [[nodiscard]] JitCompiler::Action JitCompiler::emit_exclusive_memory(std::uint32_t instruction,
