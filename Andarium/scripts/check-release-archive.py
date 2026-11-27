@@ -219,6 +219,14 @@ LC_SYMTAB = 0x2
 LOAD_DYLIB_COMMANDS = {0xC, 0x80000018, 0x8000001F, 0x80000023, 0x20}
 N_STAB = 0xE0
 N_OSO = 0x66
+# The header flag of an image linked in the two-level namespace, in which every
+# import names the library that exports it, and the library ordinal an
+# undefined symbol of such an image carries (the high byte of n_desc) for an
+# import dyld looks up in every loaded image.
+MH_TWOLEVEL = 0x80
+N_TYPE = 0x0E
+N_UNDF = 0x0
+DYNAMIC_LOOKUP_ORDINAL = 0xFE
 # The stabs whose strings name a function or a variable: the linker shares the
 # string with the symbol of the same name, so it is evidence of what is linked
 # and no part of a debug map's paths.
@@ -525,6 +533,40 @@ def loaded_libraries(data: bytes, base: int) -> list[str]:
     return names
 
 
+def flat_namespace_binds(path: Path) -> list[str]:
+    """How one Mach-O file binds imports by search: the file is linked in the
+    flat namespace (no MH_TWOLEVEL), or it has undefined symbols that dyld
+    looks up in every loaded image (library ordinal 0xFE), the first of which
+    is named. Either makes dyld search the export table of every loaded image
+    for each import when the file loads, which costs a start of the
+    application hundreds of milliseconds for a few thousand of them; an
+    embedded framework built before the imports were bound to their libraries
+    does it."""
+    code = host_code(path)
+    if code is None:
+        return []
+    data, base = code
+    if not struct.unpack_from("<I", data, base + 24)[0] & MH_TWOLEVEL:
+        return ["is linked in the flat namespace (no MH_TWOLEVEL), so dyld searches every loaded image for each import"]
+    table = symbol_table(data, base)
+    if table is None:
+        return []
+    offset, symbols, strings, size = table
+    count = 0
+    first = None
+    for entry in range(symbols):
+        string, kind, _section, description = struct.unpack_from("<IBBH", data, offset + 16 * entry)
+        if kind & N_STAB or kind & N_TYPE != N_UNDF or description >> 8 != DYNAMIC_LOOKUP_ORDINAL:
+            continue
+        count += 1
+        if first is None:
+            end = data.find(b"\0", strings + string, strings + size) if 0 <= string < size else -1
+            first = data[strings + string:end].decode("utf-8", "replace") if end > 0 else f"<string {string}>"
+    if not count:
+        return []
+    return [f"binds {count} imports by dynamic lookup, first: {first}, so dyld searches every loaded image for each"]
+
+
 def is_test_library(install_name: str) -> bool:
     """Whether a library is one that only tests load: by a component of its
     install name, or by the developer directory it is loaded from."""
@@ -643,6 +685,7 @@ def main() -> int:
             problems.extend(f"{name}: {link}" for link in test_support_links(binary))
             problems.extend(f"{name}: {setting}" for setting in simulator_only_settings(binary))
             problems.extend(f"{name}: {link}" for link in bluetooth_links(binary))
+            problems.extend(f"{name}: {bind}" for bind in flat_namespace_binds(binary))
         except UnsupportedContainer as error:
             problems.append(f"{name}: is {error}, which this check does not read")
         except (OSError, struct.error) as error:
@@ -651,6 +694,7 @@ def main() -> int:
     for binary in sorted(app.glob("*.dylib")):
         try:
             problems.extend(f"{binary.name}: {link}" for link in bluetooth_links(binary))
+            problems.extend(f"{binary.name}: {bind}" for bind in flat_namespace_binds(binary))
         except (OSError, struct.error, UnsupportedContainer) as error:
             problems.append(f"{binary.name}: cannot be read ({getattr(error, 'strerror', None) or error})")
     problems.extend(
