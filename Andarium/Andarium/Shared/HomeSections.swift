@@ -92,7 +92,7 @@ struct SectionNote: View {
 
 /// One row of a section: the icon tile, the title (and a line under it) and
 /// the control on the right. VoiceOver reads the row as its control, which
-/// carries the title as its label, followed by the line under it.
+/// carries the title as its label, preceded by the line under it: "note, title".
 struct OptionRow<Control: View>: View {
     let title: String
     /// The tile's glyph: an SF Symbol, unless `asset` names an image.
@@ -156,6 +156,33 @@ struct OptionRow<Control: View>: View {
         .padding(.vertical, detail == nil ? 0 : 6)
         .frame(minHeight: 54)
         .accessibilityElement(children: .combine)
+        .modifier(SpokenTitleAfterNote(title: title, note: detailAction == nil ? detail : nil))
+    }
+}
+
+/// iOS 27 reads a row that has a note as "note, title", the title being the
+/// control's own label. iOS 26 reads it as the note alone and keeps the title
+/// only as a custom action, so there the label says what iOS 27 says: the note,
+/// the joint SwiftUI puts between two labels (an ideographic comma in Japanese
+/// and Chinese) and the title. A note that is a button takes the row's node on
+/// both versions and stays as it is, as does a row without a note, which iOS 26
+/// reads as its title.
+private struct SpokenTitleAfterNote: ViewModifier {
+    let title: String
+    let note: String?
+    @Environment(\.locale) private var locale
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if #available(iOS 27, *) {
+            content
+        } else if let note {
+            let joint = ["ja", "zh"].contains(locale.language.languageCode?.identifier) ? "\u{3001}" : ", "
+            // A String, so that no catalog key is extracted from it.
+            let spoken: String = "\(note)\(joint)\(title)"
+            content.accessibilityLabel(spoken)
+        } else {
+            content
+        }
     }
 }
 

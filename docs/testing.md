@@ -565,8 +565,9 @@ show each state of the row and its alerts, and the accessibility audit covers th
 `home-bluetooth-*` screens. `BluetoothMarkTests` draws the row's tile and
 finds the mark in it, and `SymbolNamesTests` (`andarium-core`) reads the
 sources and finds no Bluetooth SF Symbol named. `OptionRowNoteTests` holds that a row's note is
-never cut to two lines, and `LineBreaksTests` reads the String Catalogs, so a
-quoted name longer than the rule keeps together fails there.
+never cut to two lines, `OptionRowAccessibilityTests` that a row with a note
+reads "note, title" on iOS 26 and 27, and `LineBreaksTests` reads the String
+Catalogs, so a quoted name longer than the rule keeps together fails there.
 
 The notice that Android asked for the location while Location is off is held
 by `LocationNoticeTests` and `LocationReportTests` (`AndariumCoreTests`: when
