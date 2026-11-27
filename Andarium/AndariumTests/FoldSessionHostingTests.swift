@@ -10,11 +10,17 @@ import UIKit
 /// A model whose host has a fixed free space. Home and Welcome state the
 /// device's, in a width of its own, and a test that lays a screen out twice
 /// to compare the two would otherwise see a layout change where the disk
-/// merely filled or emptied in between.
+/// merely filled or emptied in between. It carries the release the test states:
+/// the live entry reads the release's `display_edges` from the staged manifest,
+/// which differs between releases (r30's names the helper, r29's did not), and
+/// what the guest takes of the screen follows it (`EdgesAreaRule`).
 @MainActor
-private func steadyModel(_ entry: AppEntry = .fromArguments()) -> AppModel {
+private func steadyModel(
+    _ entry: AppEntry = .fromArguments(), release: FoldSessionHostingTests.Release = .noHelper
+) -> AppModel {
     let model = entry.makeModel()
     model.host.freeStorageBytes = 40_000_000_000
+    release.state(on: model)
     return model
 }
 
@@ -102,6 +108,12 @@ struct FoldSessionHostingTests {
             }
         }
 
+        /// The guest's rectangle where Home's "Extend to bottom" is on (`whole`) or off, on a model that carries
+        /// `release`: with the helper the guest takes the strip only from the boot's first outcome on.
+        func guest(whole: Bool, release: Release) -> CGRect {
+            guest(whole: whole && release.extendsToBottom)
+        }
+
         var inner: Bool { self != .cover && self != .coverTurned }
 
         var foldPose: FoldPose {
@@ -113,6 +125,64 @@ struct FoldSessionHostingTests {
             case .turnedFlat: .turned(bent: false)
             }
         }
+    }
+
+    /// The release the model carries, and how far its boot has come, as far as what the guest takes of the
+    /// screen goes (`EdgesAreaRule`). The live application reads the release's `display_edges` from the staged
+    /// manifest; the tests of this suite state it instead, so that no result depends on which release is staged.
+    enum Release: CaseIterable, CustomStringConvertible, Sendable {
+        /// A release whose manifest records no `display_edges`: Android is told nothing, and Extend to bottom takes
+        /// its area from the start.
+        case noHelper
+        /// A release with the helper (`display_edges` 1) before the boot's first exchange has an outcome: nothing
+        /// beyond the safe area until Android has answered or the exchange has failed.
+        case helperBeforeAnswer
+        /// A release with the helper, once Android has answered the boot's first exchange.
+        case helperAnswered
+
+        var description: String {
+            switch self {
+            case .noHelper: "no helper"
+            case .helperBeforeAnswer: "helper, before Android's answer"
+            case .helperAnswered: "helper, answered"
+            }
+        }
+
+        var displayEdges: Int { self == .noHelper ? 0 : 1 }
+
+        /// Whether Extend to bottom takes the strip the home indicator keeps, from the table of `EdgesAreaRule`: from
+        /// the start without the helper, from the boot's first outcome on with it. The safe area never does.
+        var extendsToBottom: Bool { self != .helperBeforeAnswer }
+
+        /// Gives `model` this release and the point of its boot.
+        @MainActor
+        func state(on model: AppModel) {
+            model.system.displayEdges = displayEdges
+            model.edgesLink = self == .helperAnswered ? Self.answeredLink() : EdgesLink()
+        }
+
+        /// The link of a boot whose first exchange, a request for no cutouts, Android has answered: its outcome is
+        /// `told`, and the area stands whatever the scene needs.
+        static func answeredLink() -> EdgesLink {
+            var link = EdgesLink()
+            link.guestStarted()
+            guard let ticket = link.androidIsUp(.off) else { return link }
+            let answer = EdgesAnswer(
+                subject: .request(ticket.request.id), generation: ticket.request.generation, digest: .off, state: .off)
+            link.finished(ticket, .shell(status: 0, stdout: Data((answer.line + "\n").utf8)), need: nil)
+            return link
+        }
+    }
+
+    /// Home's "Screen area" on the display, with the release the model carries: Extend to bottom (`whole`) or
+    /// Safe area, each on every release.
+    struct Setup: CustomStringConvertible, Sendable {
+        var whole: Bool
+        var release: Release
+
+        static let all = Release.allCases.flatMap { release in [true, false].map { Setup(whole: $0, release: release) } }
+
+        var description: String { "\(whole ? "Extend to bottom" : "Safe area"), \(release)" }
     }
 
     private func eventually(_ condition: () -> Bool) async -> Bool {
@@ -152,6 +222,8 @@ struct FoldSessionHostingTests {
         let controller: AndariumHostingController<AnyView>
         let driver = StubDriver(plan: nil)
         var pose: Pose
+        /// The release the model carries and how far its boot has come, as the test states it.
+        let release: Release
         /// The scene reports no hinge, as an iPad does, in the pose's own window.
         let plain: Bool
         /// Whether the scene fills its screen, which decides whether a run defers the bottom edge's gesture
@@ -164,15 +236,17 @@ struct FoldSessionHostingTests {
         /// display to wait for, `withoutGuest` is the screen before a virtual
         /// machine exists, and `withMachine` is Home with one to start. `whole` is whether the guest takes more than
         /// the safe area: Home's "Extend to bottom" (the default) or its "Safe area", which the model is given
-        /// whatever the install stored. The model's release carries no helper, so nothing is asked of Android.
+        /// whatever the install stored. `release` is the release the model carries (it never reads the staged
+        /// one's); by default it carries no helper, so nothing is asked of Android.
         init(
             _ pose: Pose, phase: Phase = .running(.normal), withoutGuest: Bool = false, withMachine: Bool = false,
-            plain: Bool = false, whole: Bool = true, test: FoldSessionHostingTests
+            plain: Bool = false, whole: Bool = true, release: Release = .noHelper, test: FoldSessionHostingTests
         ) async throws {
             self.pose = pose
             self.plain = plain
+            self.release = release
             let entry = AppEntry.fromArguments()
-            let model = steadyModel(entry)
+            let model = steadyModel(entry, release: release)
             model.launchApplied = true
             model.screenArea = whole ? .bottom : .safeArea
             self.model = model
@@ -274,7 +348,7 @@ struct FoldSessionHostingTests {
 
         /// The guest's rectangle in the pose's window, from the design's table, for the model's
         /// "Screen area".
-        var guestRect: CGRect { pose.guest(whole: model.areaInForce != .safeArea) }
+        var guestRect: CGRect { pose.guest(whole: model.areaInForce != .safeArea, release: release) }
 
         func hit(_ point: CGPoint) -> UIView? { holder.hitTest(point, with: nil) }
 
@@ -427,14 +501,16 @@ struct FoldSessionHostingTests {
 
     // MARK: Where the guest is
 
-    @Test(arguments: Pose.withTheCoverTurned, [true, false])
-    func theGuestIsWhereThePlanPutsItInEveryPose(_ pose: Pose, whole: Bool) async throws {
-        let rig = try await Rig(pose, whole: whole, test: self)
+    @Test(arguments: Pose.withTheCoverTurned, Setup.all)
+    func theGuestIsWhereThePlanPutsItInEveryPose(_ pose: Pose, _ setup: Setup) async throws {
+        let rig = try await Rig(pose, whole: setup.whole, release: setup.release, test: self)
         defer { rig.end() }
-        let want = pose.guest(whole: whole)
+        // The model carries the release the test states, whichever release the application bundle stages.
+        #expect(rig.model.displayEdges == setup.release.displayEdges, "\(pose), \(setup): the model's helper version")
+        let want = pose.guest(whole: setup.whole, release: setup.release)
         #expect(
-            await eventually { near(rig.guestFrame, want) }, "\(pose), whole \(whole): the guest is at \(rig.guestFrame)")
-        #expect(rig.model.sessionPlan?.guest == want, "\(pose), whole \(whole)")
+            await eventually { near(rig.guestFrame, want) }, "\(pose), \(setup): the guest is at \(rig.guestFrame)")
+        #expect(rig.model.sessionPlan?.guest == want, "\(pose), \(setup)")
         let frame = rig.guestFrame
         // Inside the guest's corners a touch reaches it; beside it, it does not.
         for point in [
@@ -523,9 +599,9 @@ struct FoldSessionHostingTests {
     /// lowest place a person can leave them in), the statistics and a notice. The corners of both displays are
     /// rounded and the indicator is drawn in that strip; on every other device the keys stay clear of both. On
     /// the cover the keys are the rail in the strip beside the camera, always open, and the same holds of it.
-    @Test(arguments: Pose.allCases, [true, false])
-    func theKeysTheStatisticsAndTheNoticesKeepToTheSafeAreaWhateverTheGuestTakes(_ pose: Pose, whole: Bool) async throws {
-        let rig = try await Rig(pose, whole: whole, test: self)
+    @Test(arguments: Pose.allCases, Setup.all)
+    func theKeysTheStatisticsAndTheNoticesKeepToTheSafeAreaWhateverTheGuestTakes(_ pose: Pose, _ setup: Setup) async throws {
+        let rig = try await Rig(pose, whole: setup.whole, release: setup.release, test: self)
         defer { rig.end() }
         let safe = pose.reading.sessionSafeArea
         let rail = pose.foldPose == .cover
@@ -538,8 +614,8 @@ struct FoldSessionHostingTests {
         rig.model.cameraAccess = .notDetermined
         rig.model.cameraCaptureChanged(.blockedInUse)
         #expect(
-            await eventually { near(rig.guestFrame, pose.guest(whole: whole)) },
-            "\(pose), whole \(whole): the guest is at \(rig.guestFrame)")
+            await eventually { near(rig.guestFrame, pose.guest(whole: setup.whole, release: setup.release)) },
+            "\(pose), \(setup): the guest is at \(rig.guestFrame)")
         // The deck's keys and the cover's rail are open all the time and are not dragged.
         let standing = pose.foldPose == .turned(bent: true) || rail
         if !standing {
@@ -583,43 +659,53 @@ struct FoldSessionHostingTests {
             for piece in seen {
                 #expect(
                     allowed.contains(piece.frame),
-                    "\(pose), whole \(whole), keys open \(open): \(piece.label) at \(piece.frame) leaves the safe area \(safe)")
+                    "\(pose), \(setup), keys open \(open): \(piece.label) at \(piece.frame) leaves the safe area \(safe)")
             }
         }
-        // The guest still has the whole display, or the safe area when the switch is off.
-        #expect(near(rig.guestFrame, pose.guest(whole: whole)), "\(pose), whole \(whole): the guest is at \(rig.guestFrame)")
+        // The guest still has the whole display, or the safe area when the switch is off or the helper has not answered.
+        #expect(
+            near(rig.guestFrame, pose.guest(whole: setup.whole, release: setup.release)),
+            "\(pose), \(setup): the guest is at \(rig.guestFrame)")
     }
 
     /// The guest takes the strip the home indicator keeps only where a swipe from the bottom reaches it: a run in
     /// a scene that does not fill its screen defers no edge, and nor does Recovery. The switch stays on, and the
     /// guest is above the strip until the run defers the edge again.
-    @Test(arguments: [Pose.cover, .coverTurned, .uprightFlat, .turnedFlat])
-    func aSceneThatDoesNotFillItsScreenKeepsTheGuestAboveTheStrip(_ pose: Pose) async throws {
-        let rig = try await Rig(pose, whole: true, test: self)
+    @Test(arguments: [Pose.cover, .coverTurned, .uprightFlat, .turnedFlat], Release.allCases)
+    func aSceneThatDoesNotFillItsScreenKeepsTheGuestAboveTheStrip(_ pose: Pose, _ release: Release) async throws {
+        let rig = try await Rig(pose, whole: true, release: release, test: self)
         defer { rig.end() }
-        #expect(await eventually { near(rig.guestFrame, pose.guest(whole: true)) }, "\(pose): the guest is at \(rig.guestFrame)")
+        let strip = pose.guest(whole: true, release: release)
+        #expect(await eventually { near(rig.guestFrame, strip) }, "\(pose), \(release): the guest is at \(rig.guestFrame)")
         rig.fillsScreen = false
         rig.sceneDidChange()
+        // The root says the run defers nothing; where the guest is above the strip already (the helper has not
+        // answered), the frame alone does not wait for it.
+        #expect(await eventually { !rig.model.sessionDefersBottomEdge }, "\(pose), \(release): in a window")
         #expect(
             await eventually { rig.controller.view.layoutIfNeeded(); return near(rig.guestFrame, pose.guest(whole: false)) },
-            "\(pose): in a window the guest is at \(rig.guestFrame)")
-        #expect(rig.model.screenArea == .bottom, "\(pose): the person's choice is untouched")
-        #expect(rig.model.sessionPlan?.guest == pose.guest(whole: false), "\(pose)")
+            "\(pose), \(release): in a window the guest is at \(rig.guestFrame)")
+        #expect(rig.model.screenArea == .bottom, "\(pose), \(release): the person's choice is untouched")
+        #expect(rig.model.sessionPlan?.guest == pose.guest(whole: false), "\(pose), \(release)")
         rig.fillsScreen = true
         rig.sceneDidChange()
+        #expect(await eventually { rig.model.sessionDefersBottomEdge }, "\(pose), \(release): full screen again")
         #expect(
-            await eventually { rig.controller.view.layoutIfNeeded(); return near(rig.guestFrame, pose.guest(whole: true)) },
-            "\(pose): full screen again the guest is at \(rig.guestFrame)")
+            await eventually { rig.controller.view.layoutIfNeeded(); return near(rig.guestFrame, strip) },
+            "\(pose), \(release): full screen again the guest is at \(rig.guestFrame)")
     }
 
-    @Test(arguments: [Pose.cover, .coverTurned, .uprightFlat, .turnedFlat])
-    func recoveryKeepsTheGuestAboveTheStrip(_ pose: Pose) async throws {
-        let rig = try await Rig(pose, phase: .running(.recovery), whole: true, test: self)
+    @Test(arguments: [Pose.cover, .coverTurned, .uprightFlat, .turnedFlat], Release.allCases)
+    func recoveryKeepsTheGuestAboveTheStrip(_ pose: Pose, _ release: Release) async throws {
+        let rig = try await Rig(pose, phase: .running(.recovery), whole: true, release: release, test: self)
         defer { rig.end() }
+        // The root says Recovery defers nothing; where the guest is above the strip already (the helper has not
+        // answered), the frame alone does not wait for it.
+        #expect(await eventually { !rig.model.sessionDefersBottomEdge }, "\(pose), \(release): Recovery defers no edge")
         #expect(
             await eventually { rig.controller.view.layoutIfNeeded(); return near(rig.guestFrame, pose.guest(whole: false)) },
-            "\(pose): in Recovery the guest is at \(rig.guestFrame)")
-        #expect(rig.model.screenArea == .bottom && !rig.model.sessionDefersBottomEdge, "\(pose)")
+            "\(pose), \(release): in Recovery the guest is at \(rig.guestFrame)")
+        #expect(rig.model.screenArea == .bottom && !rig.model.sessionDefersBottomEdge, "\(pose), \(release)")
     }
 
     /// A change of "Screen area" during a run resizes the guest once, to the size the choice
@@ -627,12 +713,12 @@ struct FoldSessionHostingTests {
     /// view throughout and takes no size in between, whatever the animation of the change does. Home's row, the
     /// only place the person sets it, shows while no guest runs; the plan reads the model's value live all the
     /// same, as it does the scene's, so this is the resize of every change that reaches a run.
-    @Test(arguments: [Pose.cover, .coverTurned, .uprightBook, .uprightFlat, .turnedFlat])
-    func theSwitchChangedDuringARunResizesTheGuestOnce(_ pose: Pose) async throws {
-        let rig = try await Rig(pose, whole: true, test: self)
+    @Test(arguments: [Pose.cover, .coverTurned, .uprightBook, .uprightFlat, .turnedFlat], Release.allCases)
+    func theSwitchChangedDuringARunResizesTheGuestOnce(_ pose: Pose, _ release: Release) async throws {
+        let rig = try await Rig(pose, whole: true, release: release, test: self)
         defer { rig.end() }
         let display = rig.guest!
-        #expect(await eventually { near(rig.guestFrame, pose.guest(whole: true)) })
+        #expect(await eventually { near(rig.guestFrame, pose.guest(whole: true, release: release)) })
         var sizes: [CGSize] = [display.bounds.size]
         let observation = display.layer.observe(\.bounds, options: [.new]) { layer, _ in
             MainActor.assumeIsolated {
@@ -640,30 +726,76 @@ struct FoldSessionHostingTests {
             }
         }
         defer { observation.invalidate() }
+        var stands = pose.guest(whole: true, release: release)
         for whole in [false, true, false] {
             let before = sizes.count
             rig.model.setScreenArea(whole ? .bottom : .safeArea)
-            #expect(await eventually { near(rig.guestFrame, pose.guest(whole: whole)) }, "\(pose), whole \(whole): at \(rig.guestFrame)")
+            let want = pose.guest(whole: whole, release: release)
+            #expect(await eventually { near(rig.guestFrame, want) }, "\(pose), \(release), whole \(whole): at \(rig.guestFrame)")
             // Long enough for the animation of the change to have ended.
             try await Task.sleep(for: .milliseconds(700))
             rig.controller.view.layoutIfNeeded()
             let took = sizes.suffix(sizes.count - before)
-            #expect(took.count == 1, "\(pose), whole \(whole): the display took the sizes \(Array(took))")
+            // A choice that gives the guest the same area (the helper has not answered yet, so Extend to bottom
+            // takes the safe area too) resizes nothing.
+            let resizes = want.size != stands.size
+            #expect(took.count == (resizes ? 1 : 0), "\(pose), \(release), whole \(whole): the display took the sizes \(Array(took))")
             if let size = took.last {
-                let want = pose.guest(whole: whole).size
-                #expect(abs(size.width - want.width) < 0.34 && abs(size.height - want.height) < 0.34, "\(size) is not \(want)")
+                #expect(abs(size.width - want.width) < 0.34 && abs(size.height - want.height) < 0.34, "\(size) is not \(want.size)")
             }
-            #expect(rig.guest === display, "\(pose), whole \(whole): the guest's display was replaced")
+            stands = want
+            #expect(rig.guest === display, "\(pose), \(release), whole \(whole): the guest's display was replaced")
             #expect(rig.model.phase == .running(.normal))
         }
+    }
+
+    /// On a release with the helper the guest keeps to the safe area until the boot's first exchange has an
+    /// outcome (`EdgesAreaRule`: Extend to bottom takes nothing beyond it before), then takes the area the choice
+    /// gives, in one resize; a new boot begins again from the safe area.
+    @Test(arguments: [Pose.cover, .coverTurned, .uprightBook, .uprightFlat, .turnedFlat])
+    func withTheHelperTheGuestTakesTheStripOnceAndroidHasAnswered(_ pose: Pose) async throws {
+        let rig = try await Rig(pose, whole: true, release: .helperBeforeAnswer, test: self)
+        defer { rig.end() }
+        let display = rig.guest!
+        #expect(rig.model.displayEdges == 1 && rig.model.edgesLink.outcome == .none, "\(pose): the release states the helper")
+        #expect(
+            await eventually { near(rig.guestFrame, pose.guest(whole: false)) },
+            "\(pose): before the answer the guest is at \(rig.guestFrame)")
+        var sizes: [CGSize] = [display.bounds.size]
+        let observation = display.layer.observe(\.bounds, options: [.new]) { layer, _ in
+            MainActor.assumeIsolated {
+                if layer.bounds.size != sizes.last { sizes.append(layer.bounds.size) }
+            }
+        }
+        defer { observation.invalidate() }
+        // Android answers the boot's first exchange: the guest takes the strip, once.
+        Release.helperAnswered.state(on: rig.model)
+        #expect(rig.model.edgesLink.outcome == .told, "\(pose)")
+        #expect(
+            await eventually { near(rig.guestFrame, pose.guest(whole: true)) },
+            "\(pose): after the answer the guest is at \(rig.guestFrame)")
+        try await Task.sleep(for: .milliseconds(700))
+        rig.controller.view.layoutIfNeeded()
+        #expect(sizes.count == 2, "\(pose): the display took the sizes \(sizes)")
+        // The guest starts again: nothing of the earlier boot stands.
+        rig.model.edgesRunBegan()
+        #expect(
+            await eventually { near(rig.guestFrame, pose.guest(whole: false)) },
+            "\(pose): a new boot, the guest is at \(rig.guestFrame)")
+        try await Task.sleep(for: .milliseconds(700))
+        rig.controller.view.layoutIfNeeded()
+        #expect(sizes.count == 3, "\(pose): the display took the sizes \(sizes)")
+        #expect(rig.guest === display, "\(pose): the guest's display was replaced")
     }
 
     /// Home states the guest's resolution from the display the next start gives, and that follows the screen area:
     /// the row's words and the pixels the model reads, with the choice stated by its own row on Home. The sheet's
     /// own wiring is `ScreenAreaSheetTests`'.
-    @Test(arguments: [Pose.cover, .coverTurned, .uprightFlat, .turnedFlat])
-    func homesResolutionFollowsTheScreenArea(_ pose: Pose) async throws {
-        let rig = try await Rig(pose, phase: .home, withMachine: true, whole: true, test: self)
+    @Test(arguments: [Pose.cover, .coverTurned, .uprightFlat, .turnedFlat], Release.allCases)
+    func homesResolutionFollowsTheScreenArea(_ pose: Pose, _ release: Release) async throws {
+        // Home states the size the guest has once Android has been told (`statedSessionPlan`), so the release's
+        // point in its boot changes nothing here: the helper's or not, the choice alone decides.
+        let rig = try await Rig(pose, phase: .home, withMachine: true, whole: true, release: release, test: self)
         defer { rig.end() }
         // A choice that is a point of the display to a pixel states the display's own size.
         rig.model.chooseResolution(.points)
@@ -671,18 +803,18 @@ struct FoldSessionHostingTests {
             rig.controller.view.layoutIfNeeded()
             return rig.labelled().first { $0.label.hasPrefix(prefix) }?.label
         }
-        #expect(await eventually { stated("Screen area, ") != nil }, "\(pose): Home has no row for the screen area")
+        #expect(await eventually { stated("Screen area, ") != nil }, "\(pose), \(release): Home has no row for the screen area")
         for whole in [true, false, true] {
             rig.model.setScreenArea(whole ? .bottom : .safeArea)
             let size = pose.guest(whole: whole).size
             let words = "Resolution, \(Int(size.width)) by \(Int(size.height))"
-            #expect(await eventually { rig.model.displayPoints == size }, "\(pose), whole \(whole): points \(String(describing: rig.model.displayPoints))")
-            #expect(await eventually { stated("Resolution, ")?.hasPrefix(words) ?? false }, "\(pose), whole \(whole): Home says \(String(describing: stated("Resolution, "))), not \(words)")
+            #expect(await eventually { rig.model.displayPoints == size }, "\(pose), \(release), whole \(whole): points \(String(describing: rig.model.displayPoints))")
+            #expect(await eventually { stated("Resolution, ")?.hasPrefix(words) ?? false }, "\(pose), \(release), whole \(whole): Home says \(String(describing: stated("Resolution, "))), not \(words)")
             // The row names the choice the display will get: the whole screen on a display without a housing, which
             // is the inner display and an iPad's own, whatever pose the test plays on it.
             let withoutHousing = pose.inner || UIDevice.current.userInterfaceIdiom == .pad
             let name = !whole ? "Safe area" : (withoutHousing ? "Whole screen" : "Extend to bottom")
-            #expect(await eventually { stated("Screen area, ") == "Screen area, \(name)" }, "\(pose), whole \(whole): \(String(describing: stated("Screen area, ")))")
+            #expect(await eventually { stated("Screen area, ") == "Screen area, \(name)" }, "\(pose), \(release), whole \(whole): \(String(describing: stated("Screen area, ")))")
         }
     }
 
@@ -775,12 +907,15 @@ struct FoldSessionHostingTests {
     /// Every change the walk makes, with the size the guest's display takes
     /// by it: only a change of the guest's shape gives a new one, with "Whole
     /// screen" on or off.
-    @Test(arguments: [true, false])
-    func theGuestIsNeverReplacedAndIsResizedOnlyWhereItsShapeChanges(whole: Bool) async throws {
-        let rig = try await Rig(.cover, whole: whole, test: self)
+    @Test(arguments: Setup.all)
+    func theGuestIsNeverReplacedAndIsResizedOnlyWhereItsShapeChanges(_ setup: Setup) async throws {
+        let rig = try await Rig(.cover, whole: setup.whole, release: setup.release, test: self)
         defer { rig.end() }
+        // Whether the guest takes more than the safe area: Extend to bottom, once the helper has answered if there
+        // is one.
+        let whole = setup.whole && setup.release.extendsToBottom
         let display = rig.guest!
-        #expect(await eventually { near(rig.guestFrame, Pose.cover.guest(whole: whole)) })
+        #expect(await eventually { near(rig.guestFrame, Pose.cover.guest(whole: whole)) }, "\(setup)")
         var sizes: [CGSize] = [display.bounds.size]
         let observation = display.layer.observe(\.bounds, options: [.new]) { layer, _ in
             MainActor.assumeIsolated {
@@ -805,10 +940,10 @@ struct FoldSessionHostingTests {
             await rig.move(to: next, test: self)
             #expect(
                 await eventually { near(rig.guestFrame, next.guest(whole: whole)) },
-                "\(previous) to \(next), whole \(whole): at \(rig.guestFrame)")
-            #expect(sizes.count - before == (resizes ? 1 : 0), "\(previous) to \(next): sizes \(sizes.suffix(sizes.count - before))")
-            #expect(rig.guest === display, "\(previous) to \(next): the guest's display was replaced")
-            #expect(rig.model.phase == .running(.normal), "\(previous) to \(next)")
+                "\(previous) to \(next), \(setup): at \(rig.guestFrame)")
+            #expect(sizes.count - before == (resizes ? 1 : 0), "\(previous) to \(next), \(setup): sizes \(sizes.suffix(sizes.count - before))")
+            #expect(rig.guest === display, "\(previous) to \(next), \(setup): the guest's display was replaced")
+            #expect(rig.model.phase == .running(.normal), "\(previous) to \(next), \(setup)")
             #expect(
                 SessionPlan.resizesGuest(
                     from: SessionPlan(previous.reading, area: whole ? .bottom : .safeArea),
