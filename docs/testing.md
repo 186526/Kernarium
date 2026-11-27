@@ -957,7 +957,7 @@ running Simulator's island row is checked, so each island model's Simulator
 checks its own row. The opt-in `EdgesGuestTests`
 (`TEST_RUNNER_ANDARIUM_EDGES_TESTS=1`,
 `TEST_RUNNER_ANDARIUM_GUEST_INSTANCE=edges`) need a release whose manifest names
-the helper, which the accepted release does not yet: they check the guest's
+the helper (the accepted release's does): they check the guest's
 rectangle from its start through the first answer, told and untold, and the
 cutout the framework reports against the request.
 
