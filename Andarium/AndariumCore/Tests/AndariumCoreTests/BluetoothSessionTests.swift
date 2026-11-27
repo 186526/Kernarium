@@ -738,6 +738,121 @@ struct BluetoothSessionTests {
         rig.end()
     }
 
+    @Test func aLeaveSubmittedWhileTheGateReadsTheClockForTheScanStartsNoScan() throws {
+        let rig = SessionRig(listening: true)
+        rig.configure = { radio in radio.powerOnNeed = .on }
+        rig.update()
+        rig.startGuest()
+        rig.scan(true)
+        rig.run(seconds: 2, step: 100)
+        let radio = try #require(rig.allRadios.first)
+        #expect(scanStarts(radio) == 1)
+        rig.update(foreground: false)
+        #expect(!radio.inner.scanning)
+        // The return is served; as the gate reads the clock for the scan limit, the owner submits the leave.
+        rig.atNextQueueClockRead.value = { [rig] in submitLeave(rig) }
+        rig.update(foreground: true)
+        #expect(rig.atNextQueueClockRead.value == nil)
+        rig.run(seconds: 2, step: 100)
+        #expect(scanStarts(radio) == 1)
+        #expect(!radio.inner.scanning)
+        #expect(rig.snapshot().gate.returns == 1)
+        // The return that stands starts it, once.
+        rig.update(foreground: true)
+        rig.run(seconds: 2, step: 100)
+        #expect(scanStarts(radio) == 2)
+        #expect(radio.inner.scanning)
+        rig.end()
+    }
+
+    @Test func aLeaveSubmittedWhileTheGateMakesTheScanStartWaitsForTheCallAndStopsTheScanAfterIt() throws {
+        let rig = SessionRig(listening: true)
+        rig.configure = { radio in radio.powerOnNeed = .on }
+        rig.update()
+        rig.startGuest()
+        rig.scan(true)
+        rig.run(seconds: 2, step: 100)
+        let radio = try #require(rig.allRadios.first)
+        rig.update(foreground: false)
+        let order = SessionLocked<[String]>([])
+        let landed = DispatchSemaphore(value: 0)
+        rig.insideNextStart.value = { [rig] in
+            Thread.detachNewThread {
+                submitLeave(rig)
+                order.modify { $0.append("leave submitted") }
+                landed.signal()
+            }
+            // The owner's submission cannot land before the call that the latest state allowed has returned.
+            let early = landed.wait(timeout: .now() + 0.3) == .success
+            order.modify { $0.append(early ? "leave landed inside the call" : "call ended") }
+        }
+        rig.update(foreground: true)
+        #expect(rig.pump { order.value.contains("leave submitted") })
+        rig.run(seconds: 2, step: 100)
+        #expect(order.value == ["call ended", "leave submitted"])
+        // The reversed order of the two: the scan started while the latest state was in front, and the leave
+        // that came after it stopped it.
+        #expect(scanStarts(radio) == 2)
+        #expect(!radio.inner.scanning)
+        rig.update(foreground: true)
+        rig.run(seconds: 2, step: 100)
+        #expect(scanStarts(radio) == 3)
+        #expect(radio.inner.scanning)
+        rig.end()
+    }
+
+    @Test func aLeaveSubmittedWhileTheGateMakesTheFirstNeedWaitsForTheCallAndNothingStartsAfterIt() throws {
+        let rig = SessionRig(listening: true)
+        rig.configure = { radio in radio.powerOnNeed = .on }
+        rig.update(foreground: false)
+        rig.startGuest()
+        rig.scan(true)
+        rig.run(seconds: 2, step: 100)
+        let radio = try #require(rig.allRadios.first)
+        #expect(radio.inner.neededCount == 0)
+        let order = SessionLocked<[String]>([])
+        let landed = DispatchSemaphore(value: 0)
+        rig.insideNextStart.value = { [rig] in
+            Thread.detachNewThread {
+                submitLeave(rig)
+                order.modify { $0.append("leave submitted") }
+                landed.signal()
+            }
+            let early = landed.wait(timeout: .now() + 0.3) == .success
+            order.modify { $0.append(early ? "leave landed inside the call" : "call ended") }
+        }
+        rig.update(foreground: true)
+        #expect(rig.pump { order.value.contains("leave submitted") })
+        rig.run(seconds: 2, step: 100)
+        #expect(order.value == ["call ended", "leave submitted"])
+        // The manager was asked for once, in front by the latest state; iOS's answer comes while the application
+        // is away, and the scan waits for the return.
+        #expect(radio.inner.neededCount == 1)
+        #expect(scanStarts(radio) == 0)
+        rig.update(foreground: true)
+        rig.run(seconds: 2, step: 100)
+        #expect(radio.inner.neededCount == 1)
+        #expect(scanStarts(radio) == 1)
+        #expect(radio.inner.scanning)
+        rig.end()
+    }
+
+    @Test func fiveQueuedEdgesEndingInALastingReturnAskForTheRadioOnceAndScan() throws {
+        let rig = SessionRig(listening: true)
+        rig.configure = { radio in radio.powerOnNeed = .on }
+        rig.update(foreground: false)
+        rig.startGuest()
+        rig.scan(true)
+        rig.run(seconds: 2, step: 100)
+        let radio = try #require(rig.allRadios.first)
+        submitWhileBusy(rig, [true, false, true, false, true])
+        rig.run(seconds: 2, step: 100)
+        #expect(radio.inner.neededCount == 1)
+        #expect(scanStarts(radio) == 1)
+        #expect(radio.inner.scanning)
+        rig.end()
+    }
+
     @Test func aReturnServedBeforeTheNextUpdateWasSubmittedStartsTheScanAsBefore() throws {
         let rig = SessionRig(listening: true)
         rig.configure = { radio in radio.powerOnNeed = .on }
@@ -894,4 +1009,9 @@ struct BluetoothSessionTests {
             }
         }
     }
+}
+
+/// The owner's leave, as the application makes it: a call of its own thread, whatever the session is doing.
+private func submitLeave(_ rig: SessionRig) {
+    rig.session.update(enabled: true, running: true, booted: false, foreground: false)
 }

@@ -128,8 +128,8 @@ public final class BluetoothSession: @unchecked Sendable {
     /// Withdraws the attempt that waits behind an open that is out: a boot that ended has no use for it.
     private let cancelAttempts: @Sendable () -> Void
 
-    /// The latest foreground state the owner submitted, which the gate reads on the queue before the block that carries
-    /// a state runs (a block queued behind others can run long after a later call replaced it).
+    /// The latest foreground state the owner submitted, which the gate acts on from the queue before the block that
+    /// carries a state runs (a block queued behind others can run long after a later call replaced it).
     private let submittedFront = SubmittedFront()
 
     // Touched only on `queue`.
@@ -352,7 +352,7 @@ public final class BluetoothSession: @unchecked Sendable {
         let now = clock()
         let radio = makeRadio()
         let submitted = submittedFront
-        let gate = BluetoothRadioGate(radio: radio, clock: clock, latestFront: { submitted.value })
+        let gate = BluetoothRadioGate(radio: radio, clock: clock, whileFront: { submitted.whileFront($0) })
         let bridgeBox = WeakBoot()
         let bridge = BluetoothBridge(
             radio: gate, salt: identity.salt, clock: clock,
@@ -396,13 +396,22 @@ public final class BluetoothSession: @unchecked Sendable {
         weak var boot: Boot?
     }
 
-    /// A value the owner's thread sets and the session's queue reads.
+    /// A value the owner's thread sets and the session's queue acts on: a call made while the latest state is in front
+    /// holds the next `set` until it returns, so the owner's leave lands before the check or after the call. The lock
+    /// is recursive (a radio that answers from inside a call reaches the gate again on the same thread).
     private final class SubmittedFront: @unchecked Sendable {
-        private let lock = NSLock()
+        private let lock = NSRecursiveLock()
         private var front = true
 
         func set(_ value: Bool) { lock.withLock { front = value } }
-        var value: Bool { lock.withLock { front } }
+
+        func whileFront(_ call: () -> Void) -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            guard front else { return false }
+            call()
+            return true
+        }
     }
 
     private func endBoot(_ boot: Boot) {
