@@ -87,6 +87,11 @@ void theQuietReadDoesNotReportAMalformedVariableOrUseUpItsReport()
 	require(capturingStderr([] {
 		(void)platform::quiet_process_memory_limit_bytes();
 	}).empty(), "the quiet read reported a malformed variable");
+	/* The launch's read of the limit is as quiet, and before the first
+	 * reporting read it is the one that would use the report up. */
+	require(capturingStderr([] {
+		(void)platform::prospective_process_memory_limit_bytes(0);
+	}).empty(), "the launch's read reported a malformed variable");
 	const auto first = capturingStderr([] {
 		(void)platform::process_memory_limit_bytes();
 	});
@@ -155,7 +160,7 @@ void theLaunchStatesTheLimitByOptionOrVariable()
 
 /* A launch reads the limit its run will have before the run publishes the
  * option: the option stated, else the variable, never the option an earlier
- * run left published, and without the report or any change. */
+ * run left published, and without any change. */
 void aLaunchReadsTheLimitItsRunWillHave()
 {
 	const LimitScope scope;
@@ -193,12 +198,8 @@ void aLaunchReadsTheLimitItsRunWillHave()
 	platform::set_configured_process_memory_limit(0);
 	require(platform::configured_process_memory_limit_bytes() == 0);
 
-	/* A variable that names no whole number of MiB states nothing, and the
-	 * read does not report it. */
+	/* A variable that names no whole number of MiB states nothing. */
 	setVariable("2867M");
-	require(capturingStderr([] {
-		(void)platform::prospective_process_memory_limit_bytes(0);
-	}).empty(), "the launch's read reported a malformed variable");
 	require(platform::prospective_process_memory_limit_bytes(0) == 0);
 }
 
