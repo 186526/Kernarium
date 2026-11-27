@@ -200,6 +200,8 @@ final class SessionRig: @unchecked Sendable {
     private(set) var guest: SessionGuest?
     /// What each new radio is given before the controller uses it.
     var configure: (ScriptedRadio) -> Void = { _ in }
+    /// How many times the session withdrew the attempt that waits behind an open.
+    let attemptsWithdrawn = SessionLocked<Int>(0)
 
     init(listening: Bool = false, flushRounds: Int = 256, flushChunk: Int = 16 * 1024) {
         self.listening.value = listening
@@ -224,7 +226,8 @@ final class SessionRig: @unchecked Sendable {
                 }
             },
             snapshots: { [snapshots] snapshot in snapshots.modify { $0.append(snapshot) } },
-            flushRounds: flushRounds, flushChunk: flushChunk)
+            flushRounds: flushRounds, flushChunk: flushChunk,
+            cancelAttempts: { [attemptsWithdrawn] in attemptsWithdrawn.modify { $0 += 1 } })
     }
 
     var now: UInt64 {

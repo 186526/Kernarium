@@ -643,6 +643,20 @@ struct BluetoothSessionTests {
         rig.end()
     }
 
+    @Test func everyBootThatEndsWithdrawsTheAttemptThatWaitsBehindAnOpen() throws {
+        let rig = SessionRig(listening: true)
+        rig.update()
+        rig.startGuest()
+        #expect(rig.attemptsWithdrawn.value == 0)
+        // The guest restarts: the first boot ends, and the second begins.
+        rig.session.guestRestarted()
+        rig.settle()
+        #expect(rig.attemptsWithdrawn.value == 1)
+        // The run ends: the second boot ends.
+        rig.end()
+        #expect(rig.attemptsWithdrawn.value == 2)
+    }
+
     // MARK: An update a later one replaced
 
     private func scanStarts(_ radio: SessionTestRadio) -> Int {

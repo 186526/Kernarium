@@ -125,6 +125,8 @@ public final class BluetoothSession: @unchecked Sendable {
     /// source).
     private let flushRounds: Int
     private let flushChunk: Int
+    /// Withdraws the attempt that waits behind an open that is out: a boot that ended has no use for it.
+    private let cancelAttempts: @Sendable () -> Void
 
     /// The latest foreground state the owner submitted, which the gate reads on the queue before the block that carries
     /// a state runs (a block queued behind others can run long after a later call replaced it).
@@ -170,15 +172,17 @@ public final class BluetoothSession: @unchecked Sendable {
         self.init(
             identity: identity, queue: queue, clock: clock, log: log, makeRadio: makeRadio,
             timer: BluetoothSessionLiveTimer(queue: queue, clock: clock),
-            attempt: { completion in single.request(completion) }, snapshots: snapshots)
+            attempt: { completion in single.request(completion) }, snapshots: snapshots,
+            cancelAttempts: { single.withdrawWaiting() })
     }
 
     init(
         identity: ControllerIdentity, queue: DispatchQueue, clock: @escaping @Sendable () -> UInt64, log: @escaping Log,
         makeRadio: @escaping @Sendable () -> any BluetoothSessionRadio, timer: BluetoothSessionTimer,
         attempt: @escaping Attempt, snapshots: @escaping @Sendable (BluetoothSessionSnapshot) -> Void,
-        flushRounds: Int = 256, flushChunk: Int = 16 * 1024
+        flushRounds: Int = 256, flushChunk: Int = 16 * 1024, cancelAttempts: @escaping @Sendable () -> Void = {}
     ) {
+        self.cancelAttempts = cancelAttempts
         self.flushRounds = flushRounds
         self.flushChunk = flushChunk
         self.identity = identity
@@ -195,6 +199,7 @@ public final class BluetoothSession: @unchecked Sendable {
     deinit {
         timer.cancel()
         // The owner ends a run with `update`; a session dropped before then still lets go of what it holds.
+        cancelAttempts()
         if let boot {
             queue.async { boot.teardown() }
         }
@@ -409,6 +414,8 @@ public final class BluetoothSession: @unchecked Sendable {
         lastBoot = facts
         learn(boot.radio.statistics.facts)
         boot.teardown()
+        // The boot's attempt that waits behind an open is not made: its answer would find the boot gone.
+        cancelAttempts()
         if self.boot === boot { self.boot = nil }
         totals.streamOpen = false
         publishDirty = true

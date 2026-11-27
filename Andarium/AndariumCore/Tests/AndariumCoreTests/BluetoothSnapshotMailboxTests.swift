@@ -90,6 +90,62 @@ struct BluetoothSnapshotMailboxTests {
         #expect(opener.opens == 3)
     }
 
+    private final class OpenerBox: @unchecked Sendable {
+        var opener: SingleFlightOpener?
+    }
+
+    @Test func aRequestThatWaitsWhenTheBootEndsIsWithdrawnAndMakesNoOpenAfterTheOneThatRuns() {
+        let queue = Queue()
+        let results = Results()
+        let counter = LockedCounter()
+        let box = OpenerBox()
+        let opener = SingleFlightOpener(
+            post: { queue.blocks.append($0) },
+            open: {
+                // While the open of the first boot runs, the guest restarts (the second boot's request waits) and the
+                // run ends (the waiting request is withdrawn).
+                let first = counter.next() == 0
+                if first {
+                    box.opener?.request { results.record("second", $0) }
+                    box.opener?.withdrawWaiting()
+                }
+                return first ? 100 : 101
+            },
+            discard: { _ in counter.discard() })
+        box.opener = opener
+        opener.request { results.record("first", $0) }
+        queue.runAll()
+        #expect(opener.opens == 1)
+        #expect(counter.discarded == 0)
+        #expect(results.values["second"] == .some(nil))
+        #expect(results.values["first"] == .some(100))
+    }
+
+    @Test func aRequestThatWaitsIsMadeWhenNothingWithdrewItAndWithdrawingNothingChangesNothing() {
+        let queue = Queue()
+        let results = Results()
+        let counter = LockedCounter()
+        let box = OpenerBox()
+        let opener = SingleFlightOpener(
+            post: { queue.blocks.append($0) },
+            open: {
+                if counter.next() == 0 { box.opener?.request { results.record("second", $0) } }
+                return 100
+            },
+            discard: { _ in counter.discard() })
+        box.opener = opener
+        opener.withdrawWaiting()
+        opener.request { results.record("first", $0) }
+        queue.runAll()
+        // The boot that asked second is alive: its open is made, and the first's is closed unused.
+        #expect(opener.opens == 2)
+        #expect(counter.discarded == 1)
+        #expect(results.values["second"] == .some(100))
+        opener.withdrawWaiting()
+        opener.withdrawWaiting()
+        #expect(opener.opens == 2)
+    }
+
     @Test func aRequestWithNothingElseWaitingGetsTheDescriptorOfItsOwnOpen() {
         let queue = Queue()
         let results = Results()
