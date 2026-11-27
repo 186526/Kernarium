@@ -486,6 +486,12 @@ nonisolated final class CoreBluetoothRadio: NSObject, @unchecked Sendable, Bluet
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
         callback {
             let peer = RadioMapping.peerKey(peripheral.identifier)
+            // A connection of an object the radio replaced or let go of is nobody's: the connect the attribution holds
+            // for the peer was made on the kept object. It is ended where it stands.
+            guard sightings.isKept(peripheral, for: peer) else {
+                manager?.cancelPeripheralConnection(peripheral)
+                return
+            }
             perform(outbox.attribution.didConnect(peer), callbackPeripheral: peripheral)
             // A connection that stays is sampled; one that was just ended is no link.
             if outbox.attribution.isConnected(peer) { sampleWriteLength(peer, peripheral, afterDiscovery: false) }
@@ -495,6 +501,8 @@ nonisolated final class CoreBluetoothRadio: NSObject, @unchecked Sendable, Bluet
     func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: (any Error)?) {
         callback {
             let peer = RadioMapping.peerKey(peripheral.identifier)
+            // The failure of an object that is not the kept one is that object's own, whatever the kept one is doing.
+            guard sightings.isKept(peripheral, for: peer) else { return }
             perform(outbox.attribution.didFailToConnect(peer, RadioMapping.error(error) ?? .connectionFailed))
             // A failure the attribution ignored (the connection that stands is another connect's) ends nothing: only
             // what the attribution ended has its attribute ids, write lengths and pending reads cleared.
@@ -507,6 +515,8 @@ nonisolated final class CoreBluetoothRadio: NSObject, @unchecked Sendable, Bluet
     func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: (any Error)?) {
         callback {
             let peer = RadioMapping.peerKey(peripheral.identifier)
+            // Likewise the disconnection: an object the radio replaced or let go of ends nothing the kept one has.
+            guard sightings.isKept(peripheral, for: peer) else { return }
             let state = RadioMapping.peripheralState(peripheral.state)
             perform(outbox.attribution.didDisconnect(peer, RadioMapping.error(error), state: state))
             // A disconnection while the peripheral says connected belongs to an earlier connection: the current
