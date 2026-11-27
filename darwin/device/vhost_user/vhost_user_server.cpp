@@ -1400,6 +1400,27 @@ void VhostUserServer::drainQueueCompletions()
     }
 }
 
+bool VhostUserServer::notificationsTakeNoWait() const
+{
+    for (const auto& queue : queues_) {
+        if (!queue.started)
+            continue;
+        if (queue.callDescriptor.get() < 0) {
+            if (queue.callPolling)
+                continue;
+            return false;
+        }
+        pollfd output {
+            .fd = queue.callDescriptor.get(),
+            .events = POLLOUT,
+            .revents = 0,
+        };
+        if (::poll(&output, 1, 0) != 1 || (output.revents & POLLOUT) == 0)
+            return false;
+    }
+    return true;
+}
+
 void VhostUserServer::publishHeldCompletions(std::uint32_t index)
 {
     bool published = false;
@@ -1727,8 +1748,11 @@ void VhostUserServer::processQueue(std::uint32_t index)
         }
 
         /* Answers that were ready before this request began go out before
-         * it runs, however long it takes. */
-        if (device_->retireDueWork())
+         * it runs, however long it takes, unless a notification would have
+         * to wait for the guest to read its interrupt descriptor: the device
+         * keeps what it retired, and the drain that follows the request
+         * publishes it as it always did. */
+        if (device_->retireDueWork() && notificationsTakeNoWait())
             drainQueueCompletions();
 
         const auto requestId = allocateRequestId();

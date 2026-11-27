@@ -180,6 +180,11 @@ private:
     [[nodiscard]] std::size_t waitingBuffers(std::uint32_t index);
     void dispatchSharedMemoryActions();
     void drainQueueCompletions();
+    /* Whether the notifications of the queues that are running can all be
+     * written now, without waiting: each call descriptor takes a write, or
+     * its queue needs none. A queue notified in-band is never so, since its
+     * handshake waits for the front-end. */
+    [[nodiscard]] bool notificationsTakeNoWait() const;
     void signalPendingConfigChange();
     /* How long the main poll of serveConnection() may wait: until a stop
      * when nothing can need the loop but an event, and otherwise for the

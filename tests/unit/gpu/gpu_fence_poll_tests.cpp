@@ -282,6 +282,83 @@ void aReadyFenceIsPublishedBeforeALongCommand()
     });
 }
 
+/* The look before a command must not wait for the guest. Fence 1 is held on
+ * context 3 and fence 2 on context 4; one of them is ready at the look, the
+ * other becomes ready during the command that follows; and the guest does
+ * not read its interrupt descriptor, so a notification written then would
+ * wait. The command must start without the guest reading anything, and when
+ * it does read, every fence completes once. */
+void theLookBeforeACommandDoesNotWaitForTheGuest(bool firstIsReady)
+{
+    const std::array<std::uint32_t, 3> virgl {3, 4, 5};
+    withContexts(virgl, {}, [&](auto& renderer, auto& guest, auto created) {
+        const std::uint32_t readyContext = firstIsReady ? 3U : 4U;
+        const std::uint32_t laterContext = firstIsReady ? 4U : 3U;
+        std::atomic<std::size_t> commandNumber {~std::size_t {}};
+        std::atomic_bool posted {};
+        renderer.onBusyRead([&](std::uint32_t contextId, unsigned reads) {
+            if (contextId != readyContext || reads != armsAtTheCap - 1 ||
+                posted.exchange(true)) {
+                return;
+            }
+            /* The fence is ready from the next look, the guest's interrupt
+             * descriptor is full, and the command that arrives a third of a
+             * millisecond later takes three milliseconds of host time. */
+            renderer.retireContext(readyContext);
+            guest.fillControlCalls();
+            std::this_thread::sleep_for(std::chrono::microseconds {300});
+            renderer.setSubmitDelay(std::chrono::milliseconds {3});
+            commandNumber = guest.post(fencedSubmit(5, 9));
+            guest.kickControl();
+        });
+        const auto first = guest.post(fencedSubmit(3, 7));
+        const auto second = guest.post(fencedSubmit(4, 8));
+        guest.kickControl();
+        awaitCondition([&] { return posted.load(); });
+
+        /* The command runs without the guest reading its descriptor. */
+        const auto deadline = Clock::now() + std::chrono::milliseconds {200};
+        while (renderer.submitTimes().size() < 3 && Clock::now() < deadline)
+            std::this_thread::sleep_for(std::chrono::microseconds {100});
+        const bool started = renderer.submitTimes().size() >= 3;
+        const auto startedAt = started ? renderer.submitTimes()[2] : Clock::now();
+        /* The other fence is ready while the command runs. */
+        renderer.retireContext(laterContext);
+        const auto drainedAt = Clock::now();
+        guest.drainControlCalls();
+        require(started && startedAt < drainedAt,
+                "the look before a command waited for the guest to read its "
+                "interrupt descriptor");
+
+        /* Nothing is lost, and nothing is answered twice. */
+        renderer.retireFences();
+        awaitCondition([&] { return guest.controlUsed() == created + 3; });
+        std::vector<std::uint32_t> heads;
+        for (std::size_t entry = created; entry < created + 3U; ++entry)
+            heads.push_back(guest.controlUsedHead(entry));
+        std::sort(heads.begin(), heads.end());
+        std::vector<std::uint32_t> expected {
+            static_cast<std::uint32_t>(2U * first),
+            static_cast<std::uint32_t>(2U * second),
+            static_cast<std::uint32_t>(2U * commandNumber.load())};
+        std::sort(expected.begin(), expected.end());
+        require(heads == expected,
+                "a held command did not complete exactly once");
+        require(guest.called(500),
+                "the guest was not notified once it read its descriptor");
+    });
+}
+
+void aReadyFenceDoesNotWaitForTheGuestsDescriptor()
+{
+    theLookBeforeACommandDoesNotWaitForTheGuest(true);
+}
+
+void aLaterFenceDoesNotWaitForTheGuestsDescriptor()
+{
+    theLookBeforeACommandDoesNotWaitForTheGuest(false);
+}
+
 } // namespace
 } // namespace uml::gpu::testing
 
@@ -300,6 +377,8 @@ int main(int argc, char** argv)
         {"unfenced-submit-starts-over", anUnfencedSubmitStartsThePollOver},
         {"held-fence-starts-over", aFenceHeldWhileAnotherWaitsStartsThePollOver},
         {"ready-fence-before-long-command", aReadyFenceIsPublishedBeforeALongCommand},
+        {"look-does-not-wait-first-ready", aReadyFenceDoesNotWaitForTheGuestsDescriptor},
+        {"look-does-not-wait-second-ready", aLaterFenceDoesNotWaitForTheGuestsDescriptor},
     };
     try {
         for (const auto& test : cases) {

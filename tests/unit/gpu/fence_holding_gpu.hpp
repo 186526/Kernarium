@@ -501,6 +501,34 @@ public:
     {
         while (called(0)) {}
     }
+    /* The guest stops reading its interrupt descriptor for the control
+     * queue: its pipe is filled until it takes no more, so the device's next
+     * notification would wait for `drainControlCalls()`. */
+    void fillControlCalls() const
+    {
+        const std::uint64_t count = 1;
+        for (;;) {
+            pollfd output {.fd = control_.call.writeEnd.get(), .events = POLLOUT};
+            if (::poll(&output, 1, 0) != 1 || (output.revents & POLLOUT) == 0)
+                return;
+            if (::write(output.fd, &count, sizeof(count)) !=
+                static_cast<ssize_t>(sizeof(count))) {
+                return;
+            }
+        }
+    }
+    /* The guest reads every notification that is waiting. */
+    void drainControlCalls() const
+    {
+        std::array<std::uint8_t, 4096> sink {};
+        for (;;) {
+            pollfd input {.fd = control_.call.readEnd.get(), .events = POLLIN};
+            if (::poll(&input, 1, 0) != 1)
+                return;
+            if (::read(input.fd, sink.data(), sink.size()) <= 0)
+                return;
+        }
+    }
 
 private:
     struct Channels {
