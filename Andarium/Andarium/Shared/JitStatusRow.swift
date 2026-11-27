@@ -88,12 +88,14 @@ extension JitStatusLook {
             comment: "Home's JIT status after the person tapped Turn on JIT, while StikDebug is opened and attaches. StikDebug is another project's name and stays as it is."))
 
     /// The call got no debugger in 90 seconds, or StikDebug could not be
-    /// opened: JIT is off, and the control is offered again beneath.
+    /// opened: JIT is off, and the control is offered again beneath. The row
+    /// still opens the JIT page, for a StikDebug that is not set up.
     static let timedOut = JitStatusLook(
         symbol: "exclamationmark.triangle.fill", tone: .attention, title: offTitle,
         step: String(
             localized: "StikDebug did not respond. Try again.", table: "JIT",
-            comment: "Under JIT is off on Home, after Turn on JIT got no answer from StikDebug in time or StikDebug could not be opened. StikDebug is another project's name and stays as it is."))
+            comment: "Under JIT is off on Home, after Turn on JIT got no answer from StikDebug in time or StikDebug could not be opened. StikDebug is another project's name and stays as it is."),
+        opensGuide: true)
 
     /// The control under the status where Home offers the call.
     static let turnOn = String(

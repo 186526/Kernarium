@@ -120,6 +120,9 @@ final class AppModel {
                 refreshLocationNotice()
             }
             if (lifecycle.guest == nil) != (oldValue.guest == nil) { refreshNetworkWatch() }
+            // A call to StikDebug that waits for a debugger has nothing to start
+            // once Home is left or the virtual machine is erased.
+            if case .waiting = jit.call, lifecycle.phase != .home || lifecycle.guest == nil { endStikDebugWait() }
         }
     }
     var host: HostDevice
@@ -579,9 +582,13 @@ final class AppModel {
     @ObservationIgnored var jitWaitSleep: @MainActor (Duration) async -> Void = { duration in
         try? await Task.sleep(for: duration)
     }
-    /// The call and the wait that follows it, which a start ends.
-    @ObservationIgnored private var stikDebugWait: Task<Void, Never>?
-    /// Tells a wait that ended from the one that replaced it.
+    /// The call to StikDebug, which answers when the system has opened it or
+    /// has not, and the wait for a debugger that is read at every turn of its
+    /// poll. A start, Home going away and the memory being prepared end both.
+    @ObservationIgnored private var stikDebugOpening: Task<Void, Never>?
+    @ObservationIgnored private var stikDebugPoll: Task<Void, Never>?
+    /// Tells the tasks of a call that ended from the ones of the call that
+    /// replaced it: a task that is still unwinding does nothing.
     @ObservationIgnored private var stikDebugGeneration = 0
     /// Home offers "Turn on JIT" (`JitStatus.offersTurnOn`).
     var jitTurnOnOffered: Bool {
@@ -610,66 +617,125 @@ final class AppModel {
     func refreshJit() {
         // Where the JIT is not offered the attachment is never read: no probe
         // reaches the process there.
-        guard jit.available, let driver else { return }
-        jit.debuggerAttached = driver.jitDebuggerAttached()
+        guard readJitDebugger() else { return }
         let openable = stikDebug?.canOpen() ?? false
         if stikDebugOpenable != openable { stikDebugOpenable = openable }
+        // The words of a timeout are no good where the call cannot be made
+        // again: StikDebug is gone, and nothing is offered under them.
+        if !openable, stikDebug != nil, case .timedOut = jit.call { jit.endedWait() }
+    }
+    /// The attachment alone, which the wait reads at every turn; false where
+    /// the JIT is not offered or nothing can be read.
+    @discardableResult
+    private func readJitDebugger() -> Bool {
+        guard jit.available, let driver else { return false }
+        jit.debuggerAttached = driver.jitDebuggerAttached()
+        return true
     }
     /// The person taps "Turn on JIT": StikDebug is opened with this process
     /// and its script, and the status waits for the debugger to attach. A tap
     /// where Home does not offer it does nothing. The wait reads the
-    /// attachment every half second for at most 90 seconds and only while Home
-    /// shows; the first attached read prepares the memory as for any attached
-    /// debugger. A call that cannot be made, or gets nothing in time, leaves
-    /// the status off with its words.
+    /// attachment every half second for at most 90 seconds, while Andarium is
+    /// the active application and Home shows with a virtual machine to start;
+    /// the first attached read prepares the memory as for any attached
+    /// debugger. The 90 seconds hold whether or not the system ever says that
+    /// StikDebug was opened. A call that cannot be made, or gets nothing in
+    /// time, leaves the status off with its words.
     func turnOnJit() {
         guard let link = stikDebug else { return }
         guard jit.askStikDebug(at: jitWaitClock(), stikDebugOpenable: stikDebugOpenable, homeShowing: phase == .home)
         else { return }
+        let before = jit.call
         guard let identifier = link.bundleIdentifier(),
             let url = StikDebugRequest.url(bundleIdentifier: identifier, processIdentifier: link.processIdentifier())
         else {
             jit.stikDebugDidNotOpen()
+            announceTimeout(from: before)
             return
         }
-        stikDebugGeneration += 1
+        stopStikDebugTasks()
         let generation = stikDebugGeneration
-        stikDebugWait = Task { [weak self] in
+        // The tap makes the application inactive, so the answer may come
+        // while the poll is paused; it is heard either way.
+        stikDebugOpening = Task { [weak self] in
             let opened = await link.open(url)
-            if let self, !Task.isCancelled {
-                if opened {
-                    await self.pollForStikDebug()
-                } else {
-                    self.jit.stikDebugDidNotOpen()
-                }
+            guard let self, !Task.isCancelled, self.stikDebugGeneration == generation, !opened else { return }
+            self.jit.stikDebugDidNotOpen()
+            self.stikDebugPoll?.cancel()
+            self.announceTimeout(from: before)
+        }
+        startStikDebugPoll()
+    }
+    /// The poll of the wait: one at most, which holds the model only while it
+    /// looks, never across its sleep.
+    private func startStikDebugPoll() {
+        stikDebugPoll?.cancel()
+        let generation = stikDebugGeneration
+        stikDebugPoll = Task { [weak self] in
+            while let sleep = self?.stikDebugTick(generation: generation) {
+                await sleep(StikDebugRequest.pollInterval)
             }
-            if let self, self.stikDebugGeneration == generation { self.stikDebugWait = nil }
         }
     }
-    private func pollForStikDebug() async {
-        while !Task.isCancelled {
-            refreshJit()
-            switch jit.waited(at: jitWaitClock(), homeShowing: phase == .home) {
-            case .keepWaiting: break
-            case .debuggerAttached:
-                prepareJitIfAttached()
-                return
-            case .over: return
-            }
-            await jitWaitSleep(StikDebugRequest.pollInterval)
+    /// One look of the wait: what to sleep with before the next, or nil when
+    /// the wait is over (it ended, or this poll is no longer the call's).
+    private func stikDebugTick(generation: Int) -> (@MainActor (Duration) async -> Void)? {
+        guard !Task.isCancelled, generation == stikDebugGeneration else { return nil }
+        readJitDebugger()
+        let before = jit.call
+        switch jit.waited(at: jitWaitClock(), homeShowing: phase == .home && guest != nil) {
+        case .keepWaiting:
+            return jitWaitSleep
+        case .debuggerAttached:
+            prepareJitIfAttached()
+            return nil
+        case .over:
+            announceTimeout(from: before)
+            return nil
         }
     }
-    /// A start ends the call and its wait: the guest starts on the engine it
-    /// would have, and nothing polls while it runs.
-    private func endStikDebugWait() {
-        stikDebugWait?.cancel()
+    /// VoiceOver hears the call end in a timeout, once.
+    private func announceTimeout(from before: StikDebugCall) {
+        guard case .waiting = before, case .timedOut = jit.call else { return }
+        announce(JitStatusLook.timedOut.spoken)
+    }
+    /// Stops the tasks of the call: the open that has not answered and the
+    /// poll.
+    private func stopStikDebugTasks() {
+        stikDebugOpening?.cancel()
+        stikDebugPoll?.cancel()
         stikDebugGeneration += 1
+    }
+    /// A start, or Home going away, ends the call and its wait: the guest
+    /// starts on the engine it would have, and nothing polls while it runs.
+    private func endStikDebugWait() {
+        stopStikDebugTasks()
         jit.endedWait()
     }
-    /// Waits for the call to StikDebug and what follows it, if still under way.
-    func waitForStikDebugCall() async {
-        await stikDebugWait?.value
+    /// The application left the front or came back. A wait that goes on only
+    /// pauses while Andarium is not the active application (the tap itself
+    /// makes it inactive, and the call is still in flight), so nothing is read
+    /// meanwhile; on the return the check for an attached debugger has run
+    /// first, and the poll goes on if the wait does, to its deadline.
+    private func settleStikDebugWait() {
+        guard case .waiting = jit.call else { return }
+        if applicationActive {
+            startStikDebugPoll()
+        } else {
+            stikDebugPoll?.cancel()
+        }
     }
+    deinit {
+        stikDebugOpening?.cancel()
+        stikDebugPoll?.cancel()
+    }
+    #if DEBUG
+    /// Waits for the poll of the wait, if still under way; a call that the
+    /// system has not answered is not waited for.
+    func waitForStikDebugCall() async {
+        await stikDebugPoll?.value
+    }
+    #endif
     /// Asks the debugger attached to Andarium for what the JIT needs, as often
     /// as it is called and once for each answer that a retry could change: the
     /// memory is prepared for the guest (`standard` while there is none, or
@@ -699,6 +765,8 @@ final class AppModel {
         refreshJit()
         guard let request = jit.request(for: shape) else { return nil }
         jit.began(request)
+        // The memory is being prepared: a call to StikDebug has done its part.
+        if case .prepare = request { stopStikDebugTasks() }
         let work = Task { [weak self] in
             let answer = await driver.prepareJit(wanted: request.wantsJit, shape: shape)
             self?.jitRequestEnded(request, answer: answer, shape: shape)
@@ -1153,6 +1221,7 @@ final class AppModel {
                 // the return, with Home showing; a guest that runs is left
                 // alone.
                 if applicationActive, phase == .home { prepareJitIfAttached() } else { refreshJit() }
+                settleStikDebugWait()
                 refreshLocationNotice()
                 if applicationActive { reopenAdbListenerIfLost() }
             }

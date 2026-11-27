@@ -1489,13 +1489,19 @@ address space holds, so this is a fallback.
   (`StikDebugRequest`; the bundle identifier is read at run time, because a
   sideloading tool signs a copy under another one) and nothing else. The row
   says "Waiting for StikDebug" while Andarium reads whether a debugger is
-  attached every half second, for at most 90 seconds and only while Home shows
-  (`JitStatus.call`, `AppModel.turnOnJit`); the first attached read prepares the
-  memory as above, and a deadline, a call that could not be made, or a start
-  (which boots on the interpreter engine as ever) ends the wait, the first two
-  with "StikDebug did not respond. Try again." and the control again. A Debug
-  build asks a debugger only as `ANDARIUM_JIT_DEBUGGER=1` says, so the control
-  completes in a Release build. A start on an Active status boots on
+  attached every half second, for at most 90 seconds, only while Andarium is
+  the active application and Home shows with a virtual machine
+  (`JitStatus.call`, `AppModel.turnOnJit`); the 90 seconds hold whether or not
+  the system says that StikDebug was opened. The first attached read prepares
+  the memory as above. A return to the front serves an attached debugger
+  first, then goes on with the wait; leaving Home, erasing the virtual machine
+  or a start (which boots on the interpreter engine as ever) ends it. A
+  deadline or a call that could not be made ends it with "StikDebug did not
+  respond. Try again." (read out by VoiceOver, still opening the JIT page) and
+  the control again, until StikDebug can no longer be opened. A Debug build
+  offers the control too, but asks a debugger only as `ANDARIUM_JIT_DEBUGGER=1`
+  says, so there it times out unless that is set; the control completes in a
+  Release build. A start on an Active status boots on
   the JIT engine (with "Preparing JIT" on the boot screen while a request it
   caught is under way); otherwise it boots on gadgets, and says nothing,
   because the row said so before. No

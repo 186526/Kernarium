@@ -1328,12 +1328,13 @@ struct StikDebugCallLookTests {
         #expect(look.spoken == "Waiting for StikDebug")
     }
 
-    @Test func theTimeoutLookIsOffWithTheTimeoutsSentenceAndOpensNothing() {
+    @Test func theTimeoutLookIsOffWithTheTimeoutsSentenceAndKeepsTheGuide() {
         let look = JitStatus.State.timedOut.look
         #expect(look.title == "JIT is off")
         #expect(look.step == "StikDebug did not respond. Try again.")
         #expect(look.tone == .attention)
-        #expect(!look.opensGuide)
+        // A StikDebug that is not set up is mended on the JIT page.
+        #expect(look.opensGuide)
         #expect(look.spoken == "JIT is off, StikDebug did not respond. Try again.")
     }
 
@@ -1351,14 +1352,18 @@ struct StikDebugCallLookTests {
 
 /// The wait's clock and sleeps, kept by the test: each sleep moves the clock
 /// on by the time it was asked for, runs what the test arranged for that
-/// moment, and returns after a yield or, while held, when the test lets it go.
+/// moment, and returns after a yield or, while held, when the test lets it go
+/// or its task is cancelled.
 @MainActor
 private final class WaitPacer {
     private(set) var now: TimeInterval = 0
     private(set) var waits: [Duration] = []
+    /// The sleeps that are held and have not returned.
+    private(set) var sleepers = 0
     var holds = false
     var atSleep: @MainActor (Int) -> Void = { _ in }
-    private var held: CheckedContinuation<Void, Never>?
+    private var held: [Int: CheckedContinuation<Void, Never>] = [:]
+    private var next = 0
 
     func sleep(_ duration: Duration) async {
         waits.append(duration)
@@ -1368,40 +1373,77 @@ private final class WaitPacer {
             await Task.yield()
             return
         }
+        next += 1
+        let id = next
+        sleepers += 1
         await withTaskCancellationHandler {
-            await withCheckedContinuation { held = $0 }
+            await withCheckedContinuation { held[id] = $0 }
         } onCancel: {
-            Task { @MainActor in self.release() }
+            Task { @MainActor in self.release(id) }
         }
+        sleepers -= 1
     }
 
-    func release() {
-        let continuation = held
-        held = nil
-        continuation?.resume()
+    /// Lets every held sleep go, or the one `id` names.
+    func release(_ id: Int? = nil) {
+        var going: [Int: CheckedContinuation<Void, Never>] = [:]
+        if let id {
+            if let continuation = held[id] { going[id] = continuation }
+        } else {
+            going = held
+        }
+        for key in going.keys { held[key] = nil }
+        for continuation in going.values { continuation.resume() }
+    }
+
+    /// Time that passes with no sleep: the device slept, or Andarium was away.
+    func advance(_ seconds: TimeInterval) {
+        now += seconds
     }
 }
 
 /// StikDebug as the system would have it, without another application: whether
-/// it can be opened, what was opened, and what this process says it is.
+/// it can be opened, what was opened, whether the system ever says so, and what
+/// this process says it is.
 @MainActor
 private final class StikDebugStandIn {
     var installed = true
     var opens = true
+    /// The system takes the call and does not answer until `answer`.
+    var hangs = false
     var bundleIdentifier: String? = "com.imxieyi.andarium"
     var processIdentifier: Int32 = 4242
     private(set) var opened: [URL] = []
+    private(set) var canOpenCalls = 0
+    private var answering: CheckedContinuation<Bool, Never>?
 
     var link: StikDebugLink {
         StikDebugLink(
-            canOpen: { self.installed },
+            canOpen: {
+                self.canOpenCalls += 1
+                return self.installed
+            },
             open: { url in
                 self.opened.append(url)
+                if self.hangs { return await withCheckedContinuation { self.answering = $0 } }
                 return self.opens
             },
             bundleIdentifier: { self.bundleIdentifier },
             processIdentifier: { self.processIdentifier })
     }
+
+    /// The answer of a call that was left hanging.
+    func answer(_ opened: Bool) {
+        let continuation = answering
+        answering = nil
+        continuation?.resume(returning: opened)
+    }
+}
+
+/// What the model said to VoiceOver, kept by the test.
+@MainActor
+private final class Announcements {
+    var texts: [String] = []
 }
 
 /// What the application does from the tap on "Turn on JIT" to the memory
@@ -1715,6 +1757,295 @@ struct StikDebugCallModelTests {
         #expect(r.pacer.waits.count == 1)
         // No words of a wait or a timeout are left for when Home shows again.
         #expect(r.model.jit.call == .none)
+    }
+
+    // MARK: Andarium leaves the front, Home is left, the virtual machine goes
+
+    /// Turns of the main actor, for as long as `condition` is false (and at
+    /// most a few thousand): a wait that never reaches it ends the test with
+    /// the failed expectation rather than waiting for ever.
+    private func until(_ condition: () -> Bool) async {
+        for _ in 0..<5000 where !condition() { await Task.yield() }
+    }
+
+    /// The tap's own switch to StikDebug makes Andarium inactive, with the call
+    /// in flight: the wait survives it and reads nothing until the return, and
+    /// then goes on to its deadline.
+    @Test func theWaitPausesWhileAndariumIsNotTheActiveApplicationAndGoesOnAtTheReturn() async {
+        let r = rig()
+        r.pacer.holds = true
+        r.model.turnOnJit()
+        await until { r.pacer.sleepers == 1 }
+        #expect(r.pacer.waits.count == 1)
+
+        r.model.applicationActive = false
+        #expect(r.model.jitStatus.state == .waiting, "the switch to StikDebug ended the wait")
+        r.pacer.holds = false
+        r.pacer.release()
+        let reads = r.driver.attachmentReads
+        let waits = r.pacer.waits.count
+        await settle()
+        #expect(r.driver.attachmentReads == reads, "read the attachment while Andarium was not active")
+        #expect(r.pacer.waits.count == waits, "slept on while Andarium was not active")
+        #expect(r.model.jitStatus.state == .waiting)
+
+        // Back at the front with nothing attached: the wait goes on to the
+        // deadline it had, 90 seconds after the tap.
+        r.model.applicationActive = true
+        await until { r.model.jitStatus.state == .timedOut }
+        #expect(r.model.jitStatus.state == .timedOut)
+        #expect(r.pacer.waits.count == 180)
+        #expect(r.driver.jitAsked.isEmpty)
+    }
+
+    /// A debugger that attached while Andarium was away is served at the
+    /// return, as it is without the call, and the wait does not go on after it.
+    @Test func aDebuggerThatAttachedWhileAwayIsServedAtTheReturnAndTheWaitDoesNotGoOn() async {
+        let r = rig()
+        r.pacer.holds = true
+        r.driver.holdsJit = true
+        r.model.turnOnJit()
+        await until { r.pacer.sleepers == 1 }
+        r.model.applicationActive = false
+        r.driver.debuggerAttached = true
+        r.pacer.holds = false
+        r.pacer.release()
+        await settle()
+        #expect(r.driver.jitAsked.isEmpty, "the memory was prepared while Andarium was away")
+
+        r.model.applicationActive = true
+        await settle()
+        #expect(r.driver.jitAsked.count == 1)
+        #expect(r.model.jitStatus.state == .preparing)
+        r.driver.releaseJit()
+        await r.model.waitForJit()
+        #expect(r.model.jitStatus.state == .active)
+        let reads = r.driver.attachmentReads
+        await settle()
+        #expect(r.driver.attachmentReads == reads, "the wait went on after the preparation began")
+    }
+
+    /// The call that the system has not answered when the tap's switch comes
+    /// is still heard: a "no" while Andarium is away ends in the timeout.
+    @Test func aCallInFlightSurvivesTheSwitchAndItsRefusalIsHeard() async {
+        let r = rig()
+        r.stik.hangs = true
+        r.model.turnOnJit()
+        r.model.applicationActive = false
+        await settle()
+        #expect(r.model.jitStatus.state == .waiting)
+        r.stik.answer(false)
+        await until { r.model.jitStatus.state == .timedOut }
+        #expect(r.model.jitStatus.state == .timedOut)
+        r.model.applicationActive = true
+        await settle()
+        #expect(r.model.jitStatus.state == .timedOut, "the return took the timeout back")
+        #expect(r.model.jitTurnOnOffered)
+    }
+
+    @Test func leavingHomeEndsTheWaitAtOnce() async {
+        for phase in [Phase.booting(.normal), .running(.normal), .failed] {
+            let r = rig()
+            r.pacer.holds = true
+            r.model.turnOnJit()
+            await until { r.pacer.sleepers == 1 }
+            r.model.phase = phase
+            #expect(r.model.jit.call == .none, "the wait went on after Home was left for \(phase)")
+            #expect(r.model.jitStatus.state == .off)
+            r.pacer.holds = false
+            r.pacer.release()
+            let reads = r.driver.attachmentReads
+            await settle()
+            #expect(r.driver.attachmentReads == reads, "read the attachment after Home was left for \(phase)")
+        }
+    }
+
+    @Test func erasingTheVirtualMachineEndsTheWaitAtOnce() async {
+        let r = rig()
+        r.pacer.holds = true
+        r.model.turnOnJit()
+        await until { r.pacer.sleepers == 1 }
+        r.model.guest = nil
+        #expect(r.model.jit.call == .none, "the wait went on with no virtual machine to start")
+        r.pacer.holds = false
+        r.pacer.release()
+        let reads = r.driver.attachmentReads
+        await settle()
+        #expect(r.driver.attachmentReads == reads, "read the attachment on the welcome screen")
+        // A virtual machine made afterwards finds Home as without the call.
+        r.model.guest = Guest.fresh(on: host)
+        #expect(r.model.jitStatus.state == .off)
+        #expect(r.model.jitTurnOnOffered)
+    }
+
+    // MARK: The deadline holds, one poll at most
+
+    /// The system takes the call and never says whether StikDebug opened: the
+    /// 90 seconds still end the wait in the timeout.
+    @Test func theDeadlineHoldsWhileTheSystemHasNotAnsweredTheCall() async {
+        let r = rig()
+        r.stik.hangs = true
+        r.model.turnOnJit()
+        #expect(r.model.jitStatus.state == .waiting)
+        await until { r.model.jitStatus.state == .timedOut }
+        #expect(r.model.jitStatus.state == .timedOut, "stuck waiting for a call the system never answered")
+        #expect(r.pacer.waits.count == 180)
+        #expect(r.model.jitTurnOnOffered)
+        // The answer that comes late changes nothing.
+        r.stik.answer(true)
+        await settle()
+        #expect(r.model.jitStatus.state == .timedOut)
+    }
+
+    /// A return after the deadline, with the call still unanswered, ends the
+    /// wait at the first look.
+    @Test func aReturnAfterTheDeadlineEndsTheWaitAtTheFirstLookWhateverTheSystemSaid() async {
+        let r = rig()
+        r.stik.hangs = true
+        r.pacer.holds = true
+        r.model.turnOnJit()
+        await until { r.pacer.sleepers == 1 }
+        r.model.applicationActive = false
+        r.pacer.advance(200)
+        r.pacer.holds = false
+        r.pacer.release()
+        await settle()
+        #expect(r.model.jitStatus.state == .waiting)
+        r.model.applicationActive = true
+        await until { r.model.jitStatus.state == .timedOut }
+        #expect(r.model.jitStatus.state == .timedOut)
+        #expect(r.pacer.waits.count == 1, "slept again after the deadline had passed")
+        r.stik.answer(true)
+    }
+
+    /// A debugger that vanished while the first poll slept, a second tap, and
+    /// the first poll waking: one poll reads, not two.
+    @Test func aRetryAfterNoDebuggerLeavesOnePollAndAStartLeavesNone() async {
+        let r = rig()
+        r.pacer.holds = true
+        r.model.turnOnJit()
+        await until { r.pacer.sleepers == 1 }
+        // StikDebug was attached for a moment: the return's check asks it, and
+        // it is gone by the answer.
+        r.driver.debuggerAttached = true
+        r.driver.jitAnswer = .noDebugger
+        r.model.applicationActive = false
+        r.model.applicationActive = true
+        await r.model.waitForJit()
+        // StikDebug is gone: what Home reads when its row shows.
+        r.driver.debuggerAttached = false
+        r.model.refreshJit()
+        #expect(r.model.jitStatus.state == .off)
+        #expect(r.model.jitTurnOnOffered)
+
+        r.model.turnOnJit()
+        await until { r.pacer.sleepers >= 1 }
+        await settle()
+        #expect(r.model.jitStatus.state == .waiting)
+        #expect(r.pacer.sleepers == 1, "two polls are asleep")
+
+        // A start ends the call; the poll that is left wakes to nothing.
+        r.model.refreshPlan()
+        r.model.start(.normal)
+        await settle()
+        let reads = r.driver.attachmentReads
+        r.pacer.holds = false
+        r.pacer.release()
+        await settle()
+        #expect(r.driver.attachmentReads == reads, "a poll read the attachment after the start")
+        #expect(r.pacer.sleepers == 0)
+    }
+
+    // MARK: What the people and the process see
+
+    /// The poll holds the model only while it looks, not across its sleep.
+    @Test func aModelThatGoesAwayTakesItsWaitWithIt() async {
+        var rigged: Rig? = rig()
+        let pacer = rigged!.pacer
+        pacer.holds = true
+        weak var weakModel = rigged!.model
+        rigged!.model.turnOnJit()
+        await until { pacer.sleepers == 1 }
+        rigged = nil
+        await settle()
+        #expect(weakModel == nil, "the wait kept the model alive")
+        pacer.release()
+    }
+
+    /// Whether StikDebug can be opened is not asked at every turn of the wait.
+    @Test func theWaitDoesNotAskWhetherStikDebugCanBeOpenedAtEveryLook() async {
+        let r = rig()
+        let asked = r.stik.canOpenCalls
+        r.model.turnOnJit()
+        await r.model.waitForStikDebugCall()
+        #expect(r.model.jitStatus.state == .timedOut)
+        #expect(r.pacer.waits.count == 180)
+        #expect(r.stik.canOpenCalls == asked, "asked \(r.stik.canOpenCalls - asked) times during the wait")
+    }
+
+    /// VoiceOver hears the timeout, once, whichever way the call ends in it.
+    @Test func theTimeoutIsAnnouncedOnceWhicheverWayItComes() async {
+        let said = Announcements()
+        let timeout = JitStatusLook.timedOut.spoken
+        // The deadline.
+        let late = rig()
+        late.model.announcer = { text, _, _ in said.texts.append(text) }
+        late.model.turnOnJit()
+        await late.model.waitForStikDebugCall()
+        #expect(said.texts == [timeout])
+        // A call the system refused.
+        let refused = rig()
+        refused.model.announcer = { text, _, _ in said.texts.append(text) }
+        refused.stik.opens = false
+        refused.model.turnOnJit()
+        await refused.model.waitForStikDebugCall()
+        await settle()
+        #expect(said.texts == [timeout, timeout])
+        // A process that cannot name itself.
+        let nameless = rig()
+        nameless.model.announcer = { text, _, _ in said.texts.append(text) }
+        nameless.stik.bundleIdentifier = nil
+        nameless.model.turnOnJit()
+        #expect(said.texts == [timeout, timeout, timeout])
+        // Nothing is said where the wait ends in a debugger or a start.
+        let attached = rig()
+        attached.model.announcer = { text, _, _ in said.texts.append(text) }
+        attached.model.turnOnJit()
+        attached.driver.debuggerAttached = true
+        await attached.model.waitForStikDebugCall()
+        await attached.model.waitForJit()
+        let started = rig()
+        started.model.announcer = { text, _, _ in said.texts.append(text) }
+        started.pacer.holds = true
+        started.model.turnOnJit()
+        await until { started.pacer.sleepers == 1 }
+        started.model.refreshPlan()
+        started.model.start(.normal)
+        started.pacer.holds = false
+        started.pacer.release()
+        await settle()
+        #expect(said.texts.count == 3, "said \(said.texts)")
+    }
+
+    /// A timeout whose control is gone (StikDebug was removed) does not stay
+    /// on Home as words with nothing to press.
+    @Test func aTimeoutDoesNotOutliveTheStikDebugThatCouldBeCalledAgain() async {
+        let r = rig()
+        r.model.turnOnJit()
+        await r.model.waitForStikDebugCall()
+        r.model.refreshJit()
+        #expect(r.model.jitStatus.state == .timedOut, "a look at the same Home lost the timeout")
+        #expect(r.model.jitTurnOnOffered)
+
+        r.stik.installed = false
+        r.model.refreshJit()
+        #expect(r.model.jitStatus.state == .off)
+        #expect(!r.model.jitTurnOnOffered)
+        // Installed again, the Off row offers the call, with no timeout's words.
+        r.stik.installed = true
+        r.model.refreshJit()
+        #expect(r.model.jitStatus.state == .off)
+        #expect(r.model.jitTurnOnOffered)
     }
 
     // MARK: A relaunch of the application

@@ -48,6 +48,9 @@ struct HomeView: View {
                 }
             }
             .background(Color(.systemGroupedBackground))
+            // The control under the JIT status comes and goes with the wait:
+            // the rows below it slide instead of jumping.
+            .animation(reduceMotion ? nil : .default, value: model.jitTurnOnOffered)
             .navigationTitle("Andarium")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {

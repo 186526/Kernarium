@@ -248,7 +248,7 @@ struct HomePerformanceTests {
         #expect(timeoutLabel == "JIT is off, StikDebug did not respond. Try again.")
         model.jit.call = .timedOut
         let timedOut = try await node(timeoutLabel)
-        #expect(!timedOut.accessibilityTraits.contains(.link))
+        #expect(timedOut.accessibilityTraits.contains(.link), "the timeout row lost the way to the JIT page")
         _ = try await node(control)
         #expect(!labelsNow().contains(waitingLabel))
     }
