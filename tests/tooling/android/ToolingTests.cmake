@@ -259,6 +259,18 @@ uml_add_tooling_test(
     LABELS android
     TIMEOUT 60)
 
+# The GNSS listener runner without a guest: the launcher's record of the cut parsed
+# and judged on records it must accept and records that differ one way at a time (a
+# cut that did not land is never a pass), the probe's result judged (the leak of an
+# image without the listener fix, a listener given nothing after the cut), the whole
+# run against a scripted guest, and the names it shares with the probe and the source.
+uml_add_tooling_test(
+    NAME android17-gnss-listener-runner
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/android/test_gnss_listener_runner.py
+    LABELS android
+    TIMEOUT 60)
+
 # The Old app compatibility runner without a guest: the probe packages (manifests,
 # the stand-in library, the probe's script), the parsers, and every step against
 # a scripted image that follows the contract and differs one way at a time.

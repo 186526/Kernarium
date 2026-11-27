@@ -312,4 +312,17 @@ if(UML_BUILD_ANDROID17_CLI)
         target_link_libraries(uml-darwin-android17-edge-test PRIVATE
             UML::AndroidBoot)
     endif()
+    # The Android launcher whose `--location` also takes
+    # `interrupted:LAT,LON,ALT,SPEED,COURSE` (gnss/test_source.hpp), for the guest
+    # row that an NMEA listener gets nothing of an epoch the host withdrew its
+    # position from half way. The product launcher above refuses that form, and
+    # nothing installs or packages this one. It is built for the integration
+    # tests and wherever a release is named for the row.
+    if(UML_BUILD_INTEGRATION_TESTS OR UML_ANDROID_GNSS_RELEASE)
+        uml_add_macos_embedded_kernel_app(
+            uml-darwin-android17-gnss-test android17_main.cpp
+            "${UML_ACTIVE_KERNEL_ARTIFACT_TARGET}" TEST_ONLY GNSS_TEST_SOURCE)
+        target_link_libraries(uml-darwin-android17-gnss-test PRIVATE
+            UML::AndroidBoot)
+    endif()
 endif()

@@ -1555,7 +1555,23 @@ buffers through the parser and the report pacer, while the host withdraws a
 position or steps its clock. `guest-gnss-holds-fix` runs the test-only launcher
 `uml-darwin-gnss-test`, the only one that takes `--location=silent:`
 (`launcher-gnss-test-location`; `launcher-host-device-refusals` shows the
-product launcher refuses it).
+product launcher refuses it). `gnss-test-source` and `gnss-hal-interrupted`
+(unit) cover the Android test launcher's `interrupted:` source, which takes an
+approximate fix back between the two buffers of one epoch: its decisions and
+record, and the cut as the real device and the guest HAL's parser and listener
+policy see it. `android-gnss-listener` (integration) registers when
+`UML_ANDROID_GNSS_RELEASE` names a release and `UML_ANDROID_GNSS_PROBE_APK` the
+[location probe](../tests/integration/android/location/README.md)'s APK: it boots
+the release on `uml-darwin-android17-gnss-test`, which no product has, and the
+probe's listeners must be given neither the altitude nor the speed of the
+approximate fix in any sentence, and the epochs after the cut. It passes only
+with the source's own record of that run: one power session in the probe's
+window, with the cut in it, every epoch on its period and no earlier session
+that took the position back. An image that gives a listener an epoch with no
+fix as written fails it.
+`android-gnss-test-launcher` (integration) checks that only the test launcher
+takes `interrupted:` and holds the source's code, and `android17-gnss-listener-runner`
+(tooling) runs the record's and the result's judgements and a scripted run.
 
 A release candidate is qualified on its image, opt-in, on every engine that
 runs Android (the Mac gadgets and JIT engines, the iPad gadgets). A `SIGILL`
