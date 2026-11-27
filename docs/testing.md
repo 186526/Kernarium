@@ -1210,9 +1210,10 @@ blocker in every one of them.
   random addresses, tables of 1 to 129 instances, overlapping and empty
   entries, a table rebuilt over the guesses of an older one, and in a
   diagnostics tree the hit and miss counters), the capacity to 128, and the
-  table's offsets and size to what `tools/aot/rewrite.py` reads; `arm64-jit-cache-geometry` holds that charge
-  to its formula and to the budget that funds it (the 64-vCPU default guest is
-  the JIT's alone), and `runtime-unfunded-budget-refuses-aot-on`,
+  table's offsets and size to what `tools/aot/rewrite.py` reads;
+  `arm64-jit-cache-geometry` holds that charge to its formula and to the
+  budget that funds it (the 64-vCPU default guest is the JIT's alone), and
+  `runtime-unfunded-budget-refuses-aot-on`,
   `runtime-unfunded-budget-is-jit-alone` and
   `runtime-gadgets-take-aot-whatever-the-jit-budget` hold the launch to the
   same decision, and the first two its line.
