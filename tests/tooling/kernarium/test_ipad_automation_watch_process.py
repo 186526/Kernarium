@@ -919,49 +919,6 @@ class StuckWatchProcessTests(ProcessTestCase):
         self.assertNotIn("stuck", summary["watch"])
         self.assertLess(summary["watch"]["turn_age_s"], 30)
 
-    def test_status_does_not_say_serving_while_the_watchs_ping_is_in_flight(self) -> None:
-        # Rule: a host that beats whose answers cannot be read (the device
-        # service fails every read of a result, slowly) is pinged for most of
-        # the time. The ping's file in inflight/ is the watch's own, so
-        # `status` says "not serving" once no command was answered within the
-        # window, whether or not a ping is in flight, and the host is left
-        # alone.
-        limits = {"WATCH_PING_EVERY": 0.8, "WATCH_PING_WAIT": 1.5,
-                  "WATCH_PING_RETRY": 0.4, "HEARTBEAT_STALE": 30}
-        child, nonce, _ = self.serving_watch(limits)
-        self.assertTrue(json.loads(self.run_wrapped(limits, "status").stdout)["serving"])
-        self.device.refuse_outbox_reads(True, delay=5)
-        time.sleep(6)  # more than the window (2 * 0.8 + 1.5 s) after the last answer
-        directory = self.device.state_dir / self.device.udid / "inflight"
-
-        def pings() -> set:
-            found = set()
-            for path in directory.glob("*.json"):
-                try:
-                    if json.loads(path.read_text()).get("watch"):
-                        found.add(path.name)
-                except (OSError, ValueError):
-                    pass
-            return found
-        in_flight = samples = 0
-        deadline = time.monotonic() + 60
-        while (in_flight < 2 or samples < 6) and time.monotonic() < deadline:
-            before = pings()
-            done = self.run_wrapped(limits, "status")
-            samples += 1
-            # The same ping before and after the call: it was in flight during it.
-            if before & pings():
-                in_flight += 1
-            summary = json.loads(done.stdout)
-            self.assertFalse(summary["serving"], summary)
-            self.assertEqual(done.returncode, 3)
-            self.assertIn("no command was answered", summary["reason"])
-        self.assertGreater(in_flight, 0, "no ping of the watch was in flight")
-        self.assertIsNone(child.poll())
-        self.assertEqual(self.record()["state"], "watching")
-        self.assertEqual(len(self.device.invocations()), 1)
-        self.assertTrue(self.device.serving(nonce))
-
     def test_sigusr1_dumps_the_stacks_of_a_watch_that_runs_on(self) -> None:
         # Rule: a stack without a debugger: SIGUSR1 writes the stacks of all
         # threads to the watch's log, whatever it is doing, and it goes on.

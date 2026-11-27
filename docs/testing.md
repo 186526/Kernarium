@@ -1005,16 +1005,11 @@ start, does not turn for ten minutes, and gives up with status 9 after three
 starts in an hour; SIGUSR1 dumps the stacks of a running watch; `status` lists
 a watch process that holds no lock a minute after it started (`starting`). The
 stamps are judged on the monotonic clock (a sleep of the Mac is not a stuck
-watch or a silent host), the watchdog's own steps cannot be held by a stalled
-log, and a watch told to end leaves within a bound that the job's `ExitTimeOut`
-and `stop --force` wait for. A host serves when it answers a command: every
-reply is recorded, the watch pings a host that beats and has answered nothing
-for ten minutes, two unanswered pings make it hung (a ping is unanswered
-only when a read after its wait gets "no such file"; a failed read gives no
-verdict, and fifteen minutes of that end the watch as an unreadable heartbeat
-does, replacing nothing), and `status` calls a host that a running watch
-follows and that answered nothing for 21 minutes not serving, the watch's own
-ping in flight or not.
+watch), the watchdog's own steps cannot be held by a stalled log, and a watch
+told to end leaves within a bound that the job's `ExitTimeOut` and `stop
+--force` wait for. `status` says `serving` by the heartbeat and shows the age of
+the last command the host answered (`last_answer_age_s`); a host that hangs
+while it beats is found by commands that time out.
 The `kernarium-ipad-automation-watch` and
 `kernarium-ipad-automation-watch-process` tooling tests, each registered as
 shards that run side by side (`-shard1` and on), run the real script against
