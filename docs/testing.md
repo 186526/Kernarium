@@ -890,7 +890,9 @@ The folding iPhone's layout ([devices](../Andarium/README.md#devices)) is
 the cover in both turns included. `FoldSessionHostingTests` puts the real scene
 root in a window of each pose's size through the reader's stub, so it runs on
 every Simulator: the guest's frame under each choice of Home's "Screen area", on
-the cover and the inner display, nothing of
+the cover and the inner display, on a model that states its release (one without
+the helper, and one with it before and after Android's first answer; no result
+reads the staged release's `display_edges`), nothing of
 Andarium's on the fold, the keys (dragged as low as they go), the statistics
 and a notice inside the safe area whatever the guest takes, the guest above the
 strip in Recovery and in a window, the guest kept and resized once where its
