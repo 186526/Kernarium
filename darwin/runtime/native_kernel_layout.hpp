@@ -121,7 +121,8 @@ enum class WindowPlacement : std::uint8_t {
 	 * is the host's to place a kernel built for it in. */
 	exact,
 	/* The host page at or below the geometry's address when the host still
-	 * offers it, else wherever the host has room: a physical iOS device. */
+	 * offers it, else wherever the host has room: a physical iOS device. A
+	 * Simulator process hints the address itself instead. */
 	anywhere,
 };
 

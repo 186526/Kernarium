@@ -776,20 +776,34 @@ void test_native_guest_memory_trial_leaves_the_window_whole()
 
 /* A window the host places takes the host page at or below its geometry's
  * start, which on a device is only guest-page aligned: Darwin rounds a hint up
- * to the host page, so a hint of the start itself is never what it answers. */
+ * to the host page, so a hint of the start itself is never what it answers.
+ * An exact window still takes that start or nothing. */
 void test_placed_window_takes_the_host_page_at_its_start()
 {
 	constexpr std::uint64_t gib = 1024ULL * 1024ULL * 1024ULL;
 	const auto host_page = static_cast<std::uintptr_t>(getpagesize());
-	/* At the top of the test band, clear of the process's window that the
-	 * tests above hold from its start. */
-	constexpr std::uintptr_t band_top =
-		uml::testing::native_test_window_end - 4U * gib;
 	using Macos = uml::runtime::MacosNativeKernelGeometry;
+	const auto packed = Macos::derive(gib);
+	require(packed.valid, "the one-gibibyte window did not derive");
+	const std::size_t length = packed.window_end - packed.window_start;
+	const std::size_t reservation =
+		(length + host_page - 1U) & ~(host_page - 1U);
+	/* A span of the test band that is free now, whatever the tests above
+	 * hold: found, then given back for the window to take. */
+	const std::size_t span = reservation + host_page;
+	const std::uintptr_t free_start =
+		uml::testing::reserve_native_test_window(span);
+	require(free_start != 0 && (free_start & (host_page - 1U)) == 0 &&
+			uml::testing::release_native_test_window(free_start, span),
+		"the test band has no free span for a placed window");
 	const auto geometry =
-		Macos::derive_at(gib, band_top + DARWIN_UML_GUEST_PAGE_SIZE);
-	require(geometry.valid, "the guest-page aligned window did not derive");
-	const std::size_t length = geometry.window_end - geometry.window_start;
+		Macos::derive_at(gib, free_start + DARWIN_UML_GUEST_PAGE_SIZE);
+	require(geometry.valid &&
+			(geometry.window_start & (host_page - 1U)) != 0,
+		"the guest-page aligned window did not derive");
+	require(!uml::runtime::reserve_native_kernel_window(geometry,
+			uml::runtime::WindowPlacement::exact).valid,
+		"an exact window accepted a start off the host page");
 	const std::uintptr_t expected = geometry.window_start & ~(host_page - 1U);
 	const auto window = uml::runtime::reserve_native_kernel_window(geometry,
 		uml::runtime::WindowPlacement::anywhere);
@@ -798,8 +812,7 @@ void test_placed_window_takes_the_host_page_at_its_start()
 		window.window_end == expected + length &&
 		window.load_bias == expected - DARWIN_UML_NATIVE_LINK_ADDRESS,
 		"a placed window did not take the host page at its start");
-	munmap(reinterpret_cast<void *>(window.window_start),
-		(length + host_page - 1U) & ~(host_page - 1U));
+	munmap(reinterpret_cast<void *>(window.window_start), reservation);
 }
 
 void test_guest_cpu_count_matches_kernel_policy()

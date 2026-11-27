@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <mutex>
 
+#include <TargetConditionals.h>
 #include <sys/mman.h>
 #include <unistd.h>
 
@@ -114,6 +115,14 @@ void undo_locked() noexcept
 	}
 	return true;
 }
+
+/* Whether a window the host places is hinted at its host page. A Simulator
+ * process keeps the geometry's own address as its hint. */
+#if TARGET_OS_SIMULATOR
+constexpr bool hints_host_page = false;
+#else
+constexpr bool hints_host_page = true;
+#endif
 
 /* The span at the start of the window that the mapping trial leaves alone: the
  * signed kernel image and the reserved physical prefix after it, which the
@@ -323,9 +332,15 @@ NativeKernelLayout reserve_native_kernel_window(
 	 * address and gets no other.
 	 *
 	 * A window the host places is hinted at the host page at or below that
-	 * address, which keeps it inside the envelope: a device geometry starts
-	 * on a guest page, and Darwin rounds a hint up to the host page, so the
-	 * address itself is never what the host answers.
+	 * address, which keeps it inside the envelope: for every guest size an
+	 * application offers, a device geometry starts on a guest page inside a
+	 * host page, and Darwin rounds a hint up to the host page, so the
+	 * address itself is not what the host answers. The envelope bounds this
+	 * hinted window; a window the host places by itself can lie above it.
+	 *
+	 * A Simulator process has a Mac's address space, not a device's: it
+	 * keeps the geometry's address as its hint, so where its window lands
+	 * does not depend on what that Mac's map leaves free in the envelope.
 	 *
 	 * Nothing inside the window is released while it lives, not even for
 	 * the kernel image: Darwin prefers a freshly freed range for its next
@@ -335,9 +350,10 @@ NativeKernelLayout reserve_native_kernel_window(
 	 */
 	const std::size_t reservation = host_reservation_length(length);
 	const auto host_page = static_cast<std::uintptr_t>(getpagesize());
-	const std::uintptr_t hint = placement == WindowPlacement::exact ?
-		geometry.window_start :
-		geometry.window_start & ~(host_page - 1U);
+	const std::uintptr_t hint =
+		placement == WindowPlacement::exact || !hints_host_page ?
+			geometry.window_start :
+			geometry.window_start & ~(host_page - 1U);
 	void *reserved = mmap(reinterpret_cast<void *>(hint), reservation,
 		PROT_NONE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
 	if (reserved != MAP_FAILED &&
