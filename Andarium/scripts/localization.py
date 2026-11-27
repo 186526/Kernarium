@@ -409,8 +409,9 @@ def check_english_texts(root: pathlib.Path, english_only: dict, all_keys: dict[s
             problems.add(ENGLISH_ONLY, f"{text!r} is listed as staying English, and a catalog translates it")
 
 
-def application_permission_texts(root: pathlib.Path) -> dict[str, str]:
-    """INFOPLIST_KEY_NS*UsageDescription of the application target, from the project."""
+def application_permission_texts(root: pathlib.Path) -> dict[str, list[str]]:
+    """INFOPLIST_KEY_NS*UsageDescription of the application target, from the project: every text a key has, whether
+    it is set for every configuration or only for one (`[config=Debug]`)."""
     path = root / PROJECT
     if not path.is_file():
         return {}
@@ -422,10 +423,11 @@ def application_permission_texts(root: pathlib.Path) -> dict[str, str]:
         if name == APPLICATION_TARGET:
             end = markers[index + 1][0] if index + 1 < len(markers) else len(text)
             block = text[start:end]
-    return {
-        match["key"]: json.loads(f'"{match["value"]}"')
-        for match in re.finditer(r'"INFOPLIST_KEY_(?P<key>NS\w+UsageDescription)": "(?P<value>(?:[^"\\]|\\.)*)"', block)
-    }
+    texts: dict[str, list[str]] = {}
+    for match in re.finditer(
+            r'"INFOPLIST_KEY_(?P<key>NS\w+UsageDescription)(?:\[config=\w+\])?": "(?P<value>(?:[^"\\]|\\.)*)"', block):
+        texts.setdefault(match["key"], []).append(json.loads(f'"{match["value"]}"'))
+    return texts
 
 
 def check_info_plist(root: pathlib.Path, info_keys: set[str], problems: Problems) -> None:
@@ -434,14 +436,16 @@ def check_info_plist(root: pathlib.Path, info_keys: set[str], problems: Problems
     if not path.is_file():
         return
     catalog = read_json(path)
-    for key, value in expected.items():
+    for key, values in expected.items():
         entry = catalog.get("strings", {}).get(key)
         if entry is None:
             problems.add("InfoPlist.xcstrings", f"has no entry for {key}, the permission text of the project")
             continue
         english = entry.get("localizations", {}).get(SOURCE_LANGUAGE, {}).get("stringUnit", {}).get("value")
-        if english is not None and english != value:
-            problems.add("InfoPlist.xcstrings", f"{key} differs from the project's text; the catalog's English is {english!r}")
+        for value in values:
+            if english is not None and english != value:
+                problems.add(
+                    "InfoPlist.xcstrings", f"{key} differs from the project's text; the catalog's English is {english!r}")
     for key in sorted(info_keys - set(expected) - set(INFO_PLIST_NAMES)):
         problems.add("InfoPlist.xcstrings", f"{key} is not a permission text of the {APPLICATION_TARGET} target")
 

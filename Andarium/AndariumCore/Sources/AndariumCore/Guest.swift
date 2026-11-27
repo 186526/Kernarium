@@ -32,6 +32,11 @@ public struct Guest: Equatable, Codable, Sendable {
     /// GNSS receiver. Off for a new guest and for one stored before the
     /// switch existed.
     public var location: Bool
+    /// The person's choice to share this device's Bluetooth Low Energy radio
+    /// with the guest (central role only), read when the guest starts and
+    /// never during a run. Off for a new guest and for one stored before the
+    /// switch existed.
+    public var bluetooth: Bool
     /// The person's choice to let the guest play its haptics (Android's
     /// vibrator and haptic feedback) on this device's Taptic Engine. On for
     /// a new guest and for one stored before the switch existed. A game
@@ -55,14 +60,14 @@ public struct Guest: Equatable, Codable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case cores, memoryMiB, capacityGiB, pendingCapacityGiB, microphone
-        case includeInBackups, location, haptics, camera, root, background
+        case includeInBackups, location, haptics, camera, root, background, bluetooth
     }
 
     public init(
         cores: Int, memoryMiB: Int, capacityGiB: Int, pendingCapacityGiB: Int? = nil,
         microphone: Bool = false, includeInBackups: Bool = false,
         location: Bool = false, haptics: Bool = true, camera: Bool = false, root: RootState = RootState(),
-        background: BackgroundMode = .default, usedBytes: UInt64 = 0
+        background: BackgroundMode = .default, bluetooth: Bool = false, usedBytes: UInt64 = 0
     ) {
         self.cores = cores
         self.memoryMiB = memoryMiB
@@ -70,6 +75,7 @@ public struct Guest: Equatable, Codable, Sendable {
         self.pendingCapacityGiB = pendingCapacityGiB
         self.microphone = microphone
         self.location = location
+        self.bluetooth = bluetooth
         self.haptics = haptics
         self.camera = camera
         self.root = root
@@ -86,6 +92,7 @@ public struct Guest: Equatable, Codable, Sendable {
         pendingCapacityGiB = try values.decodeIfPresent(Int.self, forKey: .pendingCapacityGiB)
         microphone = try values.decode(Bool.self, forKey: .microphone)
         location = try values.decodeIfPresent(Bool.self, forKey: .location) ?? false
+        bluetooth = try values.decodeIfPresent(Bool.self, forKey: .bluetooth) ?? false
         includeInBackups = try values.decode(Bool.self, forKey: .includeInBackups)
         haptics = try values.decodeIfPresent(Bool.self, forKey: .haptics) ?? true
         camera = try values.decodeIfPresent(Bool.self, forKey: .camera) ?? false
