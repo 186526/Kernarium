@@ -448,6 +448,14 @@ public final class BluetoothBridge: HciLinkLayer, BluetoothRadioEvents {
         reconcileScan()
     }
 
+    /// The guest wants something of the radio: a scan, or a connect that is pending.
+    public var wantsRadio: Bool { scanState != .off || !attempts.isEmpty }
+
+    /// The need the bridge said was not passed on, and nothing is wanted now: the next want says it again.
+    public func radioNeedWithdrawn() {
+        radioAsked = false
+    }
+
     /// The guest wants a scan or a connect, and the radio has not reported its power: it is told, once in the bridge's
     /// life, and what is wanted is held (with no timer of the bridge's own) until the radio says it is on. Nothing
     /// is asked of a radio that reports it is off, unauthorized or unsupported.

@@ -53,6 +53,15 @@ struct BluetoothLimitsTests {
         #expect(BluetoothLimits.violationClosesPerRun == 3)
         #expect(BluetoothLimits.reconnectDelays == [0.5, 1, 2, 4, 8])
         #expect(BluetoothLimits.memoryCeiling == 2 * 1024 * 1024)
+        // The radio and the session: BluetoothRadioAttributionTests, BluetoothSessionPolicyTests, BluetoothSessionTests
+        #expect(BluetoothLimits.radioEndWait == 2 * second)
+        #expect(BluetoothLimits.radioChainTimeout == 20 * second)
+        #expect(BluetoothLimits.radioConnectSpacing == second)
+        #expect(BluetoothLimits.radioConnectsPerSecond == 8)
+        #expect(BluetoothLimits.awayLimit == 180 * second)
+        #expect(BluetoothLimits.connectAttemptInterval == 250_000_000)
+        #expect(BluetoothLimits.connectAttemptBoundMilliseconds == 1000)
+        #expect(BluetoothLimits.connectGiveUp == 60 * second)
     }
 
     @Test func theLEBufferTheControllerReportsIsTheBoundTheGuestIsHeldTo() {
