@@ -553,6 +553,14 @@ class AndroidRunnerTests(unittest.TestCase):
             arguments += ["--setting", f"ANDARIUM_AOT={setting}"]
         return self.run_android(*arguments, environment=environment)
 
+    def fresh_aot_run(self, setting: str | None, **environment: str) -> Outcome:
+        """A run on a fake device of its own: what a run leaves of the device's state (that
+        the guest was powered off) is not the next run's."""
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.scratch = Scratch(pathlib.Path(directory.name).resolve())
+        return self.aot_run(setting, **environment)
+
     def test_a_run_that_asks_for_the_translated_libraries_and_enters_them_passes(
             self) -> None:
         outcome = self.aot_run("1")
@@ -560,7 +568,8 @@ class AndroidRunnerTests(unittest.TestCase):
         self.assertEqual(outcome.summary["aot"], {
             "asked": True, "entered": True, "release": "20261121-los24-r29",
             "blob_bytes": 391176192, "libraries": 60, "not_entered": None,
-            "not_entered_start": None, "starts": 1})
+            "not_entered_start": None, "starts": 1, "restarts": 0, "expected_starts": 1,
+            "undecided_start": None, "cut_off": 0})
         self.assertIsNotNone(outcome.summary["workload"]["script"])
 
     def test_a_run_that_asks_for_them_and_does_not_enter_them_fails_with_the_reason(
@@ -654,6 +663,111 @@ class AndroidRunnerTests(unittest.TestCase):
         self.assertEqual(outcome.status, 1)
         self.assertEqual(outcome.summary["aot"]["not_entered"],
                          "manifest digest differs (blob 0123456789ab, booted ba9876543210)")
+
+    def test_every_start_the_console_shows_needs_its_own_line(self) -> None:
+        for aot, passes, message in (
+                ("restart-nothing", False, "start 2 of 2 (a restart or a boot the console shows) has no "
+                                           "complete \"Darwin AOT:\" line"),
+                ("restart-half", False, "a \"Darwin AOT:\" line of the console is cut off"),
+                ("restart-entered", True, None)):
+            for eol in ("lf", "crlf"):
+                with self.subTest(aot=aot, eol=eol):
+                    outcome = self.fresh_aot_run("1", FAKE_AOT=aot, FAKE_CONSOLE_EOL=eol)
+                    if passes:
+                        self.assertEqual(outcome.status, 0, outcome.err)
+                        self.assertEqual(outcome.summary["aot"]["starts"], 2)
+                        self.assertEqual(outcome.summary["aot"]["restarts"], 1)
+                        self.assertIs(outcome.summary["aot"]["entered"], True)
+                    else:
+                        self.assertEqual(outcome.status, 1)
+                        self.assertIn(message, outcome.err)
+                        self.assertIs(outcome.summary["aot"]["entered"], False)
+                        self.assertEqual(outcome.summary["status"], "failed")
+
+    def test_the_same_consoles_of_a_run_that_asks_for_none_are_only_recorded(self) -> None:
+        for setting in ("0", None):
+            for aot in ("restart-nothing", "restart-half"):
+                with self.subTest(setting=setting, aot=aot):
+                    outcome = self.fresh_aot_run(setting, FAKE_AOT=aot)
+                    self.assertEqual(outcome.status, 0, outcome.err)
+
+    def test_a_console_cut_after_the_boot_check_fails_a_run_that_asked(self) -> None:
+        # The restart's refusal is cut out of the console file once it has been written.
+        outcome = self.fresh_aot_run("1", FAKE_AOT="restart-refused", FAKE_CONSOLE_MEDDLE="truncate")
+        self.assertEqual(outcome.status, 1)
+        self.assertIn("the run cannot show it entered the blob", outcome.err)
+        self.assertRegex(outcome.err, "hole|truncated")
+        # Only the cut console: no restart, no refusal, still a console that is not what was written.
+        outcome = self.fresh_aot_run("1", FAKE_CONSOLE_MEDDLE="truncate")
+        self.assertEqual(outcome.status, 0, outcome.err)
+
+    def test_a_console_replaced_after_the_boot_check_fails_a_run_that_asked(self) -> None:
+        # The path is rotated away and a file that holds the console as it was at the boot check is left.
+        outcome = self.fresh_aot_run("1", FAKE_AOT="restart-refused", FAKE_CONSOLE_MEDDLE="replace")
+        self.assertEqual(outcome.status, 1)
+        self.assertIn("replaced by another file", outcome.err)
+        # A run that entered at every start and whose file is replaced: the verdict of what it
+        # captured stands, and the run says the artifact is not what it judged.
+        outcome = self.fresh_aot_run("1", FAKE_AOT="restart-entered", FAKE_CONSOLE_MEDDLE="replace")
+        self.assertEqual(outcome.status, 1)
+        self.assertIn("replaced by another file", outcome.err)
+        self.assertEqual(outcome.summary["aot"]["starts"], 2)
+
+    def test_a_console_another_process_appends_to_fails_a_run_that_asked(self) -> None:
+        # A line another process writes is not the emulator's, whatever it says.
+        outcome = self.fresh_aot_run("1", FAKE_CONSOLE_MEDDLE="append")
+        self.assertEqual(outcome.status, 1)
+        self.assertIn("appended to", outcome.err)
+
+    def test_a_run_that_asked_for_none_is_not_failed_by_what_happens_to_its_console(self) -> None:
+        for meddle in ("truncate", "replace", "append"):
+            for setting in ("0", None):
+                with self.subTest(meddle=meddle, setting=setting):
+                    outcome = self.fresh_aot_run(setting, FAKE_AOT="restart-refused", FAKE_CONSOLE_MEDDLE=meddle)
+                    self.assertEqual(outcome.status, 0, outcome.err)
+
+    def test_a_judgement_that_cannot_be_made_fails_a_run_that_asked_and_only_notes_one_that_did_not(self) -> None:
+        real = runner.andarium.aot_record
+
+        def failing(settings, transcript, final=True):
+            if final:
+                raise OSError("injected")
+            return real(settings, transcript, final)
+
+        with mock.patch.object(runner.andarium, "aot_record", failing):
+            asked = self.fresh_aot_run("1")
+            none = self.fresh_aot_run("0")
+            unstated = self.fresh_aot_run(None)
+        self.assertEqual(asked.status, 1)
+        self.assertIn("could not be judged: injected", asked.err)
+        self.assertEqual(none.status, 0, none.err)
+        self.assertEqual(unstated.status, 0, unstated.err)
+
+    def test_the_support_reads_a_console_as_starts_with_their_lines(self) -> None:
+        from andarium import aot_problem, aot_record
+        settings = {"ANDARIUM_AOT": "1"}
+        entered = "Darwin AOT: entered release r1 (blob 10 bytes, 2 libraries)\n"
+        marker = "guest restarting (command 'shell', restart 1)\n"
+        banner = "[    1.000000][    T0] Linux version 6.18.1 (kernarium@host) #1 SMP\n"
+        decisive = [
+            (entered + banner + marker + entered + banner, True),
+            ("Kernarium: " + marker, False),
+            (entered + marker, False),
+            (entered + marker + "Darwin AOT: entered release r1 (bl", False),
+            (entered + banner + banner, False),
+            (entered + banner + banner.replace("1.000000", "9.000000") + "x\n" + entered, True),
+            (entered + "[   9.000000][    T1] init: " + marker, True),
+            (entered + marker.replace("restart 1", "restart one"), True),
+            (entered + marker + "  Darwin AOT: entered", False),
+        ]
+        for text, passes in decisive:
+            with self.subTest(text=text):
+                self.assertEqual(aot_problem(aot_record(settings, text)) is None, passes,
+                                 aot_problem(aot_record(settings, text)))
+        # While the run goes on, a start under way is reported and not judged.
+        record = aot_record(settings, entered + marker, final=False)
+        self.assertIs(record["entered"], True)
+        self.assertEqual((record["restarts"], record["undecided_start"]), (1, 2))
 
     def test_the_support_judges_every_start_and_reads_whole_lines_only(self) -> None:
         from andarium import aot_problem, aot_record

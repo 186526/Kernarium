@@ -36,8 +36,12 @@ Checked:
   start of the arm ("Darwin AOT: entered release ...", a whole line of the
   log): an arm asked for it and left without it by the release the blob does
   not fit fails with the reason the line gives, before any workload runs, and
-  again when the work is done if a restart did not enter it; the lines of each
-  arm are printed;
+  again once the arm is over (after the residency sampling and the launcher's
+  end) if a start it shows did not enter it: each restart the launcher
+  announces and each boot of the guest's kernel needs its own complete line,
+  and the log is the file the arm held open, so a log that was truncated,
+  appended to or replaced under it fails the arm; the lines of each arm are
+  printed;
 - without --diagnostics (the product emulator, which states nothing itself):
   residency evidence that the AOT arm touched the framework, judged from
   outside by the resident size of the framework's text in the emulator
@@ -169,13 +173,9 @@ class Failure(RuntimeError):
     pass
 
 
-def aot_log_text(log: pathlib.Path) -> str:
-    """The launcher's log (the emulator's stderr, and the guest's console), or
-    nothing when it cannot be read."""
-    try:
-        return log.read_text(errors="replace")
-    except OSError:
-        return ""
+def launcher_tail(capture: "aot_start.Capture") -> str:
+    """The end of the launcher's log, for a failure to show."""
+    return "\nlauncher log tail:\n" + "\n".join(capture.text().splitlines()[-30:])
 
 
 def ignore_termination() -> None:
@@ -600,16 +600,19 @@ class Arm:
         log_path = self.scratch / f"launcher-{self.label}.log"
         guest: subprocess.Popen | None = None
         device = Device(options.adb, serial)
+        # The launcher's log, held open by the arm for its whole length: it is
+        # judged by the bytes the arm captured, never through its path.
+        capture = aot_start.Capture(log_path)
         try:
-            with open(log_path, "wb") as log:
-                guest = subprocess.Popen(
-                    command, stdin=subprocess.DEVNULL, stdout=log,
-                    stderr=subprocess.STDOUT, env=environment)
+            guest = subprocess.Popen(
+                command, stdin=subprocess.DEVNULL, stdout=capture.file,
+                stderr=subprocess.STDOUT, env=environment)
             wait_for("the guest to be booted",
                      lambda: device.connect() and
                      device.getprop("sys.boot_completed") == "1",
                      options.boot_timeout, guest)
-            self.judge_component(log_path)
+            capture.mark()
+            self.judge_component(capture)
             time.sleep(SETTLE_SECONDS)
             result = device.run("-s", serial, "shell", WORKLOADS,
                                 timeout=WORKLOAD_SECONDS)
@@ -644,8 +647,9 @@ class Arm:
                 raise Failure(f"the launcher exited ({guest.returncode}) "
                               "before the guest's work was done")
             # The work is done: a start that came after the first (a restart)
-            # has its own line, and the arm is judged by all of them.
-            self.judge_component(log_path)
+            # has its own line, and the arm is judged by all of them (finally,
+            # below, once the sampling is over and the launcher has ended).
+            self.judge_component(capture)
             if not options.diagnostics:
                 pid = emulator_pid(guest.pid)
                 if pid is None:
@@ -653,10 +657,8 @@ class Arm:
                 self.resident = framework_resident(options.vmmap, pid)
             self.report = self.settled_report(report)
         except (Failure, subprocess.TimeoutExpired, OSError) as problem:
-            tail = ""
-            if log_path.is_file():
-                tail = "\nlauncher log tail:\n" + "\n".join(
-                    log_path.read_text(errors="replace").splitlines()[-30:])
+            tail = launcher_tail(capture)
+            capture.finish()
             raise Failure(f"{self.label}: {problem}{tail}") from problem
         finally:
             ignore_termination()
@@ -669,20 +671,35 @@ class Arm:
                                check=False)
             for name in TERMINATION_SIGNALS:
                 signal.signal(name, terminate_on_signal)
+        # The arm is over: the sampling is done and the launcher has ended, so
+        # the log will not grow, and every start it shows is judged, from the
+        # bytes the arm captured. The arm that turned the component off is
+        # only recorded.
+        self.judge_component(capture, final=True)
 
-
-    def judge_component(self, log_path: pathlib.Path) -> None:
+    def judge_component(self, capture: "aot_start.Capture", final: bool = False) -> None:
         """What the emulator said about the component at each start of the arm.
         An arm that was asked to measure the component and ran without it, at
-        any start, measured nothing of it: the arm fails, naming why."""
-        found = aot_start.starts(aot_log_text(log_path))
+        any start, measured nothing of it: the arm fails, naming why. At the end
+        (`final`, the log closed) every start the log shows needs its own
+        complete line, and a log that is no longer what the launcher wrote
+        fails the arm."""
+        lost = None
+        if final:
+            text, lost = capture.finish()
+        else:
+            text = capture.text()
+        found = aot_start.starts(text)
         self.component_starts = [aot_start.describe(line) for line in found]
         self.component = self.component_starts[-1] if found else None
         if self.aot:
-            problem = aot_start.problem(aot_start.record(True, aot_log_text(log_path)),
+            if lost is not None:
+                raise Failure(f"{self.label}: DARWIN_UML_AOT=1 asked for the translated libraries, and the "
+                              f"run cannot show it entered the blob: {lost}{launcher_tail(capture)}")
+            problem = aot_start.problem(aot_start.record(True, text, final),
                                         "DARWIN_UML_AOT=1 (the arm that asks for the component)")
             if problem is not None:
-                raise Failure(problem)
+                raise Failure(problem if not final else f"{self.label}: {problem}{launcher_tail(capture)}")
 
     def settled_report(self, report: pathlib.Path) -> dict[str, int]:
         """The report once the guest's work is done. In the diagnostics arm

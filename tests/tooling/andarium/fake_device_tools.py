@@ -33,6 +33,7 @@ touches a device.
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import pathlib
@@ -248,9 +249,9 @@ def launch(arguments: list[str]) -> int:
         return 0
     restarted = False
     while not (STATE / "poweroff").exists():
-        if aot == "restart-refused" and not restarted and (STATE / "workload-ran").exists():
+        if not restarted and (STATE / "workload-ran").exists():
             restarted = True
-            say("Darwin AOT: not entered: the launch states no release")
+            after_the_work(aot, say)
         time.sleep(0.02)
     if os.environ.get("FAKE_CONSOLE") == "silent":
         while True:
@@ -259,6 +260,45 @@ def launch(arguments: list[str]) -> int:
           flush=True)
     print("Andarium: runtime returned 0", flush=True)
     return 0
+
+
+RESTART_MARKER = "guest restarting (command 'shell', restart 1)"
+ENTERED_LINE = "Darwin AOT: entered release 20261121-los24-r29 (blob 391176192 bytes, 60 libraries)"
+
+
+def after_the_work(aot: str | None, say) -> None:
+    """What the console shows once the measured work has run (FAKE_AOT):
+    ``restart-refused`` another start's line that refuses the blob;
+    ``restart-nothing`` the launcher's restart marker and nothing after it;
+    ``restart-half`` the marker and half a line; ``restart-entered`` the marker and
+    a line that enters it. FAKE_CONSOLE_MEDDLE then does what another process
+    may to the console file this tool's output goes to: ``truncate`` cuts out
+    what was written just now, ``replace`` rotates the file away and leaves one
+    that holds what it held before, ``append`` writes a refusal to it."""
+    path = fcntl.fcntl(1, fcntl.F_GETPATH, b"\0" * 1024).split(b"\0", 1)[0].decode()
+    before = os.fstat(1).st_size
+    snapshot = pathlib.Path(path).read_bytes()
+    if aot == "restart-refused":
+        say("Darwin AOT: not entered: the launch states no release")
+    elif aot == "restart-nothing":
+        say(RESTART_MARKER)
+    elif aot == "restart-half":
+        say(RESTART_MARKER)
+        sys.stdout.write("Darwin AOT: entered rel")
+        sys.stdout.flush()
+    elif aot == "restart-entered":
+        say(RESTART_MARKER)
+        say(ENTERED_LINE)
+    meddle = os.environ.get("FAKE_CONSOLE_MEDDLE")
+    if meddle == "truncate":
+        os.ftruncate(1, before)
+    elif meddle == "replace":
+        os.rename(path, path + ".rotated")
+        pathlib.Path(path).write_bytes(snapshot)
+    elif meddle == "append":
+        # Longer than what this tool writes after it, so that it is not written over.
+        with open(path, "ab") as handle:
+            handle.write(("Darwin AOT: not entered: " + "x" * 400 + "\n").encode())
 
 
 def terminate() -> None:

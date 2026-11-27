@@ -316,15 +316,19 @@ refuses to start a stopped Andarium without it) and `ios_jit_debugger.py`,
 leaves the switch to the person. Kernarium plays no haptics. A device run
 that asks for the translated libraries (`--setting ANDARIUM_AOT=1`) fails as
 soon as the guest has booted when the emulator's line about the component
-(`Darwin AOT:`) says it was not entered, and again at the end when any start
-of the run (a restart is another) says so or the last does not say it was
-entered; only a whole line counts, so a guest line that carries the words
-does not.
+(`Darwin AOT:`) says it was not entered, and again at the end, over the console
+the run captured itself: every start of the run (each announced restart and
+each further boot is one) needs a whole line of its own that says it was
+entered, a line cut off fails, and so does a console that was truncated,
+replaced or appended to since the boot check; only a whole line counts, so a
+guest line that carries the words does not.
 Every summary records whether it was (`aot`); `run_aot_guest.py` holds its
-component arm to the same lines, and `tests/perf/android_launch_suite.py`
-(which reads only the console it wrote itself) records the state in its output
-and fails a run that asked (`--env DARWIN_UML_AOT=1`; nothing stated only
-records) and did not enter. A
+component arm to the same lines, judged after the residency is sampled and the
+launcher has ended, and `tests/perf/android_launch_suite.py` (which judges a
+private capture of its launcher's output, copied to `--console`, and never the
+file at that path) records the state in its output and fails a run that asked
+(`--env DARWIN_UML_AOT=1`; nothing stated only records) and did not enter, or
+whose console file is removed, replaced or cut. A
 device run starts with at least five free slots of JetsamEvent reports and of each tested
 process's crash reports, since iOS drops the next report once a kind is full:
 otherwise the

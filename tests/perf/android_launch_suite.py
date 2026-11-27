@@ -31,10 +31,18 @@ whole boot with DARWIN_UML_GUEST_SAMPLES.
 
 A run that asks for the translated libraries (an explicit DARWIN_UML_AOT=1,
 here as --env or in the environment of the run) fails when any start of its
-guest did not enter them (the emulator's "Darwin AOT:" line, read from this
-run's own segment of --console), and records no launch from then on;
-DARWIN_UML_AOT=0 asks for none, and nothing stated only records the state.
-Every launch record carries it (`aot`).
+guest did not enter them (the emulator's "Darwin AOT:" line), and records no
+launch from then on; once the run has ended, every start the console shows (each
+restart the launcher announces, each boot of the guest's kernel) needs its own
+complete line. DARWIN_UML_AOT=0 asks for none, and nothing stated only records
+the state. Every launch record carries it (`aot`).
+
+The run is judged by a console of its own: the launcher writes to a private
+file the run holds open, and --console, which may hold earlier runs, receives a
+copy of what the run captured, appended. Nothing another process does to
+--console (rotating, truncating or appending to it) changes what the run is
+judged by; a run that asked fails when --console was removed, replaced or cut
+under it, since the copy it keeps is then not what was judged.
 """
 
 from __future__ import annotations
@@ -53,6 +61,7 @@ import signal
 import statistics
 import subprocess
 import sys
+import threading
 import time
 
 REPOSITORY = pathlib.Path(__file__).resolve().parents[2]
@@ -222,11 +231,17 @@ class Guest:
     def __init__(self, arguments: argparse.Namespace, environment: dict):
         self.arguments = arguments
         self.serial = f"127.0.0.1:{arguments.adb_port}"
-        # The console file is opened for append and may hold earlier runs: this
-        # run's lines begin where the file ended when it began.
-        self.console_offset = (os.path.getsize(arguments.console)
-                               if os.path.exists(arguments.console) else 0)
+        # The launcher writes to a private capture this run holds open, which
+        # it is judged by. The console file, opened for append because it may
+        # hold earlier runs, keeps a copy of what the capture holds.
+        self.capture = aot_start.Capture()
         self.console = open(arguments.console, "ab")
+        self.console_start = os.fstat(self.console.fileno()).st_size
+        self.console_lost: str | None = None
+        self.final: tuple[str, str | None] | None = None
+        self._copied = 0
+        self._copy_lock = threading.Lock()
+        self._copy_stop = threading.Event()
         command = [sys.executable, str(BOOT),
                    "--display", arguments.display,
                    "--vnc-port", str(arguments.vnc_port),
@@ -242,14 +257,59 @@ class Guest:
             command.append("--provision")
         self.process = subprocess.Popen(
             command, cwd=REPOSITORY, env=environment, stdin=subprocess.DEVNULL,
-            stdout=self.console, stderr=subprocess.STDOUT)
+            stdout=self.capture.file, stderr=subprocess.STDOUT)
+        self._copier = threading.Thread(target=self._copy_until_stopped, daemon=True)
+        self._copier.start()
 
     def console_text(self) -> str:
         """What this run's launcher and emulator have written to the console so
-        far, and nothing an earlier run left in the file."""
-        with open(self.arguments.console, "rb") as handle:
-            handle.seek(self.console_offset)
-            return handle.read().decode("utf-8", errors="replace")
+        far, from the capture the run holds: nothing an earlier run left in the
+        console file, and nothing another process does to it."""
+        return self.capture.text()
+
+    def sync_console(self) -> None:
+        """Appends what the capture holds beyond what the console file has."""
+        with self._copy_lock:
+            data = self.capture.read()
+            if len(data) > self._copied:
+                try:
+                    self.console.write(data[self._copied:])
+                    self.console.flush()
+                except (OSError, ValueError):
+                    return
+                self._copied = len(data)
+
+    def _copy_until_stopped(self) -> None:
+        while not self._copy_stop.wait(0.5):
+            self.sync_console()
+
+    def console_problem(self) -> str | None:
+        """Why the console file no longer holds the copy this run made of its
+        capture: it was removed, replaced by another file, or cut."""
+        path = self.arguments.console
+        try:
+            named = os.stat(path)
+            held = os.fstat(self.console.fileno())
+        except FileNotFoundError:
+            return f"the console file {path} was removed"
+        except (OSError, ValueError) as error:
+            return f"the console file {path} cannot be checked: {error}"
+        if (named.st_dev, named.st_ino) != (held.st_dev, held.st_ino):
+            return f"the console file {path} was replaced by another file"
+        if named.st_size < self.console_start + self._copied:
+            return f"the console file {path} was cut: it holds less than this run wrote"
+        return None
+
+    def finish_console(self) -> None:
+        """Ends the capture and the copy, once the launcher has ended: the run's
+        text, and why the console file is not the copy it made, if it is not."""
+        self._copy_stop.set()
+        self._copier.join(timeout=10)
+        self.sync_console()
+        self.console_lost = self.console_problem()
+        with contextlib.suppress(OSError):
+            self.console.close()
+        self.final = self.capture.finish()
 
     def adb(self, *command: str, timeout: int = 60) -> str:
         result = subprocess.run(
@@ -302,7 +362,7 @@ class Guest:
                       "killing it and its emulator", file=sys.stderr)
                 return self.kill()
         finally:
-            self.console.close()
+            self.finish_console()
 
     def kill(self) -> int:
         """SIGKILL the launcher and its children; raise unless all are gone.
@@ -475,6 +535,7 @@ def run(arguments: argparse.Namespace) -> int:
             return 1
         # A run that asked for the translated libraries and booted without them
         # measures the engine: it ends here, with the reason.
+        guest.capture.mark()
         failure = aot_failure(guest, asked)
         if failure is not None:
             print(failure, file=sys.stderr)
@@ -507,27 +568,40 @@ def run(arguments: argparse.Namespace) -> int:
                     print(failure, file=sys.stderr)
                     return 1
                 # Whether they were entered at every start up to this launch.
-                record["aot"] = aot_start.record(asked, guest.console_text())
+                record["aot"] = aot_start.record(asked, guest.console_text(), final=False)
                 with arguments.output.open("a") as handle:
                     handle.write(json.dumps(record) + "\n")
                 print(json.dumps(record), flush=True)
     finally:
         status = guest.power_off()
         print(f"guest exit status {status}", flush=True)
-    # The whole run is judged once more now that it has ended: a restart of the
-    # guest inside it has a line of its own.
-    failure = aot_failure(guest, asked)
+    # The whole run is judged once more now that it has ended, from the capture
+    # it held: a restart of the guest inside it has a line of its own, and every
+    # start the console shows needs one.
+    failure = aot_failure(guest, asked, final=True)
     if failure is not None:
         print(failure, file=sys.stderr)
         return 1
     return 0 if status == 0 else 1
 
 
-def aot_failure(guest: Guest, asked: bool | None) -> str | None:
+def aot_failure(guest: Guest, asked: bool | None, final: bool = False) -> str | None:
     """The message of a run that asked for the translated libraries and had a
-    start that did not enter them; None otherwise."""
-    return aot_start.problem(aot_start.record(asked, guest.console_text()),
-                             "DARWIN_UML_AOT=1")
+    start that did not enter them (or, once the run has ended, a start with no
+    complete line of its own, or a console that is no longer what it wrote);
+    None otherwise. A run that asked for none, or stated nothing, is never
+    failed by it, whatever happens to its console."""
+    if asked is not True:
+        return None
+    if final:
+        text, lost = guest.final if guest.final is not None else (guest.console_text(), None)
+        lost = lost or guest.console_lost
+        if lost is not None:
+            return ("DARWIN_UML_AOT=1 asked for the translated libraries, and the run cannot show it "
+                    f"entered the blob: {lost}")
+    else:
+        text = guest.console_text()
+    return aot_start.problem(aot_start.record(asked, text, final), "DARWIN_UML_AOT=1")
 
 
 def build_parser() -> argparse.ArgumentParser:

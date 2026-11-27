@@ -38,18 +38,27 @@ import share_rows  # noqa: E402
 ONE_RECORD = [runner.debug_rows.Record("done", (("mode", "x"),))]
 
 FAKE_LAUNCHER = """\
-import os, pathlib, signal, sys, time
+import fcntl, os, pathlib, signal, sys, time
 state = pathlib.Path(os.environ["FAKE_GUEST_STATE"])
 arm = {"1": "on", "0": "off"}[os.environ["DARWIN_UML_AOT"]]
 (state / "arm").write_text(arm)
 (state / "workload-ran").unlink(missing_ok=True)
 (state / "late-written").unlink(missing_ok=True)
+(state / "sampled").unlink(missing_ok=True)
+(state / "sampling-written").unlink(missing_ok=True)
 scenario = json.loads((state / "scenario.json").read_text())
 # What the emulator wrote to stderr about the component at its start.
 sys.stdout.write(scenario.get("console", {}).get(arm, ""))
 sys.stdout.flush()
 # What it wrote once the guest's work had begun: a restart's start.
 late = scenario.get("console_late", {}).get(arm, "")
+# What it wrote while the runner sampled the framework's residency, and as it was stopped.
+sampling = scenario.get("console_sampling", {}).get(arm, "")
+on_stop = scenario.get("console_on_stop", {}).get(arm, "")
+meddle = scenario.get("console_meddle", {}).get(arm)
+console_path = fcntl.fcntl(1, fcntl.F_GETPATH, b"\\0" * 1024).split(b"\\0", 1)[0].decode()
+before_late = os.fstat(1).st_size
+snapshot = pathlib.Path(console_path).read_bytes()
 report = os.environ.get("DARWIN_UML_AOT_REPORT")
 template = scenario.get("report", {}).get(arm)
 clock = scenario.get("audit_clock")
@@ -83,6 +92,9 @@ if not link.exists():
 child = subprocess.Popen([str(link), "120"])
 def stop(*_):
     child.kill()
+    if on_stop:
+        sys.stdout.write(on_stop)
+        sys.stdout.flush()
     sys.exit(0)
 signal.signal(signal.SIGTERM, stop)
 deadline = time.monotonic() + 120
@@ -91,18 +103,37 @@ while time.monotonic() < deadline:
     if late and (state / "workload-ran").exists():
         sys.stdout.write(late)
         sys.stdout.flush()
+        if meddle == "truncate":
+            os.ftruncate(1, before_late)
+        elif meddle == "replace":
+            os.rename(console_path, console_path + ".rotated")
+            pathlib.Path(console_path).write_bytes(snapshot)
+        elif meddle == "append":
+            with open(console_path, "ab") as handle:
+                handle.write(("foreign writer " + "x" * 400 + "\\n").encode())
         (state / "late-written").write_text("1")
         late = ""
+    if sampling and (state / "sampled").exists():
+        sys.stdout.write(sampling)
+        sys.stdout.flush()
+        (state / "sampling-written").write_text("1")
+        sampling = ""
     if clock is not None and report and template is not None:
         write_report()
 child.kill()
 """
 
 FAKE_VMMAP = """\
-import json, os, pathlib, sys
+import json, os, pathlib, sys, time
 state = pathlib.Path(os.environ["FAKE_GUEST_STATE"])
 scenario = json.loads((state / "scenario.json").read_text())
 arm = (state / "arm").read_text() if (state / "arm").exists() else "off"
+# The residency sampling: what the launcher writes meanwhile is written before it returns.
+if scenario.get("console_sampling", {}).get(arm):
+    (state / "sampled").write_text("1")
+    deadline = time.monotonic() + 10
+    while not (state / "sampling-written").exists() and time.monotonic() < deadline:
+        time.sleep(0.01)
 sys.stdout.write(scenario["vmmap"][arm])
 sys.exit(scenario.get("vmmap_status", 0))
 """
@@ -323,6 +354,59 @@ class RunnerTest(unittest.TestCase):
         self.assertIn("the arm that asked for it: entered release r1 (blob 100 bytes, 3 libraries); "
                       "entered release r1", result.stdout)
 
+    MARKER = "guest restarting (command 'shell', restart 1)\n"
+    REFUSAL = "Darwin AOT: not entered: the launch states no release\n"
+
+    def late_console(self, text: str, **keys) -> dict:
+        scenario = self.console(ENTERED)
+        scenario["console_late"] = {"on": text}
+        scenario.update({key: {"on": value} for key, value in keys.items()})
+        return scenario
+
+    def test_every_start_the_console_shows_needs_its_own_line_at_the_end(self):
+        self.fails(self.late_console(self.MARKER), "start 2 of 2 (a restart or a boot the console shows) "
+                                                  'has no complete "Darwin AOT:" line')
+        self.fails(self.late_console(self.MARKER + "Darwin AOT: entered rel"), "is cut off")
+        self.fails(self.late_console("Kernarium: " + self.MARKER), "start 2 of 2")
+        self.passes(self.late_console(self.MARKER + ENTERED))
+        # The reversed order: the line, then the marker of the restart that follows.
+        self.fails(self.late_console(ENTERED + self.MARKER), "start 3 of 3")
+        # A guest's line that only carries a restart marker's words is not one.
+        self.passes(self.late_console("[   9.000000][    T1] init: " + self.MARKER))
+
+    def test_a_refusal_that_arrives_while_the_residency_is_sampled_fails_the_arm(self):
+        scenario = self.console(ENTERED)
+        scenario["console_sampling"] = {"on": self.REFUSAL}
+        self.fails(scenario, "start 2 of 2 ran without them: the launch states no release")
+        # The line that arrives is one that enters it: the arm passes and prints both.
+        scenario["console_sampling"] = {"on": ENTERED}
+        result = self.passes(scenario)
+        self.assertIn("entered release r1 (blob 100 bytes, 3 libraries); entered release r1", result.stdout)
+
+    def test_a_refusal_the_launcher_writes_as_it_ends_fails_the_arm(self):
+        scenario = self.console(ENTERED)
+        scenario["console_on_stop"] = {"on": self.REFUSAL}
+        self.fails(scenario, "start 2 of 2 ran without them: the launch states no release")
+
+    def test_a_log_that_is_truncated_replaced_or_appended_to_fails_the_arm(self):
+        for meddle, reason in (("truncate", "hole|truncated"), ("replace", "replaced by another file"),
+                               ("append", "appended to")):
+            with self.subTest(meddle=meddle):
+                # What is written last is a start that enters it, except where it is the
+                # refusal that gets cut out of the file.
+                scenario = self.late_console(self.REFUSAL if meddle == "truncate" else self.MARKER + ENTERED,
+                                             console_meddle=meddle)
+                result = self.run_runner(scenario)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertNotIn("PASS", result.stdout)
+                self.assertRegex(result.stderr, "the run cannot show it entered the blob: .*(" + reason + ")")
+
+    def test_the_arm_that_turned_it_off_is_not_judged_by_what_happens_to_its_log(self):
+        scenario = self.console(ENTERED)
+        scenario["console_late"] = {"off": self.MARKER + self.REFUSAL}
+        scenario["console_meddle"] = {"off": "truncate"}
+        self.passes(scenario)
+
     def test_the_arm_that_turned_it_off_is_not_judged_by_a_restart(self):
         scenario = self.console(ENTERED)
         scenario["console_late"] = {"off": "Darwin AOT: not entered: the launch states no release\n"}
@@ -334,7 +418,7 @@ class RunnerTest(unittest.TestCase):
         refused = "Darwin AOT: not entered: the launch states no release\n"
         self.fails(self.console(refused + guest), "ran without them: the launch states no release")
         trailing = "Darwin AOT: entered release r1 (blob 100 bytes, 3 libraries) and more\n"
-        self.fails(self.console(trailing), 'the console has no "Darwin AOT:" line')
+        self.fails(self.console(trailing), "is cut off")
 
     def test_the_arm_that_turned_it_off_is_not_judged_by_its_line(self):
         self.passes(self.console(ENTERED, off=""))

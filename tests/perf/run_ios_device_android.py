@@ -19,8 +19,11 @@ kept in the artifact directory. Nothing is typed on the device.
 A run that asks for the translated libraries (``--setting ANDARIUM_AOT=1``)
 fails as soon as the guest is booted when the emulator's console line says it
 did not enter them, and fails when any start of the run, a restart inside the
-measured work included, did not (the console is judged again at the end of the
-run); every summary records whether it did (``aot``). The
+measured work included, did not: once the run has ended, every start the
+console shows (each restart the launcher announces, each boot of the guest's
+kernel) needs its own complete line, and the console is the file the run held
+open, so a console that was truncated, appended to or replaced since the boot
+check fails it too. Every summary records whether it was entered (``aot``). The
 runner never uninstalls the application, never restarts the automation
 host and writes nothing into the container; it stops, recording no result,
 when adb is not ready. Andarium/README.md#automation owns the application's
@@ -699,6 +702,8 @@ class Run:
     problems: list[str] = field(default_factory=list)
     # Whether the run's problems already say the translated libraries were not entered.
     aot_reported: bool = False
+    # The console of the run, held open from its launch to the end.
+    console: ios_device.Console | None = None
 
     @property
     def serves_jit(self) -> bool:
@@ -737,6 +742,7 @@ class Run:
                 options.device, andarium.APPLICATION, self.settings, log,
                 start_stopped=self.serves_jit,
             ) as console:
+                self.console = console
                 try:
                     if self.serves_jit:
                         debugger = ios_jit_debugger.start_serving(
@@ -764,15 +770,30 @@ class Run:
                 except subprocess.TimeoutExpired:
                     debugger.kill()
             adb.disconnect()
-            transcript = (
-                log.read_text(errors="replace") if log.exists() else ""
-            )
+            # What the run captured itself, through the descriptor it held, and
+            # whether that file is still what the launch wrote.
+            lost = None
+            if self.console is not None:
+                transcript, lost = self.console.final()
+            else:
+                transcript = log.read_text(errors="replace") if log.exists() else ""
             self.summary["thermal"] = andarium.thermal_record(transcript)
             # Whether the translated libraries were entered, for every run, at
             # every start of it: the run is judged again over its whole length
-            # (a restart inside the measured work is a start of its own).
-            self.summary["aot"] = andarium.aot_record(self.settings, transcript)
-            final_aot = andarium.aot_problem(self.summary["aot"])
+            # (a restart inside the measured work is a start of its own, and
+            # each start the console shows needs its own line). A run that did
+            # not ask is recorded and never failed by the judgement.
+            asked = andarium.aot_asked(self.settings) is True
+            try:
+                self.summary["aot"] = andarium.aot_record(self.settings, transcript, final=True)
+                final_aot = andarium.aot_problem(self.summary["aot"])
+                if asked and lost is not None:
+                    final_aot = (f"{andarium.AOT_SETTING}=1 asked for the translated libraries, and "
+                                 f"the run cannot show it entered the blob: {lost}")
+            except (OSError, ValueError) as error:
+                final_aot = (f"{andarium.AOT_SETTING}=1 asked for the translated libraries, and the "
+                             f"console could not be judged: {error}") if asked else None
+                self.summary.setdefault("aot", {"asked": asked, "entered": None, "error": str(error)})
             if final_aot is not None and not self.aot_reported:
                 self.problems.append(final_aot)
                 self.aot_reported = True
@@ -807,8 +828,9 @@ class Run:
             # translated libraries. A run that asked for them and ran without
             # them measures nothing of what it asked to: it ends here, with
             # the reason, instead of running a workload for hours.
+            console.mark()
             aot = andarium.aot_problem(andarium.aot_record(
-                self.settings, console.transcript()))
+                self.settings, console.transcript(), final=False))
             if aot is not None:
                 self.problems.append(aot)
                 self.aot_reported = True

@@ -20,6 +20,7 @@ from __future__ import annotations
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
+import argparse
 import contextlib
 import importlib.util
 import io
@@ -226,13 +227,24 @@ def test_guest_is_provisioned_unless_the_wizard_is_kept(suite) -> None:
 ENTERED = "Darwin AOT: entered release r1 (blob 100 bytes, 3 libraries)\n"
 REFUSED = "Darwin AOT: not entered: manifest digest differs (blob 0123456789ab, booted ba9876543210)\n"
 RESTARTED = "Darwin AOT: not entered: the launch states no release\n"
+RESTART_MARKER = "guest restarting (command 'shell', restart 1)\n"
+BANNER = "[    5.000000][    T0] Linux version 6.18.1 (kernarium@host) #1 SMP\n"
 LAUNCHED = {"seconds": 1.0, "displayed_ms": 1000, "emulator_cpu": 0.5,
             "thread_priorities": {}, "load": 0.1}
 
 
-def test_the_console_is_read_from_where_this_run_began(suite) -> None:
-    """The console file is opened for append and holds the runs before: a refusal
-    an earlier run left there is not this run's."""
+def write_to(guest, text: str) -> None:
+    """What the launcher writes: to the capture the run holds, which the copy in the
+    console file follows."""
+    guest.capture.file.write(text.encode())
+    guest.capture.file.flush()
+    guest.sync_console()
+
+
+def test_the_console_is_read_from_the_capture_the_run_holds(suite) -> None:
+    """The console file is opened for append and holds the runs before, and anyone may
+    write to it: what the run is judged by is its own capture, which the file only
+    receives a copy of."""
     with tempfile.TemporaryDirectory() as directory:
         console = pathlib.Path(directory) / "console.log"
         console.write_text(REFUSED)
@@ -242,15 +254,26 @@ def test_the_console_is_read_from_where_this_run_began(suite) -> None:
         check(guest.console_text() == "", "an earlier run's line was read as this run's")
         with open(console, "a") as handle:
             handle.write(ENTERED)
-        check(guest.console_text() == ENTERED, "this run's own line was not read")
+        check(guest.console_text() == "", "another process's line was read as this run's")
+        write_to(guest, RESTARTED)
+        check(guest.console_text() == RESTARTED, "this run's own line was not read")
+        check(console.read_text() == REFUSED + ENTERED + RESTARTED,
+              "the console file did not receive a copy of what the run captured, appended")
+        guest.finish_console()
+        check(guest.console_lost is None and guest.final == (RESTARTED, None),
+              f"the capture of an undisturbed run was lost: {guest.final} {guest.console_lost}")
 
 
 def run_launch_suite(suite, directory: str, env: list[str], *, earlier: str = "",
                      at_boot: str = "", after_launch: tuple[str, ...] = (),
-                     at_power_off: str = "", environ: dict | None = None):
-    """The suite's run() on a stand-in guest: the console already holds `earlier`,
-    the boot writes `at_boot`, launch number n writes `after_launch[n]` and the
-    power-off writes `at_power_off`.
+                     at_power_off: str = "", environ: dict | None = None,
+                     meddle: dict | None = None):
+    """The suite's run() on a stand-in guest: the console file already holds `earlier`,
+    the boot writes `at_boot` to the launcher's output, launch number n writes
+    `after_launch[n]` and the power-off writes `at_power_off`. `meddle` maps a
+    stage ("boot", "launch0", "launch1", "power_off") to what another process does
+    to the console file then, given its path. The launcher's output is the
+    capture the run holds; the console file is the copy it keeps.
     Returns (status, the records written, stderr, the launches that ran)."""
     root = pathlib.Path(directory)
     release, source, work = root / "release", root / "source", root / "work"
@@ -268,27 +291,30 @@ def run_launch_suite(suite, directory: str, env: list[str], *, earlier: str = ""
         *[item for value in env for item in ("--env", value)]])
     ran: list[int] = []
 
-    def append(text: str) -> None:
-        with open(console, "a") as handle:
-            handle.write(text)
+    def stage(name: str) -> None:
+        if meddle and name in meddle:
+            meddle[name](console)
 
     def boot(self, deadline):
-        append(at_boot)
+        write_to(self, at_boot)
+        stage("boot")
         return True
 
     def launch(guest, app, emulator_pid, scenario):
         number = len(ran)
         ran.append(number)
         if number < len(after_launch):
-            append(after_launch[number])
+            write_to(guest, after_launch[number])
+        stage(f"launch{number}")
         return dict(LAUNCHED)
 
     def shell(self, command, timeout=60):
         return "package:com.android.settings\n" if command == "pm list packages" else ""
 
     def power_off(self):
-        append(at_power_off)
-        self.console.close()
+        write_to(self, at_power_off)
+        stage("power_off")
+        self.finish_console()
         return 0
 
     real_init = suite.Guest.__init__
@@ -424,7 +450,17 @@ def test_power_off_kills_a_stubborn_launcher(suite) -> None:
         with tempfile.TemporaryDirectory() as directory:
             guest = suite.Guest.__new__(suite.Guest)
             guest.process = launcher
-            guest.console = open(pathlib.Path(directory) / "console.log", "ab")
+            guest.arguments = argparse.Namespace(console=pathlib.Path(directory) / "console.log")
+            guest.capture = suite.aot_start.Capture()
+            guest.console = open(guest.arguments.console, "ab")
+            guest.console_start = 0
+            guest.console_lost = None
+            guest.final = None
+            guest._copied = 0
+            guest._copy_lock = suite.threading.Lock()
+            guest._copy_stop = suite.threading.Event()
+            guest._copier = suite.threading.Thread(target=guest._copy_until_stopped, daemon=True)
+            guest._copier.start()
 
             def unreachable_shell(command: str, timeout: int = 60) -> str:
                 raise subprocess.TimeoutExpired(command, timeout)
@@ -450,6 +486,199 @@ def test_power_off_kills_a_stubborn_launcher(suite) -> None:
         launcher.stdout.close()
 
 
+def rotate_to(text: str):
+    """Another process rotates the console file away and leaves a file with `text`."""
+    def meddle(console: pathlib.Path) -> None:
+        os.rename(console, console.with_suffix(".rotated"))
+        console.write_text(text)
+    return meddle
+
+
+def truncate(console: pathlib.Path) -> None:
+    os.truncate(console, 0)
+
+
+def appender(text: str):
+    """Another process appends `text` to the console file."""
+    def meddle(console: pathlib.Path) -> None:
+        with open(console, "a") as handle:
+            handle.write(text)
+    return meddle
+
+
+def remove(console: pathlib.Path) -> None:
+    console.unlink()
+
+
+def test_a_console_that_is_rotated_to_another_capture_does_not_change_the_verdict(suite) -> None:
+    # A refused boot whose log is replaced by a successful earlier capture still fails.
+    with tempfile.TemporaryDirectory() as directory:
+        status, records, errors, ran = run_launch_suite(
+            suite, directory, ["DARWIN_UML_AOT=1"], at_boot=REFUSED, meddle={"boot": rotate_to(ENTERED)})
+    check(status == 1 and ran == [] and records == [], f"a rotated console stood for the run's own: {status} {errors}")
+    check("ran without them" in errors, errors)
+    # An entered run whose console is rotated away afterwards: its verdict stands, the copy it kept is
+    # no longer the file, and a run that asked says so.
+    with tempfile.TemporaryDirectory() as directory:
+        status, records, errors, ran = run_launch_suite(
+            suite, directory, ["DARWIN_UML_AOT=1"], at_boot=ENTERED, meddle={"launch0": rotate_to(REFUSED)})
+    check(status == 1 and "was replaced by another file" in errors, f"{status} {errors}")
+    check(len(records) == 2 and all(record["aot"]["entered"] is True for record in records),
+          f"the verdict of the capture was changed by the rotated file: {records}")
+    with tempfile.TemporaryDirectory() as directory, mock.patch.dict(os.environ):
+        os.environ.pop("DARWIN_UML_AOT", None)
+        status, records, errors, ran = run_launch_suite(
+            suite, directory, [], at_boot=ENTERED, meddle={"launch0": rotate_to(REFUSED)})
+    check(status == 0 and len(records) == 2, f"a run that asked for nothing was failed by a rotated console: {errors}")
+
+
+def test_a_console_that_is_truncated_does_not_hide_a_refusal(suite) -> None:
+    # The restart's refusal is cut out of the console file; the run still sees it.
+    with tempfile.TemporaryDirectory() as directory:
+        status, records, errors, ran = run_launch_suite(
+            suite, directory, ["DARWIN_UML_AOT=1"], at_boot=ENTERED, after_launch=(RESTARTED,),
+            meddle={"launch0": truncate})
+    check(status == 1 and "start 2 of 2 ran without them: the launch states no release" in errors, errors)
+    check(records == [], "the launch that followed a refused start was recorded")
+    # Cut out of an entered run's console, the copy it kept is no longer what it wrote.
+    with tempfile.TemporaryDirectory() as directory:
+        status, records, errors, ran = run_launch_suite(
+            suite, directory, ["DARWIN_UML_AOT=1"], at_boot=ENTERED, meddle={"boot": truncate})
+    check(status == 1 and "was cut" in errors and len(records) == 2, f"{status} {errors}")
+    with tempfile.TemporaryDirectory() as directory, mock.patch.dict(os.environ):
+        os.environ.pop("DARWIN_UML_AOT", None)
+        status, records, errors, ran = run_launch_suite(
+            suite, directory, [], at_boot=ENTERED, meddle={"boot": truncate})
+    check(status == 0 and len(records) == 2, f"a run that asked for nothing was failed by a truncated console: {errors}")
+
+
+def test_a_foreign_appender_does_not_decide_the_run(suite) -> None:
+    # A silent guest and another process that writes a good line into the console file.
+    with tempfile.TemporaryDirectory() as directory:
+        status, records, errors, ran = run_launch_suite(
+            suite, directory, ["DARWIN_UML_AOT=1"], meddle={"boot": appender(ENTERED)})
+    check(status == 1 and 'no "Darwin AOT:" line' in errors and ran == [], f"{status} {errors}")
+    with tempfile.TemporaryDirectory() as directory, mock.patch.dict(os.environ):
+        os.environ.pop("DARWIN_UML_AOT", None)
+        status, records, errors, ran = run_launch_suite(
+            suite, directory, [], meddle={"boot": appender(ENTERED)})
+    check(status == 0 and all(record["aot"]["starts"] == 0 and record["aot"]["entered"] is False
+                              for record in records), f"{status} {errors} {records}")
+    # Reversed: the guest enters the libraries and another process writes a refusal.
+    with tempfile.TemporaryDirectory() as directory:
+        status, records, errors, ran = run_launch_suite(
+            suite, directory, ["DARWIN_UML_AOT=1"], at_boot=ENTERED, meddle={"boot": appender(REFUSED)})
+    check(status == 0 and len(records) == 2 and all(record["aot"]["starts"] == 1 for record in records),
+          f"a line another process wrote failed a good run: {status} {errors}")
+
+
+def test_a_console_that_is_gone_fails_a_run_that_asked_and_raises_for_none(suite) -> None:
+    with tempfile.TemporaryDirectory() as directory:
+        status, records, errors, ran = run_launch_suite(
+            suite, directory, ["DARWIN_UML_AOT=1"], at_boot=ENTERED, meddle={"power_off": remove})
+    check(status == 1 and "was removed" in errors, f"{status} {errors}")
+    check("Traceback" not in errors and len(records) == 2, errors)
+    for env, environ in (([], {}), (["DARWIN_UML_AOT=0"], None)):
+        with tempfile.TemporaryDirectory() as directory, mock.patch.dict(os.environ):
+            os.environ.pop("DARWIN_UML_AOT", None)
+            status, records, errors, ran = run_launch_suite(
+                suite, directory, env, at_boot=ENTERED, meddle={"power_off": remove}, environ=environ)
+        check(status == 0 and len(records) == 2 and "Traceback" not in errors,
+              f"{env}: a run that asked for none was failed by a missing console: {status} {errors}")
+
+
+def test_every_start_the_console_shows_needs_its_own_line(suite) -> None:
+    for name, after, ok in (
+            ("a restart marker and nothing", RESTART_MARKER, False),
+            ("a restart marker and half a line", RESTART_MARKER + "Darwin AOT: entered rel", False),
+            ("a restart marker and the line", RESTART_MARKER + ENTERED, True),
+            ("a restart marker and a refusal", RESTART_MARKER + RESTARTED, False),
+            ("a line and then half of another", "Darwin AOT: entered rel", False),
+            ("a second boot and nothing", BANNER, False),
+            ("a second boot and a line", ENTERED + BANNER, True),
+            ("the Kernarium launcher's marker and nothing", "Kernarium: " + RESTART_MARKER, False)):
+        with tempfile.TemporaryDirectory() as directory:
+            status, records, errors, ran = run_launch_suite(
+                suite, directory, ["DARWIN_UML_AOT=1"], at_boot=ENTERED + (BANNER if "boot" in name else ""),
+                at_power_off=after)
+        check((status == 0) == ok, f"{name}: status {status}: {errors}")
+        if not ok and "refusal" not in name:
+            check("start 2 of 2" in errors or "cut off" in errors, f"{name}: {errors}")
+        if "half of another" in name:
+            check("cut off" in errors, f"{name}: a cut-off line was not named: {errors}")
+    # The same console, for a run that asked for none, is only recorded.
+    with tempfile.TemporaryDirectory() as directory, mock.patch.dict(os.environ):
+        os.environ.pop("DARWIN_UML_AOT", None)
+        status, records, errors, ran = run_launch_suite(
+            suite, directory, [], at_boot=ENTERED, at_power_off=RESTART_MARKER)
+    check(status == 0, errors)
+    # A guest line that only contains the words is not a restart.
+    with tempfile.TemporaryDirectory() as directory:
+        status, records, errors, ran = run_launch_suite(
+            suite, directory, ["DARWIN_UML_AOT=1"], at_boot=ENTERED,
+            at_power_off="[   9.000000][    T1] init: guest restarting (command 'shell', restart 1)\n")
+    check(status == 0, f"a guest line stood for a restart: {errors}")
+
+
+def test_a_capture_says_why_it_is_no_longer_what_the_launcher_wrote(suite) -> None:
+    """The capture a run holds is judged, never the path another process can rotate: it
+    names each way the file stopped holding what the launcher wrote."""
+    aot_start = suite.aot_start
+    initial = "[   0.000000][    T0] Linux version 6.18\n" + ENTERED
+
+    def cut_and_written_on(path, capture):
+        capture.file.write(b"more\n")
+        capture.file.flush()
+        os.truncate(path, len(initial))
+        capture.file.write(b"late\n")
+        capture.file.flush()
+
+    def replaced(path, capture):
+        os.unlink(path)
+        pathlib.Path(path).write_bytes(capture.read())
+
+    def appended(path, capture):
+        with open(path, "ab") as handle:
+            handle.write(b"foreign\n")
+
+    def started_over(path, capture):
+        with open(path, "r+b") as handle:
+            handle.write(b"XX")
+
+    for name, meddle, words in (
+            ("an undisturbed capture", lambda path, capture: None, None),
+            ("a start that is not the one the boot check read", started_over, "changed under the run"),
+            ("a cut below what was judged", lambda path, capture: os.truncate(path, 3), "changed under the run"),
+            ("a cut with the launcher writing on", cut_and_written_on, "hole"),
+            ("a foreign appender", appended, "appended to"),
+            ("a cut to what was judged", lambda path, capture: (capture.file.write(b"late\n"),
+                                                                   capture.file.flush(),
+                                                                   os.truncate(path, len(initial))), "appended to"),
+            ("a removed file", lambda path, capture: os.unlink(path), "was removed"),
+            ("a replaced file", replaced, "was replaced")):
+        with tempfile.TemporaryDirectory() as directory:
+            path = pathlib.Path(directory) / "console.log"
+            capture = aot_start.Capture(path)
+            capture.file.write(initial.encode())
+            capture.file.flush()
+            capture.mark()
+            meddle(path, capture)
+            reason = capture.lost()
+            check((reason is None) if words is None else (reason is not None and words in reason),
+                  f"{name}: the capture said {reason!r}")
+            # The verdict is kept for the judgement after the launcher has ended, whatever
+            # becomes of the file then.
+            text, final = capture.finish()
+            check(final == reason and capture.lost() == reason, f"{name}: the verdict changed at the end: {final!r}")
+            check(text.startswith(initial) or words is not None, f"{name}: the text was not kept")
+    # A line cut off is named whatever follows a complete one, and is no failure while the run goes on.
+    cut = ENTERED + "Darwin AOT: entered rel"
+    running, ended = aot_start.record(True, cut, final=False), aot_start.record(True, cut)
+    check(running["entered"] and running["cut_off"] == 1 and not ended["entered"] and ended["cut_off"] == 1,
+          f"a cut-off line was not judged only at the end: {running} {ended}")
+    check("cut off" in str(aot_start.problem(ended, "DARWIN_UML_AOT=1")), "the cut-off line was not named")
+
+
 def main() -> int:
     suite = load_suite()
     test_manifest(suite)
@@ -462,7 +691,7 @@ def main() -> int:
     test_default_cpus(suite)
     test_guest_is_provisioned_unless_the_wizard_is_kept(suite)
     test_power_off_kills_a_stubborn_launcher(suite)
-    test_the_console_is_read_from_where_this_run_began(suite)
+    test_the_console_is_read_from_the_capture_the_run_holds(suite)
     test_a_run_that_asks_for_the_translated_libraries_and_enters_them_passes(suite)
     test_a_run_that_asks_and_boots_without_them_fails_before_any_launch(suite)
     test_a_run_that_asks_and_hears_nothing_fails(suite)
@@ -472,6 +701,12 @@ def main() -> int:
     test_a_run_that_asks_for_none_or_states_nothing_only_records_the_state(suite)
     test_an_explicit_setting_in_the_environment_asks_as_well(suite)
     test_an_earlier_runs_refusal_does_not_fail_this_run(suite)
+    test_a_console_that_is_rotated_to_another_capture_does_not_change_the_verdict(suite)
+    test_a_console_that_is_truncated_does_not_hide_a_refusal(suite)
+    test_a_foreign_appender_does_not_decide_the_run(suite)
+    test_a_console_that_is_gone_fails_a_run_that_asked_and_raises_for_none(suite)
+    test_every_start_the_console_shows_needs_its_own_line(suite)
+    test_a_capture_says_why_it_is_no_longer_what_the_launcher_wrote(suite)
     print("android launch suite contract: ok")
     return 0
 
