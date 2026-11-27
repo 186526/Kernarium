@@ -25,6 +25,7 @@
 #include <set>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace {
@@ -390,7 +391,57 @@ bool a_stale_hint_never_changes_an_answer()
 	return true;
 }
 
-/* The generated code's offsets, as the generator states them. */
+/* The `wanted` integers of the right-hand side of an assignment: decimal
+ * numbers separated by commas and nothing else (a comment aside). An
+ * expression such as "24 + 8" is refused, not read as 24. */
+bool plain_integers(std::string_view text, unsigned long long *values,
+	int wanted)
+{
+	std::size_t at = 0;
+	const auto blanks = [&] {
+		while (at < text.size() && (text[at] == ' ' || text[at] == '\t'))
+			++at;
+	};
+	for (int index = 0; index < wanted; ++index) {
+		blanks();
+		if (index > 0) {
+			if (at >= text.size() || text[at] != ',')
+				return false;
+			++at;
+			blanks();
+		}
+		std::size_t digits = 0;
+		unsigned long long value = 0;
+		while (at < text.size() && text[at] >= '0' && text[at] <= '9') {
+			value = value * 10 + static_cast<unsigned>(text[at] - '0');
+			++at;
+			++digits;
+		}
+		if (digits == 0 || digits > 9)
+			return false;
+		values[index] = value;
+	}
+	blanks();
+	return at == text.size() || text[at] == '#';
+}
+
+bool only_plain_integers_are_read()
+{
+	unsigned long long values[4]{};
+	require(plain_integers("0, 8, 16, 24", values, 4));
+	require(values[0] == 0 && values[1] == 8 && values[2] == 16 &&
+		values[3] == 24);
+	require(plain_integers(" 0,8,16,24  # a comment", values, 4));
+	require(plain_integers("16, 24", values, 2) && values[1] == 24);
+	for (const char *refused : {"0, 8, 16, 24 + 8", "0, 8, 16, 24, 32",
+		"0, 8, 16", "0x0, 8, 16, 24", "0, 8, 16, 24.0", "0, 8, 16, (24)",
+		"0, 8, 16, 24 * 2", "0, 8,, 16, 24", "", "0, 8, 16, 2400000000000"})
+		require(!plain_integers(refused, values, 4));
+	return true;
+}
+
+/* The generated code's offsets, as the generator declares them (what the
+ * generator emits is held to the header by arm64-aot-cross-table-layout). */
 bool the_generator_states_the_offsets(const char *path)
 {
 	std::ifstream file{std::string{path} + "/rewrite.py"};
@@ -408,8 +459,7 @@ bool the_generator_states_the_offsets(const char *path)
 			return false;
 		const std::string line = source.substr(equals + 1,
 			source.find('\n', equals) - equals - 1);
-		return std::sscanf(line.c_str(), " %llu, %llu, %llu, %llu",
-			&values[0], &values[1], &values[2], &values[3]) == wanted;
+		return plain_integers(line, values, wanted);
 	};
 	unsigned long long table[4]{}, entry[4]{};
 	require(read("XTAB_REFILL, XTAB_LOOKUP, XTAB_MOPS, XTAB_CROSS", table, 4));
@@ -603,7 +653,8 @@ int main(int argc, char **argv)
 		std::fprintf(stderr, "usage: %s <tools/aot directory>\n", argv[0]);
 		return 2;
 	}
-	const bool ok = the_generator_states_the_offsets(argv[1]) &&
+	const bool ok = only_plain_integers_are_read() &&
+		the_generator_states_the_offsets(argv[1]) &&
 		disjoint_tables_equal_the_scan() && tangled_tables_equal_the_scan() &&
 		neighbours_never_blur() && a_stale_hint_never_changes_an_answer()
 #if UML_AOT_DIAGNOSTICS

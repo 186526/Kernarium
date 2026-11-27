@@ -1207,10 +1207,11 @@ blocker in every one of them.
   and cross entries that named them, and the bytes its tables map to the
   charge a JIT run's budget pays; `arm64-aot-cross-table` holds the cross
   table's lookup to the scan over its entries (every edge of every entry and
-  random addresses, tables of 1 to 129 instances, overlapping and empty
-  entries, a table rebuilt over the guesses of an older one, and in a
-  diagnostics tree the hit and miss counters), the capacity to 128, and the
-  table's offsets and size to what `tools/aot/rewrite.py` reads;
+  random addresses, tables of up to 128 entries, overlapping and empty
+  entries, a table rebuilt over the guesses of an older one), the capacity
+  to 128, and the table's offsets and size to what `tools/aot/rewrite.py`
+  declares; only a diagnostics tree also runs the binder's own tables of 1
+  to 129 instances against the scan with the hit and miss counters;
   `arm64-jit-cache-geometry` holds that charge to its formula and to the
   budget that funds it (the 64-vCPU default guest is the JIT's alone), and
   `runtime-unfunded-budget-refuses-aot-on`,
@@ -1295,9 +1296,13 @@ blocker in every one of them.
   engine adapter's choice between the plain and the rewritten-code loop is
   made once, when its executor is made.
   `arm64-aot-tools` checks the generator's encoders, classifier, byte census
-  and fixture layout, including which forms are left to the engine.
+  and fixture layout, including which forms are left to the engine, and
+  `arm64-aot-cross-table-layout` the displacements its emitted code loads
+  the cross table's members and the answered entry from against the
+  header's offsets.
 - `arm64-aot-runtime-product` checks that the product compilation of the AOT
-  runtime holds none of the diagnostics or test switches, and
+  runtime holds none of the diagnostics or test switches (the cross table's
+  scan reference and the binder's `*_for_test` entries among them), and
   `memory-product-carries-no-count-audit` that the product compilation of the
   static MMU holds none of the count audit a diagnostics build links in a
   second compilation. The unit tree builds that compilation as a probe nothing
