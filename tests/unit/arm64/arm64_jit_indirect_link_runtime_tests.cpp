@@ -207,7 +207,7 @@ void resident_blr_x30_and_ret_chain_correctly() {
   executor.end_execution();
 }
 
-void target_mutation_deactivates_and_retrains_site() {
+void target_mutation_leaves_the_site_trained() {
   constexpr unsigned long generation = 8203;
   constexpr std::uint64_t base = 0xc8'0000;
   constexpr auto page = DARWIN_UML_GUEST_PAGE_SIZE;
@@ -249,10 +249,13 @@ void target_mutation_deactivates_and_retrains_site() {
   require(run.event == ::uml::cpu::EngineEvent::system_call);
   require(run.executed == 3);
   require(cpu.registers[0] == 2);
+  /* The change retired only the target's record: the site's cell names it,
+   * the record is the same one after the new code is translated, and the
+   * site never missed again or trained again. */
   const auto diagnostics = executor.indirect_link_diagnostics();
-  require(diagnostics.misses == 2);
-  require(diagnostics.trains == 2);
-  require(diagnostics.deactivated_sites >= 1);
+  require(diagnostics.misses == 1);
+  require(diagnostics.trains == 1);
+  require(diagnostics.deactivated_sites == 0);
   executor.end_execution();
 }
 
@@ -505,7 +508,9 @@ void trained_sites_remain_scoped_to_their_address_space() {
   run(second, true, 22);
   run(first, false, 33);
   run(first, true, 33);
-  require(executor.indirect_link_diagnostics().deactivated_sites == 1);
+  /* The change retired the records of its page, in one address space and not
+   * the other; the sites keep the targets they were trained on. */
+  require(executor.indirect_link_diagnostics().deactivated_sites == 0);
 }
 
 /* The checkpoint stores the target PC. With top-byte ignore the matched
@@ -553,7 +558,7 @@ int main() {
   require(jit_available() == 1);
   monomorphic_and_bimorphic_sites_chain();
   resident_blr_x30_and_ret_chain_correctly();
-  target_mutation_deactivates_and_retrains_site();
+  target_mutation_leaves_the_site_trained();
   permission_loss_and_unmapped_host_value_never_branch_natively();
   unsafe_target_is_never_trained();
   stateful_target_trains_and_links_with_matching_capability();

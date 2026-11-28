@@ -103,6 +103,14 @@ struct alignas(64) JitBlockLink final {
   std::uint64_t activation_epoch{};
   JitBlockLink *next_target{};
   std::uint32_t allowed_selectors{};
+  /* The bytes of guest code the translation the record names was made from,
+   * from the address its key names (aarch32::key_fetch_address): what a
+   * change to guest code has to touch to invalidate it. The executor reads
+   * it, generated code does not. */
+  std::uint16_t guest_span_bytes{};
+  /* Whether the record is on its link context's active list; the executor
+   * maintains it, so a record is listed once however often it is refreshed. */
+  std::uint8_t listed{};
   unsigned long generation{};
   JitBlockLink *next_active{};
 };
@@ -111,6 +119,7 @@ struct JitBlockLinkActivation final {
   std::size_t instruction_count{};
   std::uintptr_t internal_entry{};
   std::uint32_t allowed_selectors{};
+  std::uint16_t guest_span_bytes{};
   std::uint64_t epoch{};
 };
 
@@ -252,6 +261,7 @@ static_assert(sizeof(std::uintptr_t) == 8);
 static_assert(offsetof(JitBlockLink, activation_epoch) == 24);
 static_assert(offsetof(JitBlockLink, next_target) == 32);
 static_assert(offsetof(JitBlockLink, allowed_selectors) == 40);
+static_assert(offsetof(JitBlockLink, generation) == 48);
 static_assert(offsetof(JitIndirectLinkEntry, guest_pc) == 0);
 static_assert(offsetof(JitIndirectLinkEntry, link) == 8);
 static_assert(sizeof(JitIndirectLinkEntry) == 16);

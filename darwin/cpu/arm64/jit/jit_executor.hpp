@@ -52,6 +52,17 @@ struct JitCacheValidationDiagnostics final {
 	std::uint64_t target_link_refusals{};
 	std::uint64_t direct_link_table_high_water{};
 	std::uint64_t direct_link_table_capacity{};
+	/* How a change to guest code took the active records out of use: by
+	 * deactivating the ones its ranges touch (a pass, which walks the
+	 * records it names and retires some) or all of them (a wipe, of a
+	 * context that had been in use). */
+	std::uint64_t link_ranged_passes{};
+	std::uint64_t link_wipes{};
+	std::uint64_t link_records_walked{};
+	std::uint64_t link_records_retired{};
+	/* Blocks whose bytes had changed that a pass had left active: always
+	 * zero unless a change reached the history without its range. */
+	std::uint64_t link_ranged_misses{};
 };
 
 struct JitIndirectLinkDiagnostics final {

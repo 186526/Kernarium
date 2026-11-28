@@ -3,6 +3,7 @@
 #include "runtime_test_route.hpp"
 #include "cpu/arm64/aarch32/guest_key.hpp"
 #include "cpu/arm64/jit/jit_executor.hpp"
+#include "cpu/arm64/jit/jit_test_api.hpp"
 #include "cpu/arm64/jit/jit_cache.hpp"
 #include "cpu/arm64/jit/jit_cache_geometry.hpp"
 #include "cpu/arm64/jit/jit_runtime_contract.hpp"
@@ -25,6 +26,7 @@ using namespace uml::emulator::tests;
 namespace {
 
 namespace arm64 = uml::cpu::arm64;
+namespace jit_test = uml::cpu::arm64::jit::testing;
 using uml::cpu::arm64::JitCacheValidationDiagnostics;
 using uml::cpu::arm64::JitExecutor;
 using uml::cpu::arm64::JitExecutorDiagnosticsOptions;
@@ -271,61 +273,331 @@ void cross_page_block_is_validated_completely()
 	require(changed.validation_mismatches == 1);
 }
 
-void sequence_change_deactivates_unvalidated_successor_link()
-{
-	constexpr unsigned long generation = 8105;
-	constexpr std::uint64_t base = 0x98'0000;
-	constexpr auto page = DARWIN_UML_GUEST_PAGE_SIZE;
-	JitBacking backing{2};
-	backing.put32(0, 0x1400'0002U); // b base + 8
-	backing.put32(8, 0x9100'0400U); // add x0, x0, #1
-	backing.put32(12, system_call);
-	JitMapping mapping{generation, base, backing, 2};
+/* The three blocks of the ranged invalidation tests: `first` branches to
+ * `second`, which adds one and branches to `third`, which adds two and
+ * makes the system call. Each is on a page of its own. */
+struct ThreeBlocks final {
+	static constexpr auto page = DARWIN_UML_GUEST_PAGE_SIZE;
+	static constexpr std::uint64_t base = 0x98'0000;
+	static constexpr auto first = base;
+	static constexpr auto second = base + page;
+	static constexpr auto third = base + 2 * page;
+	static constexpr auto unrelated = base + 3 * page;
+	JitBacking backing{4};
+	JitMapping mapping;
 	JitExecutor executor;
 	StaticGuestMemory memory;
 	arm64::CpuState cpu{};
+	unsigned long generation;
 
+	explicit ThreeBlocks(unsigned long generation_)
+		: backing{4}
+		, mapping{generation_, base, backing, 4}
+		, generation{generation_}
+	{
+		backing.put32(0, branch(first, second));
+		backing.put32(page, 0x9100'0400U); // add x0, x0, #1
+		backing.put32(page + 4, branch(second + 4, third));
+		backing.put32(2 * page, 0x9100'0800U); // add x0, x0, #2
+		backing.put32(2 * page + 4, system_call);
+		backing.put32(3 * page, system_call);
+	}
+
+	/* Runs from the first block, following each stop to the next block, until
+	 * one call runs all five instructions. */
+	void link_up()
+	{
+		for (int attempt = 0; attempt < 8; ++attempt) {
+			cpu.pc = first;
+			cpu.registers[0] = 0;
+			const auto call = run_once(executor, memory, generation, cpu);
+			auto run = call;
+			while (run.event == ::uml::cpu::EngineEvent::continued)
+				run = run_once(executor, memory, generation, cpu);
+			require(run.event == ::uml::cpu::EngineEvent::system_call);
+			if (call.event == ::uml::cpu::EngineEvent::system_call &&
+			    call.executed == 5) {
+				require(cpu.registers[0] == 3);
+				return;
+			}
+		}
+		require(false);
+	}
+
+	[[nodiscard]] Run run_chain()
+	{
+		cpu.pc = first;
+		cpu.registers[0] = 0;
+		return run_once(executor, memory, generation, cpu);
+	}
+
+	/* Rewrites the add of the third block and tells the address space. */
+	void change_third(unsigned immediate)
+	{
+		write_mapped32(generation, third,
+			0x9100'0000U | (immediate << 10U));
+		darwin_uml_static_vm_invalidate_code(third);
+	}
+};
+
+/* A change to a page no translation was made from takes no chain apart. */
+void unrelated_change_keeps_the_chains()
+{
+	ThreeBlocks blocks{8105};
+	blocks.link_up();
+	const auto before = blocks.executor.cache_validation_diagnostics();
+
+	darwin_uml_static_vm_invalidate_code(ThreeBlocks::unrelated);
+	auto run = blocks.run_chain();
+	require(run.event == ::uml::cpu::EngineEvent::system_call);
+	require(run.executed == 5);
+	require(blocks.cpu.registers[0] == 3);
+	run = blocks.run_chain();
+	require(run.executed == 5);
+
+	const auto after = blocks.executor.cache_validation_diagnostics();
+	require(after.translations == before.translations);
+	/* Only the block the call starts at is looked up, and so validated. */
+	require(after.validation_attempts == before.validation_attempts + 1);
+	require(after.validation_hits == before.validation_hits + 1);
+	require(after.link_ranged_passes == before.link_ranged_passes + 1);
+	require(after.link_wipes == before.link_wipes);
+	require(after.link_records_retired == before.link_records_retired);
+	require(after.link_ranged_misses == 0);
+}
+
+/* A change to the third block's page takes that block out of its chain, and
+ * only that block: the first two still run without a lookup. */
+void related_change_retires_only_the_blocks_it_touches()
+{
+	ThreeBlocks blocks{8106};
+	blocks.link_up();
+	const auto before = blocks.executor.cache_validation_diagnostics();
+
+	blocks.change_third(7);
+	auto run = blocks.run_chain();
+	/* The first and second block, then the chain leaves for the third. */
+	require(run.event == ::uml::cpu::EngineEvent::continued);
+	require(run.executed == 3);
+	require(blocks.cpu.pc == ThreeBlocks::third);
+	require(blocks.cpu.registers[0] == 1);
+	run = run_once(blocks.executor, blocks.memory, blocks.generation,
+		blocks.cpu);
+	require(run.event == ::uml::cpu::EngineEvent::system_call);
+	require(blocks.cpu.registers[0] == 8);
+
+	/* The translation of the new code is a chain target as the old one was. */
+	run = blocks.run_chain();
+	require(run.event == ::uml::cpu::EngineEvent::system_call);
+	require(run.executed == 5);
+	require(blocks.cpu.registers[0] == 8);
+
+	const auto after = blocks.executor.cache_validation_diagnostics();
+	require(after.link_ranged_passes == before.link_ranged_passes + 1);
+	require(after.link_wipes == before.link_wipes);
+	require(after.link_records_retired == before.link_records_retired + 1);
+	/* The third block was looked up once, found changed, and translated. */
+	require(after.validation_mismatches == before.validation_mismatches + 1);
+	require(after.translations == before.translations + 1);
+	require(after.link_ranged_misses == 0);
+}
+
+/* A page flushed with the code it held takes its blocks out of their chains
+ * until each has been looked up and found unchanged; then they run linked
+ * again. */
+void flushed_page_with_the_same_code_links_again()
+{
+	ThreeBlocks blocks{8110};
+	blocks.link_up();
+	const auto before = blocks.executor.cache_validation_diagnostics();
+
+	darwin_uml_static_vm_invalidate_code(ThreeBlocks::third);
+	auto run = blocks.run_chain();
+	require(run.event == ::uml::cpu::EngineEvent::continued);
+	require(run.executed == 3);
+	run = run_once(blocks.executor, blocks.memory, blocks.generation,
+		blocks.cpu);
+	require(run.event == ::uml::cpu::EngineEvent::system_call);
+	require(blocks.cpu.registers[0] == 3);
+	run = blocks.run_chain();
+	require(run.event == ::uml::cpu::EngineEvent::system_call);
+	require(run.executed == 5);
+
+	const auto after = blocks.executor.cache_validation_diagnostics();
+	require(after.translations == before.translations);
+	require(after.validation_mismatches == before.validation_mismatches);
+	require(after.link_ranged_misses == 0);
+}
+
+/* A flush of the whole address space, and more changes than the history query
+ * takes, are what the ranges cannot name: every record goes, as before. */
+void unnamed_changes_wipe_every_record()
+{
+	ThreeBlocks blocks{8107};
+	blocks.link_up();
+	auto before = blocks.executor.cache_validation_diagnostics();
+
+	for (unsigned change = 0; change < 40; ++change)
+		darwin_uml_static_vm_invalidate_code(ThreeBlocks::unrelated);
+	auto run = blocks.run_chain();
+	require(run.event == ::uml::cpu::EngineEvent::continued);
+	require(run.executed == 1);
+	auto after = blocks.executor.cache_validation_diagnostics();
+	require(after.link_wipes == before.link_wipes + 1);
+	require(after.link_ranged_passes == before.link_ranged_passes);
+	blocks.link_up();
+
+	before = blocks.executor.cache_validation_diagnostics();
+	require(darwin_uml_static_vm_flush_generation(blocks.generation) == 0);
+	require(darwin_uml_static_vm_activate(blocks.generation) == 0);
+	require(darwin_uml_static_vm_map(
+		reinterpret_cast<void *>(ThreeBlocks::base),
+		blocks.backing.descriptor(), 0, 4 * ThreeBlocks::page,
+		PROT_READ | PROT_WRITE | PROT_EXEC, 1, 1) == 0);
+	run = blocks.run_chain();
+	require(run.event == ::uml::cpu::EngineEvent::continued);
+	require(run.executed == 1);
+	after = blocks.executor.cache_validation_diagnostics();
+	require(after.link_wipes == before.link_wipes + 1);
+	require(after.link_ranged_passes == before.link_ranged_passes);
+	blocks.link_up();
+}
+
+/* A block that begins on one page and ends on the next is made from both: a
+ * change to either takes it out of its chain. */
+void cross_page_block_is_retired_by_either_page()
+{
+	constexpr unsigned long generation = 8108;
+	constexpr auto page = DARWIN_UML_GUEST_PAGE_SIZE;
+	constexpr std::uint64_t base = 0x9c'0000;
+	/* The caller at base; the straddling block at the end of the next page,
+	 * which adds one, adds two across the boundary and makes the call. */
+	constexpr auto straddle = base + 2 * page - 4;
+	JitBacking backing{4};
+	backing.put32(0, branch(base, straddle));
+	backing.put32(2 * page - 4, 0x9100'0400U); // add x0, x0, #1
+	backing.put32(2 * page, 0x9100'0800U);     // add x0, x0, #2
+	backing.put32(2 * page + 4, system_call);
+	JitMapping mapping{generation, base, backing, 4};
+	JitExecutor executor;
+	StaticGuestMemory memory;
+	arm64::CpuState cpu{};
+	const auto chain = [&] {
+		cpu.pc = base;
+		cpu.registers[0] = 0;
+		return run_once(executor, memory, generation, cpu);
+	};
+	const auto link_up = [&](unsigned expected) {
+		for (int attempt = 0; attempt < 8; ++attempt) {
+			const auto call = chain();
+			auto run = call;
+			while (run.event == ::uml::cpu::EngineEvent::continued)
+				run = run_once(executor, memory, generation, cpu);
+			require(run.event == ::uml::cpu::EngineEvent::system_call);
+			if (call.event == ::uml::cpu::EngineEvent::system_call &&
+			    call.executed == 4) {
+				require(cpu.registers[0] == expected);
+				return;
+			}
+		}
+		require(false);
+	};
+	link_up(3);
+
+	/* The page the block ends on. */
+	write_mapped32(generation, base + 2 * page, 0x9100'1c00U); // add x0, x0, #7
+	darwin_uml_static_vm_invalidate_code(base + 2 * page);
+	auto run = chain();
+	require(run.event == ::uml::cpu::EngineEvent::continued);
+	require(run.executed == 1);
+	run = run_once(executor, memory, generation, cpu);
+	require(run.event == ::uml::cpu::EngineEvent::system_call);
+	require(cpu.registers[0] == 8);
+	link_up(8);
+
+	/* The page it starts on. */
+	write_mapped32(generation, straddle, 0x9100'0c00U); // add x0, x0, #3
+	darwin_uml_static_vm_invalidate_code(straddle);
+	run = chain();
+	require(run.event == ::uml::cpu::EngineEvent::continued);
+	require(run.executed == 1);
+	run = run_once(executor, memory, generation, cpu);
+	require(run.event == ::uml::cpu::EngineEvent::system_call);
+	require(cpu.registers[0] == 10);
+	const auto diagnostics = executor.cache_validation_diagnostics();
+	require(diagnostics.link_ranged_misses == 0);
+	require(diagnostics.link_wipes == 0);
+}
+
+/* A record refreshed by a translation that is not a chain target can be
+ * refreshed by one that is, in the same epoch; and the ranged passes that
+ * follow must still find it. */
+void record_refreshed_without_selectors_is_listed_later()
+{
+	constexpr unsigned long generation = 8109;
+	constexpr auto page = DARWIN_UML_GUEST_PAGE_SIZE;
+	constexpr std::uint64_t base = 0xa0'0000;
+	constexpr auto target = base + page;
+	constexpr auto data = base + 2 * page;
+	/* A load-exclusive begins a block that is no chain target (the helper
+	 * that establishes a reservation cannot run in a published chain). */
+	constexpr std::uint32_t load_exclusive = 0xc85f'7c00U | (2U << 5U) | 1U;
+	require(jit_test::compile_block(target,
+		std::array<std::uint32_t, 2>{load_exclusive, system_call})
+			.link_target_safe == false);
+	require(jit_test::compile_block(target,
+		std::array<std::uint32_t, 2>{move_immediate(0, 1), system_call})
+			.link_target_safe == true);
+	JitBacking backing{3};
+	backing.put32(0, branch(base, target));
+	JitMapping mapping{generation, base, backing, 3};
+	JitExecutor executor;
+	StaticGuestMemory memory;
+	arm64::CpuState cpu{};
+	const auto version = [&](std::uint32_t first, std::uint32_t second) {
+		write_mapped32(generation, target, first);
+		write_mapped32(generation, target + 4, second);
+		darwin_uml_static_vm_invalidate_code(target);
+	};
+	const auto run_from_base = [&] {
+		cpu.registers[0] = 0;
+		cpu.registers[1] = 0;
+		cpu.registers[2] = data;
+		cpu.pc = base;
+		auto run = run_once(executor, memory, generation, cpu);
+		while (run.event == ::uml::cpu::EngineEvent::continued)
+			run = run_once(executor, memory, generation, cpu);
+		require(run.event == ::uml::cpu::EngineEvent::system_call);
+		return run;
+	};
+
+	version(move_immediate(0, 1), system_call);
+	run_from_base();
+	require(cpu.registers[0] == 1);
+	/* Not a chain target now: the record is refreshed without selectors. */
+	version(load_exclusive, system_call);
+	run_from_base();
+	run_from_base();
+	/* A chain target again, in the same epoch. */
+	version(move_immediate(0, 3), system_call);
+	run_from_base();
+	run_from_base();
+	require(cpu.registers[0] == 3);
 	cpu.pc = base;
 	auto run = run_once(executor, memory, generation, cpu);
-	require(run.event == ::uml::cpu::EngineEvent::continued);
-	require(run.executed == 1);
-	require(cpu.pc == base + 8);
-
-	run = run_once(executor, memory, generation, cpu);
-	require(run.event == ::uml::cpu::EngineEvent::system_call);
-	require(run.executed == 2);
-	require(cpu.registers[0] == 1);
-
-	cpu.pc = base;
-	cpu.registers[0] = 0;
-	run = run_once(executor, memory, generation, cpu);
 	require(run.event == ::uml::cpu::EngineEvent::system_call);
 	require(run.executed == 3);
-	require(cpu.registers[0] == 1);
-
-	darwin_uml_static_vm_invalidate_code(base + page);
-	cpu.pc = base;
+	/* Changed once more, the record must go with its page. */
+	version(move_immediate(0, 4), system_call);
 	cpu.registers[0] = 0;
+	cpu.pc = base;
 	run = run_once(executor, memory, generation, cpu);
 	require(run.event == ::uml::cpu::EngineEvent::continued);
 	require(run.executed == 1);
-	require(cpu.pc == base + 8);
-	require(cpu.registers[0] == 0);
-
-	run = run_once(executor, memory, generation, cpu);
-	require(run.event == ::uml::cpu::EngineEvent::system_call);
-	require(run.executed == 2);
-	require(cpu.registers[0] == 1);
-
-	cpu.pc = base;
-	cpu.registers[0] = 0;
-	run = run_once(executor, memory, generation, cpu);
-	require(run.event == ::uml::cpu::EngineEvent::system_call);
-	require(run.executed == 3);
-	require(cpu.registers[0] == 1);
+	run_from_base();
+	require(cpu.registers[0] == 4);
 	const auto diagnostics = executor.cache_validation_diagnostics();
-	require(diagnostics.translations == 2);
-	require(diagnostics.validation_hits == 2);
+	require(diagnostics.link_ranged_misses == 0);
 }
 
 void process_switches_retain_only_their_own_validated_links()
@@ -1059,7 +1331,12 @@ int main()
 	executable_permission_change_rejects_saved_block();
 	remapped_code_is_refetched_from_the_current_mapping();
 	cross_page_block_is_validated_completely();
-	sequence_change_deactivates_unvalidated_successor_link();
+	unrelated_change_keeps_the_chains();
+	related_change_retires_only_the_blocks_it_touches();
+	flushed_page_with_the_same_code_links_again();
+	unnamed_changes_wipe_every_record();
+	cross_page_block_is_retired_by_either_page();
+	record_refreshed_without_selectors_is_listed_later();
 	process_switches_retain_only_their_own_validated_links();
 	exited_address_spaces_do_not_exhaust_link_tables();
 	cache_replacement_keeps_validation_metadata_bounded();
