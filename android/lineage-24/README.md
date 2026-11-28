@@ -482,9 +482,14 @@ boot, with no overlay change and nothing counted in its budget: a start with the
 shape records `edges_a` in force with that body, so the host's first request only
 verifies it (whatever the quarantine says of earlier trials of that body), and any
 other start records off. Nothing is settled or served until that write has reached
-storage, and the wake asks again until it has. The same write gives up the request
+storage (the repair of a record that cannot be read included), and the wake asks
+again until it has; the boot's answer follows it. The same write gives up the request
 that an earlier boot took and did not answer, which the key still holds, so that a
-stop in the middle of an exchange does not undo the next start's layout. A request for another shape is then
+stop in the middle of an exchange does not undo the next start's layout. A request is
+on record before anything is said or done for it, `pending` included, and one whose
+record cannot be written is left to the wake. A record that a helper of the release
+before left cut short names no request but a trial's: the boot broadcast's look at the
+key gives up the off or the clean-up that it was for. A request for another shape is then
 an ordinary apply, a trial in `edges_b` with `edges_a` disabled in the same
 transaction and a rollback to `edges_a`, and nothing brings the boot's value back
 within the boot. A trial that a stop cut short is quarantined as before, unless it

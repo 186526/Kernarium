@@ -203,7 +203,8 @@ public final class EdgesEngineTest {
         // The trial record is written, and its write returned true, before the enable is sent: when it cannot be
         // written nothing is enabled and nothing is answered (the host times out).
         Rig failing = new Rig();
-        failing.store.failFromCommit = 1;
+        // the first write is the request's own record (see EdgesAdoptTest.requestRecordedFirst), the second the trial's
+        failing.store.failFromCommit = 2;
         same("pending", failing.apply(ISLAND), "a trial that cannot be recorded is not answered");
         check(failing.ports.count("commit") == 0, "no enable is sent when the trial was not recorded");
         // A refused commit answers error:commit and leaves no trial.

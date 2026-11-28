@@ -494,6 +494,168 @@ public final class EdgesAdoptTest {
         rig.invariants("repaired record", true);
     }
 
+    /**
+     * The request is on record before anything is said or done for it, `pending` included. A stop between the two used to leave no
+     * record of a request the host was told was taken, and the next boot, which was told nothing, then read the request from the
+     * key and put its shape in force over the boot's. A record that cannot be written stops the request there: nothing is
+     * answered or done, and the wake takes the request again.
+     */
+    private static void requestRecordedFirst() {
+        Rig rig = new Rig();
+        Killer killer = rig.killer();
+        killer.killOn = "answer";
+        check(rig.sendKilled("a", ISLAND), "stopped at the answer `pending`");
+        check(killer.trace.get(killer.trace.size() - 2).equals("store -"), "the request is on record before its `pending`: " + killer.trace);
+        check(killer.trace.stream().noneMatch(effect -> effect.startsWith("register") || effect.startsWith("commit")),
+                "and before any change of the overlay manager: " + killer.trace);
+        bootAndAnswer(rig, "next", "");
+        same("v=1 n=boot g=- d=off s=off", rig.ports.answer, "the boot with no value answers off");
+        rig.engine.run();
+        same(0, rig.enabledCount(), "the request that was cut short at its `pending` is not taken again");
+        rig.later(6000);
+        same("applied", rig.apply(CORNERS), "a new request is served");
+        rig.invariants("a stop at pending", true);
+        // a record that cannot be written: nothing is said or done, and the wake takes the request again
+        Rig failing = new Rig();
+        failing.store.failFromCommit = failing.store.commits + 1;
+        int before = transactions(failing);
+        failing.send("a", ISLAND);
+        same("", failing.ports.answer, "a request that cannot be put on record is not answered `pending`");
+        same(before, transactions(failing), "and nothing is done for it");
+        check(failing.engine.retryDelayMillis() > 0, "a wake is asked for");
+        failing.store.failFromCommit = 0;
+        failing.later(EdgesEngine.RETRY_MILLIS);
+        failing.engine.wake();
+        same("applied", failing.state(), "the wake takes the request once the record can be written");
+        check(failing.engine.retryDelayMillis() < 0, "nothing is owed after it");
+        failing.invariants("a request that could not be recorded", true);
+    }
+
+    /** The record an older helper left: no request on record. */
+    private static void legacy(Rig rig) {
+        for (String key : new String[] {"inprogress.id", "inprogress.boot", "adopted.boot"}) {
+            rig.store.disk.remove(key);
+            rig.store.cache.remove(key);
+        }
+    }
+
+    /**
+     * An older helper cut short in an operation (its record names no request but a trial's) leaves the request in the key. The
+     * boot that follows with the host's shape in force must not do it again over that shape: the boot broadcast finds the key
+     * holding it, and the takeover gives it up. A request of another kind, one that a later entry point finds, and one the helper
+     * answered are not it.
+     */
+    private static void requestAnOlderHelperLeft() {
+        // an off cut short in its phase
+        Rig off = new Rig();
+        same("applied", off.apply(CORNERS), "a shape in force");
+        off.later(6000);
+        off.killer().killOn = "store DISABLING_OFF";
+        check(off.sendKilled("a", "off"), "an older helper stopped in the off");
+        legacy(off);
+        same(null, off.durable.inProgressId(), "the record names no request");
+        bootAndAnswer(off, "two", VALUE);
+        off.engine.run();
+        same(1, off.enabledCount(), "the off that was cut short does not turn the boot's shape off");
+        same("v=1 n=boot g=- d=" + digest(ISLAND) + " s=applied", off.ports.answer, "and the answer is the boot's");
+        off.later(6000);
+        same("off", off.apply("off"), "a new off is served");
+        off.invariants("an older helper's off", true);
+        // a trial that was verified: its id is on the record
+        Rig trial = new Rig();
+        trial.killer().killOn = "store VERIFYING";
+        check(trial.sendKilled("a", CORNERS), "an older helper stopped in a trial");
+        legacy(trial);
+        bootAndAnswer(trial, "two", VALUE);
+        trial.engine.run();
+        same(Rig.canonical(ISLAND), trial.durable.goodBody(), "the trial that was cut short does not replace the boot's shape");
+        same(1, trial.enabledCount(), "and the boot's shape is enabled");
+        trial.invariants("an older helper's trial", true);
+        // an apply that the key holds while the record is of an off is not the off: it is served
+        Rig other = new Rig();
+        same("applied", other.apply(CORNERS), "a shape in force");
+        other.later(6000);
+        other.killer().killOn = "store DISABLING_OFF";
+        check(other.sendKilled("a", "off"), "an older helper stopped in the off");
+        legacy(other);
+        other.ports.request = "v=1 n=0000ffff g=9 m=a " + CORNERS;
+        other.sentBodies.put(digest(CORNERS), Rig.canonical(CORNERS));
+        bootAndAnswer(other, "two", VALUE);
+        other.later(6000);
+        other.engine.run();
+        same(Rig.canonical(CORNERS), other.durable.goodBody(), "a request of another kind is served");
+        // a request that the host writes after the boot broadcast is served, whatever its kind
+        Rig later = new Rig();
+        same("applied", later.apply(CORNERS), "a shape in force");
+        later.later(6000);
+        later.killer().killOn = "store DISABLING_OFF";
+        check(later.sendKilled("a", "off"), "an older helper stopped in the off");
+        legacy(later);
+        bootAndAnswer(later, "two", VALUE);
+        later.later(6000);
+        same("off", later.apply("off"), "an off written for this boot after the broadcast is served");
+        later.invariants("a request after the broadcast", true);
+        // an entry point that is not the boot broadcast cannot tell the key's request from one written for this boot: it is served
+        Rig first = new Rig();
+        same("applied", first.apply(CORNERS), "a shape in force");
+        first.later(6000);
+        first.killer().killOn = "store DISABLING_OFF";
+        check(first.sendKilled("a", "off"), "an older helper stopped in the off");
+        legacy(first);
+        boot(first, "two", VALUE);
+        first.later(6000);
+        first.engine.run();
+        same(0, first.enabledCount(), "a first call that is not the boot broadcast serves what the key holds");
+    }
+
+    /**
+     * A record that cannot be read is repaired before anything is settled or served: the repair is the write that records the
+     * boot, and a request served over an unrepaired record would be taken over by the boot's step at the next start of the process.
+     */
+    private static void doubtRepairRequired() {
+        Rig rig = new Rig();
+        boot(rig, "boot-1", VALUE);
+        rig.store.unreadable = true;
+        rig.store.failFromCommit = rig.store.commits + 1;
+        rig.engine.onBoot();
+        same("", rig.ports.answer, "the boot is not answered while the record is not repaired");
+        rig.ports.request = "v=1 n=0000ffff g=9 m=a " + ISLAND_RIGHT;
+        rig.sentBodies.put(digest(ISLAND_RIGHT), Rig.canonical(ISLAND_RIGHT));
+        int before = transactions(rig);
+        rig.later(6000);
+        rig.engine.run();
+        same(before, transactions(rig), "no request is served over a record that was not repaired");
+        same(null, rig.durable.adoptedBoot(), "the boot is not recorded");
+        check(rig.engine.retryDelayMillis() > 0, "a wake is asked for");
+        rig.store.failFromCommit = 0;
+        rig.later(EdgesEngine.RETRY_MILLIS);
+        rig.engine.wake();
+        same("boot-1", rig.durable.adoptedBoot(), "the retry repairs the record and records the boot");
+        same(Rig.canonical(ISLAND_RIGHT), rig.durable.goodBody(), "and the request is served");
+        rig.restart();
+        rig.engine.onBootCompleted();
+        same(Rig.canonical(ISLAND_RIGHT), rig.durable.goodBody(), "a restart in the same boot keeps what the request put in force");
+        rig.invariants("a repair that failed", true);
+    }
+
+    /**
+     * The takeover that could not be written at either broadcast is written by the job's run, after the last broadcast: the boot is
+     * answered then, since no later one comes to do it and nothing is owed any more to wake for.
+     */
+    private static void lateAdoptionAnswers() {
+        Rig rig = new Rig();
+        boot(rig, "boot-1", VALUE);
+        rig.store.failFromCommit = rig.store.commits + 1;
+        rig.engine.onBoot();
+        rig.engine.onBootCompleted();
+        same("", rig.ports.answer, "no boot answer from a record that could not be taken over");
+        rig.store.failFromCommit = 0;
+        rig.engine.run();
+        same("v=1 n=boot g=- d=" + digest(ISLAND) + " s=applied", rig.ports.answer, "the run that takes the boot over answers it");
+        check(rig.engine.retryDelayMillis() < 0, "nothing is owed");
+        rig.invariants("a late adoption", true);
+    }
+
     public static void main(String[] args) {
         adopts();
         anotherShape();
@@ -508,6 +670,10 @@ public final class EdgesAdoptTest {
         failedAdoptionWrite();
         replayAfterAStop();
         repairedRecordIsNotAdoptedLate();
+        requestRecordedFirst();
+        requestAnOlderHelperLeft();
+        doubtRepairRequired();
+        lateAdoptionAnswers();
         System.out.println("checks: " + checks);
         System.out.println("PASS");
     }
