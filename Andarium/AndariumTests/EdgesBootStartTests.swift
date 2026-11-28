@@ -42,6 +42,70 @@ final class EdgesBootStartTests {
         return (model, driver)
     }
 
+    /// The scene's first reading, as the first layout brings it.
+    private func read(_ model: AppModel, _ reading: ScreenReading = ScreenFixtures.island()) {
+        model.fold = reading.fold
+        model.screen = reading
+    }
+
+    @Test func aStartAtLaunchWaitsForTheFirstReadingAndIsToldThen() async throws {
+        let (model, driver) = model(screen: nil)
+        #expect(model.edgesNeed == nil && model.edgesBootAwaitsScene(for: .normal))
+        let started = Task { @MainActor in await model.startAfterSceneReading(.normal) }
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(driver.begun.isEmpty, "the start waits for the reading")
+        read(model)
+        await started.value
+        #expect(driver.begun.count == 1)
+        #expect(model.edgesLink.outcome == .boot && model.edgesLink.held == model.edgesNeed?.payload)
+        #expect(model.guestAreaKind == .whole && model.edgesBootToldAtStart)
+    }
+
+    @Test func aStartAtLaunchStartsAsTodayWhenTheReadingDoesNotComeInTime() async throws {
+        let (model, driver) = model(screen: nil)
+        model.sceneReadingBound = .milliseconds(120)
+        let began = ContinuousClock.now
+        await model.startAfterSceneReading(.normal)
+        #expect(ContinuousClock.now - began >= .milliseconds(120), "the whole bound passed")
+        #expect(driver.begun.count == 1)
+        #expect(model.edgesLink.outcome == .none && model.edgesLink.held == nil && !model.edgesBootToldAtStart)
+        // The reading that comes during the kernel's start changes nothing recorded as told.
+        read(model)
+        #expect(model.edgesLink.outcome == .none && model.edgesLink.held == nil)
+    }
+
+    @Test func nothingWaitsWhereNothingCouldBeToldOrTheReadingIsHere() async throws {
+        let long = Duration.seconds(30)
+        var cases: [(String, AppModel, StartMode)] = []
+        let here = model()
+        cases.append(("a reading is here", here.0, .normal))
+        let noOption = model(takesAtBoot: false, screen: nil)
+        cases.append(("the release does not take the shape", noOption.0, .normal))
+        let noHelper = model(displayEdges: 0, screen: nil)
+        cases.append(("the release has no helper", noHelper.0, .normal))
+        let safe = model(area: .safeArea, screen: nil)
+        cases.append(("the safe area is the choice", safe.0, .normal))
+        let recovery = model(screen: nil)
+        cases.append(("a recovery start", recovery.0, .recovery))
+        let homeButton = model(screen: ScreenFixtures.homeButtonPhone())
+        cases.append(("a host that is offered no shape", homeButton.0, .normal))
+        for (name, model, mode) in cases {
+            model.sceneReadingBound = long
+            #expect(!model.edgesBootAwaitsScene(for: mode), "\(name)")
+            let began = ContinuousClock.now
+            await model.awaitSceneReading(for: mode)
+            #expect(ContinuousClock.now - began < .seconds(1), "\(name)")
+        }
+    }
+
+    @Test func aStartTheLaunchHasNoReadingForIsNotWaitedForOnAPersonsStart() throws {
+        // A person's start is a tap on Home after the first layout: the reading is here, and `start` is told at once.
+        let (model, driver) = model()
+        #expect(!model.edgesBootAwaitsScene(for: .normal))
+        model.start(.normal)
+        #expect(driver.begun.count == 1 && model.edgesLink.outcome == .boot)
+    }
+
     @Test func aReleaseThatTakesTheShapeAtBootStartsToldItAndTheGuestHasItsAreaFromTheFirstFrame() throws {
         let (model, driver) = model()
         let need = try #require(model.edgesNeed)

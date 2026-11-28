@@ -214,6 +214,24 @@ struct EdgesRuntimeTests {
         runtime.end()
     }
 
+    @Test func aReadingThatComesDuringTheKernelsStartIsStatedByTheExchangeAfterBoot() async throws {
+        // A start that was not told (the wait for the reading ran out): the scene is read while the kernel starts.
+        let guest = FakeShell()
+        let model = model(screen: nil, area: .whole)
+        let runtime = runtime(for: model, guest: guest)
+        runtime.begin()
+        #expect(model.edgesLink.outcome == .none && model.edgesNeed == nil)
+        model.fold = ScreenFixtures.island().fold
+        model.screen = ScreenFixtures.island()
+        await settled(model, guest)
+        #expect(guest.commands.isEmpty, "nothing is asked before Android is up")
+        runtime.androidIsUp()
+        #expect(await until { model.edgesLink.outcome == .told })
+        #expect(guest.requests.first?.payload == model.edgesNeed?.payload && guest.requests.count == 1)
+        #expect(model.guestAreaKind == .whole && !model.edgesNoticeShowing)
+        runtime.end()
+    }
+
     @Test func aBootThatWasToldTheSafeAreaOptionTakesNothingBeyondIt() async throws {
         let guest = FakeShell()
         let model = model(screen: ScreenFixtures.island(), area: .safeArea)

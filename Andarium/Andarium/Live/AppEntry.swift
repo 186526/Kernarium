@@ -397,7 +397,8 @@ struct AppEntry {
             }
         }
         if let mode = launch.start, model.alert == nil {
-            model.start(mode)
+            // Before the scene's first layout nothing says what shape Android is told at its boot.
+            await model.startAfterSceneReading(mode)
         }
     }
 
