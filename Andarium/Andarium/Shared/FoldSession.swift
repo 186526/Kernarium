@@ -31,12 +31,15 @@ struct FoldSessionOverlay: View {
                 case .edge:
                     SideKeysOverlay(
                         mode: mode, lit: lit, open: $model.session.sideKeysOpen, leading: keysLeading,
+                        clearance: plan.keysClearance,
                         tip: SideKeysTip(offersInstall: model.capabilities.offersApkInstall(in: mode)), actions: actions
                     )
-                    // The keys keep to the session's safe area, whatever the
-                    // guest takes (`SessionPlan.controls`).
-                    .frame(width: plan.controls.width, height: plan.controls.height)
-                    .offset(x: plan.controls.minX - origin.x, y: plan.controls.minY - origin.y)
+                    // The keys keep to the plan's frame for them: the session's
+                    // safe area, whatever the guest takes, but on the cover
+                    // once the guest has the camera's column too, the display's
+                    // own edge (`SessionPlan.keysFrame`).
+                    .frame(width: plan.keysFrame.width, height: plan.keysFrame.height)
+                    .offset(x: plan.keysFrame.minX - origin.x, y: plan.keysFrame.minY - origin.y)
                     .transition(.opacity)
                     hud
                         .frame(width: plan.hud.width, height: plan.hud.height, alignment: .top)

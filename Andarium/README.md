@@ -115,8 +115,8 @@ every screen is laid out as on an iPad of the same size and shape.
   which holds the side keys as an always-open column and the statistics. Where
   the guest takes the camera's column too (Whole screen, once Android has been
   told the camera) the keys are the closed, expanding keys of an iPhone on the
-  edge of the safe area, and the statistics and notices hang from its top: no
-  column sits over Android's content.
+  display's own edge below the camera, and the statistics and notices hang from
+  the safe area's top: no column sits over Android's content.
 - **Inner display, upright.** The guest is one display across both halves, so
   moving the hinge never resizes Android, and the side keys stay on its edge.
   Bent, the statistics and notices hang from the trailing half and Andarium's

@@ -176,8 +176,9 @@ public enum FoldPose: Equatable, Sendable {
 ///   holds the side keys, always open in one column, and the statistics above
 ///   them; notices hang from the safe area's top. Once the guest takes the
 ///   camera's column too, nothing of Andarium's is in it: the keys are the
-///   closed ones on the safe area's edge, as on an iPhone, and the statistics
-///   and the notices hang from the safe area's top.
+///   closed ones, on the display's own edge below the camera's block, as on an
+///   iPhone (`keysFrame`), and the statistics and the notices hang from the
+///   safe area's top.
 /// - Inner, upright, bent or flat: the guest is one display across both
 ///   halves, so the hinge never resizes Android. The keys stay on the edge of
 ///   the session's safe area, closed until tapped. Bent, the statistics and the
@@ -208,6 +209,17 @@ public struct SessionPlan: Equatable, Sendable {
     /// takes, so the keys, the statistics and the notices never reach the
     /// rounded corners or the strip the home indicator keeps.
     public var controls: CGRect
+    /// The frame the side keys on an edge (`Keys.edge`) keep to: their edge is
+    /// the frame's, and they travel along it. It is `controls` wherever the
+    /// guest does not take the camera's column. Once it does, it is as high as
+    /// the safe area and as wide as the display, so that the closed keys touch
+    /// the edge the display ends in and not the safe area's, which is inside
+    /// the guest.
+    public var keysFrame: CGRect
+    /// How far below the top of `keysFrame` the keys keep: the camera's block
+    /// at the top of the strip, which the keys on the display's edge would
+    /// otherwise reach. Zero wherever `keysFrame` is `controls`.
+    public var keysClearance: CGFloat
     /// What the statistics and the notices hang from the top of, inside
     /// `controls`.
     public var hud: CGRect
@@ -232,9 +244,9 @@ public struct SessionPlan: Equatable, Sendable {
     /// `housingCovered` is whether Android has been told the cover's camera
     /// (`EdgesAreaRule`), and counts only under option 3: the
     /// guest then takes the camera's column beside the safe area too, the
-    /// whole cover, and the side keys leave the column for the safe area's
-    /// edge (`Keys.edge`), so that no always-open column sits over Android's
-    /// content. Until then, under option 2 always, and on an image that does
+    /// whole cover, and the side keys leave the column for the display's edge
+    /// (`Keys.edge`, in `keysFrame`), so that no always-open column sits over
+    /// Android's content. Until then, under option 2 always, and on an image that does
     /// not tell Android anything, the column stays clear and holds the keys.
     /// The inner display has no housing, so it never waits.
     public init?(
@@ -253,12 +265,15 @@ public struct SessionPlan: Equatable, Sendable {
             controls = safe
             hud = safe
             keys = .edge
+            (keysFrame, keysClearance) = takesColumn ? Self.displayEdges(reading, safe: safe) : (safe, 0)
             // The column holds the keys only beside the guest: once the guest
             // takes the column too, the keys are the closed ones of an edge.
             if !takesColumn, let rail = Self.rail(reading, safe: safe) { keys = .rail(rail) }
         case .upright:
             guest = whole
             controls = safe
+            keysFrame = safe
+            keysClearance = 0
             keys = .edge
             hud = pose.spreads ? Self.halves(of: safe, reading: reading)?.second ?? safe : safe
         case .turned:
@@ -267,33 +282,58 @@ public struct SessionPlan: Equatable, Sendable {
                 // same whichever area it is cut from.
                 guest = halves.first
                 controls = halves.second
+                keysFrame = halves.second
+                keysClearance = 0
                 keys = .deck(halves.second)
                 hud = halves.second
             } else {
                 guest = whole
                 controls = safe
+                keysFrame = safe
+                keysClearance = 0
                 keys = .edge
                 hud = safe
             }
         }
     }
 
-    /// The cover's strip beside the guest, from below the system's block.
-    private static func rail(_ reading: FoldReading, safe: CGRect) -> CGRect? {
+    /// The cover's strip beside the safe area, the camera's: nil where it is
+    /// narrower than a column.
+    private static func strip(_ reading: FoldReading, safe: CGRect) -> CGRect? {
         let window = reading.window
         let trailing = window.maxX - safe.maxX
         let leading = safe.minX - window.minX
-        let strip: CGRect
         if trailing >= minimumRailWidth {
-            strip = CGRect(x: safe.maxX, y: window.minY, width: trailing, height: window.height)
+            return CGRect(x: safe.maxX, y: window.minY, width: trailing, height: window.height)
         } else if leading >= minimumRailWidth {
-            strip = CGRect(x: window.minX, y: window.minY, width: leading, height: window.height)
-        } else {
-            return nil
+            return CGRect(x: window.minX, y: window.minY, width: leading, height: window.height)
         }
-        let top = reading.occlusions.filter { $0.intersects(strip) }.map(\.maxY).max() ?? window.minY
-        let start = top + railTopGap
+        return nil
+    }
+
+    /// Where the system's block at the top of `strip` ends, and the first
+    /// thing of ours may start.
+    private static func clearOfTheBlock(_ strip: CGRect, in reading: FoldReading) -> CGFloat {
+        let top = reading.occlusions.filter { $0.intersects(strip) }.map(\.maxY).max() ?? reading.window.minY
+        return top + railTopGap
+    }
+
+    /// The cover's strip beside the guest, from below the system's block.
+    private static func rail(_ reading: FoldReading, safe: CGRect) -> CGRect? {
+        guard let strip = strip(reading, safe: safe) else { return nil }
+        let start = clearOfTheBlock(strip, in: reading)
         return CGRect(x: strip.minX, y: start, width: strip.width, height: max(0, safe.maxY - start))
+    }
+
+    /// The frame of the keys once the guest has the strip too: the whole width
+    /// of the display, so that they touch the edge it ends in, and the safe
+    /// area's height, with the clearance the camera's block asks of them. With
+    /// no strip there is no camera's column, and the safe area is the frame.
+    private static func displayEdges(_ reading: FoldReading, safe: CGRect) -> (frame: CGRect, clearance: CGFloat) {
+        guard let strip = strip(reading, safe: safe) else { return (safe, 0) }
+        let window = reading.window
+        let clear = min(clearOfTheBlock(strip, in: reading), safe.maxY)
+        return (CGRect(x: window.minX, y: safe.minY, width: window.width, height: safe.height), max(0, clear - safe.minY))
     }
 
     /// The halves of `area` on either side of the fold's band, with the band

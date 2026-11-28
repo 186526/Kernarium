@@ -683,8 +683,9 @@ struct FoldSessionHostingTests {
 
     /// Whole screen on the cover. Before Android has been told the camera the guest is beside the strip, and
     /// the strip holds the keys as an always-open column. Once it has, the guest takes the camera's column
-    /// too and the keys are the closed ones of an edge, in the safe area and off the strip, with the statistics
-    /// and the notices above them; they open on a tap into the keys of an iPhone, and a fall back to Extend to
+    /// too and the keys are the closed ones of an edge: on the display's own right edge, in the strip below the
+    /// camera and clear of it, with the statistics and the notices in the safe area; they open on a tap into the
+    /// keys of an iPhone from that edge, move along it and to the left edge, and a fall back to Extend to
     /// bottom's area brings the column back. The statistics keep being read through each change of form.
     @Test func onTheCoverUnderWholeScreenTheKeysAreTheClosedOnesOnceAndroidIsTold() async throws {
         let rig = try await Rig(.cover, whole: true, release: .helperBeforeAnswer, test: self)
@@ -693,6 +694,7 @@ struct FoldSessionHostingTests {
         let read = Pose.cover.reading
         let safe = read.sessionSafeArea
         let allowed = safe.insetBy(dx: -0.6, dy: -0.6)
+        let onDisplay = read.window.insetBy(dx: -0.6, dy: -0.6)
         let strip = CGRect(x: safe.maxX, y: read.window.minY, width: read.window.maxX - safe.maxX, height: read.window.height)
         rig.controller.screenReader.stub = { ScreenFixtures.cover() }
         model.screenArea = .whole
@@ -747,14 +749,18 @@ struct FoldSessionHostingTests {
             let seen = pieces()
             let closed = try #require(seen.first { $0.label == "Side keys" }, "\(why): no closed keys in \(seen.map(\.label))")
             #expect(!seen.contains { $0.label == "Power" }, "\(why): the keys are open: \(seen.map(\.label))")
-            #expect(allowed.contains(closed.frame) && !closed.frame.intersects(strip), "\(why): the keys at \(closed.frame)")
+            // On the display's own right edge, not the safe area's, and clear of the camera and its block.
+            #expect(onDisplay.contains(closed.frame) && abs(closed.frame.maxX - read.window.maxX) < 0.6, "\(why): the keys at \(closed.frame)")
+            for occlusion in read.occlusions {
+                #expect(!closed.frame.intersects(occlusion), "\(why): the keys at \(closed.frame) are under \(occlusion)")
+            }
             let stats = try #require(seen.first { $0.label.hasPrefix("CPU") }, "\(why): no statistics in \(seen.map(\.label))")
             #expect(allowed.contains(stats.frame) && !stats.frame.intersects(closed.frame), "\(why): the statistics at \(stats.frame)")
-            for piece in seen {
+            for piece in seen where piece.label != "Side keys" {
                 #expect(!piece.frame.intersects(strip) || piece.frame.width == 0, "\(why): \(piece.label) at \(piece.frame) is in the camera's column")
             }
-            // A touch in the camera's column reaches Android, and one on the keys stays with them.
-            #expect(rig.reachesGuest(CGPoint(x: strip.midX, y: strip.midY)), "\(why): the camera's column is covered")
+            // A touch in the camera's column, beside the keys, reaches Android, and one on the keys stays with them.
+            #expect(rig.reachesGuest(CGPoint(x: strip.minX + 10, y: strip.midY)), "\(why): the camera's column is covered")
             #expect(!rig.reachesGuest(CGPoint(x: closed.frame.midX, y: closed.frame.midY)), "\(why): the keys let a touch through")
         }
         try await checkClosed("told")
@@ -766,12 +772,45 @@ struct FoldSessionHostingTests {
         try await settle()
         let open = pieces()
         #expect(Set(openKeys).isSubset(of: Set(open.map(\.label))), "the open keys: \(open.map(\.label))")
-        for piece in open {
-            #expect(allowed.contains(piece.frame), "open keys: \(piece.label) at \(piece.frame) leaves the safe area")
+        for piece in open where openKeys.contains(piece.label) {
+            #expect(onDisplay.contains(piece.frame), "open keys: \(piece.label) at \(piece.frame) leaves the display")
+            for occlusion in read.occlusions {
+                #expect(!piece.frame.intersects(occlusion), "open keys: \(piece.label) at \(piece.frame) is under \(occlusion)")
+            }
         }
+        // They open from the edge the closed keys were on, as the group the plan places there.
+        let group = open.filter { openKeys.contains($0.label) }.map(\.frame).reduce(CGRect.null) { $0.union($1) }
+        let planned = try #require(model.sessionPlan)
+        let wanted = OpenKeysPlacement.frame(
+            in: planned.keysFrame.size, leading: false, recovery: false, fraction: ClosedKeysPlacement.initialFraction,
+            clearance: planned.keysClearance
+        ).offsetBy(dx: planned.keysFrame.minX, dy: planned.keysFrame.minY)
+        #expect(
+            abs(group.minX - wanted.minX) < 1.5 && abs(group.maxX - wanted.maxX) < 1.5 && abs(group.minY - wanted.minY) < 1.5
+                && abs(group.maxY - wanted.maxY) < 1.5, "the open keys are at \(group), not at \(wanted) beside the right edge")
         model.session.closeSideKeys()
         try await settle()
         try await checkClosed("closed again")
+
+        // The closed keys move along the display's edge and to its other edge as VoiceOver's actions move them,
+        // and stay on its edges, clear of the camera and the corners.
+        func act(_ name: String) async throws {
+            rig.controller.view.layoutIfNeeded()
+            let keys = try #require(FoldSessionHostingTests.labelledNodes(in: rig.controller.view).first { $0.accessibilityLabel == "Side keys" })
+            let action = try #require(keys.accessibilityCustomActions?.first { $0.name == name }, "no \(name) action")
+            _ = action.actionHandler?(action)
+            try await settle()
+        }
+        _ = await rig.dragTheKeysToTheLowestPlace()
+        try await settle()
+        let lowest = try #require(pieces().first { $0.label == "Side keys" })
+        #expect(abs(lowest.frame.maxX - read.window.maxX) < 0.6 && lowest.frame.maxY <= safe.maxY + 0.6, "lowest: the keys at \(lowest.frame)")
+        try await act("Move to the left edge")
+        let left = try #require(pieces().first { $0.label == "Side keys" })
+        #expect(abs(left.frame.minX - read.window.minX) < 0.6 && onDisplay.contains(left.frame), "on the left edge: the keys at \(left.frame)")
+        try await act("Move to the right edge")
+        let right = try #require(pieces().first { $0.label == "Side keys" })
+        #expect(abs(right.frame.maxX - read.window.maxX) < 0.6, "back on the right edge: the keys at \(right.frame)")
 
         // A fall back to Extend to bottom's area (Android holds another shape): the column again, and the
         // statistics keep being read.
