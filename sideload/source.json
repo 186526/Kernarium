@@ -16,6 +16,14 @@
       "iconURL": "https://raw.githubusercontent.com/imxieyi/Kernarium/main/sideload/andarium.png",
       "versions": [
         {
+          "version": "1.2",
+          "buildVersion": "19",
+          "date": "2026-11-28",
+          "downloadURL": "https://github.com/imxieyi/Kernarium/releases/download/andarium-1.2/Andarium-1.2-19.ipa",
+          "size": 1248669708,
+          "minOSVersion": "26.0"
+        },
+        {
           "version": "1.1",
           "buildVersion": "16",
           "date": "2026-11-23",
@@ -33,6 +41,9 @@
     "apps": {
       "com.imxieyi.andarium": {
         "versions": {
+          "19": {
+            "notesURL": "https://github.com/imxieyi/Kernarium/releases/tag/andarium-1.2"
+          },
           "16": {
             "notesURL": "https://github.com/imxieyi/Kernarium/releases/tag/andarium-1.1"
           }
