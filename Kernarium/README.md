@@ -233,7 +233,17 @@ nonzero `android_safe_mode` (API 47) adds `androidboot.kernarium.safe_mode=1`
 to the run's first boot only, never to a recovery boot or a restart, which a
 release that carries the init file for it turns into Android's own safe mode
 for that boot ([Android](../android/lineage-24/README.md#root-files)); Kernarium
-sends none.
+sends none. The request also states the shape of the screen's edges Android is
+told at boot (`android_display_edges`, API 53), the text of
+`androidboot.kernarium.edges`: the display edges request body made safe for a
+command line, `1/<W>x<H>/<top>/<bottom>/<rt>/<rb>/<pad>`, at most 70 bytes
+(`uml::android::checkDisplayEdges`, shared with the macOS launcher's
+`--android-display-edges`; the vectors are
+`tests/unit/andarium/fixtures/edges-golden.txt`). It is the run's first boot's
+value, and `set_android_display_edges` (API 53) gives every later boot its own,
+a recovery boot excepted. The runtime drops a value that is not valid with a
+line and never fails a boot over it; a release's command-line file cannot set
+the argument. Kernarium sends none.
 
 ## Devices and display
 

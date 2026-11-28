@@ -502,7 +502,11 @@ screenshot script, the String Catalogs' check and their sync with the
 compiler's extraction ([the gate after a build](../Andarium/README.md#languages)),
 and `kernarium-host-features` (unit) the table of host features the boot
 request carries to an Android guest (the high-refresh and Bluetooth bits
-included, and that no argument carries an identity value), and
+included, and that no argument carries an identity value),
+`kernarium-display-edges` (unit) the boot form of the screen's shape
+(`androidboot.kernarium.edges`: every `boot` row of the golden vectors, whose
+path the test takes as its argument, the byte counts, the boot request's field
+and the value the application keeps for the boots after the first), and
 `android-installation-identity` and `kernarium-identity` (unit) the installation
 identity: the formats of its serial number, eth0 address and Bluetooth address
 and salt, the identity file as every earlier build reads it (never changed for
@@ -925,7 +929,9 @@ places. `andarium-core` has the rules: `EdgesProtocolTests` read the golden
 vectors (`tests/unit/andarium/fixtures/edges-golden.txt`, which the image's own
 JVM test reads too) and require every request, body, digest and answer to parse
 and encode to the same bytes, and every shape the host can make to pass the
-helper's rules at every resolution; `GuestEdgesTests` the shapes and layouts of
+helper's rules at every resolution (the `boot` rows are what the kernel argument
+at boot says of a value, read by the host's producer, the runtime's validator and
+the image's own test); `GuestEdgesTests` the shapes and layouts of
 each device class from the Simulator's readings, the housing table, the
 estimate's stated error and the settled-reading rule; `EdgesLinkTests` each
 event of the exchange's state in each state, the classification of a reply, what

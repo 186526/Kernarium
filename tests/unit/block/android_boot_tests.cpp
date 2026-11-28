@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "android_boot.hpp"
+#include "android_display_edges.hpp"
 #include "require.hpp"
 #include "scratch_directory.hpp"
 
@@ -1214,6 +1215,40 @@ void testSafeModeArgument(const fs::path &directory)
 					 std::string{android::bootDevicesArgument}});
 }
 
+/* The screen's shape is the host's to state at boot: a release cannot set it,
+ * and a recovery boot carries none. */
+void testDisplayEdgesArgument(const fs::path &directory)
+{
+	const std::string value{"1/804x1748/0,28,250,73/322,68/124/124/37"};
+	require(std::string{android::displayEdgesPrefix} ==
+		"androidboot.kernarium.edges=");
+	require(android::displayEdgesArgument(value, false) ==
+		std::string{"androidboot.kernarium.edges="} + value);
+	require(android::displayEdgesArgument(value, true).empty());
+	require(android::displayEdgesArgument("", false).empty());
+	/* What is not a value is never carried. */
+	for (const char *bad : {"off", "1/804x1748/off", "1/0x1748/-/-/0/0/0"})
+		require(android::displayEdgesArgument(bad, false).empty());
+
+	constexpr std::array<std::string_view, 2> launcherPrefixes{
+		"androidboot.kernarium.adb_auth=", android::displayEdgesPrefix};
+	const auto path = directory / "display-edges-command-line.txt";
+	const std::string devices = " androidboot.boot_devices=uml-blkdev.0,uml-blkdev.1\n";
+	for (const char *bad :
+	     {"androidboot.kernarium.edges=1/804x1748/-/-/0/0/0",
+	      "androidboot.kernarium.edges=off",
+	      "\"androidboot.kernarium.edges=1/804x1748/-/-/0/0/0\""}) {
+		writeText(path, std::string{"quiet "} + bad + devices);
+		requireThrows([&] {
+			(void)android::readKernelCommandLine(path, launcherPrefixes);
+		});
+	}
+	writeText(path, "quiet androidboot.hardware=kernarium" + devices);
+	require(android::readKernelCommandLine(path, launcherPrefixes) ==
+		std::vector<std::string>{"quiet", "androidboot.hardware=kernarium",
+					 std::string{android::bootDevicesArgument}});
+}
+
 /* Every launcher gives the guest a timeout multiplier from its vCPU count.
  * A release cannot set it, apart from the `=5` that the releases published
  * before the launchers set it carry, which a launcher that sets the value
@@ -1629,6 +1664,7 @@ int main(int argc, char *argv[])
 	testStorageIsExact(fixture, fresh("exact"));
 	testLcdDensity(fresh("density"));
 	testSafeModeArgument(fresh("safe-mode"));
+	testDisplayEdgesArgument(fresh("display-edges"));
 	testHwTimeoutMultiplier(fresh("multiplier"));
 	testSerialNumber(fresh("serial"));
 	testQuotedGroups(fresh("quoted-groups"));
