@@ -101,6 +101,9 @@ it. The bridge fields used below are defined by the comments in
   expose kernel memory. `guest-kernel-dmi` checks both.
 - Every host thread the kernel creates names itself (`uml-vcpu-N-carrier`,
   `uml-irq-notify`, `uml-rtc-alarm`); `guest-kernel-thread-names` checks them.
+  The host's wrapper of the naming call raises `uml-irq-notify`, which carries
+  the host devices' completions to a vCPU, to user-initiated quality of service
+  (`runtime/kernel_waits`).
   A Darwin kernel never changes the host process's session, process group, or
   controlling terminal, so a signal to the launcher's process group reaches the
   emulator (`guest-console-session`).

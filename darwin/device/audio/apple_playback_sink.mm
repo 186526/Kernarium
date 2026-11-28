@@ -7,7 +7,9 @@
 #include "output_claim.hpp"
 #include "playback_mute_clock.hpp"
 #include "playback_output_cycle.hpp"
+#include "platform/audio_figures.hpp"
 #include "playback_output_recovery.hpp"
+#include "playback_underrun.hpp"
 #include "protocol.hpp"
 
 #import <AVFAudio/AVFAudio.h>
@@ -165,6 +167,16 @@ private:
     std::size_t dequeuePosition_ {};
 };
 
+/* The host's clock for the underrun watch: nanoseconds on a steady clock, never
+ * 0. */
+[[nodiscard]] std::uint64_t steadyNanoseconds() noexcept
+{
+    return static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now().time_since_epoch())
+            .count()) + 1U;
+}
+
 struct PlaybackState final {
     struct Slot final {
         AVAudioPCMBuffer* __strong buffer {};
@@ -180,13 +192,20 @@ struct PlaybackState final {
 
     // `latencyBytes` is how long the period still takes to be heard (see
     // PlaybackCompletion): the periods still queued are the guest's to count.
+    // `consumedByOutput` is for the player's own completion handler: if the
+    // period was the last the player held, the player has run dry
+    // (UnderrunWatch).
     void finish(
         std::uint64_t requestId,
         PlaybackOutcome outcome,
-        std::uint32_t latencyBytes) noexcept
+        std::uint32_t latencyBytes,
+        bool consumedByOutput = false) noexcept
     {
-        if (!consumePending())
+        const auto before = consumePending();
+        if (before == 0)
             return;
+        if (consumedByOutput)
+            underruns.consumed(before - 1U, steadyNanoseconds());
         finished[static_cast<std::size_t>(outcome)].fetch_add(
             1, std::memory_order_relaxed);
         completions.push({
@@ -200,14 +219,15 @@ struct PlaybackState final {
     void discard() noexcept { (void)consumePending(); }
 
 private:
-    [[nodiscard]] bool consumePending() noexcept
+    // The periods that were pending before this one, 0 when none was.
+    [[nodiscard]] std::uint32_t consumePending() noexcept
     {
         auto previous = pending.load(std::memory_order_acquire);
         while (previous != 0 &&
                !pending.compare_exchange_weak(
                    previous, previous - 1U, std::memory_order_acq_rel)) {
         }
-        return previous != 0;
+        return previous;
     }
 
 public:
@@ -215,6 +235,8 @@ public:
     std::unique_ptr<Slot[]> slots;
     CompletionQueue completions;
     std::atomic<std::uint32_t> pending {};
+    // Whether the player ran out of sound while the stream played.
+    UnderrunWatch underruns;
     // Periods completed so far, by outcome, and how many of the played ones
     // a mute completed rather than the output: only the pace check reads
     // them.
@@ -669,6 +691,7 @@ public:
         settleResumption();
 #endif
         refresh(false);
+        state_->underruns.forget();
         // A paused output plays nothing and holds no session: the stream runs
         // and the device paces the guest until the mode changes.
         if (effective_ == BackgroundMode::paused) {
@@ -763,6 +786,7 @@ public:
             [player_ pause];
         } @catch (NSException*) {
         }
+        state_->underruns.forget();
         running_ = false;
 #if TARGET_OS_IPHONE
         cancelMuteTimer();
@@ -877,12 +901,20 @@ public:
 #if TARGET_OS_IPHONE
             if (muted_) {
                 // The mute clock completes the period; nothing is played.
+                state->underruns.forget();
                 if (queued == 0)
                     muteClock_.restart(MuteClock::Clock::now());
                 armMute();
                 return PlaybackEnqueueResult::accepted;
             }
 #endif
+            // The player had played all it was given before this period
+            // arrived, and the guest was playing: the host output underran.
+            if (running_ &&
+                state->underruns.arrived(queued, steadyNanoseconds(),
+                    static_cast<std::uint64_t>(outputCycle_ * 1e9))) {
+                ::uml::platform::noteAudioUnderrun();
+            }
             schedule(state, selectedIndex, ticket, requestId);
             return PlaybackEnqueueResult::accepted;
         } @catch (NSException*) {
@@ -1022,7 +1054,8 @@ private:
                       expected, 0, std::memory_order_acq_rel)) {
                   state->finish(requestId, PlaybackOutcome::played,
                       state->outputLatencyBytes.load(
-                          std::memory_order_relaxed));
+                          std::memory_order_relaxed),
+                      true);
               }
             }];
     }
@@ -1914,6 +1947,7 @@ private:
     void abortPending() noexcept
     {
         auto state = state_;
+        state->underruns.forget();
         for (std::size_t index = 0; index < state->slotCount; ++index) {
             const auto ticket =
                 state->slots[index].ticket.exchange(0, std::memory_order_acq_rel);
