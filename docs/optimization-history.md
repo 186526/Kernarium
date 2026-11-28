@@ -716,6 +716,17 @@ GB5 Ray Tracing spent over a third of its vCPU samples in those switches at
 | Keep the FP environment live across helper exits | Rejected before building. The remaining switches are real page crossings, under 1 percent of any workload, against a change to environment code the gadget engine shares. |
 | Share the semantic load/store handlers' transfer block in one helper | Rejected twice. `load_store_unsigned` and `load_store_other` end in the same 30 lines, but a shared helper changed both handlers' lowering and measured slower even against a layout-only pad. A pad reproduces a layout shift, not a change inside the handler. |
 
+## JIT release stores
+
+Locks, reference counts and write barriers store with release ordering, and
+the JIT ended its block at every STLR, STLUR and LDAPUR in a C++ helper under
+the exclusive-memory mutex: a loop of them cost about 70 to 100 host cycles a
+guest instruction against 3 to 7 on the gadget engine.
+
+| Attempt | Disposition and lesson |
+| --- | --- |
+| Run STLR, STLUR and LDAPUR (every size and sign form) as the host's own release and acquire accesses on the translated address, with the block's ordinary store publication and tracking | Accepted. A loop of them costs about 1 to 4 cycles, ahead of the gadget engine, and the block no longer ends at each. The helper's mutex was not what made a release store safe: the published block store fails the reservations of the granule it writes and the exclusive helpers wait it out, as for any store. Only a misaligned address keeps the helper, since the architecture's alignment rule and LSE2's in-block case are decided there. A helper exit is for what the lowering cannot do alone; a store that can borrow an ordinary store's publication keeps its guarantee without one. |
+
 ## JIT top-byte ignore
 
 Android tags heap pointers, so an Android guest always runs with top-byte
