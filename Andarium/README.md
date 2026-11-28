@@ -409,19 +409,17 @@ reads, as Debug does. A launch that sets no `ANDARIUM_` or
   the receiver is in the ignored `Config/Feedback.local.xcconfig`; an archive
   made without it has none, and its Info is the plain button.
 - Bluetooth for the guest ([Bluetooth controller](#runtime)) is compiled into
-  Debug builds only: `BLUETOOTH_CONDITION` in `Config/Andarium.xcconfig` is
-  `ANDARIUM_BLUETOOTH` there and empty in Release, and every Core Bluetooth
-  file of `Live/` sits under that condition. The `Andarium` target's Debug
-  configuration alone carries `NSBluetoothAlwaysUsageDescription` (the prompt's
-  text, with its translations in `InfoPlist.xcstrings`; `scripts/localization.py`
-  reads a key set for one configuration as a permission text of the target);
-  `AndariumPreview`'s Debug configuration inherits the condition but
-  has no `Live/` code and no usage key. `check-release-archive.py` refuses
-  an archive whose Info.plist has `NSBluetoothAlwaysUsageDescription` or
-  `NSBluetoothPeripheralUsageDescription`, or whose executable, embedded
-  framework or dylib beside the executable loads `CoreBluetooth.framework`
-  (strong or weak), until its `BLUETOOTH_SHIPS` constant says the feature
-  ships.
+  both configurations: `BLUETOOTH_CONDITION` in `Config/Andarium.xcconfig` is
+  `ANDARIUM_BLUETOOTH`, and every Core Bluetooth file of `Live/` sits under
+  that condition. The `Andarium` target carries
+  `NSBluetoothAlwaysUsageDescription` in both (the prompt's text, with its
+  translations in `InfoPlist.xcstrings`); `AndariumPreview` inherits the
+  condition but has no `Live/` code and no usage key. The feature is central
+  only, with no background mode. `check-release-archive.py` requires the usage
+  text and a `CoreBluetooth.framework` load command (strong or weak) in the
+  executable, or in the dylib beside it where a debug build keeps its code, and
+  refuses `NSBluetoothPeripheralUsageDescription`, a `UIBackgroundModes` entry
+  or a `UIRequiredDeviceCapabilities` entry that names Bluetooth.
 
 An archive is made after the steps of [Build](#build), with
 `xcodebuild -project Andarium/Andarium.xcodeproj -scheme Andarium archive`.
@@ -1078,7 +1076,7 @@ address space holds, so this is a fallback.
   runs the controller and the bridge over a scripted radio against a TCP port
   that the macOS launcher's `--vsock-forward` points at the guest's stream.
 
-  A Debug build of the application on a device runs it
+  The application on a device runs it
   (`ANDARIUM_BLUETOOTH`, [Configurations](#configurations)), for a run that
   asks for it: the guest's Bluetooth switch is on, iOS allows Bluetooth, the
   Android release offers it (`ReleaseBootOptions.bluetooth`) and this is not
@@ -1235,7 +1233,7 @@ address space holds, so this is a fallback.
   asset catalog (`BluetoothMark.imageset`, a stroke drawn from the mark's
   geometry: SF Symbols has no public glyph for it), where the other rows show
   symbols. The row exists only in a build that has Bluetooth
-  (`BluetoothFeature.compiledIn`, the Debug-only `ANDARIUM_BLUETOOTH` of
+  (`BluetoothFeature.compiledIn`, the `ANDARIUM_BLUETOOTH` of
   [Configurations](#configurations)) and only for a release that names it
   (`ReleaseBootOptions.bluetooth`). iOS is asked only when the person turns it
   on, by a Core Bluetooth manager made for the question with the power alert
@@ -2128,8 +2126,7 @@ an image without the command.
 `ANDARIUM_ANDROID_APPS_PROBE=1`, with the probe, gives its session the played list of
 made-up Android apps that Add to Home Screen's preview screens use, in the cache and
 the App Shortcuts, so that Apple's Shortcuts shows their tiles under Andarium.
-`ANDARIUM_BLUETOOTH_REPORT_SECONDS` (5 to 600; a Debug build only, the one that has
-Bluetooth) prints the run's Bluetooth report on the console every that many seconds
+`ANDARIUM_BLUETOOTH_REPORT_SECONDS` (5 to 600; a Debug build only) prints the run's Bluetooth report on the console every that many seconds
 while a normal run goes on and once more when it ends, each line behind
 `Andarium bluetooth report: `.
 `ANDARIUM_GUEST_INSTANCE=<name>` runs an isolated guest under

@@ -85,6 +85,17 @@ uml_add_tooling_test(
     LABELS andarium
     TIMEOUT 240)
 
+# Bluetooth for the guest is compiled into Debug and Release alike, with the
+# usage text beside it, and the preview has the condition and no usage text: the
+# resolved build settings of the tracked project.
+uml_add_tooling_test(
+    NAME andarium-bluetooth-setting
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/andarium/test_bluetooth_setting.py
+        --root ${PROJECT_SOURCE_DIR}
+    LABELS andarium
+    TIMEOUT 240)
+
 # The release build refuses an embedded artifact that is behind the commit it
 # archives; the fixtures build a repository, a staged system and an application
 # with a kernel carrying a banner and a configuration, and change one thing each.
