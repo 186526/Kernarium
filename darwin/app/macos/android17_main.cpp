@@ -257,16 +257,16 @@ AndroidOptions parse_options(int argc, char *const argv[])
 			if (!options.display_edges.empty())
 				throw std::invalid_argument(
 					"--android-display-edges may be specified only once");
-			options.display_edges = std::string{
-				argument.substr(display_edges_option.size())};
-			const auto check =
-				uml::android::checkDisplayEdges(options.display_edges);
+			const auto value =
+				argument.substr(display_edges_option.size());
+			const auto check = uml::android::checkDisplayEdges(value);
 			if (check.verdict != uml::android::DisplayEdgesVerdict::accepted)
 				throw std::invalid_argument(
 					"--android-display-edges is not a screen shape (" +
 					std::string{uml::android::displayEdgesVerdictName(
 						check.verdict)} +
 					")");
+			options.display_edges = std::string{value};
 			continue;
 		}
 		if (argument.starts_with(boot_mode_option)) {

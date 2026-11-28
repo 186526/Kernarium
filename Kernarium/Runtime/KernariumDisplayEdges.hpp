@@ -10,6 +10,7 @@
 #include <cstring>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <utility>
 
 namespace kernarium::displayedges {
@@ -35,10 +36,10 @@ inline constexpr std::size_t bootSizeBeforeDisplayEdges =
         return {};
     const std::size_t length =
         ::strnlen(text, uml::android::displayEdgesMaximumBytes + 1U);
-    const std::string value {text, length};
+    const std::string_view value {text, length};
     const auto verdict = uml::android::checkDisplayEdges(value).verdict;
     if (verdict == uml::android::DisplayEdgesVerdict::accepted)
-        return value;
+        return std::string {value};
     std::fprintf(
         log,
         "Kernarium: ignoring an invalid display edges value (%.*s)\n",
