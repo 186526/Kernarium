@@ -116,7 +116,9 @@ address. A launcher that states a value uses it and touches no file.
 `readKernelCommandLine` drops the release's `androidboot.serialno=` argument
 when the launcher sets its own, a quoted word included, so exactly one serial
 number reaches Android; it refuses a release command line whose `"` group spans
-words or never closes, because the launcher's arguments follow the release's. The host's own messages never contain the values (the
+words or never closes, because the launcher's arguments follow the release's, and
+one that holds a NUL byte, which ends a word for the kernel and is none for the
+checks on it. The host's own messages never contain the values (the
 session record masks the serial number, the adb key, the time zone the kernel
 echoes and any hardware address, and the application's start log also takes out
 the Bluetooth address and salt it reads from their file, which it opens without

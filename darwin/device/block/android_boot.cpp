@@ -420,6 +420,13 @@ std::vector<std::string> readKernelCommandLine(
 	if (read != text.size() || closed != 0)
 		throw std::runtime_error("cannot read " + path.string());
 
+	/* A NUL ends a word for the kernel and for what reads it later, and is
+	 * none for the comparisons below: a bare key with one after it would pass
+	 * as another word and shadow the launcher's own. */
+	if (text.find('\0') != std::string::npos)
+		throw std::invalid_argument(
+			"the release kernel command line contains a NUL byte");
+
 	/* Before any word is dropped or the launcher appends its own. */
 	if (hasQuotedGroup(text))
 		throw std::invalid_argument(
