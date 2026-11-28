@@ -416,10 +416,13 @@ reads, as Debug does. A launch that sets no `ANDARIUM_` or
   translations in `InfoPlist.xcstrings`); `AndariumPreview` inherits the
   condition but has no `Live/` code and no usage key. The feature is central
   only, with no background mode. `check-release-archive.py` requires the usage
-  text and a `CoreBluetooth.framework` load command (strong or weak) in the
-  executable, or in the dylib beside it where a debug build keeps its code, and
-  refuses `NSBluetoothPeripheralUsageDescription`, a `UIBackgroundModes` entry
-  or a `UIRequiredDeviceCapabilities` entry that names Bluetooth.
+  text, and a load command for the system's CoreBluetooth (its install name,
+  strong or weak) in every slice of the executable the Info.plist names, or of
+  its own `<executable>.debug.dylib` where a debug build keeps its code; the
+  executable must be there and be a Mach-O whose load commands lie within it.
+  It refuses `NSBluetoothPeripheralUsageDescription`, a `UIBackgroundModes`
+  entry or a `UIRequiredDeviceCapabilities` entry that names Bluetooth, whether
+  the array lists it or the dictionary sets it to true or false.
 
 An archive is made after the steps of [Build](#build), with
 `xcodebuild -project Andarium/Andarium.xcodeproj -scheme Andarium archive`.

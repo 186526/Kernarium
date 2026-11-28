@@ -554,7 +554,7 @@ the denied, restricted and absent states are shown by the preview
 (`-systemCamera` asks the Simulator's own permission). The Bluetooth setting's
 hosted tests (`BluetoothFlowTests`, `BluetoothWordsTests` and
 `BluetoothOfferTests` of `AndariumTests`, `BluetoothRowAccessibilityTests` for
-the row's order, label and hints in the accessibility tree, and in Debug
+the row's order, label and hints in the accessibility tree, and
 `BluetoothSystemSourceTests`) play iOS's permission with a fake, check each
 word in every language (`LocalizationTests`, which also holds the prompt's
 text), and never make a Bluetooth manager: the

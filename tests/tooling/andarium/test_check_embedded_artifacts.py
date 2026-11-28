@@ -42,6 +42,7 @@ sys.path.insert(0, str(REPOSITORY / "tools/aot"))
 import release_artifact  # noqa: E402
 sys.path.insert(0, str(REPOSITORY / "tests/tooling/support"))
 from aot_blob import layout_blob  # noqa: E402
+import application_executable  # noqa: E402
 sys.path.insert(0, str(REPOSITORY / "Andarium/scripts"))
 import acknowledgements as generator  # noqa: E402
 
@@ -314,10 +315,16 @@ class Fixture:
 
     @staticmethod
     def write_info(app: Path, **info: object) -> None:
-        """The application's Info.plist, as the build writes it: no profile link, and the usage text of Bluetooth LE,
-        which every archive carries."""
+        """The application's Info.plist, as the build writes it: no profile link, the usage text of Bluetooth LE
+        and an executable that loads CoreBluetooth, which every archive carries. A test that names its own
+        executable writes it, and the Info.plist then names it."""
         with (app / "Info.plist").open("wb") as handle:
-            plistlib.dump({"CFBundleName": "Andarium", "NSBluetoothAlwaysUsageDescription": "Fixture text.", **info}, handle)
+            plistlib.dump(
+                {"CFBundleName": "Andarium", "CFBundleExecutable": "Andarium",
+                 "NSBluetoothAlwaysUsageDescription": "Fixture text.", **info}, handle)
+        executable = app / "Andarium"
+        if not executable.exists():
+            executable.write_bytes(application_executable.executable())
 
     def run(self, *arguments: str, decision: str | None = None, app: bool = True, python: str = sys.executable):
         environment = {key: value for key, value in os.environ.items() if key != "PENDING_INPUTS_DECISION"}
