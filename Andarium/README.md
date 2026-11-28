@@ -2126,9 +2126,9 @@ an image without the command.
 `ANDARIUM_ANDROID_APPS_PROBE=1`, with the probe, gives its session the played list of
 made-up Android apps that Add to Home Screen's preview screens use, in the cache and
 the App Shortcuts, so that Apple's Shortcuts shows their tiles under Andarium.
-`ANDARIUM_BLUETOOTH_REPORT_SECONDS` (5 to 600; a Debug build only) prints the run's Bluetooth report on the console every that many seconds
-while a normal run goes on and once more when it ends, each line behind
-`Andarium bluetooth report: `.
+`ANDARIUM_BLUETOOTH_REPORT_SECONDS` (5 to 600; a Debug build only) prints the run's
+Bluetooth report on the console every that many seconds while a normal run goes on
+and once more when it ends, each line behind `Andarium bluetooth report: `.
 `ANDARIUM_GUEST_INSTANCE=<name>` runs an isolated guest under
 `Library/TestGuests/<name>`, for tests that need a fresh guest while the
 ordinary guest or its pending update must be preserved. A file `free-space-mib`
