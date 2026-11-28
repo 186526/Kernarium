@@ -337,8 +337,11 @@ void JitCompiler::select_consecutive_vector_lists(
     if (native_scalar_lse)
       return false;
     /* LDAR runs natively, and its misaligned fallback only reads: it
-     * establishes no reservation and waits for no publication. */
-    if ((instruction & 0x3fff'fc00U) == 0x08df'fc00U)
+     * establishes no reservation and waits for no publication. STLR is a
+     * direct store of the block, published like any other; its misaligned
+     * fallback takes exclusive_memory_mutex alone. */
+    if ((instruction & 0x3fff'fc00U) == 0x08df'fc00U ||
+        (instruction & 0x3fff'fc00U) == 0x089f'fc00U)
       return false;
     const bool scalar_atomic =
         (instruction & 0x3f20'0c00U) == 0x3820'0000U;

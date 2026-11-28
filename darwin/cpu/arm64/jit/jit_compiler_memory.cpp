@@ -203,14 +203,13 @@ void JitCompiler::clear_local_exclusive_monitor() {
               (instruction & 0x0000'8000U) != 0U;
       if (!valid)
         return Action::unsupported;
-      if (load) {
+      if (load)
         emit_native_ordered_load(instruction, pc,
                                  ColdPath::Action::ordered_slow);
-        return Action::keep_going;
-      }
-      emitter_.branch(
-          cold_exit(instruction, pc, ColdPath::Action::ordered_slow));
-      return Action::terminate;
+      else
+        emit_native_ordered_store(instruction, pc,
+                                  ColdPath::Action::ordered_slow);
+      return Action::keep_going;
     }
     if (!valid)
       return Action::unsupported;
@@ -258,31 +257,94 @@ void JitCompiler::emit_native_atomic_address(std::uint32_t instruction,
     track_direct_store(8, bytes);
   }
 
+namespace {
+
+/* The fields of an ordered access that its host copy renames: Rn and Rt, and
+ * LDAPUR's and STLUR's immediate, which the address step has added. */
+[[nodiscard]] constexpr std::uint32_t
+ordered_operand_mask(bool unscaled) noexcept {
+  return (31U << 5) | 31U | (unscaled ? 0x1ffU << 12 : 0U);
+}
+
+} // namespace
+
+void JitCompiler::emit_native_ordered_address(
+    unsigned base, std::int64_t displacement, std::size_t bytes,
+    bool stack_checked, Access access, Arm64Emitter::Label slow,
+    Arm64Emitter::Label fault) {
+    /*
+     * A naturally aligned access lies in one page, and the host's ordered
+     * access on its backing is single-copy atomic with the same ordering.
+     * A misaligned one keeps the semantic helper, which raises the
+     * alignment fault or, with FEAT_LSE2, performs it atomically. The helper
+     * re-executes the whole word, so every check here may be stricter than
+     * the architecture's and never laxer.
+     */
+    load_gpr(8, base, true);
+    emit_address_offset(8, displacement);
+    emit_untag_data_address(8);
+    emit_misalignment_check(8, stack_checked && base == 31U ? 16 : bytes,
+                            slow);
+    emit_translate(8, access, slow, fault, 1);
+  }
+
 void JitCompiler::emit_native_ordered_load(std::uint32_t instruction,
                                            std::uint64_t pc,
                                            ColdPath::Action slow_action) {
     /*
-     * A naturally aligned access lies in one page, and the host's LDAR or
-     * LDAPR on its backing is single-copy atomic with the same ordering.
-     * A misaligned one keeps the semantic helper, which raises the
-     * alignment fault or, with FEAT_LSE2, reads it atomically.
+     * LDAR and LDAPR have no offset; LDAPUR's is the signed nine bits, which
+     * the address step adds before the translation and the host access then
+     * does not repeat. Only LDAR and LDAPR check an SP base: the semantic
+     * library does not check LDAPUR's.
      */
+    const bool unscaled = (instruction & 0x3f20'0c00U) == 0x1900'0000U;
     const unsigned base = (instruction >> 5) & 31U;
     const unsigned destination = instruction & 31U;
     const std::size_t bytes = std::size_t{1} << (instruction >> 30);
-    load_gpr(8, base, true);
+    const std::int64_t displacement =
+        unscaled ? sign_extend((instruction >> 12) & 0x1ffU, 9) : 0;
 
     const auto slow = cold_exit(instruction, pc, slow_action);
     const auto fault =
         cold_exit(instruction, pc, ColdPath::Action::memory_fault);
-    emit_untag_data_address(8);
-    emit_misalignment_check(8, base == 31U ? 16 : bytes, slow);
-    emit_translate(8, Access::read, slow, fault, 1);
+    emit_native_ordered_address(base, displacement, bytes, !unscaled,
+                                Access::read, slow, fault);
     const auto native_destination =
         write_native_gpr(destination, false, false, 9);
-    emitter_.emit((instruction & ~((31U << 5) | 31U)) | (8U << 5) |
-                  native_destination.host);
+    emitter_.emit((instruction & ~ordered_operand_mask(unscaled)) |
+                  (8U << 5) | native_destination.host);
     commit_native_gpr(native_destination, destination, false);
+  }
+
+void JitCompiler::emit_native_ordered_store(std::uint32_t instruction,
+                                            std::uint64_t pc,
+                                            ColdPath::Action slow_action) {
+    /*
+     * The store is published and tracked as every direct store of a block
+     * is (docs/architecture.md, store publication): while any vCPU holds a
+     * reservation the block is its tracked variant, which records the
+     * host range for the invalidation of the reserved granules that the
+     * semantic helper performs under exclusive_memory_mutex. The helper that
+     * `slow` leaves to takes only that mutex, as every other direct-store
+     * slow path does, so it may run inside the block's publication.
+     */
+    mark_direct_memory_write();
+    const bool unscaled = (instruction & 0x3f20'0c00U) == 0x1900'0000U;
+    const unsigned base = (instruction >> 5) & 31U;
+    const unsigned source = instruction & 31U;
+    const std::size_t bytes = std::size_t{1} << (instruction >> 30);
+    const std::int64_t displacement =
+        unscaled ? sign_extend((instruction >> 12) & 0x1ffU, 9) : 0;
+
+    const auto slow = cold_exit(instruction, pc, slow_action);
+    const auto fault =
+        cold_exit(instruction, pc, ColdPath::Action::memory_fault);
+    emit_native_ordered_address(base, displacement, bytes, !unscaled,
+                                Access::write, slow, fault);
+    track_direct_store(8, bytes);
+    const auto native_source = read_native_gpr(source, false, 9);
+    emitter_.emit((instruction & ~ordered_operand_mask(unscaled)) |
+                  (8U << 5) | native_source.host);
   }
 
 void JitCompiler::emit_native_scalar_atomic(std::uint32_t instruction,
