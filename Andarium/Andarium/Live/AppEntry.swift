@@ -148,6 +148,7 @@ struct AppEntry {
         // on the JIT engine when a debugger prepares its memory; the iPad app
         // on a Mac or a Vision Pro cannot, and the Simulator is not here.
         model.jitAvailable = JitStatus.available(simulator: false, host: model.padAppHost)
+        if model.jitAvailable { model.stikDebug = .live }
         #endif
         // The rulers offer no size the carried system's data disk would refuse.
         model.releaseMaximumGiB = storage.release.maximumGiB

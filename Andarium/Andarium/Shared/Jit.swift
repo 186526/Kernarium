@@ -119,6 +119,59 @@ nonisolated enum JitRequest: Equatable, Sendable {
     }
 }
 
+/// What Home's "Turn on JIT" asks of StikDebug, and how long it waits for it:
+/// the one URL StikDebug takes to attach to a process that is already running
+/// and serve its script, and the bounds of the wait. Nothing else is sent.
+nonisolated enum StikDebugRequest {
+    /// The scheme the application declares in `LSApplicationQueriesSchemes`,
+    /// which `canOpenURL` needs to say whether StikDebug is installed.
+    static let scheme = "stikdebug"
+    /// What `canOpenURL` is asked.
+    static let probe = URL(string: "\(scheme)://")!
+    /// The script StikDebug runs for the request: its bundled one that serves
+    /// Andarium's request for executable memory.
+    static let script = "universal.js"
+    /// The wait for a debugger to attach after the call, in seconds.
+    static let waitLimit: TimeInterval = 90
+    /// How often the wait reads whether a debugger is attached.
+    static let pollInterval = Duration.milliseconds(500)
+
+    /// The call for the process `processIdentifier` of the application
+    /// `bundleIdentifier`, which is read at run time: a sideloading tool signs
+    /// a copy under another identifier. StikDebug brings the application back
+    /// to the front by itself once it has the identifier.
+    static func url(bundleIdentifier: String, processIdentifier: Int32) -> URL? {
+        let unreserved = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
+        guard let identifier = bundleIdentifier.addingPercentEncoding(withAllowedCharacters: unreserved),
+            !identifier.isEmpty
+        else { return nil }
+        return URL(
+            string: "\(scheme)://enable-jit?bundle-id=\(identifier)&pid=\(processIdentifier)&script-name=\(script)")
+    }
+}
+
+/// Where Home's call to StikDebug stands, which the status keeps beside the
+/// process's own state (`JitStatus.call`).
+nonisolated enum StikDebugCall: Equatable, Sendable {
+    /// No call, or one that ended with the debugger attached or with a start.
+    case none
+    /// Called at some reading of the wait's clock: waits for a debugger until
+    /// the deadline, in seconds of that clock.
+    case waiting(until: TimeInterval)
+    /// The call got no debugger in time, or could not be made.
+    case timedOut
+}
+
+/// What one look of the wait found (`JitStatus.waited`).
+nonisolated enum StikDebugWait: Equatable, Sendable {
+    /// Nothing is attached yet; look again.
+    case keepWaiting
+    /// A debugger is attached: the existing preparation takes over.
+    case debuggerAttached
+    /// The wait is over: the deadline passed, or it may not go on.
+    case over
+}
+
 /// What the runtime answered when asked to prepare the JIT
 /// (`kernarium_runtime_prepare_jit`).
 nonisolated enum JitAnswer: Equatable, Sendable {
@@ -185,10 +238,12 @@ nonisolated enum JitRegion: Equatable, Sendable {
 /// allow, what the process has done about the executable memory, and what is
 /// read now (a debugger attached, the guest, whether it fits the memory). The
 /// JIT turns on by itself when a compatible debugger answers; there is no
-/// switch, so the value holds nothing the person set.
+/// switch, so the value holds nothing the person set. What the person can do is
+/// call StikDebug from Home (`call`), which only waits for a debugger to attach.
 ///
-/// The model feeds it only through `read`, `began` and `ended`, so every
-/// transition is a pure function of its inputs.
+/// The model feeds it only through `read`, `began`, `ended` and the steps of
+/// the call (`askStikDebug`, `stikDebugDidNotOpen`, `waited`, `endedWait`), so
+/// every transition is a pure function of its inputs.
 nonisolated struct JitStatus: Equatable, Sendable {
     /// What Home shows.
     enum State: Equatable, Sendable {
@@ -205,6 +260,11 @@ nonisolated struct JitStatus: Equatable, Sendable {
         /// The debugger did not prepare the memory: gadgets for the rest of
         /// this process.
         case failed
+        /// Home called StikDebug and waits for it to attach.
+        case waiting
+        /// Like `off`, after a call that got no debugger in time: the next
+        /// start runs on gadgets, and Home may call again.
+        case timedOut
     }
 
     /// This build on this device can run the guest on the JIT engine at all:
@@ -214,6 +274,10 @@ nonisolated struct JitStatus: Equatable, Sendable {
     var policy: JitLaunchPolicy
     /// Where the process stands with the executable memory.
     var region = JitRegion.unprepared
+    /// Where Home's call to StikDebug stands. It shows only while nothing is
+    /// attached and no memory is prepared or being prepared: a debugger that
+    /// attaches ends it (`waited`, `began`).
+    var call = StikDebugCall.none
     /// A debugger that serves the request is attached now. One that leaves
     /// ends the attachment the detach request was made for, so the next one
     /// is told to leave too.
@@ -257,7 +321,13 @@ nonisolated struct JitStatus: Equatable, Sendable {
         case .preparing: return .preparing
         case .failed: return .failed
         case .prepared: return memoryFitsGuest ? .active : .needsReopen
-        case .unprepared: return debuggerAttached ? .preparing : .off
+        case .unprepared:
+            if debuggerAttached { return .preparing }
+            switch call {
+            case .none: return .off
+            case .waiting: return .waiting
+            case .timedOut: return .timedOut
+            }
         }
     }
 
@@ -289,7 +359,9 @@ nonisolated struct JitStatus: Equatable, Sendable {
     /// The request goes out.
     mutating func began(_ request: JitRequest) {
         switch request {
-        case .prepare(let shape): region = .preparing(shape)
+        case .prepare(let shape):
+            region = .preparing(shape)
+            call = .none
         case .detach: detachAsked = true
         }
     }
@@ -313,6 +385,64 @@ nonisolated struct JitStatus: Equatable, Sendable {
         case .noDebugger, .disabled: region = .unprepared
         case .failed, .unsupported: region = .failed
         }
+    }
+
+    // MARK: Home's call to StikDebug
+
+    /// Home offers "Turn on JIT": a device that has the JIT, a launch that
+    /// does not keep the gadgets, StikDebug that can be opened, Home showing
+    /// with no guest running, and the state Off (or Off after a call that
+    /// timed out). Not while a debugger is attached or preparing, nor when the
+    /// memory is prepared, needs a new process or failed: none of those is
+    /// mended by another call.
+    func offersTurnOn(stikDebugOpenable: Bool, homeShowing: Bool) -> Bool {
+        guard available, !policy.keepsGadgets, stikDebugOpenable, homeShowing else { return false }
+        return state == .off || state == .timedOut
+    }
+
+    /// The person asked: the status waits for a debugger until `limit` seconds
+    /// after `now`. Nothing changes where the call is not offered.
+    @discardableResult
+    mutating func askStikDebug(
+        at now: TimeInterval, stikDebugOpenable: Bool, homeShowing: Bool,
+        limit: TimeInterval = StikDebugRequest.waitLimit
+    ) -> Bool {
+        guard offersTurnOn(stikDebugOpenable: stikDebugOpenable, homeShowing: homeShowing) else { return false }
+        call = .waiting(until: now + limit)
+        return true
+    }
+
+    /// The call could not be made: it ends as a timeout does.
+    mutating func stikDebugDidNotOpen() {
+        if case .waiting = call { call = .timedOut }
+    }
+
+    /// One look of the wait, with what is read now (`debuggerAttached`). A
+    /// debugger that is attached ends the wait and the preparation takes over
+    /// at once; the deadline ends it as a timeout; and a wait that may not go
+    /// on (Home is not showing, or the process cannot take the memory any
+    /// more) ends quietly.
+    mutating func waited(at now: TimeInterval, homeShowing: Bool) -> StikDebugWait {
+        guard case .waiting(let deadline) = call else { return .over }
+        guard available, !policy.keepsGadgets, homeShowing, region == .unprepared else {
+            call = .none
+            return .over
+        }
+        if debuggerAttached {
+            call = .none
+            return .debuggerAttached
+        }
+        if now >= deadline {
+            call = .timedOut
+            return .over
+        }
+        return .keepWaiting
+    }
+
+    /// A start ends the wait, and with it the timeout's words: the guest
+    /// starts on the engine it would have.
+    mutating func endedWait() {
+        call = .none
     }
 
     /// Why a start that did not use the JIT did not, for the line a launch
@@ -347,6 +477,8 @@ extension JitStatus.State {
         case .active: .active
         case .needsReopen: .needsReopen
         case .failed: .failed
+        case .waiting: .waiting
+        case .timedOut: .timedOut
         }
     }
 }

@@ -570,7 +570,8 @@ and the launch (`Live/AppUpdateLaunch.swift`).
   the `UpdateSourceHost`, `UpdateSourcePath`, `UpdateLinkHosts` and
   `UpdateAppIdentifier` keys of `Info.plist`, with the original bundle
   identifier, and the two `LSApplicationQueriesSchemes` (`altstore`,
-  `sidestore`) that let the detail offer an installed tool. A fork or a Debug
+  `sidestore`; `stikdebug` is declared by every build) that let the detail offer
+  an installed tool. A fork or a Debug
   build has no address, no read and no notice. An archive refuses the
   example host and a malformed address
   (`scripts/check-release-archive.py`). Tests and captures name
@@ -1480,7 +1481,27 @@ address space holds, so this is a fallback.
   so a change of memory that leaves the gadget cache's budget as it was keeps
   the status Active, and a change that does not (the vCPU count) says to close
   Andarium and open it from StikDebug again, until the value is set back. A row
-  with a step opens the wiki's JIT page. A start on an Active status boots on
+  with a step opens the wiki's JIT page. Where StikDebug can be opened
+  (`canOpenURL`; `stikdebug` is among `LSApplicationQueriesSchemes` in every
+  build), an Off row has "Turn on JIT" under it, on Home with no guest running
+  and in no other state. The control opens
+  `stikdebug://enable-jit?bundle-id=<own>&pid=<own>&script-name=universal.js`
+  (`StikDebugRequest`; the bundle identifier is read at run time, because a
+  sideloading tool signs a copy under another one) and nothing else. The row
+  says "Waiting for StikDebug" while Andarium reads whether a debugger is
+  attached every half second, for at most 90 seconds, only while Andarium is
+  the active application and Home shows with a virtual machine
+  (`JitStatus.call`, `AppModel.turnOnJit`); the 90 seconds hold whether or not
+  the system says that StikDebug was opened. The first attached read prepares
+  the memory as above. A return to the front serves an attached debugger
+  first, then goes on with the wait; leaving Home, erasing the virtual machine
+  or a start (which boots on the interpreter engine as ever) ends it. A
+  deadline or a call that could not be made ends it with "StikDebug did not
+  respond. Try again." (read out by VoiceOver, still opening the JIT page) and
+  the control again, until StikDebug can no longer be opened. A Debug build
+  offers the control too, but asks a debugger only as `ANDARIUM_JIT_DEBUGGER=1`
+  says, so there it times out unless that is set; the control completes in a
+  Release build. A start on an Active status boots on
   the JIT engine (with "Preparing JIT" on the boot screen while a request it
   caught is under way); otherwise it boots on gadgets, and says nothing,
   because the row said so before. No

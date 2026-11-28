@@ -10,12 +10,15 @@
 	<key>AndariumFollowXHandle</key>
 	<string>$(FOLLOW_X_HANDLE)</string>
 #endif
-#ifdef UPDATE_NOTICE
 	<key>LSApplicationQueriesSchemes</key>
 	<array>
+#ifdef UPDATE_NOTICE
 		<string>altstore</string>
 		<string>sidestore</string>
+#endif
+		<string>stikdebug</string>
 	</array>
+#ifdef UPDATE_NOTICE
 	<key>UpdateAppIdentifier</key>
 	<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
 	<key>UpdateLinkHosts</key>

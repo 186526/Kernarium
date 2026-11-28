@@ -730,7 +730,9 @@ extension View {
 /// the first group that is drawn, and a group that is not offered leaves out
 /// its note with it; none offered draws nothing. The groups are closer together
 /// than two sections are. JIT is a status, not a switch: it turns on by itself
-/// when a debugger the person attached prepares it (`JitStatusGroup`).
+/// when a debugger the person attached prepares it (`JitStatusGroup`), and
+/// where StikDebug can be opened its panel has the control that asks StikDebug
+/// to attach (`AppModel.jitTurnOnOffered`).
 struct HomePerformanceSection: View {
     @Environment(AppModel.self) private var model
 
@@ -742,7 +744,9 @@ struct HomePerformanceSection: View {
                 Text("Performance").homeSectionHeading()
                 VStack(alignment: .leading, spacing: Self.groupSpacing) {
                     if model.jitAvailable {
-                        JitStatusGroup(look: model.jitStatus.state.look)
+                        JitStatusGroup(
+                            look: model.jitStatus.state.look,
+                            turnOn: model.jitTurnOnOffered ? { model.turnOnJit() } : nil)
                             // A debugger attached while Home was away, or from the
                             // computer, is served when Home shows.
                             .task { model.prepareJitIfAttached() }
