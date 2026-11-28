@@ -66,8 +66,8 @@ final class ScreenAreaUITests: XCTestCase {
         XCTAssertFalse(app.staticTexts[Self.title].exists)
     }
 
-    /// The default is "Extend to bottom" where there is a housing, shown as the whole screen where there is none;
-    /// the sheet picks another, and Save keeps it, stating it in the row.
+    /// The default is "Whole screen", which the sheet lists on every display; the sheet picks another, and Save
+    /// keeps it, stating it in the row.
     @MainActor
     func testTheSheetPicksAChoiceAndSaveStatesItInTheRow() throws {
         try XCTSkipIf(model == Self.homeButtonPhone || model.isEmpty, "a phone with a home button has nothing to gain")
