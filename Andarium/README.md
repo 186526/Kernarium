@@ -112,7 +112,11 @@ fold is placed around the hinge (`FoldPose.spreads`): flat, upright or turned,
 every screen is laid out as on an iPad of the same size and shape.
 
 - **Cover.** The guest is an iPhone's width beside the strip the camera keeps,
-  which holds the side keys as an always-open column and the statistics.
+  which holds the side keys as an always-open column and the statistics. Where
+  the guest takes the camera's column too (Whole screen, once Android has been
+  told the camera) the keys are the closed, expanding keys of an iPhone on the
+  edge of the safe area, and the statistics and notices hang from its top: no
+  column sits over Android's content.
 - **Inner display, upright.** The guest is one display across both halves, so
   moving the hinge never resizes Android, and the side keys stay on its edge.
   Bent, the statistics and notices hang from the trailing half and Andarium's
@@ -133,9 +137,12 @@ every screen is laid out as on an iPad of the same size and shape.
   Android has been told the camera. Standing, the guest is the upper half,
   which does not reach the bottom edge, and the choice changes nothing.
   Recovery, and a scene that does not fill its screen, defer nothing, so the
-  guest stays above the strip there. The side keys, the cover's column, the
-  statistics, the notices and the deck stay in the safe area
-  (`SessionPlan.controls`).
+  guest stays above the strip there. The closed side keys, the deck, the
+  statistics and the notices stay in the safe area (`SessionPlan.controls`).
+  The cover's column is beside the guest, in the strip, and gives way to the
+  closed keys whenever the guest takes the strip (Android's answer, a fall
+  back, a change of the area, a fold); the session keeps whether the keys are
+  open through the change.
 - **Other screens.** Bent, Home is one page each side of the fold; flat it is
   Home as on an iPad, one scrolling list with Start at the foot of the screen.
   Flat, Welcome, the boot, the busy, low-space and end cards, and the cards

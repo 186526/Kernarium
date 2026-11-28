@@ -899,7 +899,9 @@ and a notice inside the safe area whatever the guest takes, the guest above the
 strip in Recovery and in a window, the guest kept and resized once where its
 shape changes and once when the choice changes during a run, Home's
 Resolution following the choice picked in its sheet, and the rotation
-rule. `TheRealDisplay` reads the iPhone Duo Simulator's own display in the pose
+rule, and the cover under Whole screen before and after Android has been told
+the camera (the keys' column, then the closed keys, the statistics read through
+each change of form). `TheRealDisplay` reads the iPhone Duo Simulator's own display in the pose
 a harness put it in (`TEST_RUNNER_ANDARIUM_FOLD_POSE`; a harness outside the
 repository poses the Simulator, which no Xcode control does) and checks nothing
 without it. The preview UI tests of the side keys read the same variable: the
@@ -940,7 +942,9 @@ the notice follows the outcome, and that every order converges. Its reduced
 size runs with the suite; the full size is opt-in
 (`ANDARIUM_EDGES_SEARCH=full`, a minute optimised:
 `swift test -c release -Xswiftc -enable-testing`); `FoldLayoutTests`
-the cover's guest once its camera is told. `EdgesRuntimeTests` (hosted) run
+the cover's guest once its camera is told and the form of its keys in each
+state of the choice (the column beside the guest, the closed keys once it takes
+the column). `EdgesRuntimeTests` (hosted) run
 `EdgesRuntime` over a guest shell that answers as the helper does: the first
 exchange and what the layout does at each point, the one follow-up, a restart
 during an exchange and a boot begun in the turn of another, a return to the

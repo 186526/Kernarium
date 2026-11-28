@@ -668,6 +668,128 @@ struct FoldSessionHostingTests {
             "\(pose), \(setup): the guest is at \(rig.guestFrame)")
     }
 
+    /// The link of a boot whose first exchange, for `payload`, Android has answered: the outcome is `told` and
+    /// what Android holds covers `payload`, so Whole screen takes the whole display.
+    private static func toldLink(covering payload: EdgesPayload) -> EdgesLink {
+        var link = EdgesLink()
+        link.guestStarted()
+        guard let ticket = link.androidIsUp(payload) else { return link }
+        let answer = EdgesAnswer(
+            subject: .request(ticket.request.id), generation: ticket.request.generation,
+            digest: payload == .off ? .off : .value(payload.digest), state: payload == .off ? .off : .applied)
+        link.finished(ticket, .shell(status: 0, stdout: Data((answer.line + "\n").utf8)), need: payload)
+        return link
+    }
+
+    /// Whole screen on the cover. Before Android has been told the camera the guest is beside the strip, and
+    /// the strip holds the keys as an always-open column. Once it has, the guest takes the camera's column
+    /// too and the keys are the closed ones of an edge, in the safe area and off the strip, with the statistics
+    /// and the notices above them; they open on a tap into the keys of an iPhone, and a fall back to Extend to
+    /// bottom's area brings the column back. The statistics keep being read through each change of form.
+    @Test func onTheCoverUnderWholeScreenTheKeysAreTheClosedOnesOnceAndroidIsTold() async throws {
+        let rig = try await Rig(.cover, whole: true, release: .helperBeforeAnswer, test: self)
+        defer { rig.end() }
+        let model = rig.model
+        let read = Pose.cover.reading
+        let safe = read.sessionSafeArea
+        let allowed = safe.insetBy(dx: -0.6, dy: -0.6)
+        let strip = CGRect(x: safe.maxX, y: read.window.minY, width: read.window.maxX - safe.maxX, height: read.window.height)
+        rig.controller.screenReader.stub = { ScreenFixtures.cover() }
+        model.screenArea = .whole
+        model.session.showStats = true
+        model.session.sideKeysOpen = false
+        model.cameraAccess = .notDetermined
+        model.cameraCaptureChanged(.blockedInUse)
+        rig.sceneDidChange()
+        #expect(await eventually { model.edgesNeed != nil }, "the scene's reading gives no need: \(String(describing: model.screen))")
+        /// Android answers for the shape the scene needs as it stands; the need moves with a settle of the scene's
+        /// readings, so a link that no longer covers it is made again.
+        func tell() {
+            guard let need = model.edgesNeed?.payload else { return }
+            model.edgesLink = Self.toldLink(covering: need)
+        }
+        func told() async -> Bool {
+            tell()
+            return await eventually {
+                if model.guestAreaKind != .whole { tell() }
+                return near(rig.guestFrame, read.window)
+            }
+        }
+        func why() -> String {
+            "area \(model.guestAreaKind), link \(model.edgesLink.outcome), covered \(model.edgesLink.covered(model.edgesNeed?.payload)), "
+                + "held \(String(describing: model.edgesLink.held)), need \(String(describing: model.edgesNeed?.payload)), "
+                + "plan \(String(describing: model.sessionPlan))"
+        }
+        func pieces() -> [(label: String, frame: CGRect)] { rig.labelledApartFromDisplay().controls }
+        func settle() async throws {
+            try await Task.sleep(for: .milliseconds(800))
+            rig.controller.view.layoutIfNeeded()
+        }
+        let openKeys = ["Power", "Settings", "Back", "Home", "Volume up", "Volume down"]
+
+        // Before the answer: beside the strip, with the column.
+        #expect(
+            await eventually { near(rig.guestFrame, Pose.cover.guest(whole: false)) },
+            "before the answer the guest is at \(rig.guestFrame)")
+        try await settle()
+        let waiting = try #require(model.sessionPlan)
+        if case .rail = waiting.keys {} else { Issue.record("before the answer the keys are \(waiting.keys)") }
+        #expect(waiting.guest.maxX == safe.maxX)
+        #expect(Set(openKeys).isSubset(of: Set(pieces().map(\.label))), "the column: \(pieces().map(\.label))")
+        #expect(!pieces().contains { $0.label == "Side keys" }, "closed keys beside the column")
+        #expect(model.statisticsViewers.contains(.rail) && !model.statisticsViewers.contains(.pill))
+
+        // Android answers: the whole cover, and the closed keys of an edge.
+        #expect(await told(), "once told the guest is at \(rig.guestFrame): \(why())")
+        try await settle()
+        #expect(model.sessionPlan?.keys == .edge)
+        func checkClosed(_ why: String) async throws {
+            let seen = pieces()
+            let closed = try #require(seen.first { $0.label == "Side keys" }, "\(why): no closed keys in \(seen.map(\.label))")
+            #expect(!seen.contains { $0.label == "Power" }, "\(why): the keys are open: \(seen.map(\.label))")
+            #expect(allowed.contains(closed.frame) && !closed.frame.intersects(strip), "\(why): the keys at \(closed.frame)")
+            let stats = try #require(seen.first { $0.label.hasPrefix("CPU") }, "\(why): no statistics in \(seen.map(\.label))")
+            #expect(allowed.contains(stats.frame) && !stats.frame.intersects(closed.frame), "\(why): the statistics at \(stats.frame)")
+            for piece in seen {
+                #expect(!piece.frame.intersects(strip) || piece.frame.width == 0, "\(why): \(piece.label) at \(piece.frame) is in the camera's column")
+            }
+            // A touch in the camera's column reaches Android, and one on the keys stays with them.
+            #expect(rig.reachesGuest(CGPoint(x: strip.midX, y: strip.midY)), "\(why): the camera's column is covered")
+            #expect(!rig.reachesGuest(CGPoint(x: closed.frame.midX, y: closed.frame.midY)), "\(why): the keys let a touch through")
+        }
+        try await checkClosed("told")
+        #expect(
+            await eventually { model.statisticsViewers == [.pill] }, "the capsule's readings: \(model.statisticsViewers)")
+
+        // A tap opens them into the keys of an iPhone, all in the safe area.
+        model.session.sideKeysOpen = true
+        try await settle()
+        let open = pieces()
+        #expect(Set(openKeys).isSubset(of: Set(open.map(\.label))), "the open keys: \(open.map(\.label))")
+        for piece in open {
+            #expect(allowed.contains(piece.frame), "open keys: \(piece.label) at \(piece.frame) leaves the safe area")
+        }
+        model.session.closeSideKeys()
+        try await settle()
+        try await checkClosed("closed again")
+
+        // A fall back to Extend to bottom's area (Android holds another shape): the column again, and the
+        // statistics keep being read.
+        Release.helperAnswered.state(on: model)
+        #expect(
+            await eventually { near(rig.guestFrame, Pose.cover.guest(whole: true)) }, "fallen back the guest is at \(rig.guestFrame)")
+        try await settle()
+        #expect(Set(openKeys).isSubset(of: Set(pieces().map(\.label))), "the column again: \(pieces().map(\.label))")
+        #expect(!pieces().contains { $0.label == "Side keys" })
+        #expect(await eventually { model.statisticsViewers == [.rail] }, "the strip's readings: \(model.statisticsViewers)")
+
+        // And told again: the closed keys, the capsule read.
+        #expect(await told(), "told again the guest is at \(rig.guestFrame): \(why())")
+        try await settle()
+        try await checkClosed("told again")
+        #expect(await eventually { model.statisticsViewers == [.pill] }, "the capsule's readings: \(model.statisticsViewers)")
+    }
+
     /// The guest takes the strip the home indicator keeps only where a swipe from the bottom reaches it: a run in
     /// a scene that does not fill its screen defers no edge, and nor does Recovery. The switch stays on, and the
     /// guest is above the strip until the run defers the edge again.

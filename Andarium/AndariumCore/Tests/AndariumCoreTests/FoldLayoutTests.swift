@@ -330,14 +330,14 @@ struct SessionPlanTests {
     /// Whatever the guest takes, Andarium's own pieces keep to the session's safe area: the strip the home
     /// indicator keeps and the rounded corners are the guest's alone, on the inner display. Only the cover's
     /// rail, beside the guest in the strip its camera keeps, is outside it by design.
-    @Test(arguments: ScreenArea.allCases)
-    func theControlsKeepToTheSessionsSafeAreaWhateverTheGuestTakes(area: ScreenArea) throws {
+    @Test(arguments: ScreenArea.allCases, [false, true])
+    func theControlsKeepToTheSessionsSafeAreaWhateverTheGuestTakes(area: ScreenArea, housingCovered: Bool) throws {
         for pose in allPoses {
             for statusBarHidden in [true, false] {
                 let read = reading(pose, statusBarHidden: statusBarHidden)
-                let plan = try #require(SessionPlan(read, area: area))
+                let plan = try #require(SessionPlan(read, area: area, housingCovered: housingCovered))
                 let safe = read.sessionSafeArea
-                let why = "\(pose), \(area), status bar hidden \(statusBarHidden)"
+                let why = "\(pose), \(area), housing covered \(housingCovered), status bar hidden \(statusBarHidden)"
                 #expect(safe.contains(plan.controls), "\(why): the controls \(plan.controls) are not in \(safe)")
                 #expect(plan.controls.contains(plan.hud), "\(why): the hud \(plan.hud) is not in the controls")
                 if case .deck(let deck) = plan.keys {
@@ -345,6 +345,10 @@ struct SessionPlanTests {
                 }
                 // The guest takes at least what the controls do on an edge, never less.
                 if plan.keys == .edge { #expect(plan.guest.contains(plan.controls), "\(why)") }
+                // An always-open column is never over the guest: it is beside it, in the strip.
+                if case .rail(let rail) = plan.keys {
+                    #expect(plan.guest.intersection(rail).isEmpty, "\(why): the rail \(rail) is over the guest \(plan.guest)")
+                }
             }
         }
     }
@@ -600,8 +604,9 @@ struct FoldRotationTests {
     }
 }
 
-/// The cover's guest once Android has been told the camera (`EdgesAreaRule`): the whole cover, with the
-/// strip's keys over the camera's column. Nothing else of the plan, and nothing on the inner display, moves.
+/// The cover's guest once Android has been told the camera (`EdgesAreaRule`): the whole cover, the camera's
+/// column included, with the side keys closed on the safe area's edge and not an open column over Android's
+/// content. Nothing else of the plan, and nothing on the inner display, moves.
 struct SessionPlanHousingTests {
     private let poses: [Pose] = [
         .cover, .coverLeadingStrip, .upright(bent: true), .upright(bent: false), .turned(bent: true), .turned(bent: false),
@@ -627,15 +632,99 @@ struct SessionPlanHousingTests {
         #expect(try #require(SessionPlan(read, area: .bottom)).guest == rect(84, 0, 594, 466))
     }
 
-    @Test func nothingOfAndariumsMovesWhenTheCameraIsTold() throws {
+    /// What the camera being told moves of Andarium's own pieces: the keys alone, from the strip's column to
+    /// the closed keys of an edge. The place the keys, the statistics and the notices keep to, the safe
+    /// area's, stays where it was.
+    @Test func onlyTheFormOfTheKeysChangesWhenTheCameraIsTold() throws {
         for pose in [Pose.cover, .coverLeadingStrip] {
             for statusBarHidden in [true, false] {
                 let read = reading(pose, statusBarHidden: statusBarHidden)
                 let told = try #require(SessionPlan(read, area: .whole, housingCovered: true))
                 let waiting = try #require(SessionPlan(read, area: .whole, housingCovered: false))
-                #expect(told.controls == waiting.controls && told.hud == waiting.hud && told.keys == waiting.keys, "\(pose)")
+                #expect(told.controls == waiting.controls && told.hud == waiting.hud, "\(pose)")
                 #expect(told.guest.contains(waiting.guest) && told.guest.contains(told.controls), "\(pose)")
                 #expect(read.sessionSafeArea.contains(told.controls), "\(pose): the controls stay in the safe area")
+                guard case .rail = waiting.keys else { Issue.record("\(pose): waiting, the keys are \(waiting.keys)"); continue }
+                #expect(told.keys == .edge, "\(pose): told, the keys are \(told.keys)")
+            }
+        }
+    }
+
+    /// The cover in each state of Home's "Screen area": the keys are the strip's column wherever the guest is
+    /// beside the strip (Safe area, Extend to bottom, Whole screen before Android has been told the camera,
+    /// and after a fall back to Extend to bottom's area), and the closed keys of an edge once the guest takes
+    /// the camera's column too (Whole screen, told).
+    @Test func theCoversKeysAreTheColumnBesideTheGuestAndTheClosedKeysOnceTheGuestTakesTheColumn() throws {
+        let states: [(area: ScreenArea, told: Bool, column: Bool)] = [
+            (.safeArea, false, true), (.safeArea, true, true),
+            (.bottom, false, true), (.bottom, true, true),
+            (.whole, false, true), (.whole, true, false),
+        ]
+        for pose in [Pose.cover, .coverLeadingStrip] {
+            for statusBarHidden in [true, false] {
+                let read = reading(pose, statusBarHidden: statusBarHidden)
+                for state in states {
+                    let plan = try #require(SessionPlan(read, area: state.area, housingCovered: state.told))
+                    let why = "\(pose), \(state.area), told \(state.told), status bar hidden \(statusBarHidden)"
+                    if state.column {
+                        guard case .rail(let rail) = plan.keys else {
+                            Issue.record("\(why): the keys are \(plan.keys)")
+                            continue
+                        }
+                        // Beside the guest, in the strip, below what the system keeps at its top.
+                        #expect(plan.guest.intersection(rail).isEmpty, "\(why)")
+                        #expect(!read.sessionSafeArea.intersects(rail), "\(why)")
+                    } else {
+                        #expect(plan.keys == .edge, "\(why): the keys are \(plan.keys)")
+                        #expect(plan.guest == read.window, "\(why): the guest is the whole cover")
+                    }
+                }
+            }
+        }
+    }
+
+    /// Once the camera is told, the keys, the statistics and the notices are laid out as the inner display and
+    /// an iPhone lay them out for a guest that fills the display: on the safe area, which keeps the camera's
+    /// strip, the rounded corners and the home indicator's strip out of them.
+    @Test func onceToldTheKeysTheStatisticsAndTheNoticesKeepClearOfTheCameraAndTheStrip() throws {
+        for pose in [Pose.cover, .coverLeadingStrip] {
+            for statusBarHidden in [true, false] {
+                let read = reading(pose, statusBarHidden: statusBarHidden)
+                let plan = try #require(SessionPlan(read, area: .whole, housingCovered: true))
+                let why = "\(pose), status bar hidden \(statusBarHidden)"
+                #expect(plan.keys == .edge, "\(why)")
+                let safe = read.sessionSafeArea
+                #expect(plan.controls == safe && plan.hud == safe, "\(why)")
+                #expect(plan.guest.contains(plan.controls), "\(why)")
+                for piece in [plan.controls, plan.hud] {
+                    #expect(safe.contains(piece), "\(why): \(piece) is not in the safe area \(safe)")
+                    for occlusion in read.occlusions {
+                        #expect(!piece.intersects(occlusion), "\(why): \(piece) meets what the system keeps at \(occlusion)")
+                    }
+                }
+                // The statistics hang from the same top the notices did in the column's form.
+                let waiting = try #require(SessionPlan(read, area: .whole, housingCovered: false))
+                #expect(plan.hud == waiting.hud, "\(why)")
+            }
+        }
+    }
+
+    /// Android's answer arrives a moment after the start and a fall back follows a change of the need: the
+    /// keys change form each way, the guest is resized once each way, and Safe area and Extend to bottom
+    /// change nothing of the keys whatever Android is told.
+    @Test func theKeysChangeFormWithTheGuestWhereAndroidsAnswerComesAndGoes() throws {
+        for pose in [Pose.cover, .coverLeadingStrip] {
+            let read = reading(pose)
+            let waiting = try #require(SessionPlan(read, area: .whole, housingCovered: false))
+            let told = try #require(SessionPlan(read, area: .whole, housingCovered: true))
+            guard case .rail = waiting.keys else { Issue.record("\(pose): \(waiting.keys)"); continue }
+            #expect(told.keys == .edge, "\(pose)")
+            #expect(SessionPlan.resizesGuest(from: waiting, to: told), "\(pose)")
+            #expect(SessionPlan.resizesGuest(from: told, to: waiting), "\(pose)")
+            for area in [ScreenArea.safeArea, .bottom] {
+                let kept = try #require(SessionPlan(read, area: area, housingCovered: false))
+                let held = try #require(SessionPlan(read, area: area, housingCovered: true))
+                #expect(kept == held, "\(pose), \(area)")
             }
         }
     }

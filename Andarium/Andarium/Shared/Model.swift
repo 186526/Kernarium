@@ -8,6 +8,10 @@ import SwiftUI
 enum StatisticsViewer: Hashable {
     /// The capsule over the session.
     case pill
+    /// The figures in the cover's strip. A viewer of its own: where the cover's
+    /// keys change form the strip's figures and the capsule swap places, and the
+    /// one that goes must not take the one that comes with it.
+    case rail
     /// The Stats rows of the session's Settings.
     case settings
 }

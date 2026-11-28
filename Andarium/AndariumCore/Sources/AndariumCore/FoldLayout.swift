@@ -172,9 +172,12 @@ public enum FoldPose: Equatable, Sendable {
 ///
 /// - Cover: the guest is today's phone, 382 points wide, the strip beside it
 ///   kept for the camera; under option 3, until Android has been told the
-///   camera (the whole cover then, the camera's column under the strip's
-///   keys). The strip holds the side keys, always open in one column, and the
-///   statistics above them. Notices hang from the safe area's top.
+///   camera, and the whole cover from then on. Beside the strip, the strip
+///   holds the side keys, always open in one column, and the statistics above
+///   them; notices hang from the safe area's top. Once the guest takes the
+///   camera's column too, nothing of Andarium's is in it: the keys are the
+///   closed ones on the safe area's edge, as on an iPhone, and the statistics
+///   and the notices hang from the safe area's top.
 /// - Inner, upright, bent or flat: the guest is one display across both
 ///   halves, so the hinge never resizes Android. The keys stay on the edge of
 ///   the session's safe area, closed until tapped. Bent, the statistics and the
@@ -190,7 +193,7 @@ public struct SessionPlan: Equatable, Sendable {
     public enum Keys: Equatable, Sendable {
         /// On the guest's edge, closed until tapped, draggable.
         case edge
-        /// A column in the cover's strip.
+        /// A column in the cover's strip, beside the guest.
         case rail(CGRect)
         /// A row on the lower half.
         case deck(CGRect)
@@ -229,9 +232,11 @@ public struct SessionPlan: Equatable, Sendable {
     /// `housingCovered` is whether Android has been told the cover's camera
     /// (`EdgesAreaRule`), and counts only under option 3: the
     /// guest then takes the camera's column beside the safe area too, the
-    /// whole cover. Until then, under option 2 always, and on an image that
-    /// does not tell Android anything, the column stays clear. The inner
-    /// display has no housing, so it never waits.
+    /// whole cover, and the side keys leave the column for the safe area's
+    /// edge (`Keys.edge`), so that no always-open column sits over Android's
+    /// content. Until then, under option 2 always, and on an image that does
+    /// not tell Android anything, the column stays clear and holds the keys.
+    /// The inner display has no housing, so it never waits.
     public init?(
         _ reading: FoldReading, area: ScreenArea = ScreenAreaPreference.defaultArea, housingCovered: Bool = false
     ) {
@@ -243,11 +248,14 @@ public struct SessionPlan: Equatable, Sendable {
         case .plain:
             return nil
         case .cover:
-            guest = area == .whole && housingCovered ? reading.window : whole
+            let takesColumn = area == .whole && housingCovered
+            guest = takesColumn ? reading.window : whole
             controls = safe
             hud = safe
             keys = .edge
-            if let rail = Self.rail(reading, safe: safe) { keys = .rail(rail) }
+            // The column holds the keys only beside the guest: once the guest
+            // takes the column too, the keys are the closed ones of an edge.
+            if !takesColumn, let rail = Self.rail(reading, safe: safe) { keys = .rail(rail) }
         case .upright:
             guest = whole
             controls = safe
