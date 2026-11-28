@@ -52,23 +52,16 @@ struct SideloadSourceTests {
         try #require(try JSONSerialization.jsonObject(with: fileData()) as? [String: Any])
     }
 
-    private static func downloadAddress(_ data: Data) throws -> URL {
-        let root = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
-        let apps = try #require(root["apps"] as? [[String: Any]])
-        let versions = try #require(apps.first?["versions"] as? [[String: Any]])
-        let text = try #require(versions.first?["downloadURL"] as? String)
-        return try #require(URL(string: text))
-    }
-
-    /// The reading a build with the file's own address, and the host its
-    /// download links name, would make of `data` (the tracked file by default).
+    /// The reading a build with the file's own address, and the host of the
+    /// repository the file names for its download links, would make of `data`
+    /// (the tracked file by default). The host is the repository's, not the one
+    /// `data` names, so a file that names another host is not given its own.
     private static func read(installedBuild: Int, project: Project, data given: Data? = nil) throws -> UpdateFile.Reading {
         let data = try given ?? fileData()
         let address = try #require(try fileObject()["sourceURL"] as? String)
         let source = try #require(URL(string: address))
         let host = try #require(source.host)
-        let download = try Self.downloadAddress(data)
-        let appHost = try #require(download.host)
+        let appHost = try #require(URL(string: Self.releases)?.host)
         let rule = try #require(UpdateHostRule(appHost))
         let links = UpdateLinkPolicy(sourceHost: host, hosts: [rule])
         return UpdateFile.read(
@@ -77,13 +70,15 @@ struct SideloadSourceTests {
 
     // MARK: The contract of a file that trails the build
 
-    /// The address every release's page and app file lie under: the tracked file's own, so that no test names the account.
+    /// The address every release's page and app file lie under: the repository the tracked file names by its own
+    /// address (the one the README gives, `theFileNamesTheAddressTheReadmeTellsPeopleToAdd`), so that no test names
+    /// the account. Empty when the address is not a raw file of a repository, which fails every test that uses it.
     private static let releases: String = {
-        guard let root = try? fileObject(), let apps = root["apps"] as? [[String: Any]],
-            let text = (apps.first?["versions"] as? [[String: Any]])?.first?["downloadURL"] as? String,
-            let end = text.range(of: "/releases/")
+        // https://raw.githubusercontent.com/<account>/<repository>/<branch>/<path in the repository>
+        guard let root = try? fileObject(), let text = root["sourceURL"] as? String, let url = URL(string: text),
+            url.host == "raw.githubusercontent.com", url.pathComponents.count > 4
         else { return "" }
-        return String(text[..<end.lowerBound])
+        return "https://github.com/\(url.pathComponents[1])/\(url.pathComponents[2])"
     }()
 
     /// A version label as numbers: "1.2" is [1, 2]. Nil for a label that is not.
@@ -100,10 +95,12 @@ struct SideloadSourceTests {
     }
 
     /// What is wrong with a version file for the application `project` builds, none when it is as it must be:
-    /// every entry is well formed and names its own release page and app file, the entries are newest first,
-    /// the newest is not newer than the built version and build (it may be older: the file is updated after a
-    /// release is published), and the entry for the built build, when there is one, is the built version with
-    /// the iOS the project needs.
+    /// every entry is well formed and names its own release page and app file, each the complete https address
+    /// under the repository the file names (not another repository, host, port, user, query or fragment), no
+    /// entry needs more iOS than the project, the file's block is of the format the reader reads, the entries
+    /// are newest first, the newest is not newer than the built version and build (it may be older: the file is
+    /// updated after a release is published), and the entry for the built build, when there is one, is the built
+    /// version with the iOS the project needs.
     private static func problems(in root: [String: Any], project: Project) -> [String] {
         guard let apps = root["apps"] as? [[String: Any]], apps.count == 1, let app = apps.first,
             app["bundleIdentifier"] as? String == project.identifier,
@@ -112,6 +109,10 @@ struct SideloadSourceTests {
         let block = (((root["kernariumUpdates"] as? [String: Any])?["apps"] as? [String: Any])?[project.identifier]
             as? [String: Any])?["versions"] as? [String: Any] ?? [:]
         var found: [String] = []
+        if (root["kernariumUpdates"] as? [String: Any])?["format"] as? Int != UpdateFile.format {
+            found.append("kernariumUpdates.format is not \(UpdateFile.format)")
+        }
+        let target = UpdateOSVersion(project.deploymentTarget)
         var previous: (build: Int, version: [Int])?
         var builds: [Int] = []
         for (index, entry) in entries.enumerated() {
@@ -125,18 +126,25 @@ struct SideloadSourceTests {
             builds.append(build)
             if (entry["size"] as? Int).map({ $0 > 0 }) != true { found.append("\(label): size is not a whole number of bytes") }
             if (entry["date"] as? String).flatMap(UpdateDay.init) == nil { found.append("\(label): date is not ISO 8601") }
-            if (entry["minOSVersion"] as? String).flatMap(UpdateOSVersion.init) == nil { found.append("\(label): minOSVersion is no iOS version") }
+            if let minimum = (entry["minOSVersion"] as? String).flatMap(UpdateOSVersion.init) {
+                // An older release never needs more than the project does.
+                if let target, minimum > target { found.append("\(label): minOSVersion is above the iOS \(project.deploymentTarget) the project needs") }
+            } else {
+                found.append("\(label): minOSVersion is no iOS version")
+            }
             let name = "Andarium-\(version)-\(build).ipa"
-            if let text = entry["downloadURL"] as? String, let url = URL(string: text), url.scheme == "https" {
-                if !url.path.hasSuffix("/releases/download/andarium-\(version)/\(name)") {
-                    found.append("\(label): downloadURL is not the app file \(name) of release andarium-\(version)")
+            if let text = entry["downloadURL"] as? String, URL(string: text)?.scheme == "https" {
+                if text != "\(releases)/releases/download/andarium-\(version)/\(name)" {
+                    found.append("\(label): downloadURL is not the app file \(name) of release andarium-\(version) in the repository")
                 }
             } else {
                 found.append("\(label): downloadURL is no https address")
             }
             let page = (block[String(build)] as? [String: Any])?["notesURL"] as? String
-            if page.flatMap(URL.init(string:))?.path.hasSuffix("/releases/tag/andarium-\(version)") != true {
-                found.append("\(label): the release page of build \(build) is not the tag andarium-\(version)")
+            if let page, URL(string: page)?.scheme != "https" {
+                found.append("\(label): the release page of build \(build) is no https address")
+            } else if page != "\(releases)/releases/tag/andarium-\(version)" {
+                found.append("\(label): the release page of build \(build) is not the tag andarium-\(version) of the repository")
             }
             if let previous, previous.build <= build || isNewer(number, than: previous.version) {
                 found.append("\(label): the entries are not newest first")
@@ -291,6 +299,102 @@ struct SideloadSourceTests {
         #expect(Self.problems(in: other, project: project).contains { $0.contains("no list of versions") })
     }
 
+    /// The release page and the app file are the repository's own complete addresses: another repository on the
+    /// same host, a repository whose name only begins with this one's, the same path on another host, a port, a
+    /// user, a query, a fragment, a trailing slash and plain http are each refused, for the app file and for the
+    /// page.
+    @Test func anAddressThatIsNotTheRepositorysOwnIsRefused() throws {
+        let project = try Project.read()
+        let root = try Self.fileObject()
+        let states = try Self.variants(of: root, project: project)
+        let older = try Self.entries(of: states.trailing)
+        let version = try #require(older[0]["version"] as? String)
+        let build = try #require(older[0]["buildVersion"] as? String)
+        let repository = try #require(URL(string: Self.releases), "the file names no repository")
+        let host = try #require(repository.host)
+        let path = repository.path
+        func found(download: String? = nil, notes: String? = nil) throws -> [String] {
+            var first = older[0]
+            if let download { first["downloadURL"] = download }
+            var file = try Self.file(root, entries: [first] + older.dropFirst(), project: project)
+            if let notes {
+                file["kernariumUpdates"] = ["format": 1, "apps": [project.identifier: ["versions": [build: ["notesURL": notes]]]]]
+            }
+            return Self.problems(in: file, project: project)
+        }
+        // The file as it is passes both.
+        #expect(try found() == [])
+        let app = "/releases/download/andarium-\(version)/Andarium-\(version)-\(build).ipa"
+        let page = "/releases/tag/andarium-\(version)"
+        let bases = [
+            "https://\(host)/example/other",
+            Self.releases + "-fork",
+            "https://example.com\(path)",
+            "https://\(host):8443\(path)",
+            "https://user@\(host)\(path)",
+            Self.releases.replacingOccurrences(of: "https:", with: "http:"),
+        ]
+        for base in bases {
+            let download = try found(download: base + app)
+            #expect(download.contains { $0.contains("downloadURL") }, "the app file under \(base): \(download)")
+            let notes = try found(notes: base + page)
+            #expect(notes.contains { $0.contains("the release page of build") }, "the page under \(base): \(notes)")
+        }
+        for suffix in ["?x=1", "#top", "/"] {
+            let download = try found(download: Self.releases + app + suffix)
+            #expect(download.contains { $0.contains("downloadURL") }, "the app file with \(suffix): \(download)")
+            let notes = try found(notes: Self.releases + page + suffix)
+            #expect(notes.contains { $0.contains("the release page of build") }, "the page with \(suffix): \(notes)")
+        }
+        // The page must be https by itself, whatever else it has right.
+        let http = try found(notes: "http:" + Self.releases.dropFirst("https:".count) + page)
+        #expect(http.contains { $0.contains("no https address") }, "\(http)")
+    }
+
+    /// The reader reads the block of one format only, so the file must say it.
+    @Test func aFileOfAnotherFormatOrWithoutOneIsRefused() throws {
+        let project = try Project.read()
+        let states = try Self.variants(of: try Self.fileObject(), project: project)
+        func found(_ change: (inout [String: Any]) -> Void) -> [String] {
+            var root = states.published
+            var block = root["kernariumUpdates"] as? [String: Any] ?? [:]
+            change(&block)
+            root["kernariumUpdates"] = block
+            return Self.problems(in: root, project: project)
+        }
+        #expect(found { _ in } == [])
+        for (name, change) in [
+            ("2", { (block: inout [String: Any]) in block["format"] = 2 }),
+            ("a string", { (block: inout [String: Any]) in block["format"] = "1" }),
+            ("none", { (block: inout [String: Any]) in block.removeValue(forKey: "format") }),
+        ] as [(String, (inout [String: Any]) -> Void)] {
+            #expect(found(change).contains { $0.contains("kernariumUpdates.format") }, "format \(name)")
+        }
+        var withoutBlock = states.published
+        withoutBlock.removeValue(forKey: "kernariumUpdates")
+        #expect(Self.problems(in: withoutBlock, project: project).contains { $0.contains("kernariumUpdates.format") })
+    }
+
+    /// No entry needs more iOS than the project does, the older ones included; one that needs less is as good.
+    @Test func anOlderEntryThatNeedsMoreIOSThanTheProjectIsRefused() throws {
+        let project = try Project.read()
+        let root = try Self.fileObject()
+        let states = try Self.variants(of: root, project: project)
+        let older = try Self.entries(of: states.trailing)
+        let target = try #require(UpdateOSVersion(project.deploymentTarget))
+        func found(minimumOS: String) throws -> [String] {
+            var first = older[0]
+            first["minOSVersion"] = minimumOS
+            return Self.problems(in: try Self.file(root, entries: [first] + older.dropFirst(), project: project), project: project)
+        }
+        let above = try found(minimumOS: "\(target.major).\(target.minor + 1)")
+        #expect(above.contains { $0.contains("minOSVersion is above") }, "\(above)")
+        let far = try found(minimumOS: "99.0")
+        #expect(far.contains { $0.contains("minOSVersion is above") }, "\(far)")
+        #expect(try found(minimumOS: project.deploymentTarget) == [])
+        #expect(try found(minimumOS: "\(max(target.major - 1, 0)).0") == [])
+    }
+
     // MARK: What the application's own reader makes of the file
 
     /// A build that has the file's newest entry, or is past it, is offered nothing, however it got there: the
@@ -309,6 +413,26 @@ struct SideloadSourceTests {
         let tracked = try Self.read(installedBuild: build, project: project)
         #expect(tracked == .read(nil))
         #expect(try Self.read(installedBuild: build + 1, project: project) == .read(nil))
+    }
+
+    /// The reader's link rule is the repository's host, not the one the file under test names: an app file on
+    /// another host is no version, so a file edited to name one offers nothing.
+    @Test func theReaderOffersNothingFromAFileWhoseAppFileIsOnAnotherHost() throws {
+        let project = try Project.read()
+        let build = try #require(Int(project.build))
+        var published = try Self.variants(of: try Self.fileObject(), project: project).published
+        let offered = try Self.read(installedBuild: build - 1, project: project, data: try JSONSerialization.data(withJSONObject: published))
+        guard case .read(let version?) = offered, version.build == build else { Issue.record("the published file offers \(offered)"); return }
+        var apps = try #require(published["apps"] as? [[String: Any]])
+        var entries = try Self.entries(of: published)
+        let download = try #require(entries[0]["downloadURL"] as? String)
+        let repository = try #require(URL(string: Self.releases))
+        let host = try #require(repository.host)
+        entries[0]["downloadURL"] = download.replacingOccurrences(of: host, with: "example.com")
+        apps[0]["versions"] = entries
+        published["apps"] = apps
+        let data = try JSONSerialization.data(withJSONObject: published)
+        #expect(try Self.read(installedBuild: build - 1, project: project, data: data) == .read(nil))
     }
 
     /// A build before the built one, which the published file offers: 1.1 reading the file that has 1.2 is offered
@@ -394,6 +518,9 @@ struct SideloadSourceTests {
         #expect(data.count < UpdateFile.largestBytes)
         let root = try Self.fileObject()
         for key in ["name", "identifier", "sourceURL", "apps"] { #expect(root[key] != nil, "the source has no \(key)") }
+        // The repository every release address lies under is the one the source's own address and its website name.
+        #expect(!Self.releases.isEmpty, "the source's address is not a raw file of a repository")
+        #expect(root["website"] as? String == Self.releases, "the website is not the repository")
         let apps = try #require(root["apps"] as? [[String: Any]])
         #expect(apps.count == 1)
         let app = try #require(apps.first)

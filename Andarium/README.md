@@ -564,9 +564,11 @@ and the launch (`Live/AppUpdateLaunch.swift`).
   [the README's sideloading section](../README.md#sideloading) tells people to
   add, served from `main`. It is updated after a release is published, with
   the size and the day of that release's IPA, so it may trail the version the
-  project builds; its newest version is never newer than the build, and the
-  entry for the built build agrees with the project (`guest-host-core` reads
-  it with the application's own reader).
+  project builds; its newest version is never newer than the build, the entry
+  for the built build agrees with the project, no entry needs more iOS than the
+  project, and every app file and release page is the complete https address
+  under the repository the file names (`guest-host-core` reads it with the
+  application's own reader).
 - The address is compiled in, under the `UPDATE_NOTICE` definition, only in a
   Release build whose ignored `GuestHost/Config/Update.local.xcconfig` (from
   `Update.local.xcconfig.example`: a host, a path and the hosts links may name
