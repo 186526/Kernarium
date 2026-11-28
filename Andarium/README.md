@@ -243,19 +243,25 @@ reads and runs them:
   Android the shape at its boot (`androidboot.kernarium.edges=`,
   `EdgesBootValue`, for the guest display's own size): the link then holds the
   shape from the start, the first exchange after boot is its check and its
-  repair, and a restart in place begins with what Android held. Only a normal
-  start of a release with the helper whose scene needs a shape tells it; a
-  start at launch (the automated one, a request to open an Android app) waits
-  for the scene's first reading, for 0.5 s at most, and past that starts as a
-  release without the option does; the start after one that ended before
-  Android was up tells none, once. The scene is read again once it has
-  stopped changing for 300 ms, and while its readings disagree nothing is
-  needed. What Android holds is what its last answer confirmed; a failure, a
-  need that neither it nor the exchange in flight covers, and a start forget
-  it, so that Whole screen, once dropped, is not raised again before an answer
-  to a check sent after the trigger. An answer that a later trigger overtook
-  moves it to the shape confirmed while something is held, so that a grant the
-  new shape still covers stands. A release without the helper is asked nothing.
+  repair, and a restart in place begins with what Android held, for the
+  display's size at that restart. Only a normal start of a release with the
+  helper whose scene needs a shape, on a display the window fills (not an iPad
+  window), tells it; Recovery, reached by a start or by a restart in place, is
+  told none and stands in the safe area. A start at launch (the automated one,
+  a request to open an Android app) waits for the scene's first reading, for
+  0.5 s at most, and past that starts as a release without the option does. A
+  boot that told a shape leaves a file from just before the guest runs until
+  Android's completion (or an erase): while it is there, whatever ended the
+  boot (a crash that needs a relaunch, the person's stop, a power-off), the
+  next start that would tell a shape tells none, once, and removes it. The
+  scene is read again once it has stopped changing for 300 ms, and while its
+  readings disagree nothing is needed. What Android holds is what its last
+  answer confirmed; a failure, a need that neither it nor the exchange in
+  flight covers, and a start forget it, so that Whole screen, once dropped, is
+  not raised again before an answer to a check sent after the trigger. An
+  answer that a later trigger overtook moves it to the shape confirmed while
+  something is held, so that a grant the new shape still covers stands. A
+  release without the helper is asked nothing.
 - **What the guest takes** (`EdgesAreaRule`) follows from the option, the
   helper, whether Extend to bottom's area is the safe area, and what the boot's
   exchanges have come to. Safe area takes the safe area. Extend to bottom takes

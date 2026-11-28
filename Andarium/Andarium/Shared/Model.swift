@@ -508,31 +508,40 @@ final class AppModel {
     /// framework reads the kernel argument that carries it. A release that does not
     /// is told nothing at boot, and the exchange after boot is its only way.
     var releaseTakesEdgesAtBoot = false
-    /// The start under way tells Android the shape at its boot. It is the one the
-    /// guest's first layout and the runtime's boot request are both made from, so
-    /// it is decided as the start is accepted (`edgesToldAtBoot`).
-    private(set) var edgesBootToldAtStart = false
-    /// The last start that told Android its shape at boot ended before Android was
-    /// up: the next one tells none, once, so that a value the guest cannot start
-    /// with does not keep it from starting.
-    private var edgesBootWithheldOnce = false
+    /// The boot under way was told Android's shape (`edgesToldAtBoot`, and the runtime's launch and restarts, which
+    /// say what they told). It is the one the guest's first layout and the runtime's boot request are both made from,
+    /// so it is decided as the start is accepted.
+    var edgesBootToldAtStart = false
+    /// A boot that told Android its shape has not reached Android's completion: the file is there from just before the
+    /// guest runs until the boot completes, or the guest is erased. The next start that would tell a shape finds it
+    /// and tells none, once, so that a value the guest cannot boot with does not keep it from booting, whatever ended
+    /// the boot (a crash that needed a relaunch, the person's stop, a power-off). Nil where nothing keeps it.
+    var edgesBootMarker: PauseMarker?
 
     /// The shape a start in `mode` tells Android at its boot, nil where it tells
     /// none: a release that does not take it, a recovery start, a release with no
-    /// helper, a scene that needs nothing told or whose readings disagree, and the
-    /// start after one that ended before Android was up. The value is
+    /// helper, a scene that needs nothing told or whose readings disagree, a window,
+    /// and the start after a boot that did not reach Android's completion
+    /// (`edgesBootMarker`). The value is
     /// `EdgesBootValue`, made at the launch from this shape and the guest display's
     /// size, which the guest's framework applies only where it is its display's own.
     func edgesToldAtBoot(for mode: StartMode) -> EdgesPayload? {
         guard releaseTakesEdgesAtBoot, mode == .normal, displayEdges >= 1, let need = edgesNeed,
               need.layout != nil, need.payload.body != nil
         else { return nil }
-        if edgesBootWithheldOnce {
-            edgesBootWithheldOnce = false
+        // A window keeps the safe rectangle the system draws, and takes its corners after boot.
+        if let screen, !screen.fillsScreen { return nil }
+        if edgesBootMarker?.consume() == true {
             print("Andarium: the last start told Android the screen's shape at boot and ended before Android was up: this start tells none")
             return nil
         }
         return need.payload
+    }
+
+    /// The guest was erased: nothing of the boots before it stands.
+    func edgesGuestErased() {
+        edgesBootToldAtStart = false
+        edgesBootMarker?.disarm()
     }
 
     /// How long a start that no person asked for waits for the scene's first reading before it starts as it is
@@ -572,9 +581,11 @@ final class AppModel {
         Int(duration.components.seconds * 1000 + duration.components.attoseconds / 1_000_000_000_000_000)
     }
 
-    /// Starts as `start(_:)` does, once the scene has been read or the wait for it is over.
+    /// Starts as `start(_:)` does, once the scene has been read or the wait for it is over. What the launch checked
+    /// before the wait is checked again: an alert that came up meanwhile is not started over.
     func startAfterSceneReading(_ mode: StartMode) async {
         await awaitSceneReading(for: mode)
+        guard alert == nil else { return }
         start(mode)
     }
 
@@ -1733,6 +1744,7 @@ final class AppModel {
     func erase() {
         guard let driver, guest != nil else {
             lifecycle.erase()
+            edgesGuestErased()
             smsSender.forget()
             textMessageNotice.reset()
             plan = .firstStart
@@ -1749,6 +1761,7 @@ final class AppModel {
             self.persistTask?.cancel()
             try await driver.erase(progress: progress)
             self.lifecycle.erase()
+            self.edgesGuestErased()
             self.smsSender.forget()
             self.textMessageNotice.reset()
             self.forgetSnapshots()
@@ -2652,13 +2665,13 @@ final class AppModel {
         cameraNoticeExpiry = nil
         cameraNotice.runEnded()
         endLocationRun()
-        // A start that told Android the shape at its boot and ended before Android was up (not at the person's
-        // stop, and not for a runtime that never ran) makes the next one tell none.
+        // The boot that was told Android's shape is over: nothing it told stands. It counts as not completed for the
+        // next start (`edgesBootMarker`) unless the guest never ran.
         if edgesBootToldAtStart {
             edgesBootToldAtStart = false
             edgesLink = EdgesLink()
-            if case .booting = phase, end.startFailure == nil, !end.stoppedByUser { edgesBootWithheldOnce = true }
         }
+        if end.startFailure != nil || end.memoryRefusedMiB != nil { edgesBootMarker?.disarm() }
         runEnd = end
         runUptimeSeconds = uptimeSeconds
         rootAppInstalling = false

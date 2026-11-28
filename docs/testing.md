@@ -975,10 +975,14 @@ edges, the camera and the rounded corners. `EdgesRuntimeTests` (hosted) run
 exchange and what the layout does at each point (the statistics' place
 included), a boot that was told the shape (its area from the first frame, a
 fold or a failed check before and after it, what is handed on for the next
-boot, a reading that comes during the kernel's start), `EdgesBootStartTests` what a start tells and when it tells none, how a
-start at launch waits for the scene's first reading (`AndroidAppsModelTests` for
-the requests that arrive during the wait), the one follow-up, a restart
-during an exchange and a boot begun in the turn of another, a return to the
+boot, a reading that comes during the kernel's start), `EdgesBootStartTests`
+what a start tells and when it tells none (a window tells none), how a start at
+launch waits for the scene's first reading (`AndroidAppsModelTests` for the
+requests that arrive during the wait), and, on the real runtime with a held
+run, the file a told boot leaves until Android's completion (a crash, a stop or
+a power-off before it, an erase, a restart in place, Recovery, the next boot's
+value for another display size), the one follow-up, a restart during an
+exchange and a boot begun in the turn of another, a return to the
 foreground (also while the readings disagree, or queued behind an exchange), a
 burst of changes and a change undone inside the settle (also a change of the
 gesture deferral before the first screen's settle ends), a fold during an

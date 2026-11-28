@@ -252,6 +252,9 @@ struct AppEntry {
             runtime.bluetoothOffered = carried?.bootOptions.bluetooth == true
             // A release that names `edges` takes the screen's shape at boot: the start tells it (`AppModel.edgesToldAtBoot`).
             model.releaseTakesEdgesAtBoot = carried?.bootOptions.edges == true
+            // The boot that told it and did not reach Android's completion is remembered across a relaunch.
+            model.edgesBootMarker = model.releaseTakesEdgesAtBoot
+                ? PauseMarker(url: markerDirectory.appendingPathComponent("edges-boot.json")) : nil
             // Home shows the Bluetooth row only in a build that has it, for a release that names it.
             model.bluetoothOffered = BluetoothFeature.offered(byRelease: runtime.bluetoothOffered)
             model.driver = runtime
