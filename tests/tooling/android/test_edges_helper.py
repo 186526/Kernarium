@@ -243,8 +243,10 @@ def policy_problems() -> list[str]:
         problems.append(f"seapp_contexts selects the domain with {seapp}, not {wanted}")
     properties = [line.split() for line in read(POLICY / "property_contexts").splitlines()
                   if "kernarium_edges" in line and not line.lstrip().startswith("#")]
-    if properties != [["sys.kernarium.edges.state", "u:object_r:kernarium_edges_prop:s0", "exact", "string"]]:
-        problems.append(f"property_contexts labels {properties}, not the one answer property")
+    if properties != [["sys.kernarium.edges.state", "u:object_r:kernarium_edges_prop:s0", "exact", "string"],
+                      ["ro.boot.kernarium.edges", "u:object_r:kernarium_edges_boot_prop:s0", "exact", "string"],
+                      ["sys.kernarium.edges.boot", "u:object_r:kernarium_edges_boot_state_prop:s0", "exact", "string"]]:
+        problems.append(f"property_contexts labels {properties}, not the answer property and the two of the boot shape")
     makefile = read(MAKEFILE)
     if not re.search(r"^PRODUCT_PACKAGES \+= KernariumEdges$", makefile, re.MULTILINE):
         problems.append("the product does not install KernariumEdges")
