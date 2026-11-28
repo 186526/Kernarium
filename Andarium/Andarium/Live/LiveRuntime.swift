@@ -129,7 +129,7 @@ final class LiveRuntime: RuntimeDriver {
     var bluetoothOffered = false
     #if ANDARIUM_BLUETOOTH
     /// The run's Bluetooth: what the run asked for, the controller's identity, the session that owns the radio and the
-    /// stream to the guest's HAL. Only a Debug build has it.
+    /// stream to the guest's HAL.
     private lazy var bluetooth = BluetoothRun(
         identityFile: { [unowned self] in InstanceFiles(directory: storage.locations.directory).identity },
         // The access the Bluetooth row holds, which a start reads again first (`SystemBluetoothSource` is the one

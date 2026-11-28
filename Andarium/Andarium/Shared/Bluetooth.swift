@@ -4,9 +4,10 @@ import AndariumCore
 import Foundation
 
 /// Whether this build has Bluetooth for the guest: the `ANDARIUM_BLUETOOTH`
-/// condition, which only a Debug build sets until a release carries it. The
-/// row, the model and the words exist in every build (so every build extracts
-/// the same strings); only the row's presence follows this.
+/// condition, which every configuration of the application sets
+/// (`BLUETOOTH_CONDITION` in `Config/Andarium.xcconfig`). The row, the model
+/// and the words exist in every build (so every build extracts the same
+/// strings); only the row's presence follows this.
 enum BluetoothFeature {
     static let compiledIn: Bool = {
         #if ANDARIUM_BLUETOOTH

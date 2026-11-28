@@ -314,9 +314,10 @@ class Fixture:
 
     @staticmethod
     def write_info(app: Path, **info: object) -> None:
-        """The application's Info.plist, as the build writes it: no profile link."""
+        """The application's Info.plist, as the build writes it: no profile link, and the usage text of Bluetooth LE,
+        which every archive carries."""
         with (app / "Info.plist").open("wb") as handle:
-            plistlib.dump({"CFBundleName": "Andarium", **info}, handle)
+            plistlib.dump({"CFBundleName": "Andarium", "NSBluetoothAlwaysUsageDescription": "Fixture text.", **info}, handle)
 
     def run(self, *arguments: str, decision: str | None = None, app: bool = True, python: str = sys.executable):
         environment = {key: value for key, value in os.environ.items() if key != "PENDING_INPUTS_DECISION"}

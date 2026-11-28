@@ -682,7 +682,7 @@ signature's blob.
 that asked for Bluetooth sets it), `BluetoothReportModelTests` the bug report's
 Bluetooth entry on a fake driver, and `BluetoothMappingTests` Core Bluetooth's
 value types against the seam's (the radio's mapping on real values, with no
-radio; compiled in Debug only, the configuration that has `ANDARIUM_BLUETOOTH`).
+radio).
 `HomeMenuTests` (Home's toolbar menu) exist with Send feedback, and
 `HomePlainInfoTests` (the plain Info button) only without it
 ([Home toolbar menu](../Andarium/README.md#home-toolbar-menu)).
@@ -1008,15 +1008,17 @@ the Acknowledgements resource (`andarium-acknowledgements`), the ignore rule tha
 keeps every developer-owned `*.local.xcconfig` of Andarium out of Git
 (`andarium-local-config-ignore`), Send feedback's receiver setting
 (`andarium-feedback-receiver-setting`: the feature in Debug and Release exactly
-when a receiver is named, and never in the preview), the bug report form's
+when a receiver is named, and never in the preview), Bluetooth's setting
+(`andarium-bluetooth-setting`: the condition and the usage text in Debug and
+Release alike, the condition and no text in the preview), the bug report form's
 installation dropdown (`andarium-install-method-form`: the tools of Send
 feedback's installation picker, in its order), the copy-mode document pickers
 (`andarium-document-pickers`), what any archive of Release must satisfy
 beyond its embedded artifacts (`andarium-release-archive`: the profile link to
 X, the Send feedback receiver, the build host's paths and debug map, test bundles and linked test
-support, and Bluetooth: the usage keys and a strong or weak CoreBluetooth load
-command in the executable, a framework or a dylib beside the executable, until
-the script's constant says the feature ships) and the stand-in
+support, and Bluetooth LE: the usage text and a strong or weak CoreBluetooth load
+command in the executable or the dylib beside it, and no peripheral usage text, no
+Bluetooth background mode and no required Bluetooth capability) and the stand-in
 debugger that serves the JIT's request for executable memory on a device
 (`andarium-ios-jit-debugger`). The JIT's region route has host tests that run
 on macOS (`arm64-jit-debugger-region`, `arm64-jit-debugger-request` for a

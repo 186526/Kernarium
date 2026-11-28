@@ -55,13 +55,18 @@ archive, and no other build is checked. The application must:
     silent audio output a test run asks for (KERNARIUM_AUDIO_OUTPUT): the name
     is in the code of no executable or embedded framework of an archive, which
     holds the device's slices alone.
-  - carry nothing of Bluetooth while the feature does not ship (BLUETOOTH_SHIPS
-    below): no NSBluetoothAlwaysUsageDescription or
-    NSBluetoothPeripheralUsageDescription in Info.plist, and no load command of
-    an executable, an embedded framework or a dylib beside the executable (where
-    a debug build keeps the code), strong or weak, for CoreBluetooth. The
-    Debug build has both; a Release archive that has either asks iOS for a
-    permission nobody can grant a use for.
+  - carry Bluetooth LE for the guest, central role only, and nothing else of
+    Bluetooth: the usage text iOS shows when the person turns it on
+    (NSBluetoothAlwaysUsageDescription, a non-empty string in Info.plist), and a
+    load command for CoreBluetooth, strong or weak, in the executable or in the
+    dylib beside it (where a debug build keeps the code), which is what the
+    application's ANDARIUM_BLUETOOTH condition compiles in. An archive without
+    the text has an app that iOS ends at the first use of Bluetooth; one
+    without the load command has none of the feature. No
+    NSBluetoothPeripheralUsageDescription (the peripheral role), no
+    UIBackgroundModes entry and no UIRequiredDeviceCapabilities entry that names
+    Bluetooth: the feature has no background use and the application runs on
+    a device without Bluetooth.
 
 Every slice of a universal binary (either layout) is read with its own guest
 sections. A binary this check does not read is refused by name: a static
@@ -85,13 +90,12 @@ import struct
 import sys
 from pathlib import Path
 
-# Whether Bluetooth for the guest ships in the archive being checked. It does
-# not yet: the radio is compiled into Debug builds only (ANDARIUM_BLUETOOTH,
-# Andarium/Config/Andarium.xcconfig), and the change that ships it sets this.
-BLUETOOTH_SHIPS = False
-
-# The Info.plist keys that ask iOS for Bluetooth, and the framework that is it.
-BLUETOOTH_USAGE_KEYS = ("NSBluetoothAlwaysUsageDescription", "NSBluetoothPeripheralUsageDescription")
+# Bluetooth LE for the guest ships in every archive (ANDARIUM_BLUETOOTH,
+# Andarium/Config/Andarium.xcconfig): the Info.plist key of its usage text, the
+# key of the peripheral role it does not use, and the framework that is Core
+# Bluetooth.
+BLUETOOTH_USAGE_KEY = "NSBluetoothAlwaysUsageDescription"
+BLUETOOTH_UNUSED_KEYS = ("NSBluetoothPeripheralUsageDescription",)
 CORE_BLUETOOTH = "CoreBluetooth.framework"
 
 # The Info.plist key the build writes the handle to
@@ -350,10 +354,30 @@ class UnsupportedContainer(Exception):
 
 
 def bluetooth_problems(info: dict) -> list[str]:
-    """The Bluetooth usage descriptions an Info.plist carries while Bluetooth does not ship."""
-    if BLUETOOTH_SHIPS:
-        return []
-    return [f"has {key}, but Bluetooth does not ship in this archive" for key in BLUETOOTH_USAGE_KEYS if key in info]
+    """What an Info.plist lacks of Bluetooth LE's usage text, and the Bluetooth keys and modes it carries that the
+    feature does not use."""
+    problems = []
+    text = info.get(BLUETOOTH_USAGE_KEY)
+    if not isinstance(text, str) or not text.strip():
+        problems.append(
+            f"has no {BLUETOOTH_USAGE_KEY} text, which iOS needs when the person turns Bluetooth LE on "
+            "(INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription of the application target)")
+    problems.extend(
+        f"has {key}, but Bluetooth LE here is central only" for key in BLUETOOTH_UNUSED_KEYS if key in info)
+    modes = info.get("UIBackgroundModes")
+    problems.extend(
+        f"UIBackgroundModes names {mode}, but Bluetooth LE here has no background use"
+        for mode in (modes if isinstance(modes, list) else []) if isinstance(mode, str) and "bluetooth" in mode.lower())
+    capabilities = info.get("UIRequiredDeviceCapabilities")
+    # An array names the capabilities the device must have; a dictionary does so for each that is true.
+    required = (
+        capabilities if isinstance(capabilities, list)
+        else [name for name, needed in capabilities.items() if needed is True] if isinstance(capabilities, dict)
+        else [])
+    problems.extend(
+        f"UIRequiredDeviceCapabilities requires {name}, but the application runs on a device without Bluetooth"
+        for name in required if isinstance(name, str) and "bluetooth" in name.lower())
+    return problems
 
 
 def mach_o_slices(data: bytes) -> tuple[int, list[int]] | None:
@@ -589,17 +613,32 @@ def test_support_links(path: Path) -> list[str]:
     return found
 
 
-def bluetooth_links(path: Path) -> list[str]:
-    """Whether one Mach-O file loads CoreBluetooth (a strong or a weak load command) while Bluetooth does not ship."""
-    if BLUETOOTH_SHIPS:
-        return []
+def loads_core_bluetooth(path: Path) -> bool | None:
+    """Whether one Mach-O file has a load command for CoreBluetooth (strong or weak); None for a file that is no
+    Mach-O."""
     code = host_code(path)
     if code is None:
-        return []
+        return None
     data, base = code
+    return any(CORE_BLUETOOTH in name.split("/") for name in loaded_libraries(data, base))
+
+
+def bluetooth_missing(app: Path) -> list[str]:
+    """The application's code carries the radio: its executable, or the dylib beside it where a debug build keeps
+    the code, loads CoreBluetooth. A bundle without an executable, one that is no Mach-O and one this check cannot
+    read are reported by the other checks."""
+    own = executables_of(app)
+    if not own:
+        return []
+    try:
+        readings = [loads_core_bluetooth(binary) for binary in [*own, *sorted(app.glob("*.dylib"))]]
+    except (OSError, struct.error, UnsupportedContainer):
+        return []
+    if readings[0] is None or any(readings):
+        return []
     return [
-        f"loads {name}, but Bluetooth does not ship in this archive"
-        for name in loaded_libraries(data, base) if CORE_BLUETOOTH in name.split("/")]
+        f"{own[0].relative_to(app)}: loads no {CORE_BLUETOOTH}, so this build has none of Bluetooth LE "
+        "(the ANDARIUM_BLUETOOTH condition of Andarium/Config/Andarium.xcconfig is not defined for it)"]
 
 
 def names_in_host_code(path: Path, names: tuple[bytes, ...]) -> list[bytes] | None:
@@ -684,16 +723,15 @@ def main() -> int:
                 f"{name}: {trace}" for trace in build_host_traces(binary, debug_map=binary.parent != app))
             problems.extend(f"{name}: {link}" for link in test_support_links(binary))
             problems.extend(f"{name}: {setting}" for setting in simulator_only_settings(binary))
-            problems.extend(f"{name}: {link}" for link in bluetooth_links(binary))
             problems.extend(f"{name}: {bind}" for bind in flat_namespace_binds(binary))
         except UnsupportedContainer as error:
             problems.append(f"{name}: is {error}, which this check does not read")
         except (OSError, struct.error) as error:
             problems.append(f"{name}: cannot be read ({getattr(error, 'strerror', None) or error})")
+    problems.extend(bluetooth_missing(app))
     # A debug build keeps the application's code in a dylib beside the executable, which loads what the code uses.
     for binary in sorted(app.glob("*.dylib")):
         try:
-            problems.extend(f"{binary.name}: {link}" for link in bluetooth_links(binary))
             problems.extend(f"{binary.name}: {bind}" for bind in flat_namespace_binds(binary))
         except (OSError, struct.error, UnsupportedContainer) as error:
             problems.append(f"{binary.name}: cannot be read ({getattr(error, 'strerror', None) or error})")
