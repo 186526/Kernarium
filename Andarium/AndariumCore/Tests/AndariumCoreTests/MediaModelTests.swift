@@ -179,6 +179,8 @@ struct Sim {
         case .guestDidStart, .guestDidRestart, .guestDidEnd: world.guestSuspended = false
         default: break
         }
+        // And its vCPUs have no priority policy: the effect is asked again.
+        if case .guestDidRestart = input { world.throttle = false }
         var effects = machine.handle(input, env: env, at: now)
         if !injected.isEmpty {
             effects.insert(contentsOf: injected, at: 0)
@@ -253,7 +255,9 @@ struct Sim {
                     if !ends { fail("I12: the \(kind) assertion outlives the quiesce") }
                 }
             case .setTrim(let value): world.trim = value
-            case .setThrottle(let value): world.throttle = value
+            case .setThrottle(let value):
+                if world.throttle == value { fail("redundant setThrottle(\(value))") }
+                world.throttle = value
             case .setMicClosed(let value):
                 if world.micClosed == value, !isRestartReapply(input) { fail("redundant setMicClosed(\(value))") }
                 world.micClosed = value
@@ -609,6 +613,7 @@ enum Explorer {
             if let armed = sim.world.timers[kind] { parts.append("t\(kind)\(remaining(armed.due, sim.now))") }
         }
         parts.append("w\(sim.world.display)\(sim.world.spacePauser)\(sim.outstanding.count)\(min(sim.orphans.count, 2))\(sim.staleRun >= 0)\(sim.world.guestSuspended)\(sim.front)")
+        parts.append("th\(sim.world.throttle)")
         parts.append("m\(sim.env.mode)")
         let g = sim.ghost
         parts.append("g\(g.live)\(g.outputRunning)\(g.silent)\(g.personPaused)\(g.beganSinceStart)\(g.cancelSinceBegan)\(g.endedYes)\(sim.observed.paused)\(g.userPlay)\(g.selectedOtherSinceBegan)\(g.beganPackage?.suffix(1) ?? "-")")

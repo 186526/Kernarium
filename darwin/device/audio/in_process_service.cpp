@@ -9,6 +9,9 @@
 #include "vhost_user_server.hpp"
 #include "virtio_sound_device.hpp"
 
+#include <pthread.h>
+#include <pthread/qos.h>
+
 namespace uml::audio {
 
 std::unique_ptr<uml::gpu::InProcessVhostUserService> makeInProcessService(
@@ -16,6 +19,12 @@ std::unique_ptr<uml::gpu::InProcessVhostUserService> makeInProcessService(
 {
     return std::make_unique<uml::gpu::InProcessVhostUserService>(
         "Virtio Sound", "uml-audio", [options] {
+            // This thread carries every period between the guest and the
+            // host's output, a few milliseconds of slack at a time: it runs
+            // above the default so that a busy host does not hold a period
+            // back. Never real-time, which the system may take away from a
+            // thread that holds the CPU.
+            (void)::pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0);
             // The device's construction is busy from its first statement: the
             // host's hold does not stop its thread between the sink, the
             // microphone source and the device, whose constructors take locks

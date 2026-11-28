@@ -142,6 +142,10 @@ public final class PauseController {
     /// What the host knows of Android's media, updated by `mediaSessionDidChange`
     /// and `audioEvent`.
     public var mediaState: MediaState { machine.media }
+    /// Whether the guest's vCPUs run at the system's background priority: a
+    /// guest that runs unseen is throttled only while no sound reaches the
+    /// output.
+    public var isThrottled: Bool { machine.throttled }
     /// Runs on the main actor after an input changed what the host knows of
     /// the media or the phase, once its effects were carried out: whoever
     /// shows the media (the Now Playing card) takes the new state from here.

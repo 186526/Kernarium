@@ -7,6 +7,7 @@
 #include "memory/guest_ram_commitment.hpp"
 #include "named_spinner.hpp"
 #include "named_tests.hpp"
+#include "platform/audio_figures.hpp"
 #include "platform/frame_figures.hpp"
 #include "platform/host_state_figures.hpp"
 #include "require.hpp"
@@ -329,6 +330,27 @@ void frames_and_the_longest_gap_across_a_checkpoint()
 	platform::forgetFrameGaps();
 }
 
+/* The host output's underruns are the sound device's own count, read where it
+ * was noted; the figure is a total, which the record differences. */
+void the_audio_underruns_are_the_output_s_own_count()
+{
+	using uml::runtime::RunFigures;
+	namespace platform = uml::platform;
+	const auto before = uml::runtime::run_figures(false);
+	require((before.sources & RunFigures::audio) != 0 &&
+		before.audio_underruns == platform::audioFigures().underruns,
+		"the figures do not read the output's count");
+	platform::noteAudioUnderrun();
+	platform::noteAudioUnderrun();
+	platform::noteAudioUnderrun();
+	const auto after = uml::runtime::run_figures(false);
+	require(after.audio_underruns == before.audio_underruns + 3,
+		"the underruns the output noted were not counted");
+	require(uml::runtime::run_figures(true).audio_underruns ==
+			after.audio_underruns,
+		"a new session reset a total");
+}
+
 /* The host's state is the stall watch's own observation, read where it was
  * published; nothing is known until it is. */
 void the_host_state_is_the_one_the_watch_published()
@@ -460,6 +482,8 @@ int main()
 			a_hand_back_in_progress_is_not_waited_for},
 		{"frames-and-the-longest-gap-across-a-checkpoint",
 			frames_and_the_longest_gap_across_a_checkpoint},
+		{"the-audio-underruns-are-the-output-s-own-count",
+			the_audio_underruns_are_the_output_s_own_count},
 		{"the-host-state-is-the-one-the-watch-published",
 			the_host_state_is_the_one_the_watch_published},
 		{"the-cache-ledger-is-read-after-a-forced-relief",
