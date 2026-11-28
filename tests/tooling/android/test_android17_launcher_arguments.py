@@ -56,7 +56,13 @@ class LauncherArgumentTests(unittest.TestCase):
                 ("androidboot.kernarium.safe_mode=1", "safe start"),
                 ("androidboot.kernarium.edges=1/804x1748/-/-/0/0/0", "screen shape"),
                 ('"androidboot.kernarium.edges=off"', "screen shape"),
-                ("quiet androidboot.kernarium.edges=1/804x1748/-/-/0/0/0", "screen shape")):
+                ("quiet androidboot.kernarium.edges=1/804x1748/-/-/0/0/0", "screen shape"),
+                # A bare key is an empty property in Android's init, and the first word of a key wins.
+                ("androidboot.kernarium.edges", "screen shape"),
+                ('"androidboot.kernarium.edges"', "screen shape"),
+                ("quiet androidboot.kernarium.edges", "screen shape"),
+                ("androidboot.kernarium.safe_mode", "safe start"),
+                ("androidboot.serialno", "serial number")):
             with self.subTest(argument):
                 self.refused(argument, reason)
 
