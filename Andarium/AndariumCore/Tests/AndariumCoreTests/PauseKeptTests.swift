@@ -552,6 +552,28 @@ struct PauseKeptThrottleTests {
         #expect(!rig.controller.isThrottled)
     }
 
+    @Test func aWindowThatIsUpAtTheEdgeReturnsTheThrottleWhenTheSoundWindowEndsWhateverTheWriteBackTook() throws {
+        let rig = try Rig.pictureInPicture()
+        rig.play()
+        rig.controller.audioEvent(.outputStopped)
+        rig.timers.advance(by: 0.5)
+        rig.settings.window = .active
+        // The write-back at the edge waits two seconds for the guest's storage.
+        let timers = rig.timers
+        rig.effects.onFlush = { timers.advance(by: 2) }
+        rig.controller.didEnterBackground()
+        #expect(!rig.controller.isThrottled)
+        rig.clearCalls()
+        // The sound stopped 2.5 s ago: its window has 0.5 s to run, and the
+        // throttle returns then, not 3 s after the edge's work was done.
+        rig.timers.advance(by: 0.4)
+        #expect(rig.calls.isEmpty)
+        rig.timers.advance(by: 0.2)
+        #expect(rig.calls == ["throttle(true)"])
+        #expect(rig.controller.isThrottled)
+        #expect(rig.timers.pending == 0)
+    }
+
     @Test func soundThatStartsInASilentWindowLiftsTheThrottleAndItsEndReturnsIt() throws {
         let rig = try Rig.pictureInPicture()
         rig.controller.didEnterBackground()

@@ -371,14 +371,21 @@ final class AudioActivityBridge {
 
     /// Reads the output's state and tells the policy what changed. The stream
     /// first and then the silence, so that a sound after a start is a sound
-    /// of a running stream.
+    /// of a running stream. A stream that started and stopped again before
+    /// the host looked is told as both: the stop alone, which the policy
+    /// ignores from a stream it never saw run, would lose the sound window
+    /// that follows every sound, and the host's own time of telling is the time
+    /// of the stop (the runtime's state has none).
     func sync() {
         guard let state = query() else { return }
         if state.stream != stream {
+            let wasRunning = stream == Int32(KERNARIUM_RUNTIME_AUDIO_EVENT_STARTED)
             stream = state.stream
             switch state.stream {
             case Int32(KERNARIUM_RUNTIME_AUDIO_EVENT_STARTED): tell(.outputStarted)
-            case Int32(KERNARIUM_RUNTIME_AUDIO_EVENT_STOPPED): tell(.outputStopped)
+            case Int32(KERNARIUM_RUNTIME_AUDIO_EVENT_STOPPED):
+                if !wasRunning { tell(.outputStarted) }
+                tell(.outputStopped)
             default: tell(.outputReleased)
             }
         }

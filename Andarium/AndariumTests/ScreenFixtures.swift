@@ -43,6 +43,19 @@ enum ScreenFixtures {
             cornersWindow: window.size, model: "iPhone19,4", nativeScale: 3, fold: fold)
     }
 
+    /// The cover with its camera over the safe area: a strip too narrow to hold it, so the safe area is the whole
+    /// width and the camera, which Android is told, is over the centred capsule's place.
+    static func coverUnderItsCamera() -> ScreenReading {
+        let window = CGRect(x: 0, y: 0, width: 466, height: 678)
+        let fold = FoldReading(
+            window: window, safeArea: CGRect(x: 0, y: 0, width: 466, height: 644), hinge: .closed,
+            occlusions: [CGRect(x: 399.67, y: 29.33, width: 37, height: 37)])
+        return ScreenReading(
+            device: .phone, window: window, safeArea: fold.sessionSafeArea, occlusions: fold.occlusions,
+            corners: ScreenReading.Corners(topLeft: 8, topRight: 59, bottomLeft: 8, bottomRight: 59),
+            cornersWindow: window.size, model: "iPhone19,4", nativeScale: 3, fold: fold)
+    }
+
     /// The inner display upright and flat.
     static func inner() -> ScreenReading {
         let window = CGRect(x: 0, y: 0, width: 951, height: 669)

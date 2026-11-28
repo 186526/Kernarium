@@ -44,13 +44,27 @@ struct AudioActivityBridgeTests {
         #expect(rig.told == [.outputStarted, .outputStopped, .outputReleased])
     }
 
-    @Test func aHintThatArrivedLateIsToldAsTheStateNotAsTheEventItWas() {
+    @Test func aStreamThatStartedAndStoppedBeforeTheFirstHintIsToldAsBoth() {
         let rig = Rig()
         // The stream started and stopped again before the main queue ran the
-        // first hint: the policy hears the stop, not a start it missed the end of.
+        // first hint: the policy hears the start it missed and the stop, for a
+        // stop alone from a stream it never saw run says nothing, and the
+        // sound's window after its end would be lost.
         rig.state = (Self.stopped, Self.sound)
         rig.bridge.sync()
-        #expect(rig.told == [.outputStopped])
+        #expect(rig.told == [.outputStarted, .outputStopped])
+        // Told once.
+        rig.bridge.sync()
+        #expect(rig.told == [.outputStarted, .outputStopped])
+    }
+
+    @Test func aStopOfAStreamThatTheHostSawRunIsToldAsTheStopAlone() {
+        let rig = Rig()
+        rig.state = (Self.started, Self.sound)
+        rig.bridge.sync()
+        rig.state = (Self.stopped, Self.sound)
+        rig.bridge.sync()
+        #expect(rig.told == [.outputStarted, .outputStopped])
     }
 
     @Test func silenceFollowsTheStreamSoASoundIsOfARunningStream() {

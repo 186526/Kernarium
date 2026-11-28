@@ -112,7 +112,11 @@ fold is placed around the hinge (`FoldPose.spreads`): flat, upright or turned,
 every screen is laid out as on an iPad of the same size and shape.
 
 - **Cover.** The guest is an iPhone's width beside the strip the camera keeps,
-  which holds the side keys as an always-open column and the statistics.
+  which holds the side keys as an always-open column and the statistics. Where
+  the guest takes the camera's column too (Whole screen, once Android has been
+  told the camera) the keys are the closed, expanding keys of an iPhone on the
+  display's own edge below the camera, and the statistics and notices hang from
+  the safe area's top: no column sits over Android's content.
 - **Inner display, upright.** The guest is one display across both halves, so
   moving the hinge never resizes Android, and the side keys stay on its edge.
   Bent, the statistics and notices hang from the trailing half and Andarium's
@@ -133,9 +137,14 @@ every screen is laid out as on an iPad of the same size and shape.
   Android has been told the camera. Standing, the guest is the upper half,
   which does not reach the bottom edge, and the choice changes nothing.
   Recovery, and a scene that does not fill its screen, defer nothing, so the
-  guest stays above the strip there. The side keys, the cover's column, the
-  statistics, the notices and the deck stay in the safe area
-  (`SessionPlan.controls`).
+  guest stays above the strip there. The closed side keys and the deck stay
+  in the safe area (`SessionPlan.controls`), and the statistics and the notices
+  hang from its top, below the housing under Whole screen
+  ([below](#the-screen-area)).
+  The cover's column is beside the guest, in the strip, and gives way to the
+  closed keys whenever the guest takes the strip (Android's answer, a fall
+  back, a change of the area, a fold); the session keeps whether the keys are
+  open through the change.
 - **Other screens.** Bent, Home is one page each side of the fold; flat it is
   Home as on an iPad, one scrolling list with Start at the foot of the screen.
   Flat, Welcome, the boot, the busy, low-space and end cards, and the cards
@@ -181,7 +190,16 @@ start, as Resolution's does.
   without. A display without a housing (an iPad, the folding phone's inner
   display) lists two choices, and its whole screen is Extend to bottom's area;
   an iPad window keeps the guest in its safe area and is told the window's
-  corners. It is the default.
+  corners. It is the default. While the guest has the whole display, in a
+  normal run (Android told, the bottom edge deferred), the session's statistics
+  capsule hangs centred below the housing, a fixed gap under its bottom edge,
+  and the notices below it follow it (`HudPlacement`, `WholeScreenLayout.hud`,
+  `SessionPlan.hud` on the cover). Every other state keeps the placement of its
+  pose, as does a window held sideways and a housing that is not over the safe
+  area (the cover's camera, in the strip beside it): the statistics and the
+  notices hang from the safe area's top, or from the half or the deck of a
+  folding display, and the cover's statistics are in its strip until Android is
+  told the camera. The side keys stay where they are.
 
 One value is stored for every display (`ScreenAreaPreference`,
 `andarium.screenArea`: `safeArea`, `bottom` or `whole`; `whole` by default), and
@@ -880,9 +898,11 @@ address space holds, so this is a fallback.
   the application has a client that speaks its protocol
   (`MediaPassthrough.clientVersions`, the versions of `MediaBridgeProtocol`):
   `LiveRuntime.makeMediaSource` makes the reader (a `MediaSource`) of such an
-  image, `MediaBridgeChannel`, and nothing exists on any other image or on a
-  boot without the adb key. The reader is `MediaBridgeClient` of
-  `AndariumCore`: it runs the image's `kernarium_media serve` over an
+  image, `MediaBridgeChannel`, and nothing of it exists on any other image or
+  on a boot without the adb key; the output's sound alone is heard on every
+  image, which a Picture in Picture window kept for a game needs. The reader
+  is `MediaBridgeClient` of `AndariumCore`: it runs the image's
+  `kernarium_media serve` over an
   interactive adb stream and treats the guest as hostile. The decoder
   (`MediaBridgeDecoder`) enforces every bound of the golden frames again
   (frame and payload lengths before any allocation, exact layouts, strict
@@ -1805,7 +1825,8 @@ is on. `AndariumCore/Adb` speaks the protocol.
   and, while VoiceOver runs, every few seconds. While VoiceOver runs and the
   screen reader is off, a card over Android says that VoiceOver cannot read
   Android's screen, that the screen reader can and how to come back (touch the
-  side keys, on the edge they are on: the keys report it as they move), and
+  side keys, on the edge they are on: the keys report their side as they move;
+  open, or in the cover's column or the deck, they name no edge), and
   asks; nothing turns the screen reader on but the person's own action, and
   turning it off, in Settings or in Android, ends the asking for the run.
   Turning it on says so with the way back, and so does the first read of a run

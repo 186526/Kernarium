@@ -456,7 +456,12 @@ struct BackgroundMediaMachine {
         case stopWindow
         case armMarker, disarmMarker, pauseRunClock, resumeRunClock
         case beginAssertion(AssertionKind), endAssertion(AssertionKind)
-        case armTimer(TimerKind, after: Double, token: Int), cancelTimer(TimerKind)
+        /// `deadline`, where there is one, is a time on the machine's clock the
+        /// timer is for, and it is kept whatever the effects before this one
+        /// took (a write-back that waits): the carrier arms it for what is left
+        /// of the time, not for `after` from when it carries this out.
+        case armTimer(TimerKind, after: Double, token: Int, deadline: Double? = nil)
+        case cancelTimer(TimerKind)
     }
 
     // MARK: State
@@ -729,11 +734,11 @@ struct BackgroundMediaMachine {
         out.append(.setAudio(mode))
     }
 
-    private mutating func armTimer(_ kind: TimerKind, after seconds: Double) {
+    private mutating func armTimer(_ kind: TimerKind, after seconds: Double, deadline: Double? = nil) {
         if armedTimers[kind] != nil { out.append(.cancelTimer(kind)) }
         timerToken += 1
         armedTimers[kind] = timerToken
-        out.append(.armTimer(kind, after: max(seconds, 0), token: timerToken))
+        out.append(.armTimer(kind, after: max(seconds, 0), token: timerToken, deadline: deadline))
     }
 
     private mutating func cancelTimer(_ kind: TimerKind) {
@@ -2402,6 +2407,9 @@ struct BackgroundMediaMachine {
             cancelTimer(.outputRecheck)
             return
         }
-        armTimer(.outputRecheck, after: max(next - now, 0) + Self.recheckSlack)
+        // The sound window ends at a time, whatever an edge's write-back takes
+        // before this is carried out.
+        armTimer(
+            .outputRecheck, after: max(next - now, 0) + Self.recheckSlack, deadline: max(next, now) + Self.recheckSlack)
     }
 }

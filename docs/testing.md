@@ -909,7 +909,12 @@ and a notice inside the safe area whatever the guest takes, the guest above the
 strip in Recovery and in a window, the guest kept and resized once where its
 shape changes and once when the choice changes during a run, Home's
 Resolution following the choice picked in its sheet, and the rotation
-rule. `TheRealDisplay` reads the iPhone Duo Simulator's own display in the pose
+rule, and the cover under Whole screen before and after Android has been told
+the camera (the keys' column, then the closed keys on the display's own edge,
+opened from it and moved along it, the edge the way back to VoiceOver names while
+they are closed and none while they are open, also after a fold that reverses),
+and the statistics read through each change of form (the strip, the keys on an
+edge, the deck). `TheRealDisplay` reads the iPhone Duo Simulator's own display in the pose
 a harness put it in (`TEST_RUNNER_ANDARIUM_FOLD_POSE`; a harness outside the
 repository poses the Simulator, which no Xcode control does) and checks nothing
 without it. The preview UI tests of the side keys read the same variable: the
@@ -940,6 +945,10 @@ estimate's stated error and the settled-reading rule; `EdgesLinkTests` each
 event of the exchange's state in each state, the classification of a reply, what
 Android is taken to hold, who may answer and the counter's wrap;
 `EdgesAreaRuleTests` the area and the notice for every combination;
+`HudPlacementTests` where the statistics capsule and the notices hang: a gap
+below the housing of every phone of the table, centred and clear of the
+corners; on the cover, whose camera is beside them; in a window held sideways;
+and in every other state, where the frame is the one they always had;
 `EdgesLinkSearchTests` a search of every order of the events (a fold or a
 turn, a scene need that changes between a shape and one it covers with its
 settle apart from the change, the runtime's looks at an exchange in flight (at
@@ -958,12 +967,15 @@ the notice follows the outcome, and that every order converges. Its reduced
 size runs with the suite; the full size is opt-in
 (`ANDARIUM_EDGES_SEARCH=full`, a minute optimised:
 `swift test -c release -Xswiftc -enable-testing`); `FoldLayoutTests`
-the cover's guest once its camera is told. `EdgesRuntimeTests` (hosted) run
+the cover's guest once its camera is told and the form of its keys in each
+state of the choice (the column beside the guest, the closed keys once it takes
+the column), and the closed and the open keys' places against the display's
+edges, the camera and the rounded corners. `EdgesRuntimeTests` (hosted) run
 `EdgesRuntime` over a guest shell that answers as the helper does: the first
-exchange and what the layout does at each point, a boot that was told the shape
-(its area from the first frame, a fold or a failed check before and after it,
-what is handed on for the next boot, a reading that comes during the kernel's
-start), `EdgesBootStartTests` what a start tells and when it tells none, how a
+exchange and what the layout does at each point (the statistics' place
+included), a boot that was told the shape (its area from the first frame, a
+fold or a failed check before and after it, what is handed on for the next
+boot, a reading that comes during the kernel's start), `EdgesBootStartTests` what a start tells and when it tells none, how a
 start at launch waits for the scene's first reading (`AndroidAppsModelTests` for
 the requests that arrive during the wait), the one follow-up, a restart
 during an exchange and a boot begun in the turn of another, a return to the
