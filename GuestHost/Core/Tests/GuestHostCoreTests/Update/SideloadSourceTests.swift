@@ -77,6 +77,15 @@ struct SideloadSourceTests {
 
     // MARK: The contract of a file that trails the build
 
+    /// The address every release's page and app file lie under: the tracked file's own, so that no test names the account.
+    private static let releases: String = {
+        guard let root = try? fileObject(), let apps = root["apps"] as? [[String: Any]],
+            let text = (apps.first?["versions"] as? [[String: Any]])?.first?["downloadURL"] as? String,
+            let end = text.range(of: "/releases/")
+        else { return "" }
+        return String(text[..<end.lowerBound])
+    }()
+
     /// A version label as numbers: "1.2" is [1, 2]. Nil for a label that is not.
     private static func numbers(_ label: String) -> [Int]? {
         let parts = label.split(separator: ".", omittingEmptySubsequences: false).map { Int($0) }
@@ -168,7 +177,7 @@ struct SideloadSourceTests {
             // A malformed entry (a build that is no string) still has the page its own tag names.
             let version = entry["version"] as? String ?? "0"
             let build = entry["buildVersion"].map { "\($0)" } ?? "0"
-            block[build] = ["notesURL": "https://github.com/imxieyi/Kernarium/releases/tag/andarium-\(version)"]
+            block[build] = ["notesURL": "\(releases)/releases/tag/andarium-\(version)"]
         }
         copy["kernariumUpdates"] = ["format": 1, "apps": [project.identifier: ["versions": block]]]
         return copy
@@ -178,7 +187,7 @@ struct SideloadSourceTests {
     private static func entry(version: String, build: Int, project: Project) -> [String: Any] {
         [
             "version": version, "buildVersion": String(build), "date": "2026-12-01",
-            "downloadURL": "https://github.com/imxieyi/Kernarium/releases/download/andarium-\(version)/Andarium-\(version)-\(build).ipa",
+            "downloadURL": "\(releases)/releases/download/andarium-\(version)/Andarium-\(version)-\(build).ipa",
             "size": 1_000_000, "minOSVersion": project.deploymentTarget,
         ]
     }
@@ -234,7 +243,7 @@ struct SideloadSourceTests {
         }
         let otherVersion = try problems { $0["version"] = "0.1" }
         #expect(otherVersion.contains { $0.contains("not \(project.version)") }, "\(otherVersion)")
-        let otherFile = try problems { $0["downloadURL"] = "https://github.com/imxieyi/Kernarium/releases/download/andarium-\(project.version)/Andarium.ipa" }
+        let otherFile = try problems { $0["downloadURL"] = "\(Self.releases)/releases/download/andarium-\(project.version)/Andarium.ipa" }
         #expect(otherFile.contains { $0.contains("downloadURL is not the app file") }, "\(otherFile)")
         let otherOS = try problems { $0["minOSVersion"] = "99.0" }
         #expect(otherOS.contains { $0.contains("needs another iOS") }, "\(otherOS)")
@@ -267,7 +276,7 @@ struct SideloadSourceTests {
         try refused({ $0["date"] = "28 November" }, "date is not ISO 8601")
         try refused({ $0["minOSVersion"] = "new" }, "minOSVersion is no iOS version")
         try refused({ $0["version"] = "one" }, "version is not a dotted number")
-        try refused({ $0["downloadURL"] = "http://github.com/imxieyi/Kernarium/releases/download/andarium-1.1/Andarium-1.1-16.ipa" }, "no https address")
+        try refused({ $0["downloadURL"] = Self.releases.replacingOccurrences(of: "https:", with: "http:") + "/releases/download/andarium-1.1/Andarium-1.1-16.ipa" }, "no https address")
         try refused({ $0.removeValue(forKey: "downloadURL") }, "no https address")
         // Oldest first is not newest first.
         let reversed = Self.problems(
