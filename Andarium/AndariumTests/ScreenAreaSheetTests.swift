@@ -193,7 +193,11 @@ struct ScreenAreaSheetTests {
             ("inner, bottom", FoldSessionHostingTests.Pose.uprightFlat.reading, nil, 0, .bottom, "Whole screen"),
             ("inner, safe", FoldSessionHostingTests.Pose.uprightFlat.reading, nil, 0, .safeArea, "Safe area"),
             ("island", nil, ScreenFixtures.island(), 1, .bottom, "Extend to bottom"),
+            ("island, default", nil, ScreenFixtures.island(), 1, ScreenAreaPreference.defaultArea, "Whole screen"),
+            ("island, default, no helper", nil, ScreenFixtures.island(), 0, ScreenAreaPreference.defaultArea, "Extend to bottom"),
+            ("cover, default", FoldSessionHostingTests.Pose.cover.reading, nil, 1, ScreenAreaPreference.defaultArea, "Whole screen"),
             ("iPad", nil, ScreenFixtures.pad(), 0, .bottom, "Whole screen"),
+            ("iPad, default", nil, ScreenFixtures.pad(), 0, ScreenAreaPreference.defaultArea, "Whole screen"),
         ]
         for (name, fold, screen, edges, area, choice) in cases {
             let model = model(fold: fold, screen: screen, displayEdges: edges)
@@ -255,8 +259,9 @@ struct ScreenAreaSheetTests {
             "no accessibility element is labelled Save: \(elements.map { "\(type(of: $0.node)) \($0.label)" })")
     }
 
-    /// A display with a housing lists three choices, each with its line; the one in force is ticked; the whole
-    /// screen is dimmed with its own line where the release carries no helper.
+    /// A display with a housing lists three choices, each with its line; the one in force is ticked (a never-stored
+    /// install: the whole screen with the helper, Extend to bottom without it); the whole screen is dimmed with
+    /// its own line where the release carries no helper.
     @Test func aDisplayWithAHousingListsThreeChoicesAndDimsTheWholeScreenWithoutTheHelper() async throws {
         for edges in [1, 0] {
             let model = model(fold: nil, screen: ScreenFixtures.island(), displayEdges: edges)
@@ -269,7 +274,9 @@ struct ScreenAreaSheetTests {
             let whole = try #require(Self.choice(elements, "Whole screen"), "\(labels)")
             #expect(safe.label == "Safe area, Android stays clear of the camera and the bar at the bottom.")
             #expect(extend.label == "Extend to bottom, Android\u{2019}s status bar stays below the camera.")
-            #expect(extend.traits.contains(.selected) && !safe.traits.contains(.selected) && !whole.traits.contains(.selected))
+            #expect(model.screenArea == ScreenAreaPreference.defaultArea)
+            #expect(!safe.traits.contains(.selected))
+            #expect(whole.traits.contains(.selected) == (edges >= 1) && extend.traits.contains(.selected) == (edges < 1))
             if edges >= 1 {
                 #expect(whole.label == "Whole screen, Android takes every edge and is told where the camera is.")
                 #expect(!whole.traits.contains(.notEnabled))
@@ -288,8 +295,11 @@ struct ScreenAreaSheetTests {
             ("iPad", FoldReading?.none, Optional(ScreenFixtures.pad())),
             ("inner", FoldSessionHostingTests.Pose.uprightFlat.reading, nil),
         ] {
-            for edges in [1, 0] {
+            // The default is the whole screen; a stored `bottom` is shown as the whole screen too.
+            for (edges, stored) in [(1, ScreenAreaPreference.defaultArea), (0, ScreenAreaPreference.defaultArea), (1, .bottom)] {
                 let model = model(fold: fold, screen: screen, displayEdges: edges)
+                #expect(model.screenArea == ScreenAreaPreference.defaultArea)
+                model.screenArea = stored
                 let sheet = try await SheetHost(model)
                 defer { sheet.end() }
                 let elements = try await sheet.settled()
@@ -299,8 +309,7 @@ struct ScreenAreaSheetTests {
                 let whole = try #require(Self.choice(elements, "Whole screen"), "\(name): \(labels)")
                 #expect(safe.label == "Safe area, Android stays clear of the bar at the bottom.")
                 #expect(whole.label == "Whole screen, Android reaches every edge of the screen.")
-                // The default is stored as `bottom`, which a display without a housing shows as the whole screen.
-                #expect(model.screenArea == .bottom && whole.traits.contains(.selected) && !whole.traits.contains(.notEnabled))
+                #expect(whole.traits.contains(.selected) && !whole.traits.contains(.notEnabled), "\(name), \(stored)")
             }
         }
     }
@@ -329,8 +338,10 @@ struct ScreenAreaSheetTests {
         #expect(pad.screenArea == .safeArea)
         padSheet.end()
 
-        // A display with a housing and the helper: the whole screen is stored as the whole screen.
+        // A display with a housing and the helper, Extend to bottom stored: the whole screen is stored as the whole
+        // screen.
         let island = model(fold: nil, screen: ScreenFixtures.island(), displayEdges: 1)
+        island.screenArea = .bottom
         let islandSheet = try await SheetHost(island)
         defer { islandSheet.end() }
         elements = try await islandSheet.settled()
@@ -347,7 +358,7 @@ struct ScreenAreaSheetTests {
     /// whole screen for the same stored value, and the pick is still a change, which Save keeps.
     @Test func aPickSurvivesTheDisplayChangingWhileTheSheetIsOpen() async throws {
         let model = model(fold: FoldSessionHostingTests.Pose.cover.reading, displayEdges: 1)
-        #expect(model.screenArea == .bottom)
+        model.screenArea = .bottom
         let sheet = try await SheetHost(model)
         defer { sheet.end() }
         var elements = try await sheet.settled()
@@ -371,7 +382,7 @@ struct ScreenAreaSheetTests {
     /// the same stored value, and tapping that row, then Save, changes nothing.
     @Test func aTapOnTheRowTickedForTheDisplayNowShownIsNoPick() async throws {
         let model = model(fold: FoldSessionHostingTests.Pose.cover.reading, displayEdges: 1)
-        #expect(model.screenArea == .bottom)
+        model.screenArea = .bottom
         let sheet = try await SheetHost(model)
         defer { sheet.end() }
         var elements = try await sheet.settled()
@@ -392,6 +403,7 @@ struct ScreenAreaSheetTests {
     /// rows were tapped between: the same sheet, unfolded, the safe area tapped and then the whole screen.
     @Test func aPickThatReturnsToTheTickTheDisplayShowedWhenPickingBeganSavesNothing() async throws {
         let model = model(fold: FoldSessionHostingTests.Pose.cover.reading, displayEdges: 1)
+        model.screenArea = .bottom
         let sheet = try await SheetHost(model)
         defer { sheet.end() }
         var elements = try await sheet.settled()

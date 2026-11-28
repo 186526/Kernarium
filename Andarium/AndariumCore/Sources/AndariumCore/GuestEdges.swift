@@ -95,10 +95,12 @@ public struct ScreenReading: Equatable, Sendable {
 
     /// What the display has to show of the choices of Home's "Screen area":
     /// an iPhone and the folding phone's cover have a housing; an iPad and the
-    /// folding phone's inner display have none. A Mac and a Vision Pro, which
-    /// are not offered the option, count as having none.
+    /// folding phone's inner display have none. A display that is not offered
+    /// the option (a Mac, a Vision Pro, an iPhone with a home button) counts as
+    /// having none, so that the whole screen, which needs a housing to tell,
+    /// never becomes the option in force there.
     public var areaDisplay: ScreenAreaDisplay {
-        device == .phone && !pose.isInner ? .withHousing : .withoutHousing
+        device == .phone && !pose.isInner && GuestEdges.isOffered(self) ? .withHousing : .withoutHousing
     }
 }
 
