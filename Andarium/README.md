@@ -1019,8 +1019,8 @@ address space holds, so this is a fallback.
   configuration is. The section is one heading over a group for each setting
   that has an explanation (120 Hz, AOT, then JIT's status), each a panel with
   its note beneath it where it has one, closer together than two sections are;
-  JIT's note, "JIT is experimental and currently slower than running without
-  it.", is there in every state of the status. The
+  JIT's note, that it is experimental, is there in every state of the status.
+  The
   heading is drawn when one of the groups is, and a group that is not offered
   leaves out its note too.
   Turned on, the next start of Android asks the runtime for the 120 Hz display
