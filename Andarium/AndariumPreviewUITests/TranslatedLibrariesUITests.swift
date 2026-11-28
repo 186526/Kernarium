@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import XCTest
 
-/// Home's AOT row in the Simulator preview: shown, below JIT's status and
-/// "120 Hz" in the Performance section, in a build that carries the translated-code
-/// framework (the preview plays one with `-screen home-aot`), absent from one
+/// Home's AOT row in the Simulator preview: shown, below "120 Hz" and above
+/// JIT's status and its note in the Performance section, in a build that carries
+/// the translated-code framework (the preview plays one with `-screen home-aot`), absent from one
 /// that does not (`home`), on by default, turned off and on again, and working
 /// the same while the next start runs on the JIT engine, which uses the
 /// translated code as gadgets do.
@@ -11,6 +11,7 @@ final class TranslatedLibrariesUITests: XCTestCase {
     private static let identifier = "home-aot-switch"
     private static let title = "AOT"
     private static let note = "Translated system libraries run faster. Turn off only to troubleshoot."
+    private static let jitNote = "JIT is experimental and currently slower than running without it."
 
     override func setUp() {
         continueAfterFailure = false
@@ -110,7 +111,7 @@ final class TranslatedLibrariesUITests: XCTestCase {
     }
 
     @MainActor
-    func testTheRowIsBelowJitAndTheHundredAndTwentyHertzRow() {
+    func testTheRowIsBelowTheHundredAndTwentyHertzRowAndAboveJit() {
         // A 12.9- or 13-inch iPad at its native size, its default, is not offered 120 Hz
         // (`AppModel.highRefreshOffered`); at 1.5 every Simulator's display is.
         let app = launch("home-aot", ["-displayScale", "1.5"])
@@ -118,10 +119,13 @@ final class TranslatedLibrariesUITests: XCTestCase {
         reveal(toggle, in: app)
         let refresh = app.switches["home-high-refresh-switch"].firstMatch
         let jit = app.descendants(matching: .any)["home-jit-status"].firstMatch
+        let jitNote = text(Self.jitNote, in: app)
         XCTAssertTrue(refresh.exists, "the 120 Hz row is missing")
-        XCTAssertTrue(jit.exists, "the JIT row is missing")
+        XCTAssertTrue(jit.waitForExistence(timeout: 10), "the JIT row is missing")
+        XCTAssertTrue(jitNote.exists, "the note under JIT is missing")
         XCTAssertLessThan(refresh.frame.maxY, toggle.frame.minY, "the AOT row is not below 120 Hz")
-        XCTAssertLessThan(jit.frame.maxY, refresh.frame.minY, "the JIT status is not above 120 Hz")
+        XCTAssertLessThan(toggle.frame.maxY, jit.frame.minY, "the JIT status is not below the AOT row")
+        XCTAssertLessThan(jit.frame.maxY, jitNote.frame.minY, "the note is not under the JIT status")
         // Each setting is its own group, with its note beneath the panel.
         let refreshNote = text("Smoother motion, more battery use.", in: app)
         let aotNote = text(Self.note, in: app)
@@ -129,9 +133,30 @@ final class TranslatedLibrariesUITests: XCTestCase {
         XCTAssertTrue(
             refresh.frame.maxY < refreshNote.frame.minY && refreshNote.frame.maxY < toggle.frame.minY,
             "the 120 Hz note is not between its switch and the AOT switch")
-        XCTAssertTrue(toggle.frame.maxY < aotNote.frame.minY, "the AOT note is not below its switch")
+        XCTAssertTrue(
+            toggle.frame.maxY < aotNote.frame.minY && aotNote.frame.maxY < jit.frame.minY,
+            "the AOT note is not between its switch and the JIT status")
         // One section: a single Performance heading above the three groups.
         XCTAssertEqual(app.staticTexts.matching(identifier: "Performance").count, 1)
+    }
+
+    /// The note under JIT is there in each of the states the status has, and
+    /// is not a control.
+    @MainActor
+    func testTheNoteUnderJitIsThereInEveryStateOfTheStatus() {
+        for screen in [
+            "home-jit-off", "home-jit-preparing", "home-jit-active", "home-jit-reopen", "home-jit-failed",
+            "home-jit-turn-on", "home-jit-waiting", "home-jit-timeout",
+        ] {
+            let app = launch(screen)
+            let note = text(Self.jitNote, in: app)
+            reveal(note, in: app)
+            let status = app.descendants(matching: .any)["home-jit-status"].firstMatch
+            XCTAssertTrue(status.exists, "\(screen): the status is missing")
+            XCTAssertLessThan(status.frame.maxY, note.frame.minY, "\(screen): the note is not under the status")
+            XCTAssertFalse(app.buttons[Self.jitNote].exists, "\(screen): the note is a button")
+            app.terminate()
+        }
     }
 
     @MainActor

@@ -1011,14 +1011,16 @@ address space holds, so this is a fallback.
   default and keeps nothing; `ANDARIUM_HEAT_LIMIT` (`1` or `0`) states it for
   the run ([Automation](#automation)).
   Home's Performance section has "120 Hz" (`HighRefreshPreference`, off by
-  default) below JIT's status, drawn only where the screen shows at least 100 frames a
+  default) as its first group, drawn only where the screen shows at least 100 frames a
   second (an iPhone Pro, an iPad Pro; a screen between 61 and 99 does not
   qualify), where the display size the next start would have can carry the 120
   Hz mode, and never on a Mac or Vision Pro; Settings has no row of it,
   because Home, which shows only while no guest runs, is where the guest's
   configuration is. The section is one heading over a group for each setting
-  that has an explanation (JIT's status, 120 Hz, AOT), each a panel with its
-  note beneath it where it has one, closer together than two sections are. The
+  that has an explanation (120 Hz, AOT, then JIT's status), each a panel with
+  its note beneath it where it has one, closer together than two sections are;
+  JIT's note, "JIT is experimental and currently slower than running without
+  it.", is there in every state of the status. The
   heading is drawn when one of the groups is, and a group that is not offered
   leaves out its note too.
   Turned on, the next start of Android asks the runtime for the 120 Hz display
@@ -1470,9 +1472,9 @@ address space holds, so this is a fallback.
   `home-background-no-bridge`, `home-background-mac`,
   `home-background-mac-picture`, `settings-background-pause`,
   `settings-background-media` and `settings-background-picture` show it.
-- **JIT.** A build on an iPhone or an iPad has a JIT status as the first group
-  of Home's Performance section, drawn only once a virtual machine exists and
-  never on the Simulator, a Mac or a Vision Pro; there is no switch
+- **JIT.** A build on an iPhone or an iPad has a JIT status as the last group
+  of Home's Performance section, below AOT, drawn only once a virtual machine
+  exists and never on the Simulator, a Mac or a Vision Pro; there is no switch
   (`JitStatus`, one value, with the row in `Shared/JitStatusRow.swift`). An iOS
   device gives the JIT its executable memory only through a debugger attached to
   the process ([`docs/architecture.md`](../docs/architecture.md#executable-code)):
@@ -1539,7 +1541,8 @@ address space holds, so this is a fallback.
   translated ahead of time
   ([`docs/architecture.md`](../docs/architecture.md#ahead-of-time-code)). A
   build that embeds `UmlArm64Aot.framework` (what Acknowledgements reads) has an
-  AOT group in Home's Performance section, below the JIT and 120 Hz groups: a
+  AOT group in Home's Performance section, below the 120 Hz group and above
+  JIT's: a
   switch, on by default and kept for the install
   (`TranslatedLibrariesPreference`), with the note beneath its panel; a fresh
   install and an update start on, and a harness launch starts on and keeps
