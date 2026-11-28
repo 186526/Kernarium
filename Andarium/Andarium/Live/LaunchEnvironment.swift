@@ -184,6 +184,27 @@ nonisolated enum CompassReadoutLaunch {
     }
 }
 
+#if ANDARIUM_BLUETOOTH && DEBUG
+/// A development build's console report of the run's Bluetooth
+/// (`ANDARIUM_BLUETOOTH_REPORT_SECONDS`): the period, in whole seconds from 5
+/// to 600, at which a normal run prints the report the bug report carries
+/// (`BluetoothReportConsole`); anything else is no setting. Only a build that
+/// has Bluetooth reads it, so a Release build neither names nor prints it. It
+/// changes nothing else, so a launch that states only it is still the
+/// person's own.
+nonisolated enum BluetoothReportLaunch {
+    static let environmentName = "ANDARIUM_BLUETOOTH_REPORT_SECONDS"
+    static let seconds = 5...600
+
+    static func stated(in environment: [String: String]) -> Duration? {
+        guard let text = environment[environmentName], let value = Int(text), seconds.contains(value) else {
+            return nil
+        }
+        return .seconds(value)
+    }
+}
+#endif
+
 extension AppEntry {
     /// Whether the launch is the person's own, which announces the release
     /// notes (`announceWhatsNew`). A launch that states any setting, the JIT

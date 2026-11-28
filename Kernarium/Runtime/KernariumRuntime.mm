@@ -669,6 +669,9 @@ std::uint64_t wiredBytes() noexcept
     vm_address_t address = 0;
     natural_t depth = 0;
     for (;;) {
+        /* A region that merged with the one before it since the last lookup
+         * starts behind the cursor, and its first part is counted already. */
+        const vm_address_t cursor = address;
         vm_size_t size = 0;
         vm_region_submap_info_data_64_t information {};
         mach_msg_type_number_t count = VM_REGION_SUBMAP_INFO_COUNT_64;
@@ -684,9 +687,13 @@ std::uint64_t wiredBytes() noexcept
             ++depth;
             continue;
         }
-        if (information.user_wired_count != 0)
-            wired += static_cast<std::uint64_t>(information.pages_resident) *
-                vm_page_size;
+        if (information.user_wired_count != 0) {
+            const std::uint64_t repeated =
+                address < cursor ? (cursor - address) / vm_page_size : 0;
+            wired += (information.pages_resident > repeated
+                    ? information.pages_resident - repeated
+                    : 0) * vm_page_size;
+        }
         address += size;
     }
     return wired;
