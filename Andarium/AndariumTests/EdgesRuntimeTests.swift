@@ -164,6 +164,70 @@ struct EdgesRuntimeTests {
         #expect(guest.requests.count == 1, "the guest's growth asks for nothing more")
     }
 
+    @Test func theStatisticsHangBelowTheIslandOnlyOnceAndroidHasAnsweredAndOnlyUnderTheWholeScreen() async throws {
+        let guest = FakeShell()
+        let model = model(screen: ScreenFixtures.island())
+        let runtime = runtime(for: model, guest: guest)
+        #expect(model.hudLift == 0, "the capsule keeps its place until the guest has the whole screen")
+        runtime.begin()
+        runtime.androidIsUp()
+        #expect(await until { model.guestArea != nil })
+        // The island of an iPhone 18 Pro ends 50.67 points down: the capsule's top is 8 below it, the safe area's
+        // top edge 62 and the capsule's ordinary margin 24 above that.
+        #expect(abs(model.hudLift - (62 + 24 - (152.0 / 3 + 8))) < 0.001)
+        #expect(StatsPlacement.capsuleTop(lift: model.hudLift) < 0, "above the safe area's top edge, below the island")
+        #expect(StatsPlacement.noticeTop(statsShowing: true, lift: model.hudLift) > 0)
+        // Not in Recovery: the bottom edge is not deferred there, so the guest does not have the whole screen.
+        model.sessionDefersBottomEdge = false
+        #expect(model.hudLift == 0)
+        model.sessionDefersBottomEdge = true
+        #expect(await until { model.hudLift > 0 }, "the capsule hangs below the island again once Android holds the shape")
+        // Nor under another option, nor in a window of the screen.
+        model.screenArea = .bottom
+        #expect(model.hudLift == 0)
+        model.screenArea = .whole
+        #expect(await until { model.hudLift > 0 })
+        var window = ScreenFixtures.island()
+        window.fillsScreen = false
+        model.screen = window
+        #expect(model.hudLift == 0)
+        model.screen = ScreenFixtures.island()
+        #expect(await until { model.hudLift > 0 })
+    }
+
+    @Test func onTheCoverBesideItsStripTheStatisticsKeepTheirMarginAndTheModelLiftsNothing() async throws {
+        let guest = FakeShell()
+        let model = model(screen: ScreenFixtures.cover())
+        let runtime = runtime(for: model, guest: guest)
+        runtime.begin()
+        runtime.androidIsUp()
+        #expect(await until { model.edgesLink.outcome == .told && model.guestAreaKind == .whole })
+        #expect(model.hudLift == 0, "the plan's frame already holds the capsule")
+        let plan = try #require(model.sessionPlan)
+        #expect(plan.hud == plan.controls, "the camera is in the strip beside the safe area")
+    }
+
+    /// The plan's frame is the one that hangs the capsule below the camera, and the model adds nothing to it: a lift
+    /// as well would put the capsule and the notices below the camera twice.
+    @Test func aCameraOverTheCoversSafeAreaHasThePlanHangTheStatisticsBelowItAndTheModelLiftNothing() async throws {
+        let guest = FakeShell()
+        let model = model(screen: ScreenFixtures.coverUnderItsCamera())
+        let runtime = runtime(for: model, guest: guest)
+        #expect(model.hudLift == 0 && model.sessionPlan?.hud == model.sessionPlan?.controls, "before Android answers")
+        runtime.begin()
+        runtime.androidIsUp()
+        #expect(await until { model.edgesLink.outcome == .told && model.guestAreaKind == .whole })
+        let plan = try #require(model.sessionPlan)
+        #expect(plan.guest == CGRect(x: 0, y: 0, width: 466, height: 678), "the guest has the whole cover")
+        #expect(plan.hud.minY > plan.controls.minY, "the hanging frame is the plan's: below the camera")
+        // The camera Android is told is the reported one grown by a point: it ends at 29.33 + 37 + 1.
+        #expect(abs(plan.hud.minY + HudPlacement.capsuleTop - (29.33 + 37 + 1 + HudPlacement.housingGap)) < 0.001)
+        #expect(plan.hud.maxY == plan.controls.maxY)
+        #expect(model.hudLift == 0, "and the model's lift is not added to it")
+        #expect(StatsPlacement.capsuleTop(lift: model.hudLift) == StatsPlacement.top)
+        #expect(StatsPlacement.noticeTop(statsShowing: true, lift: model.hudLift) == StatsPlacement.noticeTop(statsShowing: true))
+    }
+
     @Test func extendToBottomTakesTheBottomOnlyOnceTheFirstExchangeHasEnded() async throws {
         let guest = FakeShell()
         let gate = Gate()

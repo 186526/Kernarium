@@ -98,7 +98,7 @@ struct SessionView: View {
                 if model.session.showStats {
                     StatsPill(readout: model.session.readout, memoryMiB: guestModel.memoryMiB, recovery: mode == .recovery)
                         .transition(.move(edge: .top).combined(with: .opacity))
-                        .padding(.top, StatsPlacement.top)
+                        .padding(.top, StatsPlacement.capsuleTop(lift: model.hudLift))
                         .allowsHitTesting(false)
                 }
             }

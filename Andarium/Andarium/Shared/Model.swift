@@ -465,6 +465,17 @@ final class AppModel {
         }
     }
 
+    /// How far above its ordinary place (the safe area's top edge and the margin) the
+    /// statistics capsule and the notices below it hang in a session that is not on a
+    /// folding display: while the guest has the whole screen, they hang below the sensor
+    /// housing Android was told (`HudPlacement`, `WholeScreenLayout.hud`); 0 otherwise. A
+    /// folding display's plan places them itself (`SessionPlan.hud`).
+    var hudLift: CGFloat {
+        guard sessionPlan == nil, guestAreaKind == .whole, let screen, screen.fillsScreen,
+              let layout = needForArea?.layout else { return 0 }
+        return layout.hudLift
+    }
+
     /// The session says that Android was not told what the guest takes, in the words
     /// of the option in force, unless the person dismissed it.
     var edgesNoticeKind: EdgesNotice.Kind? {

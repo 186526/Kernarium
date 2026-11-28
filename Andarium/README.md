@@ -137,8 +137,10 @@ every screen is laid out as on an iPad of the same size and shape.
   Android has been told the camera. Standing, the guest is the upper half,
   which does not reach the bottom edge, and the choice changes nothing.
   Recovery, and a scene that does not fill its screen, defer nothing, so the
-  guest stays above the strip there. The closed side keys, the deck, the
-  statistics and the notices stay in the safe area (`SessionPlan.controls`).
+  guest stays above the strip there. The closed side keys and the deck stay
+  in the safe area (`SessionPlan.controls`), and the statistics and the notices
+  hang from its top, below the housing under Whole screen
+  ([below](#the-screen-area)).
   The cover's column is beside the guest, in the strip, and gives way to the
   closed keys whenever the guest takes the strip (Android's answer, a fall
   back, a change of the area, a fold); the session keeps whether the keys are
@@ -188,7 +190,16 @@ start, as Resolution's does.
   without. A display without a housing (an iPad, the folding phone's inner
   display) lists two choices, and its whole screen is Extend to bottom's area;
   an iPad window keeps the guest in its safe area and is told the window's
-  corners. It is the default.
+  corners. It is the default. While the guest has the whole display, in a
+  normal run (Android told, the bottom edge deferred), the session's statistics
+  capsule hangs centred below the housing, a fixed gap under its bottom edge,
+  and the notices below it follow it (`HudPlacement`, `WholeScreenLayout.hud`,
+  `SessionPlan.hud` on the cover). Every other state keeps the placement of its
+  pose, as does a window held sideways and a housing that is not over the safe
+  area (the cover's camera, in the strip beside it): the statistics and the
+  notices hang from the safe area's top, or from the half or the deck of a
+  folding display, and the cover's statistics are in its strip until Android is
+  told the camera. The side keys stay where they are.
 
 One value is stored for every display (`ScreenAreaPreference`,
 `andarium.screenArea`: `safeArea`, `bottom` or `whole`; `whole` by default), and
