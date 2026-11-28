@@ -548,7 +548,7 @@ struct WhatsNewTests {
         #expect(answers == [true, false])
     }
 
-    private final class Heard: @unchecked Sendable { var count = 0 }
+    private nonisolated final class Heard: @unchecked Sendable { var count = 0 }
 
     /// The scene reads the screen at its first layout, after the launch has decided the ribbon. Until then
     /// the notes leave Screen area out, as Home leaves its row out; the launch's offer and record do not wait
