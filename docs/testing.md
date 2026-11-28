@@ -696,7 +696,9 @@ default and the person's choice, working the same while the next start runs on
 JIT, and what a start states to the runtime; `TranslatedLibrariesTests`
 (`AndariumCoreTests`) the preference, the start decision and the start record
 the bug report carries, with its engine line and the earlier layout it still
-reads. `LaunchEnvironmentTests` holds `ANDARIUM_AOT`, the harness setting that
+reads. `HomePerformanceTests` pin the order of Home's Performance section
+(120 Hz, AOT, JIT) and JIT's note beneath the status in each of its states.
+`LaunchEnvironmentTests` holds `ANDARIUM_AOT`, the harness setting that
 states the row for a run.
 `BackgroundSectionTests` and `BackgroundSectionUITests` (of
 `AndariumPreviewUITests`) check Home's Background section: one row, "When you

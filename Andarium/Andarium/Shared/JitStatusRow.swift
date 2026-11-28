@@ -2,11 +2,12 @@
 
 import SwiftUI
 
-// Home's JIT status, the row of the Performance section where the JIT switch
-// was. This file is self-contained: it needs only HomeGroup, RowDivider and
-// InfoSheet.projectURL, and the words in the `JIT` table. `JitStatus.State`
-// maps to one `JitStatusLook` (`JitStatus.look`); the control that calls
-// StikDebug is a second row of the group, beside the look and not part of it.
+// Home's JIT status, the last group of the Performance section, with the note
+// beneath it. This file is self-contained: it needs only HomeGroup,
+// RowDivider, SectionNote and InfoSheet.projectURL, and the words in the `JIT`
+// table. `JitStatus.State` maps to one `JitStatusLook` (`JitStatus.look`); the
+// control that calls StikDebug is a second row of the group, beside the look
+// and not part of it.
 
 /// One state of Home's JIT status: everything the row draws.
 struct JitStatusLook: Equatable, Sendable {
@@ -96,6 +97,11 @@ extension JitStatusLook {
             localized: "StikDebug did not respond. Try again.", table: "JIT",
             comment: "Under JIT is off on Home, after Turn on JIT got no answer from StikDebug in time or StikDebug could not be opened. StikDebug is another project's name and stays as it is."),
         opensGuide: true)
+
+    /// The note beneath the status, in every state of it.
+    static let experimentalNote = String(
+        localized: "JIT is experimental and currently slower than running without it.", table: "JIT",
+        comment: "The note beneath the JIT status on Home, in the footer style, shown in every state of the status: JIT is experimental and, for now, slower than running without it. JIT is a name and stays as it is.")
 
     /// The control under the status where Home offers the call.
     static let turnOn = String(
@@ -231,8 +237,18 @@ struct JitTurnOnRow: View {
     }
 }
 
-/// The JIT group of Home's Performance section: the row in its own panel,
-/// with nothing beneath it but the control where Home offers one (`turnOn`).
+/// The note beneath the JIT group: that JIT is experimental and slower than
+/// running without it. Drawn in every state of the status, as a loose line
+/// that VoiceOver reads right after the group.
+struct JitExperimentalNote: View {
+    var body: some View {
+        SectionNote(JitStatusLook.experimentalNote)
+    }
+}
+
+/// The JIT group of Home's Performance section, its last: the row in its own
+/// panel with the control where Home offers one (`turnOn`), and the note
+/// beneath the panel (`JitExperimentalNote`).
 struct JitStatusGroup: View {
     let look: JitStatusLook
     /// What "Turn on JIT" does; nil where Home offers no control.
@@ -245,6 +261,6 @@ struct JitStatusGroup: View {
                 RowDivider()
                 JitTurnOnRow(action: turnOn)
             }
-        } footer: { EmptyView() }
+        } footer: { JitExperimentalNote() }
     }
 }

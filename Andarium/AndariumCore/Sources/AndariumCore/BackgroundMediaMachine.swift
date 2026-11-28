@@ -498,6 +498,10 @@ struct BackgroundMediaMachine {
     private(set) var callInProgress = false
     /// What was owed to the media and not paid (`Ledger`).
     private(set) var ledger = Ledger()
+    /// Whether the guest's vCPUs run at the system's background priority: what
+    /// the runtime was last told. A guest that runs unseen is throttled only
+    /// while no sound reaches the output (`syncThrottle`).
+    private(set) var throttled = false
 
     private var env = Environment()
     private var now = 0.0
@@ -710,6 +714,7 @@ struct BackgroundMediaMachine {
         }
         endAKeepWhileACallStands()
         payLedger()
+        syncThrottle()
         media.held = heldPackage
         let effects = out
         out = []
@@ -776,9 +781,34 @@ struct BackgroundMediaMachine {
         out.append(.setMicClosed(false))
     }
 
+    /// What a guest that runs unseen runs under: its page cache trimmed and,
+    /// while no sound reaches the output, its vCPUs at background priority.
     private mutating func applyMeasures() {
         out.append(.setTrim(true))
-        out.append(.setThrottle(true))
+        setThrottle(!soundPlays)
+    }
+
+    /// Whether the guest's sound reaches the output, on the output's own
+    /// reckoning: a stream that runs or stopped within `OutputState.stopWindow`
+    /// (Android's output standby, so a gap between two tracks is no gap), and
+    /// that has not played 60 s of digital silence.
+    private var soundPlays: Bool { media.output.isSounding(at: now) }
+
+    private mutating func setThrottle(_ on: Bool) {
+        guard throttled != on else { return }
+        throttled = on
+        out.append(.setThrottle(on))
+    }
+
+    /// A guest that runs unseen is throttled while it plays nothing, and runs
+    /// at full speed while sound reaches the output: the sound path has about
+    /// 20 ms of slack, which a throttled vCPU does not keep. Looked at after
+    /// every input, and at the end of the sound window by the recheck timer.
+    private mutating func syncThrottle() {
+        switch run {
+        case .backgroundMedia, .backgroundKept(.window, _): setThrottle(!soundPlays)
+        default: break
+        }
     }
 
     /// The guest is quiesced: nothing plays, and no Pause is waited for.
@@ -826,7 +856,8 @@ struct BackgroundMediaMachine {
     }
 
     private mutating func removeMeasures() {
-        out.append(.setThrottle(false))
+        cancelTimer(.outputRecheck)
+        setThrottle(false)
         out.append(.setTrim(false))
     }
 
@@ -982,6 +1013,8 @@ struct BackgroundMediaMachine {
         resetMedia()
         personPaused = nil
         ledger.discharge()
+        // The new kernel's vCPUs have no policy, whatever the old one's had.
+        throttled = false
         switch run {
         case .foreground(.resuming, .none):
             resumeFloor = resumeGeneration
@@ -1002,7 +1035,9 @@ struct BackgroundMediaMachine {
             setClockPaused(false)
             switch kept {
             case .awaitingWindow: break
-            case .window: applyMeasures()
+            case .window:
+                cancelTimer(.outputRecheck)
+                applyMeasures()
             }
             if microphoneClosed { out.append(.setMicClosed(true)) }
             run = .backgroundKept(kept, resuming: 0)
@@ -1171,6 +1206,7 @@ struct BackgroundMediaMachine {
             out.append(.releaseGPU)
             applyMeasures()
             run = .backgroundKept(.window, resuming: resuming)
+            syncRecheckTimer()
         }
     }
 
@@ -1182,6 +1218,7 @@ struct BackgroundMediaMachine {
         out.append(.releaseGPU)
         applyMeasures()
         run = .backgroundKept(.window, resuming: resuming)
+        syncRecheckTimer()
     }
 
     /// iOS would not show the window.
@@ -1617,6 +1654,9 @@ struct BackgroundMediaMachine {
         case .outputStopped, .outputReleased, .silence, .sound: break
         }
         syncBackgroundMedia()
+        // A window's guest is looked at again when the sound window of a
+        // stream that stopped ends, as a guest kept for its media is.
+        if case .backgroundKept(.window, _) = run { syncRecheckTimer() }
     }
 
     // MARK: A command from the lock screen
@@ -2333,18 +2373,32 @@ struct BackgroundMediaMachine {
             run = .backgroundMedia(grace: .inGrace(lossAt: now, duration: duration), resuming: resuming)
             armTimer(.grace, after: duration)
         case .inGrace(let lossAt, let current):
-            guard current != duration else { return }
-            run = .backgroundMedia(grace: .inGrace(lossAt: lossAt, duration: duration), resuming: resuming)
-            armTimer(.grace, after: lossAt + duration - now)
+            if current != duration {
+                run = .backgroundMedia(grace: .inGrace(lossAt: lossAt, duration: duration), resuming: resuming)
+                armTimer(.grace, after: lossAt + duration - now)
+            }
         }
+        syncRecheckTimer()
     }
 
     /// Looks again when the verdict next changes by itself: the sound window
     /// of a stopped stream ends, or the reading of the session stops being
-    /// current (the guest told nothing more).
+    /// current (the guest told nothing more). A guest in its grace or kept for
+    /// its window has no verdict to change, but its vCPUs return to background
+    /// priority when the sound window ends.
     private mutating func syncRecheckTimer() {
-        guard case .backgroundMedia(.keeping, _) = run,
-              let next = [media.output.soundWindowExpiresAt(at: now), media.readingExpiresAt].compactMap({ $0 }).min() else {
+        let next: Double?
+        switch run {
+        case .backgroundMedia(.keeping, _):
+            next = [media.output.soundWindowExpiresAt(at: now), media.readingExpiresAt].compactMap({ $0 }).min()
+        case .backgroundMedia(.inGrace, _), .backgroundKept(.window, _):
+            // Nothing but the throttle waits on the sound window of a guest
+            // that is in its grace, or kept for its window.
+            next = media.output.soundWindowExpiresAt(at: now)
+        default:
+            next = nil
+        }
+        guard let next else {
             cancelTimer(.outputRecheck)
             return
         }

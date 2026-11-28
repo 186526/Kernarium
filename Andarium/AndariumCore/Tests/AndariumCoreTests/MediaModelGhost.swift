@@ -167,6 +167,20 @@ struct Ghost {
         return outputRunning || now - windowFrom <= Self.soundWindow
     }
 
+    /// Whether a stream that stopped is still inside its sound window at
+    /// `now`, with the output not silent.
+    func windowPending(at now: Double) -> Bool {
+        live && !silent && !outputRunning && now - windowFrom <= Self.soundWindow
+    }
+
+    /// Whether sound reaches the output at `now`, whichever session plays or
+    /// none: a stream that runs, or stopped within the sound window, and the
+    /// output not silent. What the vCPUs' priority follows.
+    func heard(at now: Double) -> Bool {
+        guard live, !silent else { return false }
+        return outputRunning || now - windowFrom <= Self.soundWindow
+    }
+
     /// Whether the guest told its session within the reading's lifetime.
     func readingStands(at now: Double) -> Bool {
         guard let readAt else { return false }

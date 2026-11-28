@@ -1381,9 +1381,9 @@ std::vector<std::vector<std::string>> history_rows(const std::string &slot)
 
 /* A row's figures from the span on: span frames gap thermal pressure
  * compressed internal reliefs shed renewals largest cpu vcpu perf mhz
- * energy. */
+ * energy underruns. */
 constexpr std::size_t span_word = 11;
-constexpr std::size_t row_words = span_word + 16;
+constexpr std::size_t row_words = span_word + 17;
 
 std::vector<std::string> run_words(const std::vector<std::string> &row)
 {
@@ -1413,7 +1413,7 @@ void test_memory_terms()
 		has(first, "\nhistory seconds footprint available guest gpu "
 			"graphics cache heaps malloc other span frames gap thermal "
 			"pressure compressed internal reliefs shed renewals largest "
-			"cpu vcpu perf mhz energy\n") &&
+			"cpu vcpu perf mhz energy underruns\n") &&
 		count_of(first, "\nh ") == 1,
 		"the first checkpoint has no terms: " + first);
 	/* Enough checkpoints to fill both histories, which then stay at their
@@ -1537,7 +1537,8 @@ uml::runtime::RunFigures stepped_figures(bool) noexcept
 		uml::runtime::RunFigures::host | uml::runtime::RunFigures::cache |
 		uml::runtime::RunFigures::largest | uml::runtime::RunFigures::cpu |
 		uml::runtime::RunFigures::carriers | uml::runtime::RunFigures::usage |
-		uml::runtime::RunFigures::cycle_count;
+		uml::runtime::RunFigures::cycle_count | uml::runtime::RunFigures::audio;
+	figures.audio_underruns = 3 * step;
 	figures.flushes = 1000 + 10 * step;
 	figures.longest_gap_ns = (step == spike_step ? 900 : 20) * 1'000'000ULL;
 	figures.thermal = static_cast<std::uint8_t>(step % 4);
@@ -1580,7 +1581,8 @@ void test_run_figures_in_a_row()
 	uml::runtime::set_run_figures_reader(&scripted_figures);
 	F first;
 	first.sources = F::frames | F::host | F::cache | F::largest | F::cpu |
-		F::carriers | F::usage | F::cycle_count;
+		F::carriers | F::usage | F::cycle_count | F::audio;
+	first.audio_underruns = 5;
 	first.flushes = 1000;
 	first.thermal = 1;
 	first.pressure = 0;
@@ -1612,7 +1614,7 @@ void test_run_figures_in_a_row()
 	require(rows.size() == 1, "the begin wrote no row");
 	require((run_words(rows[0]) == std::vector<std::string>{"-", "-", "1",
 			"0", "12", "5000", "-", "-", "-", "150", "-", "-", "-", "-",
-			"-"}),
+			"-", "-"}),
 		"the first row of a session has no interval to speak of");
 
 	/* The next checkpoint: 120 more frames, the longest gap 45 ms, a state a
@@ -1631,6 +1633,7 @@ void test_run_figures_in_a_row()
 	second.performance_ns = 10'400'000'000ULL;
 	second.cycles = 47'700'000'000ULL;
 	second.energy_nj = 31'800'000'000ULL;
+	second.audio_underruns = 12;
 	script_set(second);
 	std::this_thread::sleep_for(std::chrono::milliseconds{20});
 	uml::runtime::checkpoint_session_memory();
@@ -1645,7 +1648,7 @@ void test_run_figures_in_a_row()
 	 * CPU time is 3000 MHz, and 11.8 J. */
 	require((run_words(row) == std::vector<std::string>{"120", "45", "2",
 			"1", "12", "5000", "1", "2", "3", "158", "5900", "5000", "74",
-			"3000", "11800"}),
+			"3000", "11800", "7"}),
 		"a row did not say what the run did in its interval");
 
 	/* A source that has nothing to say is "-": here the host's state, the
@@ -1662,7 +1665,7 @@ void test_run_figures_in_a_row()
 	require(rows.size() == 3 &&
 		(run_words(rows[2]) == std::vector<std::string>{"60", "16", "-",
 			"-", "12", "5000", "-", "-", "-", "-", "2000", "1000", "-",
-			"-", "-"}),
+			"-", "-", "-"}),
 		"absent sources were not left out of a row");
 
 	/* A counter that fell, as the carriers' time does when one ends, counts
@@ -1734,7 +1737,8 @@ void test_older_rows_sum_their_window()
 		const auto run = run_words(rows[n]);
 		require(run[0] == "10" && run[1] == "20" && run[10] == "100" &&
 			run[11] == "80" && run[12] == "60" && run[13] == "3000" &&
-			run[14] == "200", "a recent row is not one interval");
+			run[14] == "200" && run[15] == "3",
+			"a recent row is not one interval");
 	}
 	/* The older rows are the checkpoints at multiples of the stride that
 	 * have left the recent history, newest last. */
@@ -1764,7 +1768,8 @@ void test_older_rows_sum_their_window()
 			run[10] == std::to_string(100 * memory_history_older_stride) &&
 			run[11] == std::to_string(80 * memory_history_older_stride) &&
 			run[12] == "60" && run[13] == "3000" &&
-			run[14] == std::to_string(200 * memory_history_older_stride),
+			run[14] == std::to_string(200 * memory_history_older_stride) &&
+			run[15] == std::to_string(3 * memory_history_older_stride),
 			"an older row did not sum its window: " + std::to_string(n) +
 			" " + slot);
 	}
@@ -1795,7 +1800,7 @@ uml::runtime::RunFigures huge_figures(bool) noexcept
 	const std::lock_guard guard{script.lock};
 	const std::uint64_t huge = std::uint64_t{1} << 60;
 	uml::runtime::RunFigures figures;
-	figures.sources = 0xff;
+	figures.sources = 0x1ff;
 	figures.flushes = huge / 1000 * (script.step + 1);
 	figures.longest_gap_ns = huge;
 	figures.thermal = 3;
@@ -1809,6 +1814,7 @@ uml::runtime::RunFigures huge_figures(bool) noexcept
 	figures.performance_ns = figures.cpu_ns;
 	figures.cycles = figures.cpu_ns;
 	figures.energy_nj = figures.cpu_ns;
+	figures.audio_underruns = figures.cpu_ns;
 	return figures;
 }
 
