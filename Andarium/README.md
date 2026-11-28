@@ -762,8 +762,10 @@ address space holds, so this is a fallback.
   except in the media mode (`BackgroundMode.media`) and in Picture in Picture
   (below): while an Android app plays
   local media and its sound reaches the host's output (`MediaRule`), the guest
-  keeps running with its screen off (the power key, the GPU held, the vCPUs
-  throttled, the page cache trimmed), its storage is
+  keeps running with its screen off (the power key, the GPU held, the page
+  cache trimmed, and the vCPUs at the system's background priority while no
+  sound reaches the output: the sound path has about 20 ms of slack), its
+  storage is
   written back every minute and at a memory warning, and iOS shows the Now
   Playing card and the remote commands (`NowPlayingCenter`) that reach Android's
   session through the media channel (`MediaChannel`); a command is for the card
@@ -820,8 +822,12 @@ address space holds, so this is a fallback.
   the edge and waits 3 s for iOS to show a floating window of Android's display
   (`GuestPictureInPicture`, in `GuestHost`; its playback session does not mix
   with other audio, so Now Playing works); once it shows, iOS keeps the GPU and
-  the process, the guest runs throttled with its page cache trimmed and Android's
-  screen on. Closing the window, a window that does not show, a call, a route
+  the process, the guest runs with its page cache trimmed and Android's
+  screen on, at background priority while it plays nothing and at full speed
+  while sound reaches the output. The priority follows the output's sound
+  window (a stream that runs, or stopped less than 3 s ago, and is not
+  digitally silent): it lifts when sound starts and returns 3 s after it
+  stops, so a gap between two tracks changes nothing. Closing the window, a window that does not show, a call, a route
   lost that nothing could end, a pause for space and the return end it. In
   both running modes the microphone stays closed in the
   background, a call pauses the guest, and the Now Playing passthrough stays;
