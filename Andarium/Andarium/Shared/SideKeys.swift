@@ -169,9 +169,14 @@ struct SideKeysOverlay: View {
                 // guest, which closes the keys.
                 RadialGradient(
                     colors: [.black.opacity(0.5), .black.opacity(0.16), .black.opacity(0)],
-                    center: UnitPoint(x: edgeX / max(size.width, 1), y: openY / max(size.height, 1)),
-                    startRadius: 20, endRadius: 300
+                    center: .center, startRadius: 20, endRadius: 300
                 )
+                // Its own square, not the frame the keys keep to: where that
+                // frame ends inside the guest (the cover's safe area beside the
+                // camera's column) the shade goes on over the guest rather than
+                // stopping at a visible edge.
+                .frame(width: 600, height: 600)
+                .position(x: edgeX, y: openY)
                 .allowsHitTesting(false)
                 .transition(.opacity)
 
