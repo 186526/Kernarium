@@ -272,6 +272,9 @@ struct PreferenceKeeperTests {
                 model.screenArea = area
                 try await written(by: keeper)
                 #expect(ScreenAreaPreference(defaults: defaults).area == area)
+                // The value itself is stored: a missing key reads as the default, the whole screen, so a keeper that
+                // removed the key would pass the reads of this loop when the pick is the default.
+                #expect(defaults.string(forKey: ScreenAreaPreference.key) == area.rawValue)
                 // A new session starts as the person left it.
                 let next = ScreenAreaPreference(defaults: defaults).launch(automated: false)
                 #expect(next.area == area && next.keepsChanges)
