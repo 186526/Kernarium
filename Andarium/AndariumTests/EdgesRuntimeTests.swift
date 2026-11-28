@@ -178,6 +178,67 @@ struct EdgesRuntimeTests {
         #expect(model.guestArea == nil && !model.edgesNoticeShowing)
     }
 
+    // MARK: A display that is not offered the Screen area
+
+    /// What a person or Android can observe of a run: the option in force, how much the guest takes, what the
+    /// exchange came to, the notice, the guest's rectangle, the size Home states, and what Android was sent.
+    private struct Observed: Equatable {
+        var inForce: ScreenArea
+        var kind: EdgesAreaRule.Area
+        var outcome: EdgesLink.Outcome
+        var notice: EdgesNotice.Kind?
+        var guestArea: CGRect?
+        var statedGuestSize: CGSize?
+        var sent: [EdgesPayload]
+    }
+
+    /// A run on `screen` that stores `stored`, up to the first answer or failure of the helper.
+    private func observed(screen: ScreenReading, stored: ScreenArea, behaviour: FakeShell.Behaviour) async -> Observed {
+        let guest = FakeShell()
+        guest.behaviour = behaviour
+        let model = model(screen: screen, area: stored)
+        let runtime = runtime(for: model, guest: guest)
+        runtime.begin()
+        runtime.androidIsUp()
+        _ = await until { model.edgesLink.outcome != .none }
+        await settled(model, guest)
+        return Observed(
+            inForce: model.areaInForce, kind: model.guestAreaKind, outcome: model.edgesLink.outcome,
+            notice: model.edgesNoticeKind, guestArea: model.guestArea, statedGuestSize: model.statedGuestSize,
+            sent: guest.requests.map(\.payload))
+    }
+
+    /// An iPhone with a home button is offered no Screen area row, so an install that never stored a choice runs
+    /// there as it did while the default was Extend to bottom, in every respect: the same area, the same
+    /// exchange (an `off`, which Android answers or not) and no notice when the exchange fails.
+    @Test func aDisplayWithNoScreenAreaRunsTheDefaultAsExtendToBottomDid() async throws {
+        let homeButton = ScreenFixtures.homeButtonPhone()
+        #expect(!GuestEdges.isOffered(homeButton))
+        let fresh = ScreenAreaPreference.defaultArea
+        for behaviour in [FakeShell.Behaviour.helper, .notWritten] {
+            let byDefault = await observed(screen: homeButton, stored: fresh, behaviour: behaviour)
+            let extend = await observed(screen: homeButton, stored: .bottom, behaviour: behaviour)
+            #expect(byDefault == extend, "\(behaviour): \(byDefault) against \(extend)")
+            #expect(byDefault.inForce == .bottom && byDefault.guestArea == nil && byDefault.statedGuestSize == nil)
+            #expect(byDefault.sent == [.off], "\(behaviour)")
+            #expect(byDefault.notice == nil, "\(behaviour): a failed exchange says nothing where there is no row")
+        }
+    }
+
+    /// A display that has the row keeps the whole screen as the default and the notice after a failure: an
+    /// island iPhone and the folding phone's cover.
+    @Test func aDisplayWithTheScreenAreaRowStillGetsTheNoticeOnTheDefault() async throws {
+        let fresh = ScreenAreaPreference.defaultArea
+        for (name, screen) in [("island", ScreenFixtures.island()), ("cover", ScreenFixtures.cover())] {
+            #expect(GuestEdges.isOffered(screen), "\(name)")
+            let failed = await observed(screen: screen, stored: fresh, behaviour: .notWritten)
+            #expect(failed.inForce == .whole && failed.outcome == .failed, "\(name)")
+            #expect(failed.kind == .safe && failed.notice == .keptToSafeArea, "\(name): \(failed)")
+        }
+        let answered = await observed(screen: ScreenFixtures.island(), stored: fresh, behaviour: .helper)
+        #expect(answered.inForce == .whole && answered.kind == .whole && answered.notice == nil, "\(answered)")
+    }
+
     // MARK: One follow-up, restarts and returns
 
     @Test func aChangeOfTheSceneDuringAnExchangeGivesExactlyOneFollowUp() async throws {

@@ -15,6 +15,14 @@ enum ScreenFixtures {
             model: "iPhone19,2", nativeScale: 3)
     }
 
+    /// An iPhone with a home button: no housing, no strip, no corners, so it is offered no Screen area.
+    static func homeButtonPhone() -> ScreenReading {
+        let size = CGSize(width: 375, height: 667)
+        return ScreenReading(
+            device: .phone, window: CGRect(origin: .zero, size: size), safeArea: CGRect(origin: .zero, size: size),
+            corners: .uniform(0), cornersWindow: size, model: "iPhone14,6", nativeScale: 2)
+    }
+
     static func pad(size: CGSize = CGSize(width: 834, height: 1210)) -> ScreenReading {
         ScreenReading(
             device: .pad, window: CGRect(origin: .zero, size: size),
