@@ -18,6 +18,13 @@ its end meets them with registers and flags in flight:
 - every LDAPUR and LDAPURS size and sign form reading one stored word;
 - loops that store through STLR and STLUR and load through LDAPUR, so the
   loop's blocks chain with their stores in flight; and
+- a load-exclusive and its store-exclusive around an ordered access to
+  another granule (a release store of each size and form, an acquire load),
+  and a release store of the location just before its pair, each a retry loop
+  on the store-exclusive's status and ended by a CLREX: an engine may fail a
+  store-exclusive without a cause the architecture names, so every case
+  accepts any number of retried passes, but the pair must complete and the
+  ordered access must be the one the program made;
 - a fault after earlier instructions retired: the retired instructions stay
   retired, the PC is the faulting word, and the access is the one that
   faulted (an unmapped or read-only page, a misaligned access that crosses a
@@ -79,6 +86,7 @@ SLOT = 0x80
 # The corpus runner ends a case at 64 retired instructions, so the loops stay
 # below that.
 SVC = 0xD400_0001
+CLREX = 0xD503_3F5F
 
 X3 = 0x8123_F456_89AB_CDEF
 X7 = 0x7766_5544_3322_11A5
@@ -133,6 +141,14 @@ def ldar(size: int, rt: int, rn: int) -> int:
     return size << 30 | 0x08DF_FC00 | rn << 5 | rt
 
 
+def ldxr(size: int, rt: int, rn: int) -> int:
+    return size << 30 | 0x085F_7C00 | rn << 5 | rt
+
+
+def stxr(size: int, rs: int, rt: int, rn: int) -> int:
+    return size << 30 | 0x0800_7C00 | rs << 16 | rn << 5 | rt
+
+
 def unscaled(size: int, opc: int, rt: int, rn: int, offset: int) -> int:
     return (size << 30 | 0x1900_0000 | opc << 22 | (offset & 0x1FF) << 12 |
             rn << 5 | rt)
@@ -178,6 +194,8 @@ class Case:
     # The pages mapped read-write after the first.
     next_page: bool = False
     read_only_page: bool = False
+    # The instructions of each retried pass, when the case is a retry loop.
+    retry: int | None = None
 
     @property
     def entry_retired(self) -> int:
@@ -400,6 +418,62 @@ def cases() -> list[Case]:
         {2: NEXT - 1, 3: X3, 5: 7}, run=fault_run(), retired=1,
         fault=(NEXT - 1, "write"), next_page=True))
 
+    # -- ordered accesses around a store-exclusive pair
+
+    def pair_case(name: str, ordered: int, store_first: bool,
+                  effect: Callable[[bytearray, dict[int, int], int, int],
+                                   None]) -> None:
+        # x1 is the pair's location, x7 another granule's, x4 the stored
+        # value and x2 what the store-exclusive writes.
+        location = slot()
+        other = location + 0x40
+        words = ([ordered, ldxr(3, 3, 1)] if store_first else
+                 [ldxr(3, 3, 1), ordered]) + [
+            stxr(3, 5, 2, 1), cbnz(5, -3), CLREX, SVC]
+
+        def run(memory, regs, location=location, other=other):
+            regs[3] = peek(memory, location, 8)
+            effect(memory, regs, location, other)
+            poke(memory, location, X7, 8)
+            regs[5] = 0
+        unscaled_form = ordered & 0x3F20_0C00 == 0x1900_0000
+        add(Case(name, words,
+                 {1: location, 2: X7, 3: 0, 4: X3, 7: other}, run=run,
+                 retry=4, native=("lrcpc2",) if unscaled_form else ()))
+
+    def release(size: int, offset: int):
+        def effect(memory, regs, location, other):
+            poke(memory, other + offset, X3, 1 << size)
+        return effect
+
+    def release_first(memory, regs, location, other):
+        poke(memory, location, X3, 8)
+        regs[3] = X3
+
+    def acquire(offset: int):
+        def effect(memory, regs, location, other):
+            regs[6] = peek(memory, other + offset, 8)
+        return effect
+
+    pair_case("ldxr, stlr of another granule, stxr", stlr(3, 4, 7), False,
+              release(3, 0))
+    pair_case("ldxr, stlrb of another granule, stxr", stlr(0, 4, 7), False,
+              release(0, 0))
+    pair_case("ldxr, stlrh of another granule, stxr", stlr(1, 4, 7), False,
+              release(1, 0))
+    pair_case("ldxr, stlur of another granule, stxr", stlur(3, 4, 7, 8),
+              False, release(3, 8))
+    pair_case("ldxr, stlurb of another granule, stxr", stlur(0, 4, 7, 3),
+              False, release(0, 3))
+    pair_case("ldxr, ldar of another granule, stxr", ldar(3, 6, 7), False,
+              acquire(0))
+    pair_case("ldxr, ldapur of another granule, stxr", ldapur(3, 6, 7, 8),
+              False, acquire(8))
+    pair_case("stlr of the location, then its pair", stlr(3, 4, 1), True,
+              release_first)
+    pair_case("stlur of the location, then its pair", stlur(3, 4, 1, 0),
+              True, release_first)
+
     return result
 
 
@@ -455,7 +529,8 @@ def case_item(case: Case, program: int) -> dict:
         "ordinals": [0, 0], "invalid_encoding": False,
         "minimization": "full", "native": list(case.native),
         "initial": initial, "expected": expected,
-        "retired": case.entry_retired,
+        "retired": ({"minimum": case.entry_retired, "step": case.retry,
+                     "maximum": None} if case.retry else case.entry_retired),
         "memory": regions_for(case, memory, final),
     }
     if case.fault:

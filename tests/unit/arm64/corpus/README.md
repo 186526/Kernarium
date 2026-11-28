@@ -329,8 +329,9 @@ other access. The other ordered cases run one such word and the SVC after it.
 authors the `arm64-ordered-inline` record, which puts them among ordinary
 instructions (a store and a load of one location in the block, a base, source or
 SP written earlier in it, every size and sign form, loops whose blocks chain
-with their stores in flight) and faults after earlier instructions retired. The
-expectation is the architecture's, and `arm64-instruction-corpus-ordered-inline`
+with their stores in flight), ordered accesses around a store-exclusive pair
+(each a retry loop that accepts any number of retried passes) and faults after
+earlier instructions retired. The expectation is the architecture's, and `arm64-instruction-corpus-ordered-inline`
 re-derives it.
 
 ## Compare-retry exclusive cases
