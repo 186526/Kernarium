@@ -7,7 +7,10 @@
         "id": "screen-area",
         "title": "Screen area",
         "text": "Android now extends to the bottom edge of the screen by default, and can fill the whole screen. Choose how much under Screen area on Home.",
-        "symbol": "rectangle.inset.filled"
+        "symbol": "rectangle.inset.filled",
+        "requirement": {
+          "feature": "screenArea"
+        }
       },
       {
         "id": "bluetooth-le",

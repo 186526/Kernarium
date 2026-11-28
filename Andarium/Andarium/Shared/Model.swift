@@ -1380,12 +1380,16 @@ final class AppModel {
         self.createRequirementBytes = createRequirementBytes
         snapshots.app = self
         // The notes show an entry about a feature only where the feature's own
-        // rule offers it on this device.
+        // rule offers it on this device. The rules are asked each time the notes
+        // are drawn, and what they read here is observed: a rule that waits for
+        // the scene's first reading of the screen (`screen`) shows its entry as
+        // soon as it comes, and the launch's record does not depend on it.
         whatsNew.showsFeature = { [weak self] feature in
             guard let self else { return true }
             return switch feature {
             case .addToHomeScreen: hostOffersAddToHomeScreen
             case .sendFeedback: offersSendFeedback
+            case .screenArea: offersScreenArea
             }
         }
     }

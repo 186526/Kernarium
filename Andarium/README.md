@@ -732,9 +732,11 @@ control out.
   guest memory than a limit, an iPad, a device with haptics, a compass or a
   camera): the ribbon and its sheet announce only the entries the device meets.
   An entry can also name the feature it is about (Add to Home Screen, Send
-  feedback); the ribbon and its sheet show it only where the feature's own
-  rule offers it (for Send feedback, a build that names a receiver), asked
-  each time they are drawn. Info keeps every entry as written
+  feedback, Screen area); the ribbon and its sheet show it only where the
+  feature's own rule offers it (for Send feedback, a build that names a
+  receiver; for Screen area, a device whose scene has read a screen it suits),
+  asked each time they are drawn, so an answer that waits for the first layout
+  shows its entry then. Info keeps every entry as written
   (`WhatsNewRules`, `WhatsNewStore`). A launch with a launch setting, or one a
   test runs, shows no ribbon and keeps no record, and neither does a launch
   whose notes cannot be read, which also has no What's New row in Info.
